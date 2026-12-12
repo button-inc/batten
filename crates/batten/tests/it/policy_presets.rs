@@ -546,24 +546,107 @@ fn presets_are_inside_the_rule_one_glob() {
 /// green here.
 #[test]
 fn every_shipped_preset_passes_its_own_suite() {
-    // ONE LOAD PER PRESET PER REAL SCOPE, CARRYING FOUR CASES' ASSERTIONS
-    // (CLOUD-2904). `every_advertised_preset_name_actually_loads`,
-    // `every_preset_loads_at_the_scope_it_is_enabled_with` and
-    // `every_shipped_preset_publishes_its_ids` each loaded this same set again.
-    //
-    // The valid name set is derived from the embedded set, never hand-maintained:
-    // the loader, the schema enum and this loop read one list, so an advertised
-    // name that does not load at its own scope fails here (CLOUD-1269/1279).
+    // THE PREDICATE OVER SYNTHETIC TERMS, THE CATALOG IN `tree-gates`
+    // (CLOUD-2904): running all 25 shipped suites was 1.8 s solo, ~70 ms a
+    // preset. Every shipped preset is held to [`suite_problems`] by
+    // `suites_over_the_tree`, and the three presets whose `#MUTANT` rows need a
+    // killer the sweep runs keep one case each in `suite_of`.
     let names = batten::config_model::preset_names();
     assert!(!names.is_empty(), "the binary ships at least one preset");
-    let root = scratch("suites");
-    for (name, row) in names.iter().flat_map(|name| {
-        rows_at_real_scopes("row", name)
-            .into_iter()
-            .map(move |row| (name, row))
-    }) {
+    let green = Terms {
+        published: 1,
+        passed: 1,
+        failed: Vec::new(),
+        unexercised: Vec::new(),
+        untested: Vec::new(),
+    };
+    assert_eq!(suite_problems("green", &green), Vec::<String>::new());
+    let rotten = |change: fn(&mut Terms), term: &str| {
+        let mut terms = green.clone();
+        change(&mut terms);
+        let problems = suite_problems("rotten", &terms);
+        assert!(
+            problems.len() == 1 && problems[0].contains(term),
+            "{term}: {problems:?}"
+        );
+    };
+    rotten(|terms| terms.published = 0, "publishes no rule id");
+    rotten(|terms| terms.passed = 0, "passes no test");
+    rotten(|terms| terms.failed = vec!["test_x".to_owned()], "fails");
+    rotten(
+        |terms| terms.unexercised = vec!["x".to_owned()],
+        "which no test makes fire",
+    );
+    rotten(
+        |terms| terms.untested = vec!["x.rego".to_owned()],
+        "with no test at all",
+    );
+}
+
+/// The four terms of a preset's suite, and how many ids it publishes.
+#[derive(Clone)]
+struct Terms {
+    published: usize,
+    passed: usize,
+    failed: Vec<String>,
+    unexercised: Vec<String>,
+    untested: Vec<String>,
+}
+
+/// Every term a green preset suite must hold, each one a problem when it does
+/// not. All four rather than only the failures: a preset whose predicate
+/// nothing exercises still passes every test it has, and a preset that lost
+/// its tests entirely still loads and denies.
+fn suite_problems(name: &str, terms: &Terms) -> Vec<String> {
+    let mut problems = Vec::new();
+    // A preset that published nothing would load clean and be unwaivable and
+    // unattributable — a vendored gate nobody could name.
+    if terms.published == 0 {
+        problems.push(format!(
+            "the preset `{name}` publishes no rule id, so nothing it denies could be waived or attributed"
+        ));
+    }
+    if terms.passed == 0 {
+        problems.push(format!(
+            "the preset `{name}` passes no test, so nothing about it is established"
+        ));
+    }
+    if !terms.failed.is_empty() {
+        problems.push(format!("the preset `{name}` fails {:?}", terms.failed));
+    }
+    if !terms.unexercised.is_empty() {
+        problems.push(format!(
+            "the preset `{name}` publishes {:?}, which no test makes fire",
+            terms.unexercised
+        ));
+    }
+    if !terms.untested.is_empty() {
+        problems.push(format!(
+            "the preset `{name}` ships {:?} with no test at all",
+            terms.untested
+        ));
+    }
+    problems
+}
+
+/// Load `name` at each real scope and run its own suite: every problem.
+///
+/// NOT MEDIATED HERE, and the reason is this loop's own bound rather than a
+/// gap (CLOUD-857). `preset_row` fabricates a `mediated_call` scope for EVERY
+/// preset so one loop can load them all — but `shell spelling wrong` is
+/// enabled `scope = "tree"` in this repository and its three modules decide
+/// over files, not commands. The term is asserted where the scope is real:
+/// `policy_test_suite.rs` states it per scope directly, and `mise run
+/// policy-test` over the committed `batten.toml` decides it for the rows this
+/// repository actually enables.
+fn preset_suite_problems(root: &std::path::Path, name: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    for row in rows_at_real_scopes("row", name) {
+        // The valid name set is derived from the embedded set, never
+        // hand-maintained: an advertised name that does not load at its own
+        // scope fails here (CLOUD-1269/1279).
         let bundles = policy::load(
-            &root,
+            root,
             &[row],
             policy::Vocabulary::EMPTY,
             policy::ModuleChecks::Run,
@@ -572,48 +655,61 @@ fn every_shipped_preset_passes_its_own_suite() {
         .unwrap_or_else(|err| {
             panic!("the advertised preset `{name}` does not load at its own scope: {err}")
         });
-        // A preset that published nothing would load clean and be unwaivable
-        // and unattributable — a vendored gate nobody could name.
-        assert!(
-            !bundles[0].declared().is_empty(),
-            "the preset `{name}` publishes no rule id, so nothing it denies could \
-             be waived or attributed"
-        );
-        // NOT MEDIATED HERE, and the reason is this loop's own bound rather
-        // than a gap (CLOUD-857). `preset_row` fabricates a `mediated_call`
-        // scope for EVERY preset so one loop can load them all — but
-        // `shell spelling wrong` is enabled `scope = "tree"` in this repository and its
-        // three modules decide over files, not commands. Asking them whether a
-        // test ever passed a compound COMMAND would be judging a surface this
-        // helper invented, which is the fabricated-shape defect one level up.
-        //
-        // The term is asserted where the scope is real: `policy_test_suite.rs`
-        // states it per scope directly, and `mise run policy-test` over the
-        // committed `batten.toml` decides it for the rows this repository
-        // actually enables.
         let Look::Is(suite) = policy::test(&bundles[0], "{}", false, None).expect("the suite runs")
         else {
             panic!("the preset `{name}` has a suite that could not run at all");
         };
-        assert!(
-            !suite.passed.is_empty(),
-            "the preset `{name}` passes no test, so nothing about it is established"
-        );
-        assert!(
-            suite.failed.is_empty(),
-            "the preset `{name}` fails {:?}",
-            suite.failed
-        );
-        assert!(
-            suite.unexercised.is_empty(),
-            "the preset `{name}` publishes {:?}, which no test makes fire",
-            suite.unexercised
-        );
-        assert!(
-            suite.untested_modules.is_empty(),
-            "the preset `{name}` ships {:?} with no test at all",
-            suite.untested_modules
-        );
+        let debug =
+            |items: &[_]| -> Vec<String> { items.iter().map(|item| format!("{item:?}")).collect() };
+        problems.extend(suite_problems(
+            name,
+            &Terms {
+                published: bundles[0].declared().len(),
+                passed: suite.passed.len(),
+                failed: debug(&suite.failed),
+                unexercised: suite.unexercised.clone(),
+                untested: suite.untested_modules.clone(),
+            },
+        ));
+    }
+    problems
+}
+
+/// Every shipped preset's own suite holds [`suite_problems`], at every real
+/// scope it is enabled with. Run by `tree-gates`.
+#[test]
+#[ignore = "a catalog sweep: run by the `tree-gates` step"]
+fn suites_over_the_tree() {
+    let root = scratch("suites");
+    let problems: Vec<String> = batten::config_model::preset_names()
+        .iter()
+        .flat_map(|name| preset_suite_problems(&root, name))
+        .collect();
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// The presets whose `#MUTANT` rows name a killer: the mutation sweep runs no
+/// ignored case, so each keeps its own suite in the default run.
+mod suite_of {
+    fn holds(name: &str) {
+        let root = super::scratch(&format!("suite-of-{name}"));
+        let problems = super::preset_suite_problems(&root, name);
+        assert!(problems.is_empty(), "{problems:#?}");
+    }
+
+    #[test]
+    fn pinned_toolchain() {
+        holds("pinned-toolchain");
+    }
+
+    #[test]
+    fn mise() {
+        holds("mise");
+    }
+
+    #[test]
+    fn shell_hygiene() {
+        holds("shell-hygiene");
     }
 }
 

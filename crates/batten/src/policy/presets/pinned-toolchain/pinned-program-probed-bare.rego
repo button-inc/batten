@@ -1,5 +1,5 @@
 #MUTANT-SUITE crates/batten/tests/it/policy_presets.rs
-#MUTANT probe-mediation-unread|s@^\tentry.name in probe_verbs$@\tfalse@|every_shipped_preset_passes_its_own_suite
+#MUTANT probe-mediation-unread|s@^\tentry.name in probe_verbs$@\tfalse@|suite_of::pinned_toolchain
 # A pinned toolchain: asking the bare PATH about a pinned program answers about
 # the wrong toolchain, and the empty answer reads as "not installed here".
 #

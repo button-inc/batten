@@ -1,5 +1,5 @@
 #MUTANT-SUITE crates/batten/tests/it/policy_presets.rs
-#MUTANT alias-table-emptied|s@^\tsome name, argv in defined$@\tsome name, argv in {}@|every_shipped_preset_passes_its_own_suite
+#MUTANT alias-table-emptied|s@^\tsome name, argv in defined$@\tsome name, argv in {}@|suite_of::mise
 # A task runner's task is reached through the task, not through its program.
 #
 # The practice is that a project which defines a task has already decided how
