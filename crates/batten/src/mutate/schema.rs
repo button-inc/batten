@@ -16423,20 +16423,19 @@ pub fn seal_tested_with(
         return Ok((0, 0));
     }
     let key = format.store(base)?;
-    let built;
-    let index = match index {
-        Some(index) => index,
-        None => {
-            built = dependency_index(root, format)?;
-            &built
-        }
+    let computed_index;
+    let index = if let Some(index) = index {
+        index
+    } else {
+        computed_index = dependency_index(root, format)?;
+        &computed_index
     };
     let cases: std::collections::BTreeMap<Case, Ran> = todo
         .iter()
         .map(|(_, case, ran)| (case.clone(), ran.clone()))
         .collect();
     let (digests, parts) =
-        collecting_parts(|| test_digests(root, &index, &format.dirs, &cases, resources));
+        collecting_parts(|| test_digests(root, index, &format.dirs, &cases, resources));
     let from = Provenance::taken("seal_tested", resources);
     let mut sealed = 0;
     for (dir, case, _) in &todo {

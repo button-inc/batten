@@ -1253,13 +1253,12 @@ pub fn held_census_over(
         // 12:51 would read as another version though the formula took them.
         // A record that moved under another label is counted as that version.
         let relabelled = !format.digest.is_empty() && format.digest != schema::DIGEST_VERSION;
-        let built;
-        let index = match index {
-            Some(index) => index,
-            None => {
-                built = schema::dependency_index(root, &format)?;
-                &built
-            }
+        let computed_index;
+        let index = if let Some(index) = index {
+            index
+        } else {
+            computed_index = schema::dependency_index(root, &format)?;
+            &computed_index
         };
         let folds = unprobed_folds(root, resources, &format);
         let cases: std::collections::BTreeMap<(String, String), schema::Ran> = records
@@ -1268,7 +1267,7 @@ pub fn held_census_over(
             .collect();
         let keyed = keyed_resources(resources, &format);
         let (now, parts) = schema::collecting_parts(|| {
-            schema::test_digests(root, &index, &format.dirs, &cases, &keyed)
+            schema::test_digests(root, index, &format.dirs, &cases, &keyed)
         });
         lines.extend(census_lines(&records, &now, &parts));
         keyed_moved += judge_sealed(
