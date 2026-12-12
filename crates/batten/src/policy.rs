@@ -3430,7 +3430,7 @@ fn rule_else_at(map: &crate::ast_node::Map) -> Option<u64> {
             crate::ast_node::Node::Object(map) => {
                 ["SomeIn", "SomeVars", "Every"]
                     .iter()
-                    .any(|key| map.contains_key(*key))
+                    .any(|key| map.contains_key(key))
                     || map
                         .get("RefBrack")
                         .and_then(|brack| brack.get("index"))
@@ -8711,7 +8711,11 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
         let mut paths: Vec<String> = std::fs::read_dir(root.join("policy"))
             .expect("the committed modules")
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".rego"))
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rego"))
+            })
             .map(|name| format!("policy/{name}"))
             .collect();
         paths.sort();

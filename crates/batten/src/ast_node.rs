@@ -140,12 +140,6 @@ impl From<&serde_json::Value> for Node {
     }
 }
 
-impl PartialEq<serde_json::Value> for Node {
-    fn eq(&self, other: &serde_json::Value) -> bool {
-        *self == Self::from(other)
-    }
-}
-
 impl Node {
     /// `value`, rendered.
     ///
@@ -465,7 +459,7 @@ impl ser::SerializeTupleVariant for TaggedSeq {
 /// An object under construction, with a map key awaiting its value.
 pub(crate) struct Object(Vec<(Cow<'static, str>, Node)>, Option<String>);
 
-/// A map key, rendered as serde_json renders one: a string, or a number or
+/// A map key, rendered as `serde_json` renders one: a string, or a number or
 /// bool written out as its text.
 fn key_text<T: Serialize + ?Sized>(key: &T) -> Result<String, Error> {
     match key.serialize(Serializer)? {
