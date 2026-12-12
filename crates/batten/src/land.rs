@@ -2778,6 +2778,32 @@ pub fn verify(
 /// a restated default is a field whose deletion changes nothing (CLOUD-2509);
 /// the assertion below pins it at compile time, so a default flipped for
 /// another caller cannot stream a gate log into the lap.
+/// [`verify`] under `lap`, the scope the race's caller held, where it held one
+/// (CLOUD-2904): the gate thread sees no scope it was not handed.
+fn verify_in_scope(
+    lap: Option<crate::lap_env::LapEnv>,
+    (root, branch): (&Path, &str),
+    gate: Gate<'_>,
+    boundary: &crate::exec::Boundary,
+    ceiling: Option<&Ceiling>,
+) -> Result<Verified> {
+    let run = || {
+        verify(
+            root,
+            branch,
+            gate.command,
+            gate.published,
+            gate.environment,
+            boundary,
+            ceiling,
+        )
+    };
+    match lap {
+        Some(env) => crate::lap_env::with_env(env, run),
+        None => run(),
+    }
+}
+
 /// The groups of a gate argv that is this engine's `step graph run <groups>`,
 /// or `None` for any other argv, or one carrying a flag.
 fn graph_groups(command: &[String]) -> Option<Vec<String>> {
@@ -3125,21 +3151,17 @@ pub fn verify_raced(
         let gate_forge = forge.clone();
         drop(scope.spawn(move || {
             crate::rest::in_scope(gate_forge, || {
-                let run = || {
-                    verify(
-                        root,
-                        branch,
+                let answer = verify_in_scope(
+                    lap,
+                    (root, branch),
+                    Gate {
                         command,
                         published,
                         environment,
-                        boundary,
-                        ceiling,
-                    )
-                };
-                let answer = match lap {
-                    Some(env) => crate::lap_env::with_env(env, run),
-                    None => run(),
-                };
+                    },
+                    boundary,
+                    ceiling,
+                );
                 // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
                 // as an arm fired answers only if it got there first. Set before the
                 // send, so the arms' next flag read ends them.
