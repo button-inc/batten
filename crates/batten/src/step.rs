@@ -6956,16 +6956,20 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).expect("a source dir");
         std::fs::write(root.join("src/a.rs"), "").expect("an input");
         std::fs::write(root.join(CONFIG_FILE), "").expect("the config");
-        let alias = root.with_extension("alias");
-        let _ = std::fs::remove_file(&alias);
-        std::os::unix::fs::symlink(&root, &alias).expect("a symlink to the root");
         let inputs = ["src/a.rs".to_owned()];
-        let touched = [
+        let mut touched = vec![
             (root.join("crates/x/../../src/a.rs"), Access::Read),
-            (alias.join("src/a.rs"), Access::Read),
             (root.join("crates/x/../..").join(CONFIG_FILE), Access::Read),
-            (alias.join(CONFIG_FILE), Access::Read),
         ];
+        // A LINK TO THE ROOT WHERE THE HOST HAS ONE: the `..` spelling above is
+        // asserted everywhere, the link only where it can be made.
+        let alias = root.with_extension("alias");
+        if cfg!(unix) {
+            let _ = std::fs::remove_file(&alias);
+            link_to(&root, &alias);
+            touched.push((alias.join("src/a.rs"), Access::Read));
+            touched.push((alias.join(CONFIG_FILE), Access::Read));
+        }
         // Declared: the input by its inputs, the config by a `step config` line.
         let found = undeclared(&root, &inputs, &[], true, &[], &touched, &mut |_| false);
         assert!(found.is_empty(), "{found:?}");
@@ -6982,6 +6986,18 @@ mod tests {
         });
         assert_eq!(found, ["batten.toml"].map(String::from).to_vec());
         let _ = std::fs::remove_file(&alias);
+    }
+
+    /// A symlink at `at` naming `target`.
+    #[cfg(unix)]
+    fn link_to(target: &std::path::Path, at: &std::path::Path) {
+        std::os::unix::fs::symlink(target, at).expect("a symlink to the root");
+    }
+
+    /// No case links where the host cannot: every caller checks `cfg!(unix)`.
+    #[cfg(not(unix))]
+    fn link_to(_: &std::path::Path, _: &std::path::Path) {
+        unreachable!("a link is made only under cfg!(unix)")
     }
 
     // Fails by: a lap worktree's stage refused for its mise shim re-reading
