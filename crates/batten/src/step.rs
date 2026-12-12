@@ -8838,7 +8838,7 @@ mod bases_tests {
         ids.iter().map(|id| (*id).to_owned()).collect()
     }
 
-    fn trees<'r>(bases: Bases<'r>) -> Vec<(&'r str, DiffBase)> {
+    fn trees(bases: Bases<'_>) -> Vec<(&str, DiffBase)> {
         bases
             .in_order()
             .map(|(record, kind)| (record.tree.as_str(), kind))
