@@ -563,3 +563,42 @@ fn an_exited_processs_scratch_is_reaped_and_a_live_ones_is_not() {
         "an entry that names no process is left alone"
     );
 }
+
+/// **A CASE CLEANS ITS OWN SCRATCH AND NOTHING ELSE** (CLOUD-2904): the
+/// teardown its test thread's end runs removes that process's directory and
+/// leaves every sibling's, live or exited, and a failed case keeps its own.
+/// Sweeping finished runs is claimed once per run, never by every case.
+///
+/// Fails by: each case sweeping its siblings or other runs on its own clock,
+/// which was most of a one-provision case's 282 deletes; or a case's own
+/// fixtures outliving it when it passed.
+#[test]
+fn a_cases_teardown_touches_only_its_own_scratch() {
+    let run = crate::common::target_tmp().join("teardown-own");
+    let prefix = crate::common::PROCESS_PREFIX;
+    let own = run.join(format!("{prefix}4194307"));
+    let sibling = run.join(format!("{prefix}4194308"));
+    let failed = run.join(format!("{prefix}4194309"));
+    for dir in [&own, &sibling, &failed] {
+        std::fs::create_dir_all(dir.join("fixture")).expect("a scratch entry");
+    }
+    std::fs::write(failed.join(crate::common::FAILED_MARK), "").expect("the failure mark");
+    crate::common::OwnScratch::teardown(&own);
+    crate::common::OwnScratch::teardown(&failed);
+    assert!(!own.exists(), "a passed case's own scratch goes");
+    assert!(
+        sibling.exists(),
+        "a sibling's scratch is not this case's to take"
+    );
+    assert!(failed.exists(), "a failed case keeps its scratch");
+    let parent = crate::common::target_tmp().join("sweep-claim");
+    std::fs::create_dir_all(&parent).expect("a scratch parent");
+    assert!(
+        crate::common::claims_run_sweep(&parent, "run-x"),
+        "the run's first process claims the sweep"
+    );
+    assert!(
+        !crate::common::claims_run_sweep(&parent, "run-x"),
+        "every later one skips it"
+    );
+}
