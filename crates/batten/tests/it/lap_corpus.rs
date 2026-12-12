@@ -511,3 +511,71 @@ fn a_failed_selection_is_unread_exit_3_and_an_empty_one_is_not() {
     assert_eq!(code, 1, "{out}");
     assert!(out.ends_with("lap corpus uncovered b killed=false\n"));
 }
+
+/// THE LAP'S OWN INPUTS, READ AS `land corpus` READS THEM (CLOUD-3123): the
+/// probes from the store under the task pid, written by the production
+/// writer, and each variable the lap publishes. Fails by: `from_vars`
+/// ignoring the pid (another pid's lap reads these probes), or dropping the
+/// scenario, the rates or `CHANGE_ENV`.
+#[test]
+fn the_lap_is_read_from_its_store_and_its_published_variables() {
+    let root = common::scratch("corpus-from-vars");
+    common::init_repo(&root);
+    let git_dir = batten::git::found_store_git_dir(&root).expect("the fixture's store");
+    lap_counts::write(&git_dir, "77", "t", "-", lap_counts::Field::Seen, 5);
+    lap_counts::write(&git_dir, "88", "t", "-", lap_counts::Field::Seen, 9);
+    let vars = |pid: &'static str| {
+        move |name: &str| -> Option<String> {
+            match name {
+                "BATTEN_TASK_PID" => Some(pid.to_owned()),
+                corpus::RATES_ENV => Some(String::from("t=10/20")),
+                corpus::CHANGE_ENV => Some(String::from("3/100")),
+                corpus::SCENARIO_ENV => Some(String::from("c")),
+                _ => None,
+            }
+        }
+    };
+    let lap = corpus::Lap::from_vars(&root, &vars("77"));
+    assert_eq!(lap.probes["t"]["seen"], 5, "the pid's own probes");
+    assert_eq!(lap.rates.by_stage["t"], (Some(10), Some(20)));
+    assert_eq!(lap.change, Some((3, 100)));
+    assert_eq!(lap.scenario, "c");
+    let other = corpus::Lap::from_vars(&root, &vars("88"));
+    assert_eq!(
+        other.probes["t"]["seen"], 9,
+        "another pid reads its own lap"
+    );
+    let none = corpus::Lap::from_vars(&root, &|_| None);
+    assert!(none.probes.is_empty() && none.change.is_none() && none.scenario.is_empty());
+}
+
+/// THE CONSUMER'S RUNNER, STARTED (CLOUD-3123): handed the ids on argv and
+/// in `BATTEN_CORPUS_CASES`, it writes its lines to `BATTEN_CORPUS_OUT`,
+/// which come back; a runner that fails comes back `None`. Fails by:
+/// `spawn_runner` answering `None` for a runner that ran, or the lines lost.
+#[test]
+fn the_runner_is_started_over_the_ids_and_its_lines_come_back() {
+    // THE RUNNER IS A `sh` SCRIPT, and Windows has no `sh`.
+    if cfg!(windows) {
+        return;
+    }
+    // OUTSIDE THE TREE: a runner needs no repository, and a scratch under
+    // `target/` would discover this checkout's.
+    let root = common::scratch_outside_tree("corpus", "spawn");
+    let script = root.join("runner.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nfor id in \"$@\"; do echo \"case $id steps=1\" >> \"$BATTEN_CORPUS_OUT\"; done\n",
+    )
+    .expect("the runner");
+    let runner = [String::from("sh"), script.display().to_string()];
+    let ids = [String::from("A"), String::from("B")];
+    let said = corpus::spawn_runner(&root, &runner, &ids).expect("the runner ran");
+    assert_eq!(said, "case A steps=1\ncase B steps=1\n");
+    let failing = [
+        String::from("sh"),
+        String::from("-c"),
+        String::from("exit 1"),
+    ];
+    assert_eq!(corpus::spawn_runner(&root, &failing, &ids), None);
+}
