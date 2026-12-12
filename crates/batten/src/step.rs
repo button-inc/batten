@@ -1969,11 +1969,12 @@ struct ToolchainLine {
 const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
 
 /// The durable answer of a `rustc …` or `cargo …` tool line at `root`, keyed
-/// without a spawn (CLOUD-2904, promise 3): every file that decides which
-/// binary answers by content (`mise.toml`, `rust-toolchain.toml`, the
-/// toolchain's channel manifest), and the resolved binary by path and stat
+/// without a spawn (CLOUD-2904, promise 3): the toolchain pin by content,
+/// the toolchain's channel manifest and the resolved binary by path and stat
 /// identity. A pin edit, a toolchain update or a replaced binary moves the
-/// key; an unchanged check asks no process. `None`, and the line spawns as
+/// key; an unchanged check asks no process. Any other file that picks the
+/// toolchain, a tool manager's own config, is the row's to key through its
+/// declared `inputs`, never named here (non-negotiable rule 1). `None`, and the line spawns as
 /// before, where the pin names no channel or no installed toolchain matches it.
 fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
     let rustup = std::env::var_os("RUSTUP_HOME").map_or_else(
@@ -2008,10 +2009,9 @@ fn toolchain_line_in(root: &Path, tool: &[String], rustup: &Path) -> Option<Tool
     let id = |path: &Path| crate::mutate::schema::content_id(path).unwrap_or_default();
     let argv = serde_json::to_string(tool).ok()?;
     let key = batten_facts::cache::content_key(
-        "tool-line/1",
+        "tool-line/2",
         &[
             argv.as_bytes(),
-            id(&root.join("mise.toml")).as_bytes(),
             id(&pin).as_bytes(),
             // THE MANIFEST BY ITS STAT, NOT ITS CONTENT (CLOUD-2904): rustup
             // rewrites it whenever the toolchain changes, so its identity
