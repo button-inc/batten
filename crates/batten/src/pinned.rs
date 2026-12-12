@@ -752,6 +752,16 @@ fn installs_dir() -> PathBuf {
     install_store()
 }
 
+/// Where the pin's install store holds the program `name`: the first
+/// executable of that name among its tools' directories, or `None`.
+#[must_use]
+pub fn installed_program(name: &str) -> Option<PathBuf> {
+    install_dirs(&install_store())
+        .into_iter()
+        .map(|dir| dir.join(name))
+        .find(|path| executable(path))
+}
+
 /// The pin's install store, for a pointer naming where a pinned program lives.
 #[must_use]
 pub fn install_store() -> PathBuf {
