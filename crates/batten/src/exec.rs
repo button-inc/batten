@@ -4684,42 +4684,60 @@ mod tests {
         );
     }
 
-    /// The wake pipe is a unix socket pair, so the gate sits on the module.
-    #[cfg(unix)]
-    mod wake {
-        use super::*;
-
-        /// Fails by: the wake pipe failing to arm, which ends the grace at once,
-        /// so every signalled group would be killed without its grace.
-        #[test]
-        fn the_wake_pipe_arms() {
-            let (reader, writer) = Wake::pair().expect("a socket pair");
-            assert!(Wake::arm(reader, &writer).is_some());
+    /// Fails by: the wake pipe failing to arm, which ends the grace at once,
+    /// so every signalled group would be killed without its grace.
+    #[test]
+    fn the_wake_pipe_arms() {
+        if !cfg!(unix) {
+            return;
         }
-
-        /// Fails by: a wait that parks past its deadline, or one that sleeps
-        /// instead of returning when a byte arrives.
-        #[test]
-        fn a_wake_returns_on_a_byte_and_at_its_deadline() {
-            use std::io::Write as _;
-            let (reader, writer) = Wake::pair().expect("a socket pair");
-            let wake = Wake::arm(reader, &writer).expect("armed");
-            let far = std::time::Instant::now() + Duration::from_secs(60);
-            (&writer).write_all(&[0]).expect("poke");
-            let started = std::time::Instant::now();
-            wake.wait(far);
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "a byte ends the wait"
-            );
-            let started = std::time::Instant::now();
-            wake.wait(std::time::Instant::now());
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "a passed deadline ends it"
-            );
-        }
+        wake_pipe_arms();
     }
+
+    /// `Wake` is a unix socket pair the compiler refuses elsewhere, so only
+    /// this body is gated; the case above states the off-unix answer.
+    #[cfg(unix)]
+    fn wake_pipe_arms() {
+        let (reader, writer) = Wake::pair().expect("a socket pair");
+        assert!(Wake::arm(reader, &writer).is_some());
+    }
+
+    #[cfg(not(unix))]
+    fn wake_pipe_arms() {}
+
+    /// Fails by: a wait that parks past its deadline, or one that sleeps
+    /// instead of returning when a byte arrives.
+    #[test]
+    fn a_wake_returns_on_a_byte_and_at_its_deadline() {
+        if !cfg!(unix) {
+            return;
+        }
+        wake_returns_on_a_byte_and_at_its_deadline();
+    }
+
+    #[cfg(unix)]
+    fn wake_returns_on_a_byte_and_at_its_deadline() {
+        use std::io::Write as _;
+        let (reader, writer) = Wake::pair().expect("a socket pair");
+        let wake = Wake::arm(reader, &writer).expect("armed");
+        let far = std::time::Instant::now() + Duration::from_secs(60);
+        (&writer).write_all(&[0]).expect("poke");
+        let started = std::time::Instant::now();
+        wake.wait(far);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a byte ends the wait"
+        );
+        let started = std::time::Instant::now();
+        wake.wait(std::time::Instant::now());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a passed deadline ends it"
+        );
+    }
+
+    #[cfg(not(unix))]
+    fn wake_returns_on_a_byte_and_at_its_deadline() {}
 
     #[cfg(unix)]
     #[test]
