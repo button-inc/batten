@@ -9,7 +9,7 @@
 //!
 //! ## Why an estimate, and why this estimate
 //!
-//! Tokens are estimated at [`BYTES_PER_TOKEN`] bytes per token over the content
+//! Tokens are estimated at [`crate::token_estimate::BYTES_PER_TOKEN`] bytes per token over the content
 //! that actually loads. That is an approximation on purpose. An exact count
 //! needs a tokenizer, a model-specific vocabulary, and in practice a network
 //! fetch — and a budget gate that can fail because a download failed is worse
@@ -69,11 +69,7 @@ use crate::git::tree_files;
 use crate::identity::{self, FindingKind, StoredIdentity};
 use crate::selector::glob_match;
 use crate::severity::RuleSeverity;
-
-/// Bytes per estimated token. A convention-level constant, not a
-/// literature-backed claim — see the module docs for why an approximation is the
-/// right shape here.
-const BYTES_PER_TOKEN: usize = 4;
+use crate::token_estimate::{estimate_tokens, estimate_tokens_over};
 
 /// One measured file. Pointer-only: a path and its counts, never a byte of the
 /// content that produced them (non-negotiable rule 4).
@@ -481,23 +477,6 @@ fn embedded_value(root: &Path, name: &str, decl: &EmbeddedDecl) -> Result<Option
             decl.path
         ))),
     }
-}
-
-/// Estimated tokens over already-[`loaded`] content.
-#[must_use]
-pub fn estimate_tokens(loaded: &str) -> usize {
-    loaded.len() / BYTES_PER_TOKEN
-}
-
-/// Estimated tokens over a byte count whose content is not held (CLOUD-417).
-///
-/// The same divisor as [`estimate_tokens`], reached from the other side: a
-/// session transcript's size is known while its bytes deliberately are not, and
-/// a second divisor invented at that call site would make hook cost and
-/// instruction cost two incommensurable numbers over one window.
-#[must_use]
-pub fn estimate_tokens_over(bytes: usize) -> usize {
-    bytes / BYTES_PER_TOKEN
 }
 
 /// Lines of already-[`loaded`] content.

@@ -9000,7 +9000,7 @@ fn ceiling_rules(policy: &Policy, envelope: &Envelope, measured: &mut usize) -> 
             continue;
         };
         *measured += 1;
-        let count = crate::budget::estimate_tokens(&value);
+        let count = crate::token_estimate::estimate_tokens(&value);
         // `>`, so exactly at the cap passes — `budget::Report::over_budget`'s
         // boundary, inherited rather than re-decided (CLOUD-925 §1).
         if count > max {

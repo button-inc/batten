@@ -304,7 +304,7 @@ pub fn admit(
         .collect();
     let within = |texts: &[String]| {
         ceiling.is_none_or(|held| {
-            crate::budget::estimate_tokens(&joined_text(texts)) <= held.max_tokens
+            crate::token_estimate::estimate_tokens(&joined_text(texts)) <= held.max_tokens
         })
     };
     let whole = within(&probes);

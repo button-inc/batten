@@ -6234,7 +6234,7 @@ fn ratchet_tally(rule: &Rule) -> anyhow::Result<impl Fn(&str) -> usize + Sync + 
         match (&expression, rule.pattern.as_deref()) {
             (Some(expression), _) => expression.find_iter(text).count(),
             (None, Some(pattern)) => text.matches(pattern).count(),
-            (None, None) => crate::budget::estimate_tokens(&crate::budget::loaded(text)),
+            (None, None) => crate::token_estimate::estimate_tokens(&crate::budget::loaded(text)),
         }
     })
 }
@@ -17155,7 +17155,7 @@ violation contains {
     #[test]
     fn a_token_ratchet_counts_what_the_budget_counts() {
         let base_text = "# Title\n\nSome body text here.\n";
-        let n = crate::budget::estimate_tokens(&crate::budget::loaded(base_text));
+        let n = crate::token_estimate::estimate_tokens(&crate::budget::loaded(base_text));
         assert!(n > 0);
         let grown = format!("{base_text}12345678");
         let dir = ratchet_repo(

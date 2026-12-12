@@ -3913,7 +3913,7 @@ pub struct RenderRecord {
     pub first_sighting: bool,
     /// Emitted characters.
     pub characters: usize,
-    /// [`crate::budget::estimate_tokens`] over the same bytes — the estimator
+    /// [`crate::token_estimate::estimate_tokens`] over the same bytes — the estimator
     /// `policy-budget` already gates instruction files with, rather than a new
     /// bytes-over-four approximation wearing a precise-looking unit.
     pub tokens: usize,
@@ -3967,7 +3967,7 @@ pub fn refusal_render(
                     class: (*class).to_owned(),
                     first_sighting: first,
                     characters: line.chars().count(),
-                    tokens: crate::budget::estimate_tokens(&line),
+                    tokens: crate::token_estimate::estimate_tokens(&line),
                     line,
                 });
             }

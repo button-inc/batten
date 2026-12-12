@@ -238,7 +238,7 @@ pub fn measure(stream: &Stream) -> Reading {
         .collect();
     Reading {
         tokens,
-        session_tokens: crate::budget::estimate_tokens_over(stream.bytes),
+        session_tokens: crate::token_estimate::estimate_tokens_over(stream.bytes),
         per_hook,
         repeats,
     }
