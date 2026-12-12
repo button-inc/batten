@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.224](https://github.com/button-inc/batten/compare/v0.0.223...v0.0.224) - 2026-12-12
+
+### Fixed
+
+- *(claim)* ship `[board] unrefined` undeclared until the pin knows it (CLOUD-3121)
+- *(claim)* unrefined columns are named on the board, not read from the payload type (CLOUD-3121)
+- *(claim)* the unrefined mutant row matches a literal brace (CLOUD-3121)
+- *(claim)* [**breaking**] a row before the ready queue is refused as unrefined, never taken over (CLOUD-3121)
+
+### Other
+
+- *(claim)* pullable keeps its summary line, remedy opens with its own (CLOUD-3121)
+- *(claim)* the remedy choice and kind tokens are unit-tested where they live (CLOUD-3121)
+- *(claim)* a row is held only in a started column, so no new board key (CLOUD-3121)
+
 ## [0.0.223](https://github.com/button-inc/batten/compare/v0.0.222...v0.0.223) - 2026-12-01
 
 ### Fixed
