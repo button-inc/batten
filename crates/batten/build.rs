@@ -60,7 +60,11 @@ fn main() -> Built {
         // `-tests` never reaches the LIB's unit-test binary, which stayed PIE
         // (CLOUD-3122). Packed relative relocations keep every target PIE and
         // shrink the loader's relocation pass to a bitmap walk.
-        println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
+        // Native links only: the cross legs link through cargo-zigbuild's zig
+        // wrapper, which refuses `-z pack-relative-relocs` (CLOUD-3129).
+        if std::env::var("HOST").ok() == std::env::var("TARGET").ok() {
+            println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
+        }
         // EVERY DEV-PROFILE TARGET LINKS NON-PIE, the lib's unit-test binary
         // included (CLOUD-2904). RELR still makes the loader write every
         // relative relocation, faulting in 3.8 MB of `.data.rel.ro`: a third
