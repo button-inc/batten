@@ -8467,7 +8467,7 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
             .flat_map(|range| &index.entries()[range])
             .collect()
     } else {
-        index.entries().iter().collect()
+        prefixed_entries(&index, declared)
     };
     for entry in visited {
         // A path is bytes; one that is not UTF-8 is dropped rather than lossily
@@ -8614,6 +8614,55 @@ fn index_stat(absolute: &Path, _metadata: &std::fs::Metadata) -> Option<gix::ind
 thread_local! {
     /// How many worktree files [`entry_diverges`] hashed on this thread.
     static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The index entries a declaration can select, by sorted range (CLOUD-2904):
+/// each spec's literal leading directory bounds the paths it can match, so
+/// only the entries under one of those bounds are visited — an unchanged
+/// `lint:clippy` check matched all ~5k entries against its 16 specs. Any spec
+/// with no literal bound (`*.rs`, `.`) visits every entry, as before.
+fn prefixed_entries<'index>(
+    index: &'index gix::index::File,
+    declared: &[String],
+) -> Vec<&'index gix::index::Entry> {
+    let entries = index.entries();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(declared.len());
+    for spec in declared {
+        let bound = literal_bound(spec);
+        if bound.is_empty() {
+            return entries.iter().collect();
+        }
+        let path = |entry: &gix::index::Entry| -> &[u8] { entry.path(index) };
+        let start = entries.partition_point(|entry| path(entry) < bound.as_bytes());
+        let end = start
+            + entries[start..].partition_point(|entry| path(entry).starts_with(bound.as_bytes()));
+        ranges.push(start..end);
+    }
+    ranges.sort_by_key(|range| range.start);
+    let mut visited = Vec::new();
+    let mut reached = 0;
+    for range in ranges {
+        let from = range.start.max(reached);
+        if from < range.end {
+            visited.extend(&entries[from..range.end]);
+            reached = range.end;
+        }
+    }
+    visited
+}
+
+/// The literal text every path `spec` selects begins with: the spec itself
+/// for a literal (a file, or a directory and everything beneath it), else
+/// the directories ahead of its first wildcard; empty where none bounds it.
+fn literal_bound(spec: &str) -> &str {
+    let spec = spec.strip_prefix("./").unwrap_or(spec);
+    if spec == "." {
+        return "";
+    }
+    match spec.find(['*', '?', '[', '\\']) {
+        None => spec,
+        Some(at) => spec[..at].rfind('/').map_or("", |slash| &spec[..=slash]),
+    }
 }
 
 /// Whether `spec` names one path and no pattern: no glob character, no `.`
@@ -10207,6 +10256,57 @@ mod tests {
                 Vec::<String>::new()
             ),
             "a literal file, a literal directory and an absent literal"
+        );
+    }
+
+    /// Fails by: a narrowed visit of the index missing an entry some spec
+    /// selects — a sibling sharing a prefix (`a` and `ab/`), a beneath-only
+    /// spec, a glob after a directory, or one with no literal bound at all.
+    #[test]
+    fn the_prefixed_entries_hold_every_entry_a_spec_selects() {
+        let dir = scratch("prefixed-entries");
+        crate::gitwrite::init_on_main(&dir).expect("init");
+        let paths = [
+            "a/x.rs",
+            "ab/y.rs",
+            "b/z.txt",
+            "c.txt",
+            "crates/k/l.rs",
+            "z.md",
+        ];
+        for path in paths {
+            let file = dir.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, path).unwrap();
+        }
+        let owned: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+        crate::gitwrite::commit_paths(&dir, &owned, "m\n").expect("commit");
+        let index = open(&dir).unwrap().index_or_empty().unwrap();
+        let selected = |declared: &[&str], visited: Vec<&gix::index::Entry>| {
+            let declared: Vec<String> = declared.iter().map(|spec| (*spec).to_owned()).collect();
+            visited
+                .into_iter()
+                .map(|entry| entry.path(&index).to_string())
+                .filter(|path| declared.iter().any(|spec| pathspec_matches(spec, path)))
+                .collect::<Vec<_>>()
+        };
+        for declared in [
+            &["a", "c.txt"][..],
+            &["ab/", "z.md"],
+            &["crates/**/*.rs", "b"],
+            &["*.txt", "a"],
+            &["."],
+        ] {
+            let owned: Vec<String> = declared.iter().map(|spec| (*spec).to_owned()).collect();
+            assert_eq!(
+                selected(declared, prefixed_entries(&index, &owned)),
+                selected(declared, index.entries().iter().collect()),
+                "{declared:?}"
+            );
+        }
+        assert!(
+            prefixed_entries(&index, &[String::from("a")]).len() < index.entries().len(),
+            "a bounded declaration visits fewer entries than the index holds"
         );
     }
 
