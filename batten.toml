@@ -12082,6 +12082,9 @@ receipt = "verify"
 # at column zero inside string literals, which are toys, not declarations.
 [mutate]
 scope = ["**", "!crates/*/tests/**"]
+# WHERE A PRESET GATE'S MODULES LIVE, for every route that sweeps: without it a
+# bare `batten step run mutant-sweep` resolved `mise` to `no-such-gate`.
+presets = "crates/batten/src/policy/presets"
 gates = [
   ".config/nextest.toml",
   ".github/workflows/dev-prerelease.yml",
@@ -19508,11 +19511,11 @@ inputs = [
   # compiles `tests/it/fuzz_corpus.rs`, which `include!`s the fuzz crate's
   # shared properties: lap 25's trace refused both as undeclared reads.
   ".cargo",
+  # The `[patch]` path crates every build compiles (regorus, 2a9fe1599).
+  "vendor",
   "fuzz/properties.rs",
   # Rustup probes both spellings of the toolchain pin on every cargo call
   # (CLOUD-2904): the trace refused them as undeclared reads.
-  # The `[patch]` path crates every build compiles (regorus, 2a9fe1599).
-  "vendor",
   "rust-toolchain",
   "rust-toolchain.toml",
 ]
