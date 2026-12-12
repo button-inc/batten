@@ -38,19 +38,6 @@
 
 use crate::common;
 
-/// The `run` body of one task, through the shared extractor (CLOUD-1914).
-///
-/// This file used to carry its own scan, keyed on the header and ended at the
-/// closing `'''`. It was a second definition of where a task starts and ends, one
-/// of four such copies. `common::task_block` is the sweep's own boundary, so a
-/// mutation staged under `mutate sweep` is what these cases read.
-fn task_body(name: &str) -> String {
-    let block = common::task_block(name).unwrap_or_else(|| panic!("{name} is a declared task"));
-    let body = common::task_value(&block, "run");
-    assert!(!body.is_empty(), "[tasks.{name}] carries a `run` body");
-    body
-}
-
 /// The `[[step]]` rows of the `batten-check` group in the committed config
 /// (CLOUD-2974): the wrapper task retired and its body became these rows, one
 /// argv each, which the lap runs as the group.
@@ -183,13 +170,18 @@ fn the_engine_status_is_the_chains_last_entry_so_it_passes_through_unchanged() {
 /// reader could undo here: no step re-numbers a code on its way out.
 #[test]
 fn verify_transports_every_step_s_code_rather_than_re_numbering_it() {
-    let body = task_body("verify");
+    // THE LAP'S ROWS, NOT A TASK BODY (CLOUD-3129): every row of a `[land]
+    // groups` group is the sequence the lap runs, each code carried out as is.
+    let rows = common::lap_rows();
     assert!(
-        body.contains("verify:gated") && body.contains("linear-check"),
-        "the body read is verify's own sequence: {body}"
+        rows.iter().any(|(id, _)| id == "linear-check"),
+        "the rows read are the lap's own sequence: {rows:?}"
     );
-    assert!(
-        !body.contains("exit "),
-        "no step of verify chooses an exit code of its own: {body}"
-    );
+    for (id, run) in &rows {
+        assert!(
+            !run.iter()
+                .any(|word| word == "exit" || word.contains("exit ")),
+            "no row of the lap chooses an exit code of its own: {id} {run:?}"
+        );
+    }
 }

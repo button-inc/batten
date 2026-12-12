@@ -4606,6 +4606,55 @@ pub(crate) fn committed_config() -> String {
     batten::step::config_view(&text).expect("this repository's batten.toml parses")
 }
 
+/// Every row the lap runs, as `(id, run argv)` (CLOUD-3129): the rows of each
+/// group `[land] groups` names, a `NAME=N` jobs bound read as its NAME. What
+/// the retired `verify` task chain was, read off the config the lap reads.
+#[allow(dead_code, reason = "not every test binary reads the lap")]
+pub(crate) fn lap_rows() -> Vec<(String, Vec<String>)> {
+    let config = committed_config_text();
+    let block: String = config
+        .lines()
+        .skip_while(|line| *line != "[land]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let land: toml::Table = toml::from_str(&block).expect("the `[land]` block parses");
+    let groups: Vec<String> = land
+        .get("groups")
+        .and_then(toml::Value::as_array)
+        .expect("`[land] groups`")
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .map(|entry| entry.split('=').next().unwrap_or(entry).to_owned())
+        .collect();
+    committed_steps()
+        .iter()
+        .filter(|row| {
+            row.get("group")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|group| groups.iter().any(|lap| lap == group))
+        })
+        .map(|row| {
+            let id = row
+                .get("id")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default();
+            let run = row
+                .get("run")
+                .and_then(toml::Value::as_array)
+                .map_or_default(|words| {
+                    words
+                        .iter()
+                        .filter_map(toml::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                });
+            (id.to_owned(), run)
+        })
+        .collect()
+}
+
 /// The committed step table's rows, read whole (CLOUD-2974): a case whose
 /// subject is a row's `run`, `group` or `exclude` reads what [`committed_config`]'s
 /// view strips, so the one other read of the checkout config is here too.
