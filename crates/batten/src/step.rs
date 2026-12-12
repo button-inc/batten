@@ -2903,6 +2903,9 @@ fn failure_body(pass: &str, failure: &Failure, flaky: bool) -> String {
 ///
 /// An I/O error when the answer cannot be written.
 pub fn run_check(step: &str, args: &[String], out: &mut dyn Write) -> Result<ExitCode> {
+    // A CHECK ANSWERS AND NEVER PUBLISHES (CLOUD-2904): draining belongs to the
+    // publish path.
+    crate::land::receipts::answer_only();
     let answer = check(step, args, None, (None, None));
     writeln!(out, "{}", answer.line(step))?;
     Ok(ExitCode::Success)
