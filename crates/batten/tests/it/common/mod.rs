@@ -5357,11 +5357,33 @@ impl GixRepo {
         tree: gix::ObjectId,
         message: &str,
     ) -> gix::ObjectId {
+        self.commit_tree_by(parent, tree, message, None)
+    }
+
+    /// [`Self::commit_tree`] authored by `author` (`Name <email>`), the
+    /// fixture's own identity where `None` — `git commit --author`, in process.
+    pub(crate) fn commit_tree_by(
+        &self,
+        parent: Option<gix::ObjectId>,
+        tree: gix::ObjectId,
+        message: &str,
+        author: Option<&str>,
+    ) -> gix::ObjectId {
+        let author = author.map_or_else(Self::who, |author| {
+            let (name, email) = author
+                .split_once(" <")
+                .expect("an author is `Name <email>`");
+            gix::actor::Signature {
+                name: name.into(),
+                email: email.trim_end_matches('>').into(),
+                time: gix::date::Time::new(1_700_000_000, 0),
+            }
+        });
         self.repo
             .write_object(&gix::objs::Commit {
                 tree,
                 parents: parent.into_iter().collect(),
-                author: Self::who(),
+                author,
                 committer: Self::who(),
                 encoding: None,
                 message: message.into(),

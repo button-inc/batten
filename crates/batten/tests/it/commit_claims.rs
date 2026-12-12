@@ -32,9 +32,9 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use common::{Fixture, git_in, run, stdout, write};
+use common::{Fixture, GixRepo};
 
 /// The two exemptions, shaped as this repository's `batten.toml` declares them.
 const CLAIMS: &str = "[commit.claims]\n\n\
@@ -49,41 +49,72 @@ const CLAIMS: &str = "[commit.claims]\n\n\
 /// An update bot's author identity, in the shape a forge mints for an App.
 const BOT: &str = "renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>";
 
+/// A history built in memory (CLOUD-3129): the verb reads the range from git's
+/// objects, so each commit is written through gix where `add -A` and `commit`
+/// were two processes, and the tree carries every file written so far.
+struct History {
+    dir: PathBuf,
+    repo: GixRepo,
+    files: Vec<(String, String)>,
+    tip: gix::ObjectId,
+}
+
+impl History {
+    /// Write `path` into the next commit's tree, as the worktree edit `add -A`
+    /// would then stage.
+    fn stage(&mut self, path: &str, body: &str) {
+        self.files.retain(|(name, _)| name != path);
+        self.files.push((path.to_owned(), body.to_owned()));
+    }
+
+    /// Write `path`, then commit it with `message`, optionally as `author`.
+    fn commit(&mut self, path: &str, message: &str, author: Option<&str>) -> String {
+        self.stage(path, &format!("{message}\n"));
+        let tree = self.repo.nested(&self.files);
+        self.tip = self
+            .repo
+            .commit_tree_by(Some(self.tip), tree, &format!("{message}\n"), author);
+        self.repo.checkout("main", self.tip);
+        self.tip.to_string()
+    }
+}
+
 /// A repository whose config declares the subject convention, the grammar a
 /// claim is read through — this repository's own rows, never re-typed — and,
-/// when asked, the claims table. Returns the checkout and its base commit.
-fn fixture(name: &str, claims: bool) -> (PathBuf, String) {
+/// when asked, the claims table. Returns the history and its base commit.
+fn fixture(name: &str, claims: bool) -> (History, String) {
     let table = if claims { CLAIMS } else { "" };
-    let dir = Fixture::new(name)
-        .config(&format!(
-            "version = 1\n\n\
-             [commit]\nsubject_pattern = '^(feat|fix|chore|ci)(\\(.+\\))?!?: .+'\n\n\
-             {table}\n{}",
-            common::declared_patterns()
-        ))
-        .file("src/lib.rs", "// base\n")
-        .git()
-        .base_commit()
-        .build();
-    let base = git_in(&dir, &["rev-parse", "HEAD"]);
-    (dir, base)
+    let config = format!(
+        "version = 1\n\n\
+         [commit]\nsubject_pattern = '^(feat|fix|chore|ci)(\\(.+\\))?!?: .+'\n\n\
+         {table}\n{}",
+        common::declared_patterns()
+    );
+    let dir = Fixture::new(name).config(&config).build();
+    let repo = GixRepo::init(&dir);
+    let files = vec![
+        ("batten.toml".to_owned(), config),
+        ("src/lib.rs".to_owned(), "// base\n".to_owned()),
+    ];
+    let tree = repo.nested(&files);
+    let tip = repo.commit_tree(None, tree, "chore: base\n");
+    repo.checkout("main", tip);
+    let base = tip.to_string();
+    (
+        History {
+            dir,
+            repo,
+            files,
+            tip,
+        },
+        base,
+    )
 }
 
-/// Write `path`, then commit it with `message`, optionally as `author`.
-fn commit(dir: &Path, path: &str, message: &str, author: Option<&str>) -> String {
-    write(dir, path, &format!("{message}\n"));
-    git_in(dir, &["add", "-A"]);
-    match author {
-        Some(author) => git_in(dir, &["commit", "-q", "--author", author, "-m", message]),
-        None => git_in(dir, &["commit", "-q", "-m", message]),
-    };
-    git_in(dir, &["rev-parse", "HEAD"])
-}
-
-/// `batten commit check <base>..HEAD`, as (exit code, stdout).
-fn check(dir: &Path, base: &str) -> (Option<i32>, String) {
-    let output = run(dir, &["commit", "check", &format!("{base}..HEAD")]);
-    (output.status.code(), stdout(&output))
+/// `batten commit check <base>..HEAD`, as (exit code, stdout), in process.
+fn check(history: &History, base: &str) -> (Option<i32>, String) {
+    let ran = common::run_in(&history.dir, &["commit", "check", &format!("{base}..HEAD")]);
+    (Some(ran.code), ran.out)
 }
 
 fn short(sha: &str) -> &str {
@@ -92,9 +123,9 @@ fn short(sha: &str) -> &str {
 
 #[test]
 fn every_commit_in_the_range_is_judged_and_only_the_unclaimed_one_is_named() {
-    let (dir, base) = fixture("claims-range", true);
-    let claimed = commit(&dir, "src/a.rs", "feat: a\n\nRefs: CLOUD-1", None);
-    let unclaimed = commit(&dir, "src/b.rs", "fix: b", None);
+    let (mut dir, base) = fixture("claims-range", true);
+    let claimed = dir.commit("src/a.rs", "feat: a\n\nRefs: CLOUD-1", None);
+    let unclaimed = dir.commit("src/b.rs", "fix: b", None);
     let (code, out) = check(&dir, &base);
     assert_eq!(code, Some(2), "{out}");
     assert_eq!(
@@ -107,15 +138,15 @@ fn every_commit_in_the_range_is_judged_and_only_the_unclaimed_one_is_named() {
 
 #[test]
 fn a_refs_trailer_is_a_claim_and_a_bare_subject_is_not() {
-    let (dir, base) = fixture("claims-trailer", true);
-    commit(&dir, "src/a.rs", "feat: a\n\nRefs: CLOUD-7", None);
+    let (mut dir, base) = fixture("claims-trailer", true);
+    dir.commit("src/a.rs", "feat: a\n\nRefs: CLOUD-7", None);
     let (code, out) = check(&dir, &base);
     assert_eq!(code, Some(0), "a Refs trailer claims its row: {out}");
 
     // The subject naming the key is a MENTION, and claiming is stricter than
     // mentioning (CLOUD-338/CLOUD-378): only the message's claim grammar counts.
-    let (dir, base) = fixture("claims-subject-only", true);
-    let mention = commit(&dir, "src/a.rs", "feat: a", None);
+    let (mut dir, base) = fixture("claims-subject-only", true);
+    let mention = dir.commit("src/a.rs", "feat: a", None);
     let (code, out) = check(&dir, &base);
     assert_eq!(code, Some(2), "{out}");
     assert!(out.contains(short(&mention)), "{out}");
@@ -123,9 +154,9 @@ fn a_refs_trailer_is_a_claim_and_a_bare_subject_is_not() {
 
 #[test]
 fn a_version_and_changelog_commit_owes_no_claim() {
-    let (dir, base) = fixture("claims-release", true);
-    write(&dir, "CHANGELOG.md", "## 1.0.0\n");
-    commit(&dir, "Cargo.toml", "chore: release v1.0.0", None);
+    let (mut dir, base) = fixture("claims-release", true);
+    dir.stage("CHANGELOG.md", "## 1.0.0\n");
+    dir.commit("Cargo.toml", "chore: release v1.0.0", None);
     let (code, out) = check(&dir, &base);
     assert_eq!(
         code,
@@ -135,7 +166,7 @@ fn a_version_and_changelog_commit_owes_no_claim() {
 
     // And the exemption is the FILE SET, never the wording: the same subject over
     // code is judged like any other commit.
-    let borrowed = commit(&dir, "src/c.rs", "chore: release v1.0.1", None);
+    let borrowed = dir.commit("src/c.rs", "chore: release v1.0.1", None);
     let (code, out) = check(&dir, &base);
     assert_eq!(code, Some(2), "{out}");
     assert!(out.contains(short(&borrowed)), "{out}");
@@ -143,13 +174,12 @@ fn a_version_and_changelog_commit_owes_no_claim() {
 
 #[test]
 fn an_update_bot_bump_owes_no_claim_and_a_person_touching_the_same_paths_does() {
-    let (dir, base) = fixture("claims-bot", true);
-    commit(&dir, "mise.toml", "ci: bump a tool", Some(BOT));
+    let (mut dir, base) = fixture("claims-bot", true);
+    dir.commit("mise.toml", "ci: bump a tool", Some(BOT));
     let (code, out) = check(&dir, &base);
     assert_eq!(code, Some(0), "the App's manifest bump is exempt: {out}");
 
-    let person = commit(
-        &dir,
+    let person = dir.commit(
         ".github/workflows/ci.yml",
         "ci: a workflow change",
         Some("Someone <someone@example.com>"),
@@ -169,16 +199,16 @@ fn an_update_bot_bump_owes_no_claim_and_a_person_touching_the_same_paths_does() 
 
 #[test]
 fn the_finding_is_a_pointer_and_never_the_subject() {
-    let (dir, base) = fixture("claims-pointer", true);
-    commit(&dir, "src/a.rs", "fix: SECRETLEAK in the subject", None);
+    let (mut dir, base) = fixture("claims-pointer", true);
+    dir.commit("src/a.rs", "fix: SECRETLEAK in the subject", None);
     let (_, out) = check(&dir, &base);
     assert!(!out.contains("SECRETLEAK"), "{out}");
 }
 
 #[test]
 fn a_consumer_declaring_no_claims_table_is_not_asked() {
-    let (dir, base) = fixture("claims-undeclared", false);
-    commit(&dir, "src/a.rs", "fix: b", None);
+    let (mut dir, base) = fixture("claims-undeclared", false);
+    dir.commit("src/a.rs", "fix: b", None);
     let (code, out) = check(&dir, &base);
     assert_eq!(code, Some(0), "subjects only, as before: {out}");
 }

@@ -48,20 +48,16 @@ const NOW: &str = "9000";
 /// The predecessor boot the seeded records belong to.
 const BEFORE: &str = "500";
 
-/// `batten record census <args>` in `repo` under `boot`.
+/// `batten record census <args>` in `repo` under `boot`, IN PROCESS
+/// (CLOUD-3129): the boot is scoped through `reclaim::with_boot_time` where the
+/// spawned run set `BATTEN_BOOT_TIME`.
 fn census(repo: &Path, boot: &str, args: &[&str]) -> (Option<i32>, String, String) {
-    let out = common::batten()
-        .args(["record", "census"])
-        .args(args)
-        .current_dir(repo)
-        .env("BATTEN_BOOT_TIME", boot)
-        .streamed_output()
-        .expect("run the census");
-    (
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    let argv: Vec<&str> = ["record", "census"]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let ran = batten::reclaim::with_boot_time(boot, || common::run_in(repo, &argv));
+    (Some(ran.code), ran.out, ran.err)
 }
 
 /// A clone whose predecessor boot `BEFORE` beat and then wrote `last`: `h` is
@@ -69,7 +65,7 @@ fn census(repo: &Path, boot: &str, args: &[&str]) -> (Option<i32>, String, Strin
 /// stop.
 fn seeded(name: &str, last: &str) -> PathBuf {
     let repo = common::scratch(&format!("reclaim-report-once-{name}"));
-    common::init_repo(&repo);
+    common::GixRepo::init(&repo);
     assert_eq!(census(&repo, BEFORE, &["record-boot"]).0, Some(0));
     assert_eq!(census(&repo, BEFORE, &["note", "h"]).0, Some(0));
     let tail: &[&str] = if last == "x" {
@@ -167,7 +163,7 @@ fn every_reading_is_exit_zero_and_only_the_positive_one_speaks() {
     // stderr at exit 3 (could-not-look), and the session-start form stays
     // silent at exit 0.
     let repo = common::scratch("reclaim-report-once-fresh");
-    common::init_repo(&repo);
+    common::GixRepo::init(&repo);
     assert_eq!(census(&repo, NOW, &["report"]).0, Some(3));
     assert_eq!(session_start(&repo), "");
     // And a malformed boot time is could-not-look, which is still silent.
