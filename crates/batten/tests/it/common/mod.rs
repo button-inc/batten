@@ -3686,57 +3686,18 @@ pub(crate) fn committed_patterns() -> Vec<batten::pattern::NamedPattern> {
 }
 
 fn parse_committed_patterns() -> Vec<batten::pattern::NamedPattern> {
-    let text = std::fs::read_to_string(at_root("batten.toml")).expect("batten.toml is committed");
-    // ONLY THE `[[pattern]]` BLOCKS ARE PARSED (CLOUD-2904): each from its header
-    // to the next table header at column 0. The whole 23,000-line document was
-    // 47% of a warm policy case, every case, for 179 rows. The count assertion
-    // below holds the cut to one row per header, so a block cut short or run on
-    // fails here rather than dropping a pattern.
-    let mut blocks = String::new();
-    let mut headers = 0_usize;
-    let mut inside = false;
-    for line in text.lines() {
-        if line.starts_with('[') {
-            inside = line.trim_end() == "[[pattern]]";
-            headers += usize::from(inside);
-        }
-        if inside {
-            blocks.push_str(line);
-            blocks.push('\n');
-        }
-    }
-    // `Table` rather than `Value`: this crate's `toml` parses a bare `Value` as a
-    // single VALUE, so a whole document comes back as "unexpected content,
-    // expected nothing" — measured, and it reddened every case in the tier at
-    // once with a message about the config rather than about the parse.
-    let config: toml::Table = blocks
-        .parse()
-        .expect("the committed [[pattern]] rows parse");
-    let declared = config
-        .get("pattern")
-        .and_then(toml::Value::as_array)
-        .map_or(0, Vec::len);
-    assert_eq!(
-        declared, headers,
-        "every `[[pattern]]` header is one parsed row; a block was cut wrong"
-    );
-    let rows = config
-        .get("pattern")
-        .and_then(toml::Value::as_array)
-        .expect("the committed config declares [[pattern]] rows");
-    let patterns: Vec<batten::pattern::NamedPattern> = rows
+    // THE BUILD SCRIPT PARSED THEM (CLOUD-2697): `build.rs` reads the whole
+    // committed config with a full TOML parser once per build and writes its
+    // `[[pattern]]` rows as a table into `OUT_DIR`, which cargo sets for every
+    // target of this package. Reading and cutting 23,000 lines here cost each
+    // case ~4.5 ms, half of the 10 ms trophy budget, for bytes that cannot
+    // change during a run.
+    const ROWS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/committed_patterns.rs"));
+    let patterns: Vec<batten::pattern::NamedPattern> = ROWS
         .iter()
-        .map(|row| batten::pattern::NamedPattern {
-            id: row
-                .get("id")
-                .and_then(toml::Value::as_str)
-                .expect("every [[pattern]] row carries an id")
-                .to_owned(),
-            regex: row
-                .get("regex")
-                .and_then(toml::Value::as_str)
-                .expect("every [[pattern]] row carries a regex")
-                .to_owned(),
+        .map(|(id, regex)| batten::pattern::NamedPattern {
+            id: (*id).to_owned(),
+            regex: (*regex).to_owned(),
         })
         .collect();
     assert!(
