@@ -254,12 +254,64 @@ stage(program) if {
 
 receipted(program) if program.receipted == true
 
-# batten's verbs are tabled, so its verb and nested verb are its identity.
+# batten's verbs are tabled, so its verb and nested verb are its identity —
+# with the gates it narrows to (CLOUD-2904). `batten mutate sweep --gate g`
+# sweeps one gate of the enforced set and answers a narrower question than the
+# step's whole sweep, so it is selection, never that stage run twice.
 same_stage(program, step) if {
 	program.name == "batten"
 	step.name == "batten"
 	program.subcommand == step.subcommand
 	program.nested == step.nested
+	gates(program) == gates(step)
+}
+
+# The `--gate` values a batten program names, spelled apart or joined.
+gates(program) := {program.arguments[at + 1] |
+	some at, word in program.arguments
+	word == "--gate"
+	at + 1 < count(program.arguments)
+} | {substring(word, 7, -1) |
+	some word in program.arguments
+	startswith(word, "--gate=")
+}
+
+test_a_single_gate_sweep_is_selection_not_the_step if {
+	count(violation) == 0 with input as {"call": {
+		"command": "batten mutate sweep --gate tracker-hygiene",
+		"segments": [],
+		"programs": [{"program": "batten", "name": "batten", "arguments": ["mutate", "sweep", "--gate", "tracker-hygiene"], "subcommand": "mutate", "nested": "sweep", "global-options": [], "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "batten", "name": "batten", "arguments": ["mutate", "sweep"], "subcommand": "mutate", "nested": "sweep", "global-options": [], "via": "step run", "receipted": true, "task": "mutant-sweep", "mediated": true}],
+	}}
+}
+
+test_the_whole_sweep_by_hand_is_still_the_step if {
+	some v in violation with input as {"call": {
+		"command": "batten mutate sweep",
+		"segments": [],
+		"programs": [{"program": "batten", "name": "batten", "arguments": ["mutate", "sweep"], "subcommand": "mutate", "nested": "sweep", "global-options": [], "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "batten", "name": "batten", "arguments": ["mutate", "sweep"], "subcommand": "mutate", "nested": "sweep", "global-options": [], "via": "step run", "receipted": true, "task": "mutant-sweep", "mediated": true}],
+	}}
+	v.subjects == [{"artifact": "batten"}, {"artifact": "batten step run mutant-sweep"}]
+}
+
+# A NEXTEST VERB IS PART OF ITS IDENTITY (CLOUD-2904): `cargo nextest list`
+# runs no test, so it is never the step that `cargo nextest run` receipts.
+nextest_verb_differs(program, step) if {
+	program.subcommand == "nextest"
+	program.nested != step.nested
+}
+
+test_a_nextest_list_is_not_the_suite_step if {
+	count(violation) == 0 with input as {"call": {
+		"command": "cargo nextest list --workspace",
+		"segments": [],
+		"programs": [{"program": "cargo", "name": "cargo", "arguments": ["nextest", "list", "--workspace"], "subcommand": "nextest", "nested": "list", "global-options": [], "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "cargo", "name": "cargo", "arguments": ["nextest", "run", "--workspace"], "subcommand": "nextest", "nested": "run", "global-options": [], "via": "step run", "receipted": true, "task": "test:cargo", "mediated": true}],
+	}}
 }
 
 # ANY OTHER PROGRAM IS ITS VERB AND WHAT IT BUILDS FOR. Cargo identifies a unit
@@ -275,6 +327,7 @@ same_stage(program, step) if {
 	program.subcommand == step.subcommand
 	selected(program) == selected(step)
 	not rewrites_what_it_checks(program, step)
+	not nextest_verb_differs(program, step)
 }
 
 # A FIXER IS NOT ITS OWN CHECK (6 Dec, three refusals of a write-mode
