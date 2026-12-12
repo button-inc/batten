@@ -161,8 +161,9 @@ fn the_in_process_verb_decides_what_the_spawned_hook_decides() {
     ] {
         assert_eq!(
             documents(&payload),
-            // PROCESS-BOUNDARY: the subject is the spawned hook's environment
-            // against the in-process verb's, so one side must be the process.
+            // The subject is the spawned hook's environment against the
+            // in-process verb's, so one side must be the process.
+            // PROCESS-BOUNDARY: the spawned hook's environment is the subject.
             documents_from(&mut common::batten(), &payload),
             "{payload}"
         );
