@@ -1266,7 +1266,7 @@
       "description": "What a [`Rule::max`] ceiling counts over its declared projection (CLOUD-925).\n\nTwo units rather than one, because `fanout-guard`'s two conjuncts measure the\nsame bytes and differ in the *subject* of the cap: the prompt's own size, and\nhow many tracked artifacts it names. A single unit would have forced one of\nthem into a second rule kind.\n\n**The unit cannot be inferred from the projection**, which is why this is a\ncolumn rather than a derivation: one prompt has both a token count and a\nmanifest count, and a row has to say which one it is about.",
       "oneOf": [
         {
-          "description": "Estimated tokens over the projection, via [`crate::budget::estimate_tokens`].\n\n**The same estimator the file-set budget uses**, not a second one: CLOUD-925\n§1 requires one authority for what a ceiling is, so a per-call cap must not\narrive with its own arithmetic. `free` — the bytes are already decoded.",
+          "description": "Estimated tokens over the projection, via [`crate::token_estimate::estimate_tokens`].\n\n**The same estimator the file-set budget uses**, not a second one: CLOUD-925\n§1 requires one authority for what a ceiling is, so a per-call cap must not\narrive with its own arithmetic. `free` — the bytes are already decoded.",
           "type": "string",
           "const": "tokens"
         },
