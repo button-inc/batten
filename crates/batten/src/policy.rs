@@ -9454,6 +9454,49 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         );
     }
 
+    /// The `input.call` read set names each key a module reads, by either
+    /// spelling, and is `Opaque` wherever a read cannot be named (CLOUD-2904).
+    /// Fails by: an aliased or variable-indexed read answered as a known set
+    /// that leaves the key out, so the call document omits a key the module
+    /// reads and the module decides over it undefined.
+    #[test]
+    fn a_bundles_call_read_set_is_complete_or_opaque() {
+        let known = bundle_of(
+            "row",
+            &[(
+                "policy/a.rego",
+                "package batten.a\n\
+                 deny contains \"d\" if { input.call.operation == \"write\" }\n\
+                 deny contains \"e\" if { some p in input.call[\"step-programs\"]; p == \"x\" }\n",
+            )],
+        );
+        assert_eq!(
+            known.call_reads(),
+            Reads::Known(BTreeSet::from([
+                String::from("operation"),
+                String::from("step-programs"),
+            ]))
+        );
+        for (name, body) in [
+            (
+                "alias",
+                "deny contains \"d\" if { c := input.call; c[\"step-programs\"] }\n",
+            ),
+            (
+                "variable",
+                "deny contains \"d\" if { some k; input.call[k] == \"x\" }\n",
+            ),
+            (
+                "bare",
+                "deny contains \"d\" if { i := input; i.call.programs }\n",
+            ),
+        ] {
+            let source = format!("package batten.a\n{body}");
+            let opaque = bundle_of("row", &[("policy/a.rego", &source)]);
+            assert_eq!(opaque.call_reads(), Reads::Opaque, "{name}");
+        }
+    }
+
     /// Fails by: the input paths the parity gate hollows answered as a fixed
     /// path rather than those the non-test rules read.
     #[test]
