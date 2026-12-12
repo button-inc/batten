@@ -49,6 +49,11 @@ impl Map {
         // Stable, so a repeated key keeps serde_json's last-insert-wins by
         // keeping only the last of each run.
         entries.sort_by(|a, b| a.0.cmp(&b.0));
+        // A repeated key is the rare case (an AST object never has one), so
+        // the sorted vector is the map unless two neighbours share a key.
+        if !entries.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Self(entries);
+        }
         let mut deduped: Vec<(Cow<'static, str>, Node)> = Vec::with_capacity(entries.len());
         for entry in entries {
             match deduped.last_mut() {
