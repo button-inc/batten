@@ -5854,6 +5854,56 @@ mod tests {
         );
     }
 
+    /// EACH PASSED CASE RUNS ONCE PER BINARY, AND A RED REPLAYS (CLOUD-2850,
+    /// operator ruling 8 Dec): the wrapper runs a case its journal holds no
+    /// answer for, keeps a pass or its own red under the binary's target, and
+    /// answers either again without running.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case ran a journaled step three times over
+    /// a toy crate, 2.0 s. Here each "binary" is a script counting its runs;
+    /// that a moved non-Rust input moves the journal is [`run_key`]'s
+    /// (`a_rust_edit_moves_the_run_key_and_nothing_else_of_the_tree_does`).
+    ///
+    /// Fails by: a passed case run again (the journal unread or unwritten), a
+    /// red run again or answered green, or a failure kept as a pass.
+    #[test]
+    fn each_passed_case_runs_once_and_a_red_replays() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let base = crate::fixture_root::fixture_root("test-run-once");
+        let journal = base.join(BIN).join("journal");
+        std::fs::create_dir_all(&journal).unwrap();
+        let count = base.join("count");
+        let script = |name: &str, code: u8| {
+            let bin = base.join(name);
+            std::fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh\necho {name} >> '{}'\nexit {code}\n",
+                    count.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bin.to_string_lossy().into_owned()
+        };
+        let run = |program: &str| {
+            let mut args = vec![journal.to_string_lossy().into_owned()];
+            args.extend([program, "--exact", "tests::a"].map(String::from));
+            case(&args).unwrap()
+        };
+        let runs = || {
+            std::fs::read_to_string(&count)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let (passing, failing) = (script("pass-00", 0), script("fail-00", 3));
+        assert_eq!((run(&passing), runs()), (0, 1), "a first run runs it");
+        assert_eq!((run(&passing), runs()), (0, 1), "a pass runs once");
+        assert_eq!((run(&failing), runs()), (3, 2), "a failure runs");
+        assert_eq!((run(&failing), runs()), (3, 2), "and replays its red");
+    }
+
     #[test]
     fn only_a_stage_of_the_lap_seeds_inline() {
         assert!(
