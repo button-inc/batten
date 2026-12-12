@@ -9793,7 +9793,7 @@ pub fn permission_subject(envelope: &Envelope) -> String {
 // leave a reader assembling the answer from two places. The per-fact arms are
 // the correspondence property `no_hook_fact_is_left_unprojected` asserts.
 fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde_json::Error> {
-    call_document_wanting(envelope, facts, &CallWants::All)
+    call_document_wanting(envelope, facts, &CallWants::ALL)
 }
 
 /// [`call_document`], building only the costly keys `wants` names.
@@ -9807,7 +9807,9 @@ fn call_document_wanting(
     wants: &CallWants,
 ) -> Result<String, serde_json::Error> {
     let mut projected_facts = serde_json::Map::new();
-    for fact in crate::facts::Fact::ALL {
+    // ONLY THE FACTS SOME READER READS (CLOUD-2904): a fact no module names is
+    // left off the document, as an unread call key is.
+    for fact in &wants.facts() {
         // EXHAUSTIVE, NO WILDCARD ARM. `None` means "the model does not make
         // this resolvable on the hook surface", and `no_hook_fact_is_left_
         // unprojected` asserts that reading against `Class` in both directions.
@@ -10505,42 +10507,71 @@ fn call_document_wanting(
     serde_json::to_string(&document)
 }
 
-/// Which costly `input.call` keys a document builds (CLOUD-2904).
+/// Which costly `input.call` keys, and which `input.facts`, a document builds
+/// (CLOUD-2904).
 ///
 /// `programs`, `task-programs` and `step-programs` were a warm one-module
 /// decision's largest cost — `step_programs` 4.51M and `reach_into` 4.22M of
-/// 14.3M Ir — built for every call whether a module read them or not. Every
-/// other key is cheap and always built.
+/// 14.3M Ir — built for every call whether a module read them or not; and
+/// every fact was projected the same way (`rules/rust.md`'s eager-projection
+/// row). Every other call key is cheap and always built. `None` for either
+/// half is a read set that could not be named, and builds all of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CallWants {
-    /// Every key: a reader whose read set is unknown, or no reader named.
-    All,
-    /// Only these of the costly keys.
-    Only(std::collections::BTreeSet<String>),
+pub struct CallWants {
+    call: Option<std::collections::BTreeSet<String>>,
+    facts: Option<std::collections::BTreeSet<String>>,
 }
 
 impl CallWants {
-    /// The union of what `bundles` read: [`CallWants::All`] when any one's
-    /// read set is [`crate::policy::Reads::Opaque`].
+    /// Every costly key and every fact: no reader named.
+    pub const ALL: Self = Self {
+        call: None,
+        facts: None,
+    };
+
+    /// The union of what `bundles` read, each half `None` when any bundle's
+    /// read of it is [`crate::policy::Reads::Opaque`].
     #[must_use]
     pub fn of<'a>(bundles: impl IntoIterator<Item = &'a crate::policy::Bundle>) -> Self {
-        let mut keys = std::collections::BTreeSet::new();
+        let mut call = Some(std::collections::BTreeSet::new());
+        let mut facts = Some(std::collections::BTreeSet::new());
         for bundle in bundles {
-            match bundle.call_reads() {
-                crate::policy::Reads::Known(read) => keys.extend(read),
-                crate::policy::Reads::Opaque => return Self::All,
-            }
+            union(&mut call, bundle.call_reads());
+            union(&mut facts, bundle.fact_reads());
         }
-        Self::Only(keys)
+        Self { call, facts }
     }
 
-    /// Whether the document builds `key`.
+    /// Whether the document builds the costly call key `key`.
     #[must_use]
     pub fn reads(&self, key: &str) -> bool {
-        match self {
-            Self::All => true,
-            Self::Only(keys) => keys.contains(key),
+        self.call.as_ref().is_none_or(|keys| keys.contains(key))
+    }
+
+    /// The facts the document projects, in the model's order.
+    #[must_use]
+    pub fn facts(&self) -> Vec<crate::facts::Fact> {
+        crate::facts::Fact::ALL
+            .iter()
+            .copied()
+            .filter(|fact| {
+                self.facts
+                    .as_ref()
+                    .is_none_or(|keys| keys.contains(fact.as_str()))
+            })
+            .collect()
+    }
+}
+
+/// Fold one bundle's read of a document half into the union so far.
+fn union(into: &mut Option<std::collections::BTreeSet<String>>, read: crate::policy::Reads) {
+    match read {
+        crate::policy::Reads::Known(keys) => {
+            if let Some(held) = into {
+                held.extend(keys);
+            }
         }
+        crate::policy::Reads::Opaque => *into = None,
     }
 }
 

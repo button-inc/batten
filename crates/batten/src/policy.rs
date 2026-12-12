@@ -666,9 +666,30 @@ impl Bundle {
                 Reads::Known(keys.iter().cloned().collect())
             });
         }
+        self.described_reads_under("call")
+    }
+
+    /// Every `input.facts` key this bundle's modules read, or
+    /// [`Reads::Opaque`] (CLOUD-2904): [`Self::call_reads`] for the facts
+    /// object, so the document projects a fact only for a bundle that reads it.
+    #[must_use]
+    pub fn fact_reads(&self) -> Reads {
+        if let Evaluator::Compiled(compiled, None) = &self.evaluator {
+            return compiled.fact_reads.as_ref().map_or(Reads::Opaque, |keys| {
+                Reads::Known(keys.iter().cloned().collect())
+            });
+        }
+        self.described_reads_under("facts")
+    }
+
+    /// The first segment under `input.<head>` of every non-test read, or
+    /// [`Reads::Opaque`] for a read that names none: no reading, a bare
+    /// `input`, or a bare `input.<head>` (an alias or a variable index).
+    fn described_reads_under(&self, head: &str) -> Reads {
         let Some(described) = self.described() else {
             return Reads::Opaque;
         };
+        let prefix = format!("{head}.");
         let mut keys = BTreeSet::new();
         for module in described {
             for rule in module
@@ -677,10 +698,10 @@ impl Bundle {
                 .filter(|rule| !rule.name.starts_with("test_"))
             {
                 for path in &rule.input_paths {
-                    if path.is_empty() || path == "call" {
+                    if path.is_empty() || path == head {
                         return Reads::Opaque;
                     }
-                    if let Some(rest) = path.strip_prefix("call.") {
+                    if let Some(rest) = path.strip_prefix(&prefix) {
                         let key = rest.split('.').next().unwrap_or(rest);
                         keys.insert(key.to_owned());
                     }
@@ -2803,6 +2824,8 @@ pub(crate) struct Compiled {
     /// `None` is [`Reads::Opaque`] (CLOUD-2904), taken when the entry is written
     /// for `reads`' reason.
     call_reads: Option<Vec<String>>,
+    /// The `input.facts` read set, as `call_reads` (CLOUD-2904).
+    fact_reads: Option<Vec<String>>,
     /// Read from the `.rvm` entry rather than compiled by this process.
     cached: bool,
 }
@@ -3567,6 +3590,9 @@ struct CacheHeader {
     /// [`Reads::Opaque`], so an entry written before it builds every key.
     #[serde(default)]
     call_reads: Option<Vec<String>>,
+    /// The `input.facts` read set, as `call_reads` (CLOUD-2904).
+    #[serde(default)]
+    fact_reads: Option<Vec<String>>,
 }
 
 /// The cache format; a change to [`CacheHeader`] or to how bytecode is written
@@ -3753,6 +3779,7 @@ fn read_program(path: &Path, key: &str, data: &str) -> Option<(CacheHeader, Comp
         facts: header.facts.clone(),
         reads: header.reads.clone(),
         call_reads: header.call_reads.clone(),
+        fact_reads: header.fact_reads.clone(),
         cached: true,
     };
     Some((header, compiled))
@@ -3930,6 +3957,10 @@ fn remember_reads(path: &Path, key: &str, bundle: &Bundle) {
             Reads::Known(keys) => Some(keys.into_iter().collect()),
             Reads::Opaque => None,
         },
+        fact_reads: match bundle.fact_reads() {
+            Reads::Known(keys) => Some(keys.into_iter().collect()),
+            Reads::Opaque => None,
+        },
     };
     let Ok(mut bytes) = serde_json::to_vec(&header) else {
         return;
@@ -3948,6 +3979,7 @@ fn write_cached(path: &Path, key: &str, bundle: &Bundle, compiled: &Compiled) {
         facts: compiled.facts.clone(),
         reads: compiled.reads.clone(),
         call_reads: compiled.call_reads.clone(),
+        fact_reads: compiled.fact_reads.clone(),
     };
     let (Ok(mut bytes), Ok(program)) = (
         serde_json::to_vec(&header),
@@ -4114,6 +4146,10 @@ impl Compiled {
                 Reads::Opaque => None,
             },
             call_reads: match bundle.call_reads() {
+                Reads::Known(keys) => Some(keys.into_iter().collect()),
+                Reads::Opaque => None,
+            },
+            fact_reads: match bundle.fact_reads() {
                 Reads::Known(keys) => Some(keys.into_iter().collect()),
                 Reads::Opaque => None,
             },
@@ -10259,6 +10295,7 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
             facts: Vec::new(),
             reads: Some(vec![String::from("sentinel")]),
             call_reads: None,
+            fact_reads: None,
         };
         let mut bytes = serde_json::to_vec(&header).unwrap();
         bytes.push(b'\n');
