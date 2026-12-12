@@ -338,6 +338,20 @@ impl Entry {
         &self.followed
     }
 
+    /// The entry an in-process caller runs a verb through: this build, no
+    /// pinned engine to hand to and no hook-call open scope — what [`enter`]
+    /// answers where the pin names this build (CLOUD-3129). A library caller
+    /// that is not a hook has nothing to follow.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn in_process() -> Self {
+        Self {
+            pinned: None,
+            opens: None,
+            followed: cli::Followed::decided(),
+        }
+    }
+
     /// When this build refused the argv — an argument, a subcommand, `--help`
     /// or `--version` it answers itself — and a pinned engine is pending, run
     /// that engine over the same argv and take its code.

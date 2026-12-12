@@ -5622,6 +5622,7 @@ pub(crate) fn rows_repo(name: &str, config: &str, branch: &str, files: &[(&str, 
 
 /// What an in-process verb said: its exit and both channels (CLOUD-3129), the
 /// answer a spawned binary's [`std::process::Output`] carried.
+#[derive(Debug)]
 pub(crate) struct Ran {
     pub(crate) code: i32,
     pub(crate) out: String,
@@ -5656,6 +5657,10 @@ impl Ran {
 pub(crate) trait Said {
     fn exit(&self) -> i32;
     fn channels(&self) -> (String, String);
+    /// The exit as `Output::status.code()` answers it.
+    fn exit_code(&self) -> Option<i32> {
+        Some(self.exit())
+    }
 }
 
 impl Said for Output {
@@ -5676,4 +5681,33 @@ impl Said for Ran {
     fn channels(&self) -> (String, String) {
         (self.out.clone(), self.err.clone())
     }
+}
+
+/// `batten <args>` in `dir`, IN PROCESS (CLOUD-3129): parsed as the binary
+/// parses and dispatched through `batten::run` with [`batten::Entry::in_process`],
+/// so a case pays no process. A refused parse is the usage error (exit 1),
+/// as `real_main` maps it.
+///
+/// UNLIKE [`run`], it reads THIS process's environment: a case whose verb reads
+/// a variable the spawned helpers scrub ([`case_scrubbed`]) stays on [`run`].
+pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
+    let argv: Vec<std::ffi::OsString> = std::iter::once("batten")
+        .chain(args.iter().copied())
+        .map(std::ffi::OsString::from)
+        .collect();
+    let entry = batten::Entry::in_process();
+    let cli = match batten::cli::try_parse(entry.followed(), &argv) {
+        Ok(cli) => cli,
+        Err(refused) => {
+            return Ran {
+                code: batten::exit::ExitCode::Usage.code(),
+                out: String::new(),
+                err: refused.to_string(),
+            };
+        }
+    };
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let answered = batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err);
+    Ran::of(answered, &out, &err)
 }
