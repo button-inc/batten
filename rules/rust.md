@@ -84,6 +84,30 @@ answers which class of whole-tree question is `rules/scanning.md`. The
 same applies to reading a deny message that
 points at somebody else's remedy (CLOUD-437).
 
+## Governing principles: lazy evaluation everywhere, async stream processing
+
+**The owner's ruling (2026-12-12), and it outranks every "stays" verdict below.**
+Two principles govern the engine:
+
+- **Lazy evaluation everywhere.** Nothing is computed until something reads it,
+  and nothing is computed twice in one call. A fact, a projection, a render or
+  a parse is acquired on first read and shared through the call. No
+  per-thread content cache stands in for passing the one value down.
+- **100% async stream processing.** Input is consumed as a stream, not read
+  whole. Concurrency is async tasks, not a thread per pipe.
+
+The table below records CLOUD-747's older verdicts: "threads stay, async confined
+to the network row" because "nothing measured asks otherwise". **Those verdicts
+are superseded.** Each row there now owes its conversion. A "stays" verdict
+needs a measured reason the principle cannot hold. "Nothing asks otherwise" is
+no longer a reason. **Measured violations at `90cfa3e69` (CLOUD-2904):** eager
+all-facts projection at `hook.rs:9800` and `rules.rs:5655`; eager fact
+acquisition in `Facts`; `program_reach` recomputed five times per call; 627
+whole-file reads in 103 files, with CLOUD-1525's `disallowed-methods` ban never
+landed; `async fn` in 5 files. **The gate is owed** (AGENTS.md rule 2) and is
+not yet built. Until it is, a groom checks each row against these principles
+(`skills/groom/SKILL.md`, check 8).
+
 ## Concurrency posture — one authority, a verdict per row
 
 CLOUD-747. This stance was re-derived independently in five places, each with its

@@ -72,6 +72,15 @@ Then the decision checks, which are about the row against itself:
 7. **Prescription vs acceptance.** Does doing exactly what the row prescribes
    satisfy the row's own §2 and §7? Where they disagree, the acceptance is the
    spec (`mem:workflow/board-states`).
+8. **Principles.** Is the decided mechanism lazy and streaming, as
+   `rules/rust.md` "Governing principles" requires? Look for anything computed
+   before something reads it, computed twice in one call, read whole, cached per
+   thread in place of passing a value down, or run on a thread per pipe instead
+   of an async task. A mechanism that breaks a principle is redesigned in the
+   row, or the row states the measured reason the principle cannot hold. "Cheap
+   enough" or "nothing asks otherwise" doesn't count as a reason. CLOUD-834
+   blessed eager projection as "measured free", and CLOUD-2904 later measured
+   it at 49% of a decision's instructions.
 
 Fix everything you can evidence, directly in the row: Backlog and Todo bodies
 are specs, and correcting them in place is what grooming is.
