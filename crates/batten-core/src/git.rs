@@ -1393,9 +1393,23 @@ pub fn open_scope() -> OpenScope {
         *opens = Some(Opens::default());
         true
     });
+    if owner == Some(true) {
+        SCOPE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     OpenScope {
         owner: owner.unwrap_or(false),
     }
+}
+
+/// Bumped each time [`open_scope`] opens a new call scope (CLOUD-2904).
+static SCOPE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The current call scope's number, or `None` outside one (CLOUD-2904): what a
+/// per-call memo outside this crate keys on, so an answer remembered in one
+/// hook call is never served to the next.
+#[must_use]
+pub fn scope_epoch() -> Option<u64> {
+    with_opens(|_| SCOPE_EPOCH.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// `with` over the memo's cell, or `None` during thread teardown or while it is
