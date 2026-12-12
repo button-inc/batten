@@ -94,43 +94,49 @@ const VENDORED: &str = ".claude/skills";
 /// an argument, `receipt invent` is a noun plus a subcommand that does not exist,
 /// and the two are the same shape until you know which parent is which.
 fn declared_commands() -> (BTreeSet<String>, BTreeSet<String>) {
-    // IN-PROCESS (CLOUD-2904): the same `spec::document` over the same
-    // `surface::command()` that `batten spec --format json` renders, without
-    // spawning the binary to read it back.
-    let described = batten::spec::document(&batten::surface::command());
-    let json = batten::spec::to_json(&described).expect("the spec renders as JSON");
-    let spec: serde_json::Value = serde_json::from_str(&json).expect("`batten spec` is JSON");
+    // THE TREE WALKED DIRECTLY (CLOUD-2904): the same paths `batten spec`
+    // prints, without rendering the spec to JSON and parsing it back. The root
+    // is `batten`; below it a path is the space-joined names, as
+    // `spec::describe` spells them.
+    let root = batten::surface::command();
     let mut paths = BTreeSet::new();
     let mut parents = BTreeSet::new();
-    collect_commands(&spec, &mut paths, &mut parents);
+    let name = root.get_name().to_owned();
+    if root.get_subcommands().next().is_some() {
+        parents.insert(name.clone());
+    }
+    paths.insert(name);
+    for sub in root.get_subcommands() {
+        collect_commands(sub, "", &mut paths, &mut parents);
+    }
     (paths, parents)
 }
 
 fn collect_commands(
-    node: &serde_json::Value,
+    node: &clap::Command,
+    prefix: &str,
     paths: &mut BTreeSet<String>,
     parents: &mut BTreeSet<String>,
 ) {
-    let children = node
-        .get("subcommands")
-        .and_then(serde_json::Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    if let Some(path) = node.get("path").and_then(serde_json::Value::as_str) {
-        paths.insert(path.to_owned());
-        if !children.is_empty() {
-            parents.insert(path.to_owned());
-        }
+    let path = if prefix.is_empty() {
+        node.get_name().to_owned()
+    } else {
+        format!("{prefix} {}", node.get_name())
+    };
+    if node.get_subcommands().next().is_some() {
+        parents.insert(path.clone());
     }
-    for child in children {
-        collect_commands(child, paths, parents);
+    for child in node.get_subcommands() {
+        collect_commands(child, &path, paths, parents);
     }
+    paths.insert(path);
 }
 
 /// The exit table as the binary renders it: `  <code>  <meaning>`.
 fn exit_table() -> Vec<(String, String)> {
-    // IN-PROCESS (CLOUD-2904): `--help` is clap's long help over
-    // `surface::command()`, whose `after_help` carries this table.
-    let help = batten::surface::command().render_long_help().to_string();
+    // THE TABLE ITSELF (CLOUD-2904): `--help` renders `exit::table()` verbatim
+    // under "Exit codes:", so reading it needs no help render and no tree.
+    let help = batten::exit::table();
     help.lines()
         .filter_map(|line| line.strip_prefix("  "))
         .filter_map(|rest| {
