@@ -3308,6 +3308,11 @@ pub fn verify_raced(
         drop(tx);
         rx.recv().ok()
     });
+    // NO RACE'S CANCEL OUTLIVES IT (CLOUD-2904): a tombstone left by a cancel
+    // that beat this gate's spawn, and that no gate then honoured, must not
+    // reap the next gate this process runs. A crash ends the pid it is keyed
+    // by, so only a race that returns can leave one, and this clears it.
+    crate::exec::clear_cancel(&owner);
 
     settle_race(
         &Settle {

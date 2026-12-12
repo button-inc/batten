@@ -644,7 +644,7 @@ pub(crate) fn escalate_group(pgid: &str) -> bool {
 /// Returns whether anything was still there to signal, which is a pointer-only
 /// answer (non-negotiable rule 4): a boolean, never what was running.
 #[must_use]
-pub(crate) fn cancel_owned_group(repo_root: &Path) -> bool {
+pub fn cancel_owned_group(repo_root: &Path) -> bool {
     let Ok(dir) = crate::state::repo_state_dir(&crate::git::state_checkout(repo_root)) else {
         return false;
     };
@@ -654,13 +654,44 @@ pub(crate) fn cancel_owned_group(repo_root: &Path) -> bool {
     // ABSENT IS THE COMMON CASE AND IT IS NOT A FAILURE: a gate run without the
     // grouping opt-in records no note, so there is no group to cancel and the
     // watcher simply loses whatever it was racing.
+    //
+    // A CANCEL THAT BEATS THE SPAWN IS KEPT (CLOUD-2904): an arm that wins
+    // before the gate has registered its group would otherwise cancel nothing,
+    // and the gate, spawned a moment later, ran to its own end — measured, a
+    // twelve-second wedge under a loaded suite. The tombstone is read by the
+    // registration ([`GroupRecord::write`]), which reaps its own group at once.
     let Ok(body) = crate::fsio::read_to_string(&path) else {
+        // The `exec` directory exists only once some group was recorded here.
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(cancelled_marker(&path), "");
         return false;
     };
     let pgid = body.trim();
     let asked = terminate_group(pgid);
     let survived = escalate_group(pgid);
     asked || survived
+}
+
+/// The tombstone beside a group note `record` that a cancel finding no group
+/// leaves, for the registration that follows to honour.
+fn cancelled_marker(record: &Path) -> std::path::PathBuf {
+    let mut name = record.file_name().unwrap_or_default().to_os_string();
+    name.push(".cancelled");
+    record.with_file_name(name)
+}
+
+/// Clear this process's cancel tombstone for `repo_root` (CLOUD-2904): a race
+/// over before its gate spawned must not cancel the next gate this process
+/// runs. [`cancel_owned_group`] leaves it; a race's start and end clear it.
+pub(crate) fn clear_cancel(repo_root: &Path) {
+    if let Ok(dir) = crate::state::repo_state_dir(&crate::git::state_checkout(repo_root)) {
+        let record = dir
+            .join("exec")
+            .join(format!("group.{}", std::process::id()));
+        let _ = std::fs::remove_file(cancelled_marker(&record));
+    }
 }
 
 /// A recorded `pgid` as a group this process may signal.
@@ -1351,6 +1382,13 @@ impl GroupRecord {
         // fsync before every owned child could start.
         crate::durable::replace_as(&path, format!("{pgid}\n"), crate::durable::Persist::Atomic)
             .context("record the owned process group")?;
+        // CANCELLED BEFORE IT WAS REGISTERED: reap the group now, as the cancel
+        // would have ([`cancel_owned_group`]).
+        if std::fs::remove_file(cancelled_marker(&path)).is_ok() {
+            let pgid = pgid.to_string();
+            let _ = terminate_group(&pgid);
+            let _ = escalate_group(&pgid);
+        }
         Ok(Self { path: Some(path) })
     }
 

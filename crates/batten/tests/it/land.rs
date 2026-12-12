@@ -929,6 +929,43 @@ fn land_verify_beating(
     (output.status.code().expect("exit code"), stdout(&output))
 }
 
+/// **A CANCEL THAT BEATS THE GATE'S SPAWN STILL STOPS IT** (CLOUD-2904). An
+/// arm that wins before the gate has registered its group found nothing to
+/// cancel, and the gate, spawned a moment later, ran to its own end: measured,
+/// `a_still_gate_is_cancelled_and_its_group_reclaimed_in_process` ran its
+/// twelve-second wedge out under a loaded suite. The cancel now leaves a
+/// tombstone the registration honours, so the gate is reaped as it starts.
+///
+/// Fails by: the early cancel dropped, so the gate exits 0 and reads clean.
+#[test]
+fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
+    let repo = repo("land-cancel-before-spawn");
+    let branch = branch_of(&repo);
+    assert!(
+        !batten::exec::cancel_owned_group(&repo),
+        "the premise: no gate is registered yet, so nothing is there to signal"
+    );
+    let gate = vec![
+        String::from("sh"),
+        String::from("-c"),
+        String::from("sleep 5; exit 0"),
+    ];
+    let verified = batten::land::verify(
+        &repo,
+        &branch,
+        &gate,
+        &[],
+        &[],
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("the gate ran");
+    assert!(
+        matches!(verified, batten::land::Verified::Refused { .. }),
+        "the gate is reaped as it registers, never read clean: {verified:?}"
+    );
+}
+
 /// **A gate whose progress stands still is cancelled and reclaimed, in
 /// process** (CLOUD-2369, CLOUD-2904), at a 5 ms beat the binary's
 /// whole-second `LAND_LOCK_HEARTBEAT` cannot express: `verify_raced` answers
