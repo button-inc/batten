@@ -1,6 +1,7 @@
 #MUTANT-SUITE crates/batten/tests/it/mise_preset.rs
 #MUTANT version-may-differ|s@declared != pinned@false@|a_step_declaring_another_version_is_refused
 #MUTANT version-may-be-absent|s@not declares_a_version(step)@false@|a_step_declaring_no_version_is_refused
+#MUTANT version-always-differs|s@declared != pinned@true@|a_matching_version_is_clean
 
 # The toolchain a workflow INSTALLS must be the one the tree PINS (CLOUD-1672).
 #
