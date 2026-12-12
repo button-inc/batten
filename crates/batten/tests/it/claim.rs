@@ -127,28 +127,22 @@ pub(crate) fn ready_to_pull_with(name: &str, body: &str) -> (PathBuf, serde_json
     (dir, payload)
 }
 
-/// What the real checkout reads: the branch log, whether the branch exists,
-/// the receipt store, and the claim base.
-type CheckoutFacts = (
-    Option<String>,
-    bool,
-    Option<PathBuf>,
-    anyhow::Result<String>,
-);
-
 /// THE REAL CHECKOUT'S READS, IN PROCESS (CLOUD-3129). `claim_cases` hands each
 /// fact to the verb through a fake site, so these four reads were reached by no
 /// case: with `branch_log` planted to `None`, all 83 claim cases still passed.
-/// A gix-written repository: `main` and `origin/main` at the trunk commit, the
-/// checkout on `feature/claim` one commit ahead, its message naming the key.
-fn checkout_facts() -> (PathBuf, String, CheckoutFacts) {
-    let (dir, trunk) = claim_checkout();
-    let facts = batten::claim_checkout_facts(&dir, "feature/claim");
-    (dir, trunk, facts)
+/// Each case asks a real [`batten::Checkout`] the one fact it judges.
+fn on_checkout<T>(dir: &std::path::Path, read: impl FnOnce(&dyn batten::ClaimSite) -> T) -> T {
+    let overrides = batten::Overrides::default();
+    read(&batten::Checkout {
+        repo: dir,
+        authority: dir,
+        overrides: &overrides,
+    })
 }
 
-/// The checkout every fact case reads: a trunk, and `feature/claim` one
-/// commit past it, checked out.
+/// The checkout every fact case reads, gix-written: `main` and `origin/main`
+/// at the trunk commit, `feature/claim` one commit past it, checked out, its
+/// message naming the key.
 fn claim_checkout() -> (PathBuf, String) {
     let dir = common::scratch("claim-checkout-facts");
     let config = "version = 1\nmust_land_on = \"origin/main\"\n";
@@ -169,7 +163,8 @@ fn claim_checkout() -> (PathBuf, String) {
 
 #[test]
 fn a_branch_log_naming_the_key_is_the_claim() {
-    let (_, _, (log, ..)) = checkout_facts();
+    let (dir, _) = claim_checkout();
+    let log = on_checkout(&dir, |site| site.branch_log());
     let log = log.expect("the branch log since the trunk is read");
     assert!(log.contains("Refs: CLOUD-7"), "{log}");
     assert!(
@@ -182,26 +177,27 @@ fn a_branch_log_naming_the_key_is_the_claim() {
 fn an_absent_branch_is_no_claim() {
     let (dir, _) = claim_checkout();
     assert!(
-        batten::claim_branch_exists(&dir, "feature/claim"),
+        on_checkout(&dir, |site| site.branch_exists("feature/claim")),
         "the checked-out branch exists"
     );
     assert!(
-        !batten::claim_branch_exists(&dir, "feature/absent"),
+        !on_checkout(&dir, |site| site.branch_exists("feature/absent")),
         "a branch with no ref is no claim"
     );
 }
 
 #[test]
 fn a_receipt_for_the_key_is_the_claim() {
-    let (dir, _, (_, _, store, _)) = checkout_facts();
+    let (dir, _) = claim_checkout();
     assert_eq!(
-        store.expect("the receipt store resolves"),
+        on_checkout(&dir, |site| site.receipts()).expect("the receipt store resolves"),
         dir.join(".git").join("batten-receipts")
     );
 }
 
 #[test]
 fn the_claim_base_is_the_trunk_merge_base() {
-    let (_, trunk, (.., base)) = checkout_facts();
+    let (dir, trunk) = claim_checkout();
+    let base = on_checkout(&dir, |site| site.base());
     assert_eq!(base.expect("the trunk resolves"), trunk);
 }
