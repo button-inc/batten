@@ -276,12 +276,10 @@ mod tests {
             compiled.get("bad").is_none(),
             "a malformed row answers nothing"
         );
-        assert!(
-            compiled
-                .get("key")
-                .expect("compiles under its id")
-                .is_match("ABC")
-        );
+        let Some(key) = compiled.get("key") else {
+            panic!("compiles under its id");
+        };
+        assert!(key.is_match("ABC"));
     }
 
     /// Fails by: the evaluator's document emptied, so a module's lookup by
