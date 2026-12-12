@@ -154,12 +154,6 @@ pub fn parse_shared(text: &str, source: &str) -> Result<std::sync::Arc<Config>> 
 /// stays strict, so a `[forge]` key this build predates declares nothing rather
 /// than half a table.
 pub fn declare_for_process(dir: &Path) {
-    /// The one table this read needs. No `deny_unknown_fields`: every other
-    /// key in the authority is some other reader's.
-    #[derive(serde::Deserialize)]
-    struct ForgeOnly {
-        forge: Option<crate::rest::Forge>,
-    }
     #[cfg(test)]
     DECLARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = dir.join(CONFIG_FILE);
@@ -169,6 +163,15 @@ pub fn declare_for_process(dir: &Path) {
         if let Some(forge) = config.forge_raw().clone() {
             crate::rest::declare(forge);
         }
+        return;
+    }
+    // THE FORGE SLICE, WHEN IT IS CACHED FOR THESE BYTES (CLOUD-2904). Only a
+    // full parse writes the parse cache, and `exec` never makes one, so every
+    // `exec` sliced the 1.1 MB authority again: 20.0M of `exec -- true`'s 24.4M
+    // instructions. The slice is a few hundred bytes, keyed like the parse cache.
+    let named = canonical_source(&path.to_string_lossy());
+    if let Some(slice) = cached_forge_slice(&path, &named) {
+        declare_forge_slice(&slice);
         return;
     }
     let Ok(text) = read_text(&path) else {
@@ -187,12 +190,63 @@ pub fn declare_for_process(dir: &Path) {
     // tokenize the whole authority to read `forge`: 54.8 M of `batten spec`'s
     // 73.1 M instructions on a cold cache. `forge_text` keeps the root keys and
     // the `forge` sections only, which is every place TOML can define `forge`.
-    let Ok(only) = toml::from_str::<ForgeOnly>(&forge_text(&text)) else {
-        return;
-    };
-    if let Some(forge) = only.forge {
+    let slice = forge_text(&text);
+    store_forge_slice(&text, &named, &slice);
+    declare_forge_slice(&slice);
+}
+
+/// Declare the `forge` a [`forge_text`] slice defines, if it parses and has one.
+fn declare_forge_slice(slice: &str) {
+    /// The one table this read needs. No `deny_unknown_fields`: every other
+    /// key in the authority is some other reader's.
+    #[derive(serde::Deserialize)]
+    struct ForgeOnly {
+        forge: Option<crate::rest::Forge>,
+    }
+    if let Ok(ForgeOnly { forge: Some(forge) }) = toml::from_str::<ForgeOnly>(slice) {
         crate::rest::declare(forge);
     }
+}
+
+/// Bump on any change to what a forge-slice entry holds.
+const FORGE_SLICE_FORMAT: &str = "batten-forge-slice-1";
+
+/// How many times this process sliced an authority, for a case that holds a
+/// cached slice to slicing nothing.
+#[cfg(test)]
+pub(crate) static FORGE_SLICES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// The forge slice stored for `path`'s current bytes, when the parse cache is on
+/// and the stamp still names the digest it was recorded under.
+fn cached_forge_slice(path: &Path, named: &str) -> Option<String> {
+    if !PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let stamp = crate::cache::stamp(path)?;
+    let digest = recorded_digest(named, &stamp.fields)?;
+    let body = crate::cache::read(
+        &entry_for(named, "forge")?,
+        &crate::cache::key(FORGE_SLICE_FORMAT, &[named.as_bytes(), &digest]),
+    )?;
+    String::from_utf8(body).ok()
+}
+
+/// Store `slice`, sliced from `text`, under the digest [`read_text`] took of it.
+fn store_forge_slice(text: &str, named: &str, slice: &str) {
+    #[cfg(test)]
+    FORGE_SLICES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if !PERSIST_PARSES.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let (Some(digest), Some(entry)) = (held_digest(text, named), entry_for(named, "forge")) else {
+        return;
+    };
+    crate::cache::write(
+        &entry,
+        &crate::cache::key(FORGE_SLICE_FORMAT, &[named.as_bytes(), &digest]),
+        slice.as_bytes(),
+    );
 }
 
 /// The part of a TOML document that can define the top-level `forge` key: the
@@ -5075,6 +5129,28 @@ mod tests {
     /// [`read_text`] with the clock reading `at`.
     fn read_at(path: &Path, at: std::time::SystemTime) -> std::sync::Arc<String> {
         crate::cache::clock::at(at, || read_text(path)).unwrap()
+    }
+
+    /// Fails by: a second declaration over unchanged bytes slicing the whole
+    /// authority again — `exec`'s per-call cost, which no full parse ever
+    /// cached for it (CLOUD-2904).
+    #[test]
+    fn an_unchanged_authority_is_sliced_for_its_forge_once() {
+        let (path, _, later) = digested_authority("config-forge-slice-once");
+        let dir = path.parent().unwrap().to_path_buf();
+        let slices = || FORGE_SLICES.load(std::sync::atomic::Ordering::Relaxed);
+        let before = slices();
+        crate::cache::clock::at(later, || declare_for_process(&dir));
+        assert_eq!(
+            slices(),
+            before + 1,
+            "premise: the first declaration slices"
+        );
+        forget_reads();
+        crate::cache::clock::at(later, || declare_for_process(&dir));
+        if cfg!(unix) {
+            assert_eq!(slices(), before + 1, "the second answered from the cache");
+        }
     }
 
     /// CLOUD-2608: a recorded digest is what keys an unchanged authority — a
