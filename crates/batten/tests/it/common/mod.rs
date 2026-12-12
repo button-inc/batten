@@ -653,44 +653,35 @@ fn the_found_tables_are_the_walked_ones() {
 }
 
 /// [`scan_patterns_now`], kept ON DISK beside the scratch parent and keyed by
-/// the committed config's length and mtime, as [`line_index`] keeps its index
-/// (CLOUD-2904). nextest runs every case in its own process, so the in-memory
-/// memo above never hits: measured, the scan was 12.2M of a 49.9M-instruction
-/// `board_receipts` case (callgrind, 12 Dec), re-done by every case.
+/// the committed config's CONTENT (CLOUD-2904). nextest runs every case in its
+/// own process, so the in-memory memo above never hits: measured, the scan was
+/// 12.2M of a 49.9M-instruction `board_receipts` case (callgrind, 12 Dec),
+/// re-done by every case. A blake3 of the text, not its length and mtime: a
+/// same-length edit inside the mtime resolution would replay a stale scan.
 fn scan_declared_patterns() -> String {
-    let config = at_root("batten.toml");
-    let stamp = fs::metadata(&config)
-        .ok()
-        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)))
-        .and_then(|(len, modified)| {
-            let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-            Some(format!("{len} {}\n", since.as_nanos()))
-        });
+    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
+    let stamp = format!("{}\n", blake3::hash(text.as_bytes()).to_hex());
     let home = scratch_parent();
     let home = home.parent().unwrap_or(&home).to_path_buf();
     let cache = home.join("declared-patterns.txt");
-    if let Some(stamp) = &stamp
-        && let Ok(body) = fs::read_to_string(&cache)
+    if let Ok(body) = fs::read_to_string(&cache)
         && let Some(rows) = body.strip_prefix(stamp.as_str())
     {
         return rows.to_owned();
     }
-    let rows = scan_patterns_now();
-    if let Some(stamp) = stamp {
-        // A RENAME, so a concurrent reader sees the old file or the new one.
-        let partial = home.join(format!("declared-patterns.{}.tmp", std::process::id()));
-        if fs::write(&partial, format!("{stamp}{rows}")).is_ok() {
-            let _ = fs::rename(&partial, &cache);
-        }
+    let rows = scan_patterns_now(&text);
+    // A RENAME, so a concurrent reader sees the old file or the new one.
+    let partial = home.join(format!("declared-patterns.{}.tmp", std::process::id()));
+    if fs::write(&partial, format!("{stamp}{rows}")).is_ok() {
+        let _ = fs::rename(&partial, &cache);
     }
     rows
 }
 
-fn scan_patterns_now() -> String {
-    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
+fn scan_patterns_now(text: &str) -> String {
     // A row opens at its own header and closes at the NEXT table header of any
     // kind — including the next `[[pattern]]` ([`tables`]).
-    let rows = tables(&text, "[[pattern]]");
+    let rows = tables(text, "[[pattern]]");
     assert!(
         rows.contains("ready-opener"),
         "the committed config declares no Ready grammar, so every fixture built \
@@ -5572,6 +5563,30 @@ impl GixRepo {
     }
 
     /// A tree of `files` and the subtrees `dirs`, sorted as git requires.
+    /// `body` as a loose blob, deflated at level 0 (STORED) (CLOUD-2904).
+    ///
+    /// git reads a stored zlib stream like any other, and a fixture never
+    /// needs its objects small: measured, the default-level deflate and its
+    /// window's memset were most of the 9.1M instructions a `board_receipts`
+    /// case paid to write its config blob (callgrind, 12 Dec). The id is git's
+    /// own (`compute_hash`), so the object is the one `git hash-object` names.
+    fn stored_blob(&self, body: &[u8]) -> gix::ObjectId {
+        use std::io::Write as _;
+        let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, body)
+            .expect("hash the blob");
+        let hex = id.to_hex().to_string();
+        let dir = self.repo.git_dir().join("objects").join(&hex[..2]);
+        let path = dir.join(&hex[2..]);
+        if !path.exists() {
+            fs::create_dir_all(&dir).expect("the object's fan-out directory");
+            let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+            write!(zlib, "blob {}\0", body.len()).expect("the object header");
+            zlib.write_all(body).expect("the object body");
+            fs::write(&path, zlib.finish().expect("the stored stream")).expect("the loose object");
+        }
+        id
+    }
+
     pub(crate) fn tree_with(
         &self,
         files: &[(String, String)],
@@ -5582,11 +5597,7 @@ impl GixRepo {
             .map(|(name, body)| gix::objs::tree::Entry {
                 mode: gix::objs::tree::EntryKind::Blob.into(),
                 filename: name.as_str().into(),
-                oid: self
-                    .repo
-                    .write_blob(body.as_bytes())
-                    .expect("blob")
-                    .detach(),
+                oid: self.stored_blob(body.as_bytes()),
             })
             .chain(dirs.iter().map(|(name, oid)| gix::objs::tree::Entry {
                 mode: gix::objs::tree::EntryKind::Tree.into(),
