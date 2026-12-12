@@ -79,7 +79,7 @@ fn lap(run: &[&str]) -> Value {
 }
 
 /// `documents` with a pull-request workflow whose one step runs `run`.
-fn with_workflow(config: Value, trigger: Value, run: &str) -> Value {
+fn with_workflow(config: &Value, trigger: &Value, run: &str) -> Value {
     json!({
         "batten.toml": config,
         ".github/workflows/report.yml": {"on": trigger, "jobs": {"j": {"steps": [{"run": run}]}}},
@@ -89,8 +89,8 @@ fn with_workflow(config: Value, trigger: Value, run: &str) -> Value {
 #[test]
 fn a_clean_lap_and_workflow_pass() {
     let docs = with_workflow(
-        lap(&["mise", "run", "ci"]),
-        json!({"pull_request": {}}),
+        &lap(&["mise", "run", "ci"]),
+        &json!({"pull_request": {}}),
         "mise run ci",
     );
     assert!(judged(&docs).is_empty(), "{:?}", judged(&docs));
@@ -124,8 +124,8 @@ fn a_report_in_a_group_the_lap_does_not_run_is_not_refused() {
 #[test]
 fn a_report_run_by_a_pull_request_workflow_is_refused() {
     let docs = with_workflow(
-        lap(&["mise", "run", "ci"]),
-        json!({"pull_request": {}}),
+        &lap(&["mise", "run", "ci"]),
+        &json!({"pull_request": {}}),
         "mise run scorecard",
     );
     assert_eq!(
@@ -142,8 +142,8 @@ fn a_report_run_by_a_pull_request_workflow_is_refused() {
 #[test]
 fn a_report_run_by_a_scheduled_workflow_is_the_point_not_a_violation() {
     let docs = with_workflow(
-        lap(&["mise", "run", "ci"]),
-        json!({"schedule": [{"cron": "0 0 * * 0"}]}),
+        &lap(&["mise", "run", "ci"]),
+        &json!({"schedule": [{"cron": "0 0 * * 0"}]}),
         "mise run scorecard",
     );
     assert!(judged(&docs).is_empty(), "{:?}", judged(&docs));
@@ -158,8 +158,8 @@ fn a_longer_identifier_merely_containing_the_name_does_not_fire() {
 #[test]
 fn both_routes_are_reported_together_not_one_at_a_time() {
     let docs = with_workflow(
-        lap(&["mise", "run", "coverage"]),
-        json!({"pull_request": {}}),
+        &lap(&["mise", "run", "coverage"]),
+        &json!({"pull_request": {}}),
         "mise run scorecard",
     );
     let paths: Vec<String> = judged(&docs).into_iter().map(|(_, path)| path).collect();

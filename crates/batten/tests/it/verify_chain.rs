@@ -110,7 +110,7 @@ fn land() -> toml::Value {
         .lines()
         .skip_while(|line| *line != "[land]")
         .take_while(|line| std::mem::take(&mut first) || !line.starts_with('['))
-        .map(|line| format!("{line}\n"))
+        .flat_map(|line| [line, "\n"])
         .collect();
     let parsed: toml::Value = toml::from_str(&block).expect("the `[land]` block parses");
     parsed.get("land").cloned().expect("a `[land]` table")
