@@ -208,6 +208,7 @@ pub use batten_base::remedy;
 pub mod render;
 pub mod repair;
 pub mod replay;
+pub use batten_base::lap_env;
 pub use batten_base::rest;
 pub mod review;
 pub use batten_base::ripcord;
@@ -16815,7 +16816,7 @@ fn run_land_fast_forward(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let workflow = std::env::var("LAND_WORKFLOW").unwrap_or_default();
+    let workflow = lap_env::var(lap_env::WORKFLOW).unwrap_or_default();
     if workflow.trim().is_empty() {
         writeln!(
             err,
@@ -17730,7 +17731,7 @@ struct VerifyGate<'a> {
 /// The lap's verify argv: `$LAND_VERIFY` word-split when set and non-empty,
 /// else the committed `[land] verify` (CLOUD-3044), else empty.
 fn land_verify_command(root: &Path) -> Vec<String> {
-    let declared = std::env::var("LAND_VERIFY").unwrap_or_default();
+    let declared = lap_env::var(lap_env::VERIFY).unwrap_or_default();
     let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
     if !command.is_empty() {
         return command;
@@ -18837,7 +18838,7 @@ fn run_land_entry_gates(
     if let Some(refused) = refuse_unread_red_head(root, branch, err)? {
         return Ok(Some(refused));
     }
-    let declared = std::env::var("LAND_ENTRY_GATES").unwrap_or_default();
+    let declared = lap_env::var(lap_env::ENTRY_GATES).unwrap_or_default();
     let gates = land::body_gates(&declared);
     if gates.is_empty() {
         return Ok(None);
