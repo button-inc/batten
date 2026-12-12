@@ -8699,7 +8699,7 @@ const WHOLE_READ_BYTES: u64 = 64 << 20;
 ///
 /// NEVER A LARGE FILE WHOLE (CLOUD-2253): an untracked file of any size was
 /// read into memory to name it, so its size alone set the sweep's peak.
-fn content_id(path: &std::path::Path) -> Option<String> {
+pub(crate) fn content_id(path: &std::path::Path) -> Option<String> {
     let len = std::fs::metadata(path).ok()?.len();
     if len <= WHOLE_READ_BYTES {
         let bytes = crate::fsio::read(path).ok()?;
