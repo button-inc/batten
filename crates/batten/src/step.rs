@@ -1714,14 +1714,46 @@ fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
         return None;
     }
     let read = || std::fs::read_to_string(root.join(CONFIG_FILE)).ok();
+    // THE BLOB ID NAMES THE BYTES (CLOUD-2904): the file agrees with its
+    // index entry, checked above, so the entry's id is its content key, and
+    // a hit reads, parses and hashes none of its bytes (13M of the release
+    // check's 51M instructions were BLAKE3 over them; the parts' parse was
+    // 58M of a held `step check`'s 297M).
+    let oid = &fact.entries.first()?.oid;
     match ask {
-        ConfigAsk::Parts(parts) => config_digest(&read()?, parts),
-        // THE BLOB ID NAMES THE BYTES (CLOUD-2904): the file agrees with its
-        // index entry, checked above, so the entry's id is its content key,
-        // and a hit reads and hashes none of its bytes (13M of the release
-        // check's 51M instructions were BLAKE3 over them).
-        ConfigAsk::Raw => config_raw_said(root, &fact.entries.first()?.oid, read),
+        ConfigAsk::Parts(parts) => config_kept(root, ("config-parts/1", oid, parts), || {
+            config_digest(&read()?, parts)
+        }),
+        ConfigAsk::Raw => config_raw_said(root, oid, read),
     }
+}
+
+/// The `step config` line `derive` answers for the committed config whose
+/// blob id is `oid`, kept under the format, that id and the `parts` asked:
+/// the answer is a pure function of the bytes, so another blob is another
+/// key and a stale answer never serves.
+fn config_kept(
+    root: &Path,
+    (format, oid, parts): (&str, &str, &[String]),
+    derive: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let asked = parts.join("\x1f");
+    let key = batten_facts::cache::content_key(format, &[oid.as_bytes(), asked.as_bytes()]);
+    let entry = crate::state::repo_state_dir(root)
+        .ok()
+        .map(|dir| dir.join("config-raw").join("authority"));
+    if let Some(said) = entry
+        .as_deref()
+        .and_then(|entry| batten_facts::cache::read(entry, &key))
+    {
+        return Some(String::from_utf8_lossy(&said).into_owned());
+    }
+    let said = derive()?;
+    // An economy: an answer that cannot be kept is derived again next check.
+    if let Some(entry) = &entry {
+        batten_facts::cache::write(entry, &key, said.as_bytes());
+    }
+    Some(said)
 }
 
 /// The `step config --raw` line's answer for the committed config whose blob
@@ -1735,23 +1767,9 @@ fn config_raw_said(
     oid: &str,
     read: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
-    let key = batten_facts::cache::content_key("config-raw/2", &[oid.as_bytes()]);
-    let entry = crate::state::repo_state_dir(root)
-        .ok()
-        .map(|dir| dir.join("config-raw").join("authority"));
-    if let Some(said) = entry
-        .as_deref()
-        .and_then(|entry| batten_facts::cache::read(entry, &key))
-    {
-        return Some(String::from_utf8_lossy(&said).into_owned());
-    }
-    let said =
-        crate::config::config_raw(&read()?).map(|raw| format!("config raw {}", key_of(&raw)))?;
-    // An economy: an answer that cannot be kept is derived again next check.
-    if let Some(entry) = &entry {
-        batten_facts::cache::write(entry, &key, said.as_bytes());
-    }
-    Some(said)
+    config_kept(root, ("config-raw/3", oid, &[]), || {
+        crate::config::config_raw(&read()?).map(|raw| format!("config raw {}", key_of(&raw)))
+    })
 }
 
 /// `step config` (CLOUD-2960): print the part digests `parts` name, every part
@@ -6799,6 +6817,33 @@ mod tests {
             ),
             (true, true, true, true),
             "each answer is its blob's derivation; a kept one is served unread"
+        );
+    }
+
+    /// Fails by: a config parts line derived again for a blob and parts already
+    /// answered, a parse on every check (CLOUD-2904, promise 3); or one kept
+    /// for other parts or other bytes answering this ask.
+    #[test]
+    fn a_config_parts_line_is_kept_by_blob_and_parts() {
+        let root = crate::scratch::scratch("step-config-parts");
+        let parts = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        let ask = |oid: &str, names: &[String], said: Option<&str>| {
+            config_kept(&root, ("config-parts/1", oid, names), || {
+                said.map(str::to_owned)
+            })
+        };
+        let (step, rule) = (parts(&["step"]), parts(&["rule"]));
+        let first = ask("blob-one", &step, Some("config \"step\" one"));
+        assert_eq!(
+            (
+                ask("blob-one", &step, None) == first,
+                ask("blob-one", &rule, None),
+                ask("blob-two", &step, None),
+            ),
+            (true, None, None),
+            "a kept answer is served unread; other parts or bytes derive their own"
         );
     }
 
