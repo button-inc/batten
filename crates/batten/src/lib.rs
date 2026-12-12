@@ -473,7 +473,10 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // AND THE STEP PATH'S (CLOUD-2904, promise 3): an unchanged `step check`
     // parsed the whole authority every call, 214M of its 803M instructions,
     // where the cache is keyed on the bytes, the source and the build ID.
-    if hook_path || raw.verb.as_deref() == Some("step") {
+    // AND `exec`'s (CLOUD-2904): every lap and step runs its commands through
+    // it, and without the cache its prologue sliced the 1.1 MB authority on
+    // every call — 20.0M of `exec -- true`'s 24.4M instructions, warm or cold.
+    if hook_path || matches!(raw.verb.as_deref(), Some("step" | "exec")) {
         config::persist_parses();
     }
     // THE FORGE DECLARATION IS SCOPED TO THE PROCESS, NOT TO A VERB
