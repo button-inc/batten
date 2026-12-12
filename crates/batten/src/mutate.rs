@@ -10428,6 +10428,91 @@ mod tests {
         assert_eq!(ran.outcome, Outcome::TimedOut);
     }
 
+    /// The bound ends a hung suite's WHOLE GROUP, the job it started included,
+    /// and the row names the clock, never the filter (CLOUD-1860, CLOUD-2059):
+    /// `mutate::a_suite_that_hangs_is_ended_by_the_sweeps_own_bound`'s
+    /// assertions, in process (CLOUD-2904).
+    ///
+    /// Fails by: a bound that kills the direct child alone (the job lives on
+    /// under init), or a timed-out run reported as `names-no-case`, or as a
+    /// verdict, rather than as the could-not-look `suite-timed-out`.
+    #[cfg(unix)]
+    #[test]
+    fn a_bound_ends_the_suites_whole_group_and_names_the_clock() {
+        let dir = crate::scratch::scratch("mutate-bound-group");
+        // The job's pid is written before either sleeps, so the bound always
+        // fires on a started job.
+        let hang = [
+            String::from("-c"),
+            String::from("sleep 30 & echo $! > job; exec sleep 30"),
+        ];
+        let ran = spawn(
+            &dir,
+            Program::Suite("sh"),
+            &hang,
+            &[],
+            std::time::Duration::from_millis(5),
+        )
+        .expect("sh runs");
+        assert_eq!(ran.outcome, Outcome::TimedOut);
+        let job: i32 = crate::fsio::read_to_string(&dir.join("job"))
+            .expect("the suite named its job")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let gone = || {
+            crate::fsio::read_to_string(&std::path::PathBuf::from(format!("/proc/{job}/stat")))
+                .map_or(true, |stat| {
+                    // A zombie is gone: killed, it only awaits its reaper.
+                    stat.rsplit(") ")
+                        .next()
+                        .is_some_and(|rest| rest.starts_with('Z'))
+                })
+        };
+        // A SIGNALLED PROCESS EXITS A MOMENT AFTER THE SIGNAL: up to 100 ms for
+        // it, where a job the kill never reached sleeps 30 s.
+        let ended = (0..100).any(|_| {
+            gone() || {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                false
+            }
+        });
+        assert!(ended, "the bound left the suite's job {job} running");
+        let row = Row {
+            slug: String::from("toy"),
+            script: String::new(),
+            want: String::from("over_the_limit_is_refused"),
+            source: String::from("tests/toy.rs"),
+            suite: None,
+            resolved: None,
+        };
+        let suite = Suite::Cargo {
+            path: String::from("tests/toy.rs"),
+        };
+        let verdict = unreported(
+            &ended_at_bound(Selection {
+                selected: 0,
+                ok: false,
+                reach: Reach::Reported,
+            }),
+            &suite,
+            &row,
+        )
+        .expect("a timed-out run reports no case");
+        assert!(
+            matches!(verdict, Verdict::SuiteTimedOut { .. }),
+            "{verdict}"
+        );
+        assert!(
+            verdict.could_not_look(),
+            "a killed suite is could-not-look: {verdict}"
+        );
+        assert!(
+            verdict.to_string().starts_with("suite-timed-out"),
+            "{verdict}"
+        );
+    }
+
     #[test]
     fn a_suite_that_exits_is_answered_with_its_status_and_its_group_is_ended() {
         // Only unix has the group to end; elsewhere the wait is waited out.
