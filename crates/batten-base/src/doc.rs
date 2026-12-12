@@ -41,14 +41,20 @@ pub const ITEMS_MAX: usize = 3;
 pub struct Doc {
     /// The harm the class prevents, in one sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
+    pub why: Option<Text>,
     /// The correct next actions, one to three, naming the routes.
     #[serde(default, rename = "do", skip_serializing_if = "Vec::is_empty")]
-    pub act: Vec<String>,
+    pub act: Vec<Text>,
     /// The wrong responses observed, up to three.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dont: Vec<String>,
+    pub dont: Vec<Text>,
 }
+
+/// A doc section's text: BORROWED from the vendored table, owned where a
+/// consumer's config declared it (CLOUD-3129). The registry projects every
+/// shipped class's doc once per process, and owning each section copied 202
+/// docs' text on every hook call for the one or two a refusal renders.
+pub type Text = std::borrow::Cow<'static, str>;
 
 impl Doc {
     /// Whether nothing is declared, which serializes as no `doc` at all.
@@ -76,9 +82,9 @@ impl VendoredDoc {
     #[must_use]
     pub fn to_doc(&self) -> Doc {
         Doc {
-            why: self.why.map(str::to_owned),
-            act: self.act.iter().map(|item| (*item).to_owned()).collect(),
-            dont: self.dont.iter().map(|item| (*item).to_owned()).collect(),
+            why: self.why.map(Text::Borrowed),
+            act: self.act.iter().map(|item| Text::Borrowed(item)).collect(),
+            dont: self.dont.iter().map(|item| Text::Borrowed(item)).collect(),
         }
     }
 }
@@ -1774,7 +1780,7 @@ pub fn render(doc: &Doc, act: &[&str]) -> String {
         push_sentence(&mut out, &format!("Do: {}", act.join("; ")));
     }
     if !doc.dont.is_empty() {
-        let dont: Vec<&str> = doc.dont.iter().map(String::as_str).collect();
+        let dont: Vec<&str> = doc.dont.iter().map(AsRef::as_ref).collect();
         push_sentence(&mut out, &format!("Don't: {}", dont.join("; ")));
     }
     out
@@ -1889,9 +1895,15 @@ mod tests {
 
     fn doc(why: Option<&str>, act: &[&str], dont: &[&str]) -> Doc {
         Doc {
-            why: why.map(str::to_owned),
-            act: act.iter().map(|item| (*item).to_owned()).collect(),
-            dont: dont.iter().map(|item| (*item).to_owned()).collect(),
+            why: why.map(|text| Text::Owned(text.to_owned())),
+            act: act
+                .iter()
+                .map(|item| Text::Owned((*item).to_owned()))
+                .collect(),
+            dont: dont
+                .iter()
+                .map(|item| Text::Owned((*item).to_owned()))
+                .collect(),
         }
     }
 

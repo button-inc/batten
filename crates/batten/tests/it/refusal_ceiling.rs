@@ -607,8 +607,8 @@ fn documented(why: Option<&str>, act: &[&str]) -> batten::config_model::Declared
         .find(|class| class.id == "tool run loose")
         .expect("a vendored class to dress");
     class.doc = batten::doc::Doc {
-        why: why.map(str::to_owned),
-        act: act.iter().map(|item| (*item).to_owned()).collect(),
+        why: why.map(|text| text.to_owned().into()),
+        act: act.iter().map(|item| (*item).to_owned().into()).collect(),
         dont: Vec::new(),
     };
     class
