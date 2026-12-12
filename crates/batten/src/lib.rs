@@ -10383,45 +10383,6 @@ impl ClaimSite for Checkout<'_> {
     }
 }
 
-/// [`claim_checkout_facts`]'s answer: the branch log, whether the branch
-/// exists, the receipt store, and the claim base.
-#[doc(hidden)]
-pub type CheckoutFacts = (Option<String>, bool, Option<PathBuf>, Result<String>);
-
-/// What the real [`Checkout`] reads in `repo`, for a case to drive in process
-/// (CLOUD-3129): the branch log since `origin/main`, whether `branch` exists,
-/// the receipt store, and the claim base. `claim_cases` hands every fact in
-/// through a fake site, so without this nothing reached the reads themselves.
-#[doc(hidden)]
-pub fn claim_checkout_facts(repo: &Path, branch: &str) -> CheckoutFacts {
-    let overrides = Overrides::default();
-    let site = Checkout {
-        repo,
-        authority: repo,
-        overrides: &overrides,
-    };
-    (
-        site.branch_log(),
-        site.branch_exists(branch),
-        site.receipts(),
-        site.base(),
-    )
-}
-
-/// Whether `branch` has a ref in `repo`, through the real checkout's one read:
-/// `claim_checkout_facts`'s second fact alone, for a case asking only that.
-#[doc(hidden)]
-#[must_use]
-pub fn claim_branch_exists(repo: &Path, branch: &str) -> bool {
-    let overrides = Overrides::default();
-    Checkout {
-        repo,
-        authority: repo,
-        overrides: &overrides,
-    }
-    .branch_exists(branch)
-}
-
 /// `claim check` from the payload on: judge, report, and mint on a pull.
 #[allow(clippy::too_many_arguments)]
 fn claim_check_judged(
