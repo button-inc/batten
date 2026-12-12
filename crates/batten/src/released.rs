@@ -397,7 +397,78 @@ pub fn held_by(patterns: &[NamedPattern], inputs: &BTreeMap<String, String>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{only, ordinal, payloads, rule_for};
+    use super::{Release, judge, only, ordinal, payloads, rule_for, shipped_by_commit};
+
+    /// A release over `messages` and `commits`, each payload `commit` resolving
+    /// to itself when it is one of `known`.
+    fn release_of<'a>(
+        messages: &'a str,
+        commits: &'a std::collections::BTreeSet<String>,
+        resolve: &'a dyn Fn(&str) -> Option<String>,
+    ) -> Release<'a> {
+        Release {
+            range: "v0.0.1..v0.0.2",
+            messages,
+            commits,
+            resolve,
+        }
+    }
+
+    /// WITH NO STDIN THE RECORD IS WHAT THE TAG SHIPPED, by key, once each, in
+    /// key order; a tag whose messages name no key ships nothing (CLOUD-2904,
+    /// the `released::with_no_stdin…`, `…double_match…` and `…chore_only…`
+    /// cases' reading, in process).
+    ///
+    /// Fails by: a key named twice reported twice, keys out of order, the
+    /// range dropped, or a keyless tag reporting a shipment.
+    #[test]
+    fn with_no_stdin_the_record_is_what_the_tag_shipped_once_each() {
+        let grammar =
+            crate::ready::Grammar::resolve(&crate::ready::committed_patterns()).expect("grammar");
+        let hold = regex::Regex::new("^never$").expect("hold");
+        let commits = std::collections::BTreeSet::new();
+        let none = |_: &str| None;
+        let record = |messages: &str| {
+            judge(
+                &release_of(messages, &commits, &none),
+                &hold,
+                &grammar,
+                None,
+                &[],
+                std::path::Path::new("."),
+                "",
+            )
+            .expect("a record")
+        };
+        assert_eq!(
+            record("feat: b (CLOUD-3)\nfix: a (CLOUD-2)\nfix: again (CLOUD-2)\n"),
+            "range\tv0.0.1..v0.0.2\nshipped\tCLOUD-2\nshipped\tCLOUD-3\ncensus\tissues=0\n"
+        );
+        assert_eq!(
+            record("chore: tidy\n"),
+            "range\tv0.0.1..v0.0.2\ncensus\tissues=0\n"
+        );
+    }
+
+    /// A PAYLOAD'S COMMIT IS A SECOND WAY IN (CLOUD-260): an id ships when its
+    /// `commit` resolves to a sha the range adds; one the range does not add,
+    /// or that resolves to nothing, is ignored, never fatal.
+    ///
+    /// Fails by: an unresolved or out-of-range commit shipping its issue, or an
+    /// in-range one not shipping it.
+    #[test]
+    fn a_payload_commit_the_range_adds_ships_its_issue() {
+        let commits: std::collections::BTreeSet<String> = ["aaaa".to_owned()].into_iter().collect();
+        let resolve = |sha: &str| ["aaaa", "bbbb"].contains(&sha).then(|| sha.to_owned());
+        let release = release_of("", &commits, &resolve);
+        let set: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[{"id":"CLOUD-1","commit":"aaaa"},{"id":"CLOUD-2","commit":"bbbb"},
+                {"id":"CLOUD-3","commit":"zzzz"},{"id":"CLOUD-4","commit":""},{"id":"CLOUD-5"}]"#,
+        )
+        .expect("payloads");
+        let shipped: Vec<String> = shipped_by_commit(&set, &release).into_iter().collect();
+        assert_eq!(shipped, ["CLOUD-1"]);
+    }
     #[cfg(test)]
     #[test]
     fn a_payload_set_needs_an_id_and_a_status_on_every_issue() {
