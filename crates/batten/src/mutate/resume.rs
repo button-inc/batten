@@ -352,22 +352,9 @@ pub fn journaled(
     let killed = killed_before(&state);
     let selected = select(root, &state, &resources, command, whole_tree);
     probes_to_supervisor(step_id, killed, selected.as_ref().ok());
-    let line = match selected {
-        Ok(census) => census.line(),
-        Err(why) => format!("batten note selection held 0: {why:#}\n"),
-    };
+    let line = census_said(selected.as_ref());
     let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
-    // THE CENSUS GOES TO THE LAP RECORD TOO, THE MOMENT IT IS TAKEN (#1276,
-    // 10 Dec): on stderr alone it lived in one capture, and lap 53c156e's
-    // `7956 tested digest moved` was resealed over by that lap's own seed
-    // before anyone attributed it. The record survives restarts and reseals.
-    crate::recorder::record_lap_line(
-        root,
-        &format!(
-            "census {step_id} {}",
-            line.trim().trim_start_matches("batten note ")
-        ),
-    );
+    record_census(root, step_id, &line);
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
@@ -891,6 +878,33 @@ pub fn expectations(held: &HeldCases, whole_tree: &[String]) -> HeldCases {
         .filter(|((name, _), _)| !names_whole_tree(name, whole_tree))
         .map(|(case, key)| (case.clone(), key.clone()))
         .collect()
+}
+
+/// The census line a journaled step says of its selection: [`Census::line`],
+/// or why selection held nothing.
+#[must_use]
+pub fn census_said(selected: std::result::Result<&Census, &anyhow::Error>) -> String {
+    match selected {
+        Ok(census) => census.line(),
+        Err(why) => format!("batten note selection held 0: {why:#}\n"),
+    }
+}
+
+/// Record the census `line` of `step_id` in the lap record of the checkout
+/// at `root`.
+///
+/// THE CENSUS GOES TO THE LAP RECORD TOO, THE MOMENT IT IS TAKEN (#1276,
+/// 10 Dec): on stderr alone it lived in one capture, and lap 53c156e's
+/// `7956 tested digest moved` was resealed over by that lap's own seed
+/// before anyone attributed it. The record survives restarts and reseals.
+pub fn record_census(root: &Path, step_id: &str, line: &str) {
+    crate::recorder::record_lap_line(
+        root,
+        &format!(
+            "census {step_id} {}",
+            line.trim().trim_start_matches("batten note ")
+        ),
+    );
 }
 
 /// Whether the case `name` is one the row names as reading the whole tree:

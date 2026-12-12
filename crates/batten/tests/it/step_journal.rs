@@ -1060,6 +1060,22 @@ fn a_census_dump_names_the_moved_component() {
         "{}",
         common::stderr(&output)
     );
+    // THE RUN ITSELF RECORDS ITS CENSUS: `the_census_reaches_the_lap_record`
+    // drives `record_census` in-process, and this real run is what shows
+    // `journaled` calls it.
+    let recorded: String = std::fs::read_dir(repo.join(".git").join("batten-receipts"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("lap."))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .collect();
+    assert!(
+        recorded
+            .lines()
+            .any(|line| line.starts_with("census suite selection held 2 of 3 sealed")),
+        "{recorded}"
+    );
 }
 
 /// A SEALED DIGEST IS PINNED (10 Dec): `0acb7d1` hashed the version label in
@@ -1154,11 +1170,20 @@ const PINNED_USES: &str = "7b63c77f6e5f31d0cd14b053c3543fb9075ab46337f6c4afb1231
 /// Fails by: a census on stderr only.
 #[test]
 fn the_census_reaches_the_lap_record() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
+    use batten::mutate::{resume, schema};
+    // THE LAP RECORD IS KEYED BY BRANCH, so the fixture is a repository; the
+    // census is what `journaled` takes over it, in-process, and the line it
+    // says reaches the record through the call `journaled` makes.
     let repo = selected_repo("step-select-census-record");
-    let log = common::scratch("step-select-census-record-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
+    let resources =
+        schema::resource_ids(&batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree"))
+            .expect("the fixture's content ids");
+    let judged = resume::held_census_with(&repo, &resources, "", || {
+        Ok(resume::case_build_digest_with(&resources, COMPILER))
+    })
+    .expect("judge the reach store");
+    let err = resume::census_said(Ok(&judged.census));
+    resume::record_census(&repo, "suite", &err);
     let receipts = repo.join(".git").join("batten-receipts");
     let recorded: String = std::fs::read_dir(&receipts)
         .into_iter()
