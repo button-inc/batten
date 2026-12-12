@@ -1155,6 +1155,35 @@ pub fn enforced_set(
     Ok(names)
 }
 
+/// The gates one sweep judges: `names` itself where `wanted` is empty, else
+/// exactly the `wanted` names, in the set's order (CLOUD-2904, `--gate`).
+///
+/// # Errors
+///
+/// A wanted name the enforced set does not hold: a selector that matched
+/// nothing and swept nothing would read as a pass over a gate never judged.
+pub fn selected_gates(names: Vec<String>, wanted: &[String]) -> Result<Vec<String>> {
+    if wanted.is_empty() {
+        return Ok(names);
+    }
+    let unknown: Vec<&String> = wanted.iter().filter(|name| !names.contains(name)).collect();
+    if !unknown.is_empty() {
+        bail!(
+            "--gate names {} that the enforced set does not hold; a gate is swept only from \
+             `[mutate].gates` and `$MUTANT_GATES`",
+            unknown
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    Ok(names
+        .into_iter()
+        .filter(|name| wanted.contains(name))
+        .collect())
+}
+
 /// The committed table's gates, each glob expanded to the names its matches
 /// already have as subjects, in tracked-path order.
 fn committed(root: &Path, table: Option<&crate::config_model::Mutate>) -> Result<Vec<String>> {
@@ -7094,6 +7123,34 @@ pub fn disk_short(at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>>
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// `--gate` SWEEPS ONLY THE NAMED GATES, AND REFUSES ONE THE SET LACKS
+    /// (CLOUD-2904). Fails by: the selector ignored (every gate swept), a gate
+    /// left in that was not named, the set's order lost, or an unknown name
+    /// swept as nothing and read as a pass.
+    #[test]
+    fn a_gate_selector_narrows_the_set_and_refuses_a_name_it_lacks() -> Result<()> {
+        let set = || ["a", "tracker-hygiene", "b"].map(String::from).to_vec();
+        assert_eq!(
+            selected_gates(set(), &[])?,
+            set(),
+            "no selector, the whole set"
+        );
+        assert_eq!(
+            selected_gates(set(), &[String::from("tracker-hygiene")])?,
+            ["tracker-hygiene"]
+        );
+        assert_eq!(
+            selected_gates(set(), &[String::from("b"), String::from("a")])?,
+            ["a", "b"],
+            "the set's order"
+        );
+        let refused = selected_gates(set(), &[String::from("nope")])
+            .err()
+            .map_or_default(|why| why.to_string());
+        assert!(refused.contains("`nope`"), "{refused}");
+        Ok(())
+    }
 
     /// EACH ROW NEXTEST COULD NOT JUDGE IS NAMED (CLOUD-3129). Fails by: the
     /// dropped rows folding back into the one aggregate `runner-absent`, so a

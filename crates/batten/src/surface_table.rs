@@ -1146,6 +1146,25 @@ pub(crate) const CHECK_RULE: FlagDecl = FlagDecl {
     value: ValueDecl::StrMany,
 };
 
+/// `mutate sweep --gate`: sweep only these gates of the enforced set
+/// (CLOUD-2904). A per-invocation selector, never configuration: the committed
+/// `[mutate].gates` and the raise-only `$MUTANT_GATES` still form the set, and
+/// this only narrows what one run judges. A name the set does not hold is
+/// refused, never a vacuous pass over nothing.
+pub(crate) const MUTATE_GATE: FlagDecl = FlagDecl {
+    id: "gate",
+    long: Some("gate"),
+    short: None,
+    help: "Sweep only these gates of the enforced set (repeatable)",
+    env: EnvDecl::None,
+    global: false,
+    positional: false,
+    required: false,
+    hidden: false,
+    rung: Rung::None,
+    value: ValueDecl::StrMany,
+};
+
 /// The non-document inputs a `record derive` family needs, as `<key>=<value>`.
 ///
 /// ONE DECLARED FLAG RATHER THAN A COLUMN PER FAMILY, and the alternative is
@@ -5145,7 +5164,7 @@ pub const SURFACE: &[CommandDecl] = &[
         data_channel: false,
         exits: EXITS_VERDICT,
         effect: Effect::Write,
-        flags: &[],
+        flags: &[MUTATE_GATE],
     },
     // The complement, and it is `read` structurally: one pass over the
     // declaration lines the tree already carries. No spawn, no network, and the
