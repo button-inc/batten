@@ -3948,6 +3948,18 @@ fn run_one(
     // that let go of both is a background job the child meant to leave, and
     // a clean run leaves it alone (`a_clean_managed_run_leaves_its_group_alone`).
     // Read off the process table, not a clock: the holder is a fact now.
+    //
+    // ORPHANS REAPED FIRST (CLOUD-2904): a member that died with the leader is
+    // a zombie this subreaper adopted, and a zombie still answers the group's
+    // signal-0 probe, so `group_holds` fell through to its whole-`/proc` scan
+    // — 93 `stat` reads after every grouped TERM — to find a process holding
+    // nothing. The leader is reaped above, so `reap_orphans` takes only them.
+    #[cfg(unix)]
+    if reaper.grouped
+        && let Some(pgid) = rustix::process::Pid::from_raw(i32::try_from(reaper.child).unwrap_or(0))
+    {
+        reap_orphans(pgid);
+    }
     if reaper.grouped && group_holds(reaper.child, &pipes) {
         reaper.end_group();
     }
