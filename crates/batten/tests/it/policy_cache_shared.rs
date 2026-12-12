@@ -10,7 +10,10 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::io::Write as _;
+
 use crate::common;
+use batten::capture::Streamed as _;
 
 use batten::policy;
 
@@ -57,7 +60,7 @@ fn engines_in_a_fresh_process(root: &std::path::Path) -> usize {
             "--test-threads=1",
         ])
         .env(ROOT, root)
-        .output()
+        .streamed_output()
         .expect("spawn the child");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -117,5 +120,11 @@ fn child_loads_the_module() {
             .remove(0);
         assert!(bundle.is_bytecode(), "{checks:?} decides on bytecode");
     }
-    println!("{ENGINES}{}", policy::engines_constructed());
+    // The parent's pipe, unbuffered by libtest under `--nocapture`.
+    writeln!(
+        std::io::stdout(),
+        "{ENGINES}{}",
+        policy::engines_constructed()
+    )
+    .expect("tell the parent");
 }

@@ -3999,7 +3999,10 @@ fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
     .map(str::to_owned)
     .to_vec();
     for path in batten::git::tree_files(&at_root("policy")).expect("the committed modules") {
-        if path.ends_with(".rego") {
+        if std::path::Path::new(&path)
+            .extension()
+            .is_some_and(|ext| ext == "rego")
+        {
             texts.push(fs::read_to_string(at_root("policy").join(&path)).unwrap());
         }
     }
