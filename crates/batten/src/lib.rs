@@ -17626,7 +17626,7 @@ fn run_land_verify_seen(
     let VerifyGate { root, branch, .. } = *gate;
     // THE TWO FACTS, read before this lap records its own verdict.
     let last = land::last_verified(root, branch);
-    let receipt = std::env::var("LAND_VERIFY_RECEIPT").unwrap_or_default();
+    let receipt = lap_env::var(lap_env::VERIFY_RECEIPT).unwrap_or_default();
     let pulled = !receipt.is_empty() && receipt::head_receipt_valid(&receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
     let wall = std::time::Instant::now();
@@ -18546,7 +18546,7 @@ fn run_land_ready(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let declared = std::env::var("LAND_BODY_GATES").unwrap_or_default();
+    let declared = lap_env::var(lap_env::BODY_GATES).unwrap_or_default();
     let gates = land::body_gates(&declared);
     // AN UNDECLARED GATE SET IS A PASS AND NOT AN EARLY RETURN, which is the
     // correction this step needed most: returning here skipped the ready itself,
@@ -18559,7 +18559,7 @@ fn run_land_ready(
         // not evidence about what the author wrote, which is the predecessor's
         // posture spelled `[[ -n "$body" ]] &&`. An unreadable source therefore
         // yields an empty body and `land::ready` treats that as clear.
-        let source = std::env::var("LAND_BODY_SOURCE").unwrap_or_default();
+        let source = lap_env::var(lap_env::BODY_SOURCE).unwrap_or_default();
         let body = land::body_gates(&source)
             .first()
             // `Drop`: this string is PARSED as the body, so a client's notice
