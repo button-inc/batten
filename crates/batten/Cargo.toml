@@ -218,6 +218,9 @@ mimalloc.workspace = true
 sysctl.workspace = true
 
 [build-dependencies]
+# CLOUD-2904: `build.rs` hashes `src/policy.rs` once per build, the compiled-
+# policy cache key's compiler half, so no process hashes 470 KB at run time.
+blake3.workspace = true
 # CLOUD-2697: `build.rs` writes the committed `[[pattern]]` rows as a table, so
 # a test judging with the committed grammar does not parse the root config.
 toml.workspace = true

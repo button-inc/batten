@@ -3622,8 +3622,11 @@ const EVALUATOR: &str = "regorus 0.15.0";
 /// The digest of this file's text: the code that turns module bytes into a
 /// program, so an edit to it is a different compiler and every entry misses.
 fn compiler_digest() -> &'static [u8] {
-    static DIGEST: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
-    DIGEST.get_or_init(|| *blake3::hash(include_bytes!("policy.rs")).as_bytes())
+    // HASHED AT BUILD (CLOUD-2904): this file's bytes are fixed when the crate
+    // builds, so `build.rs` hashes them once and every process compares a
+    // constant instead of hashing 470 KB again.
+    const DIGEST: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/compiler_digest.rs"));
+    &DIGEST
 }
 
 /// Where a bundle's module sources came from, which decides what keys them.
@@ -9570,6 +9573,17 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         );
         assert_ne!(without_test_rules(text), text);
         assert!(read("policy/absent.rego", ModuleChecks::Run).is_err());
+    }
+
+    /// Fails by: the build-time digest naming other bytes than this file's, so
+    /// an edit to the compiler half would leave a cached program keyed as
+    /// current (CLOUD-2904).
+    #[test]
+    fn the_compiler_digest_is_this_files_own_hash() {
+        assert_eq!(
+            compiler_digest(),
+            blake3::hash(include_bytes!("policy.rs")).as_bytes()
+        );
     }
 
     /// Fails by: the byte scan keeping or dropping a line the line-by-line form
