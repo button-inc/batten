@@ -813,7 +813,8 @@ deny set" is intact — but abstention is not a finding and nobody reads it.
 Write the clause; it is the difference between the engine recording that it could
 not look and your gate saying so.
 
-Assert it in the second tier over the compiled binary, never with `with input
+Assert it in the second tier, in-process over the engine function that builds
+the input, never with `with input
 as` — that fabricates the very shape the engine may be unable to produce, which
 is how the dead clause survived this long.
 
@@ -866,11 +867,16 @@ the preset half alone.
 
 The module's own `test_` rules are the **load-time** tier. They pin the predicate.
 
-`tests/<gate>.bats` over the **compiled binary** is the tier that proves the
-ENGINE builds the input the predicate reads. A `with input as` case cannot do
-this: it fabricates the very shape the engine may be unable to produce, so it
-passes over a key nothing fills and over a channel nothing populates. Both live
-instances of that class were found by adding the second tier, not by reading.
+The second tier proves the ENGINE builds the input the predicate reads. It is a
+`crates/batten/tests/*.rs` case that calls, **in-process**, the engine function
+that BUILDS that input over a fixture tree, and asserts the keys the predicate
+reads are filled. A `with input as` case cannot do this: it fabricates the very
+shape the engine may be unable to produce, so it passes over a key nothing fills
+and over a channel nothing populates. Both live instances of that class were
+found by adding the second tier, not by reading. **The tier never spawns the
+compiled binary**: the binary adds argv and process plumbing, which is not this
+tier's subject, and it costs the case its 10 ms budget (`.config/nextest.toml`).
+A spawn is held to `binary_spawn_ratchet` (CLOUD-2904).
 
 `batten step run policy-test` runs the first tier for every registered module and enabled
 preset. **A module in `$MUTANT_GATES` DECLARES the suite its mutations must

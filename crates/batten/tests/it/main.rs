@@ -77,6 +77,7 @@ mod authority_replay;
 mod awk_regex;
 mod baseline;
 mod bench_tokens;
+mod binary_spawn_ratchet;
 mod board_check;
 #[cfg(unix)]
 mod board_payloads;

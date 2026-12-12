@@ -1139,7 +1139,7 @@ pub(crate) fn case_scrubbed() -> Vec<&'static str> {
 
 #[expect(
     clippy::disallowed_types,
-    reason = "stays, and test-only: the subject of an end-to-end test is the compiled binary, so there is nothing to move in-process without testing something else"
+    reason = "stays, and test-only: the one door to the compiled binary, for cases whose subject is the process boundary (argv, exit codes, signals, stdout framing); every other caller is a defect counted by `binary_spawn_ratchet` (CLOUD-2904)"
 )]
 pub(crate) fn batten_as(program: &Path) -> Batten {
     let mut command = Command::new(program);
