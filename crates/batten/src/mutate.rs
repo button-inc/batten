@@ -414,13 +414,27 @@ pub enum Suite {
     /// `test_*.py` or `*_test.py`, run as `pytest <file> -k <case>`. The case
     /// is a `-k` substring filter, as libtest's is for `Cargo`.
     Pytest { path: String },
+    /// `policy:<module>.rego`: the module's own in-module `test_` rules, run by
+    /// this engine's `policy test` over the staged tree (CLOUD-2904). The case
+    /// is the full `test_` rule's name, matched exactly, so a row is judged by
+    /// the module's isolated test rather than an end-to-end `it` case. Named
+    /// apart from a bare `.rego` path, which stays `conftest`'s.
+    Policy { path: String },
 }
+
+/// The prefix a `#MUTANT-SUITE` path carries to name [`Suite::Policy`].
+pub const POLICY_SUITE: &str = "policy:";
 
 impl Suite {
     /// The suite a declared path names, or `None` for a path this runner has no
     /// runner for — which is reported rather than guessed at.
     #[must_use]
     pub fn declared(path: &str) -> Option<Self> {
+        if let Some(module) = path.strip_prefix(POLICY_SUITE) {
+            return has_extension(module, "rego").then(|| Suite::Policy {
+                path: module.to_owned(),
+            });
+        }
         let file = Path::new(path)
             .file_name()
             .map_or_default(|name| name.to_string_lossy().into_owned());
@@ -469,7 +483,8 @@ impl Suite {
             | Suite::Tofu { path }
             | Suite::Kyverno { path }
             | Suite::Conftest { path }
-            | Suite::Pytest { path } => path,
+            | Suite::Pytest { path }
+            | Suite::Policy { path } => path,
         }
     }
 }
@@ -2867,7 +2882,8 @@ fn suite_bound(suite: &Suite) -> std::time::Duration {
         Suite::Tofu { .. }
         | Suite::Kyverno { .. }
         | Suite::Conftest { .. }
-        | Suite::Pytest { .. } => 120,
+        | Suite::Pytest { .. }
+        | Suite::Policy { .. } => 120,
     };
     std::time::Duration::from_secs(
         std::env::var("BATTEN_MUTATE_SUITE_TIMEOUT")
@@ -3679,6 +3695,9 @@ fn run_suite(
         },
         Suite::Tofu { .. } => tofu_verdict(&ran.output, want),
         Suite::Kyverno { .. } => kyverno_verdict(&ran.output, want),
+        Suite::Policy { path } => {
+            policy_verdict(&ran.output, want, &lines_of(dir, path).unwrap_or_default())
+        }
         Suite::Conftest { path } => {
             conftest_verdict(&ran.output, want, &lines_of(dir, path).unwrap_or_default())
         }
@@ -3909,6 +3928,19 @@ fn invocation(
             dir.to_path_buf(),
             argv(&["conftest", "verify", "-p", &parent_of(path), "-o", "json"]),
         ),
+        // THIS ENGINE'S OWN `policy test`, over the staged tree: the module's
+        // `test_` rules, loaded with the library and data the engine composes,
+        // which no external rego runner can (CLOUD-2904).
+        Suite::Policy { .. } => {
+            let engine = std::env::current_exe().map_or_else(
+                |_| String::from("batten"),
+                |exe| exe.to_string_lossy().into_owned(),
+            );
+            (
+                dir.to_path_buf(),
+                argv(&[&engine, "policy", "test", "--json"]),
+            )
+        }
         Suite::Pytest { path } => {
             let report = format!("--junitxml={}", junit.display());
             (
@@ -4196,6 +4228,36 @@ fn conftest_verdict(output: &str, want: &str, suite: &[String]) -> Selection {
     }
 }
 
+/// The selected case's verdict out of `policy test --json`: each bundle lists
+/// its `passed` and `failed` `test_` rules by name, and `want` is one exactly.
+/// A rule this engine never reported but the suite file defines is selected
+/// and not ok, so a row whose rule did not run cannot read as a pass.
+fn policy_verdict(output: &str, want: &str, suite: &[String]) -> Selection {
+    let Some(bundles) = json_array(output) else {
+        return Selection {
+            reach: Reach::of(false, !output.trim().is_empty()),
+            ..Selection::default()
+        };
+    };
+    let named = |list: &str| {
+        bundles.iter().any(|bundle| {
+            bundle[list]
+                .as_array()
+                .is_some_and(|cases| cases.iter().any(|case| case["name"].as_str() == Some(want)))
+        })
+    };
+    let (passed, failed) = (named("passed"), named("failed"));
+    let defined = suite.iter().any(|line| {
+        line.strip_prefix(want)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '{', '(', '[']))
+    });
+    Selection {
+        selected: usize::from(defined || passed || failed),
+        ok: passed && !failed,
+        reach: Reach::Reported,
+    }
+}
+
 /// The selected cases' verdict out of pytest's `JUnit` report.
 ///
 /// `-k` already narrowed the run to `want`, so every `<testcase>` is a selected
@@ -4235,7 +4297,8 @@ fn total_cases(root: &Path, suite: &Suite) -> usize {
         Suite::Cargo { .. }
         | Suite::Tofu { .. }
         | Suite::Kyverno { .. }
-        | Suite::Conftest { .. } => return 0,
+        | Suite::Conftest { .. }
+        | Suite::Policy { .. } => return 0,
     };
     lines
         .iter()
@@ -4943,6 +5006,7 @@ fn case_files(root: &Path, suite: &Suite, want: &str) -> Vec<String> {
             false,
         ),
         Suite::Conftest { .. } => ("rego", format!("test_{want}"), true),
+        Suite::Policy { .. } => ("rego", want.to_owned(), true),
         Suite::Tofu { .. } | Suite::Kyverno { .. } | Suite::Pytest { .. } => return Vec::new(),
     };
     if wanted.is_empty() {
@@ -6987,6 +7051,71 @@ pub fn disk_short(at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>>
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A `policy:` SUITE IS THE MODULE'S OWN `test_` RULES (CLOUD-2904): the
+    /// prefix names it and only a `.rego` path takes it, a bare `.rego` stays
+    /// conftest's, and its verdict reads the named rule out of `policy test
+    /// --json`. A row whose rule the edit turns red is caught; one whose rule
+    /// still passes survives; one whose rule never ran is not a pass.
+    ///
+    /// Fails by: the prefix ignored, a non-`.rego` path taken, a passing rule
+    /// read as caught, a failed one as passing, or an unreported one as ok.
+    #[test]
+    fn a_policy_suite_judges_the_rule_the_row_names() {
+        assert_eq!(
+            Suite::declared("policy:p/m.rego"),
+            Some(Suite::Policy {
+                path: "p/m.rego".to_owned()
+            })
+        );
+        assert_eq!(Suite::declared("policy:p/m.rs"), None);
+        assert_eq!(
+            Suite::declared("p/m.rego"),
+            Some(Suite::Conftest {
+                path: "p/m.rego".to_owned()
+            })
+        );
+        assert_eq!(
+            Suite::Policy {
+                path: "p/m.rego".to_owned()
+            }
+            .path(),
+            "p/m.rego"
+        );
+        let report = |passed: &str, failed: &str| {
+            format!(
+                r#"[{{"bundle":"b","passed":[{{"module":"p/m.rego","name":"{passed}"}}],"failed":[{{"module":"p/m.rego","name":"{failed}"}}]}}]"#
+            )
+        };
+        let suite = vec![
+            "test_held if {".to_owned(),
+            "test_kept if {".to_owned(),
+            "test_silent if {".to_owned(),
+        ];
+        let caught = policy_verdict(&report("test_kept", "test_held"), "test_held", &suite);
+        assert_eq!(
+            (caught.selected, caught.ok),
+            (1, false),
+            "a red rule is caught"
+        );
+        let survived = policy_verdict(&report("test_kept", "test_held"), "test_kept", &suite);
+        assert_eq!(
+            (survived.selected, survived.ok),
+            (1, true),
+            "a green rule survives"
+        );
+        let silent = policy_verdict(&report("test_kept", "test_held"), "test_silent", &suite);
+        assert_eq!(
+            (silent.selected, silent.ok),
+            (1, false),
+            "an unrun rule is no pass"
+        );
+        let nowhere = policy_verdict(&report("test_kept", "test_held"), "test_absent", &suite);
+        assert_eq!(nowhere.selected, 0, "a rule nobody defines names no case");
+        let garbled = policy_verdict("not json", "test_held", &suite);
+        assert_eq!((garbled.selected, garbled.ok), (0, false));
+        assert_eq!(garbled.reach, Reach::of(false, true));
+    }
 
     /// EVERY SWEEP LINE SAYS THE STEP ADVANCED (CLOUD-2789): a census of the
     /// sweep's own sources, so a stage that reports to the log through any
