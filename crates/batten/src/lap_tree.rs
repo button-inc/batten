@@ -104,8 +104,14 @@ impl LapTree {
             commit: commit.to_owned(),
             owner: self.owner.clone(),
         };
-        crate::durable::replace(self.admin().join(MARKER), marker.line())
-            .with_context(|| format!("land: the lap marker for {} will not write", self.id))
+        // CRASH-ONLY (CLOUD-3126): a marker a power loss leaves missing or torn
+        // reads as no marker, and the next provision relinks the tree.
+        crate::durable::replace_as(
+            self.admin().join(MARKER),
+            marker.line(),
+            crate::durable::Persist::Atomic,
+        )
+        .with_context(|| format!("land: the lap marker for {} will not write", self.id))
     }
 
     /// Abandon the worktree: remove it and its admin entry.
@@ -165,9 +171,10 @@ pub fn provision(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
     let branch = crate::git::current_branch(owner).ok().flatten();
     let provisioned = provision_detached(owner, commit)?;
     if let Some(branch) = branch {
-        crate::durable::replace(
+        crate::durable::replace_as(
             provisioned.0.admin().join(BRANCH_FILE),
             format!("{branch}\n"),
+            crate::durable::Persist::Atomic,
         )
         .with_context(|| {
             format!(
