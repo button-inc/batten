@@ -1240,6 +1240,16 @@ pub struct Mutate {
     /// runner's environment, so a bare `mutate census` counts what a lap does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presets: Option<String>,
+    /// The variable that names the mutated preset copy to a suite, as
+    /// `$MUTANT_OVERLAY_ENV` does. Declared here with [`Self::overlay_features`]
+    /// so a bare `mutate sweep` mutates a copy rather than rebuilding the crate
+    /// once per preset row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_env: Option<String>,
+    /// The cargo features a suite is built with so it reads that copy, as
+    /// `$MUTANT_OVERLAY_FEATURES` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_features: Option<String>,
     /// The task manifest whose inline blocks may declare mutants, relative to
     /// the repository root (CLOUD-2974). Absent, there is no task arm.
     #[serde(default, skip_serializing_if = "Option::is_none")]
