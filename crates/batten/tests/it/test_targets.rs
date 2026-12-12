@@ -46,15 +46,14 @@ const TARGET_ADDED: &str = "test place duplicate";
 /// a rev, and configuring a remote would make every case here depend on the
 /// network for an entirely local question. Same shape as `filed_here.rs`.
 fn repo(name: &str, added: &[&str]) -> PathBuf {
-    let root = common::scratch(name);
-    common::git_in(&root, &["init", "--quiet"]);
-    common::git_in(&root, &["config", "user.email", "t@example.com"]);
-    common::git_in(&root, &["config", "user.name", "t"]);
-    fs::write(root.join("seed.txt"), "seed\n").expect("seed");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let base = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(&root, &["update-ref", "refs/remotes/origin/main", &base]);
+    // IN PROCESS (CLOUD-2904): the template copy and the gix commit
+    // `Fixture` builds, in place of seven `git` processes. `base_commit` pins
+    // `origin/main` to the seed commit, as the `update-ref` did.
+    let root = common::Fixture::new(name)
+        .file("seed.txt", "seed\n")
+        .git()
+        .base_commit()
+        .build();
 
     for path in added {
         let full = root.join(path);
