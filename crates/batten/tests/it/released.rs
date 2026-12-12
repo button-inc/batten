@@ -90,10 +90,11 @@ fn authority(board: &str) -> String {
     )
 }
 
-/// A fixture clone judged against `board`, with the two tags every case reads.
-fn repo_with(name: &str, board: &str) -> PathBuf {
+/// A fixture clone judged against the committed `[board]` table, with the two tags every case reads.
+fn repo(name: &str) -> PathBuf {
+    let board = common::declared_board();
     let repo = common::scratch(&format!("released-{name}"));
-    common::write(&repo, "batten.toml", &authority(board));
+    common::write(&repo, "batten.toml", &authority(&board));
     common::init_repo(&repo);
     git(&repo, &["config", "user.email", "t@example.com"]);
     git(&repo, &["config", "user.name", "t"]);
@@ -108,29 +109,12 @@ fn repo_with(name: &str, board: &str) -> PathBuf {
     repo
 }
 
-/// [`repo_with`] this repository's committed `[board]` table.
-fn repo(name: &str) -> PathBuf {
-    repo_with(name, &common::declared_board())
-}
-
 fn said(output: &Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )
-}
-
-/// `mise run -q released <tag>` over the committed manifest, with `stdin` piped:
-/// `(exit, stdout+stderr)`. An empty `tag` passes no argument at all.
-fn released(repo: &Path, tag: &str, stdin: &str) -> (Option<i32>, String) {
-    let task = if tag.is_empty() {
-        "released".to_owned()
-    } else {
-        format!("released {tag}")
-    };
-    let output = common::mise_task(repo, &task, &[], stdin);
-    (output.status.code(), said(&output))
 }
 
 /// One issue carrying every key the gate decides on; `extra` is spliced in raw.
@@ -451,9 +435,7 @@ fn a_done_issue_is_never_judged_nor_asked_for_keys() {
 
 #[test]
 fn an_in_review_payload_with_no_attachments_key_is_could_not_look() {
-    let dir = repo("unattached");
-    let (code, text) = released(
-        &dir,
+    let (code, text) = decided(
         "v0.0.2",
         r#"[{"id":"CLOUD-2","status":"In Review","description":"","relations":{"blockedBy":[]}}]"#,
     );
@@ -466,9 +448,7 @@ fn an_in_review_payload_with_no_attachments_key_is_could_not_look() {
 
 #[test]
 fn an_in_review_payload_with_no_description_is_refused_and_named() {
-    let dir = repo("undescribed");
-    let (code, text) = released(
-        &dir,
+    let (code, text) = decided(
         "v0.0.2",
         &format!(
             r#"[{{"id":"CLOUD-2","status":"In Review","attachments":{PR},"relations":{{"blockedBy":[]}}}}]"#
@@ -483,9 +463,7 @@ fn an_in_review_payload_with_no_description_is_refused_and_named() {
 
 #[test]
 fn an_in_review_payload_with_no_relations_is_refused_and_named() {
-    let dir = repo("unrelated");
-    let (code, text) = released(
-        &dir,
+    let (code, text) = decided(
         "v0.0.2",
         &format!(
             r#"[{{"id":"CLOUD-2","status":"In Review","attachments":{PR},"description":"x"}}]"#
@@ -516,8 +494,11 @@ fn a_blocker_outside_the_piped_set_is_not_a_refusal() {
 /// report read as "nothing refused" would pass every shipped row.
 #[test]
 fn a_board_check_that_did_not_run_is_could_not_look() {
-    let dir = repo_with("unrun", "[board]\nreview = \"In Review\"\n");
-    let (code, text) = released(&dir, "v0.0.2", &set(&[in_review("CLOUD-2")]));
+    let (code, text) = decided_with(
+        "[board]\nreview = \"In Review\"\n",
+        "v0.0.2",
+        &set(&[in_review("CLOUD-2")]),
+    );
     assert_eq!(code, Some(1), "{text}");
     assert!(
         text.contains("could not run") && !text.contains("issue\tCLOUD-2"),
@@ -685,6 +666,10 @@ struct Declared {
 }
 
 fn declared() -> Declared {
+    declared_with(&common::declared_board())
+}
+
+fn declared_with(board: &str) -> Declared {
     // ONE DIRECTORY PER CASE: every case reaches this through `decided`, and
     // a shared name let two cases write one authority at once.
     let case = std::thread::current()
@@ -692,7 +677,7 @@ fn declared() -> Declared {
         .unwrap_or("main")
         .replace("::", "-");
     let dir = common::scratch(&format!("released-declared-{case}"));
-    common::write(&dir, "batten.toml", &authority(&common::declared_board()));
+    common::write(&dir, "batten.toml", &authority(board));
     let config = batten::loader::config::load(&dir.join("batten.toml")).expect("the authority");
     Declared { config }
 }
@@ -700,8 +685,13 @@ fn declared() -> Declared {
 /// `judge` over the modelled `tag`, then the preset over its record:
 /// `(exit, record + one `batten deny` line per refusal)` on the task's table.
 fn decided(tag: &str, stdin: &str) -> (Option<i32>, String) {
+    decided_with(&common::declared_board(), tag, stdin)
+}
+
+/// [`decided`] under `board` in place of the committed `[board]` table.
+fn decided_with(board: &str, tag: &str, stdin: &str) -> (Option<i32>, String) {
     use std::fmt::Write as _;
-    let declared = declared();
+    let declared = declared_with(board);
     let patterns = declared.config.patterns();
     let board = declared.config.board().as_ref();
     let inputs: std::collections::BTreeMap<String, String> =

@@ -10694,6 +10694,49 @@ mod tests {
         );
     }
 
+    /// THE RELEASE READING'S GIT HALF (`released::reading`): a walk started
+    /// from an ANNOTATED tag peels it to its commit, an earlier tag hides what
+    /// it shipped, and a tag that names nothing is could-not-look.
+    ///
+    /// Fails by: the walk started from the tag object, the hidden side
+    /// ignored, or an absent tag read as an empty release.
+    #[test]
+    fn a_release_walk_peels_an_annotated_tag_and_hides_the_earlier_one() {
+        let (dir, [first, second, third]) = history("release-walk");
+        let repo = gix::open(&dir).expect("open");
+        let id = repo
+            .write_object(gix::objs::Tag {
+                target: gix::ObjectId::from_hex(third.as_bytes()).expect("an id"),
+                target_kind: gix::object::Kind::Commit,
+                name: "v0.0.2".into(),
+                tagger: None,
+                message: "cut\n".into(),
+                signature: None,
+            })
+            .expect("a tag object")
+            .detach();
+        fixture_ref(&dir, "refs/tags/v0.0.2", &id.to_string());
+        fixture_ref(&dir, "refs/tags/v0.0.1", &first);
+        let tips = ["refs/tags/v0.0.2".to_owned()];
+        let hidden = ["refs/tags/v0.0.1".to_owned()];
+        assert_eq!(
+            previous_tag(&dir, "v0.0.2", "v[0-9]*").unwrap().as_deref(),
+            Some("v0.0.1")
+        );
+        assert_eq!(
+            commits_reachable(&dir, &tips, &hidden).unwrap(),
+            BTreeSet::from([second, third])
+        );
+        assert_eq!(
+            messages_reachable(&dir, &tips, &hidden).unwrap(),
+            "third\n\nTrailer: x\n\nsecond\n\n"
+        );
+        assert_eq!(resolve_ref(&dir, "refs/tags/v9.9.9").unwrap(), None);
+        let absent = ["refs/tags/v9.9.9".to_owned()];
+        assert!(messages_reachable(&dir, &absent, &[]).is_err());
+        assert!(commits_reachable(&dir, &absent, &[]).is_err());
+    }
+
     /// Fails by: a branch's configured upstream not read, or a `HEAD` a remote
     /// already carries read as held only here.
     #[test]
