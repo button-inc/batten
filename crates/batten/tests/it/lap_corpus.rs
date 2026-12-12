@@ -599,3 +599,95 @@ fn a_runner_that_failed_says_nothing() {
     assert_eq!(corpus::said(&Ok(batten::ExitCode::Violation), &file), None);
     assert_eq!(corpus::said(&Err(anyhow::anyhow!("not run")), &file), None);
 }
+
+/// A STAGE PRICED BY ONE RATE ALONE (CLOUD-3123): a lap that only ran cases
+/// is priced by `u`, and one that only reused is priced by `rho`, each though
+/// the other rate is absent. Fails by: either arm dropped, so M5 goes unread.
+#[test]
+fn a_stage_with_one_rate_is_still_priced() {
+    let ran = probes(&["t - cases 5", "t - millis 20000"]);
+    let only_u = corpus::metrics("t", &ran["t"], &Rates::parse("t=-/2000000"), None);
+    assert_eq!(only_u.get(&Metric::M5), Some(&2000), "5 runs at u");
+    let reused = probes(&["t - reused 5", "t - millis 20000"]);
+    let only_rho = corpus::metrics("t", &reused["t"], &Rates::parse("t=2000000/-"), None);
+    assert_eq!(only_rho.get(&Metric::M5), Some(&2000), "5 reuses at rho");
+}
+
+/// Fails by: identical texts counted as changed lines.
+#[test]
+fn identical_texts_change_no_line() {
+    assert_eq!(corpus::changed_lines(Some("a\nb\n"), Some("a\nb\n")), 0);
+}
+
+/// A RATCHET ALREADY PAST ITS TARGET STAYS WHERE IT IS: M6r is lower-better
+/// with a target of 1000, so a held 900 beaten by 800 neither tightens past
+/// the target nor moves back out to it. Fails by: the past-target guard
+/// dropped, which loosens the ratchet to its target.
+#[test]
+fn a_ratchet_past_its_target_is_held() {
+    let held: corpus::Ratchet = [(Metric::M6r, 900)].into();
+    let next = corpus::tightened(Some(&held), &[(Metric::M6r, 800)].into());
+    assert_eq!(next[&Metric::M6r], 900);
+}
+
+/// Fails by: `steps` filed as a counter, or a counter filed as the steps.
+#[test]
+fn a_case_line_splits_its_steps_from_its_counters() {
+    let (id, side) = Side::parse_case("case A steps=3 seen=2").expect("a case line");
+    assert_eq!(id, "A");
+    assert_eq!(side.steps, 3);
+    assert_eq!(side.counters, [(String::from("seen"), 2)].into());
+}
+
+/// Fails by: an empty runner read as one to run, or a declared one ignored.
+#[test]
+fn only_a_declared_runner_is_run() {
+    assert!(!corpus::runs_fixtures(&[]));
+    assert!(corpus::runs_fixtures(&[String::from("runner")]));
+}
+
+/// A repository whose `main` holds `committed` as `stage`'s ratchet, and whose
+/// working tree holds `working` there.
+fn ratcheted_repo(name: &str, stage: &str, committed: &str, working: &str) -> std::path::PathBuf {
+    let root = common::scratch(name);
+    let repo = common::GixRepo::init(&root);
+    let path = corpus::ratchet_path(Path::new(""), stage);
+    let path = path.to_str().expect("a utf-8 path").to_owned();
+    let tree = repo.nested(&[(path, committed.to_owned())]);
+    let tip = repo.commit_tree(None, tree, "ratchets\n");
+    repo.checkout("main", tip);
+    ratchet(&root, stage, working);
+    root
+}
+
+/// THE REFUSAL READS BOTH SIDES OFF DISK (CLOUD-3123): this tree's ratchets
+/// and the reference's. A ratchet loosened in the tree against `main` exits
+/// 2 and names it; the same ratchet unchanged passes. Fails by: the refusal
+/// never consulted, or the tree's ratchets read as none (every one dropped).
+#[test]
+fn a_ratchet_loosened_against_the_reference_is_refused_and_an_unchanged_one_is_not() {
+    let ask = corpus::Ask {
+        against: Some("main"),
+        ..corpus::Ask::default()
+    };
+    let answer = |root: &Path| {
+        let mut out = Vec::new();
+        let code = corpus::run_from(root, &ask, &corpus::Lap::default(), &mut out)
+            .expect("land corpus answers");
+        (code as i32, String::from_utf8(out).expect("utf-8"))
+    };
+    let file = corpus::ratchet_path(Path::new(""), "t");
+    let file = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a file name")
+        .to_owned();
+    let loosened = ratcheted_repo("corpus-loosened", "t", "m2 100\n", "m2 200\n");
+    let (code, out) = answer(&loosened);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out, format!("lap corpus loosened {file} m2\n"));
+    let unchanged = ratcheted_repo("corpus-unchanged", "t", "m2 100\n", "m2 100\n");
+    let (code, out) = answer(&unchanged);
+    assert_ne!(code, 2, "nothing loosened: {out}");
+    assert!(!out.contains("loosened"), "{out}");
+}

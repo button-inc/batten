@@ -156,8 +156,9 @@ pub fn metrics(
         get(F::Reused),
         get(F::Cases).saturating_add(get(F::Mutants)),
     );
+    // NOTHING REUSED AND NOTHING RUN prices 0 on any arm, and `ratio(_, 0)` is
+    // `None`, so that case needs no arm of its own.
     let priced = match (reused, run, rho, u) {
-        (0, 0, _, _) => None,
         (0, run, _, Some(u)) => Some(u.saturating_mul(run)),
         (reused, 0, Some(rho), _) => Some(rho.saturating_mul(reused)),
         (reused, run, Some(rho), Some(u)) => Some(
@@ -578,15 +579,9 @@ pub struct Lap {
 }
 
 impl Lap {
-    /// The supervising lap's, from this process's environment and the lap's
-    /// count store. Reads no lap history.
-    #[must_use]
-    pub fn from_env(root: &Path) -> Self {
-        Self::from_vars(root, &|name| std::env::var(name).ok())
-    }
-
-    /// [`Lap::from_env`] over `lookup` in place of the process environment,
-    /// so the store read and every published variable are driven in process.
+    /// The lap `lookup` publishes (the process environment, in [`run`]) and
+    /// the lap's count store, so the store read and every published variable
+    /// are driven in process. Reads no lap history.
     #[must_use]
     pub fn from_vars(root: &Path, lookup: &dyn Fn(&str) -> Option<String>) -> Self {
         let var = |name: &str| lookup(name).filter(|v| !v.trim().is_empty());
@@ -627,14 +622,37 @@ pub fn run(
     ask: &Ask<'_>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
+    let lap = Lap::from_vars(root, &|name| std::env::var(name).ok());
+    run_from(root, ask, &lap, out)
+}
+
+/// [`run`] over a handed-in lap: the loosening refusal against
+/// [`Ask::against`], read off this tree and the reference, then the lap,
+/// with the declared runner as its fixtures where [`runs_fixtures`].
+///
+/// # Errors
+///
+/// Output cannot be written, or the reference cannot be read.
+pub fn run_from(
+    root: &Path,
+    ask: &Ask<'_>,
+    lap: &Lap,
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<crate::ExitCode> {
     if let Some(against) = ask.against
         && let Some(code) = refused_loosening(root, against, ask.cases, out)?
     {
         return Ok(code);
     }
     let spawned = |ids: &[String]| spawn_runner(root, ask.runner, ids);
-    let fixtures: Option<Fixtures<'_>> = (!ask.runner.is_empty()).then_some(&spawned);
-    run_lap(root, ask, &Lap::from_env(root), fixtures, out)
+    let fixtures: Option<Fixtures<'_>> = runs_fixtures(ask.runner).then_some(&spawned);
+    run_lap(root, ask, lap, fixtures, out)
+}
+
+/// Whether a lap has fixtures to run: a declared runner, never an empty one.
+#[must_use]
+pub fn runs_fixtures(runner: &[String]) -> bool {
+    !runner.is_empty()
 }
 
 /// [`run`] over a lap's handed-in inputs and fixture runner: no environment,
