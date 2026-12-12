@@ -635,6 +635,7 @@ test_a_reordered_budget_column_is_still_found if {
 				"| `stop` | ≤ 100 ms | ≤ 10 ms | — | — |",
 				"| `session-start` | ≤ 100 ms | ≤ 10 ms | — | — |",
 				"| `wired` | ≤ 100 ms | ≤ 10 ms | 8.0 ms | 8.4 ms |",
+				"| `lap-corpus-clear` | ≤ 100 ms | ≤ 10 ms | 2.5 ms | 3.0 ms |",
 			],
 			commit_rows,
 		)},
