@@ -101,7 +101,7 @@ fn the_committed_schema_is_the_one_the_binary_derives() {
     assert_eq!(
         committed.as_bytes(),
         output.stdout.as_slice(),
-        "schema/batten.schema.json differs from the config types; run `mise run schema`"
+        "schema/batten.schema.json differs from the config types; run `cargo run -q -p batten -- artifacts write --schema schema`"
     );
 }
 
@@ -469,7 +469,7 @@ fn the_committed_override_schema_is_the_one_the_binary_derives() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         committed.trim(),
-        "the committed override schema drifted; run `mise run schema`"
+        "the committed override schema drifted; run `cargo run -q -p batten -- artifacts write --schema schema`"
     );
 }
 
