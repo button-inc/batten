@@ -2750,6 +2750,54 @@ mod tests {
         );
     }
 
+    /// A PULLED RECEIPT ANSWERS A SECOND CONTAINER (CLOUD-1544, N1; moved here
+    /// from `lap_scenarios` by CLOUD-2904): minted under another git dir, it is
+    /// valid for the head and trunk it names under the policy and epoch bound
+    /// here, and nothing published is `Missing`. Fails by: the local arm's
+    /// "taken here" conjunct applied (every pulled receipt refused), or the
+    /// head, trunk, policy or epoch left unread.
+    #[test]
+    fn a_published_receipt_answers_another_checkout_under_its_bound() {
+        let minted = statement("head1", "main1", "/first-container/.git");
+        let bound = Bound {
+            policy_digest: "00".to_owned(),
+            config_epoch: "epoch1".to_owned(),
+        };
+        let judge = |receipt, head, main, bound: &Bound| {
+            published_validity(receipt, "verify", head, main, bound)
+        };
+        assert_eq!(judge(None, "head1", "main1", &bound), Validity::Missing);
+        assert_eq!(
+            judge(Some(&minted), "head1", "main1", &bound),
+            Validity::Valid,
+            "another container's receipt answers this head"
+        );
+        assert_eq!(
+            judge(Some(&minted), "head2", "main1", &bound),
+            Validity::StaleHead
+        );
+        assert_eq!(
+            judge(Some(&minted), "head1", "main2", &bound),
+            Validity::StaleMain
+        );
+        for other in [
+            Bound {
+                policy_digest: "11".to_owned(),
+                ..bound.clone()
+            },
+            Bound {
+                config_epoch: "epoch2".to_owned(),
+                ..bound.clone()
+            },
+        ] {
+            assert_eq!(
+                judge(Some(&minted), "head1", "main1", &other),
+                Validity::Missing,
+                "another policy or epoch is another question: {other:?}"
+            );
+        }
+    }
+
     // -- The predicate: all four verdicts, in the bash readers' order. --
     #[test]
     fn validity_covers_all_four_verdicts() {
