@@ -129,7 +129,7 @@ fn run_scratch() -> &'static Path {
     static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
         std::sync::OnceLock::new();
     static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    OWN.get_or_init(|| {
+    let own = OWN.get_or_init(|| {
         let run = &RUN.get_or_init(|| held_run(&scratch_parent())).0;
         // OFF THE CASE'S CLOCK (CLOUD-2904): the reap deletes exited siblings'
         // fixtures, never this process's own, so the case need not wait on it.
@@ -141,8 +141,8 @@ fn run_scratch() -> &'static Path {
         // thread's end removes this process's directory, unless the case
         // failed. Sweeping exited siblings from every case was cost each case
         // paid and none tested; a killed case's directory is the reclaim job's
-        // (`batten collect` over `target/tmp`).
-        OwnScratch::arm(&own);
+        // (`batten collect` over `target/tmp`). Armed below, on every request,
+        // so the case's thread holds the guard whichever thread came first.
         share_compiled_policy();
         // A FAILED CASE KEEPS ITS FIXTURES: a failure message points into
         // them (a step's capture, a fixture's store), and the reap below a
@@ -155,7 +155,9 @@ fn run_scratch() -> &'static Path {
             previous(info);
         }));
         own
-    })
+    });
+    OwnScratch::arm(own);
+    own
 }
 
 /// Point this process's compiled-policy cache at the directory every case of
@@ -210,14 +212,28 @@ pub(crate) fn claims_run_sweep(parent: &Path, run: &str) -> bool {
 /// THE THREAD'S END IS THE CASE'S END: libtest runs a case on its own thread,
 /// and a thread-local's destructor runs when that thread exits, so this is the
 /// exit hook the crate cannot otherwise have without `unsafe`. Armed on the
-/// thread that first asks for scratch, which is the case's own thread in every
-/// suite here; a failed case keeps its directory for its message to point into.
+/// case's own thread only ([`is_case_thread`]), on every request for scratch;
+/// a failed case keeps its directory for its message to point into.
+///
+/// NEVER A HELPER'S THREAD: armed on whichever thread first asked, a fixture's
+/// server or worker thread that asked before the case did removed the whole
+/// directory on its exit, its tls dir and git `current_dir` with it, while the
+/// case still ran in it (`receipt_conformance::case::x6b` and `x1`, from
+/// f25a56b8d).
 pub(crate) struct OwnScratch(Option<PathBuf>);
 
+/// Whether a thread named `name` is a case's own: libtest names each case's
+/// thread after the case, and a helper `std::thread::spawn` starts is unnamed.
+pub(crate) fn is_case_thread(name: Option<&str>) -> bool {
+    name.is_some_and(|name| name != "main")
+}
+
 impl OwnScratch {
-    /// Arm this thread's guard over `own`.
+    /// Arm this thread's guard over `own` where this is a case's own thread.
     pub(crate) fn arm(own: &Path) {
-        OWN_SCRATCH.with(|guard| guard.borrow_mut().0 = Some(own.to_path_buf()));
+        if is_case_thread(std::thread::current().name()) {
+            OWN_SCRATCH.with(|guard| guard.borrow_mut().0 = Some(own.to_path_buf()));
+        }
     }
 
     /// Remove `own` unless the case failed in it: the teardown, apart from

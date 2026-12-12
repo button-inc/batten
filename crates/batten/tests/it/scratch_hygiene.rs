@@ -602,3 +602,29 @@ fn a_cases_teardown_touches_only_its_own_scratch() {
         "every later one skips it"
     );
 }
+
+/// A HELPER THREAD'S END TAKES NO LIVE CASE'S SCRATCH (f25a56b8d): a fixture's
+/// server or worker thread that asks for scratch before the case does, then
+/// exits, leaves the directory the case still runs in. Fails by: the guard
+/// armed on whichever thread asked first, which removed `x6b`'s and `x1`'s tls
+/// dir and git `current_dir` mid-case.
+#[test]
+fn a_helper_threads_end_leaves_the_live_cases_scratch() {
+    let made = std::thread::spawn(|| crate::common::scratch("helper-asked-first"))
+        .join()
+        .expect("the helper ran");
+    assert!(
+        made.exists(),
+        "the helper's exit removed the live case's scratch: {}",
+        made.display()
+    );
+}
+
+/// Only a case's own thread holds the teardown: libtest names it after the
+/// case, and a spawned helper is unnamed.
+#[test]
+fn only_a_named_case_thread_holds_the_teardown() {
+    assert!(crate::common::is_case_thread(Some("module::a_case")));
+    assert!(!crate::common::is_case_thread(None), "a spawned helper");
+    assert!(!crate::common::is_case_thread(Some("main")));
+}
