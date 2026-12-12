@@ -394,7 +394,6 @@ mod claim {
             ("ready-replay-named", r"replay"),
             ("ready-replay-count", r"would-fire"),
             ("ready-defer-verb", r"deferred to"),
-            ("ready-issue-key", r"CLOUD-[0-9]+"),
             ("ready-closing-verb", r"(closes|fixes):?$"),
             ("ready-closing-negation", r"not$"),
             ("ready-issue-mention-markup", r"</?issue>"),
@@ -403,6 +402,13 @@ mod claim {
             id: id.to_owned(),
             regex: regex.to_owned(),
         });
+        // The tracker key is the consumer's, so it is read by id from the
+        // committed table and never restated in the core (rule 1).
+        let issue_key = crate::common::committed_patterns()
+            .into_iter()
+            .find(|row| row.id == "ready-issue-key")
+            .expect("the committed table declares the issue key");
+        let rows: Vec<_> = rows.into_iter().chain([issue_key]).collect();
         batten::ready::Grammar::resolve_lazily(&rows).expect("the minimal grammar")
     });
 
