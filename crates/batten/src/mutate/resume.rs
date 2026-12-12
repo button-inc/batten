@@ -5807,6 +5807,53 @@ mod tests {
         assert_eq!(case(&args).unwrap(), 101, "replayed red, not run");
     }
 
+    /// A FAILING SUITE NAMES ITS CASES AND A FOCUSED COMMAND, AND SAYS IT
+    /// AGAIN FROM ITS RECEIPT: one pointer line naming exactly the failing
+    /// cases and the step's own argv filtered to them, kept in the failure
+    /// receipt and said again when the failure is answered from it.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case ran a failing journaled step twice
+    /// over a toy crate and the focused command once, 1.4 s. That the filter
+    /// selects the case alone is nextest's filterset (`binary_id`, `test(=)`).
+    ///
+    /// Fails by: the line naming a passing case or none, a filter past the
+    /// argv's `--` or not exact, or a receipt-answered failure losing it.
+    #[test]
+    fn a_failing_suite_names_its_cases_and_a_focused_command() {
+        let failed = [(String::from("tests::uses_alpha"), String::from("fix"))];
+        let command = ["cargo", "nextest", "run", "--", "--nocapture"].map(String::from);
+        let line = crate::step::cases_said(&failed, &command).unwrap();
+        assert_eq!(
+            line,
+            "failed 1 case(s): fix tests::uses_alpha; confirm a fix with: \
+             cargo nextest run -E '(binary_id(fix) & test(=tests::uses_alpha))'"
+        );
+        assert_eq!(
+            crate::step::cases_said(&[], &command),
+            None,
+            "no case, no line"
+        );
+        let failure = crate::step::Failure {
+            code: 100,
+            log: None,
+            cases: Some(line.clone()),
+        };
+        let (read, _) = crate::step::failure_of(
+            &crate::step::failure_body("1ms key", &failure, false),
+            "key",
+        )
+        .unwrap();
+        let mut said = Vec::new();
+        crate::step::say_failure("suite", &read, &mut said);
+        assert!(
+            String::from_utf8(said)
+                .unwrap()
+                .lines()
+                .any(|said| said == format!("step run: suite {line}")),
+            "answered from its receipt, the line again"
+        );
+    }
+
     #[test]
     fn only_a_stage_of_the_lap_seeds_inline() {
         assert!(

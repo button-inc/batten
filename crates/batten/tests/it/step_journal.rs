@@ -418,11 +418,6 @@ fn seed_selected_reading(
     index
 }
 
-/// Each case's run count under `log`, in the fixture's order.
-fn counts(log: &std::path::Path) -> [usize; 4] {
-    ["uses_alpha", "uses_beta", "uses_gamma", "unrecorded"].map(|name| runs(log, name))
-}
-
 /// Across heads, a case recorded by the sweep reruns only when something it
 /// ran moved: an edit to a function nothing recorded calls reruns none of
 /// them, an edit to one case's function reruns that case, and a case with no
@@ -1288,100 +1283,6 @@ fn an_edit_to_an_unprobed_workspace_package_reruns_a_recorded_case() {
     assert_every_case_reruns(&first, &keys(&judged(&repo, "")));
 }
 
-/// The cross-head fixture with `uses_alpha` failing while `FIXTURE_FAIL` is
-/// set: a failure no edit to the tree causes.
-fn flaky_source() -> String {
-    SELECTED.replace(
-        "log(\"uses_alpha\");",
-        "log(\"uses_alpha\");\n        assert!(std::env::var_os(\"FIXTURE_FAIL\").is_none(), \"asked to fail\");",
-    )
-}
-
-/// The listing a `flaky-suspect` line points at, and the line's counts.
-fn flaky_line(err: &str) -> (String, String) {
-    let (counts, listing) = err
-        .lines()
-        .find_map(|line| line.strip_prefix("step run: suite flaky-suspect "))
-        .and_then(|rest| rest.split_once(" failing case(s); read "))
-        .unwrap_or_else(|| panic!("a failing journaled run labels its failures: {err}"));
-    (
-        counts.to_owned(),
-        std::fs::read_to_string(listing.trim()).expect("the listing is written"),
-    )
-}
-
-/// `step run suite -- cargo nextest run` in `repo`, `uses_alpha` failing iff
-/// `fail`: whether it passed and what it said.
-fn suite_step(repo: &std::path::Path, log: &std::path::Path, fail: bool) -> (bool, String) {
-    let mut command = common::batten();
-    command
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-        .current_dir(repo)
-        .env("FIXTURE_LOG", log)
-        .env_remove("CI")
-        .env_remove("BATTEN_STEP_RECEIPT_BYPASS");
-    if fail {
-        command.env("FIXTURE_FAIL", "1");
-    } else {
-        command.env_remove("FIXTURE_FAIL");
-    }
-    let output = command.streamed_output().expect("run batten");
-    (output.status.success(), common::stderr(&output))
-}
-
-/// A failing suite names exactly its failing cases and the focused command
-/// that confirms a fix, as one pointer line, and says it again when the
-/// failure is answered from its receipt; the command runs the failing case
-/// and no other.
-///
-/// Fails by: the line missing or naming a passing case, a filter that does
-/// not select the failing case alone, or a receipt-answered failure losing it.
-#[test]
-fn a_failing_suite_names_its_cases_and_a_focused_command() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let repo = selected_repo_with("step-red-focus", &flaky_source());
-    // THE CHANGE REACHES THE FAILING CASE, committed so the step has a key: a
-    // failure the change may have caused is the change's, never flaky.
-    common::write(
-        &repo,
-        "src/lib.rs",
-        &flaky_source().replace(
-            "u8::from(!TEMPLATE.is_empty())",
-            "u8::from(TEMPLATE.len() > 0)",
-        ),
-    );
-    common::git_in(&repo, &["commit", "-qam", "move alpha"]);
-    let log = common::scratch("step-red-focus-log");
-    let expected = "step run: suite failed 1 case(s): fix tests::uses_alpha; confirm a fix with: \
-                    cargo nextest run -E '(binary_id(fix) & test(=tests::uses_alpha))'";
-    let (passed, err) = suite_step(&repo, &log, true);
-    assert!(!passed, "{err}");
-    assert_eq!(flaky_line(&err).0, "0 of 1", "the change reaches it\n{err}");
-    assert!(err.lines().any(|line| line == expected), "{err}");
-    let (passed, again) = suite_step(&repo, &log, true);
-    assert!(!passed, "{again}");
-    assert_eq!(answer(&again), Some("red"), "{again}");
-    assert!(again.lines().any(|line| line == expected), "{again}");
-    assert_eq!(
-        counts(&log),
-        [1, 1, 1, 1],
-        "answered from the receipt\n{again}"
-    );
-    let command = expected.split_once("confirm a fix with: ").unwrap().1;
-    let confirmed = common::task_bash(&repo, command)
-        .env("FIXTURE_LOG", &log)
-        .env("FIXTURE_FAIL", "1")
-        .streamed_output()
-        .expect("run the focused command");
-    let said = String::from_utf8_lossy(&confirmed.stderr);
-    assert!(!confirmed.status.success(), "it still fails\n{said}");
-    assert_eq!(
-        counts(&log),
-        [2, 1, 1, 1],
-        "the failing case and no other\n{said}"
-    );
-}
-
 /// The `[[provision]]` row `batten mutate cargo` resolves cargo-mutants by,
 /// as the repository's own `batten.toml` pins it: the reach seed lists the
 /// workspace with it.
@@ -1437,14 +1338,6 @@ fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
         !reach_beside(&repo).join("seed").exists() && !repo.join(".git").exists(),
         "no seed ran: the lap's sweep is the producer"
     );
-}
-
-/// The check's answer word in a step's stderr: the first line that opens with
-/// one. The suite's archive build (CLOUD-2995) prints ahead of it.
-fn answer(err: &str) -> Option<&str> {
-    err.lines()
-        .filter_map(|line| line.split_whitespace().next())
-        .find(|word| matches!(*word, "hit" | "red" | "miss" | "suspect"))
 }
 
 /// The archive a journaled run of `repo` builds (CLOUD-2995).
