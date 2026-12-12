@@ -8611,13 +8611,19 @@ fn spawn_resolving_pinned<T>(
     //
     // Bounded to ONCE PER ROOT PER PROCESS by `pinned::repaired`, and that bound
     // is not an optimisation — see its own doc for what an unbounded repair costs.
-    let read = root.map_or(crate::facts::Look::CouldNotLook, toolchain.cached);
+    // A PROGRAM NAMED BY ITS PATH ASKS NO PIN (CLOUD-3129): the pin decides
+    // which bare NAMES run through the mediator and where a name resolves, and
+    // a path is neither. Reading it opened the repository a hundred-odd times
+    // per spawn, and a path that was not found re-asked it with a `mise env`.
+    let by_path = program.contains(['/', '\\']);
+    let pin_root = root.filter(|_| !by_path);
+    let read = pin_root.map_or(crate::facts::Look::CouldNotLook, toolchain.cached);
     // Kept as a bool rather than by cloning the set: the retry below asks only
     // whether the CHEAP reading could answer, and a clone here would copy every
     // pinned program's name on the ordinary path to serve one branch that rarely
     // runs.
-    let unread = matches!(read, crate::facts::Look::CouldNotLook);
-    let pinned = match (&read, root) {
+    let unread = !by_path && matches!(read, crate::facts::Look::CouldNotLook);
+    let pinned = match (&read, pin_root) {
         (crate::facts::Look::CouldNotLook, Some(root)) => (toolchain.repaired)(root),
         _ => read,
     };
@@ -14668,6 +14674,41 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "sh",
             "inside the pin, the found program is spawned as found"
         );
+    }
+
+    /// A PROGRAM NAMED BY ITS PATH ASKS NO PIN (CLOUD-3129): it is spawned as
+    /// written, and neither the cheap reading, the repair nor the re-ask runs,
+    /// found or not. Fails by: the pin read for a path, which opened the
+    /// repository on every spawn and, for a path not found, re-asked it with a
+    /// `mise env`.
+    #[test]
+    fn a_program_named_by_its_path_asks_no_pin() {
+        fn refuses(_: &Path) -> crate::pinned::PinnedFacts {
+            panic!("a path-named program read the pin")
+        }
+        let no_pin = Toolchain {
+            cached: refuses,
+            repaired: refuses,
+            re_resolved: refuses,
+            outside,
+        };
+        for found in [true, false] {
+            let mut tried = Vec::new();
+            let _ =
+                spawn_resolving_pinned(&no_pin, Some(Path::new(".")), "/bin/sh", |program, _| {
+                    tried.push(program.to_owned());
+                    if found {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                    }
+                });
+            assert_eq!(
+                tried.first().map(String::as_str),
+                Some("/bin/sh"),
+                "{tried:?}"
+            );
+        }
     }
 
     /// Every program `spawn_resolving_pinned` tried, under a spawn that only
