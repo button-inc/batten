@@ -4280,6 +4280,41 @@ pub fn strings(bundle: &Bundle, input: &str, rule: &str) -> Look<Vec<String>> {
     collect_string_list(&answered, &bundle.packages, rule).map_or(Look::CouldNotLook, Look::Is)
 }
 
+/// [`deny`] and [`strings`] for each of `rules`, answered from ONE evaluation
+/// of the package (CLOUD-2904): a caller wanting a preset's violations and two
+/// of its string sets paid three evaluations of the same input — 458M
+/// instructions of a released case. Interpreter only, as [`strings`] is.
+#[must_use]
+pub fn deny_and_strings(
+    bundle: &Bundle,
+    input: &str,
+    rules: &[&str],
+) -> Look<(Vec<Violation>, Vec<Vec<String>>)> {
+    let Some(engine) = bundle.evaluator.engine() else {
+        return Look::CouldNotLook;
+    };
+    record_execution(bundle);
+    let mut engine = engine.clone();
+    if engine.set_input_json(input).is_err() {
+        return Look::CouldNotLook;
+    }
+    let Ok(results) = engine.eval_query(PACKAGE_QUERY.to_owned(), false) else {
+        return Look::CouldNotLook;
+    };
+    let answered = Answer::of(&results);
+    let mut lists = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let Some(list) = collect_string_list(&answered, &bundle.packages, rule) else {
+            return Look::CouldNotLook;
+        };
+        lists.push(list);
+    }
+    match denials(bundle, Some(answered)) {
+        Ok(found) => Look::Is((found, lists)),
+        Err(_) => Look::CouldNotLook,
+    }
+}
+
 /// Are `rule`'s sources in the working tree at all (CLOUD-2840, `lint::run`)?
 /// A `module` row's file; a `bundle` row's root, by its path alone; a preset is
 /// read from the binary, so it is always there.
