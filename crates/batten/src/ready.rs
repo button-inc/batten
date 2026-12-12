@@ -836,7 +836,10 @@ static BREAKING_FOOTER_RE: std::sync::LazyLock<Rule> =
     std::sync::LazyLock::new(|| fixed(BREAKING_FOOTER));
 static CLAIMS_FENCE_RE: std::sync::LazyLock<Rule> =
     std::sync::LazyLock::new(|| fixed(CLAIMS_FENCE));
-static POINTER_RE: std::sync::LazyLock<Rule> = std::sync::LazyLock::new(|| fixed(POINTER));
+/// A pointer's `:N` or `:N-M` suffix: `POINTER`'s tail, the one part of it
+/// that stays an expression (CLOUD-3122).
+static POINTER_LINES_RE: std::sync::LazyLock<Rule> =
+    std::sync::LazyLock::new(|| fixed(r"^\d+(-\d+)?$"));
 
 /// A fixed expression on the grammar's engine (CLOUD-3122): `POINTER`'s Unicode
 /// `\w` cost a full `Regex` build more than the rest of `lint` together.
@@ -1723,7 +1726,46 @@ fn owed_from(from: Option<&str>, payload: &Payload) -> bool {
 /// A tree pointer (CLOUD-2969): a path with at least one `/` and a known
 /// extension, optionally `:N` or `:N-M`. A ref such as `origin/main`, a command
 /// or a URL never matches, and a bare basename is deliberately out of scope.
+/// The pointer grammar's reference spelling: [`is_pointer`] reads exactly
+/// this, and `is_pointer_reads_exactly_the_pointer_expression` holds them equal.
+#[cfg(test)]
 const POINTER: &str = r"^[\w.-]+(/[\w.-]+)+\.(rs|rego|toml|yml|yaml|pkl|md|json|sh)(:\d+(-\d+)?)?$";
+
+/// Whether `span` is a path pointer, exactly as [`POINTER`] reads one, without
+/// building it (CLOUD-3122): its Unicode `\w` compiled to an automaton larger
+/// than the rest of `lint` together, in every process that linted a body. A
+/// segment is `\w`, `.` and `-` ([`regex_syntax::is_word_character`] is the
+/// class `\w` compiles to); two or more segments, the last ending in one of the
+/// extensions after at least one character; then `:N` or `:N-M`, optionally.
+fn is_pointer(span: &str) -> bool {
+    const EXTENSIONS: [&str; 9] = [
+        "rs", "rego", "toml", "yml", "yaml", "pkl", "md", "json", "sh",
+    ];
+    let (path, lines) = match span.split_once(':') {
+        Some((path, lines)) => (path, Some(lines)),
+        None => (span, None),
+    };
+    if lines.is_some_and(|lines| !POINTER_LINES_RE.is_match(lines)) {
+        return false;
+    }
+    let segment = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| regex_syntax::is_word_character(c) || c == '.' || c == '-')
+    };
+    let segments: Vec<&str> = path.split('/').collect();
+    let Some((last, _)) = segments.split_last() else {
+        return false;
+    };
+    segments.len() >= 2
+        && segments.iter().all(|part| segment(part))
+        && EXTENSIONS.iter().any(|ext| {
+            last.strip_suffix(ext)
+                .and_then(|stem| stem.strip_suffix('.'))
+                .is_some_and(|stem| !stem.is_empty())
+        })
+}
 
 /// The single-backtick code spans of one line, outside fences. A run of two or
 /// more backticks opens a span only its own length closes, and that span is
@@ -1802,7 +1844,6 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
     let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
     exempt.extend(claimed_paths(claims.as_ref(), "creates", None));
 
-    let pointer = &*POINTER_RE;
     let mut found = Vec::new();
     let mut fenced = false;
     for (index, line) in payload.description.lines().enumerate() {
@@ -1814,7 +1855,7 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
             continue;
         }
         for span in single_spans(line) {
-            if pointer.is_match(span) {
+            if is_pointer(span) {
                 found.push((index + 1, span.to_owned()));
             }
         }
@@ -2481,6 +2522,42 @@ mod lint_tests {
     /// row reports the same matches as `regex::Regex` does over the committed
     /// config itself plus a refined body, line by line. Fails by: a planted
     /// row whose two spellings differ — the comparison must see that.
+    /// Fails by: [`super::is_pointer`] reading a span other than the
+    /// [`super::POINTER`] expression does, over a sample of each part's edges.
+    #[test]
+    fn is_pointer_reads_exactly_the_pointer_expression() {
+        let expression = regex::Regex::new(super::POINTER).expect("the reference compiles");
+        for span in [
+            "crates/batten/src/claim.rs",
+            "crates/batten/src/claim.rs:12",
+            "crates/batten/src/claim.rs:12-40",
+            "crates/batten/src/claim.rs:12-",
+            "crates/batten/src/claim.rs:",
+            "crates/batten/src/claim.rs:x",
+            "claim.rs",
+            "a/.rs",
+            "a/b.rs",
+            "a/b.c.rs",
+            "a//b.rs",
+            "/a/b.rs",
+            "a/b.rs/",
+            "a/b.txt",
+            "a/b.rsx",
+            "a b/c.rs",
+            "a/b_c-d.e/f.yaml",
+            "\u{e4}/\u{f6}.md",
+            "a/b.md:\u{661}\u{662}",
+            "policy/x.rego:3:4",
+            "",
+        ] {
+            assert_eq!(
+                super::is_pointer(span),
+                expression.is_match(span),
+                "{span:?}"
+            );
+        }
+    }
+
     #[test]
     fn every_committed_row_matches_as_the_runtime_engine_does() {
         let corpus = format!(
