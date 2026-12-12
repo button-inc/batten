@@ -10726,13 +10726,13 @@ impl Derived {
     /// under `build` ([`sweep_build`]).
     #[must_use]
     pub fn at(state: &std::path::Path, build: &str) -> Self {
-        // THE SOURCE HASHED ONCE A PROCESS (CLOUD-2904): this module's text is
-        // fixed for the binary's life, and hashing it on every store opened
-        // was a third of a sweep over a small tree.
-        static SOURCE: std::sync::OnceLock<blake3::Hash> = std::sync::OnceLock::new();
-        let source = SOURCE.get_or_init(|| blake3::hash(include_str!("schema.rs").as_bytes()));
+        // THE SOURCE HASHED ONCE A BUILD (CLOUD-2904): this module's text is
+        // fixed for the binary's life, hashing it on every store opened was a
+        // third of a sweep over a small tree, and once a process still 3.5M of
+        // a warm case's instructions; `build.rs` hashes it.
+        const SOURCE: [u8; 32] = include!(concat!(env!("OUT_DIR"), "/schema_digest.rs"));
         let mut code = blake3::Hasher::new();
-        code.update(source.as_bytes());
+        code.update(&SOURCE);
         code.update(b"\x1f");
         code.update(build.as_bytes());
         Self {
