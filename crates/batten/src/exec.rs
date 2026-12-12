@@ -434,26 +434,28 @@ fn reap_orphans(pgid: rustix::process::Pid) {
 /// [`FORWARDED`] signal, so a group dying or a second signal arriving ends the
 /// wait at once, and nothing else does before the deadline (CLOUD-2904).
 ///
-/// LINUX ONLY, because the loop's correctness rests on the last member's death
-/// signalling Batten, which an orphan's does only to its subreaper
-/// ([`become_subreaper`]). Elsewhere [`Wake::arm`] answers `None` and the loop
-/// polls, as it always has.
+/// ON LINUX the last member's death always signals Batten, because Batten is
+/// its subreaper ([`become_subreaper`]), so a wait parks until the deadline.
+/// Elsewhere an orphan's death signals no one, so each wait is bounded by
+/// [`UNWATCHED_WAIT`] and the loop rechecks the group. A pipe that cannot be
+/// armed at all ends the grace as an expired one does.
 struct Wake {
     reader: std::os::unix::net::UnixStream,
     ids: Vec<signal_hook::SigId>,
 }
 
+/// The longest one [`Wake::wait`] parks where a death need not wake it: off
+/// Linux an orphan's death signals no subreaper, so the wait is bounded and
+/// the loop rechecks the group (CLOUD-2904).
+const UNWATCHED_WAIT: Duration = Duration::from_millis(20);
+
 impl Wake {
     /// The pipe a [`Wake`] reads and its write end, made before the worker
-    /// starts so the main thread can keep a write end to poke; `None` off
-    /// Linux, for the reason the type states.
+    /// starts so the main thread can keep a write end to poke.
     fn pair() -> Option<(
         std::os::unix::net::UnixStream,
         std::os::unix::net::UnixStream,
     )> {
-        if !cfg!(target_os = "linux") {
-            return None;
-        }
         let (reader, writer) = std::os::unix::net::UnixStream::pair().ok()?;
         reader.set_nonblocking(true).ok()?;
         Some((reader, writer))
@@ -482,7 +484,10 @@ impl Wake {
     /// the pipe so the next wait parks again.
     fn wait(&self, deadline: std::time::Instant) {
         use std::io::Read as _;
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let mut left = deadline.saturating_duration_since(std::time::Instant::now());
+        if !cfg!(target_os = "linux") {
+            left = left.min(UNWATCHED_WAIT);
+        }
         let timeout = rustix::event::Timespec {
             tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
             tv_nsec: i64::from(left.subsec_nanos()),
@@ -1898,16 +1903,13 @@ impl Forwarding {
                     signal_group(pgid, rustix::process::Signal::KILL);
                     return Some(Escalation::SecondSignal);
                 }
-                match &wake {
-                    Some(wake) => wake.wait(deadline),
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "the fallback when the wake pipe could not be armed: the loop exits \
-                                  on `group_is_empty` and its outer bound is `GROUP_GRACE`, past which \
-                                  it escalates rather than waits longer (CLOUD-1177)"
-                    )]
-                    None => std::thread::sleep(Duration::from_millis(20)),
-                }
+                // A WAKE THAT DID NOT ARM IS A GRACE THAT CANNOT BE WATCHED,
+                // and it ends the way an expired one does (CLOUD-2904): never
+                // a sleep standing in for the pipe.
+                let Some(wake) = &wake else {
+                    break;
+                };
+                wake.wait(deadline);
             }
             signal_group(pgid, rustix::process::Signal::KILL);
             Some(Escalation::GraceExpired)
@@ -4685,14 +4687,37 @@ mod tests {
         );
     }
 
-    /// Fails by: the grace loop falling back to its poll on Linux, where the
-    /// wake pipe is what lets a group that dies promptly cost its own death
-    /// rather than a poll interval; and arming it off Linux, where an orphan's
-    /// death signals no subreaper and the loop would park out the grace.
+    /// Fails by: the wake pipe failing to arm, which ends the grace at once,
+    /// so every signalled group would be killed without its grace.
     #[cfg(unix)]
     #[test]
-    fn the_wake_pipe_arms_exactly_where_a_death_wakes_it() {
-        assert_eq!(Wake::pair().is_some(), cfg!(target_os = "linux"));
+    fn the_wake_pipe_arms() {
+        let (reader, writer) = Wake::pair().expect("a socket pair");
+        assert!(Wake::arm(reader, &writer).is_some());
+    }
+
+    /// Fails by: a wait that parks past its deadline, or one that sleeps
+    /// instead of returning when a byte arrives.
+    #[cfg(unix)]
+    #[test]
+    fn a_wake_returns_on_a_byte_and_at_its_deadline() {
+        use std::io::Write as _;
+        let (reader, writer) = Wake::pair().expect("a socket pair");
+        let wake = Wake::arm(reader, &writer).expect("armed");
+        let far = std::time::Instant::now() + Duration::from_secs(60);
+        (&writer).write_all(&[0]).expect("poke");
+        let started = std::time::Instant::now();
+        wake.wait(far);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a byte ends the wait"
+        );
+        let started = std::time::Instant::now();
+        wake.wait(std::time::Instant::now());
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a passed deadline ends it"
+        );
     }
 
     #[cfg(unix)]
