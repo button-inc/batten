@@ -344,7 +344,6 @@ impl Entry {
     /// answers where the pin names this build (CLOUD-3129). A library caller
     /// that is not a hook has nothing to follow.
     #[doc(hidden)]
-    #[must_use]
     pub const fn in_process() -> Self {
         Self {
             pinned: None,

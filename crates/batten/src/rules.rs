@@ -2297,6 +2297,7 @@ pub(crate) fn keyable_in_tree_half(fact: crate::facts::Fact) -> bool {
         )
 }
 
+#[must_use]
 pub fn null_live_keys(document: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(document) else {
         return document.to_owned();
