@@ -63,12 +63,13 @@ fn seeded_with(name: &str, lib: &str) -> std::path::PathBuf {
     common::write(
         &repo,
         ".config/nextest.toml",
-        // A TWO-SECOND CUT (CLOUD-2904): the hang is caught when the control
+        // A 600 MS CUT (CLOUD-2904): the hang is caught when the control
         // passes inside a fifth of it, and the fixture's control is one
-        // function's test, far inside 400 ms; four seconds was waited out on
-        // every sweep that judged the hang.
+        // function's test, inside 120 ms; the hang's busy loop ran out the
+        // whole cut on every sweep that judged it, 99% of a case's samples at
+        // the two-second cut.
         "[profile.mutants]\nfail-fast = true\n\
-         slow-timeout = { period = \"1s\", terminate-after = 2 }\n",
+         slow-timeout = { period = \"300ms\", terminate-after = 2 }\n",
     );
     common::write(&repo, "src/lib.rs", lib);
     common::git_in(&repo, &["add", "-A"]);
