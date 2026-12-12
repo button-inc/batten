@@ -684,27 +684,58 @@ fn the_trees_ratchets_are_each_stage_files() {
     assert_eq!(corpus::held_ratchets(&root), expected);
 }
 
-/// THE REFUSAL IS WIRED TO THE REFERENCE (CLOUD-3123): `run_from` against
-/// `main` reads its ratchet out of git and refuses the tree's looser one with
-/// exit 2, naming it. The decision itself is the pure cases above
-/// (`loosenings`, `refuse_loosenings`); this one holds only the reference
-/// read. Fails by: the refusal never consulted.
-#[test]
-fn a_ratchet_loosened_against_the_reference_is_refused() {
-    let ask = corpus::Ask {
-        against: Some("main"),
-        ..corpus::Ask::default()
-    };
-    let root = ratcheted_repo("corpus-loosened", "t", "m2 100\n", "m2 200\n");
-    let mut out = Vec::new();
-    let code = corpus::run_from(&root, &ask, &corpus::Lap::default(), &mut out)
-        .expect("land corpus answers");
-    let out = String::from_utf8(out).expect("utf-8");
-    let file = corpus::ratchet_path(Path::new(""), "t");
-    let file = file
+/// `t`'s ratchet file name, as both sides key it.
+fn stage_file(stage: &str) -> String {
+    corpus::ratchet_path(Path::new(""), stage)
         .file_name()
         .and_then(|name| name.to_str())
-        .expect("a file name");
-    assert_eq!(code as i32, 2, "{out}");
-    assert_eq!(out, format!("lap corpus loosened {file} m2\n"));
+        .expect("a file name")
+        .to_owned()
+}
+
+/// THE REFERENCE IS READ OUT OF GIT (CLOUD-3123), by stage file name: the one
+/// case that needs a repository, and it holds only that read. Fails by: the
+/// reference read as holding no ratchet, or one it does not hold.
+#[test]
+fn the_reference_ratchets_are_read_out_of_git() {
+    let root = ratcheted_repo("corpus-reference", "t", "m2 100\n", "m2 100\n");
+    // ONE OPEN FOR THE WHOLE READ (CLOUD-2904): `list_tree` and each `show`
+    // would otherwise open the repository afresh.
+    let _scope = batten::git::open_scope();
+    let expected: BTreeMap<String, corpus::Ratchet> =
+        [(stage_file("t"), corpus::parse_ratchet("m2 100\n"))].into();
+    assert_eq!(corpus::reference_ratchets(&root, "main"), expected);
+}
+
+/// THE REFUSAL OVER THE TREE ON DISK (CLOUD-3123), the reference and the
+/// range handed in: a looser tree ratchet exits 2 and names itself; an
+/// unchanged one passes; a declared cases file the range changed excuses the
+/// loosening, and one it did not change does not. Fails by: the refusal never
+/// made, the tree's ratchets read as none, or the cases test inverted.
+#[test]
+fn a_ratchet_loosened_in_the_tree_is_refused_unless_its_cases_changed() {
+    let reference: BTreeMap<String, corpus::Ratchet> =
+        [(stage_file("t"), corpus::parse_ratchet("m2 100\n"))].into();
+    let answer = |root: &Path, cases: Option<&str>, changed: &[&str]| {
+        let changed: std::collections::BTreeSet<String> =
+            changed.iter().map(|path| (*path).to_owned()).collect();
+        let range = move || Ok(changed.clone());
+        let mut out = Vec::new();
+        let code =
+            corpus::refused_loosening(&reference, root, cases, &range, &mut out).expect("answers");
+        (
+            code.map_or(0, |code| code as i32),
+            String::from_utf8(out).expect("utf-8"),
+        )
+    };
+    let loosened = common::scratch("corpus-tree-loosened");
+    ratchet(&loosened, "t", "m2 200\n");
+    let (code, out) = answer(&loosened, None, &[]);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out, format!("lap corpus loosened {} m2\n", stage_file("t")));
+    assert_eq!(answer(&loosened, Some("cases.toml"), &["cases.toml"]).0, 0);
+    assert_eq!(answer(&loosened, Some("cases.toml"), &["other"]).0, 2);
+    let unchanged = common::scratch("corpus-tree-unchanged");
+    ratchet(&unchanged, "t", "m2 100\n");
+    assert_eq!(answer(&unchanged, None, &[]), (0, String::new()));
 }

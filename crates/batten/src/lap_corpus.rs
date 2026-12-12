@@ -533,18 +533,11 @@ pub fn refuse_loosenings(
     Ok(Some(crate::ExitCode::Violation))
 }
 
-/// [`refuse_loosenings`] over the reference `against` and this tree.
-///
-/// # Errors
-///
-/// The reference cannot be read.
-fn refused_loosening(
-    root: &Path,
-    against: &str,
-    cases: Option<&str>,
-    out: &mut dyn std::io::Write,
-) -> anyhow::Result<Option<crate::ExitCode>> {
-    let reference: BTreeMap<String, Ratchet> = crate::git::list_tree(root, against, DIR)
+/// The reference `against`'s ratchets, read out of git, by stage file name.
+#[doc(hidden)]
+#[must_use]
+pub fn reference_ratchets(root: &Path, against: &str) -> BTreeMap<String, Ratchet> {
+    crate::git::list_tree(root, against, DIR)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|name| {
@@ -552,19 +545,35 @@ fn refused_loosening(
             let text = crate::git::show(root, against, &format!("{DIR}/{file}")).ok()?;
             Some((file, parse_ratchet(&text)))
         })
-        .collect();
-    let found = loosenings(&reference, &held_ratchets(root));
+        .collect()
+}
+
+/// The paths a range changed, read only when asked.
+pub type Changed<'a> = &'a dyn Fn() -> anyhow::Result<std::collections::BTreeSet<String>>;
+
+/// [`refuse_loosenings`] over `reference` and this tree's ratchets
+/// ([`held_ratchets`]). `changed` is the range's changed paths.
+///
+/// # Errors
+///
+/// The range cannot be read, or output cannot be written.
+#[doc(hidden)]
+pub fn refused_loosening(
+    reference: &BTreeMap<String, Ratchet>,
+    root: &Path,
+    cases: Option<&str>,
+    changed: Changed<'_>,
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<Option<crate::ExitCode>> {
+    let found = loosenings(reference, &held_ratchets(root));
     if found.is_empty() {
         return Ok(None);
     }
     // THE RANGE IS READ ONLY WHERE A CASES FILE COULD BE IN IT (lazy
     // evaluation, `rules/rust.md`): with none declared, no change excuses a
-    // loosening, and the two git reads answer nothing.
+    // loosening, and the range answers nothing.
     let cases_changed = match cases {
-        Some(cases) => {
-            let head = crate::git::head_commit(root)?;
-            crate::git::paths_changed_between(root, against, &head)?.contains(cases)
-        }
+        Some(cases) => changed()?.contains(cases),
         None => false,
     };
     refuse_loosenings(&found, cases_changed, out)
@@ -645,10 +654,15 @@ pub fn run_from(
     lap: &Lap,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    if let Some(against) = ask.against
-        && let Some(code) = refused_loosening(root, against, ask.cases, out)?
-    {
-        return Ok(code);
+    if let Some(against) = ask.against {
+        let changed = || {
+            let head = crate::git::head_commit(root)?;
+            crate::git::paths_changed_between(root, against, &head)
+        };
+        let reference = reference_ratchets(root, against);
+        if let Some(code) = refused_loosening(&reference, root, ask.cases, &changed, out)? {
+            return Ok(code);
+        }
     }
     let spawned = |ids: &[String]| spawn_runner(root, ask.runner, ids);
     let fixtures: Option<Fixtures<'_>> = runs_fixtures(ask.runner).then_some(&spawned);
