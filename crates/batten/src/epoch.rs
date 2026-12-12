@@ -425,13 +425,16 @@ pub fn for_admission(
 /// What [`for_admission`] hashes, named: the projected `batten.toml`, the
 /// rule's module, and `subject:<path>`. `None` for a row naming a `bundle`,
 /// which keeps [`for_rule`]'s wider reading.
+/// The files an admission writes: each path and its bytes.
+type Entries = Vec<(String, Vec<u8>)>;
+
 fn admission_entries(
     dir: &Path,
     base_ref: Option<&str>,
     rule: &str,
     verdict: &str,
     subject: &str,
-) -> Result<Option<Vec<(String, Vec<u8>)>>> {
+) -> Result<Option<Entries>> {
     let config_file = crate::config_model::CONFIG_FILE;
     let text = read_tracked(dir, config_file, base_ref)?;
     let table: toml::Table = std::str::from_utf8(&text)

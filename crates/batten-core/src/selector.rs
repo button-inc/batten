@@ -186,7 +186,9 @@ mod tests {
                 !pattern.contains(GLOB_SYNTAX),
                 "{pattern} takes the fast path"
             );
-            let selector = Selector::new(pattern).unwrap();
+            let Ok(selector) = Selector::new(pattern) else {
+                panic!("{pattern} compiles as a selector");
+            };
             let compiled = selector.glob.compile_matcher();
             for path in paths {
                 assert_eq!(

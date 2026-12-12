@@ -1139,7 +1139,7 @@ pub(crate) mod tests {
     ///
     /// Fails by: refusing a second release of the same branch (the guard read
     /// as any error), or reporting a receipt that would not go as released
-    /// (the guard read as NotFound only).
+    /// (the guard read as `NotFound` only).
     #[test]
     fn a_gone_receipt_releases_and_one_that_will_not_go_is_refused() {
         let dir = crate::scratch::scratch("claim-release-guard");

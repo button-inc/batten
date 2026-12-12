@@ -19515,19 +19515,15 @@ repair = ["batten", "engine", "install"]
 id = "lint:clippy"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "cargo",
-  "clippy",
-  "--workspace",
-  "--exclude",
-  "batten-facts",
-  "--exclude",
-  "batten-base",
-  "--exclude",
-  "batten-core",
-  "--all-targets",
-  "--all-features",
-]
+# ONE COMPILE FOR LINT AND TEST (CLOUD-2907 H3): `.cargo/config.toml` makes
+# `clippy-driver` every workspace crate's compiler, so the test build IS the
+# lint, under the suite's own default features. This row runs that same build:
+# after the suite's it is fresh and compiles nothing, and cargo replays any
+# cached diagnostic. Its inputs stay narrow so its receipt keys only on what
+# it judges; it builds the whole workspace, never `-p` alone, because resolver
+# 2 unifies features over the selected packages only and `-p` compiled the
+# shared dependencies a second time under another feature set.
+run = ["cargo", "nextest", "run", "--workspace", "--no-run"]
 inputs = [
   "crates",
   "Cargo.toml",
@@ -19571,14 +19567,7 @@ tools = [
 id = "lint:clippy:facts"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "cargo",
-  "clippy",
-  "-p",
-  "batten-facts",
-  "--all-targets",
-  "--all-features",
-]
+run = ["cargo", "nextest", "run", "--workspace", "--no-run"]
 inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
@@ -19690,14 +19679,7 @@ tools = [
 id = "lint:clippy:base"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "cargo",
-  "clippy",
-  "-p",
-  "batten-base",
-  "--all-targets",
-  "--all-features",
-]
+run = ["cargo", "nextest", "run", "--workspace", "--no-run"]
 inputs = [
   "crates/batten-base",
   "crates/batten-facts",
@@ -21097,14 +21079,7 @@ tools = [
 id = "lint:clippy:core"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "cargo",
-  "clippy",
-  "-p",
-  "batten-core",
-  "--all-targets",
-  "--all-features",
-]
+run = ["cargo", "nextest", "run", "--workspace", "--no-run"]
 inputs = [
   "crates/batten-core",
   "crates/batten-base",
