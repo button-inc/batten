@@ -47,6 +47,47 @@
 //! that path, and the deletion then reads `shell retire unclear` — two arms
 //! where the gate wants one. `bot_lane.rs` is the shape and `trunk_watch.rs` the
 //! landed example.
+//!
+//! # What these cases prove, one decider each (CLOUD-2904's trophy)
+//!
+//! Each behaviour is proved by calling the one function that decides it, over
+//! the smallest fixture that shows it. A whole lap runs only where the run is
+//! the subject.
+//!
+//! - **The lap's endings and waits** (`land::progress_of`, `land::tap_verdict`,
+//!   `land::closes_the_tap`, `land_ready_owes`, `land_push_gate`): every
+//!   ending is reachable; an unread or dead-end wait stops where an unanswered
+//!   one laps; the landing's stop note stays declared; the ready is refused by a
+//!   missing review receipt; a push redrafts a ready PR at another head; checks
+//!   still running are named when the lap stops red.
+//! - **A live lap holds writes into its own tree and nothing else**:
+//!   - which writes the module holds, given a live lap — `lap-tree-held`,
+//!     `the_module_holds_only_writes_into_the_live_laps_checkout`;
+//!   - where each call acts — `hook::acting_dirs`, `hook::write_sites`,
+//!     `every_call_is_placed_in_the_directory_it_acts_in`;
+//!   - which checkout a live lap holds — `land_live_at`,
+//!     `a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout`;
+//!   - that the hook asks at all — `adjudicate_payload`,
+//!     `the_hook_holds_a_write_into_a_live_laps_tree`.
+//! - **The entry push and carried steps** (`land_entry_push`, `land::stop_plan`,
+//!   `land::open_carries`, `land::carry_fate`):
+//!   the landing's own commits reach the remote before any lap verifies; a red
+//!   wait cancels nothing, redrafts and hands back the lease; owed steps carry
+//!   into the next lease-only stop; an unread merge state runs none.
+//! - **The lap tree** (`lap_tree::provision`, `Abandon`, `land::verify`): it
+//!   opens when provisioned again at another commit, when an early guard
+//!   drops, and after a power loss; it leaves the checkout byte-identical; the
+//!   gate runs in it at the frozen commit; checkout writes never reach it; a
+//!   dirty checkout does not stop it; its receipt hits in the checkout; a
+//!   killed lap's tree is pruned; it is green only after retirement, reused
+//!   unchanged when green, relinked when dirtied.
+//! - **The fast-forward's head check** (`run_land_head_is`): a head moved after
+//!   green is refused.
+//! - **A killed lap resumes** (`batten land lap`, PROCESS-BOUNDARY: a `SIGKILL`
+//!   lands only on a process): at each phase and in the disk wait, redoing only
+//!   what the kill interrupted.
+//! - **The trunk replay** (`land::replay_onto`): it catches up a moved branch
+//!   without leaving the trunk.
 
 // carried: mise-tasks/land.sh crates/batten/src/lib.rs kind:verb crates/batten/tests/it/land_lap.rs
 // carried: tests/land.bats crates/batten/src/lib.rs kind:verb crates/batten/tests/it/land_lap.rs
