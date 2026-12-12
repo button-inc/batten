@@ -1922,7 +1922,89 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
                 .map(|lines| lines.join("\n")),
         );
     }
+    if let Some(line) = toolchain_line(root, tool) {
+        if let Some(said) = batten_facts::cache::read(&line.entry, &line.key) {
+            return Some((0, String::from_utf8_lossy(&said).into_owned()));
+        }
+        let said = crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])?;
+        // An economy: an answer that cannot be kept is asked again next check.
+        if said.0 == 0 {
+            batten_facts::cache::write(&line.entry, &line.key, said.1.as_bytes());
+        }
+        return Some(said);
+    }
     crate::exec::piped_argv(root, tool, "", crate::exec::Diagnostics::Drop, &[])
+}
+
+/// A toolchain tool line's durable answer: where it is kept and the key it is
+/// kept under ([`toolchain_line`]).
+struct ToolchainLine {
+    entry: PathBuf,
+    key: String,
+}
+
+/// The programs a toolchain line may name: the rustup toolchain's own.
+const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
+
+/// The durable answer of a `rustc …` or `cargo …` tool line at `root`, keyed
+/// without a spawn (CLOUD-2904, promise 3): every file that decides which
+/// binary answers by content (`mise.toml`, `rust-toolchain.toml`, the
+/// toolchain's channel manifest), and the resolved binary by path and stat
+/// identity. A pin edit, a toolchain update or a replaced binary moves the
+/// key; an unchanged check asks no process. `None`, and the line spawns as
+/// before, where the pin names no channel or no installed toolchain matches it.
+fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
+    let program = tool
+        .first()
+        .filter(|program| TOOLCHAIN_PROGRAMS.contains(&program.as_str()))?;
+    let pin = root.join("rust-toolchain.toml");
+    let channel = toolchain_channel(&batten_facts::cache::raw(&pin)?)?;
+    let rustup = std::env::var_os("RUSTUP_HOME").map_or_else(
+        || std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")),
+        |home| Some(PathBuf::from(home)),
+    )?;
+    let toolchain = std::fs::read_dir(rustup.join("toolchains"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|dir| {
+            dir.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == channel || name.starts_with(&format!("{channel}-")))
+        })?;
+    let binary = toolchain.join("bin").join(program);
+    let manifest = toolchain
+        .join("lib")
+        .join("rustlib")
+        .join("multirust-channel-manifest.toml");
+    let id = |path: &Path| crate::mutate::schema::content_id(path).unwrap_or_default();
+    let argv = serde_json::to_string(tool).ok()?;
+    let key = batten_facts::cache::content_key(
+        "tool-line/1",
+        &[
+            argv.as_bytes(),
+            id(&root.join("mise.toml")).as_bytes(),
+            id(&pin).as_bytes(),
+            id(&manifest).as_bytes(),
+            binary.to_string_lossy().as_bytes(),
+            batten_facts::cache::stat_identity(&binary)?.as_bytes(),
+        ],
+    );
+    let entry = crate::state::repo_state_dir(root)
+        .ok()?
+        .join("tool-lines")
+        .join(blake3::hash(argv.as_bytes()).to_hex().as_str());
+    Some(ToolchainLine { entry, key })
+}
+
+/// The channel a `rust-toolchain.toml` pins: `[toolchain] channel`.
+fn toolchain_channel(pin: &[u8]) -> Option<String> {
+    let table: toml::Table = std::str::from_utf8(pin).ok()?.parse().ok()?;
+    table
+        .get("toolchain")?
+        .get("channel")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The words of `tool` after `head`, where it begins with `head`.
