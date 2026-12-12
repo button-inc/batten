@@ -4844,7 +4844,21 @@ pub(crate) struct GixRepo {
 impl GixRepo {
     /// `git init` in `dir`, with a fixed committer.
     pub(crate) fn init(dir: &Path) -> Self {
-        let repo = gix::init(dir).expect("init");
+        // THE LAYOUT GIT READS, WRITTEN DIRECTLY (CLOUD-2904): `gix::init` also
+        // lays down its template set and resolves the configuration it just
+        // wrote — 1.9M of a 36M-instruction case (callgrind, 12 Dec) for files
+        // no fixture reads.
+        let git = dir.join(".git");
+        for sub in ["objects", "refs/heads", "refs/tags"] {
+            fs::create_dir_all(git.join(sub)).expect("the git layout");
+        }
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        fs::write(
+            git.join("config"),
+            "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n",
+        )
+        .expect("config");
+        let repo = gix::open(dir).expect("open the fixture");
         Self { repo }
     }
 
