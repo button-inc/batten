@@ -3669,7 +3669,19 @@ fn checked_key(
     origin: Origin,
 ) -> Option<String> {
     let row = serde_json::to_vec(rule).ok()?;
-    let registry = serde_json::to_vec(registry).ok()?;
+    // WHAT THE CHECKS READ OF THE REGISTRY, AND ONLY THAT: each token and
+    // whether it is retired (`declared_tokens`, `live_tokens`). Serialising
+    // every row's class text instead was 79% of a warm checked load.
+    let registry: String = registry
+        .iter()
+        .map(|entry| {
+            format!(
+                "{}{}\0",
+                entry.id,
+                if entry.retired() { "\u{1}" } else { "" }
+            )
+        })
+        .collect();
     let patterns = declared_patterns
         .iter()
         .copied()
@@ -3683,7 +3695,7 @@ fn checked_key(
     fields.extend([
         &digest[..],
         patterns.as_bytes(),
-        &registry,
+        registry.as_bytes(),
         EVALUATOR.as_bytes(),
         compiler_digest(),
     ]);
