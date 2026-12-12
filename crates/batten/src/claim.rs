@@ -1133,6 +1133,29 @@ pub fn adopt(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A RELEASE IS IDEMPOTENT, NEVER SILENT: a receipt already gone releases
+    /// cleanly, and one that will not go is refused.
+    ///
+    /// Fails by: refusing a second release of the same branch (the guard read
+    /// as any error), or reporting a receipt that would not go as released
+    /// (the guard read as NotFound only).
+    #[test]
+    fn a_gone_receipt_releases_and_one_that_will_not_go_is_refused() {
+        let dir = crate::scratch::scratch("claim-release-guard");
+        let receipts = dir.join("repo").join(".git").join("receipts");
+        std::fs::create_dir_all(&receipts).unwrap();
+        assert!(
+            release(&receipts, "gone").is_ok(),
+            "no receipt file releases cleanly"
+        );
+        std::fs::create_dir_all(receipts.join(receipt_name("stuck")).join("held")).unwrap();
+        assert!(
+            release(&receipts, "stuck").is_err(),
+            "a receipt path that cannot be removed is refused"
+        );
+    }
+
     #[cfg(test)]
     /// Fails by: readiness answered as a constant rather than by the one
     /// definition of Ready.
