@@ -10470,74 +10470,80 @@ mod tests {
         );
     }
 
-    /// Fails by: a run its bound ended answered with how the killed child
-    /// exited rather than `TimedOut` (the `outcome` override dropped), so a
-    /// hung suite reads as a failing one.
-    #[test]
-    fn a_run_its_bound_ends_is_timed_out() {
-        let dir = crate::scratch::scratch("mutate-bound-ends");
-        let hang = [String::from("-c"), String::from("sleep 30")];
-        let ran = spawn(
-            &dir,
-            Program::Suite("sh"),
-            &hang,
-            &[],
-            std::time::Duration::from_millis(200),
-        )
-        .expect("sh runs");
-        assert_eq!(ran.outcome, Outcome::TimedOut);
-    }
-
-    /// The bound ends a hung suite's WHOLE GROUP, the job it started included,
-    /// and the row names the clock, never the filter (CLOUD-1860, CLOUD-2059):
+    /// The bound ends a hung suite's WHOLE GROUP, a member it never started
+    /// itself included, as `TimedOut`, and the row names the clock, never the filter (CLOUD-1860, CLOUD-2059):
     /// `mutate::a_suite_that_hangs_is_ended_by_the_sweeps_own_bound`'s
     /// assertions, in process (CLOUD-2904).
     ///
-    /// Fails by: a bound that kills the direct child alone (the job lives on
-    /// under init), or a timed-out run reported as `names-no-case`, or as a
+    /// Fails by: a run its bound ended answered with how the killed child
+    /// exited rather than `TimedOut` (the `outcome` override dropped), a bound
+    /// that kills the direct child alone (the member lives on), or a timed-out
+    /// run reported as `names-no-case`, or as a
     /// verdict, rather than as the could-not-look `suite-timed-out`.
     #[cfg(unix)]
     #[test]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays: the case's own group member must join the suite's group by pid, which only a command built here can do; it runs `sleep`, nothing a consumer declares"
+    )]
     fn a_bound_ends_the_suites_whole_group_and_names_the_clock() {
-        let dir = crate::scratch::scratch("mutate-bound-group");
-        // The job's pid is written before either sleeps, so the bound always
-        // fires on a started job.
-        let hang = [
-            String::from("-c"),
-            String::from("sleep 30 & echo $! > job; exec sleep 30"),
-        ];
-        let ran = spawn(
-            &dir,
-            Program::Suite("sh"),
-            &hang,
-            &[],
-            std::time::Duration::from_millis(5),
-        )
-        .expect("sh runs");
+        // No fixture: the suite only sleeps and no junit file is ever written,
+        // so the system temp directory is the run's cwd.
+        let dir = std::env::temp_dir();
+        // NO SHELL: the suite is `sleep`, and the test itself joins a member to
+        // its group the moment the leader is listed. The member is this test's
+        // own child, so its exit status is the proof the group kill reached it,
+        // and a bound that fired before it joined is retried, never a vacuous
+        // pass.
+        let hang = [String::from("30")];
+        let (ran, mut member) = (0..50)
+            .find_map(|_| {
+                let joined = std::sync::Arc::new(std::sync::Mutex::new(None));
+                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let watcher = {
+                    let (joined, done) = (joined.clone(), done.clone());
+                    std::thread::spawn(move || {
+                        while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                            let leader = LIVE_SUITES.lock().map_or_default(|l| l.first().copied());
+                            if let Some(leader) = leader {
+                                use std::os::unix::process::CommandExt as _;
+                                let member = std::process::Command::new("sleep")
+                                    .arg("30")
+                                    .process_group(i32::try_from(leader).unwrap())
+                                    .spawn();
+                                *joined.lock().unwrap() = member.ok();
+                                return;
+                            }
+                            std::thread::yield_now();
+                        }
+                    })
+                };
+                let ran = spawn(
+                    &dir,
+                    Program::Suite("sleep"),
+                    &hang,
+                    &[],
+                    std::time::Duration::from_millis(1),
+                )
+                .expect("sleep runs");
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = watcher.join();
+                let member = joined.lock().unwrap().take();
+                member.map(|member| (ran, member))
+            })
+            .expect("a member joined the suite's group inside the bound at least once");
         assert_eq!(ran.outcome, Outcome::TimedOut);
-        let job: i32 = crate::fsio::read_to_string(&dir.join("job"))
-            .expect("the suite named its job")
-            .trim()
-            .parse()
-            .expect("a pid");
-        let gone = || {
-            crate::fsio::read_to_string(&std::path::PathBuf::from(format!("/proc/{job}/stat")))
-                .map_or(true, |stat| {
-                    // A zombie is gone: killed, it only awaits its reaper.
-                    stat.rsplit(") ")
-                        .next()
-                        .is_some_and(|rest| rest.starts_with('Z'))
-                })
-        };
-        // A SIGNALLED PROCESS EXITS A MOMENT AFTER THE SIGNAL: up to 100 ms for
-        // it, where a job the kill never reached sleeps 30 s.
-        let ended = (0..100).any(|_| {
-            gone() || {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                false
-            }
+        // `try_wait`, never `wait`: a member the kill missed sleeps 30 s, and a
+        // blocking reap would turn this case's failure into a hang.
+        let status = (0..1000).find_map(|_| {
+            member.try_wait().expect("the member is ours").or_else(|| {
+                std::thread::yield_now();
+                None
+            })
         });
-        assert!(ended, "the bound left the suite's job {job} running");
+        let _ = member.kill();
+        let status = status.expect("the bound left the suite's group member running");
+        assert!(!status.success(), "{status:?}");
         let row = Row {
             slug: String::from("toy"),
             script: String::new(),
