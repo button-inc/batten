@@ -8296,7 +8296,23 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
         .collect();
     let mut tracked: BTreeSet<String> = BTreeSet::new();
     let mut refreshed = Vec::new();
-    for entry in index.entries() {
+    // ONLY LITERAL PATHS DECLARED, ONLY THEIR ENTRIES VISITED (CLOUD-2904): a
+    // declaration naming files reads each file's entries by a binary search,
+    // never a pass matching every entry of the index (the config line's one
+    // path cost a match against each of ~5k).
+    let literal = declared
+        .iter()
+        .all(|spec| literal_path(spec) && !root.join(spec.as_str()).is_dir());
+    let visited: Vec<&gix::index::Entry> = if literal {
+        declared
+            .iter()
+            .filter_map(|spec| index.entry_range(spec.as_bytes().into()))
+            .flat_map(|range| &index.entries()[range])
+            .collect()
+    } else {
+        index.entries().iter().collect()
+    };
+    for entry in visited {
         // A path is bytes; one that is not UTF-8 is dropped rather than lossily
         // converted, which is this module's standing rule.
         let Ok(path) = std::str::from_utf8(entry.path(&index)) else {
@@ -8337,10 +8353,7 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
     // `step check`'s config line asked for one file and walked them all).
     // A literal naming a DIRECTORY is a subtree, never one path: its
     // untracked files are walked as before.
-    let candidates = if declared
-        .iter()
-        .all(|spec| literal_path(spec) && !root.join(spec.as_str()).is_dir())
-    {
+    let candidates = if literal {
         declared
             .iter()
             .filter(|spec| root.join(spec.as_str()).is_file())
