@@ -275,17 +275,11 @@ fn row() -> Rule {
 }
 
 fn patterns() -> Vec<batten::pattern::NamedPattern> {
-    let config = fs::read_to_string(common::committed_config_file("release_tracking"))
-        .expect("the committed config");
-    let parsed: toml::Value = toml::from_str(&config).expect("batten.toml parses");
-    let rows = parsed["pattern"].as_array().expect("`[[pattern]]` rows");
-    let found: Vec<_> = rows
-        .iter()
-        .filter(|row| PATTERNS.contains(&row["id"].as_str().unwrap_or_default()))
-        .map(|row| batten::pattern::NamedPattern {
-            id: row["id"].as_str().unwrap().to_owned(),
-            regex: row["regex"].as_str().unwrap().to_owned(),
-        })
+    // THE COMMITTED ROWS, read through `common`'s block-only parse (CLOUD-2904):
+    // a whole-document parse of batten.toml per case was most of each case.
+    let found: Vec<_> = common::committed_patterns()
+        .into_iter()
+        .filter(|row| PATTERNS.contains(&row.id.as_str()))
         .collect();
     assert_eq!(
         found.len(),
