@@ -109,7 +109,7 @@ paragraph.
 | the `ignore` tree walk                 | serial                         | **stays, because nothing measured asks otherwise**           |
 | `capture`/`journal` lock               | `fs4` advisory                 | **stays**, on a reason that outlives the dependency premise  |
 | `batten hook` runtime                  | none                           | **at most one, and never multi-thread**                      |
-| mediated-call fact PROJECTION          | lazy and narrow                | **stays serial — measured free, and the document is wide**   |
+| mediated-call fact PROJECTION          | eager: every fact, every call  | **owed lazy, keyed by the module's `reads` (CLOUD-2904)**    |
 | tree-surface fact ACQUISITION          | shared, resolved once per run  | **stays serial — measured at ~5.4 µs per declared document** |
 
 **Both conditional rows have now been met, and by different measurements.**
