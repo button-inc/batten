@@ -650,6 +650,46 @@ impl Bundle {
         self.reads.get_or_init(|| self.described_reads()).clone()
     }
 
+    /// Every `input.call` key this bundle's modules read, or [`Reads::Opaque`]
+    /// when that cannot be established statically (CLOUD-2904).
+    ///
+    /// What lets the call document build a costly key only for a bundle that
+    /// reads it. Conservative as [`Self::tree_reads`] is: no reading, a bare
+    /// `input` or `input.call` (an alias, or a variable index `input.call[k]`),
+    /// and a bytecode entry written without the set are all `Opaque`, and
+    /// `Opaque` builds every key. A string-literal index resolves to its name
+    /// (`input.call["step-programs"]` is `call.step-programs`).
+    #[must_use]
+    pub fn call_reads(&self) -> Reads {
+        if let Evaluator::Compiled(compiled, None) = &self.evaluator {
+            return compiled.call_reads.as_ref().map_or(Reads::Opaque, |keys| {
+                Reads::Known(keys.iter().cloned().collect())
+            });
+        }
+        let Some(described) = self.described() else {
+            return Reads::Opaque;
+        };
+        let mut keys = BTreeSet::new();
+        for module in described {
+            for rule in module
+                .rules
+                .iter()
+                .filter(|rule| !rule.name.starts_with("test_"))
+            {
+                for path in &rule.input_paths {
+                    if path.is_empty() || path == "call" {
+                        return Reads::Opaque;
+                    }
+                    if let Some(rest) = path.strip_prefix("call.") {
+                        let key = rest.split('.').next().unwrap_or(rest);
+                        keys.insert(key.to_owned());
+                    }
+                }
+            }
+        }
+        Reads::Known(keys)
+    }
+
     /// [`Self::tree_reads`] read off the [`describe`] reading.
     fn described_reads(&self) -> Reads {
         let Some(described) = self.described() else {
@@ -2759,6 +2799,10 @@ pub(crate) struct Compiled {
     /// [`Reads::Opaque`] (step 13a). Bytecode carries no AST, so the reading is
     /// taken when the entry is written, as `facts` is.
     reads: Option<Vec<String>>,
+    /// The `input.call` keys the bundle reads, from [`Bundle::call_reads`];
+    /// `None` is [`Reads::Opaque`] (CLOUD-2904), taken when the entry is written
+    /// for `reads`' reason.
+    call_reads: Option<Vec<String>>,
     /// Read from the `.rvm` entry rather than compiled by this process.
     cached: bool,
 }
@@ -3519,6 +3563,10 @@ struct CacheHeader {
     /// The tree read set (step 13a); absent reads as [`Reads::Opaque`].
     #[serde(default)]
     reads: Option<Vec<String>>,
+    /// The `input.call` read set (CLOUD-2904); absent reads as
+    /// [`Reads::Opaque`], so an entry written before it builds every key.
+    #[serde(default)]
+    call_reads: Option<Vec<String>>,
 }
 
 /// The cache format; a change to [`CacheHeader`] or to how bytecode is written
@@ -3704,6 +3752,7 @@ fn read_program(path: &Path, key: &str, data: &str) -> Option<(CacheHeader, Comp
         entries: header.entries.clone(),
         facts: header.facts.clone(),
         reads: header.reads.clone(),
+        call_reads: header.call_reads.clone(),
         cached: true,
     };
     Some((header, compiled))
@@ -3877,6 +3926,10 @@ fn remember_reads(path: &Path, key: &str, bundle: &Bundle) {
             Reads::Known(keys) => Some(keys.into_iter().collect()),
             Reads::Opaque => None,
         },
+        call_reads: match bundle.call_reads() {
+            Reads::Known(keys) => Some(keys.into_iter().collect()),
+            Reads::Opaque => None,
+        },
     };
     let Ok(mut bytes) = serde_json::to_vec(&header) else {
         return;
@@ -3894,6 +3947,7 @@ fn write_cached(path: &Path, key: &str, bundle: &Bundle, compiled: &Compiled) {
         entries: compiled.entries.clone(),
         facts: compiled.facts.clone(),
         reads: compiled.reads.clone(),
+        call_reads: compiled.call_reads.clone(),
     };
     let (Ok(mut bytes), Ok(program)) = (
         serde_json::to_vec(&header),
@@ -4056,6 +4110,10 @@ impl Compiled {
                 .map(str::to_owned)
                 .collect(),
             reads: match bundle.tree_reads() {
+                Reads::Known(keys) => Some(keys.into_iter().collect()),
+                Reads::Opaque => None,
+            },
+            call_reads: match bundle.call_reads() {
                 Reads::Known(keys) => Some(keys.into_iter().collect()),
                 Reads::Opaque => None,
             },

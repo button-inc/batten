@@ -9488,7 +9488,8 @@ fn policy_refusal(
     if policy.bundles.is_empty() {
         return None;
     }
-    let Ok(input) = call_document(envelope, facts) else {
+    // ONLY THE COSTLY KEYS SOME BUNDLE READS (CLOUD-2904).
+    let Ok(input) = call_document_wanting(envelope, facts, &CallWants::of(&policy.bundles)) else {
         return None;
     };
     let mut strongest: Option<(RuleSeverity, Refusal)> = None;
@@ -9791,11 +9792,20 @@ pub fn permission_subject(envelope: &Envelope) -> String {
 // splitting it would put half the input document's shape in another function and
 // leave a reader assembling the answer from two places. The per-fact arms are
 // the correspondence property `no_hook_fact_is_left_unprojected` asserts.
+fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde_json::Error> {
+    call_document_wanting(envelope, facts, &CallWants::All)
+}
+
+/// [`call_document`], building only the costly keys `wants` names.
 #[expect(
     clippy::too_many_lines,
     reason = "the projected document is one object, and each arm carries why that fact is or is not in it"
 )]
-fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde_json::Error> {
+fn call_document_wanting(
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+    wants: &CallWants,
+) -> Result<String, serde_json::Error> {
     let mut projected_facts = serde_json::Map::new();
     for fact in crate::facts::Fact::ALL {
         // EXHAUSTIVE, NO WILDCARD ARM. `None` means "the model does not make
@@ -10436,7 +10446,11 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
             // authority over an argv reading this engine already owns. A module
             // asks whether the program is one the pin provides; it does not
             // re-parse the command to find out what the program was.
-            "programs": program_reach(&envelope.command),
+            "programs": if wants.reads("programs") {
+                serde_json::json!(program_reach(&envelope.command))
+            } else {
+                Value::Null
+            },
             // THE RECURSION BOUND, PROJECTED RATHER THAN ENFORCED HERE. The host
             // sets it false on the first Stop of a turn and true on the one a
             // previous Stop caused, so a module that does not read it nudges
@@ -10471,14 +10485,78 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
             ),
         );
         // WHAT THE CALL'S TASKS RUN (step 14), from the task receipt's bodies.
-        call.insert(
-            "task-programs".to_owned(),
-            task_programs(&envelope.command, facts.task_bodies),
-        );
+        if wants.reads("task-programs") {
+            call.insert(
+                "task-programs".to_owned(),
+                task_programs(&envelope.command, facts.task_bodies),
+            );
+        }
         // WHAT EVERY RECEIPTED STEP RUNS (step 21): the stage set, derived.
-        call.insert("step-programs".to_owned(), step_programs(facts.task_bodies));
+        if wants.reads("step-programs") {
+            call.insert("step-programs".to_owned(), step_programs(facts.task_bodies));
+        }
+        // ABSENT, NOT NULL, where no module reads it (CLOUD-2904): a module
+        // whose read set missed a key then reads it undefined, which the
+        // equivalence case over every committed module would show.
+        if !wants.reads("programs") {
+            call.remove("programs");
+        }
     }
     serde_json::to_string(&document)
+}
+
+/// Which costly `input.call` keys a document builds (CLOUD-2904).
+///
+/// `programs`, `task-programs` and `step-programs` were a warm one-module
+/// decision's largest cost — `step_programs` 4.51M and `reach_into` 4.22M of
+/// 14.3M Ir — built for every call whether a module read them or not. Every
+/// other key is cheap and always built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallWants {
+    /// Every key: a reader whose read set is unknown, or no reader named.
+    All,
+    /// Only these of the costly keys.
+    Only(std::collections::BTreeSet<String>),
+}
+
+impl CallWants {
+    /// The union of what `bundles` read: [`CallWants::All`] when any one's
+    /// read set is [`crate::policy::Reads::Opaque`].
+    #[must_use]
+    pub fn of<'a>(bundles: impl IntoIterator<Item = &'a crate::policy::Bundle>) -> Self {
+        let mut keys = std::collections::BTreeSet::new();
+        for bundle in bundles {
+            match bundle.call_reads() {
+                crate::policy::Reads::Known(read) => keys.extend(read),
+                crate::policy::Reads::Opaque => return Self::All,
+            }
+        }
+        Self::Only(keys)
+    }
+
+    /// Whether the document builds `key`.
+    #[must_use]
+    pub fn reads(&self, key: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(keys) => keys.contains(key),
+        }
+    }
+}
+
+/// The input document `bundles` read for `envelope` under `facts`: the
+/// [`module_input`] document, building only the costly keys they read
+/// ([`CallWants::of`]). The hook path's document for its bundles.
+///
+/// # Errors
+///
+/// The document did not serialize.
+pub fn module_input_for<'a>(
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+    bundles: impl IntoIterator<Item = &'a crate::policy::Bundle>,
+) -> Result<String, serde_json::Error> {
+    call_document_wanting(envelope, facts, &CallWants::of(bundles))
 }
 
 /// The input document a module reads for `envelope` under `facts`: the one
