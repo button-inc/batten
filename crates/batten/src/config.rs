@@ -160,6 +160,8 @@ pub fn declare_for_process(dir: &Path) {
     struct ForgeOnly {
         forge: Option<crate::rest::Forge>,
     }
+    #[cfg(test)]
+    DECLARES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = dir.join(CONFIG_FILE);
     // THE PARSE OF EXACTLY THESE BYTES, WITHOUT READING THEM, where the stamp
     // names them (2026-11-16): the read was most of this prologue's cost.
@@ -3721,6 +3723,11 @@ fn write_cached_parse(path: &Path, key: &str, config: &Config) {
         crate::cache::write(path, key, &body);
     }
 }
+
+/// How many times this process ran [`declare_for_process`], for a case that
+/// holds a verb-less call to reading no authority.
+#[cfg(test)]
+pub(crate) static DECLARES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn parse_ungated_with(text: &str, source: &str, grammar: Grammar) -> Result<Config> {
     CONFIG_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
