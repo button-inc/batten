@@ -452,6 +452,9 @@ struct Cwds {
     /// Each pid's directory changes, in order: the line and the target, a
     /// `chdir` argument as written or an `fchdir` descriptor's path.
     moves: std::collections::HashMap<String, Vec<(usize, String)>>,
+    /// Each link of a walk resolved so far, with the levels it took below
+    /// it ([`Cwds::chain`]).
+    kept: std::cell::RefCell<std::collections::HashMap<(String, usize), (PathBuf, usize)>>,
 }
 
 impl Cwds {
@@ -467,6 +470,7 @@ impl Cwds {
             start: start.map(Path::to_path_buf),
             parent: std::collections::HashMap::new(),
             moves: std::collections::HashMap::new(),
+            kept: std::cell::RefCell::default(),
         };
         // A CALL SPLIT ACROSS TWO LINES begins on the first: its argument (a
         // `chdir` target) or its start (a fork) is held until the resumed half
@@ -543,14 +547,29 @@ impl Cwds {
     }
 
     fn walk_back(&self, pid: &str, index: usize, depth: usize) -> Option<PathBuf> {
+        self.chain(pid, index, depth).map(|(path, _)| path)
+    }
+
+    /// [`Cwds::walk_back`] with the levels the walk took below this one.
+    ///
+    /// EACH LINK RESOLVED ONCE (CLOUD-2904): every line's directory walked the
+    /// whole chain of relative moves again, quadratic in its length. A link's
+    /// answer is kept with the levels it took, and read back only where the
+    /// depth it is reached at plus those levels stays inside the bound, so
+    /// the bound answers exactly as it did unkept.
+    fn chain(&self, pid: &str, index: usize, depth: usize) -> Option<(PathBuf, usize)> {
         // A cycle needs a reused pid; a bound answers it as unknown.
         if depth > 256 {
             return None;
         }
+        let key = (pid.to_owned(), index);
+        if let Some((path, below)) = self.kept.borrow().get(&key) {
+            return (depth + below <= 256).then(|| (path.clone(), *below));
+        }
         // THE LAST MOVE BEFORE `index` BY BINARY SEARCH (CLOUD-2904): a pid's
         // moves are pushed in line order, and a linear scan back made a chain
         // of n relative moves quadratic, 144 ms for this module's bound case.
-        if let Some((at, target)) = self.moves.get(pid).and_then(|moves| {
+        let answer = if let Some((at, target)) = self.moves.get(pid).and_then(|moves| {
             moves
                 .partition_point(|(at, _)| *at < index)
                 .checked_sub(1)
@@ -558,17 +577,27 @@ impl Cwds {
         }) {
             let target = Path::new(target);
             if target.is_absolute() {
-                return Some(target.to_path_buf());
+                Some((target.to_path_buf(), 0))
+            } else {
+                self.chain(pid, *at, depth + 1)
+                    .map(|(base, below)| (base.join(target), below + 1))
             }
-            return Some(self.walk_back(pid, *at, depth + 1)?.join(target));
+        } else if pid == self.root {
+            self.start.clone().map(|start| (start, 0))
+        } else if let Some((parent, at)) = self.parent.get(pid) {
+            self.chain(parent, *at, depth + 1)
+                .map(|(base, below)| (base, below + 1))
+        } else {
+            self.moves
+                .is_empty()
+                .then(|| self.start.clone())
+                .flatten()
+                .map(|start| (start, 0))
+        };
+        if let Some(found) = &answer {
+            self.kept.borrow_mut().insert(key, found.clone());
         }
-        if pid == self.root {
-            return self.start.clone();
-        }
-        if let Some((parent, at)) = self.parent.get(pid) {
-            return self.walk_back(parent, *at, depth + 1);
-        }
-        self.moves.is_empty().then(|| self.start.clone()).flatten()
+        answer
     }
 }
 
