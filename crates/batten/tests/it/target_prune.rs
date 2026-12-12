@@ -487,11 +487,15 @@ fn below_the_minimum_a_cold_or_foreign_graph_unit_goes() {
     foreign_warm.in_graph = true;
     foreign_warm.tree = PathBuf::from("other/target");
     foreign_warm.read = false;
-    let units = [cold, own_warm, foreign_warm];
+    // A unit whose tree HOLDS the foreign one is foreign too: either path may
+    // be the other's ancestor.
+    let mut enclosing = foreign_warm.clone();
+    enclosing.tree = PathBuf::from("other");
+    let units = [cold, own_warm, foreign_warm, enclosing];
     let foreign = [PathBuf::from("other/target")];
     let plan = batten::collect::plan_collect(&units, Some(aged(60)), None, true, &foreign);
     let take = batten::collect::Verdict::Take;
-    assert_eq!(attempts(&plan.below_min), [(0, take), (2, take)]);
+    assert_eq!(attempts(&plan.below_min), [(0, take), (2, take), (3, take)]);
 }
 
 /// A `[prune]` declaring no band collects at the default one (CLOUD-2197): with
