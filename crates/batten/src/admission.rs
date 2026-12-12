@@ -967,11 +967,11 @@ impl Situation<'_> {
 /// the store deleted" ([`blocks`]), so a store that never held a link (pulled
 /// from another checkout, or carried before publish carried whole chains) reads
 /// it from history, and a block that does not recompute is still a tamper. A
-/// link in neither place was never spent: an admission issued and abandoned,
-/// the head the next request named as its `prev`. That admitted nothing, so the
-/// chain ends there; measured on `b4bfd0615`, whose `Admits-prev` is such a
-/// head and which no commit or published set ever held. History is read once,
-/// and only when the store misses; a walk that cannot read it refuses.
+/// link in neither place is refused, as any other missing link: an abandoned
+/// head and a deleted middle read the same from here. Publish carries every
+/// link a spent record names, so a chain built from now on never needs the
+/// abandoned head it would otherwise lose. History is read once, and only when
+/// the store misses; a walk that cannot read it refuses.
 fn chain_terminates(repo_root: &Path, record: &Record) -> bool {
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     seen.insert(record.admission.clone());
@@ -992,8 +992,10 @@ fn chain_terminates(repo_root: &Path, record: &Record) -> bool {
         };
         match spent.iter().find(|block| block.claimed == link) {
             Some(block) if block.recomputes() => cursor.clone_from(&block.binding.prev),
-            Some(_) => return false,
-            None => return true,
+            // Tampered, or named by nothing the store or history holds: a chain
+            // that ends at nothing reads the same as one with its middle
+            // deleted, so neither is a terminus.
+            Some(_) | None => return false,
         }
     }
     true
@@ -1485,12 +1487,13 @@ mod tests {
         assert_ne!(address(&left), address(&right));
     }
 
-    /// A LINK THE STORE LACKS RESOLVES FROM ITS COMMIT BLOCK; a link nothing
-    /// ever spent ends the chain; a block that does not recompute still refuses.
+    /// A LINK THE STORE LACKS RESOLVES FROM ITS COMMIT BLOCK; a link in neither
+    /// place refuses; a block that does not recompute still refuses.
     ///
     /// Fails by: refusing a chain whose spent link lives only in history (every
     /// admission on a subject pulled from another checkout reads chain-broken),
-    /// or accepting a link whose block was edited after the fact.
+    /// reading a link nothing holds as a terminus (deletion would launder a
+    /// history), or accepting a link whose block was edited after the fact.
     #[test]
     fn a_link_the_store_lacks_resolves_from_its_commit_block() {
         let dir = crate::scratch::scratch("admission-chain-history");
@@ -1527,8 +1530,8 @@ mod tests {
             "a spent link in history resolves"
         );
         assert!(
-            chain_terminates(&repo, &child("never-spent-head")),
-            "a link nothing spent ends the chain"
+            !chain_terminates(&repo, &child("never-spent-head")),
+            "a link in neither the store nor history refuses, as a deleted middle would"
         );
         assert!(
             !chain_terminates(&repo, &child(&tampered.admission)),
