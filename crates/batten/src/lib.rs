@@ -174,8 +174,6 @@ pub mod owner_marker;
 /// The in-process patch identity: what a change IS, independent of the commit
 /// carrying it and of the host's git configuration.
 pub use batten_base::pattern;
-pub(crate) mod ast_node;
-pub(crate) mod ast_walk;
 pub mod perf;
 pub mod pinned;
 pub mod pipeline;

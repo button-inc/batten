@@ -424,7 +424,11 @@ fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
 /// `ci_parity` case's instructions (callgrind, 12 Dec).
 fn compiler_digest(manifest: &Path, out: &Path) -> Built {
     let mut hasher = blake3::Hasher::new();
-    for file in ["src/policy.rs", "src/ast_walk.rs", "src/ast_node.rs"] {
+    for file in [
+        "src/policy.rs",
+        "src/policy/ast_walk.rs",
+        "src/policy/ast_node.rs",
+    ] {
         let source = manifest.join(file);
         println!("cargo:rerun-if-changed={}", source.display());
         hasher.update(&std::fs::read(&source)?);

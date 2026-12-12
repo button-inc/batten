@@ -10952,7 +10952,7 @@ pub(crate) fn background_max(max: Option<&str>, default: Option<&str>) -> u64 {
 /// The day a second mediator exists this becomes a set and the key becomes a
 /// name rather than a boolean; spelling it now would be a vocabulary with one
 /// member and no consumer.
-fn program_reach(command: &str) -> std::rc::Rc<Vec<serde_json::Value>> {
+fn program_reach(command: &str) -> std::sync::Arc<Vec<serde_json::Value>> {
     // ONCE PER CALL, NOT ONCE PER ASKER (CLOUD-2904): the document, the
     // permission subject, the singleton check, the push test and the reset
     // test each asked for the same command's reach — up to five walks of one
@@ -10961,26 +10961,30 @@ fn program_reach(command: &str) -> std::rc::Rc<Vec<serde_json::Value>> {
     // thread instead, an answer from one in-process decision was served to the
     // next, which `preapprove::a_destructive_shell_write_is_left_to_the_host_in_auto`
     // caught. Outside a scope every ask walks.
-    type Held = Option<(u64, String, std::rc::Rc<Vec<serde_json::Value>>)>;
-    thread_local! {
-        static LAST: std::cell::RefCell<Held> = const { std::cell::RefCell::new(None) };
-    }
-    let walk = || std::rc::Rc::new(reach_into(command, false, None, REACH_DEPTH, Stage::call()));
+    //
+    // ONE PROCESS-WIDE SLOT, NOT A THREAD'S (CLOUD-2904): the epoch is global, so
+    // the key is exact whichever thread asks, and nothing binds to the thread a
+    // call started on.
+    type Held = Option<(u64, String, std::sync::Arc<Vec<serde_json::Value>>)>;
+    static LAST: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
+    let walk = || std::sync::Arc::new(reach_into(command, false, None, REACH_DEPTH, Stage::call()));
     let Some(epoch) = crate::git::scope_epoch() else {
         return walk();
     };
-    LAST.with(|last| {
-        let mut last = last.borrow_mut();
-        if let Some((at, held, reach)) = last.as_ref()
-            && *at == epoch
-            && held == command
-        {
-            return std::rc::Rc::clone(reach);
-        }
-        let reach = walk();
-        *last = Some((epoch, command.to_owned(), std::rc::Rc::clone(&reach)));
-        reach
-    })
+    // The lock is not held across the walk, which may ask again for a nested
+    // command.
+    if let Ok(last) = LAST.lock()
+        && let Some((at, held, reach)) = last.as_ref()
+        && *at == epoch
+        && held == command
+    {
+        return std::sync::Arc::clone(reach);
+    }
+    let reach = walk();
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some((epoch, command.to_owned(), std::sync::Arc::clone(&reach)));
+    }
+    reach
 }
 
 /// The command words of `command`'s programs, as `input.call.programs[]`

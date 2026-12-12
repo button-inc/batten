@@ -1,7 +1,7 @@
 //! Walks of the regorus AST itself, with no rendering (CLOUD-2904).
 //!
 //! THE RENDER IS THE COST THESE REMOVE. Batten's readings of a loaded module
-//! once walked `serde_json::to_value` of the AST, then [`crate::ast_node::Node`]:
+//! once walked `serde_json::to_value` of the AST, then [`crate::policy::ast_node::Node`]:
 //! 13.3M instructions of a 54M release-build cold load, every node rendered
 //! only to be read and dropped. Each walk here reads the same constructs from
 //! `regorus::unstable` directly.
