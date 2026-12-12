@@ -104,9 +104,12 @@ no longer a reason. **Measured violations at `90cfa3e69` (CLOUD-2904):** eager
 all-facts projection at `hook.rs:9800` and `rules.rs:5655`; eager fact
 acquisition in `Facts`; `program_reach` recomputed five times per call; 627
 whole-file reads in 103 files, with CLOUD-1525's `disallowed-methods` ban never
-landed; `async fn` in 5 files. **The gate is owed** (AGENTS.md rule 2) and is
-not yet built. Until it is, a groom checks each row against these principles
-(`skills/groom/SKILL.md`, check 8).
+landed; `async fn` in 5 files. **The gate is
+`crates/batten/tests/it/principle_ratchet.rs`**: whole-file reads, `Fact::ALL`
+projection loops and OS-thread spawns in engine source are counted against
+`bench/suites/{WHOLE_READS,EAGER_FACT_LOOPS,THREAD_SPAWNS}`. A count may only
+fall, and a fall must lower its baseline. A groom checks each row against these
+principles (`skills/groom/SKILL.md`, check 8).
 
 ## Concurrency posture — one authority, a verdict per row
 
