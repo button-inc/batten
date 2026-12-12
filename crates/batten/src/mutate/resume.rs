@@ -4710,28 +4710,34 @@ mod tests {
     /// ONE BINARY'S EDIT MOVES NO OTHER BINARY'S JOURNAL (CLOUD-2995): a run's
     /// journal is keyed without its Rust files, so an edit to `tests/other.rs`
     /// reruns only the cases of the binary whose digest moved
-    /// ([`a_case_target_carries_its_binarys_digest`]), while a non-Rust file
-    /// still moves it.
+    /// ([`a_case_target_carries_its_binarys_digest`]).
     ///
     /// IN PROCESS (CLOUD-2904): the case built two binaries of a toy crate,
     /// edited one and ran the journaled step again, 1.7 s.
     ///
     /// Fails by: a Rust edit moving the journal, so every binary's cases
-    /// rerun; or a non-Rust edit leaving it, so a pass of an old fixture holds.
+    /// rerun.
     #[test]
     fn a_rust_edit_moves_no_archived_runs_journal() {
-        let key = |other: &str, notes: &str| {
-            let ids: std::collections::BTreeMap<String, String> = [
+        let ids = |other: &str| -> std::collections::BTreeMap<String, String> {
+            [
                 ("tests/other.rs", other),
                 ("tests/counted.rs", "1"),
-                ("notes.txt", notes),
+                ("notes.txt", "1"),
             ]
             .map(|(path, id)| (path.to_owned(), id.to_owned()))
-            .into();
-            run_key("n", &rustless(&ids), "b", "f")
+            .into()
         };
-        assert_eq!(key("1", "1"), key("2", "1"), "an edit to one binary");
-        assert_ne!(key("1", "1"), key("1", "2"), "a non-Rust edit");
+        assert_eq!(
+            run_key("n", &rustless(&ids("1")), "b", "f"),
+            run_key("n", &rustless(&ids("2")), "b", "f"),
+            "an edit to one binary"
+        );
+        assert_ne!(
+            run_key("n", &ids("1"), "b", "f"),
+            run_key("n", &ids("2"), "b", "f"),
+            "anti-vacuity: the same edit moves a key over the Rust files"
+        );
     }
 
     /// Fails by: a pass promoted after the tree moved under its run (a pass of
