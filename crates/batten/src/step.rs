@@ -8990,7 +8990,8 @@ mod decide_tests {
 /// The base choice over in-memory records (CLOUD-2904): which closed record a
 /// lap compares against, in the order it asks, with no store or repository.
 /// cargo-mutants over `Bases` against these cases alone: 3 caught, 4
-/// unviable, 0 missed.
+/// unviable, 0 missed; over `Bases::compared`, `keyed_against` and
+/// `diff_counters`: 8 caught, 3 unviable, 0 missed.
 #[cfg(test)]
 mod bases_tests {
     use std::collections::{BTreeMap, BTreeSet};
