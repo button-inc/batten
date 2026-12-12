@@ -122,8 +122,11 @@ fn repo(name: &str, branch: &str) -> std::path::PathBuf {
         .expect("the committed config is readable")
         .lines()
         .filter(|line| !line.starts_with("engine = "))
-        .map(|line| format!("{line}\n"))
-        .collect();
+        .fold(String::new(), |mut kept, line| {
+            kept.push_str(line);
+            kept.push('\n');
+            kept
+        });
     write(&dir, "batten.toml", &committed);
     write(&dir, "seed.txt", "seed\n");
     // WRITTEN IN PROCESS (CLOUD-3129): gix lays out the repository and its one

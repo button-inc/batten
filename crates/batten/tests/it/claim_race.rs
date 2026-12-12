@@ -927,9 +927,13 @@ fn checkout(name: &str) -> (std::path::PathBuf, String, std::path::PathBuf) {
     git.checkout("main", head);
     let git_config = repo.join(".git/config");
     let mut text = std::fs::read_to_string(&git_config).expect("the fixture's config");
-    text.push_str(&format!(
-        "[remote \"origin\"]\n\turl = https://github.com/{REPO}.git\n"
-    ));
+    {
+        use std::fmt::Write as _;
+        let _ = write!(
+            text,
+            "[remote \"origin\"]\n\turl = https://github.com/{REPO}.git\n"
+        );
+    }
     std::fs::write(&git_config, text).expect("origin");
     crate::common::index_head(&repo);
     let forge = root.join("forge");

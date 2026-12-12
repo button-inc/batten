@@ -31,7 +31,9 @@ fn krate(name: &str, extra: &[(&str, &str)]) -> PathBuf {
     let dir = common::scratch(&format!("module-closure-{name}"));
     let mut lib = String::from("mod a;\nmod b;\nmod c;\nmod d;\nmod p;\n");
     for (module, _) in extra {
-        lib.push_str(&format!("mod {module};\n"));
+        lib.push_str("mod ");
+        lib.push_str(module);
+        lib.push_str(";\n");
     }
     lib.push_str("pub fn f() { crate::d::f(); }\n");
     common::write(&dir, "src/lib.rs", &lib);

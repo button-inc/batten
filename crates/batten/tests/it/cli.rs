@@ -4165,7 +4165,9 @@ fn shape_census_group(slot: usize) {
     }
     let groups: Vec<Vec<&ShapeCase>> = groups.into_values().collect();
     if let Some(group) = groups.get(slot) {
-        group.iter().for_each(|case| judge(case));
+        for case in group {
+            judge(case);
+        }
     }
 }
 

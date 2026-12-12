@@ -241,11 +241,6 @@ pub(crate) fn out_text(output: &impl Said) -> String {
     output.channels().0
 }
 
-/// The other channel alone, from a process or from [`Ran`].
-pub(crate) fn err_text(output: &impl Said) -> String {
-    output.channels().1
-}
-
 fn code(output: &impl Said) -> i32 {
     output.exit()
 }
