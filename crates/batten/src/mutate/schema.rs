@@ -2809,11 +2809,26 @@ fn observes(text: &str) -> bool {
 
 /// Where `node` starts in its file, as `line:column`.
 fn position_of(node: &SyntaxNode) -> String {
+    // THE TREE'S LINES ONCE PER TREE (CLOUD-2904): copying the whole file's
+    // text out of the tree per call was 18% of a render sweep. A key holds
+    // its tree alive, so no other tree can share its identity.
+    thread_local! {
+        static LINES: std::cell::RefCell<(Option<SyntaxNode>, Vec<usize>)> =
+            std::cell::RefCell::default();
+    }
     let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    position_in(
-        &root.text().to_string(),
-        usize::from(node.text_range().start()),
-    )
+    let at = usize::from(node.text_range().start());
+    LINES.with_borrow_mut(|(held, starts)| {
+        if held.as_ref() != Some(&root) {
+            let text = root.text().to_string();
+            starts.clear();
+            starts.extend(text.match_indices('\n').map(|(newline, _)| newline + 1));
+            *held = Some(root);
+        }
+        let line = starts.partition_point(|start| *start <= at);
+        let column = at - line.checked_sub(1).map_or(0, |previous| starts[previous]);
+        format!("{line}:{column}")
+    })
 }
 
 /// Where byte `at` of `text` sits, as `line:column`.
