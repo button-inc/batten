@@ -500,7 +500,6 @@ mod source_facts;
 mod source_scope;
 mod spawn_ceilings;
 mod spawn_census;
-mod spawn_census_clippy;
 mod spawn_count;
 mod spawn_factory;
 mod spawn_widening;
