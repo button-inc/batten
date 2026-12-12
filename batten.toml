@@ -20726,6 +20726,7 @@ inputs = [
   "skills",
   "tests",
   "tools",
+  "vendor",
 ]
 tools = [
   [
