@@ -1216,10 +1216,20 @@ mod tests {
                 "a refusal names the host's errno: {errno}"
             ),
             Ok(group) => {
+                // ONLY DESCRIPTORS ON THE WATCHED TREE (CLOUD-2904): an event's
+                // descriptor names the file it reports, under `dir`. Counting
+                // every descriptor in the process went red (9 vs 8) on one
+                // another thread opened mid-case.
+                let canonical = dir.canonicalize().expect("the scratch resolves");
                 let open = || {
                     std::fs::read_dir("/proc/self/fd")
-                        .map(Iterator::count)
                         .expect("list fds")
+                        .filter_map(Result::ok)
+                        .filter(|entry| {
+                            std::fs::read_link(entry.path())
+                                .is_ok_and(|target| target.starts_with(&canonical))
+                        })
+                        .count()
                 };
                 let before = open();
                 for name in ["written", "also"] {
