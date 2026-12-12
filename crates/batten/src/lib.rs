@@ -16819,7 +16819,11 @@ fn bot_answer(
 ///
 /// `0` on equal; `2` on a different head or a body naming none; `3` when the
 /// head could not be read (an empty `$HEAD_SHA`).
-fn run_land_head_is(body: &str, head: &str, pr: &str, out: &mut dyn Write) -> Result<ExitCode> {
+///
+/// # Errors
+///
+/// Only a failed write to `out`.
+pub fn run_land_head_is(body: &str, head: &str, pr: &str, out: &mut dyn Write) -> Result<ExitCode> {
     let head = head.trim();
     if head.is_empty() {
         writeln!(out, "land head-is: no head read ($HEAD_SHA is empty)")?;
