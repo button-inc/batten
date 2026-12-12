@@ -358,11 +358,11 @@ pub fn journaled(
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
-    let skip = match selected {
-        Ok(census) => census.skip,
-        Err(_) => Vec::new(),
+    let (skip, unwrapped) = match selected {
+        Ok(census) => (census.skip, census.expected),
+        Err(_) => (Vec::new(), Vec::new()),
     };
-    wrap(root, &state, &inputs, command, &skip)
+    wrap(root, &state, &inputs, command, (&skip, &unwrapped))
 }
 
 /// The marker a case with no binary digest is pointed at: a name no case key
@@ -734,7 +734,7 @@ pub fn wrap(
     state: &Path,
     key: &str,
     command: &[String],
-    skip: &[(String, String)],
+    (skip, unwrapped): (&[(String, String)], &[(String, String)]),
 ) -> Result<Vec<String>> {
     let bins = state.join(BIN);
     let journal = bins.join(key.get(..16).unwrap_or(key));
@@ -742,7 +742,10 @@ pub fn wrap(
     std::fs::create_dir_all(&journal)?;
     let config = state.join("nextest.toml");
     let wrapper = pinned_wrapper(state, &std::env::current_exe()?, &super::running_image()?)?;
-    crate::durable::replace(&config, config_text(config_root, &wrapper, &journal, skip)?)?;
+    crate::durable::replace(
+        &config,
+        config_text(config_root, &wrapper, &journal, (skip, unwrapped))?,
+    )?;
     Ok(with_config(command, &config.to_string_lossy()))
 }
 
@@ -963,6 +966,7 @@ fn select(
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
     }
     census.skip = receipted(state, &expected)?;
+    census.expected = expected.keys().cloned().collect();
     Ok(census)
 }
 
@@ -978,7 +982,7 @@ fn select(
 fn receipted(state: &Path, expected: &HeldCases) -> Result<Vec<(String, String)>> {
     let mut skip = Vec::new();
     for ((name, binary), key) in expected {
-        if held_took(state, key).is_some() {
+        if held_took(state, &case_key(Key::Dep(key), &[])).is_some() {
             std::fs::create_dir_all(state.join(HIT))?;
             crate::durable::replace(state.join(HIT).join(expect_name(name, binary)), "")?;
             skip.push((name.clone(), binary.clone()));
@@ -1069,6 +1073,10 @@ pub struct Census {
     /// Held cases whose pass is already receipted (name, binary id): filtered
     /// out of the run rather than started (CLOUD-2904, promise 2).
     pub skip: Vec<(String, String)>,
+    /// Every case the run expects (name, binary id): each runs with no
+    /// wrapper, its pass read from nextest's report ([`pending_from_report`],
+    /// CLOUD-2904, promise 1).
+    pub expected: Vec<(String, String)>,
 }
 
 impl Census {
@@ -2158,6 +2166,7 @@ pub fn promote(tree: &crate::git::WorktreeRoot) -> Result<usize> {
         .ok();
     let mut promoted = 0;
     for state in step_states(root) {
+        pending_from_report(&state, root);
         let started = crate::fsio::read_to_string(state.join(RUN)).ok();
         promoted += promote_pending(&state, stood(started.as_deref(), now.as_deref()))?;
     }
@@ -2553,7 +2562,7 @@ pub fn config_text(
     root: &Path,
     wrapper: &Path,
     journal: &Path,
-    skip: &[(String, String)],
+    (skip, unwrapped): (&[(String, String)], &[(String, String)]),
 ) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = super::cover::wrapper_experimental(root)?
         .parse()
@@ -2604,12 +2613,18 @@ pub fn config_text(
     }
     let mut config = doc.to_string();
     config.push_str(&stanza);
+    // NO WRAPPER ON AN EXPECTED CASE (CLOUD-2904, promise 1): its pass is
+    // read from the run's report, so it pays no wrapper process.
+    let wrapped = toml_edit::Value::from(
+        held_filter(&toml_edit::DocumentMut::new(), "default", unwrapped)
+            .unwrap_or_else(|| String::from("all()")),
+    );
     let wrapper = toml_edit::Value::from(wrapper.to_string_lossy().into_owned());
     let journal = toml_edit::Value::from(journal.to_string_lossy().into_owned());
     let _ = write!(
         config,
         "\n[scripts.wrapper.{WRAPPER}]\ncommand = [{wrapper}, \"{CASE_ARG}\", {journal}]\n\n\
-         [[profile.default.scripts]]\nfilter = \"all()\"\nrun-wrapper = \"{WRAPPER}\"\n"
+         [[profile.default.scripts]]\nfilter = {wrapped}\nrun-wrapper = \"{WRAPPER}\"\n"
     );
     Ok(config)
 }
@@ -2776,8 +2791,80 @@ fn failed_cases(xml: &str) -> Option<std::collections::BTreeSet<(String, String)
 /// by name and binary id, in order. `None` where the report cannot be read.
 #[must_use]
 pub fn failed(root: &Path) -> Option<Vec<(String, String)>> {
-    let report = crate::fsio::read_to_string(report_path(root)?).ok()?;
-    Some(failed_cases(&report)?.into_iter().collect())
+    Some(failed_cases(&report_text(root)?)?.into_iter().collect())
+}
+
+/// The last journaled run's `JUnit` report in the checkout at `root`, as text.
+fn report_text(root: &Path) -> Option<String> {
+    crate::fsio::read_to_string(report_path(root)?).ok()
+}
+
+/// Every case a nextest `JUnit` report names as passed (no `<failure>`,
+/// `<error>` or `<skipped>` child), by name and binary id, with its `time` in
+/// microseconds; `None` when it is not XML.
+fn passed_cases(xml: &str) -> Option<Vec<((String, String), u64)>> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    Some(
+        doc.descendants()
+            .filter(|node| node.has_tag_name("testcase"))
+            .filter(|case| {
+                !case.children().any(|child| {
+                    child.has_tag_name("failure")
+                        || child.has_tag_name("error")
+                        || child.has_tag_name("skipped")
+                })
+            })
+            .filter_map(|case| {
+                let seconds: f64 = case.attribute("time")?.parse().ok()?;
+                // A `time` is a few decimals of seconds; the cast keeps whole
+                // microseconds, and a negative or absurd one is no pass time.
+                let took = (seconds * 1_000_000.0).round();
+                (0.0..1e15).contains(&took).then(|| {
+                    (
+                        (
+                            case.attribute("name")?.to_owned(),
+                            case.attribute("classname")?.to_owned(),
+                        ),
+                        #[expect(
+                            clippy::cast_possible_truncation,
+                            clippy::cast_sign_loss,
+                            reason = "bounded to 0..1e15 above"
+                        )]
+                        {
+                            took as u64
+                        },
+                    )
+                })?
+            })
+            .collect(),
+    )
+}
+
+/// Each passed case of the last journaled run under `state` that the run
+/// expected ([`EXPECT`]), left pending under its dependency key with its
+/// reported time and tallied [`SPAWNED`] (CLOUD-2904, promise 1): such a case
+/// runs with no wrapper, so its pass is read from nextest's own report rather
+/// than written by a wrapper process per case. Returns how many it recorded.
+fn pending_from_report(state: &Path, root: &Path) -> usize {
+    let Some(passed) = report_text(root).as_deref().and_then(passed_cases) else {
+        return 0;
+    };
+    let mut recorded = 0;
+    for ((name, binary), took) in passed {
+        let expect = expect_name(&name, &binary);
+        let Ok(key) = crate::fsio::read_to_string(state.join(EXPECT).join(&expect)) else {
+            continue;
+        };
+        let _ = std::fs::create_dir_all(state.join(PENDING));
+        let _ = std::fs::create_dir_all(state.join(SPAWNED));
+        // An economy: a pass that cannot be left pending runs again next head.
+        let pass = case_key(Key::Dep(key.trim()), &[]);
+        if crate::durable::replace(state.join(PENDING).join(pass), took.to_string()).is_ok() {
+            let _ = crate::durable::replace(state.join(SPAWNED).join(&expect), "");
+            recorded += 1;
+        }
+    }
+    recorded
 }
 
 /// After a failing journaled run in the checkout at `root`: the failed cases
@@ -3377,7 +3464,14 @@ pub fn case_key(key: Key<'_>, test: &[String]) -> String {
     let mut hasher = blake3::Hasher::new();
     match key {
         Key::Target(target) => hasher.update(b"target\x1e").update(target.as_bytes()),
-        Key::Dep(expected) => hasher.update(b"dep\x1e").update(expected.as_bytes()),
+        // A DEPENDENCY KEY IS THE CASE'S WHOLE NAME (CLOUD-2904, promise 1):
+        // its expected half already names the case and its binary, so the
+        // argv nextest passes is not hashed, and a pass read from nextest's
+        // report keys as the wrapper's does.
+        Key::Dep(expected) => {
+            hasher.update(b"dep\x1e").update(expected.as_bytes());
+            return hasher.finalize().to_hex().to_string();
+        }
     };
     for arg in test.iter().skip(1) {
         hasher.update(b"\x1f");
@@ -3447,8 +3541,9 @@ mod tests {
             .into_iter()
             .map(|(name, key)| ((name.to_owned(), String::from("bin")), key.to_owned()))
             .collect();
-        super::put_pass_took(state.path(), "k1", b"10").unwrap();
-        super::put_pass_took(state.path(), "k3", b"10").unwrap();
+        let pass = |key: &str| super::case_key(super::Key::Dep(key), &[]);
+        super::put_pass_took(state.path(), &pass("k1"), b"10").unwrap();
+        super::put_pass_took(state.path(), &pass("k3"), b"10").unwrap();
         let held = super::receipted(state.path(), &expected).unwrap();
         let run = expected.len() - held.len();
         let hits = std::fs::read_dir(state.path().join(super::HIT))
