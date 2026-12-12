@@ -10215,6 +10215,7 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
             entries: BTreeSet::new(),
             facts: Vec::new(),
             reads: Some(vec![String::from("sentinel")]),
+            call_reads: None,
         };
         let mut bytes = serde_json::to_vec(&header).unwrap();
         bytes.push(b'\n');
