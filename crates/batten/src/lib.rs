@@ -93,7 +93,6 @@ pub mod design;
 pub mod disk_watch;
 pub use batten_facts::digest;
 pub use batten_facts::dispatch;
-pub use batten_facts::dispatch_goal;
 pub mod dist;
 pub use batten_base::doc;
 pub mod doctor;
@@ -5650,11 +5649,11 @@ fn run_mcp(
 /// goal or branch was recorded for the session, or no tip resolves.
 fn run_session_verify(session: &str, out: &mut dyn Write) -> Result<ExitCode> {
     let repo = git::repo_root(Path::new("."))?;
-    let dir = dispatch_goal::dir(&crate::git::store_git_dir(&repo)?);
-    let check = dispatch_goal::check_path(&dir, session);
+    let dir = dispatch::goal::dir(&crate::git::store_git_dir(&repo)?);
+    let check = dispatch::goal::check_path(&dir, session);
     let (true, Some(branch)) = (
-        dispatch_goal::safe_session(session) && check.is_file(),
-        dispatch_goal::branch(&dir, session),
+        dispatch::goal::safe_session(session) && check.is_file(),
+        dispatch::goal::branch(&dir, session),
     ) else {
         writeln!(out, "session verify: {session} no-goal")?;
         return Ok(ExitCode::Internal);
@@ -5676,7 +5675,7 @@ fn run_session_verify(session: &str, out: &mut dyn Write) -> Result<ExitCode> {
             None => return Err(error),
         },
     };
-    dispatch_goal::append_receipt(&dir, session, &tip, exit)?;
+    dispatch::goal::append_receipt(&dir, session, &tip, exit)?;
     writeln!(out, "session verify: {session} {tip} exit {exit}")?;
     Ok(if exit == 0 {
         ExitCode::Success
@@ -29765,19 +29764,19 @@ fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Va
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return facts::Look::CouldNotLook;
     };
-    let dir = dispatch_goal::dir(&git_dir);
+    let dir = dispatch::goal::dir(&git_dir);
     let session = envelope
         .input
         .get("session_id")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    let admitted = dispatch_goal::branch(&dir, session)
+    let admitted = dispatch::goal::branch(&dir, session)
         .and_then(|branch| {
             git::resolve_ref(root, &format!("refs/remotes/origin/{branch}"))
                 .ok()
                 .flatten()
         })
-        .is_some_and(|tip| dispatch_goal::archive_admitted_in(&dir, session, &tip));
+        .is_some_and(|tip| dispatch::goal::archive_admitted_in(&dir, session, &tip));
     facts::Look::Is(serde_json::json!({ "admitted": admitted }))
 }
 
@@ -29793,8 +29792,8 @@ fn record_dispatch_goal(envelope: &hook::Envelope) {
         return;
     };
     let result = facts::payload_in(&envelope.result).unwrap_or_else(|| envelope.result.clone());
-    let _ = dispatch_goal::record(
-        &dispatch_goal::dir(&git_dir),
+    let _ = dispatch::goal::record(
+        &dispatch::goal::dir(&git_dir),
         &envelope.raw_tool,
         &envelope.input,
         &result.to_string(),
