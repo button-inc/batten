@@ -853,6 +853,72 @@ fn a_verify_that_never_advances_stops_itself() {
     }
 }
 
+/// A GATE LAND CANCELS LEAVES NOTHING IN ITS CGROUP once land returns (9 Dec).
+/// The disk floor, a stall and a red sibling all end the gate by killing its
+/// group, which never reaches a step's own group leaders: a lap stopped at its
+/// floor left `cargo nextest` and the `strace -DD` tracing it running under
+/// init for 88 minutes, writing a 20.5 GB trace nobody could sweep. The wedged
+/// gate here starts a child in a session of its own first, the shape of those
+/// leaders.
+///
+/// Fails by: `exec::end_own_lap_cgroup` dropped from land's return, so the
+/// escaped child runs on in the lap's cgroup until the next land starts.
+///
+/// The lap cgroup and `/proc` are linux's: off it the case abstains, and its
+/// body still compiles on every target (`cfg!`, CLOUD-1148).
+#[test]
+fn a_cancelled_gate_leaves_nothing_in_the_laps_cgroup() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let repo = repo("land-verify-cancel-reaps");
+    let escaped = repo.join("escaped.pid");
+    let gate = script(
+        &repo,
+        "wedged.sh",
+        &format!(
+            "\"$BATTEN_BIN\" task phase 424242 wedged\n\
+             setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\n\
+             exec sleep 12\n",
+            escaped.display()
+        ),
+    );
+    let (code, out) = land_verify_supervised(&repo, &gate, "424242", "2");
+    assert_eq!(code, 3, "the stall cancelled the gate: {out}");
+    let pid = std::fs::read_to_string(&escaped)
+        .expect("the escaped child started")
+        .trim()
+        .to_owned();
+    let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+    let in_lap = groups.contains("batten-lap-");
+    let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rfind(')')
+            .and_then(|end| stat[end + 1..].split_whitespace().next())
+            .is_some_and(|state| state != "Z")
+    });
+    if in_lap {
+        assert!(
+            !alive,
+            "land returned and left the cancelled gate's escaped child in its cgroup: {groups}"
+        );
+    } else {
+        // NO LAP CGROUP ON THIS HOST: the group kill is the only boundary, and
+        // a child in a session of its own is outside it, the known gap the
+        // next start's cgroup closes. Asserted, then ended.
+        assert!(
+            alive,
+            "outside a lap cgroup the escaped child outlives the group kill: {groups}"
+        );
+        // rustix is a unix-only dependency: the one statement the compiler
+        // refuses off unix is the one gated.
+        #[cfg(unix)]
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_raw(pid.parse().expect("a pid")).expect("a pid"),
+            rustix::process::Signal::KILL,
+        );
+    }
+}
+
 /// THE MIRROR: a gate that keeps advancing its task's phase every second runs to
 /// completion under the same bound, so the stall is a count of still beats and
 /// never a deadline.
@@ -1309,6 +1375,101 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
         "edited\n",
         "the checkout's edit survives the lap"
     );
+}
+
+/// A land lapping outside its gate ends when its parent is killed (9 Dec): a
+/// `mise run land` stopped from above left `land lap` under init, lapping and
+/// holding the land singleton. Inside a gate the gate's own ancestor watch
+/// (`exec::end_with_starter`) already ends the lap; between gates — Ready,
+/// the CI wait, the receipt pull — only land's own parent watch does. A
+/// forge-less fixture laps there for good, so it is the window under test.
+///
+/// Fails by: `watch_parent_as("land")` removed from `run_land`: land laps on
+/// and this case never sees it exit. Every wait is a line or a pidfd.
+///
+/// The pidfd and `/proc` children list are linux's: off it the case abstains,
+/// and the gate sits on [`land_ends_when_its_parent_is_killed`], the subject the compiler refuses
+/// elsewhere (`cfg!`, CLOUD-1148).
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: the parent shell IS the case: it is killed by its real pid"
+)]
+fn a_lapping_land_ends_when_its_parent_is_killed() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let repo = repo("land-lap-orphaned");
+    let url = repo.display().to_string();
+    common::git_in(&repo, &["remote", "add", "origin", &url]);
+    let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
+    let mut parent = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .env("LAND_VERIFY", "true")
+        .env("LAND_WORKFLOW", "fast-forward.yml")
+        .env_remove("LAND_ENTRY_GATES")
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn the shell over land");
+    let lines = std::io::BufRead::lines(std::io::BufReader::new(
+        parent.stdout.take().expect("land's stdout"),
+    ));
+    // LAPPING BETWEEN GATES: the second lap opens only after the first's
+    // Ready could not look.
+    let mut seen = false;
+    let mut lines = lines;
+    for line in lines.by_ref() {
+        if line.expect("read land's stdout").contains("land: lap 2") {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "land laps");
+    land_ends_when_its_parent_is_killed(&mut parent, lines);
+}
+
+/// The linux half of [`a_lapping_land_ends_when_its_parent_is_killed`]: a pidfd
+/// on the shell's land child, the parent killed, and land seen gone with
+/// nothing here signalling it.
+#[cfg(target_os = "linux")]
+fn land_ends_when_its_parent_is_killed(
+    parent: &mut std::process::Child,
+    lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
+) {
+    let child = std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", parent.id()))
+        .expect("read the shell's children");
+    let land = rustix::process::pidfd_open(
+        rustix::process::Pid::from_raw(
+            child
+                .split_whitespace()
+                .next()
+                .expect("the shell runs land")
+                .parse()
+                .expect("a pid"),
+        )
+        .expect("a pid"),
+        rustix::process::PidfdFlags::empty(),
+    )
+    .expect("a pidfd on land");
+    parent.kill().expect("SIGKILL land's parent");
+    parent.wait().expect("reap land's parent");
+    // DRAINED ON A THREAD so land never blocks writing a line nobody reads.
+    let drain = std::thread::spawn(move || lines.for_each(drop));
+    // LAND ENDS ITSELF: nothing here signals it.
+    common::await_gone_fd(&land);
+    drain.join().expect("drain land's stdout");
+}
+
+/// Off linux the case returned before it spawned anything.
+#[cfg(not(target_os = "linux"))]
+fn land_ends_when_its_parent_is_killed(
+    _parent: &mut std::process::Child,
+    _lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
+) {
+    unreachable!("the case abstains off linux before spawning land");
 }
 
 /// The one-lap-at-a-time property, read where it broke (#1276): a second
@@ -1944,136 +2105,4 @@ fn an_invalid_composition_refuses_before_any_stage() {
     assert!(err.contains("NoCommitPoint"), "{err}");
     assert_eq!(lap_record(&clone, "feature"), "");
     assert_eq!(common::git_in(&clone, &["rev-parse", "HEAD"]), head);
-}
-
-/// Cases whose subject exists only where `cfg(target_os = "linux")` holds: the gate
-/// sits on this module, not on each case.
-#[cfg(target_os = "linux")]
-mod linux {
-    use super::*;
-
-    /// A GATE LAND CANCELS LEAVES NOTHING IN ITS CGROUP once land returns (9 Dec).
-    /// The disk floor, a stall and a red sibling all end the gate by killing its
-    /// group, which never reaches a step's own group leaders: a lap stopped at its
-    /// floor left `cargo nextest` and the `strace -DD` tracing it running under
-    /// init for 88 minutes, writing a 20.5 GB trace nobody could sweep. The wedged
-    /// gate here starts a child in a session of its own first, the shape of those
-    /// leaders.
-    ///
-    /// Fails by: `exec::end_own_lap_cgroup` dropped from land's return, so the
-    /// escaped child runs on in the lap's cgroup until the next land starts.
-    #[test]
-    fn a_cancelled_gate_leaves_nothing_in_the_laps_cgroup() {
-        let repo = repo("land-verify-cancel-reaps");
-        let escaped = repo.join("escaped.pid");
-        let gate = script(
-            &repo,
-            "wedged.sh",
-            &format!(
-                "\"$BATTEN_BIN\" task phase 424242 wedged\n\
-                 setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\n\
-                 exec sleep 12\n",
-                escaped.display()
-            ),
-        );
-        let (code, out) = land_verify_supervised(&repo, &gate, "424242", "2");
-        assert_eq!(code, 3, "the stall cancelled the gate: {out}");
-        let pid = std::fs::read_to_string(&escaped)
-            .expect("the escaped child started")
-            .trim()
-            .to_owned();
-        let groups = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
-        let in_lap = groups.contains("batten-lap-");
-        let alive = std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            stat.rfind(')')
-                .and_then(|end| stat[end + 1..].split_whitespace().next())
-                .is_some_and(|state| state != "Z")
-        });
-        if in_lap {
-            assert!(
-                !alive,
-                "land returned and left the cancelled gate's escaped child in its cgroup: {groups}"
-            );
-        } else {
-            // NO LAP CGROUP ON THIS HOST: the group kill is the only boundary, and
-            // a child in a session of its own is outside it, the known gap the
-            // next start's cgroup closes. Asserted, then ended.
-            assert!(
-                alive,
-                "outside a lap cgroup the escaped child outlives the group kill: {groups}"
-            );
-            let _ = rustix::process::kill_process(
-                rustix::process::Pid::from_raw(pid.parse().expect("a pid")).expect("a pid"),
-                rustix::process::Signal::KILL,
-            );
-        }
-    }
-
-    /// A land lapping outside its gate ends when its parent is killed (9 Dec): a
-    /// `mise run land` stopped from above left `land lap` under init, lapping and
-    /// holding the land singleton. Inside a gate the gate's own ancestor watch
-    /// (`exec::end_with_starter`) already ends the lap; between gates — Ready,
-    /// the CI wait, the receipt pull — only land's own parent watch does. A
-    /// forge-less fixture laps there for good, so it is the window under test.
-    ///
-    /// Fails by: `watch_parent_as("land")` removed from `run_land`: land laps on
-    /// and this case never sees it exit. Every wait is a line or a pidfd.
-    #[test]
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the parent shell IS the case: it is killed by its real pid"
-    )]
-    fn a_lapping_land_ends_when_its_parent_is_killed() {
-        let repo = repo("land-lap-orphaned");
-        let url = repo.display().to_string();
-        common::git_in(&repo, &["remote", "add", "origin", &url]);
-        let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
-        let mut parent = std::process::Command::new("sh")
-            .args(["-c", &script])
-            .env("LAND_VERIFY", "true")
-            .env("LAND_WORKFLOW", "fast-forward.yml")
-            .env_remove("LAND_ENTRY_GATES")
-            .current_dir(&repo)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn the shell over land");
-        let lines = std::io::BufRead::lines(std::io::BufReader::new(
-            parent.stdout.take().expect("land's stdout"),
-        ));
-        // LAPPING BETWEEN GATES: the second lap opens only after the first's
-        // Ready could not look.
-        let mut seen = false;
-        let mut lines = lines;
-        for line in lines.by_ref() {
-            if line.expect("read land's stdout").contains("land: lap 2") {
-                seen = true;
-                break;
-            }
-        }
-        assert!(seen, "land laps");
-        let child = std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", parent.id()))
-            .expect("read the shell's children");
-        let land = rustix::process::pidfd_open(
-            rustix::process::Pid::from_raw(
-                child
-                    .split_whitespace()
-                    .next()
-                    .expect("the shell runs land")
-                    .parse()
-                    .expect("a pid"),
-            )
-            .expect("a pid"),
-            rustix::process::PidfdFlags::empty(),
-        )
-        .expect("a pidfd on land");
-        parent.kill().expect("SIGKILL land's parent");
-        parent.wait().expect("reap land's parent");
-        // DRAINED ON A THREAD so land never blocks writing a line nobody reads.
-        let drain = std::thread::spawn(move || lines.for_each(drop));
-        // LAND ENDS ITSELF: nothing here signals it.
-        common::await_gone_fd(&land);
-        drain.join().expect("drain land's stdout");
-    }
 }

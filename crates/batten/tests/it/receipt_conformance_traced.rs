@@ -87,6 +87,17 @@ pub(crate) fn toy_sweep(dir: &Path, base: &str) -> Output {
     toy_command(dir, base).output().expect("sweep the toy")
 }
 
+/// T9: every other recorded external call never returns; the lap record's
+/// last line names the wait, and killed there the same command proceeds.
+#[test]
+fn t9() {
+    // The tracer is linux's; off it the case has nothing to trace, and its
+    // call still compiles on every target (`cfg!`, CLOUD-1148).
+    if cfg!(target_os = "linux") {
+        crate::receipt_conformance::judge_one("T9");
+    }
+}
+
 /// B10: a step last recorded three commits back keys from its own record.
 /// It reaches a tracer: the other step runs alone through `step run`.
 #[test]
@@ -113,6 +124,30 @@ pub(crate) fn step_alone(dir: &Path, case: &str, step: &str) -> Output {
 #[test]
 fn f3() {
     crate::receipt_conformance::judge_one("F3");
+}
+
+/// F6: a lap killed with one unit of a 300-unit journaled step open; a fresh
+/// container keys and runs that unit alone. It reaches a tracer: the lap's
+/// step runs the journaled suite.
+#[test]
+fn f6() {
+    // The tracer is linux's; off it the case has nothing to trace, and its
+    // call still compiles on every target (`cfg!`, CLOUD-1148).
+    if cfg!(target_os = "linux") {
+        crate::receipt_conformance::judge_one("F6");
+    }
+}
+
+/// F7: a reach seed killed with one case open keeps what it recorded; the
+/// next lap after a one-unit change runs that unit and the open one. It
+/// reaches a tracer: the seed is a `mutate cargo` reach run.
+#[test]
+fn f7() {
+    // The tracer is linux's; off it the case has nothing to trace, and its
+    // call still compiles on every target (`cfg!`, CLOUD-1148).
+    if cfg!(target_os = "linux") {
+        crate::receipt_conformance::judge_one("F7");
+    }
 }
 
 /// G5: a change in package `a` runs `a`'s test and those of the packages
@@ -207,33 +242,4 @@ pub(crate) fn second_runner(dir: &Path, (var, mark): (&str, &str)) -> std::proce
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     second.spawn().expect("start the second runner")
-}
-
-/// Cases whose subject exists only where `cfg(target_os = "linux")` holds: the gate
-/// sits on this module, not on each case.
-#[cfg(target_os = "linux")]
-mod linux {
-
-    /// T9: every other recorded external call never returns; the lap record's
-    /// last line names the wait, and killed there the same command proceeds.
-    #[test]
-    fn t9() {
-        crate::receipt_conformance::judge_one("T9");
-    }
-
-    /// F6: a lap killed with one unit of a 300-unit journaled step open; a fresh
-    /// container keys and runs that unit alone. It reaches a tracer: the lap's
-    /// step runs the journaled suite.
-    #[test]
-    fn f6() {
-        crate::receipt_conformance::judge_one("F6");
-    }
-
-    /// F7: a reach seed killed with one case open keeps what it recorded; the
-    /// next lap after a one-unit change runs that unit and the open one. It
-    /// reaches a tracer: the seed is a `mutate cargo` reach run.
-    #[test]
-    fn f7() {
-        crate::receipt_conformance::judge_one("F7");
-    }
 }
