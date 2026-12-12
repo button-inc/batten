@@ -2873,7 +2873,12 @@ fn passed_cases(xml: &str) -> Option<Vec<((String, String), u64)>> {
 /// runs with no wrapper, so its pass is read from nextest's own report rather
 /// than written by a wrapper process per case. Returns how many it recorded.
 fn pending_from_report(state: &Path, root: &Path) -> usize {
-    let Some(passed) = report_text(root).as_deref().and_then(passed_cases) else {
+    report_text(root).map_or(0, |xml| pending_from_xml(state, &xml))
+}
+
+/// [`pending_from_report`] over the report text `xml`.
+fn pending_from_xml(state: &Path, xml: &str) -> usize {
+    let Some(passed) = passed_cases(xml) else {
         return 0;
     };
     let mut recorded = 0;
@@ -3688,6 +3693,72 @@ mod tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
             .unwrap();
+    }
+
+    /// Fails by: an expected case started under the wrapper, so a case with no
+    /// receipt pays a wrapper process (CLOUD-2904, promise 1); or a case with
+    /// no expectation left unwrapped, so its pass is never kept. Counted: of a
+    /// run expecting two cases, the wrapper's filter leaves out exactly those
+    /// two, and with none expected it wraps every case.
+    #[test]
+    fn an_expected_case_runs_with_no_wrapper() {
+        let expected = [
+            (String::from("a"), String::from("bin")),
+            (String::from("b"), String::from("bin")),
+        ];
+        let doc = toml_edit::DocumentMut::new();
+        let filter = super::held_filter(&doc, "default", &expected).unwrap();
+        assert_eq!(
+            (
+                filter.matches("binary_id(=bin)").count(),
+                super::held_filter(&doc, "default", &[]),
+            ),
+            (2, None),
+            "two expected cases unwrapped by name; none expected wraps all"
+        );
+    }
+
+    /// Fails by: a passed expected case read from the report left with no
+    /// pending pass, a failed or skipped one given one, or one the run did not
+    /// expect keyed at all (CLOUD-2904, promise 1). Counted: of four reported
+    /// cases, one passed and expected, one failed, one skipped, one passed but
+    /// unexpected, one pass is left pending, under the case's dependency key.
+    #[test]
+    fn a_reported_pass_is_left_pending_under_its_key() {
+        let dir = std::env::temp_dir().join(format!("report-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::durable::unsynced_in_this_process();
+        let expect = dir.join(super::EXPECT);
+        std::fs::create_dir_all(&expect).unwrap();
+        for name in ["ok", "bad", "skip"] {
+            std::fs::write(
+                expect.join(super::expect_name(name, "bin")),
+                format!("k-{name}"),
+            )
+            .unwrap();
+        }
+        let xml = concat!(
+            "<testsuites><testsuite>",
+            "<testcase name=\"ok\" classname=\"bin\" time=\"0.002\"/>",
+            "<testcase name=\"bad\" classname=\"bin\" time=\"0.001\"><failure/></testcase>",
+            "<testcase name=\"skip\" classname=\"bin\" time=\"0\"><skipped/></testcase>",
+            "<testcase name=\"free\" classname=\"bin\" time=\"0.001\"/>",
+            "</testsuite></testsuites>"
+        );
+        let recorded = super::pending_from_xml(&dir, xml);
+        let pending: Vec<String> = std::fs::read_dir(dir.join(super::PENDING))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        let ok_key = super::case_key(super::Key::Dep("k-ok"), &[]);
+        let took = std::fs::read_to_string(dir.join(super::PENDING).join(&ok_key)).unwrap();
+        assert_eq!(
+            (recorded, pending, took),
+            (1, vec![ok_key.clone()], String::from("2000")),
+            "one pass pending, under the expected case's key, with its time"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One sealed record of case `name` in binary `fix`, recorded at `tested`.
