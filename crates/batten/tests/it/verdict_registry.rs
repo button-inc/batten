@@ -554,38 +554,91 @@ fn a_command_route_naming_a_defined_task_is_clean_over_the_engine() {
 /// `spawn_census`'s `Command::new` scan was not.
 #[test]
 fn every_native_class_is_raised_by_production_code() {
-    use ra_ap_syntax::{AstNode as _, ast, ast::HasAttrs as _};
     let declared = declared_native_variants();
     assert!(
         declared.len() >= 20,
         "the scan found {} variants, too few to be the enum",
         declared.len()
     );
+    // THE SCAN OVER A SYNTHETIC SET, THE TREE IN `tree-gates` (CLOUD-2904): a
+    // class raised in production through a path and one raised inside a macro
+    // are credited; one raised only under `#[cfg(test)]`, and one only named in
+    // `verdict.rs`, are dead. The engine sources against `Native::ALL` are
+    // `raisers_over_the_tree`'s.
+    let sources = [
+        (
+            "a.rs".to_owned(),
+            "fn a() { fail(Native::Plain); }\n\
+             fn b() { let _ = vec![point(\"x\", Native::InMacro)]; }\n\
+             #[cfg(test)]\nmod tests { fn t() { fail(Native::TestOnly); } }\n"
+                .to_owned(),
+        ),
+        (
+            "x/verdict.rs".to_owned(),
+            "fn id() { Native::Declared; }\n".to_owned(),
+        ),
+    ];
+    let declared = ["Plain", "InMacro", "TestOnly", "Declared"].map(str::to_owned);
+    assert_eq!(
+        dead(&declared, &raised_in(&sources)),
+        ["TestOnly", "Declared"]
+    );
+}
 
-    let mut raised: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+/// Every name of `declared` that `raised` does not hold, in declared order.
+fn dead<'a>(
+    declared: &'a [String],
+    raised: &std::collections::BTreeSet<String>,
+) -> Vec<&'a String> {
+    declared
+        .iter()
+        .filter(|name| !raised.contains(*name))
+        .collect()
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
+fn raisers_over_the_tree() {
     // Every crate's engine sources: the split (CLOUD-2789) moved raisers into
     // `batten-core` and `batten-base`, and a walk of `crates/batten/src` alone
     // read every class they raise as dead.
-    for path in common::engine_sources() {
+    let sources: Vec<(String, String)> = common::engine_sources()
+        .into_iter()
+        .map(|path| {
+            let body = std::fs::read_to_string(&path).expect("a source file");
+            (path.display().to_string(), body)
+        })
+        .collect();
+    let declared = declared_native_variants();
+    let dead = dead(&declared, &raised_in(&sources));
+    assert!(
+        dead.is_empty(),
+        "these classes are declared and raised by nothing outside tests, so they \
+         resolve through `policy explain` and can never fire: {dead:?}"
+    );
+}
+
+/// Every `Native` class `sources` (`(path, text)`) raise outside `#[cfg(test)]`,
+/// `verdict.rs` skipped.
+fn raised_in(sources: &[(String, String)]) -> std::collections::BTreeSet<String> {
+    use ra_ap_syntax::{AstNode as _, ast, ast::HasAttrs as _};
+    let mut raised: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (path, body) in sources {
         // `verdict.rs` DECLARES them; naming a variant there is not raising it,
         // and counting the enum and `id()` as call sites is what would make this
         // gate vacuous.
         if path.ends_with("verdict.rs") {
             continue;
         }
-        let body = std::fs::read_to_string(&path).expect("a source file");
         // ON THE LOSSLESS TREE (`rules/scanning.md`): a `Native::<Class>` path
         // counts unless an ancestor item carries `#[cfg(test)]`. The text scan
         // this replaced cut each file at its FIRST `#[cfg(test)]`, and `hook.rs`
         // has one long before most of its raisers, so 24 classes it raises in
         // production read as dead.
         let batten_facts::facts::Look::Is(file) =
-            batten_facts::source::rust_tree(&body, ra_ap_syntax::Edition::Edition2024)
+            batten_facts::source::rust_tree(body, ra_ap_syntax::Edition::Edition2024)
         else {
-            panic!(
-                "{} did not parse: an unread file raises nothing it can be credited with",
-                path.display()
-            );
+            panic!("{path} did not parse: an unread file raises nothing it can be credited with");
         };
         for found in file.syntax().descendants().filter_map(ast::Path::cast) {
             let Some(qualifier) = found.qualifier().and_then(|q| q.segment()) else {
@@ -652,16 +705,7 @@ fn every_native_class_is_raised_by_production_code() {
             }
         }
     }
-
-    let dead: Vec<&String> = declared
-        .iter()
-        .filter(|name| !raised.contains(*name))
-        .collect();
-    assert!(
-        dead.is_empty(),
-        "these classes are declared and raised by nothing outside tests, so they \
-         resolve through `policy explain` and can never fire: {dead:?}"
-    );
+    raised
 }
 
 /// The variants `Native::ALL` lists, read off the COMPILED const rather than

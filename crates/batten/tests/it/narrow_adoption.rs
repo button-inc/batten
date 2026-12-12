@@ -99,17 +99,37 @@ fn the_network_callers_are_the_declared_ones_and_nothing_else() {
     //
     // A CALL NODE on the one lossless parse, not a substring: a doc comment
     // naming `fetch::get(` is a token, and so is a string holding it.
+    //
+    // THE SCAN OVER A SYNTHETIC SET, THE TREE IN `tree-gates` (CLOUD-2904): a
+    // module calling each entry point is a caller; one naming the adapter only
+    // in a comment or a string is not. The engine sources against the declared
+    // list below are `callers_over_the_tree`'s.
+    let get = ["fetch", "::get"].concat();
+    let spend = ["fetch", "::spend"].concat();
+    let sources = [
+        ("a.rs".to_owned(), format!("fn a() {{ {get}(u); }}\n")),
+        (
+            "b.rs".to_owned(),
+            format!("fn b() {{ crate::{spend}(u, c); }}\n"),
+        ),
+        (
+            "c.rs".to_owned(),
+            format!("/// calls `{get}(`\nfn c() {{ let _ = \"{spend}(x)\"; }}\n"),
+        ),
+    ];
+    assert_eq!(callers_in(&sources), ["a.rs", "b.rs"]);
+}
+
+/// The file names among `sources` (`(file name, text)`) that call the network
+/// adapter, sorted.
+fn callers_in(sources: &[(String, String)]) -> Vec<String> {
     use ra_ap_syntax::{AstNode as _, ast};
     let mut callers: Vec<String> = Vec::new();
-    for path in common::engine_sources() {
-        let source = fs::read_to_string(&path).expect("a tracked engine source");
+    for (name, source) in sources {
         let batten_facts::facts::Look::Is(file) =
-            batten_facts::source::rust_tree(&source, ra_ap_syntax::Edition::Edition2024)
+            batten_facts::source::rust_tree(source, ra_ap_syntax::Edition::Edition2024)
         else {
-            panic!(
-                "{} did not parse: an unread file is could-not-look, never no caller",
-                path.display()
-            );
+            panic!("{name} did not parse: an unread file is could-not-look, never no caller");
         };
         let calls_adapter = file
             .syntax()
@@ -121,17 +141,30 @@ fn the_network_callers_are_the_declared_ones_and_nothing_else() {
                 text.ends_with("fetch::get") || text.ends_with("fetch::spend")
             });
         if calls_adapter {
-            callers.push(
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-            );
+            callers.push(name.clone());
         }
     }
     callers.sort();
+    callers
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
+fn callers_over_the_tree() {
+    let sources: Vec<(String, String)> = common::engine_sources()
+        .into_iter()
+        .map(|path| {
+            let source = fs::read_to_string(&path).expect("a tracked engine source");
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            (name, source)
+        })
+        .collect();
     assert_eq!(
-        callers,
+        callers_in(&sources),
         // `lease.rs` is the third and it is the one that had to be argued rather
         // than noticed (CLOUD-1274). It speaks git's smart-HTTP protocol —
         // `GET /info/refs`, `POST /git-receive-pack`, `POST /git-upload-pack` —
