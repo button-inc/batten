@@ -5858,14 +5858,12 @@ fn describe_of(ast: &Ast) -> Option<Vec<Described>> {
             let Some((name, head_line)) = spec.get("head").and_then(head_of) else {
                 continue;
             };
-            let mut literals = Vec::new();
-            collect_literals(rule, &mut literals);
-            let mut input_paths = Vec::new();
-            collect_input_paths(rule, &mut input_paths);
-            let mut inline_regex = Vec::new();
-            collect_inline_regex(rule, &mut inline_regex);
-            let mut pattern_refs = Vec::new();
-            collect_pattern_refs(rule, &mut pattern_refs);
+            let RuleReads {
+                literals,
+                input_paths,
+                inline_regex,
+                pattern_refs,
+            } = collect_rule_reads(rule);
             // ONLY THE RULES THAT PUBLISH A REFUSAL. A helper may legitimately
             // carry a field named `verdict` bound to a variable — the route
             // projection in `policy/verdict-routes-resolve.rego` does, and
@@ -6412,12 +6410,102 @@ fn reference_path(expr: &crate::ast_node::Node) -> Option<String> {
 /// `tree`. A bare `input` that is not the head of a chain (`x := input`) is
 /// recorded as the empty path, so a reader asking "which keys" can tell an
 /// unknowable read from none.
+#[cfg(test)]
 fn collect_input_paths(value: &crate::ast_node::Node, found: &mut Vec<String>) {
     collect_input_paths_at(value, found, false);
 }
 
+/// What [`describe`] reads from one rule, from ONE walk of its AST (CLOUD-2904).
+///
+/// Four walks did this, `collect_literals`, `collect_input_paths`,
+/// `collect_inline_regex` and `collect_pattern_refs`, and the input-path
+/// and pattern-ref walks each resolved [`reference_path`] at every object: 22M
+/// instructions of a cold load. Each list here is the one its own walk built,
+/// in the same order (`one_pass_reads_what_the_four_walks_read`).
+#[derive(Debug, Default, PartialEq)]
+struct RuleReads {
+    literals: Vec<String>,
+    input_paths: Vec<String>,
+    inline_regex: Vec<String>,
+    pattern_refs: Vec<String>,
+}
+
+fn collect_rule_reads(rule: &crate::ast_node::Node) -> RuleReads {
+    let mut reads = RuleReads::default();
+    rule_reads_at(rule, &mut reads, false);
+    reads
+}
+
+/// One node of [`collect_rule_reads`]. `head` is
+/// `collect_input_paths_at`'s: the `refr` of a chain whose outer link
+/// resolved, which is a head and not a read.
+fn rule_reads_at(value: &crate::ast_node::Node, reads: &mut RuleReads, head: bool) {
+    const PATTERNS: &str = "data.batten.patterns.";
+    match value {
+        crate::ast_node::Node::Object(object) => {
+            let resolved = reference_path(value);
+            if let Some(path) = resolved.as_deref() {
+                if !head {
+                    if path == "input" {
+                        reads.input_paths.push(String::new());
+                    } else if let Some(rest) = path.strip_prefix("input.") {
+                        reads.input_paths.push(rest.to_owned());
+                    }
+                }
+                if let Some(rest) = path.strip_prefix(PATTERNS)
+                    && !rest.is_empty()
+                {
+                    reads
+                        .pattern_refs
+                        .push(rest.split('.').next().unwrap_or(rest).to_owned());
+                }
+            }
+            if let Some(call) = object.get("Call")
+                && let Some(name) = call.get("fcn").and_then(reference_path)
+                && name.starts_with("regex.")
+                && let Some(params) = call.get("params").and_then(crate::ast_node::Node::as_array)
+            {
+                for param in params {
+                    if reference_path(param).is_some_and(|path| path.starts_with(PATTERNS)) {
+                        continue;
+                    }
+                    collect_string_values(param, "String", &mut reads.inline_regex);
+                    collect_string_values(param, "RawString", &mut reads.inline_regex);
+                }
+            }
+            let chained = resolved.is_some() || head;
+            for (name, child) in object {
+                if name == "String"
+                    && let Some(text) = child.get("value").and_then(crate::ast_node::Node::as_str)
+                {
+                    reads.literals.push(text.to_owned());
+                }
+                match (name, child.as_object()) {
+                    // The link's own body holds `refr`, its `field` or `index`
+                    // and a `span`: none of the four reads a thing at it, so
+                    // stepping to its fields is what the input walk did and
+                    // costs the other three nothing.
+                    ("RefDot" | "RefBrack", Some(link)) => {
+                        for (field, inner) in link {
+                            rule_reads_at(inner, reads, field == "refr" && chained);
+                        }
+                    }
+                    _ => rule_reads_at(child, reads, false),
+                }
+            }
+        }
+        crate::ast_node::Node::Array(items) => {
+            for item in items {
+                rule_reads_at(item, reads, false);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// [`collect_input_paths`], told whether `value` is the `refr` of a chain whose
 /// outer link already resolved — in which case `value` is a head, not a read.
+#[cfg(test)]
 fn collect_input_paths_at(value: &crate::ast_node::Node, found: &mut Vec<String>, head: bool) {
     match value {
         crate::ast_node::Node::Object(object) => {
@@ -6468,6 +6556,7 @@ fn collect_input_paths_at(value: &crate::ast_node::Node, found: &mut Vec<String>
 ///
 /// A reference to `data.batten.patterns["x"]` carries no literal, so the
 /// sanctioned form passes by construction rather than by exemption.
+#[cfg(test)]
 fn collect_inline_regex(value: &crate::ast_node::Node, found: &mut Vec<String>) {
     match value {
         crate::ast_node::Node::Object(object) => {
@@ -6522,6 +6611,7 @@ fn collect_inline_regex(value: &crate::ast_node::Node, found: &mut Vec<String>) 
 /// deliberately not resolved — that path is not statically knowable, and
 /// answering `None` for it is could-not-look rather than a guess, which is the
 /// same posture `reference_path` already takes.
+#[cfg(test)]
 fn collect_pattern_refs(value: &crate::ast_node::Node, found: &mut Vec<String>) {
     const PREFIX: &str = "data.batten.patterns.";
     match value {
@@ -6637,6 +6727,7 @@ fn collect_bound_values(
 }
 
 /// Every string literal in a rule's AST subtree.
+#[cfg(test)]
 fn collect_literals(value: &crate::ast_node::Node, found: &mut Vec<String>) {
     match value {
         crate::ast_node::Node::Object(object) => {
@@ -8613,6 +8704,92 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
         assert_eq!(ours, rendered);
     }
 
+    /// Every committed module's path and full text, in path order, read as a
+    /// load reads them.
+    fn committed_module_texts() -> Vec<(String, String)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut paths: Vec<String> = std::fs::read_dir(root.join("policy"))
+            .expect("the committed modules")
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".rego"))
+            .map(|name| format!("policy/{name}"))
+            .collect();
+        paths.sort();
+        read_sources(
+            &root,
+            &paths,
+            None,
+            "corpus",
+            ModuleChecks::RunOverSelection,
+        )
+        .expect("the committed modules read")
+    }
+
+    /// Every committed module that loads, in one engine: the AST a real corpus
+    /// renders, for the two proofs below.
+    fn committed_corpus() -> regorus::Engine {
+        let mut engine = new_engine();
+        let mut loaded = 0;
+        for (path, text) in committed_module_texts() {
+            if engine.add_policy(path, text).is_ok() {
+                loaded += 1;
+            }
+        }
+        assert!(loaded > 100, "the corpus loaded: {loaded} module(s)");
+        engine
+    }
+
+    /// Fails by: a node `Node` renders differently from `get_ast_as_json` — a
+    /// key order, a number's representation, an enum's tagging — anywhere in
+    /// the committed modules, where the two-module case above cannot reach.
+    #[test]
+    fn the_committed_corpus_renders_as_regorus_renders_it() {
+        let engine = committed_corpus();
+        let rendered: Vec<serde_json::Value> =
+            serde_json::from_str(&engine.get_ast_as_json().expect("the AST renders"))
+                .expect("the rendered AST parses");
+        let ast = Ast::of(&engine).expect("the AST serialises");
+        assert_eq!(ast.0.len(), rendered.len());
+        for (ours, theirs) in ast.0.iter().zip(&rendered) {
+            assert!(
+                ours.to_json() == *theirs,
+                "{} renders differently",
+                theirs["source"]["file"]
+            );
+        }
+    }
+
+    /// Fails by: the one-pass walk reading a list the four walks did not — a
+    /// skipped link body, a missed `head`, a reordered push — for any rule of
+    /// any committed module.
+    #[test]
+    fn one_pass_reads_what_the_four_walks_read() {
+        let engine = committed_corpus();
+        let ast = Ast::of(&engine).expect("the AST serialises");
+        let mut rules = 0;
+        for policy in &ast.0 {
+            let path = policy
+                .get("source")
+                .and_then(|source| source.get("file"))
+                .and_then(crate::ast_node::Node::as_str)
+                .unwrap_or_default();
+            let all = policy
+                .get("ast")
+                .and_then(|ast| ast.get("rules"))
+                .and_then(crate::ast_node::Node::as_array);
+            for rule in all.into_iter().flatten() {
+                let mut four = RuleReads::default();
+                collect_literals(rule, &mut four.literals);
+                collect_input_paths(rule, &mut four.input_paths);
+                collect_inline_regex(rule, &mut four.inline_regex);
+                collect_pattern_refs(rule, &mut four.pattern_refs);
+                assert_eq!(collect_rule_reads(rule), four, "a rule of {path}");
+                rules += 1;
+            }
+        }
+        assert!(rules > 1000, "the corpus's rules were read: {rules}");
+    }
+
     /// Fails by: a rule's function head folded into its facts with `&=`, so
     /// no rule is ever recorded as a function.
     #[test]
@@ -10016,13 +10193,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         ]
         .map(str::to_owned)
         .to_vec();
-        let policy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy");
-        for entry in std::fs::read_dir(&policy).expect("the committed modules") {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|ext| ext == "rego") {
-                texts.push(std::fs::read_to_string(&path).unwrap());
-            }
-        }
+        texts.extend(committed_module_texts().into_iter().map(|(_, text)| text));
         assert!(texts.len() > 50, "the committed modules were read");
         for text in &texts {
             assert_eq!(
