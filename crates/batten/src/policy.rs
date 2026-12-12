@@ -7781,6 +7781,62 @@ pub fn test(
     }))
 }
 
+/// Whether `module` is the engine's own library (CLOUD-2840).
+#[must_use]
+pub fn is_library(module: &str) -> bool {
+    LIBRARY.iter().any(|(path, _)| *path == module)
+}
+
+/// ONE `test_` rule of the library, over `text` — the staged copy, which the
+/// process's own [`library`] never reads (CLOUD-3136). The library composes
+/// nothing, so it compiles alone; `None` when it will not compile or declares
+/// no such rule.
+#[must_use]
+pub fn test_library_rule(module: &str, text: &str, rule: &str) -> Option<bool> {
+    let declared = text.lines().any(|line| {
+        line.strip_prefix(rule)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '{', '(', '[']))
+    });
+    if !declared {
+        return None;
+    }
+    let mut engine = regorus::Engine::new();
+    engine.add_policy(module.to_owned(), text.to_owned()).ok()?;
+    let package = engine.get_packages().ok()?.into_iter().next()?;
+    Some(matches!(
+        engine.eval_rule(format!("{package}.{rule}")),
+        Ok(regorus::Value::Bool(true))
+    ))
+}
+
+/// Whether `bundle` compiled the module at `module`.
+#[must_use]
+pub fn holds(bundle: &Bundle, module: &str) -> bool {
+    bundle
+        .described()
+        .is_some_and(|described| described.iter().any(|m| m.path == module))
+}
+
+/// ONE `test_` rule of ONE module, in process (CLOUD-3136): `Some(true)` when
+/// `rule` answers `true` over `input`, `Some(false)` when it answers anything
+/// else or faults, `None` when `module` declares no such rule. No other rule is
+/// evaluated, which is what makes a `policy:` mutation suite cost one rule
+/// rather than [`test`]'s whole sweep.
+#[must_use]
+pub fn test_rule(bundle: &Bundle, input: &str, module: &str, rule: &str) -> Option<bool> {
+    let package = bundle.described()?.iter().find_map(|m| {
+        (m.path == module && m.rules.iter().any(|r| r.name == rule)).then(|| m.package.clone())
+    })?;
+    let mut engine = bundle.evaluator.engine()?.clone();
+    if engine.set_input_json(input).is_err() {
+        return Some(false);
+    }
+    Some(matches!(
+        engine.eval_rule(format!("data.{package}.{rule}")),
+        Ok(regorus::Value::Bool(true))
+    ))
+}
+
 /// A bundle's cases and the modules that carry none ([`test`]'s discovery).
 struct Discovered {
     /// Each `test_` rule and its entry point, in module order.
