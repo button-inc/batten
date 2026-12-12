@@ -7515,87 +7515,153 @@ fn git_over(
         .expect("run git against the host")
 }
 
-/// The loopback state repository counts every request and its bytes, and
-/// applies each fault a case queues: a failed request moves nothing, a reply
-/// dropped after applying leaves the push applied, a push applied in part
-/// moves nothing, and a request never answered is still counted.
+/// THE LOOPBACK STORE'S OWN BEHAVIOUR, one case each (CLOUD-2904): how
+/// `state_host` handles one request under each fault a case can queue, and
+/// what it counts. Driven through [`state_host::handle`] with a stub answer, so
+/// no TLS, no git and no clock; the wire half is every other case here that
+/// pushes through the host. Each fails by the fault answering plainly, or by
+/// a request or its bytes going uncounted, which lets a case's `rpc` or fault
+/// row pass unmeasured.
 ///
-/// Fails by: a request not counted, bytes not summed, or a fault that answers
-/// plainly — any of which lets a case's `rpc` or fault row pass unmeasured.
-#[test]
-fn the_loopback_store_counts_and_faults_every_request() {
-    use crate::common::state_host::{Fault, https_host};
-    let bare = crate::receipt_publish::state_repo("conformance-host");
-    let host = https_host("conformance-host", vec![("owner/state", bare.clone())]);
-    let url = format!("{}/owner/state", host.base);
-    let work = common::scratch("receipt-conformance-host").join("work");
-    common::write(&work, "f", "one\n");
-    common::init_repo(&work);
-    common::git_in(&work, &["add", "-A"]);
-    common::git_in(&work, &["commit", "-qm", "one"]);
-    let tip =
-        |bare: &Path| common::git_in(bare, &["rev-parse", "--verify", "-q", "refs/heads/main"]);
+/// [`state_host::handle`]: crate::common::state_host::handle
+mod loopback {
+    use crate::common::state_host::{Fault, Handled, Reply, Traffic, handle, take_fault};
 
-    let push = git_over(&host, &work, &["push", "-q", &url, "HEAD:refs/heads/main"]);
-    assert!(
-        push.status.success(),
-        "a plain push lands: {}",
-        stderr(&push)
-    );
-    let plain = host.traffic();
-    assert!(
-        plain.rpc >= 2,
-        "advertisement and receive-pack, counted: {plain:?}"
-    );
-    assert!(plain.bytes_read > 0 && plain.bytes_written > 0, "{plain:?}");
-    let landed = tip(&bare);
+    const PACK: &str = "/owner/state/git-receive-pack";
 
-    // THE POST ALONE: `info/refs?service=git-receive-pack` ends with the
-    // service's name too, and a fault on the advertisement never reaches the
-    // push it is meant to cut.
-    let pack = "/git-receive-pack";
-    let next = |name: &str| {
-        common::write(&work, "f", &format!("{name}\n"));
-        common::git_in(&work, &["commit", "-qam", name]);
-    };
-    let pushed = |host: &crate::common::state_host::Host| {
-        git_over(host, &work, &["push", "-q", &url, "HEAD:refs/heads/main"])
-            .status
-            .success()
-    };
+    /// `handle` over a four-byte body, the stub's answer `ok`, and what body
+    /// the stub was handed (`None`: never called).
+    fn handled(fault: Option<Fault>) -> (Handled, Option<Vec<u8>>) {
+        let mut seen = None;
+        let handled = handle(PACK, b"pack".to_vec(), fault, |body| {
+            seen = Some(body.to_vec());
+            Some(b"ok".to_vec())
+        });
+        (handled, seen)
+    }
 
-    next("two");
-    let before = host.traffic().rpc;
-    host.fault_on(pack, Fault::Fail);
-    assert!(!pushed(&host));
-    assert_eq!(tip(&bare), landed, "a failed request applies nothing");
-    assert!(host.traffic().rpc > before, "a failed request is counted");
+    #[test]
+    fn a_plain_request_is_applied_and_answered_with_the_smart_type() {
+        let (handled, seen) = handled(None);
+        assert!(handled.applied);
+        assert_eq!(seen.as_deref(), Some(&b"pack"[..]));
+        let Reply::Head(head, body) = handled.reply else {
+            panic!("answered: {:?}", handled.reply);
+        };
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        assert!(
+            head.contains("Content-Type: application/x-git-receive-pack-result\r\n"),
+            "{head}"
+        );
+        assert_eq!(body.as_deref(), Some(&b"ok"[..]));
+    }
 
-    host.fault_on(pack, Fault::ApplyInPart);
-    assert!(!pushed(&host));
-    assert_eq!(tip(&bare), landed, "a push applied in part moves no ref");
+    #[test]
+    fn a_request_no_repository_answers_is_a_404() {
+        let handled = handle(PACK, b"pack".to_vec(), None, |_| None);
+        assert!(
+            matches!(handled.reply, Reply::Head(ref head, None) if head.starts_with("HTTP/1.1 404"))
+        );
+    }
 
-    host.fault_on(pack, Fault::ApplyDropReply);
-    assert!(!pushed(&host), "the client never hears the push landed");
-    assert_ne!(
-        tip(&bare),
-        landed,
-        "a push applied with its reply dropped moved the ref"
-    );
+    #[test]
+    fn every_request_is_counted_with_the_bytes_read_and_written() {
+        let mut traffic = Traffic::default();
+        traffic.record(&handled(None).0);
+        traffic.record(&handled(Some(Fault::NeverAnswer)).0);
+        assert_eq!(
+            traffic,
+            Traffic {
+                rpc: 2,
+                bytes_read: 8,
+                bytes_written: 2,
+            },
+            "two requests of four bytes each, one answered with two"
+        );
+    }
 
-    let before = host.traffic().rpc;
-    host.fault_on("service=git-upload-pack", Fault::NeverAnswer);
-    assert!(
-        !git_over(&host, &work, &["ls-remote", &url])
-            .status
-            .success(),
-        "never answered"
-    );
-    assert_eq!(
-        host.traffic().rpc,
-        before + 1,
-        "a request never answered is counted"
-    );
+    #[test]
+    fn a_refused_request_applies_nothing_and_answers_its_status() {
+        for (fault, status) in [
+            (Fault::Fail, "500"),
+            (Fault::RateLimited, "429"),
+            (Fault::Expired, "401"),
+        ] {
+            let (handled, seen) = handled(Some(fault));
+            assert!(!handled.applied, "{fault:?}");
+            assert_eq!(seen, None, "{fault:?} never reaches the repository");
+            assert!(
+                matches!(handled.reply, Reply::Head(ref head, None) if head.starts_with(&format!("HTTP/1.1 {status} "))),
+                "{fault:?}: {:?}",
+                handled.reply
+            );
+        }
+    }
+
+    #[test]
+    fn a_push_applied_in_part_hands_the_repository_half_its_body() {
+        let (handled, seen) = handled(Some(Fault::ApplyInPart));
+        assert!(handled.applied);
+        assert_eq!(seen.as_deref(), Some(&b"pa"[..]));
+        assert_eq!(handled.read, 4, "the whole body was read");
+    }
+
+    #[test]
+    fn a_dropped_reply_still_applies_the_request() {
+        let (handled, seen) = handled(Some(Fault::ApplyDropReply));
+        assert!(handled.applied);
+        assert!(seen.is_some());
+        assert_eq!(handled.reply, Reply::Drop);
+    }
+
+    #[test]
+    fn an_applied_request_never_answered_is_held_open() {
+        let (handled, seen) = handled(Some(Fault::ApplyNeverAnswer));
+        assert!(handled.applied && seen.is_some());
+        assert_eq!(handled.reply, Reply::Hold);
+    }
+
+    #[test]
+    fn a_request_never_answered_is_held_and_applies_nothing() {
+        let (handled, seen) = handled(Some(Fault::NeverAnswer));
+        assert!(!handled.applied);
+        assert_eq!(seen, None);
+        assert_eq!(handled.reply, Reply::Hold);
+    }
+
+    #[test]
+    fn a_reset_applies_nothing_and_drops_the_connection() {
+        let (handled, seen) = handled(Some(Fault::Reset));
+        assert!(!handled.applied);
+        assert_eq!(seen, None);
+        assert_eq!(handled.reply, Reply::Drop);
+    }
+
+    /// THE POST ALONE: `info/refs?service=git-receive-pack` ends with the
+    /// service's name too, so a fault queued on the POST must not land on the
+    /// advertisement before it. And faults are taken in order, one per request.
+    #[test]
+    fn a_queued_fault_lands_on_the_next_request_it_names_in_order() {
+        let mut queued = vec![
+            ("/git-receive-pack", Fault::Fail),
+            ("/git-receive-pack", Fault::Reset),
+        ];
+        assert_eq!(
+            take_fault(
+                &mut queued,
+                "/owner/state/info/refs?service=git-receive-pack"
+            ),
+            None,
+            "the advertisement is not the POST"
+        );
+        assert_eq!(take_fault(&mut queued, PACK), Some(Fault::Fail));
+        assert_eq!(take_fault(&mut queued, PACK), Some(Fault::Reset));
+        assert_eq!(
+            take_fault(&mut queued, PACK),
+            None,
+            "each fault is taken once"
+        );
+    }
 }
 
 /// A directory holding a `rustc` shim that appends one line to `ledger` per

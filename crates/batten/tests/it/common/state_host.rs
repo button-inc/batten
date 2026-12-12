@@ -149,6 +149,102 @@ impl Fault {
     }
 }
 
+/// What the host does with one request, decided with no I/O ([`handle`]): its
+/// request body's length, whether its effect is applied, and the reply.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Handled {
+    pub(crate) read: usize,
+    pub(crate) applied: bool,
+    pub(crate) reply: Reply,
+}
+
+/// How the host ends a request's connection.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reply {
+    /// Close it with no reply.
+    Drop,
+    /// Keep it open, unanswered, until the host is dropped.
+    Hold,
+    /// Write this head, then this body if any.
+    Head(String, Option<Vec<u8>>),
+}
+
+impl Traffic {
+    /// Count one handled request: the request, the body read, the body written.
+    pub(crate) fn record(&mut self, handled: &Handled) {
+        self.rpc += 1;
+        self.bytes_read += handled.read as u64;
+        if let Reply::Head(_, Some(body)) = &handled.reply {
+            self.bytes_written += body.len() as u64;
+        }
+    }
+}
+
+/// The first queued fault whose service `target` ends with, taken off the queue:
+/// queued faults are applied in order, each to one request.
+pub(crate) fn take_fault(queued: &mut Vec<(&'static str, Fault)>, target: &str) -> Option<Fault> {
+    let at = queued
+        .iter()
+        .position(|(service, _)| target.ends_with(*service))?;
+    Some(queued.remove(at).1)
+}
+
+/// One request's outcome under `fault`. `answer` is the repository's answer to
+/// the body as applied, called only where the request is applied.
+pub(crate) fn handle(
+    target: &str,
+    body: Vec<u8>,
+    fault: Option<Fault>,
+    answer: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Handled {
+    let read = body.len();
+    let unapplied = |reply| Handled {
+        read,
+        applied: false,
+        reply,
+    };
+    match fault {
+        Some(Fault::Reset) => return unapplied(Reply::Drop),
+        Some(Fault::NeverAnswer) => return unapplied(Reply::Hold),
+        _ => {}
+    }
+    if let Some(status) = fault.and_then(Fault::refusing) {
+        return unapplied(Reply::Head(
+            format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+            None,
+        ));
+    }
+    let body = if fault == Some(Fault::ApplyInPart) {
+        body[..body.len() / 2].to_vec()
+    } else {
+        body
+    };
+    let answered = answer(&body);
+    let reply = match (fault, answered) {
+        (Some(Fault::ApplyDropReply), _) => Reply::Drop,
+        (Some(Fault::ApplyNeverAnswer), _) => Reply::Hold,
+        // THE SMART CONTENT TYPE, which `git` itself requires before it reads an
+        // advertisement as smart HTTP rather than a dumb listing.
+        (_, Some(body)) => Reply::Head(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                content_type(target),
+                body.len()
+            ),
+            Some(body),
+        ),
+        (_, None) => Reply::Head(
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+            None,
+        ),
+    };
+    Handled {
+        read,
+        applied: true,
+        reply,
+    }
+}
+
 impl Host {
     /// Every request path this host has answered so far.
     pub(crate) fn requests(&self) -> Vec<String> {
@@ -242,10 +338,6 @@ pub(crate) fn read_request(stream: &mut impl std::io::BufRead) -> Option<(String
 }
 
 /// Serve `repos` (URL path to bare repository) over loopback HTTPS.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one server thread: accept, read, fault, answer and count are one request's life, and splitting it threads six shared handles through every piece"
-)]
 pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
     use rustls_pki_types::pem::PemObject as _;
     use std::io::Write as _;
@@ -315,72 +407,31 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                 };
                 seen.lock().unwrap().push(target.clone());
                 signal.notify_all();
-                let fault = {
-                    let mut queued = queued.lock().unwrap();
-                    queued
-                        .iter()
-                        .position(|(service, _)| target.ends_with(*service))
-                        .map(|at| queued.remove(at).1)
-                };
-                {
-                    let mut counted = counted.lock().unwrap();
-                    counted.rpc += 1;
-                    counted.bytes_read += body.len() as u64;
-                }
-                if fault == Some(Fault::Reset) {
-                    return;
-                }
-                if fault == Some(Fault::NeverAnswer) {
-                    unanswered.lock().unwrap().push(tls);
-                    return;
-                }
+                let fault = take_fault(&mut queued.lock().unwrap(), &target);
                 let path = target.trim_start_matches('/');
-                let body = match fault {
-                    Some(Fault::ApplyInPart) => body[..body.len() / 2].to_vec(),
-                    _ => body,
-                };
-                let answer = match fault {
-                    Some(refused) if refused.refusing().is_some() => None,
-                    _ => repos
+                let handled = handle(&target, body, fault, |body| {
+                    repos
                         .iter()
                         .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
-                        .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], &body)),
-                };
-                if fault.and_then(Fault::refusing).is_none() {
+                        .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], body))
+                });
+                counted.lock().unwrap().record(&handled);
+                if handled.applied {
                     done.lock().unwrap().push(target.clone());
                     signal.notify_all();
                 }
-                if fault == Some(Fault::ApplyDropReply) {
-                    return;
-                }
-                if fault == Some(Fault::ApplyNeverAnswer) {
-                    unanswered.lock().unwrap().push(tls);
-                    return;
-                }
-                let head = match (&answer, fault) {
-                    (_, Some(refused)) if refused.refusing().is_some() => format!(
-                        "HTTP/1.1 {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                        refused.refusing().unwrap_or_default()
-                    ),
-                    // THE SMART CONTENT TYPE, which `git` itself requires before it
-                    // reads an advertisement as smart HTTP rather than a dumb listing.
-                    (Some(body), _) => format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        content_type(&target),
-                        body.len()
-                    ),
-                    (None, _) => {
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                            .to_owned()
+                match handled.reply {
+                    Reply::Drop => {}
+                    Reply::Hold => unanswered.lock().unwrap().push(tls),
+                    Reply::Head(head, body) => {
+                        let _ = tls.write_all(head.as_bytes());
+                        if let Some(body) = body {
+                            let _ = tls.write_all(&body);
+                        }
+                        tls.conn.send_close_notify();
+                        let _ = tls.flush();
                     }
-                };
-                let _ = tls.write_all(head.as_bytes());
-                if let Some(body) = answer {
-                    counted.lock().unwrap().bytes_written += body.len() as u64;
-                    let _ = tls.write_all(&body);
                 }
-                tls.conn.send_close_notify();
-                let _ = tls.flush();
             });
         }
     });
