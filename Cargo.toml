@@ -1036,6 +1036,11 @@ opt-level = 2
 [profile.dev.package.redb]
 debug-assertions = false
 
+# THE POLICY ENGINE AT FULL OPTIMISATION (CLOUD-2904): every policy case is
+# regorus's interpreter loop. One profile for every build, so no second compile.
+[profile.dev.package.regorus]
+opt-level = 3
+
 # AND THE WORKSPACE CRATE TOO, BECAUSE THE SENTENCE ABOVE WAS WORTH 0.51 SECONDS
 # (CLOUD-1878).
 #
