@@ -195,6 +195,7 @@ pub mod redirect;
 pub mod refusal;
 pub mod rego_units;
 pub mod sighting;
+pub mod token_estimate;
 pub use batten_facts::register;
 pub mod release;
 pub mod release_guard;

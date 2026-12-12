@@ -1642,7 +1642,7 @@ fn collect_attachment(attachment: &Attachment, line: usize, records: &mut Vec<Re
                     // on one event are two producers and grouping them would
                     // hide exactly the repeat this measures.
                     hook: attachment.producer(),
-                    tokens: crate::budget::estimate_tokens(&text),
+                    tokens: crate::token_estimate::estimate_tokens(&text),
                     // The bytes die here. `context_fingerprint` is the right
                     // one of identity's family: its own doc says the digest
                     // "exists so a consumer can reference context it was not
@@ -1834,7 +1834,7 @@ fn refusal_of(call: &str, text: &str) -> Option<Event> {
         .collect();
     Some(Event::Refused {
         call: call.to_owned(),
-        tokens: crate::budget::estimate_tokens(text),
+        tokens: crate::token_estimate::estimate_tokens(text),
         findings,
         routes,
     })

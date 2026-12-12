@@ -3246,7 +3246,7 @@ pub struct Rewrite {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum CeilingUnit {
-    /// Estimated tokens over the projection, via [`crate::budget::estimate_tokens`].
+    /// Estimated tokens over the projection, via [`crate::token_estimate::estimate_tokens`].
     ///
     /// **The same estimator the file-set budget uses**, not a second one: CLOUD-925
     /// §1 requires one authority for what a ceiling is, so a per-call cap must not

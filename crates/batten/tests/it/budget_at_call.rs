@@ -81,7 +81,7 @@ fn edit(dir: &Path, path: &str, old: &str, new: &str) -> Output {
 
 /// `[budget.always]` over `CLAUDE.md`, at exactly its current token count.
 fn always(name: &str, text: &str) -> PathBuf {
-    let tokens = batten::budget::estimate_tokens(&batten::budget::loaded(text));
+    let tokens = batten::token_estimate::estimate_tokens(&batten::budget::loaded(text));
     fixture(
         name,
         &format!(

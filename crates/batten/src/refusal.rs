@@ -107,12 +107,12 @@ pub trait CeilingExt: Sized {
 
 impl CeilingExt for Ceiling {
     fn over(&self, line: &str) -> bool {
-        crate::budget::estimate_tokens(line) > self.max_tokens
+        crate::token_estimate::estimate_tokens(line) > self.max_tokens
     }
 
     fn over_first_sighting(&self, line: &str) -> bool {
         self.first_sighting_max_tokens
-            .is_some_and(|max| crate::budget::estimate_tokens(line) > max)
+            .is_some_and(|max| crate::token_estimate::estimate_tokens(line) > max)
     }
 }
 
@@ -1551,7 +1551,7 @@ mod tests {
     #[test]
     fn a_ceiling_admits_a_line_of_exactly_its_tokens() {
         let line = "batten deny some-gate at x; run batten check";
-        let tokens = crate::budget::estimate_tokens(line);
+        let tokens = crate::token_estimate::estimate_tokens(line);
         assert!(!ceiling(tokens, Some(tokens)).over(line));
         assert!(!ceiling(tokens, Some(tokens)).over_first_sighting(line));
         assert!(ceiling(tokens - 1, Some(tokens - 1)).over(line));

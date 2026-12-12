@@ -163,7 +163,7 @@ const DRAIN_DIR: &str = "drain";
 /// `unchanged` rather than resending itself.
 ///
 /// One fixed token, so its cost is constant whatever the finding count and
-/// [`crate::budget::estimate_tokens`] over it is the same number every time. It
+/// [`crate::token_estimate::estimate_tokens`] over it is the same number every time. It
 /// is deliberately **not** emitted for an empty payload: "nothing to say" and
 /// "the same thing as before" are different facts, and collapsing them would
 /// make the marker meaningless.
@@ -605,14 +605,14 @@ fn budget_summary(withheld: usize, budget: usize) -> String {
 
 /// Whether `lines` plus `candidate` still fits the budget.
 ///
-/// Measured over the joined payload with [`crate::budget::estimate_tokens`],
+/// Measured over the joined payload with [`crate::token_estimate::estimate_tokens`],
 /// which is the same estimator `[budget]` gates instruction files with. A second
 /// estimator here would let the two disagree about what a token is.
 fn within(lines: &[String], candidate: &str, reserve: Option<&str>, budget: usize) -> bool {
     let mut payload: Vec<&str> = lines.iter().map(String::as_str).collect();
     payload.push(candidate);
     payload.extend(reserve);
-    crate::budget::estimate_tokens(&payload.join("\n")) <= budget
+    crate::token_estimate::estimate_tokens(&payload.join("\n")) <= budget
 }
 
 /// Run one drain cycle over a store snapshot. Pure.
@@ -1878,9 +1878,9 @@ mod tests {
             let drained = cycle(&records, &scope, None, &config, &BTreeMap::new(), &[]);
             let rendered = drained.lines.join("\n");
             assert!(
-                crate::budget::estimate_tokens(&rendered) <= budget,
+                crate::token_estimate::estimate_tokens(&rendered) <= budget,
                 "{case}: {} tokens over a budget of {budget}: {rendered}",
-                crate::budget::estimate_tokens(&rendered)
+                crate::token_estimate::estimate_tokens(&rendered)
             );
             let last = drained.lines.last().expect("a closing line");
             assert!(
@@ -1941,7 +1941,7 @@ mod tests {
             drained.lines
         );
         assert!(
-            crate::budget::estimate_tokens(&render(&drained)) <= 60,
+            crate::token_estimate::estimate_tokens(&render(&drained)) <= 60,
             "the response is within its budget: {:?}",
             drained.lines
         );
@@ -2236,8 +2236,8 @@ mod tests {
             "one line, so one pointer-free token"
         );
         assert_eq!(
-            crate::budget::estimate_tokens(UNCHANGED),
-            crate::budget::estimate_tokens(UNCHANGED)
+            crate::token_estimate::estimate_tokens(UNCHANGED),
+            crate::token_estimate::estimate_tokens(UNCHANGED)
         );
     }
 
