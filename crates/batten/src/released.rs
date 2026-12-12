@@ -422,10 +422,9 @@ mod tests {
     /// Fails by: a key named twice reported twice, keys out of order, the
     /// range dropped, or a keyless tag reporting a shipment.
     #[test]
-    fn with_no_stdin_the_record_is_what_the_tag_shipped_once_each() {
-        let grammar =
-            crate::ready::Grammar::resolve(&crate::ready::committed_patterns()).expect("grammar");
-        let hold = regex::Regex::new("^never$").expect("hold");
+    fn with_no_stdin_the_record_is_what_the_tag_shipped_once_each() -> anyhow::Result<()> {
+        let grammar = crate::ready::Grammar::resolve(&crate::ready::committed_patterns())?;
+        let hold = regex::Regex::new("^never$")?;
         let commits = std::collections::BTreeSet::new();
         let none = |_: &str| None;
         let record = |messages: &str| {
@@ -438,16 +437,16 @@ mod tests {
                 std::path::Path::new("."),
                 "",
             )
-            .expect("a record")
         };
         assert_eq!(
-            record("feat: b (CLOUD-3)\nfix: a (CLOUD-2)\nfix: again (CLOUD-2)\n"),
+            record("feat: b (CLOUD-3)\nfix: a (CLOUD-2)\nfix: again (CLOUD-2)\n")?,
             "range\tv0.0.1..v0.0.2\nshipped\tCLOUD-2\nshipped\tCLOUD-3\ncensus\tissues=0\n"
         );
         assert_eq!(
-            record("chore: tidy\n"),
+            record("chore: tidy\n")?,
             "range\tv0.0.1..v0.0.2\ncensus\tissues=0\n"
         );
+        Ok(())
     }
 
     /// A PAYLOAD'S COMMIT IS A SECOND WAY IN (CLOUD-260): an id ships when its
@@ -457,17 +456,17 @@ mod tests {
     /// Fails by: an unresolved or out-of-range commit shipping its issue, or an
     /// in-range one not shipping it.
     #[test]
-    fn a_payload_commit_the_range_adds_ships_its_issue() {
+    fn a_payload_commit_the_range_adds_ships_its_issue() -> anyhow::Result<()> {
         let commits: std::collections::BTreeSet<String> = ["aaaa".to_owned()].into_iter().collect();
         let resolve = |sha: &str| ["aaaa", "bbbb"].contains(&sha).then(|| sha.to_owned());
         let release = release_of("", &commits, &resolve);
         let set: Vec<serde_json::Value> = serde_json::from_str(
             r#"[{"id":"CLOUD-1","commit":"aaaa"},{"id":"CLOUD-2","commit":"bbbb"},
                 {"id":"CLOUD-3","commit":"zzzz"},{"id":"CLOUD-4","commit":""},{"id":"CLOUD-5"}]"#,
-        )
-        .expect("payloads");
+        )?;
         let shipped: Vec<String> = shipped_by_commit(&set, &release).into_iter().collect();
         assert_eq!(shipped, ["CLOUD-1"]);
+        Ok(())
     }
     #[cfg(test)]
     #[test]
