@@ -609,6 +609,11 @@ pub enum TestCommand {
         /// Judge only removed tests, without building (CLOUD-2789).
         structural: bool,
     },
+    /// Print the nextest filter of every case a diff can affect (CLOUD-2904).
+    Select {
+        /// The revision the working tree is diffed against.
+        base: String,
+    },
 }
 
 /// Subcommands of `engine` (CLOUD-2061).
@@ -4388,6 +4393,9 @@ fn test_of(matches: &ArgMatches) -> Option<TestCommand> {
             base: matches.get_one::<String>("base")?.clone(),
             json: matches.get_flag("json"),
             structural: matches.get_flag("structural"),
+        }),
+        ("select", matches) => Some(TestCommand::Select {
+            base: matches.get_one::<String>("base")?.clone(),
         }),
         _ => None,
     }

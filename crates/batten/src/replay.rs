@@ -4055,3 +4055,323 @@ mod structural_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
+/// `batten test select`: the nextest filter of every case a diff can affect
+/// (CLOUD-2904).
+///
+/// # Derived, never a hand-kept list
+///
+/// The fleet's pre-push filter mapped each changed `.rs` file to its own
+/// module's cases plus a fixed list of whole-tree modules, and missed three
+/// classes: non-Rust inputs selected nothing, dependents in other modules were
+/// never run, and a whole-tree gate absent from the list (`document_facts`) let
+/// a red reach the tip. Every axis here is read from the tree instead:
+///
+/// * **A case's recorded reads.** An integration module reads the real tree
+/// through `common::at_root("<path>")`; each literal argument is a read of
+/// that path. An empty or non-literal argument, or `CARGO_MANIFEST_DIR`, is a
+/// read of the WHOLE tree, and such a module is selected by every change.
+/// * **The `use` graph.** A changed library module selects every module that
+/// reaches it transitively (the `uses` fact the layering gates read), and for
+/// each: its unit cases (`<module>::`), the integration module of that name,
+/// and every integration module naming it as `<crate>::<module>`.
+/// * **Names.** `policy/<stem>.rego` selects the integration module `<stem>`
+/// (hyphens as underscores) and `policy_rows`; a snapshot selects the module
+/// its file name carries.
+///
+/// # Fail closed
+///
+/// A changed path no axis maps — a crate root, a manifest, the harness's own
+/// `main.rs`, a file nothing records reading — selects the whole suite
+/// (`all()`), never nothing. So does an empty diff or a base that does not
+/// resolve.
+pub mod select {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::path::Path;
+
+    use crate::facts::Look;
+    use crate::uses::{Origin, use_facts};
+
+    /// What a diff selects.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum Selection {
+        /// Every case: something changed that no axis could map.
+        All,
+        /// Exactly the cases whose names start `<module>::`.
+        Modules(BTreeSet<String>),
+    }
+
+    impl Selection {
+        /// The nextest filterset expression.
+        #[must_use]
+        pub fn filter(&self) -> String {
+            match self {
+                Self::Modules(set) if !set.is_empty() => {
+                    let names: Vec<&str> = set.iter().map(String::as_str).collect();
+                    format!("test(/^({})::/)", names.join("|"))
+                }
+                _ => "all()".to_owned(),
+            }
+        }
+    }
+
+    const IT_DIR: &str = "crates/batten/tests/it";
+
+    /// One integration module's recorded reads of the real tree.
+    struct Reads {
+        whole: bool,
+        paths: Vec<String>,
+    }
+
+    fn reads_of(source: &str) -> Reads {
+        let mut reads = Reads {
+            whole: source.contains("CARGO_MANIFEST_DIR"),
+            paths: Vec::new(),
+        };
+        for (i, _) in source.match_indices("at_root(") {
+            if source[..i].ends_with("fn ") {
+                continue;
+            }
+            let rest = &source[i + "at_root(".len()..];
+            let literal = rest
+                .strip_prefix('"')
+                .and_then(|tail| tail.find('"').map(|end| &tail[..end]));
+            match literal {
+                Some(path) if !path.is_empty() => {
+                    reads.paths.push(path.trim_end_matches('/').to_owned());
+                }
+                _ => reads.whole = true,
+            }
+        }
+        reads
+    }
+
+    /// Every integration module and its source.
+    fn it_modules(root: &Path) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for entry in fs::read_dir(root.join(IT_DIR))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if stem == "main" {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&path) {
+                out.insert(stem.to_owned(), text);
+            }
+        }
+        out
+    }
+
+    /// `crates/<dir>/src/<module>[/…|.rs]` → (crate ident, module), or `None` for
+    /// a crate root or any path outside a crate's `src`.
+    fn crate_module(path: &str) -> Option<(String, String)> {
+        let rest = path.strip_prefix("crates/")?;
+        let (dir, rest) = rest.split_once('/')?;
+        let rest = rest.strip_prefix("src/")?;
+        let (first, nested) = match rest.split_once('/') {
+            Some((first, _)) => (first, true),
+            None => (rest, false),
+        };
+        let module = if nested {
+            first
+        } else {
+            first.strip_suffix(".rs")?
+        };
+        if !nested && (module == "lib" || module == "main") {
+            return None;
+        }
+        Some((dir.replace('-', "_"), module.to_owned()))
+    }
+
+    type Node = (String, String);
+
+    /// Module-level reverse `use` graph over every crate. A cross-crate `use` is
+    /// an edge onto every module of the other crate, conservatively.
+    fn dependents(root: &Path) -> BTreeMap<Node, BTreeSet<Node>> {
+        let mut modules: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut edges: Vec<(Node, String, Option<String>)> = Vec::new();
+        for krate in fs::read_dir(root.join("crates"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let ident = krate.file_name().to_string_lossy().replace('-', "_");
+            let src = krate.path().join("src");
+            let exports = fs::read_to_string(src.join("lib.rs"))
+                .ok()
+                .and_then(|text| match use_facts(&text) {
+                    Look::Is(facts) => Some(facts.exports),
+                    Look::IsNot | Look::CouldNotLook => None,
+                })
+                .unwrap_or_default();
+            let mut stack = vec![src];
+            while let Some(at) = stack.pop() {
+                for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
+                    let file = entry.path();
+                    if file.is_dir() {
+                        stack.push(file);
+                        continue;
+                    }
+                    let rel = file
+                        .strip_prefix(root)
+                        .unwrap_or(&file)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let Some((_, module)) = crate_module(&rel) else {
+                        continue;
+                    };
+                    modules
+                        .entry(ident.clone())
+                        .or_default()
+                        .insert(module.clone());
+                    let Ok(text) = fs::read_to_string(&file) else {
+                        continue;
+                    };
+                    let Look::Is(facts) = use_facts(&text) else {
+                        continue;
+                    };
+                    let mut found = facts.edges;
+                    crate::uses::resolve(&mut found, &exports);
+                    for edge in found {
+                        let from = (ident.clone(), module.clone());
+                        match edge.origin {
+                            Origin::Internal if !edge.to.is_empty() => {
+                                edges.push((from, ident.clone(), Some(edge.to)));
+                            }
+                            Origin::External => {
+                                let other = edge.to.split("::").next().unwrap_or("").to_owned();
+                                edges.push((from, other, None));
+                            }
+                            Origin::Internal | Origin::RootItem | Origin::Local => {}
+                        }
+                    }
+                }
+            }
+        }
+        let mut reverse: BTreeMap<Node, BTreeSet<Node>> = BTreeMap::new();
+        for (from, krate, to) in edges {
+            let targets: Vec<String> = match to {
+                Some(module) => vec![module],
+                None => modules
+                    .get(&krate)
+                    .map(|m| m.iter().cloned().collect())
+                    .unwrap_or_default(),
+            };
+            for module in targets {
+                reverse
+                    .entry((krate.clone(), module))
+                    .or_default()
+                    .insert(from.clone());
+            }
+        }
+        reverse
+    }
+
+    /// The selection for `changed`, read against the tree at `root`.
+    #[must_use]
+    pub fn select(root: &Path, changed: &[String]) -> Selection {
+        if changed.is_empty() {
+            return Selection::All;
+        }
+        let it = it_modules(root);
+        let reads: BTreeMap<&str, Reads> =
+            it.iter().map(|(m, s)| (m.as_str(), reads_of(s))).collect();
+        let mut chosen = BTreeSet::new();
+        let mut graph = None;
+        let it_prefix = format!("{IT_DIR}/");
+        for path in changed {
+            let mut specific = BTreeSet::new();
+            if let Some(rest) = path.strip_prefix(&it_prefix) {
+                if let Some(name) = rest.strip_suffix(".rs").filter(|n| !n.contains('/')) {
+                    if name == "main" {
+                        return Selection::All;
+                    }
+                    specific.insert(name.to_owned());
+                } else if let Some((name, _)) = rest
+                    .strip_prefix("snapshots/it__")
+                    .and_then(|snap| snap.split_once("__"))
+                {
+                    specific.insert(name.to_owned());
+                }
+            } else if let Some(node) = crate_module(path) {
+                let graph = graph.get_or_insert_with(|| dependents(root));
+                let mut seen = BTreeSet::from([node]);
+                let mut queue: Vec<Node> = seen.iter().cloned().collect();
+                while let Some(at) = queue.pop() {
+                    for dep in graph.get(&at).into_iter().flatten() {
+                        if seen.insert(dep.clone()) {
+                            queue.push(dep.clone());
+                        }
+                    }
+                }
+                for (krate, module) in &seen {
+                    specific.insert(module.clone());
+                    let named = format!("{krate}::{module}");
+                    for (name, text) in &it {
+                        if text.contains(&named) {
+                            specific.insert(name.clone());
+                        }
+                    }
+                }
+            } else if let Some(stem) = path
+                .strip_prefix("policy/")
+                .and_then(|p| p.strip_suffix(".rego"))
+            {
+                let name = stem.replace('-', "_");
+                if it.contains_key(&name) {
+                    specific.insert(name);
+                }
+                specific.insert("policy_rows".to_owned());
+            }
+            for (name, read) in &reads {
+                if read
+                    .paths
+                    .iter()
+                    .any(|p| path == p || path.starts_with(&format!("{p}/")))
+                {
+                    specific.insert((*name).to_owned());
+                }
+            }
+            if specific.is_empty() {
+                return Selection::All;
+            }
+            chosen.extend(specific);
+        }
+        for (name, read) in &reads {
+            if read.whole {
+                chosen.insert((*name).to_owned());
+            }
+        }
+        Selection::Modules(chosen)
+    }
+
+    /// The paths that differ between `base` and the working tree, or `None` when
+    /// the base does not resolve.
+    ///
+    /// # Errors
+    ///
+    /// When the repository cannot be opened.
+    pub fn changed(root: &Path, base: &str) -> crate::Result<Option<Vec<String>>> {
+        let delta = crate::git::base_delta(root, base, &["**".to_owned()], false)?;
+        Ok(delta.map(|d| {
+            let all: BTreeSet<String> = d
+                .added
+                .into_iter()
+                .chain(d.edited)
+                .chain(d.deleted)
+                .collect();
+            all.into_iter().collect()
+        }))
+    }
+}
