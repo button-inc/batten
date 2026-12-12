@@ -2003,16 +2003,6 @@ pub fn workflow_literals(
 /// is a released-binary call of its own.
 #[must_use]
 pub fn invoked_verbs(text: &str) -> std::collections::BTreeSet<String> {
-    fn verb(rest: &str) -> String {
-        rest.split_whitespace()
-            .take_while(|word| {
-                word.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-                    && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
-            })
-            .take(2)
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
     let mut verbs = std::collections::BTreeSet::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -2027,6 +2017,62 @@ pub fn invoked_verbs(text: &str) -> std::collections::BTreeSet<String> {
             verbs.insert(verb(
                 command.get(at + "-- batten ".len()..).unwrap_or_default(),
             ));
+        }
+    }
+    verbs.retain(|verb| !verb.is_empty());
+    verbs
+}
+
+/// The verb of a `batten` invocation's arguments: its leading lowercase words,
+/// at most two, stopping at the first flag or value.
+fn verb(rest: &str) -> String {
+    rest.split_whitespace()
+        .take_while(|word| {
+            word.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+        })
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Every `batten` verb this config calls ITSELF: a `[[step]]`'s `run` argv and
+/// a `[[rule]]`'s `check` command whose program is `batten`.
+///
+/// The lanes `engine gate` was given are not the only callers of the pinned
+/// engine: every step a lap runs is one, and a step naming a verb the pin lacks
+/// fails in every lap. `lap:corpus` called `batten land corpus` against a pin
+/// built an hour before that verb existed, and the gate, reading only the
+/// workflow lanes, passed it.
+pub fn config_verbs(text: &str) -> std::collections::BTreeSet<String> {
+    let mut verbs = std::collections::BTreeSet::new();
+    let Ok(table) = toml::from_str::<toml::Table>(text) else {
+        return verbs;
+    };
+    let rows = |key: &str| {
+        table
+            .get(key)
+            .and_then(toml::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    for step in rows("step") {
+        let argv: Vec<&str> = step
+            .get("run")
+            .and_then(toml::Value::as_array)
+            .map(|run| run.iter().filter_map(toml::Value::as_str).collect())
+            .unwrap_or_default();
+        if argv.first() == Some(&"batten") {
+            verbs.insert(verb(&argv[1..].join(" ")));
+        }
+    }
+    for rule in rows("rule") {
+        if let Some(rest) = rule
+            .get("check")
+            .and_then(toml::Value::as_str)
+            .and_then(|check| check.strip_prefix("batten "))
+        {
+            verbs.insert(verb(rest));
         }
     }
     verbs.retain(|verb| !verb.is_empty());
@@ -2241,6 +2287,34 @@ mod tests {
                         \x20     - run: mise run batten -- ci step -- true\n";
         let verbs: Vec<_> = invoked_verbs(workflow).into_iter().collect();
         assert_eq!(verbs, ["checks green", "pr ensure"]);
+    }
+
+    /// The config's own callers are verbs too: a step's argv and a command
+    /// rule's check, and nothing that is not a `batten` program.
+    #[test]
+    fn a_configs_steps_and_command_rules_invoke_their_verbs() {
+        let config = r#"
+version = 1
+[[step]]
+id = "a"
+run = ["batten", "land", "corpus", "--stage", "x"]
+[[step]]
+id = "b"
+run = ["cargo", "nextest", "run"]
+[[step]]
+id = "c"
+run = ["batten", "check", "--rule", "y"]
+[[rule]]
+id = "r"
+kind = "command"
+check = "batten step run hk-drift"
+[[rule]]
+id = "s"
+kind = "command"
+check = "regal lint"
+"#;
+        let verbs: Vec<_> = config_verbs(config).into_iter().collect();
+        assert_eq!(verbs, ["check", "land corpus", "step run"]);
     }
 
     /// A mutant reading only each line's first verb reddens here.

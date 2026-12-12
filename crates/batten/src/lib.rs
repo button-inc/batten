@@ -3145,11 +3145,38 @@ fn engine_gate(
             }
         }
     }
+    // The config's own steps and command rules call the pinned engine in every
+    // lap, so a verb they name that the pin lacks is the same drift as a lane's.
+    for verb in config_verbs_missing(&text, &runs)? {
+        writeln!(
+            out,
+            "{} batten {verb} not in engine pin {tag}",
+            config_path.display()
+        )?;
+        findings += 1;
+    }
     Ok(if findings == 0 {
         ExitCode::Success
     } else {
         ExitCode::Violation
     })
+}
+
+/// Every verb `config` calls itself ([`engine::config_verbs`]) that `runs`
+/// (the pinned binary, answering `--help`) does not declare.
+fn config_verbs_missing(
+    config: &str,
+    runs: &dyn Fn(&[&str]) -> Result<bool>,
+) -> Result<Vec<String>> {
+    let mut missing = Vec::new();
+    for verb in engine::config_verbs(config) {
+        let mut args: Vec<&str> = verb.split(' ').collect();
+        args.push("--help");
+        if !verb_exists(runs, &args)? {
+            missing.push(verb);
+        }
+    }
+    Ok(missing)
 }
 
 /// Whether the pinned binary answers `--help` for a verb, which clap does only
@@ -38356,6 +38383,23 @@ pub mod build_identity;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// The engine gate holds the config's own callers to the pin: a step's verb
+    /// the pinned binary does not declare is missing, one it declares is not.
+    ///
+    /// Fails by: the gate reading only its `--lane` workflows, which is how a
+    /// pin built before `batten land corpus` passed while `lap:corpus` called it.
+    #[test]
+    fn a_verb_the_configs_own_step_runs_and_the_pin_lacks_is_missing() {
+        let config = "version = 1\n\
+                      [[step]]\nid = \"corpus\"\nrun = [\"batten\", \"land\", \"corpus\"]\n\
+                      [[step]]\nid = \"ensure\"\nrun = [\"batten\", \"pr\", \"ensure\"]\n";
+        let declares = |args: &[&str]| -> anyhow::Result<bool> {
+            Ok(args.first() == Some(&"pr") && args.get(1) == Some(&"ensure"))
+        };
+        let missing = super::config_verbs_missing(config, &declares).unwrap();
+        assert_eq!(missing, ["land corpus"]);
+    }
 
     /// The entry reads the hook verb and whose pin to follow off a RAW argv,
     /// one this build's parser may refuse (CLOUD-2840).
