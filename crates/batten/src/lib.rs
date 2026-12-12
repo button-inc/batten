@@ -21878,10 +21878,15 @@ pub fn after_the_sweep_in(
     build: &dyn Fn() -> Result<String>,
     out: &mut dyn Write,
 ) -> Result<usize> {
-    let keyed = mutate::resume::seed_passes_in(states, resources, &|env: &str| {
-        let judged = mutate::resume::held_census_in(root, base, resources, env, build)?;
-        Ok((judged.held, judged.census))
-    })?;
+    let keyed = mutate::resume::seed_passes_in(
+        states,
+        resources,
+        &|env: &str| {
+            let judged = mutate::resume::held_census_in(root, base, resources, env, build)?;
+            Ok((judged.held, judged.census))
+        },
+        out,
+    )?;
     said_after_the_sweep(keyed, out)
 }
 

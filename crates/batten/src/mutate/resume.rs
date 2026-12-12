@@ -3309,6 +3309,49 @@ fn a_laps_own_sweep_keys_the_next_heads_selection() {
     );
 }
 
+/// A SEED THAT KEYS NOTHING SAYS WHAT EMPTIED IT (CLOUD-2959): no run
+/// environment, or the held cases and how many have a ran note over this
+/// tree; one that keys says no such note.
+///
+/// Fails by: a zero said with no word of why, or a note said over a seed that
+/// keyed, which reads as a failed seed.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[test]
+fn a_seed_that_keys_nothing_says_what_emptied_it() {
+    let state = crate::fixture_root::fixture_root("test-run-seed-note");
+    let held: HeldCases = [(
+        (String::from("tests::t"), String::from("fix")),
+        String::from("t-dep"),
+    )]
+    .into();
+    let census = |_: &str| Ok((held.clone(), Census::default()));
+    let resources = std::collections::BTreeMap::from([(String::from("a"), String::from("1"))]);
+    let tree = schema::tree_ids_digest(&resources);
+    let seed = || {
+        let mut said = Vec::new();
+        let keyed = seed_step_passes(&state, &resources, &census, &mut said).unwrap();
+        (keyed, String::from_utf8(said).unwrap())
+    };
+    let (keyed, said) = seed();
+    assert_eq!(keyed, 0);
+    assert!(said.contains("seed keyed 0: no run environment"), "{said}");
+    std::fs::write(state.join(RUN_ENV), "env").unwrap();
+    std::fs::create_dir_all(state.join(RAN)).unwrap();
+    let note = state.join(RAN).join(expect_name("tests::t", "fix"));
+    std::fs::write(&note, "another-tree\n--exact\n1").unwrap();
+    let (keyed, said) = seed();
+    assert_eq!(keyed, 0);
+    assert!(
+        said.contains("reach seed keyed 0: 1 case(s) held, 1 with a ran note"),
+        "{said}"
+    );
+    std::fs::write(&note, format!("{tree}\n--exact\n1")).unwrap();
+    let (keyed, said) = seed();
+    assert_eq!(keyed, 1);
+    assert_eq!(said, "", "a seed that keys says no zero");
+}
+
 /// EACH JOURNALED STEP KEEPS ITS OWN RUN STATE (#1276, 11 Dec): a lap runs
 /// `test:cargo` beside `test:config-schema` and the rest, and every one wrote
 /// one shared `test-run` directory, so each start wiped the others' selection
@@ -3466,9 +3509,12 @@ pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     let root = tree.path();
     enable_shared_store();
     let resources = schema::resource_ids(tree)?;
-    seed_passes_in(&step_states(root), &resources, &|env: &str| {
-        held_census(root, &resources, env)
-    })
+    seed_passes_in(
+        &step_states(root),
+        &resources,
+        &|env: &str| held_census(root, &resources, env),
+        &mut std::io::stderr(),
+    )
 }
 
 /// [`seed_passes`] over the run states `states` and the tree's content ids
@@ -3483,16 +3529,18 @@ pub fn seed_passes_in(
     states: &[PathBuf],
     resources: &std::collections::BTreeMap<String, String>,
     census: &dyn Fn(&str) -> Result<(HeldCases, Census)>,
+    say: &mut dyn std::io::Write,
 ) -> Result<usize> {
     let mut keyed = 0;
     for state in states {
-        keyed += seed_step_passes(state, resources, census)?;
+        keyed += seed_step_passes(state, resources, census, say)?;
     }
     Ok(keyed)
 }
 
 /// [`seed_passes`] over one step's run state `state`, the tree's content ids
-/// `resources`: how many passes it keyed.
+/// `resources`: how many passes it keyed, a zero said to `say` with what
+/// emptied it.
 ///
 /// # Errors
 ///
@@ -3501,14 +3549,14 @@ fn seed_step_passes(
     state: &Path,
     resources: &std::collections::BTreeMap<String, String>,
     census: &dyn Fn(&str) -> Result<(HeldCases, Census)>,
+    say: &mut dyn std::io::Write,
 ) -> Result<usize> {
-    use std::io::Write as _;
     // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no
     // word of whether the run left no environment, the reach store held no
     // case, or no case's note was written over this tree.
     let Ok(env) = crate::fsio::read_to_string(state.join(RUN_ENV)) else {
         let _ = writeln!(
-            std::io::stderr(),
+            say,
             "batten note seed keyed 0: no run environment at {}",
             state.join(RUN_ENV).display()
         );
@@ -3523,7 +3571,7 @@ fn seed_step_passes(
             .filter(|(name, binary)| state.join(RAN).join(expect_name(name, binary)).is_file())
             .count();
         let _ = write!(
-            std::io::stderr(),
+            say,
             "batten note reach seed keyed 0: {} case(s) held, {noted} with a ran note; its {}",
             held.len(),
             census.line()
