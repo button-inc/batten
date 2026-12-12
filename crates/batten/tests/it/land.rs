@@ -852,11 +852,13 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         progress: |_, _| {
             static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let read = READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Some(String::from(if read == 0 {
-                "0 verify"
+            // Two distinct readings first: the seed takes one, so at least one
+            // move is seen after it whatever tick the reading lands on.
+            Some(if read < 2 {
+                format!("{read} verify")
             } else {
-                "1 wedged"
-            }))
+                String::from("2 wedged")
+            })
         },
         red: |_, _| None,
         disk: None,
@@ -917,14 +919,21 @@ fn a_cancelled_gate_leaves_nothing_in_the_laps_cgroup() {
     }
     let repo = repo("land-verify-cancel-reaps");
     let escaped = repo.join("escaped.pid");
+    // THE ESCAPED CHILD STANDS BEFORE THE STALL'S CLOCK STARTS: at a
+    // millisecond beat the cancel follows the phase push within milliseconds,
+    // so the gate waits on this FIFO until the child has written its pid.
+    let standing = repo.join("escaped.standing");
+    common::fifo(&standing);
     let gate = script(
         &repo,
         "wedged.sh",
         &format!(
-            "\"$BATTEN_BIN\" task phase 424242 wedged\n\
-             setsid sh -c 'echo $$ > {}; exec sleep 600' </dev/null >/dev/null 2>&1 &\n\
+            "setsid sh -c 'echo $$ > {escaped}; echo x > {standing}; exec sleep 600' </dev/null >/dev/null 2>&1 &\n\
+             read _ < {standing}\n\
+             \"$BATTEN_BIN\" task phase 424242 wedged\n\
              exec sleep 12\n",
-            escaped.display()
+            escaped = escaped.display(),
+            standing = standing.display()
         ),
     );
     let (code, out) = land_verify_supervised(&repo, &gate, "424242", "2");
@@ -1115,7 +1124,7 @@ fn known_red_gate_stops(name: &str, task: &str, beats: &str, beat_ms: &str) {
         &repo,
         "red.sh",
         &format!(
-            "unset CI BATTEN_STEP_RECEIPT_BYPASS\n{step}\necho $$ > {}\nexec sleep 12\n",
+            "echo $$ > {}\nunset CI BATTEN_STEP_RECEIPT_BYPASS\n{step}\nexec sleep 12\n",
             marker.display()
         ),
     );
