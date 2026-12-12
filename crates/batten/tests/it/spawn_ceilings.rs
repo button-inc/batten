@@ -172,8 +172,9 @@ fn an_oversize_prompt_is_refused() {
 /// pass every case above.
 #[test]
 fn only_a_spawn_is_judged() {
-    let repo = repo("row6-selectors");
-    tracked(&repo, &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    // IN PROCESS (CLOUD-2904): the committed rows and modules decide; no
+    // fixture repository, as `verdict` already takes none.
+    let repo = PathBuf::new();
     // Past the token ceiling, the one spawn row left.
     let over = "x".repeat(6100);
     // ASSERTED BY THE ROWS THAT MUST STAY SILENT, not by the exit code. A tool
@@ -189,9 +190,7 @@ fn only_a_spawn_is_judged() {
         "mcp__Linear__save_issue",
         "mcp__Linear__list_issues",
     ] {
-        let output =
-            common::adjudicate_output(&repo, &["--harness", "exit-code"], &payload(tool, &over));
-        let text = stderr(&output);
+        let (_, text) = common::decided_exit(&payload(tool, &over));
         assert!(
             !text.contains("prompt measure wrong"),
             "this call commits no fresh context window, so the spawn ceiling owes it \
@@ -206,13 +205,11 @@ fn only_a_spawn_is_judged() {
         "whatever prefix the host minted, this is the spawning verb"
     );
     // An absent projection is could-not-look, which allows.
-    let no_prompt = common::adjudicate_output(
-        &repo,
-        &["--harness", "exit-code"],
+    let no_prompt = common::decided_exit(
         r#"{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"subagent_type":"Explore"}}"#,
     );
     assert_eq!(
-        no_prompt.status.code(),
+        no_prompt.0,
         Some(0),
         "a spawn carrying no prompt is nothing this can measure"
     );
