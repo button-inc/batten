@@ -3,45 +3,34 @@
 
 use crate::common;
 use batten::lap_corpus::{self as corpus, Base, Class, Metric, Rates, Side, Verdict};
-use batten::lap_counts::{self, Field};
+use batten::lap_counts;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::path::Path;
 
-/// The pid a fixture's probes are written under.
-const PID: &str = "424242";
+/// A lap handing `values` as its stages' probes, under `scenario`.
+fn lap(values: &[&str], scenario: &str) -> corpus::Lap {
+    corpus::Lap {
+        probes: probes(values),
+        scenario: scenario.to_owned(),
+        ..corpus::Lap::default()
+    }
+}
 
 /// One stage's probes, as a lap's steps record them.
 fn probes(values: &[&str]) -> BTreeMap<String, corpus::Probes> {
     lap_counts::probes(values.iter().copied())
 }
 
-/// A scratch repository whose lap store holds `values` under [`PID`].
-fn lap_repo(name: &str, values: &[(&str, Field, u64)]) -> PathBuf {
-    let dir = common::scratch_repo(name);
-    let git_dir = batten::git::found_store_git_dir(&dir).expect("the fixture's store");
-    for (step, field, n) in values {
-        lap_counts::write(&git_dir, PID, step, "-", *field, *n);
-    }
-    dir
-}
-
-/// `batten land corpus <args>` in `dir`, as a lap's step: its pid and scenario.
-fn corpus_in(dir: &Path, scenario: Option<&str>, args: &[&str]) -> Output {
-    let mut command = common::batten();
-    command
-        .args(["land", "corpus"])
-        .args(args)
-        .env("BATTEN_TASK_PID", PID)
-        .current_dir(dir);
-    if let Some(scenario) = scenario {
-        command.env(corpus::SCENARIO_ENV, scenario);
-    }
-    command.streamed_output().expect("run land corpus")
-}
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
+/// `land corpus` in process over `root`: its exit and its output.
+fn corpus_over(
+    root: &Path,
+    ask: &corpus::Ask<'_>,
+    lap: &corpus::Lap,
+    fixtures: Option<corpus::Fixtures<'_>>,
+) -> (i32, String) {
+    let mut out = Vec::new();
+    let code = corpus::run_lap(root, ask, lap, fixtures, &mut out).expect("land corpus answers");
+    (code as i32, String::from_utf8(out).expect("utf-8"))
 }
 
 /// A ratchet file for `stage` in `dir`.
@@ -169,19 +158,24 @@ fn a_whole_step_stage_records_which_bases_held_a_record() {
 /// where the lap is.
 #[test]
 fn the_first_write_commits_the_observed_value_even_past_the_target() {
-    let dir = lap_repo(
-        "corpus-first-write",
+    let root = common::scratch("corpus-first-write");
+    let ask = corpus::Ask {
+        write: true,
+        ..corpus::Ask::default()
+    };
+    let lap = lap(
         &[
-            ("test:cargo", Field::Receipts, 10),
-            ("test:cargo", Field::Seen, 8),
-            ("test:cargo", Field::Dropped, 2),
+            "test:cargo - receipts 10",
+            "test:cargo - seen 8",
+            "test:cargo - dropped 2",
         ],
+        "",
     );
-    let out = corpus_in(&dir, None, &["--write"]);
-    assert!(out.status.success(), "{}", stdout(&out));
-    assert_eq!(stdout(&out), "lap corpus wrote 1 stage(s)\n");
+    let (code, out) = corpus_over(&root, &ask, &lap, None);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out, "lap corpus wrote 1 stage(s)\n");
     let written =
-        std::fs::read_to_string(corpus::ratchet_path(&dir, "test:cargo")).expect("the ratchet");
+        std::fs::read_to_string(corpus::ratchet_path(&root, "test:cargo")).expect("the ratchet");
     assert_eq!(written, "m1 800\nm2 250\n", "past M1's and M2's targets");
 }
 
@@ -206,72 +200,94 @@ fn write_tightens_a_beaten_value_and_never_loosens_one() {
 /// cases file, or one that does change it refused.
 #[test]
 fn a_loosened_or_dropped_ratchet_without_a_cases_change_exits_2() {
-    let dir = lap_repo("corpus-loosen", &[]);
-    common::write(&dir, "cases.toml", "");
-    ratchet(&dir, "test:cargo", "m2 100\n");
-    ratchet(&dir, "fmt", "m1 1000\n");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "ratchets"]);
-    let base = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
-    let against = ["--against", base.as_str(), "--cases", "cases.toml"];
-    ratchet(&dir, "test:cargo", "m2 200\n");
-    common::git_in(&dir, &["commit", "-qam", "loosen"]);
-    let loosened = corpus_in(&dir, None, &against);
-    assert_eq!(loosened.status.code(), Some(2), "{}", stdout(&loosened));
-    assert_eq!(stdout(&loosened), "lap corpus loosened test-cargo m2\n");
-    ratchet(&dir, "test:cargo", "m2 100\n");
-    common::git_in(&dir, &["rm", "-q", "bench/lap/fmt"]);
-    common::git_in(&dir, &["commit", "-qam", "drop"]);
-    let dropped = corpus_in(&dir, None, &against);
-    assert_eq!(dropped.status.code(), Some(2), "{}", stdout(&dropped));
-    common::write(&dir, "cases.toml", "# a case corrected\n");
-    common::git_in(&dir, &["commit", "-qam", "cases"]);
-    let admitted = corpus_in(&dir, None, &against);
-    assert_eq!(admitted.status.code(), Some(0), "{}", stdout(&admitted));
+    let held = |text: &str| corpus::parse_ratchet(text);
+    let reference: BTreeMap<String, corpus::Ratchet> = [
+        ("test-cargo".to_owned(), held("m2 100\n")),
+        ("fmt".to_owned(), held("m1 1000\n")),
+    ]
+    .into();
+    let answer = |tree: &BTreeMap<String, corpus::Ratchet>, cases_changed: bool| {
+        let mut out = Vec::new();
+        let code = corpus::refuse_loosenings(
+            &corpus::loosenings(&reference, tree),
+            cases_changed,
+            &mut out,
+        )
+        .expect("answers");
+        (
+            code.map_or(0, |code| code as i32),
+            String::from_utf8(out).expect("utf-8"),
+        )
+    };
+    let loosened: BTreeMap<String, corpus::Ratchet> = [
+        ("test-cargo".to_owned(), held("m2 200\n")),
+        ("fmt".to_owned(), held("m1 1000\n")),
+    ]
+    .into();
+    let (code, out) = answer(&loosened, false);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out, "lap corpus loosened test-cargo m2\n");
+    let dropped: BTreeMap<String, corpus::Ratchet> =
+        [("test-cargo".to_owned(), held("m2 100\n"))].into();
+    let (code, out) = answer(&dropped, false);
+    assert_eq!(code, 2, "{out}");
+    assert_eq!(out, "lap corpus loosened fmt m1\n");
+    let (code, out) = answer(&dropped, true);
+    assert_eq!(code, 0, "the same range corrects a case: {out}");
+    assert_eq!(answer(&reference, false).0, 0, "nothing loosened");
 }
 
 /// Fails by: a lap at every ratchet starting the runner, or saying anything
 /// but `lap corpus clear`.
 #[test]
 fn a_lap_at_every_ratchet_is_clear_and_starts_no_process() {
-    let dir = lap_repo(
-        "corpus-clear",
+    let root = common::scratch("corpus-clear");
+    ratchet(&root, "test:cargo", "m1 1000\nm2 0\n");
+    let started = std::cell::Cell::new(false);
+    let runner = |_: &[String]| {
+        started.set(true);
+        None
+    };
+    let lap = lap(
         &[
-            ("test:cargo", Field::Receipts, 10),
-            ("test:cargo", Field::Seen, 10),
-            ("test:cargo", Field::Dropped, 0),
+            "test:cargo - receipts 10",
+            "test:cargo - seen 10",
+            "test:cargo - dropped 0",
         ],
+        "b",
     );
-    ratchet(&dir, "test:cargo", "m1 1000\nm2 0\n");
-    // A RUNNER THAT CANNOT START: started, the step would answer unread.
-    let out = corpus_in(&dir, None, &["--", "no-such-runner-cloud-3123"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
-    assert_eq!(stdout(&out), "lap corpus clear\n");
+    let (code, out) = corpus_over(&root, &corpus::Ask::default(), &lap, Some(&runner));
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out, "lap corpus clear\n");
+    assert!(!started.get(), "the runner was never started");
 }
 
 /// Fails by: a regressed metric not triggering the step, or a trigger that
 /// does not name the metric, its ratchet and this lap's value.
 #[test]
 fn a_metric_worse_than_its_ratchet_runs_the_step() {
-    let dir = lap_repo(
-        "corpus-trigger",
-        &[
-            ("test:cargo", Field::Receipts, 10),
-            ("test:cargo", Field::Seen, 10),
-            ("test:cargo", Field::Dropped, 5),
-        ],
-    );
-    ratchet(&dir, "test:cargo", "m2 0\n");
-    common::write(
-        &dir,
-        "cases.toml",
+    let root = common::scratch("corpus-trigger");
+    ratchet(&root, "test:cargo", "m2 0\n");
+    std::fs::write(
+        root.join("cases.toml"),
         "[[case]]\nid = \"X\"\nreal = true\nscenario = \"c\"\n",
+    )
+    .expect("the cases");
+    let ask = corpus::Ask {
+        cases: Some("cases.toml"),
+        ..corpus::Ask::default()
+    };
+    let lap = lap(
+        &[
+            "test:cargo - receipts 10",
+            "test:cargo - seen 10",
+            "test:cargo - dropped 5",
+        ],
+        "b",
     );
-    let out = corpus_in(&dir, Some("b"), &["--cases", "cases.toml"]);
+    let (_, out) = corpus_over(&root, &ask, &lap, None);
     assert_eq!(
-        stdout(&out),
+        out,
         "lap corpus regressed test:cargo m2 0 500\nlap corpus uncovered b killed=false\n"
     );
 }
@@ -302,66 +318,40 @@ fn the_lap_publishes_its_scenario_and_rates() {
 #[test]
 fn a_stage_resuming_an_unfinished_run_is_killed() {
     use batten::mutate::resume::killed_before;
-    let state = common::scratch_repo("corpus-killed");
+    let state = common::scratch("corpus-killed");
     assert!(!killed_before(&state), "no run: nothing was killed");
     std::fs::write(state.join("run"), "tree").expect("start a run");
     assert!(killed_before(&state), "started and never settled");
     std::fs::write(state.join("finished"), "").expect("settle it");
     assert!(!killed_before(&state), "settled");
-    let lap = probes(&["t - killed 1"]);
-    let dir = lap_repo(
-        "corpus-killed-lap",
-        &[
-            ("t", Field::Killed, 1),
-            ("t", Field::Held, 1),
-            ("t", Field::HeldStarts, 1),
-        ],
-    );
-    ratchet(&dir, "t", "m3 0\n");
-    common::write(
-        &dir,
-        "cases.toml",
-        "[[case]]\nid = \"K\"\nreal = true\nscenario = \"b\"\nkilled = true\n",
-    );
-    assert_eq!(lap["t"]["killed"], 1);
-    let out = corpus_in(&dir, Some("b"), &["--cases", "cases.toml"]);
-    assert!(
-        stdout(&out).ends_with("lap corpus unread runner\n"),
-        "the killed case matched, and no runner was named: {}",
-        stdout(&out)
-    );
-}
-
-/// A runner script that writes `line` for every id it is handed and its
-/// argv to `args`.
-fn runner(dir: &Path, line: &str) -> String {
-    let script = dir.join("runner.sh");
+    let root = common::scratch("corpus-killed-lap");
+    ratchet(&root, "t", "m3 0\n");
     std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\necho \"$@\" > args\nfor id in \"$@\"; do echo \"case $id {line}\" >> \"$BATTEN_CORPUS_OUT\"; done\n"
-        ),
+        root.join("cases.toml"),
+        "[[case]]\nid = \"K\"\nreal = true\nscenario = \"b\"\nkilled = true\n",
     )
-    .expect("write the runner");
-    script.display().to_string()
+    .expect("the cases");
+    let lap = lap(&["t - killed 1", "t - held 1", "t - held_starts 1"], "b");
+    assert_eq!(lap.probes["t"]["killed"], 1);
+    let ask = corpus::Ask {
+        cases: Some("cases.toml"),
+        ..corpus::Ask::default()
+    };
+    let (_, out) = corpus_over(&root, &ask, &lap, None);
+    assert!(
+        out.ends_with("lap corpus unread runner\n"),
+        "the killed case matched, and no runner was named: {out}"
+    );
 }
 
 /// Fails by: the runner handed a case of another scenario or killed flag, a
 /// case not marked real, or anything but the case ids.
 #[test]
 fn a_triggered_lap_passes_only_the_matched_case_ids_to_the_runner() {
-    // THE RUNNER IS A `sh` SCRIPT, and Windows has no `sh`.
-    if cfg!(windows) {
-        return;
-    }
-    let dir = lap_repo(
-        "corpus-ids",
-        &[("t", Field::Held, 1), ("t", Field::HeldStarts, 1)],
-    );
-    ratchet(&dir, "t", "m3 0\n");
-    common::write(
-        &dir,
-        "cases.toml",
+    let root = common::scratch("corpus-ids");
+    ratchet(&root, "t", "m3 0\n");
+    std::fs::write(
+        root.join("cases.toml"),
         concat!(
             "[[case]]\nid = \"A\"\nreal = true\nscenario = \"b\"\n",
             "[[case]]\nid = \"B\"\nreal = true\nscenario = \"b\"\n",
@@ -369,23 +359,29 @@ fn a_triggered_lap_passes_only_the_matched_case_ids_to_the_runner() {
             "[[case]]\nid = \"D\"\nreal = true\nscenario = \"b\"\nkilled = true\n",
             "[[case]]\nid = \"E\"\nscenario = \"b\"\n",
         ),
-    );
-    let script = runner(&dir, "steps=1 keys=0 diffs=0 records=0 pushed=0 minted=0");
-    let out = corpus_in(
-        &dir,
-        Some("b"),
-        &["--cases", "cases.toml", "--", "sh", &script],
-    );
-    assert_eq!(
-        std::fs::read_to_string(dir.join("args")).expect("the runner ran"),
-        "A B\n"
-    );
+    )
+    .expect("the cases");
+    let handed = std::cell::RefCell::new(Vec::new());
+    let runner = |ids: &[String]| {
+        handed.borrow_mut().extend(ids.iter().cloned());
+        Some(
+            ids.iter()
+                .map(|id| format!("case {id} steps=1 keys=0 diffs=0 records=0 pushed=0 minted=0\n"))
+                .collect(),
+        )
+    };
+    let ask = corpus::Ask {
+        cases: Some("cases.toml"),
+        ..corpus::Ask::default()
+    };
+    let lap = lap(&["t - held 1", "t - held_starts 1"], "b");
+    let (code, out) = corpus_over(&root, &ask, &lap, Some(&runner));
+    assert_eq!(*handed.borrow(), ["A", "B"], "only the matched ids");
     assert!(
-        stdout(&out).ends_with("lap corpus agrees b killed=false A\n"),
-        "{}",
-        stdout(&out)
+        out.ends_with("lap corpus agrees b killed=false A\n"),
+        "{out}"
     );
-    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(code, 0);
 }
 
 /// Fails by: the lap's side summed differently from its closing counters, so
@@ -485,31 +481,30 @@ fn a_lap_every_matching_fixture_contradicts_misrepresents_and_exits_1() {
 #[test]
 fn a_failed_selection_is_unread_exit_3_and_an_empty_one_is_not() {
     let cases = "[[case]]\nid = \"X\"\nreal = true\nscenario = \"c\"\n";
-    let failed = lap_repo(
-        "corpus-unread",
-        &[
-            ("t", Field::Unread, 1),
-            ("t", Field::Held, 1),
-            ("t", Field::HeldStarts, 1),
-        ],
-    );
+    let ask = corpus::Ask {
+        cases: Some("cases.toml"),
+        ..corpus::Ask::default()
+    };
+    let failed = common::scratch("corpus-unread");
     ratchet(&failed, "t", "m3 0\n");
-    common::write(&failed, "cases.toml", cases);
-    let out = corpus_in(&failed, Some("b"), &["--cases", "cases.toml"]);
-    assert_eq!(out.status.code(), Some(3), "{}", stdout(&out));
-    assert!(stdout(&out).ends_with("lap corpus unread t\n"));
-    let empty = lap_repo(
-        "corpus-empty",
-        &[
-            ("t", Field::Unread, 0),
-            ("t", Field::Seen, 0),
-            ("t", Field::Held, 1),
-            ("t", Field::HeldStarts, 1),
-        ],
-    );
+    std::fs::write(failed.join("cases.toml"), cases).expect("the cases");
+    let lap_failed = lap(&["t - unread 1", "t - held 1", "t - held_starts 1"], "b");
+    let (code, out) = corpus_over(&failed, &ask, &lap_failed, None);
+    assert_eq!(code, 3, "{out}");
+    assert!(out.ends_with("lap corpus unread t\n"));
+    let empty = common::scratch("corpus-empty");
     ratchet(&empty, "t", "m3 0\n");
-    common::write(&empty, "cases.toml", cases);
-    let out = corpus_in(&empty, Some("b"), &["--cases", "cases.toml"]);
-    assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
-    assert!(stdout(&out).ends_with("lap corpus uncovered b killed=false\n"));
+    std::fs::write(empty.join("cases.toml"), cases).expect("the cases");
+    let lap_empty = lap(
+        &[
+            "t - unread 0",
+            "t - seen 0",
+            "t - held 1",
+            "t - held_starts 1",
+        ],
+        "b",
+    );
+    let (code, out) = corpus_over(&empty, &ask, &lap_empty, None);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.ends_with("lap corpus uncovered b killed=false\n"));
 }
