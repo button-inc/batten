@@ -9179,19 +9179,14 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         .expect("the fixture loads")
     }
 
-    /// A shipped module is keyed by its path and the binary, never its bytes,
-    /// which the binary fixes; a tree module's bytes are its key, and the two
-    /// kinds never share one. In a sweep's overlay build a shipped module's
-    /// bytes are a mutated copy, not the binary's, so that build keys them.
+    /// Every module is keyed by its bytes, shipped ones too, since the key no
+    /// longer names the binary (CLOUD-2904); the two kinds never share one.
     #[test]
     fn a_shipped_modules_key_is_its_path_and_a_tree_modules_its_bytes() {
         let digest = [0_u8; 32];
         let module = |text: &str| vec![("presets/p/m.rego".to_owned(), text.to_owned())];
         let key = |text, origin| cache_key("row", &module(text), &digest, origin);
-        assert_eq!(
-            key("a", Origin::Shipped) == key("b", Origin::Shipped),
-            !crate::preset::overlay_built()
-        );
+        assert_ne!(key("a", Origin::Shipped), key("b", Origin::Shipped));
         assert_ne!(key("a", Origin::Tree), key("b", Origin::Tree));
         assert_ne!(key("a", Origin::Shipped), key("a", Origin::Tree));
     }
