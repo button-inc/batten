@@ -304,28 +304,42 @@ fn a_row_with_no_marker_is_untouched() {
 /// the two evaluators split on one input (CLOUD-2789).
 #[test]
 fn an_uncounted_kept_raises_nothing_on_either_evaluator() {
+    // THE COMMITTED MODULE, LOADED ALONE (CLOUD-2904): the row as the committed
+    // config declares it, against `policy/owner-ruling.rego` in this checkout,
+    // checked and compiled for both evaluators. Resolving the whole config and
+    // compiling every other bundle to reach this one is what cost 5.5 s; whether
+    // the whole repository's policy loads is `config-loads`' to say.
     common::scratch_state_root();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resolved =
-        batten::loader::resolve::resolve(&repo, &batten::loader::resolve::Overrides::default())
-            .expect("this repository's config resolves");
+    let row: batten::config_model::Rule = serde_json::from_value(serde_json::json!({
+        "id": RULE,
+        "kind": "policy",
+        "scope": "mediated_call",
+        "module": "policy/owner-ruling.rego",
+        "severity": "deny",
+    }))
+    .expect("the row the committed config declares");
+    let verdicts = common::verdicts(&[RULE]);
     let vocabulary = batten::policy::Vocabulary {
-        patterns: &resolved.patterns,
-        verdicts: &resolved.verdicts,
-        words: (!resolved.vocabulary.is_empty()).then_some(&resolved.vocabulary),
-        recorders: &resolved.recorders,
-        registers: &resolved.registers,
-        traversals: &resolved.traversals,
-        records: &resolved.records,
+        patterns: &[],
+        verdicts: &verdicts,
+        words: None,
+        recorders: &[],
+        registers: &[],
+        traversals: &[],
+        records: &[],
     };
     let bundles = batten::policy::load(
         &repo,
-        &resolved.rules,
+        &[row],
         vocabulary,
-        batten::policy::ModuleChecks::Run,
+        // THE MODULE'S QUESTIONS, NOT THE TABLE'S: one row loaded alone is a
+        // selection, and whether every declared class is raised is the
+        // unnarrowed load's (`config-loads`).
+        batten::policy::ModuleChecks::RunOverSelection,
         None,
     )
-    .expect("this repository's policy loads");
+    .expect("the committed module loads");
     let bundle = bundles
         .iter()
         .find(|bundle| bundle.id() == RULE)
