@@ -38,6 +38,10 @@ pub struct Selector {
     /// second copy of it here.
     glob: globset::Glob,
     matcher: std::sync::OnceLock<globset::GlobMatcher>,
+    /// The pattern holds no [`GLOB_SYNTAX`], decided once at construction: the
+    /// scan run on every match was 1.4M Ir of a 46M ci_parity case
+    /// (CLOUD-2904).
+    literal: bool,
 }
 
 impl Selector {
@@ -59,6 +63,7 @@ impl Selector {
         Ok(Selector {
             glob,
             matcher: std::sync::OnceLock::new(),
+            literal: !pattern.contains(GLOB_SYNTAX),
         })
     }
 
@@ -70,9 +75,8 @@ impl Selector {
         // the compiled matcher would without building a regex. Most declared
         // sources are plain paths (`tools.toml`, `hooks.cfg`), and compiling them
         // was 10% of a warm `ci_parity` case (callgrind, 12 Dec).
-        let pattern = self.glob.glob();
-        if !pattern.contains(GLOB_SYNTAX) {
-            return path == pattern;
+        if self.literal {
+            return path == self.glob.glob();
         }
         self.matcher
             .get_or_init(|| compiled(&self.glob))
