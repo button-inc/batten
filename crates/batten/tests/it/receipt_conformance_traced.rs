@@ -231,6 +231,7 @@ pub(crate) fn seed_counts_as(dir: &Path, stage: &str) -> Vec<String> {
 
 /// A second runner of `f-b` in `dir`, marked `mark`: it reaches the step lock
 /// a held lap's `f-b` holds, and waits there.
+#[cfg(target_os = "linux")]
 pub(crate) fn second_runner(dir: &Path, (var, mark): (&str, &str)) -> std::process::Child {
     let mut second = crate::common::batten();
     second
