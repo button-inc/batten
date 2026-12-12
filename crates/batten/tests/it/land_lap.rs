@@ -1590,6 +1590,40 @@ fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     taken
 }
 
+/// A LAP TREE PROVISIONED TWICE IN ONE PROCESS STILL OPENS (CLOUD-2904, filed
+/// as CLOUD-3126). The entry push provisions the tree at the local head to
+/// publish from it, then lap 1 provisions it again at the head the push
+/// produced: a `RUNNING` tree, so it is removed and relinked at the same path.
+/// The replay's first question of it — is it shallow — answered "is not a git
+/// repository" on every lap that followed an entry push.
+///
+/// Fails by: the second provision leaving a tree the replay cannot open.
+#[test]
+fn a_tree_provisioned_again_at_another_commit_still_opens() {
+    let (dir, tip) = lap_fixture("land-lap-tree-twice");
+    let (first, _) = batten::lap_tree::provision(&dir, &tip).expect("provision at the tip");
+    assert!(
+        batten::git::shallow(&first.dir).is_ok(),
+        "the first provision opens"
+    );
+    let trunk = common::git_in(&dir, &["rev-parse", "refs/remotes/origin/main"])
+        .trim()
+        .to_owned();
+    let (second, _) =
+        batten::lap_tree::provision(&dir, &trunk).expect("provision again at another commit");
+    assert_eq!(second.dir, first.dir, "the same tree, relinked");
+    let opened = batten::git::shallow(&second.dir);
+    assert!(
+        matches!(opened, Ok(false)),
+        "the relinked tree opens as a complete clone: {opened:?}"
+    );
+    assert_eq!(
+        batten::git::head_commit(&second.dir).expect("its head reads"),
+        trunk,
+        "the relinked tree is at the commit asked for"
+    );
+}
+
 /// Fails by: a replay or a gate that writes the checkout, or a red or killed
 /// lap whose worktree the checkout still sees (CLOUD-2971).
 #[test]
