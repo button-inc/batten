@@ -3598,8 +3598,17 @@ fn echo_violations(argv: &[&str], emitted: &[u8], echoed: &Echoed) -> Vec<String
     violations
 }
 
-#[test]
-fn no_verb_emits_content_it_merely_read() {
+/// The law, swept over the whole surface: ONE CASE PER SLOT OF THE CENSUS
+/// (CLOUD-2904), each sweeping the verbs whose index falls in it, since the
+/// whole census in one process ran past nextest's kill. Verb `i` lands in slot
+/// `i % SLOTS`, so every verb is swept in exactly one.
+mod no_verb_emits_content_it_merely_read {
+    crate::policy_rows::per_row!(super::no_verb_in_slot_emits_content_it_merely_read);
+}
+
+/// The verbs at census indexes `slot`, `slot + SLOTS`, …, swept as the whole
+/// census was.
+fn no_verb_in_slot_emits_content_it_merely_read(slot: usize) {
     // The law, swept over the whole surface. Each verb runs on its own corpus so
     // a writer cannot leave state that changes the next verb's answer, and every
     // `-J` verb runs twice — the document and the human rendering are two
@@ -3693,18 +3702,12 @@ fn no_verb_emits_content_it_merely_read() {
         }
         violations
     };
-    let mut violations: Vec<String> = Vec::new();
-    for batch in CENSUS.chunks(8) {
-        std::thread::scope(|scope| {
-            let running: Vec<_> = batch
-                .iter()
-                .map(|verb| scope.spawn(|| sweep(verb)))
-                .collect();
-            for verb in running {
-                violations.extend(verb.join().expect("a verb's sweep"));
-            }
-        });
-    }
+    let mut violations: Vec<String> = CENSUS
+        .iter()
+        .skip(slot)
+        .step_by(crate::policy_rows::SLOTS)
+        .flat_map(sweep)
+        .collect();
     violations.sort();
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
