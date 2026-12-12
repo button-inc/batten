@@ -1449,9 +1449,7 @@ mod tests {
     /// exported, or a row still as pushed left unexported.
     #[test]
     fn only_a_row_still_as_pushed_is_marked_exported() {
-        let units =
-            super::open(&crate::scratch::scratch("unit-store-mark-unchanged").join("units.redb"))
-                .expect("open the store");
+        let units = super::open_in_memory("unit-store-mark-unchanged").expect("open the store");
         units
             .put(super::STEP_AT_COMMIT, b"k", b"owed 1", "c")
             .expect("put");
@@ -1599,16 +1597,14 @@ mod tests {
     /// as part of the value, or the origin misread around it.
     #[test]
     fn a_row_names_its_minter_through_export_and_import() {
-        let dir = crate::scratch::scratch("unit-store-minter");
-        let units = open(&dir.join("units.redb")).expect("open the store");
+        let units = open_in_memory("unit-store-minter").expect("open the store");
         units.put(STEP, b"bare", b"v0", "c0").expect("put bare");
         units.set_origin("lint", "feature/x");
         units.set_minter("engine abc tool lint");
         units.put(STEP, b"kept", b"v1", "c1").expect("put minted");
         let bare = units.row(STEP, b"bare").expect("read").expect("row");
         assert_eq!(bare.minter, NO_ORIGIN);
-        let other = open(&crate::scratch::scratch("unit-store-minter-2").join("units.redb"))
-            .expect("open a second store");
+        let other = open_in_memory("unit-store-minter-2").expect("open a second store");
         for chunk in units.export(STEP).expect("export") {
             other.import(STEP, &chunk.bytes).expect("import");
         }
@@ -1638,8 +1634,7 @@ mod tests {
     /// build, or a row with no minter removed.
     #[test]
     fn revoking_a_build_removes_exactly_its_rows() {
-        let dir = crate::scratch::scratch("unit-store-revoke");
-        let units = open(&dir.join("units.redb")).expect("open the store");
+        let units = open_in_memory("unit-store-revoke").expect("open the store");
         units.put(STEP, b"none", b"v", "c").expect("put bare");
         for (build, key) in [("b", b"of-b"), ("bb", b"of-x"), ("c", b"of-c")] {
             units.set_minter(&format!("engine {build} tool b"));
@@ -1667,10 +1662,8 @@ mod tests {
     /// imported burial list in an immutable table not applied to its key.
     #[test]
     fn a_revoked_row_stays_revoked_in_a_store_that_pulls_it() {
-        let units = open(&crate::scratch::scratch("unit-store-revoke-cross").join("units.redb"))
-            .expect("open the store");
-        let other = open(&crate::scratch::scratch("unit-store-revoke-cross-2").join("units.redb"))
-            .expect("open a second store");
+        let units = open_in_memory("unit-store-revoke-cross").expect("open the store");
+        let other = open_in_memory("unit-store-revoke-cross-2").expect("open a second store");
         units.set_origin("lint", "main");
         units.set_minter("engine b tool lint");
         units
@@ -1704,8 +1697,7 @@ mod tests {
     /// left live.
     #[test]
     fn revoking_a_steps_failures_buries_exactly_them() {
-        let units = open(&crate::scratch::scratch("unit-store-revoke-failures").join("units.redb"))
-            .expect("open the store");
+        let units = open_in_memory("unit-store-revoke-failures").expect("open the store");
         // THE ORIGIN TAG IS NOT THE STEP: a process that exported no step tags
         // `-`, so only the key's `<step> 0x00` prefix names it.
         for (key, body) in [
@@ -1741,8 +1733,7 @@ mod tests {
     /// old row misread past its commit.
     #[test]
     fn a_row_carries_its_step_and_branch_and_an_old_row_reads_as_none() {
-        let dir = crate::scratch::scratch("unit-store-origin");
-        let units = open(&dir.join("units.redb")).expect("open the store");
+        let units = open_in_memory("unit-store-origin").expect("open the store");
         units
             .put(STEP, b"bare", b"v0", "c0")
             .expect("put without an origin");
@@ -1771,8 +1762,7 @@ mod tests {
             ("lint", "feature/x", "c1")
         );
         assert_eq!(kept.value, b"v1");
-        let other = open(&crate::scratch::scratch("unit-store-origin-2").join("units.redb"))
-            .expect("open a second store");
+        let other = open_in_memory("unit-store-origin-2").expect("open a second store");
         for chunk in units.export(STEP).expect("export") {
             other.import(STEP, &chunk.bytes).expect("import");
         }
@@ -2087,8 +2077,8 @@ mod tests {
 
     #[test]
     fn a_sealed_row_reads_back_sealed() {
-        let dir = crate::scratch::scratch("unit-store-a_sealed_row_reads_back_sealed");
-        let units = open(&dir.join("units.redb")).expect("a unit-store fixture step");
+        let units = open_in_memory("unit-store-a_sealed_row_reads_back_sealed")
+            .expect("a unit-store fixture step");
         units
             .put(REACH, b"one", b"v", "c")
             .expect("a unit-store fixture step");
@@ -2116,10 +2106,7 @@ mod tests {
 
     #[test]
     fn an_exported_chunk_imports_whole_into_another_store() {
-        let dir = crate::scratch::scratch(
-            "unit-store-an_exported_chunk_imports_whole_into_another_store",
-        );
-        let one = open(&dir.join("one.redb")).expect("a unit-store fixture step");
+        let one = open_in_memory("exported-chunk-one").expect("a unit-store fixture step");
         one.put(VERDICT, b"a", b"killed", "c1")
             .expect("a unit-store fixture step");
         one.put(VERDICT, b"b", b"survived", "c2")
@@ -2144,7 +2131,7 @@ mod tests {
             "an exported row exported twice"
         );
 
-        let two = open(&dir.join("two.redb")).expect("a unit-store fixture step");
+        let two = open_in_memory("exported-chunk-two").expect("a unit-store fixture step");
         for chunk in &chunks {
             two.import(VERDICT, &chunk.bytes)
                 .expect("a unit-store fixture step");
@@ -2226,8 +2213,8 @@ mod tests {
 
     #[test]
     fn an_unwritten_table_reads_as_empty() {
-        let dir = crate::scratch::scratch("unit-store-an_unwritten_table_reads_as_empty");
-        let units = open(&dir.join("units.redb")).expect("a unit-store fixture step");
+        let units = open_in_memory("unit-store-an_unwritten_table_reads_as_empty")
+            .expect("a unit-store fixture step");
         assert_eq!(
             units.get(REPLAY, b"x").expect("a unit-store fixture step"),
             None
