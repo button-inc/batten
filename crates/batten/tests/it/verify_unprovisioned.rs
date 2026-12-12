@@ -309,19 +309,77 @@ fn task_body(name: &str) -> String {
     common::task_block(name).unwrap_or_else(|| panic!("{name} is a declared task"))
 }
 
+/// The groups `[land] groups` runs, each `NAME=N` read as its NAME, in order
+/// (CLOUD-3129): the lap's own sequence since the `verify` task chain retired.
+fn lap_groups() -> Vec<String> {
+    let config = common::committed_config_text();
+    let block: String = config
+        .lines()
+        .skip_while(|line| *line != "[land]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let land: toml::Table = toml::from_str(&block).expect("the `[land]` block parses");
+    land.get("groups")
+        .and_then(toml::Value::as_array)
+        .expect("`[land] groups`")
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .map(|entry| entry.split('=').next().unwrap_or(entry).to_owned())
+        .collect()
+}
+
+/// One committed step row by id.
+fn step_row(id: &str) -> toml::Value {
+    common::committed_steps()
+        .into_iter()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
+        .unwrap_or_else(|| panic!("a `{id}` row"))
+}
+
+/// A row's field as words: its `run` argv or its `depends_on` ids.
+fn words(row: &toml::Value, field: &str) -> Vec<String> {
+    row.get(field)
+        .and_then(toml::Value::as_array)
+        .map_or_default(|words| {
+            words
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+}
+
+/// The ids of the lap's entry rows in declaration order.
+fn entry_ids() -> Vec<String> {
+    common::committed_steps()
+        .iter()
+        .filter(|row| row.get("group").and_then(toml::Value::as_str) == Some("verify-entry"))
+        .filter_map(|row| {
+            row.get("id")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 /// CLOUD-1683. THE ANTI-VACUITY CASE for this whole tier, and the one the
 /// declared mutation must redden: every assertion below is a `contains` over an
 /// extracted body, so an extraction that silently went empty would pass them all.
 #[test]
 fn the_extracted_verify_body_is_the_task_and_not_the_whole_file() {
-    let body = task_body("verify");
+    // THE EXTRACTION, OVER A TASK THAT STILL EXISTS (CLOUD-3129): `verify`
+    // retired, and `session:install` is the other body this tier reads.
+    let body = task_body("session:install");
     assert!(!body.is_empty(), "the body was found");
     assert!(
-        body.contains("verify:gated"),
-        "and it is the mapper, not a neighbouring table"
+        body.starts_with("[tasks.\"session:install\"]"),
+        "and it is the task's own table, not a neighbouring one: {body}"
     );
-    assert!(
-        !body.contains("[tasks.\"verify:gated\"]"),
+    assert_eq!(
+        body.matches("\n[tasks.").count(),
+        0,
         "and it stops at the next table rather than running on"
     );
 }
@@ -357,29 +415,23 @@ fn both_base_armed_gates_read_the_base_the_lap_actually_borrowed() {
     // THE ENGINE'S BASE, SPELLED ON THE ROW (CLOUD-2974): no task arms a base
     // any more; each gate's row reads `${BATTEN_LAP_BASE}`, which `step`
     // computes from the lap's bet where the row reads it.
-    let gated = common::task_reaches("verify:gated");
-    assert!(
-        gated.iter().any(|task| task == "verify:tiers"),
-        "the gate set runs the graph: {gated:?}"
-    );
+    // AND THE LAP RUNS BOTH (CLOUD-3129): each row's group is one `[land]
+    // groups` names, so the lap reaches the row with no task between.
+    let lap = lap_groups();
     for (id, spelled) in [
         ("config-lint:base", "${BATTEN_LAP_BASE}"),
         ("commit-check", "${BATTEN_LAP_BASE}..HEAD"),
     ] {
-        let row = common::committed_steps()
-            .into_iter()
-            .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))
-            .unwrap_or_else(|| panic!("a `{id}` row"));
-        let argv: Vec<String> = row
-            .get("run")
-            .and_then(toml::Value::as_array)
-            .map_or_default(|words| {
-                words
-                    .iter()
-                    .filter_map(toml::Value::as_str)
-                    .map(ToOwned::to_owned)
-                    .collect()
-            });
+        let row = step_row(id);
+        let group = row
+            .get("group")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            lap.iter().any(|run| run == group),
+            "the lap runs `{id}`'s group: {lap:?}"
+        );
+        let argv = words(&row, "run");
         assert!(
             argv.iter().any(|word| word == spelled),
             "{id} must read the base the lap borrowed, or a speculative lap \
@@ -457,18 +509,24 @@ fn an_unspeculated_lap_still_falls_back_to_trunk() {
 /// from the one this row closes.
 #[test]
 fn the_verify_mapper_refuses_an_unprovisioned_toolchain_before_it_reads_any_receipt() {
-    let body = task_body("verify");
-    let guard = body
-        .find("mise run toolchain-check")
-        .expect("verify asks the toolchain question");
-    let receipt = body
-        .find("receipt status claim")
-        .expect("verify asks the receipt question");
-    let gated = body
-        .find("mise run verify:gated")
-        .expect("verify runs the gate set");
-    assert!(guard < receipt, "the toolchain precedes the receipt");
-    assert!(guard < gated, "and precedes the gate set that writes one");
+    // THE LAP'S ENTRY, NOT A TASK BODY (CLOUD-3129): the entry is the lap's
+    // first group, so it precedes every gate, and its rows run in order.
+    let entry = entry_ids();
+    let at = |id: &str| {
+        entry
+            .iter()
+            .position(|row| row == id)
+            .unwrap_or_else(|| panic!("the entry asks `{id}`: {entry:?}"))
+    };
+    assert!(
+        at("toolchain-check") < at("claim-status"),
+        "the toolchain precedes the receipt"
+    );
+    assert_eq!(
+        lap_groups().first().map(String::as_str),
+        Some("verify-entry"),
+        "and the entry precedes the gate groups that write one"
+    );
 }
 
 /// CLOUD-2233. The launcher re-provisions its Stop hook mid-session, after the
@@ -479,20 +537,20 @@ fn the_verify_mapper_refuses_an_unprovisioned_toolchain_before_it_reads_any_rece
 /// reintroduces the measured refusal.
 #[test]
 fn the_hook_surface_is_reclaimed_before_the_gate_set_judges_it() {
-    let body = task_body("verify");
-    // THE STEPS ONLY. The block above `run` carries this task's own `#MUTANT`
-    // row, whose sed pattern spells the step verbatim, so a search over the
-    // whole block found the step after the mutant had deleted it.
-    let steps = &body[body.find("run = [").expect("verify declares its steps")..];
-    let reclaim = steps
-        .find("\"cargo run --quiet -p batten -- wiring reclaim -y\",")
-        .expect("verify repairs the hook surface with the tree's own binary");
-    let gated = steps
-        .find("mise run verify:gated")
-        .expect("verify runs the gate set");
+    // AN ENTRY ROW (CLOUD-3129): the entry is the lap's first group, so the
+    // repair precedes every gate; `batten` as argv[0] is the lap's own engine.
     assert!(
-        reclaim < gated,
-        "the repair precedes the gate that judges it"
+        entry_ids().iter().any(|id| id == "wiring-reclaim"),
+        "the entry repairs the hook surface: {:?}",
+        entry_ids()
+    );
+    assert_eq!(
+        words(&step_row("wiring-reclaim"), "run"),
+        ["batten", "wiring", "reclaim", "-y"]
+    );
+    assert_eq!(
+        lap_groups().first().map(String::as_str),
+        Some("verify-entry")
     );
 }
 
@@ -504,10 +562,12 @@ fn the_hook_surface_is_reclaimed_before_the_gate_set_judges_it() {
 /// nothing about an unprovisioned container reaches the rebase race either way.
 #[test]
 fn the_toolchain_precondition_is_a_stop_and_not_a_rebase_lap() {
-    let body = task_body("verify");
-    assert!(
-        body.contains("\"mise run toolchain-check\","),
-        "the toolchain question is one whole step of the sequence: {body}"
+    // ONE WHOLE ROW, AND THE REST OF THE ENTRY WAITS ON IT (CLOUD-3129): a red
+    // row skips the rows that depend on it, as the task's failing step ended it.
+    assert!(entry_ids().iter().any(|id| id == "toolchain-check"));
+    assert_eq!(
+        words(&step_row("land-placed"), "depends_on"),
+        ["toolchain-check"]
     );
 }
 
@@ -516,14 +576,16 @@ fn the_toolchain_precondition_is_a_stop_and_not_a_rebase_lap() {
 /// and nothing reaches the verb directly.
 #[test]
 fn the_toolchain_precondition_is_invoked_through_the_task_runner() {
-    let body = task_body("verify");
-    let step = body
-        .lines()
-        .find(|line| line.contains("mise run toolchain-check"))
-        .expect("the step goes through the task runner");
+    // THE ROW CARRIES THE CONSUMER'S OWN COMMAND (CLOUD-3129): the tool's
+    // lockfile probe under the project scope, and never the engine's verb.
+    let run = words(&step_row("toolchain-check"), "run");
     assert!(
-        !step.contains("batten doctor"),
-        "the sequence does not reach the verb directly: {step}"
+        run.iter().any(|word| word == "--dry-run-code"),
+        "the row asks the toolchain the question: {run:?}"
+    );
+    assert!(
+        !run.iter().any(|word| word == "doctor"),
+        "the row does not reach the verb directly: {run:?}"
     );
 }
 

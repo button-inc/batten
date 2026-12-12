@@ -87,15 +87,16 @@ fn verify_depends_on_the_offline_one_and_never_on_the_scheduled_one() {
     // adding the online audit to `verify` would drag it back onto the landing
     // path through CI. `verify:gated` is the link that carries the gate set since
     // CLOUD-407 made `verify` a dependency-free sequence.
-    let depends = common::task_reaches("verify:gated");
+    // THE LAP IS `[land] groups` SINCE CLOUD-3129: it runs the `zizmor` group's
+    // offline row, and no row of any lap group runs the online audit.
+    let rows = common::lap_rows();
     assert!(
-        depends.iter().any(|task| task == "zizmor"),
-        "verify:gated no longer depends on the offline audit: {depends:?}"
+        rows.iter().any(|(id, _)| id == "zizmor"),
+        "the lap no longer runs the offline audit: {rows:?}"
     );
     assert!(
-        !depends
-            .iter()
-            .any(|task| task.contains("zizmor-advisories")),
-        "verify:gated drags the online audit onto the landing path: {depends:?}"
+        !rows.iter().any(|(id, run)| id.contains("zizmor-advisories")
+            || run.iter().any(|word| word.contains("zizmor-advisories"))),
+        "the lap drags the online audit onto the landing path: {rows:?}"
     );
 }
