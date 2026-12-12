@@ -188,19 +188,27 @@ fn a_destructive_git_call_is_left_to_the_host_in_every_mode() {
     ] {
         // IN-PROCESS (CLOUD-2904): left to the host is no verdict at all —
         // neither the grant the allow document renders nor a refusal.
-        let decided =
-            common::decided_with_config(common::substitution_config, &shell(event, mode, command));
+        let raw = shell(event, mode, command);
+        let decided = common::decided_with_config(common::substitution_config, &raw);
         assert!(decided.is_none(), "{command} is the host's: {decided:?}");
+        // THE GRANT ITSELF (CLOUD-2768): a permission event's answer is
+        // `permission_grant`, never the composed decision above.
+        let granted = common::permission_granted_with_config(common::substitution_config, &raw);
+        assert_eq!(granted, None, "{command} is granted nothing");
     }
     // The retry document renders a grant; a forced clean is granted nothing.
-    let decided = common::decided_with_config(
-        common::substitution_config,
-        &shell("PermissionDenied", Some("auto"), "git clean -fdx"),
-    );
+    let raw = shell("PermissionDenied", Some("auto"), "git clean -fdx");
+    let decided = common::decided_with_config(common::substitution_config, &raw);
     assert!(
         decided.is_none(),
         "a denied forced clean is not retried: {decided:?}"
     );
+    let granted = common::permission_granted_with_config(common::substitution_config, &raw);
+    assert_eq!(granted, None, "a denied forced clean is not retried");
+    // The yield is the host-decided call's alone: a soft reset is still granted.
+    let soft = shell("PermissionRequest", Some("auto"), "git reset --soft HEAD~1");
+    let granted = common::permission_granted_with_config(common::substitution_config, &soft);
+    assert!(granted.is_some(), "a soft reset keeps its grant");
 }
 
 /// PLAN MODE IS READ-ONLY: a write prompt there is the person's. No answer
