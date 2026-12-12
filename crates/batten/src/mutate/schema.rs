@@ -25844,97 +25844,146 @@ mod tests {
         );
     }
 
-    /// A warm sweep derives no case's digest; one over a probe whose digest
-    /// moved derives the cases that ran it alone; one over an edited test file
-    /// derives the cases whose reads include it alone. Derivations are counted,
-    /// never timed, and a digest taken from the store is the one derived.
-    ///
-    /// Fails by: every case derived afresh on every sweep (~50 ms a case, and
-    /// 1,550 s of a null re-run's carry on #1276), or a case taken from the
-    /// store over an input that moved.
-    #[test]
-    fn a_warm_sweep_derives_no_case_and_an_edit_only_its_readers() {
-        let root = crate::scratch::scratch("schema-case-memo");
-        let state = crate::scratch::scratch("schema-case-memo-state");
-        let write = |path: &str, text: &str| {
+    /// The fixture [`a_warm_sweep_derives_no_case`] and its siblings sweep:
+    /// `a::t` runs `f`, `a::u` runs `g`, and `w`, in another test binary,
+    /// runs nothing it is probed for. Answers the root and a sweep, through
+    /// the store or none: the cases' digests and how many it derived, never
+    /// timed.
+    fn memo_fixture(
+        name: &str,
+    ) -> (
+        std::path::PathBuf,
+        [Case; 3],
+        impl Fn(&[String], bool) -> (std::collections::BTreeMap<Case, String>, usize),
+    ) {
+        let root = crate::scratch::scratch(&format!("schema-case-memo-{name}"));
+        let state = crate::scratch::scratch(&format!("schema-case-memo-{name}-state"));
+        for (path, text) in [
+            ("src/lib.rs", "pub fn f() {}\npub fn g() {}\n"),
+            ("tests/it/main.rs", "mod a;\n"),
+            (
+                "tests/it/a.rs",
+                "#[test]\nfn t() { fix::f(); }\n#[test]\nfn u() { fix::g(); }\n",
+            ),
+            ("tests/other.rs", "#[test]\nfn w() { fix::f(); }\n"),
+        ] {
             let at = root.join(path);
             std::fs::create_dir_all(at.parent().unwrap()).unwrap();
             std::fs::write(at, text).unwrap();
-        };
-        write("src/lib.rs", "pub fn f() {}\npub fn g() {}\n");
-        write("tests/it/main.rs", "mod a;\n");
-        write(
-            "tests/it/a.rs",
-            "#[test]\nfn t() { fix::f(); }\n#[test]\nfn u() { fix::g(); }\n",
-        );
-        write("tests/other.rs", "#[test]\nfn w() { fix::f(); }\n");
+        }
         let case = |name: &str, binary: &str| (name.to_owned(), binary.to_owned());
-        let (t, u, w) = (
+        let named = [
             case("a::t", "fix::it"),
             case("a::u", "fix::it"),
             case("w", "fix::other"),
-        );
-        let cases: BTreeSet<Case> = [t.clone(), u.clone(), w.clone()].into();
-        let executed = [
-            (t.clone(), [0].into()),
-            (u.clone(), [1].into()),
-            (w.clone(), BTreeSet::new()),
-        ]
-        .into();
-        let dirs = [(String::from("fix"), String::new())].into();
-        let sweep = |probes: &[String], store: Option<&Derived>| {
+        ];
+        let [t, u, w] = named.clone();
+        let cases: BTreeSet<Case> = named.iter().cloned().collect();
+        let executed: std::collections::BTreeMap<Case, BTreeSet<usize>> =
+            [(t, [0].into()), (u, [1].into()), (w, BTreeSet::new())].into();
+        let dirs: std::collections::BTreeMap<String, String> =
+            [(String::from("fix"), String::new())].into();
+        let at = root.clone();
+        let sweep = move |probes: &[String], stored: bool| {
             let before = case_derivations();
+            let store = Derived::at(&state, "build");
             let digests = case_digests(
-                &root,
+                &at,
                 &cases,
                 &dirs,
                 &executed,
                 &Depends {
-                    derived: store,
+                    derived: stored.then_some(&store),
                     ..depends(probes)
                 },
             );
             (digests, case_derivations() - before)
         };
-        let held = [String::from("f"), String::from("g")];
-        let (first, derived_first) = sweep(&held, Some(&Derived::at(&state, "build")));
+        (root, named, sweep)
+    }
+
+    /// The probes every [`memo_fixture`] sweep is held at.
+    fn held_probes() -> [String; 2] {
+        [String::from("f"), String::from("g")]
+    }
+
+    /// A warm sweep derives no case's digest, and a digest taken from the
+    /// store is the one derived. Derivations are counted, never timed.
+    ///
+    /// Fails by: every case derived afresh on every sweep (~50 ms a case, and
+    /// 1,550 s of a null re-run's carry on #1276).
+    ///
+    /// ONE BEHAVIOUR A CASE (CLOUD-2904): the five a warm sweep holds were
+    /// one case of seven sweeps, 30 ms solo.
+    #[test]
+    fn a_warm_sweep_derives_no_case() {
+        let (_, _, sweep) = memo_fixture("warm");
+        let (first, derived_first) = sweep(&held_probes(), true);
         assert_eq!(derived_first, 3, "a cold sweep derives every case");
-        let (warm, derived_warm) = sweep(&held, Some(&Derived::at(&state, "build")));
+        let (warm, derived_warm) = sweep(&held_probes(), true);
         assert_eq!(derived_warm, 0, "a warm sweep derives no case");
         assert_eq!(warm, first, "the stored digests are the derived ones");
-        assert_eq!(sweep(&held, None).0, first, "and the ones no store takes");
-        let moved = [String::from("f"), String::from("g2")];
-        let (probed, derived_probed) = sweep(&moved, Some(&Derived::at(&state, "build")));
-        assert_eq!(derived_probed, 1, "the case that ran the moved probe alone");
+        assert_eq!(
+            sweep(&held_probes(), false).0,
+            first,
+            "and the ones no store takes"
+        );
+    }
+
+    /// A sweep over a probe whose digest moved derives the cases that ran it
+    /// alone.
+    ///
+    /// Fails by: a case taken from the store over a probe that moved.
+    #[test]
+    fn a_moved_probe_derives_only_the_cases_that_ran_it() {
+        let (_, [t, u, w], sweep) = memo_fixture("probe");
+        let (first, _) = sweep(&held_probes(), true);
+        let (probed, derived) = sweep(&[String::from("f"), String::from("g2")], true);
+        assert_eq!(derived, 1, "the case that ran the moved probe alone");
         assert_ne!(probed[&u], first[&u]);
         assert_eq!((&probed[&t], &probed[&w]), (&first[&t], &first[&w]));
-        write(
-            "tests/other.rs",
+    }
+
+    /// A sweep over an edited test file derives the cases whose reads include
+    /// it alone.
+    ///
+    /// Fails by: a case taken from the store over a file it read that moved.
+    #[test]
+    fn an_edited_test_file_derives_only_its_readers() {
+        let (root, [t, u, w], sweep) = memo_fixture("file");
+        let (first, _) = sweep(&held_probes(), true);
+        std::fs::write(
+            root.join("tests/other.rs"),
             "#[test]\nfn w() { fix::f(); fix::f(); }\n",
-        );
-        let (edited, derived_edited) = sweep(&held, Some(&Derived::at(&state, "build")));
-        assert_eq!(
-            derived_edited, 1,
-            "the case whose reads include the file alone"
-        );
+        )
+        .unwrap();
+        let (edited, derived) = sweep(&held_probes(), true);
+        assert_eq!(derived, 1, "the case whose reads include the file alone");
         assert_ne!(edited[&w], first[&w]);
         assert_eq!((&edited[&t], &edited[&u]), (&first[&t], &first[&u]));
-        // ITEM BY ITEM WITHIN ONE CRATE: one test's body moves that test
-        // alone, and a test added beside it moves none.
-        write(
-            "tests/it/a.rs",
-            "#[test]\nfn t() { fix::f(); fix::f(); }\n#[test]\nfn u() { fix::g(); }\n",
-        );
-        let (body, derived_body) = sweep(&held, Some(&Derived::at(&state, "build")));
+    }
+
+    /// ITEM BY ITEM WITHIN ONE CRATE: one test's body moves that test alone,
+    /// and a test added beside it moves none.
+    ///
+    /// Fails by: a crate's cases keyed on its whole text, so every edit in it
+    /// derives them all.
+    #[test]
+    fn a_test_body_edit_derives_that_test_alone_and_an_added_test_none() {
+        let (root, [t, u, _], sweep) = memo_fixture("item");
+        let (first, _) = sweep(&held_probes(), true);
+        let edited = "#[test]\nfn t() { fix::f(); fix::f(); }\n#[test]\nfn u() { fix::g(); }\n";
+        std::fs::write(root.join("tests/it/a.rs"), edited).unwrap();
+        let (body, derived_body) = sweep(&held_probes(), true);
         assert_eq!(derived_body, 1, "the edited test alone");
         assert_ne!(body[&t], first[&t]);
         assert_eq!(body[&u], first[&u]);
-        write(
-            "tests/it/a.rs",
-            "#[test]\nfn t() { fix::f(); fix::f(); }\n#[test]\nfn u() { fix::g(); }\n\
-             #[test]\nfn x() { fix::g(); }\n",
-        );
-        let (added, derived_added) = sweep(&held, Some(&Derived::at(&state, "build")));
+        std::fs::write(
+            root.join("tests/it/a.rs"),
+            format!("{edited}#[test]\nfn x() {{ fix::g(); }}\n"),
+        )
+        .unwrap();
+        let (added, derived_added) = sweep(&held_probes(), true);
         assert_eq!(derived_added, 0, "a test added beside them moves no case");
         assert_eq!((&added[&t], &added[&u]), (&body[&t], &body[&u]));
     }
