@@ -435,14 +435,13 @@ fn a_fixture_root_asks_the_pin_nothing_through_the_eager_door() {
     );
 }
 
-/// THE PIN IS ASKED AT SESSION START, AND ITS TWO ANSWERS BECOME THE RECORD.
+/// THE PIN IS RECORDED AT SESSION START, FROM ITS INSTALL STORE READ, NEVER
+/// ASKED (CLOUD-2904): batten work is never routed through the pin's runner.
 ///
-/// The one case that reaches the mediator for real: `configs`, `composed_path`
-/// and the spawn under both are otherwise exercised only by a host that has the
-/// mediator installed, which is no fixture. A stub of that name stands first on
-/// the child's `PATH` and answers the two questions the module asks — the files
-/// configuring it, and a composed `PATH` one directory longer than the ambient —
-/// so the record a later call reads is the proof both answers arrived.
+/// The pin's one program lives in a fixture install store the child is pointed
+/// at; a stub runner of that name answers only the files configuring it (the
+/// record's key) and has no answer for a composed environment, so the record a
+/// later call reads is the proof the store, and not the runner, supplied it.
 #[test]
 fn a_session_start_records_the_programs_the_pin_composes() {
     // THE STUB IS A `#!/bin/sh` SCRIPT, which is a program only where a shebang
@@ -469,8 +468,13 @@ fn a_session_start_records_the_programs_the_pin_composes() {
                 .expect("the stub is executable");
         }
     };
-    let tools = dir.join("pin-tools");
-    std::fs::create_dir_all(&tools).expect("the pin's tool directory is created");
+    let data = dir.join("pin-data");
+    let tools = data
+        .join("installs")
+        .join("pintool")
+        .join("1.0")
+        .join("bin");
+    std::fs::create_dir_all(&tools).expect("the pin's install store is created");
     executable(&tools.join("pinnedtool"), "#!/bin/sh\n");
     let bin = dir.join("stub-bin");
     std::fs::create_dir_all(&bin).expect("the stub directory is created");
@@ -479,10 +483,9 @@ fn a_session_start_records_the_programs_the_pin_composes() {
         &bin.join(mediator),
         &format!(
             "#!/bin/sh\ncase \"$1\" in\n\
-             env) printf '{{\"PATH\":\"%s:%s\"}}\\n' '{}' \"$PATH\" ;;\n\
              config) printf '[{{\"path\":\"%s\"}}]\\n' '{}' ;;\n\
+             *) exit 1 ;;\n\
              esac\n",
-            tools.display(),
             dir.join("mise.toml").display()
         ),
     );
@@ -496,7 +499,7 @@ fn a_session_start_records_the_programs_the_pin_composes() {
         serde_json::to_string(&dir.display().to_string()).expect("a path is encodable")
     );
     let mut command = common::batten();
-    command.env("PATH", &path);
+    command.env("PATH", &path).env("MISE_DATA_DIR", &data);
     let door = common::stdin_run(
         &mut command,
         &dir,
@@ -516,7 +519,7 @@ fn a_session_start_records_the_programs_the_pin_composes() {
     #[cfg(unix)]
     {
         let mut task = common::batten();
-        task.env("PATH", &path);
+        task.env("PATH", &path).env("MISE_DATA_DIR", &data);
         let _ = crate::session_start::settle_with(&dir, task);
     }
 
@@ -524,7 +527,7 @@ fn a_session_start_records_the_programs_the_pin_composes() {
         Look::Is(programs) => assert_eq!(
             programs,
             BTreeSet::from(["pinnedtool".to_owned()]),
-            "the record holds exactly what the composed PATH added"
+            "the record holds exactly what the install store holds"
         ),
         Look::IsNot | Look::CouldNotLook => {
             panic!("session start recorded nothing the pin composed")
