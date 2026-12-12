@@ -8823,7 +8823,14 @@ fn refuse_claim_bot(err: &mut dyn Write, text: &str) -> Result<ExitCode> {
 #[doc(hidden)]
 pub fn claim_base(repo: &Path, here: &Path, verb: &str, overrides: &Overrides) -> Result<String> {
     let authority = config::authority_root(here)?;
-    let Some(trunk) = worktree::committed_trunk(&authority, overrides)? else {
+    // LAZY WITHOUT AN OVERRIDE (CLOUD-2697): the one ref the receipt records,
+    // never the whole config; a run that names another authority reads it whole.
+    let trunk = if overrides.config_from.is_none() && overrides.config_in.is_none() {
+        worktree::claim_trunk(&authority, repo)?
+    } else {
+        worktree::committed_trunk(&authority, overrides)?
+    };
+    let Some(trunk) = trunk else {
         return Err(UsageError::raise(format!(
             "{verb}: {} — no receipt minted",
             worktree::NO_TRUNK
