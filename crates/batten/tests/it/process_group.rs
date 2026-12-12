@@ -623,21 +623,19 @@ fn newest_capture(home: &Path) -> Vec<u8> {
 /// handed, then exits.
 fn reporting_child(dir: &Path) -> (PathBuf, PathBuf) {
     let note = dir.join("topology");
+    // The group off `/proc/$$/stat`'s fifth field, not `ps`: no process
+    // spawned beyond the child itself (CLOUD-2904).
     let body = format!(
-        "printf '%s %s %s' \"$$\" \"$(ps -o pgid= -p $$ | tr -d ' ')\" \
-         \"${{MISE_TASK_PGID_MANAGED:-absent}}\" > {note}\n",
+        "read -r _ _ _ _ pgid _ < /proc/$$/stat\n\
+         printf '%s %s %s' \"$$\" \"$pgid\" \"${{MISE_TASK_PGID_MANAGED:-absent}}\" > {note}\n",
         note = note.display()
     );
     (script(dir, &body), note)
 }
 
-/// `(pid, pgid, marker)` as the wrapped child saw them.
-fn topology(dir: &Path, home: &Path, env: &[(&str, &str)]) -> (String, String, String) {
-    let (child, note) = reporting_child(dir);
-    let mut batten = spawn_exec(dir, home, &child, env);
-    let _ = batten.wait().expect("batten exits");
-    // Read once the engine has exited, which is after its child wrote this.
-    let seen = fs::read_to_string(&note).expect("the child wrote its topology");
+/// `(pid, pgid, marker)` out of a [`reporting_child`]'s note.
+fn topology_in(note: &Path) -> (String, String, String) {
+    let seen = fs::read_to_string(note).expect("the child wrote its topology");
     let mut fields = seen.split_whitespace();
     (
         fields.next().expect("a pid").to_owned(),
@@ -646,14 +644,34 @@ fn topology(dir: &Path, home: &Path, env: &[(&str, &str)]) -> (String, String, S
     )
 }
 
+/// `(pid, pgid, marker)` as the wrapped child of the BINARY saw them.
+fn topology(dir: &Path, home: &Path, env: &[(&str, &str)]) -> (String, String, String) {
+    let (child, note) = reporting_child(dir);
+    let mut batten = spawn_exec(dir, home, &child, env);
+    let _ = batten.wait().expect("batten exits");
+    // Read once the engine has exited, which is after its child wrote this.
+    topology_in(&note)
+}
+
+/// IN PROCESS (CLOUD-2904): what the owned group looks like from inside is the
+/// library's to decide, so the case calls it; the binary's own reading of an
+/// ancestor's marker is the next case's subject.
 #[test]
 fn an_owned_child_leads_its_own_group_and_carries_the_marker() {
     // The two halves of grouping, asserted together because either alone is a
     // regression: a group with no marker means a nested mise groups again and
     // Batten's killpg reaches mise rather than the leaves.
     let dir = repo("pgroup-topology", true);
-    let home = scratch("pgroup-topology-home");
-    let (own, group, marker) = topology(&dir, &home, &[]);
+    let (child, note) = reporting_child(&dir);
+    let (code, _, _) = batten::exec::run_owned_received(
+        &dir,
+        &[child.to_str().expect("utf-8").to_owned()],
+        &batten::config_model::ExecConfig::DEFAULT,
+        std::time::Duration::ZERO,
+    )
+    .expect("the owned tree runs");
+    assert_eq!(code, 0, "the reporting child exits 0");
+    let (own, group, marker) = topology_in(&note);
     assert_eq!(
         own, group,
         "an owned child leads the group Batten made for it"
@@ -910,48 +928,55 @@ fn a_surviving_grandchild_cannot_hang_exec() {
 /// Fails by: the clean path reaping the direct child only, as the
 /// interrupted paths alone used to signal the group — the drain then waits out
 /// its budget on the held pipe and reports it, and the grandchild lives on.
+///
+/// IN PROCESS (CLOUD-2904): the clean path's teardown is the library's, and
+/// the drain's notices come back as data rather than off the binary's stderr.
 #[test]
 fn an_owned_tree_ends_with_its_child_on_a_clean_exit() {
     let dir = repo("pgroup-clean-exit", true);
-    let home = scratch("pgroup-clean-exit-home");
     // The grandchild blocks on the case's leash, not a clock, and holds the
-    // tree's pipe, whose EOF is the event this case waits on (CLOUD-2789).
+    // tree's FIFO, whose EOF is the event this case waits on (CLOUD-2789).
     let note = Note::at(dir.join("holder.pid"));
     let leash = leash(&dir);
+    let life = fifo(&dir.join("life"));
     let child = script(
         &dir,
         &format!(
-            "exec 3<&0\nread _ < {leash} &\nprintf '%s' \"$!\" 1<>{note}\n",
+            "exec 3>{life}\nread _ < {leash} &\nprintf '%s' \"$!\" 1<>{note}\n",
+            life = life.display(),
             leash = leash.shown(),
             note = note.shown()
         ),
     );
+    // THE TREE'S LIFE: the read ends only when the last writer closes.
+    let gone = std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut held = fs::File::open(&life).expect("open the life fifo");
+        let mut rest = Vec::new();
+        let _ = held.read_to_end(&mut rest);
+    });
 
-    let (life, held) = std::io::pipe().expect("a pipe for the tree to hold");
-    let output = exec_command(&dir, &home, &child, &[])
-        .stdin(held)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn batten exec")
-        .streamed_wait()
-        .expect("batten exits");
+    let (code, _, notices) = batten::exec::run_owned_received(
+        &dir,
+        &[child.to_str().expect("utf-8").to_owned()],
+        &batten::config_model::ExecConfig::DEFAULT,
+        std::time::Duration::ZERO,
+    )
+    .expect("the owned tree runs");
     let holder: i32 = note.read().parse().expect("a pid");
 
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "the wrapped command exited 0: {said}"
-    );
+    let said = String::from_utf8_lossy(&notices);
+    assert_eq!(code, 0, "the wrapped command exited 0: {said}");
     assert!(
         !said.contains("did not reach EOF"),
         "the grandchild was ended with its group, so both pipes closed: {said}"
     );
-    // The grandchild at `holder` ends with its owned group: the tree's pipe
-    // reaches EOF. One that outlived the clean exit holds it open and hangs the
-    // case, which the judge's cut files as the timeout it is.
+    // The grandchild at `holder` ends with its owned group: the FIFO reaches
+    // EOF. One that outlived the clean exit holds it open and hangs the case,
+    // which the judge's cut files as the timeout it is.
     assert!(holder > 0, "the grandchild said its pid");
-    await_tree_gone(life);
+    gone.join().expect("the tree is gone");
+    drop(leash);
 }
 
 /// A group whose leader and registrant are both gone, with a member that began
@@ -1127,7 +1152,7 @@ fn the_tree_dies_whole_on(name: &str, nested: bool) {
         let sent = rustix::process::Signal::from_named_raw(number).expect("a signal");
         rustix::process::kill_process(me, sent).expect("signal this process");
     });
-    let (_, received) = batten::exec::run_owned_received(
+    let (_, received, _) = batten::exec::run_owned_received(
         &dir,
         &[child.to_str().expect("utf-8").to_owned()],
         &batten::config_model::ExecConfig::DEFAULT,
