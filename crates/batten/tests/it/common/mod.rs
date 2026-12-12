@@ -137,6 +137,13 @@ fn run_scratch() -> &'static Path {
         // is the crash-only contract above.
         let own = run.join(format!("{PROCESS_PREFIX}{}", std::process::id()));
         fs::create_dir_all(&own).expect("create this process's scratch");
+        // THE TRASH EARLIER CASES OF THIS RUN RETIRED ([`OwnScratch::teardown`]),
+        // deleted off this case's clock: the disk holds at most about one
+        // retired directory per worker.
+        {
+            let run = run.clone();
+            std::thread::spawn(move || reap_trash(&run));
+        }
         // A CASE CLEANS ITS OWN SCRATCH, AND ONLY ITS OWN (CLOUD-2904): the test
         // thread's end removes this process's directory, unless the case
         // failed. Sweeping exited siblings from every case was cost each case
@@ -236,11 +243,50 @@ impl OwnScratch {
         }
     }
 
-    /// Remove `own` unless the case failed in it: the teardown, apart from
+    /// Retire `own` unless the case failed in it: the teardown, apart from
     /// the thread end that triggers it, so a case can show what it touches.
+    ///
+    /// ONE RENAME ON THE CASE'S CLOCK (CLOUD-2904): the directory moves to a
+    /// [`TRASH_PREFIX`] name beside it, and [`reap_trash`] — a background thread
+    /// of the next case process in the run, or the run's own reap once it ends
+    /// — deletes it. A recursive delete here was hundreds of `unlinkat` paid by
+    /// the case that made the files. CRASH-ONLY: trash left by a killed process
+    /// is the next one's, and a rename that fails falls back to the delete.
     pub(crate) fn teardown(own: &Path) {
-        if !own.join(FAILED_MARK).exists() {
+        if own.join(FAILED_MARK).exists() {
+            return;
+        }
+        let Some(name) = own.file_name().and_then(|name| name.to_str()) else {
             let _ = fs::remove_dir_all(own);
+            return;
+        };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos());
+        let trash = own.with_file_name(format!("{TRASH_PREFIX}{name}-{stamp}"));
+        if fs::rename(own, &trash).is_err() {
+            let _ = fs::remove_dir_all(own);
+        }
+    }
+}
+
+/// The prefix of a retired case directory awaiting [`reap_trash`]. Never a
+/// [`PROCESS_PREFIX`] name, so no reaper reads it as a live process's.
+pub(crate) const TRASH_PREFIX: &str = "trash-";
+
+/// Delete every retired case directory under `run` ([`OwnScratch::teardown`]).
+/// Off the case's clock: run on a background thread a case process starts.
+pub(crate) fn reap_trash(run: &Path) {
+    let Ok(listing) = fs::read_dir(run) else {
+        return;
+    };
+    for entry in listing.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(TRASH_PREFIX))
+        {
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
 }

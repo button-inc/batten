@@ -591,6 +591,27 @@ fn a_cases_teardown_touches_only_its_own_scratch() {
         "a sibling's scratch is not this case's to take"
     );
     assert!(failed.exists(), "a failed case keeps its scratch");
+    // RETIRED BY ONE RENAME, COLLECTED OFF THE CASE'S CLOCK: the passed case's
+    // directory is trash beside it, fixture and all, until `reap_trash` runs.
+    let trash = |run: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(run).map_or_default(|listing| {
+            listing
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with(crate::common::TRASH_PREFIX))
+                })
+                .collect()
+        })
+    };
+    let retired = trash(&run);
+    assert_eq!(retired.len(), 1, "one retired directory: {retired:?}");
+    assert!(retired[0].join("fixture").exists(), "it holds the fixtures");
+    crate::common::reap_trash(&run);
+    assert!(trash(&run).is_empty(), "the reap collects the trash");
+    assert!(sibling.exists() && failed.exists(), "and nothing else");
     let parent = crate::common::target_tmp().join("sweep-claim");
     std::fs::create_dir_all(&parent).expect("a scratch parent");
     assert!(
