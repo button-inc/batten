@@ -249,43 +249,189 @@ const REQUIRED_CLAIMS: [&str; 5] = [
     "tests",
 ];
 
-/// One grammar token: compiled at resolution on every runtime path, or on first
-/// use for a test's committed grammar (CLOUD-2697), where compiling all of them
-/// up front cost every judging case ~6 ms for the few a body reaches.
+/// One grammar token (CLOUD-3122).
+///
+/// A row this module resolves itself is built as a [`meta::Regex`] with the
+/// literal prefilter, the one-pass DFA and the full DFA off: the same matching
+/// semantics as [`Regex`], which wraps the same engine, at about 40% of the
+/// compile cost — `ready-defer-verb`'s literal alternation alone built a
+/// prefilter costing more than the rest of the row. The bodies searched are a
+/// tracker row's, so the forgone search speed is never felt. A row the caller
+/// already compiled ([`Grammar::from_compiled`]) is kept as it came, so the
+/// hook path never compiles a pattern twice.
+///
+/// [`meta::Regex`]: regex_automata::meta::Regex
 #[derive(Debug)]
-struct Rule {
-    compiled: std::sync::OnceLock<Regex>,
+pub struct Rule {
+    engine: Engine,
     source: String,
 }
 
-impl Rule {
-    fn compiled(regex: Regex) -> Self {
-        Self {
-            source: regex.as_str().to_owned(),
-            compiled: std::sync::OnceLock::from(regex),
-        }
+#[derive(Debug)]
+enum Engine {
+    Lent(Regex),
+    Own(std::sync::OnceLock<regex_automata::meta::Regex>),
+}
+
+/// One match of a [`Rule`], as [`regex::Match`] reports one.
+#[derive(Debug, Clone, Copy)]
+pub struct Hit<'h> {
+    haystack: &'h str,
+    start: usize,
+    end: usize,
+}
+
+impl<'h> Hit<'h> {
+    /// Where the match begins, in bytes.
+    #[must_use]
+    pub const fn start(&self) -> usize {
+        self.start
     }
 
-    #[cfg(test)]
-    fn deferred(source: &str) -> Self {
-        Self {
-            compiled: std::sync::OnceLock::new(),
-            source: source.to_owned(),
-        }
+    /// Where the match ends, in bytes.
+    #[must_use]
+    pub const fn end(&self) -> usize {
+        self.end
+    }
+
+    /// The matched text.
+    #[must_use]
+    pub fn as_str(&self) -> &'h str {
+        &self.haystack[self.start..self.end]
     }
 }
 
-impl std::ops::Deref for Rule {
-    type Target = Regex;
+impl Rule {
+    /// The configuration every owned rule is built with.
+    fn config() -> regex_automata::meta::Config {
+        regex_automata::meta::Config::new()
+            .auto_prefilter(false)
+            .onepass(false)
+            .dfa(false)
+            .hybrid(false)
+    }
 
-    fn deref(&self) -> &Regex {
-        // Only a deferred rule reaches the compile, and only a test builds one;
-        // `recorder`'s `a_rows_pattern_ids_are_every_one_it_can_read` compiles
-        // every committed row eagerly.
-        self.compiled.get_or_init(|| {
-            Regex::new(&self.source)
-                .unwrap_or_else(|err| panic!("a committed [[pattern]] row compiles: {err}"))
+    fn build(source: &str) -> std::result::Result<regex_automata::meta::Regex, ()> {
+        regex_automata::meta::Builder::new()
+            .configure(Self::config())
+            .build(source)
+            .map_err(|_| ())
+    }
+
+    fn lent(regex: Regex) -> Self {
+        Self {
+            source: regex.as_str().to_owned(),
+            engine: Engine::Lent(regex),
+        }
+    }
+
+    fn owned(source: &str) -> std::result::Result<Self, ()> {
+        let built = Self::build(source)?;
+        Ok(Self {
+            source: source.to_owned(),
+            engine: Engine::Own(std::sync::OnceLock::from(built)),
         })
+    }
+
+    /// Built on first use: a test's committed grammar, where a case pays only
+    /// for the rows its body reaches (CLOUD-2697).
+    #[cfg(test)]
+    fn deferred(source: &str) -> Self {
+        Self {
+            source: source.to_owned(),
+            engine: Engine::Own(std::sync::OnceLock::new()),
+        }
+    }
+
+    fn own<'s>(
+        &'s self,
+        cell: &'s std::sync::OnceLock<regex_automata::meta::Regex>,
+    ) -> &'s regex_automata::meta::Regex {
+        // Only a deferred rule reaches the build, and only a test makes one;
+        // `recorder`'s `a_rows_pattern_ids_are_every_one_it_can_read` resolves
+        // every committed row eagerly, so a row that will not build fails there.
+        cell.get_or_init(|| {
+            Self::build(&self.source).unwrap_or_else(|()| {
+                #[expect(
+                    clippy::unwrap_used,
+                    reason = "`$^` is a literal that cannot fail to build; it is the \
+                              matches-nothing fallback for a test row that did"
+                )]
+                Self::build("$^").unwrap()
+            })
+        })
+    }
+
+    /// The expression as declared.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.source
+    }
+
+    /// Whether the rule matches anywhere in `haystack`.
+    #[must_use]
+    pub fn is_match(&self, haystack: &str) -> bool {
+        match &self.engine {
+            Engine::Lent(regex) => regex.is_match(haystack),
+            Engine::Own(cell) => self.own(cell).is_match(haystack),
+        }
+    }
+
+    /// The leftmost match.
+    #[must_use]
+    pub fn find<'h>(&self, haystack: &'h str) -> Option<Hit<'h>> {
+        match &self.engine {
+            Engine::Lent(regex) => regex.find(haystack).map(|m| Hit {
+                haystack,
+                start: m.start(),
+                end: m.end(),
+            }),
+            Engine::Own(cell) => self.own(cell).find(haystack).map(|m| Hit {
+                haystack,
+                start: m.start(),
+                end: m.end(),
+            }),
+        }
+    }
+
+    /// Every non-overlapping match, left to right.
+    #[must_use]
+    pub fn find_iter<'h>(&self, haystack: &'h str) -> std::vec::IntoIter<Hit<'h>> {
+        match &self.engine {
+            Engine::Lent(regex) => regex
+                .find_iter(haystack)
+                .map(|m| Hit {
+                    haystack,
+                    start: m.start(),
+                    end: m.end(),
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+            Engine::Own(cell) => self
+                .own(cell)
+                .find_iter(haystack)
+                .map(|m| Hit {
+                    haystack,
+                    start: m.start(),
+                    end: m.end(),
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+        }
+    }
+
+    /// `haystack` with every match replaced by the literal `with`.
+    #[must_use]
+    pub fn replace_all(&self, haystack: &str, with: &str) -> String {
+        let mut out = String::with_capacity(haystack.len());
+        let mut last = 0;
+        for hit in self.find_iter(haystack) {
+            out.push_str(&haystack[last..hit.start]);
+            out.push_str(with);
+            last = hit.end;
+        }
+        out.push_str(&haystack[last..]);
+        out
     }
 }
 
@@ -405,7 +551,7 @@ impl Grammar {
             let Some(row) = patterns.iter().find(|row| row.id == id) else {
                 return Err(Self::undeclared(id));
             };
-            Regex::new(&row.regex).map(Rule::compiled).map_err(|_| {
+            Rule::owned(&row.regex).map_err(|()| {
                 UsageError::raise(format!(
                     "ready: the `[[pattern]]` row `{id}` does not compile as a regular expression"
                 ))
@@ -429,7 +575,7 @@ impl Grammar {
             patterns
                 .get(id)
                 .cloned()
-                .map(Rule::compiled)
+                .map(Rule::lent)
                 .ok_or_else(|| Self::undeclared(id))
         })
     }
@@ -559,7 +705,7 @@ impl Grammar {
     /// and an exemption tested only on plain-text fixtures is dead code in
     /// production.
     fn strip_mentions(&self, text: &str) -> String {
-        self.mention_markup.replace_all(text, "").into_owned()
+        self.mention_markup.replace_all(text, "")
     }
 }
 
@@ -601,13 +747,13 @@ fn read_committed_patterns() -> Vec<crate::pattern::NamedPattern> {
 impl Grammar {
     /// The opener row: where a Ready block begins.
     #[must_use]
-    pub fn opener(&self) -> &Regex {
+    pub fn opener(&self) -> &Rule {
         &self.opener
     }
 
     /// The clause-label row: where a clause begins.
     #[must_use]
-    pub fn clause_label(&self) -> &Regex {
+    pub fn clause_label(&self) -> &Rule {
         &self.clause_label
     }
 
@@ -887,7 +1033,7 @@ fn emit_keys(grammar: &Grammar, label: &str, text: &str) -> String {
 }
 
 /// The 1-indexed line of the first match, or `None`.
-fn first_line(pattern: &Regex, lines: &[&str]) -> Option<usize> {
+fn first_line(pattern: &Rule, lines: &[&str]) -> Option<usize> {
     lines
         .iter()
         .position(|line| pattern.is_match(line))
@@ -1007,7 +1153,7 @@ pub fn lint(grammar: &Grammar, payload: &Payload, root: &Path) -> Result<Report>
     // back to the opener, which is what the shell's `line_of` does: a pointer
     // that names the block is still a pointer, where naming line 0 would read as
     // "the body as a whole" and mean something else.
-    let line_of = |pattern: &Regex| -> usize {
+    let line_of = |pattern: &Rule| -> usize {
         first_line(pattern, &block_lines).map_or(ready_start, |n| ready_start + n - 1)
     };
 
@@ -1165,7 +1311,7 @@ fn check_bump(
     grammar: &Grammar,
     root: &Path,
     block_lines: &[&str],
-    line_of: &dyn Fn(&Regex) -> usize,
+    line_of: &dyn Fn(&Rule) -> usize,
     report: &mut Report,
 ) -> Result<()> {
     let label = &grammar.bump_label;
@@ -1315,7 +1461,7 @@ fn check_bump(
 fn check_replay(
     grammar: &Grammar,
     block: &str,
-    line_of: &dyn Fn(&Regex) -> usize,
+    line_of: &dyn Fn(&Rule) -> usize,
     report: &mut Report,
 ) {
     if !grammar.gate_intro.is_match(block) || !grammar.deny_severity.is_match(block) {
@@ -2266,6 +2412,62 @@ mod issue_key_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod lint_tests {
+    /// The first corpus line on which `rule` and `regex` report different match
+    /// spans, or `None` when they agree everywhere.
+    fn divergence<'c>(
+        rule: &super::Rule,
+        regex: &regex::Regex,
+        corpus: &'c str,
+    ) -> Option<&'c str> {
+        corpus.lines().find(|line| {
+            let ours: Vec<(usize, usize)> =
+                rule.find_iter(line).map(|m| (m.start(), m.end())).collect();
+            let theirs: Vec<(usize, usize)> = regex
+                .find_iter(line)
+                .map(|m| (m.start(), m.end()))
+                .collect();
+            ours != theirs
+        })
+    }
+
+    /// CLOUD-3122: the Ready grammar's rows run on `meta::Regex` with the
+    /// prefilter and DFAs off. This decides that every committed `[[pattern]]`
+    /// row reports the same matches as `regex::Regex` does over the committed
+    /// config itself plus a refined body, line by line. Fails by: a planted
+    /// row whose two spellings differ — the comparison must see that.
+    #[test]
+    fn every_committed_row_matches_as_the_runtime_engine_does() {
+        let corpus = format!(
+            "{}\n**Refinement — Ready (a summary)**\n* **Commit / bump (§6).** `ci` → **no bump**.\n\
+             CLOUD-12 closes CLOUD-3; not breaking; deferred to CLOUD-9\n<issue id=\"x\">CLOUD-4</issue>\n",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../batten.toml"))
+        );
+        let rows = super::committed_patterns();
+        assert!(
+            rows.len() > 100,
+            "the committed table is read: {}",
+            rows.len()
+        );
+        for row in &rows {
+            let Ok(regex) = regex::Regex::new(&row.regex) else {
+                continue;
+            };
+            let rule = super::Rule::owned(&row.regex).expect("a row regex compiles builds");
+            assert_eq!(
+                divergence(&rule, &regex, &corpus),
+                None,
+                "{} diverges",
+                row.id
+            );
+        }
+        let planted = super::Rule::owned("(?i)ready").unwrap();
+        let runtime = regex::Regex::new("ready").unwrap();
+        assert!(
+            divergence(&planted, &runtime, &corpus).is_some(),
+            "a planted divergence is seen"
+        );
+    }
+
     use super::{
         Grammar, Payload, Report, adjudicate, below_minor_one, body_text, filled, lint,
         named_paths, owed_from, tokens_in, verdict_token, workspace_version,
@@ -2298,8 +2500,7 @@ mod lint_tests {
         // one bounded at three digits matches a prefix of a four-digit number,
         // and only the trailing-digit boundary refuses that prefix.
         let mut grammar = Grammar::committed();
-        grammar.key =
-            super::Rule::compiled(regex::Regex::new("TEST-[0-9]{1,3}").expect("compiles"));
+        grammar.key = super::Rule::lent(regex::Regex::new("TEST-[0-9]{1,3}").expect("compiles"));
         assert!(grammar.keys_in("TEST-1234").is_empty());
         assert_eq!(grammar.keys_in("TEST-123 done").len(), 1);
     }

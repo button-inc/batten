@@ -40961,8 +40961,8 @@ mod tests {
                 &self.store
             }
         }
-        let store =
-            std::env::temp_dir().join(format!("batten-claim-sibling-{}", std::process::id()));
+        let store = crate::claim::tests::scratch_base()
+            .join(format!("batten-claim-sibling-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&store);
         claim::stamp_session(&store).unwrap();
         // §6 reads the workspace version the bump is judged against.

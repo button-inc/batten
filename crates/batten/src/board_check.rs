@@ -1236,7 +1236,7 @@ impl Cites {
         &self,
         key: &str,
         block: &[&str],
-        clause: &Regex,
+        clause: &crate::ready::Rule,
         contents: &[String],
         lines: &mut BTreeSet<String>,
     ) {
@@ -1323,7 +1323,7 @@ impl Cites {
 /// block kept so a reader can see which clauses went stale, and a superseded
 /// clause carries no obligation. A body with no opener is not this gate's
 /// business — the refinement gate already reports it.
-fn live_block<'a>(opener: &Regex, body: &'a str) -> Option<Vec<&'a str>> {
+fn live_block<'a>(opener: &crate::ready::Rule, body: &'a str) -> Option<Vec<&'a str>> {
     let lines: Vec<&str> = body.lines().collect();
     let mut start = None;
     for (at, line) in lines.iter().enumerate() {

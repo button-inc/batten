@@ -1133,7 +1133,7 @@ pub fn adopt(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     #[cfg(test)]
     /// Fails by: readiness answered as a constant rather than by the one
@@ -1281,12 +1281,27 @@ mod tests {
         assert_eq!(parsed("CLOUD-1", None).created_at, None);
     }
 
-    /// A wiped receipts directory under `target/tmp`, per case.
+    /// A wiped receipts directory, per case, on tmpfs where the host has one:
+    /// the receipt writes are durable, and an fsync on a disk-backed temp dir
+    /// put these cases over the 10 ms trophy budget (CLOUD-3122).
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join("batten-claim-tests").join(name);
+        let dir = crate::claim::tests::scratch_base()
+            .join("batten-claim-tests")
+            .join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Where a claim case keeps its files: `/dev/shm` when it is a directory,
+    /// else the platform temp dir.
+    pub(crate) fn scratch_base() -> PathBuf {
+        let shm = Path::new("/dev/shm");
+        if shm.is_dir() {
+            shm.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        }
     }
 
     /// Mint through the real function, so these cases exercise the write the
