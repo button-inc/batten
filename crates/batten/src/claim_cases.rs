@@ -925,7 +925,11 @@ mod claim {
             .join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
+        std::fs::write(
+            dir.join("batten.toml"),
+            "version = 1\nmust_land_on = \"origin/main\"\n",
+        )
+        .unwrap();
         std::fs::write(
             dir.join("Cargo.toml"),
             "[workspace.package]\nversion = \"0.0.125\"\n",
@@ -1070,14 +1074,19 @@ mod claim {
             .join("checkout-base");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::gitwrite::init_on_main(&dir).unwrap();
-        std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
+        std::fs::write(
+            dir.join("batten.toml"),
+            "version = 1\nmust_land_on = \"origin/main\"\n",
+        )
+        .unwrap();
         let overrides = crate::Overrides::default();
         assert!(
             crate::claim_base(&dir, &dir, "claim check", &overrides).is_err(),
             "no origin/main resolves, so there is no base to record"
         );
-        let head = crate::gitwrite::index_commit(&dir).unwrap();
+        crate::gitwrite::commit_paths(&dir, &["batten.toml".to_owned()], "chore: the trunk")
+            .unwrap();
+        let head = crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
         crate::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).unwrap();
         let base = crate::claim_base(&dir, &dir, "claim check", &overrides).unwrap();
         assert_eq!(base, head);
