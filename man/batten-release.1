@@ -58,5 +58,8 @@ Dispatch a backfill workflow once per release tag, oldest first, waiting on each
 batten\-release\-previous(1)
 Print the nearest ancestor release tag before a release tag, under a glob; exit 2 when the tag is not a release under it
 .TP
+batten\-release\-render(1)
+Render install.sh from the committed install.lock, writing it only when a byte differs
+.TP
 batten\-release\-help(1)
 Print this message or the help of the given subcommand(s)

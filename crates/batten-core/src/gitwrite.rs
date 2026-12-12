@@ -1434,6 +1434,35 @@ fn settle(
             merged.push(path.clone());
         }
         paths.retain(|path| !merged.contains(path));
+
+        // A GENERATED PATH TAKES THE REPLAYED SIDE (CLOUD-2904), as
+        // `.gitattributes` declares it (`merge=generated`): its bytes are a
+        // generator's output, so no hand merge of them is right. The pick is
+        // provisional by construction — the caller regenerates the path in the
+        // replayed tree before anything verifies it, and refuses a declared
+        // path it holds no regenerate command for.
+        let generated = generated_paths(dir);
+        let mut taken = Vec::new();
+        for path in paths
+            .iter()
+            .filter(|path| generated.contains(*path) && !resolutions.contains_key(*path))
+        {
+            let replayed = blob_at(repo, trees[2], path).unwrap_or_default();
+            let blob = repo
+                .write_blob(replayed)
+                .map_err(|err| {
+                    anyhow::anyhow!("gitwrite: {path}'s replayed side will not write: {err}")
+                })?
+                .detach();
+            outcome
+                .tree
+                .upsert(path.as_str(), resolved_kind(repo, trees, path), blob)
+                .map_err(|err| {
+                    anyhow::anyhow!("gitwrite: {path}'s replayed side will not place: {err}")
+                })?;
+            taken.push(path.clone());
+        }
+        paths.retain(|path| !taken.contains(path));
         if paths.is_empty() {
             return Ok(Settled::Clean(Vec::new()));
         }
@@ -1489,6 +1518,19 @@ fn settle(
 /// Literal only: a pattern with a glob character is skipped rather than
 /// matched, so a union is never taken for a path the file did not name.
 fn union_paths(dir: &Path) -> std::collections::BTreeSet<String> {
+    attributed_paths(dir, "merge=union")
+}
+
+/// The literal paths the worktree's `.gitattributes` gives `merge=generated`
+/// (CLOUD-2904): a generator's output, regenerated after a replay rather than
+/// merged. Literal only, for [`union_paths`]'s reason.
+#[must_use]
+pub fn generated_paths(dir: &Path) -> std::collections::BTreeSet<String> {
+    attributed_paths(dir, "merge=generated")
+}
+
+/// The literal paths `.gitattributes` gives `attribute`; a glob is skipped.
+fn attributed_paths(dir: &Path, attribute: &str) -> std::collections::BTreeSet<String> {
     // stream: the repository's own attributes file, a handful of lines.
     let Ok(text) = crate::fsio::read_to_string(dir.join(".gitattributes")) else {
         return std::collections::BTreeSet::new();
@@ -1499,7 +1541,7 @@ fn union_paths(dir: &Path) -> std::collections::BTreeSet<String> {
             let mut words = line.split_whitespace();
             let pattern = words.next()?;
             let literal = !pattern.contains(['*', '?', '[', '!']);
-            (literal && words.any(|word| word == "merge=union")).then(|| pattern.to_owned())
+            (literal && words.any(|word| word == attribute)).then(|| pattern.to_owned())
         })
         .collect()
 }
@@ -2457,6 +2499,92 @@ pub fn clone_shared(source: &Path, dest: &Path) -> Result<()> {
         .detach();
     let empty = gix::ObjectId::empty_tree(repo.object_hash());
     checkout_between(&repo, empty, tree_of(&repo, head)?)
+}
+
+/// Commit the worktree's bytes of `paths` onto `reference` — only those that
+/// differ from its tree — as one commit titled `message` (CLOUD-2904): what a
+/// replay records once it has regenerated a generated path. `None`, with no
+/// ref moved, when every path already matches.
+///
+/// Each file is streamed into the odb rather than read whole, and the index
+/// is refreshed for the paths committed, so the tree reads clean after.
+///
+/// # Errors
+///
+/// A repository that will not open, a reference that will not resolve, a path
+/// that will not open, or an object, ref or index that will not write.
+pub fn commit_regenerated(
+    dir: &Path,
+    reference: &str,
+    paths: &[String],
+    message: &str,
+) -> Result<Option<String>> {
+    let repo = crate::git::open_for_write(dir)?;
+    let head = repo
+        .rev_parse_single(reference)
+        .map_err(|err| anyhow::anyhow!("gitwrite: {reference} will not resolve: {err}"))?
+        .detach();
+    let tree = tree_of(&repo, head)?;
+    let mut editor = repo
+        .edit_tree(tree)
+        .map_err(|err| anyhow::anyhow!("gitwrite: {reference}'s tree will not edit: {err}"))?;
+    let mut changed = Vec::new();
+    for path in paths {
+        let file = std::fs::File::open(dir.join(path))
+            .map_err(|err| anyhow::anyhow!("gitwrite: {path} will not open: {err}"))?;
+        let blob = repo
+            .write_blob_stream(file)
+            .map_err(|err| anyhow::anyhow!("gitwrite: {path} will not write: {err}"))?
+            .detach();
+        let existing = repo
+            .find_tree(tree)
+            .ok()
+            .and_then(|tree| tree.lookup_entry_by_path(path.as_str()).ok().flatten());
+        if existing
+            .as_ref()
+            .is_some_and(|entry| entry.object_id() == blob)
+        {
+            continue;
+        }
+        let kind = existing.map_or(gix::object::tree::EntryKind::Blob, |entry| {
+            entry.mode().kind()
+        });
+        editor
+            .upsert(path.as_str(), kind, blob)
+            .map_err(|err| anyhow::anyhow!("gitwrite: {path} will not place: {err}"))?;
+        changed.push(path.clone());
+    }
+    if changed.is_empty() {
+        return Ok(None);
+    }
+    let regenerated = editor
+        .write()
+        .map_err(|err| anyhow::anyhow!("gitwrite: the regenerated tree will not write: {err}"))?
+        .detach();
+    let committer = repo
+        .committer()
+        .ok_or_else(|| anyhow::anyhow!("gitwrite: this repository has no configured committer"))?
+        .map_err(|err| anyhow::anyhow!("gitwrite: the configured committer will not parse: {err}"))?
+        .to_owned()
+        .map_err(|err| {
+            anyhow::anyhow!("gitwrite: the configured committer will not parse: {err}")
+        })?;
+    let signature = stamped_in_utc(&committer);
+    let mut time = gix::date::parse::TimeBuf::default();
+    let mut again = gix::date::parse::TimeBuf::default();
+    let minted = repo
+        .commit_as(
+            signature.to_ref(&mut time),
+            signature.to_ref(&mut again),
+            reference,
+            message,
+            regenerated,
+            [head],
+        )
+        .map_err(|err| anyhow::anyhow!("gitwrite: the regenerated commit will not write: {err}"))?
+        .detach();
+    stage_paths(dir, &changed)?;
+    Ok(Some(minted.to_hex().to_string()))
 }
 
 /// `git add <paths>` for paths the index already tracks: each file's bytes are

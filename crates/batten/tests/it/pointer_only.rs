@@ -1113,6 +1113,9 @@ const MAY_ANSWER_COULD_NOT_LOOK: &[&str] = &[
     // CLOUD-2906: the corpus carries no tag, so `refs/tags/v0.0.1` names no
     // commit and the honest answer is could-not-look.
     "release previous",
+    // CLOUD-2904: the corpus commits no `install.lock`, so there is nothing to
+    // render from and the honest answer is could-not-look.
+    "release render",
 ];
 
 /// One entry per leaf verb of [`SURFACE`], asserted total by
@@ -3033,6 +3036,12 @@ const CENSUS: &[Verb] = &[
     Verb {
         path: "release previous",
         args: &["--tag", "v0.0.1", "--pattern", "v[0-9]*"],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
+    Verb {
+        path: "release render",
+        args: &[],
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },

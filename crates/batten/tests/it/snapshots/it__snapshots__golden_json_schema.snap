@@ -884,14 +884,6 @@ expression: stdout_of(&output)
               "takes_value": true,
               "positional": false,
               "help": "The revision this checkout is diffed against"
-            },
-            {
-              "name": "json",
-              "short": "J",
-              "long": "json",
-              "takes_value": false,
-              "positional": false,
-              "help": "Emit byte-stable JSON instead of pointer lines"
             }
           ],
           "subcommands": []
@@ -4795,6 +4787,15 @@ expression: stdout_of(&output)
               "help": "The release tag whose nearest ancestor release is printed"
             }
           ],
+          "subcommands": []
+        },
+        {
+          "path": "release render",
+          "id": "release.render",
+          "about": "Render install.sh from the committed install.lock, writing it only when a byte differs",
+          "effect": "write",
+          "data_channel": false,
+          "flags": [],
           "subcommands": []
         },
         {

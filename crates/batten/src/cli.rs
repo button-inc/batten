@@ -2532,6 +2532,11 @@ pub enum ReleaseCommand {
         /// before the version is parsed.
         pattern: String,
     },
+    /// Render `install.sh` from the committed `install.lock`, offline: the
+    /// regenerate command `[land.generated]` declares for it.
+    ///
+    /// APPENDED LAST, for the reason every enum here records.
+    Render,
 }
 
 /// The `ci` sub-verbs.
@@ -3183,6 +3188,7 @@ fn release_of(matches: &ArgMatches) -> Option<ReleaseCommand> {
             tag: matches.get_one::<String>("tag")?.clone(),
             pattern: matches.get_one::<String>("pattern")?.clone(),
         }),
+        ("render", _) => Some(ReleaseCommand::Render),
         _ => None,
     }
 }

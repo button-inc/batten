@@ -1270,6 +1270,14 @@ pub struct Land {
     /// `$LAND_VERIFY_RECEIPT`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<String>,
+    /// Generated paths and the argv that regenerates each (CLOUD-2904): a path
+    /// `.gitattributes` marks `merge=generated` is never merged by hand. A
+    /// replay that conflicts on it takes the replayed side, then runs this
+    /// command in the replayed tree and commits the path only when a byte
+    /// differs, before the lap verifies. A `merge=generated` path with no row
+    /// here refuses the replay, naming the path.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub generated: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// The `[receipt]` table: which receipts a head must carry to be called verified.

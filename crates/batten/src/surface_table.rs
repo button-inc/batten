@@ -4451,6 +4451,17 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Read,
         flags: &[PREVIOUS_TAG, PREVIOUS_PATTERN],
     },
+    // The offline half of `bake` (CLOUD-2904): `install.sh` re-rendered from the
+    // committed `install.lock`, the command a replay regenerates it with.
+    CommandDecl {
+        path: "release render",
+        id: "release.render",
+        about: "Render install.sh from the committed install.lock, writing it only when a byte differs",
+        data_channel: false,
+        exits: EXITS_STANDARD,
+        effect: Effect::Write,
+        flags: &[],
+    },
     CommandDecl {
         path: "config",
         id: "config",

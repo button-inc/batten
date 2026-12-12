@@ -399,20 +399,27 @@ pub fn replay_onto(
     resolutions: &[String],
 ) -> Result<Replay> {
     let from = pre_replay_head(root, branch);
+    let generated = generated_commands(root)?;
     // IN A LAP WORKTREE THE REPLAY MOVES ONLY ITS DETACHED `HEAD` (CLOUD-2971):
     // the worktree shares every ref with the checkout, so rebasing the branch
     // there would move the agent's branch under it.
-    let outcome = if resolutions.is_empty() && crate::lap_tree::is_lap_tree(root) {
+    let detached = resolutions.is_empty() && crate::lap_tree::is_lap_tree(root);
+    let reference = if detached {
+        String::from("HEAD")
+    } else {
+        format!("refs/heads/{branch}")
+    };
+    let outcome = if detached {
         gitwrite::replay_detached(root, "HEAD", tracking, tracking)
     } else {
-        gitwrite::rebase_resolving(root, &format!("refs/heads/{branch}"), tracking, resolutions)
+        gitwrite::rebase_resolving(root, &reference, tracking, resolutions)
     }
     .with_context(|| format!("land: replay {branch} onto {tracking}"))?;
     let replayed = match outcome {
         Rebase::Conflicted { commit, paths } => Replay::Conflicted { commit, paths },
         Rebase::Current => Replay::Current,
         Rebase::Replayed { head, commits } => Replay::Replayed {
-            head,
+            head: regenerate(root, &reference, &generated)?.unwrap_or(head),
             commits,
             from,
         },
@@ -424,6 +431,92 @@ pub fn replay_onto(
     // refusing — which only works if the resolution writes a line of its own.
     record(root, branch, &replayed)?;
     Ok(replayed)
+}
+
+/// Each generated path and the argv that regenerates it (CLOUD-2904): every
+/// path `.gitattributes` marks `merge=generated`, with its `[land.generated]`
+/// row. Empty when no path is marked.
+///
+/// # Errors
+///
+/// A [`UsageError`] naming each marked path with no declared command: a replay
+/// would take its replayed side and nothing would ever regenerate it. A present
+/// `batten.toml` that will not load.
+pub fn generated_commands(root: &Path) -> Result<Vec<(String, Vec<String>)>> {
+    let marked = gitwrite::generated_paths(root);
+    if marked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let site = crate::config::authority_site(root, None);
+    let declared = if site.path.is_file() {
+        crate::config::load_site(&site)?
+            .0
+            .land()
+            .as_ref()
+            .map_or_else(std::collections::BTreeMap::new, |land| {
+                land.generated.clone()
+            })
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let missing: Vec<&str> = marked
+        .iter()
+        .filter(|path| declared.get(*path).is_none_or(Vec::is_empty))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(crate::error::UsageError::raise(format!(
+            "land: generated paths with no regenerate command: {} — `.gitattributes` marks \
+             each `merge=generated`, and `[land.generated]` declares none for it",
+            missing.join(", ")
+        )));
+    }
+    Ok(marked
+        .into_iter()
+        .filter_map(|path| declared.get(&path).cloned().map(|argv| (path, argv)))
+        .collect())
+}
+
+/// Regenerate each generated path in the replayed tree and commit the ones whose
+/// bytes changed onto `reference` (CLOUD-2904), before anything verifies the
+/// head. The new head, or `None` when nothing changed.
+///
+/// # Errors
+///
+/// A command that will not spawn or exits non-zero, named by its path, or a
+/// commit that will not write.
+pub fn regenerate(
+    root: &Path,
+    reference: &str,
+    generated: &[(String, Vec<String>)],
+) -> Result<Option<String>> {
+    if generated.is_empty() {
+        return Ok(None);
+    }
+    // THE REPLAYED TREE IS THE CHILD'S DIRECTORY, published as a lap's tree is:
+    // `exec` runs a child there and in no other, so the replayed generator
+    // renders the replayed inputs, never the checkout's.
+    let tree = [(
+        String::from(crate::lap_tree::TREE_VAR),
+        root.display().to_string(),
+    )];
+    for (path, argv) in generated {
+        let code = crate::exec::run_in_env(root, argv, &tree)
+            .with_context(|| format!("land: regenerate {path}"))?;
+        if code != crate::exit::ExitCode::Success {
+            return Err(crate::error::UsageError::raise(format!(
+                "land: regenerate {path}: its command exited {code:?}"
+            )));
+        }
+    }
+    let paths: Vec<String> = generated.iter().map(|(path, _)| path.clone()).collect();
+    gitwrite::commit_regenerated(
+        root,
+        reference,
+        &paths,
+        &format!("chore: regenerate {}", paths.join(", ")),
+    )
+    .context("land: commit the regenerated paths")
 }
 
 /// [`replay`], and on a conflict a candidate per conflicted path (CLOUD-1956).

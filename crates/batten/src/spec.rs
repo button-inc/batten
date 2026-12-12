@@ -1380,6 +1380,8 @@ mod tests {
             "release path".to_owned(),
             "release pin".to_owned(),
             "release previous".to_owned(),
+            // `render` rewrites `install.sh` from the committed lock (CLOUD-2904).
+            "release render".to_owned(),
             "release settings".to_owned(),
             // The checksum manifest (CLOUD-843, retiring `checksums`): a forge
             // read and a file write, off the allowlist.

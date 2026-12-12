@@ -1315,6 +1315,9 @@ _batten() {
             batten__subcmd__help__subcmd__release,previous)
                 cmd="batten__subcmd__help__subcmd__release__subcmd__previous"
                 ;;
+            batten__subcmd__help__subcmd__release,render)
+                cmd="batten__subcmd__help__subcmd__release__subcmd__render"
+                ;;
             batten__subcmd__help__subcmd__release,settings)
                 cmd="batten__subcmd__help__subcmd__release__subcmd__settings"
                 ;;
@@ -2179,6 +2182,9 @@ _batten() {
             batten__subcmd__release,previous)
                 cmd="batten__subcmd__release__subcmd__previous"
                 ;;
+            batten__subcmd__release,render)
+                cmd="batten__subcmd__release__subcmd__render"
+                ;;
             batten__subcmd__release,settings)
                 cmd="batten__subcmd__release__subcmd__settings"
                 ;;
@@ -2226,6 +2232,9 @@ _batten() {
                 ;;
             batten__subcmd__release__subcmd__help,previous)
                 cmd="batten__subcmd__release__subcmd__help__subcmd__previous"
+                ;;
+            batten__subcmd__release__subcmd__help,render)
+                cmd="batten__subcmd__release__subcmd__help__subcmd__render"
                 ;;
             batten__subcmd__release__subcmd__help,settings)
                 cmd="batten__subcmd__release__subcmd__help__subcmd__settings"
@@ -9298,7 +9307,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__release)
-            opts="install sums verify path discard in-flight land-state bump-unusable guard cut bake pin settings backfill previous"
+            opts="install sums verify path discard in-flight land-state bump-unusable guard cut bake pin settings backfill previous render"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -9466,6 +9475,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__release__subcmd__previous)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__help__subcmd__release__subcmd__render)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -15944,7 +15967,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__release)
-            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help install sums verify path discard in-flight land-state bump-unusable guard cut bake pin settings backfill previous help"
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help install sums verify path discard in-flight land-state bump-unusable guard cut bake pin settings backfill previous render help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -16214,7 +16237,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__release__subcmd__help)
-            opts="install sums verify path discard in-flight land-state bump-unusable guard cut bake pin settings backfill previous help"
+            opts="install sums verify path discard in-flight land-state bump-unusable guard cut bake pin settings backfill previous render help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -16396,6 +16419,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__release__subcmd__help__subcmd__previous)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__release__subcmd__help__subcmd__render)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -16632,6 +16669,36 @@ _batten() {
                     COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
+                --strictness)
+                    COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
+                    return 0
+                    ;;
+                --config-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-in)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-level)
+                    COMPREPLY=($(compgen -W "silent quiet normal verbose debug trace" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__release__subcmd__render)
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
                 --strictness)
                     COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
                     return 0
