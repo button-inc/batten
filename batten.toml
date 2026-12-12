@@ -19469,7 +19469,16 @@ inputs = [
   "rust-toolchain",
   "rust-toolchain.toml",
 ]
-tools = [["batten", "step", "at-commit"], ["cargo", "clippy", "--version"], ["rustc", "-vV"]]
+# THE CONFIG READ IS DECLARED AS ONE (CLOUD-2904): `crates/batten/build.rs`
+# reads the `[[pattern]]` table from `batten.toml` whenever the crate rebuilds,
+# and a config read is declared by a `step config` line, never by `inputs`
+# alone (`step_receipt::a_row_that_reads_the_config_undeclared_fails_its_trace_lint`).
+tools = [
+  ["batten", "step", "at-commit"],
+  ["batten", "step", "config", "--", "pattern"],
+  ["cargo", "clippy", "--version"],
+  ["rustc", "-vV"],
+]
 
 # THE FIRST PER-PACKAGE ROW (CLOUD-2789). `batten-facts` reaches nothing in
 # `batten`, so its lint verdict depends on its own sources and `batten-fsio`'s,
@@ -20184,7 +20193,7 @@ run = [
   "mise",
   "run",
   "dist",
-  "${DIST_HOST}",
+  "${DIST_HOST:-${BATTEN_HOST}}",
   "--build-tool",
   "cargo-dist",
 ]
@@ -20323,9 +20332,9 @@ run = [
   "batten",
   "sbom",
   "--binary",
-  "${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/${DIST_BINARY:-batten}",
+  "${CARGO_TARGET_DIR:-target}/${DIST_HOST:-${BATTEN_HOST}}/dist/${DIST_BINARY:-batten}",
   "--target",
-  "${DIST_HOST}",
+  "${DIST_HOST:-${BATTEN_HOST}}",
 ]
 inputs = [
   ".batten",
