@@ -16001,6 +16001,17 @@ pub fn dependency_index(
     Ok(index)
 }
 
+/// `compute`'s census of a format's records, digests and parts, kept in the
+/// machine-wide store under `inputs`, every input the census reads
+/// serialized: a census over a tree and format another process judged is
+/// read back whole, its parts included, so its dump names what it named.
+pub fn census_kept<T: serde::Serialize + serde::de::DeserializeOwned>(
+    inputs: &[u8],
+    compute: impl FnOnce() -> T,
+) -> T {
+    derived(shared_store(), "census", inputs, compute)
+}
+
 /// This process's handle on the machine-wide store ([`Derived::shared`]),
 /// opened once: what is derived from this module's code alone.
 fn shared_store() -> Option<&'static Derived> {
@@ -16170,7 +16181,7 @@ pub fn tree_ids_digest(resources: &std::collections::BTreeMap<String, String>) -
 /// component that moved (#1276, 10 Dec: a census that said only "12547 tested
 /// digest moved" took a frozen store, two scratch trees and two probes to
 /// attribute). Collected only inside [`collecting_parts`].
-pub type Parts = Vec<(&'static str, String)>;
+pub type Parts = Vec<(String, String)>;
 
 thread_local! {
     static PART_LOG: std::cell::RefCell<Option<std::collections::BTreeMap<Case, Parts>>> =
@@ -16193,10 +16204,10 @@ pub fn collecting_parts<T>(
 fn note_part(case: &Case, name: &'static str, hasher: &blake3::Hasher) {
     PART_LOG.with(|parts| {
         if let Some(parts) = parts.borrow_mut().as_mut() {
-            parts
-                .entry(case.clone())
-                .or_default()
-                .push((name, hasher.clone().finalize().to_hex().to_string()));
+            parts.entry(case.clone()).or_default().push((
+                name.to_owned(),
+                hasher.clone().finalize().to_hex().to_string(),
+            ));
         }
     });
 }
@@ -16228,7 +16239,7 @@ pub fn first_moved_part(recorded: &str, now: &Parts) -> Option<String> {
     for (at, (name, prefix)) in now.iter().enumerate() {
         match recorded.get(at) {
             Some((was, held)) if was == name && held == prefix => {}
-            _ => return Some((*name).to_owned()),
+            _ => return Some(name.clone()),
         }
     }
     (recorded.len() != now.len()).then(|| String::from("count"))
