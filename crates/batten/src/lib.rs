@@ -39883,6 +39883,33 @@ mod tests {
         );
     }
 
+    /// Fails by: a stalled gate answered as a verdict about the tree (any code
+    /// but `3`), not marked stalled so the landing laps instead of stopping, or
+    /// its line not saying why (CLOUD-2369). The exit half of
+    /// `land::a_verify_that_never_advances_stops_itself`, in process
+    /// (CLOUD-2904).
+    #[test]
+    fn a_stalled_gate_answers_exit_three_and_says_so() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let (code, stalled) = super::answer_the_gate(
+            crate::land::Verified::Stalled {
+                sha: String::from("abc"),
+                beats: 2,
+            },
+            None,
+            None,
+            None,
+            &mut out,
+            &mut err,
+        )
+        .expect("an answer");
+        assert_eq!(code, ExitCode::Internal);
+        assert!(stalled, "the landing reads it as a stall and stops");
+        let said = String::from_utf8(out).expect("utf-8");
+        assert!(said.contains("verify stalled"), "the stop says why: {said}");
+        assert!(said.contains("in 2 beats"), "and how long: {said}");
+    }
+
     /// Fails by: `stall_progress` reading anything but the registered task's
     /// own phase, so a gate that reports a new step reads as standing still,
     /// or one that wedged reads as moving (CLOUD-2369). The registry half of
