@@ -423,7 +423,11 @@ const RENOVATE: &str = r#"{
 "#;
 
 fn sound(name: &str) -> PathBuf {
-    let root = common::scratch_repo(&format!("ci-parity-{name}"));
+    // A REPOSITORY WRITTEN IN PROCESS (CLOUD-2904): the row discovers the
+    // fixture as a repository and reads nothing else of git, so the five-file
+    // layout `GixRepo::init` writes stands in for a copied template.
+    let root = common::scratch(&format!("ci-parity-{name}"));
+    common::GixRepo::init(&root);
     common::write(&root, ".github/workflows/ci.yml", WORKFLOW);
     common::write(&root, ".github/workflows/land.yml", LANDER);
     common::write(&root, "mise.toml", MANIFEST);
