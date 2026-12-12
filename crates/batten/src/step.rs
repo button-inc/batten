@@ -5636,11 +5636,11 @@ fn undeclared(
             .any(|spec| crate::git::pathspec_matches(spec, relative) || ancestor_of(relative, spec))
     };
     let mut out = std::collections::BTreeSet::new();
+    let canonical_root = root.canonicalize().ok();
     for (path, access) in touched {
-        let Ok(relative) = path.strip_prefix(root) else {
+        let Some(relative) = relative_read(root, canonical_root.as_deref(), path) else {
             continue;
         };
-        let relative = relative.to_string_lossy().replace('\\', "/");
         if relative.is_empty() || relative == ".git" || relative.starts_with(".git/") {
             continue;
         }
@@ -5678,6 +5678,39 @@ fn undeclared(
             !ancestors.into_iter().any(&mut *ignored)
         })
         .collect()
+}
+
+/// `path` relative to `root`, by its canonical spelling (CLOUD-2904): `.` and
+/// `..` folded by name, then, where that leaves it outside `root`, through
+/// the symlinks both resolve to. `None` for a path outside the worktree. A
+/// read matches the declaration by what it reached, never by how it was
+/// spelled: `build.rs` reading `crates/batten/../../batten.toml` read the
+/// declared `batten.toml`, and a read through a link to the root is a read of
+/// the root.
+fn relative_read(root: &Path, canonical_root: Option<&Path>, path: &Path) -> Option<String> {
+    let mut folded = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    let relative = folded
+        .strip_prefix(root)
+        .map(Path::to_path_buf)
+        .or_else(|_| {
+            let canonical = path.canonicalize().map_err(|_| ())?;
+            canonical
+                .strip_prefix(canonical_root.ok_or(())?)
+                .map(Path::to_path_buf)
+                .map_err(|_| ())
+        });
+    relative
+        .ok()
+        .map(|relative| relative.to_string_lossy().replace('\\', "/"))
 }
 
 /// Whether `dir` is an ancestor directory of what `spec` selects: the literal
@@ -6876,6 +6909,46 @@ mod tests {
             undeclared(root, &[], &[], false, &[], &probe, &mut { none }),
             vec![CONFIG_FILE.to_owned()]
         );
+    }
+
+    // Fails by: a declared input refused because of the spelling it was read
+    // through (CLOUD-2904: `build.rs` read `crates/batten/../../batten.toml`,
+    // and `lint:clippy` was refused for a file its row declares), whether that
+    // spelling is a `..` segment or a symlink to the root; or a row that
+    // declares no read of the config let read it.
+    #[test]
+    fn a_declared_input_read_through_any_spelling_is_declared() {
+        use crate::mutate::trace::Access;
+        let root = crate::scratch::scratch("step-undeclared-spelling");
+        std::fs::create_dir_all(root.join("src")).expect("a source dir");
+        std::fs::write(root.join("src/a.rs"), "").expect("an input");
+        std::fs::write(root.join(CONFIG_FILE), "").expect("the config");
+        let alias = root.with_extension("alias");
+        let _ = std::fs::remove_file(&alias);
+        std::os::unix::fs::symlink(&root, &alias).expect("a symlink to the root");
+        let inputs = ["src/a.rs".to_owned()];
+        let touched = [
+            (root.join("crates/x/../../src/a.rs"), Access::Read),
+            (alias.join("src/a.rs"), Access::Read),
+            (root.join("crates/x/../..").join(CONFIG_FILE), Access::Read),
+            (alias.join(CONFIG_FILE), Access::Read),
+        ];
+        // Declared: the input by its inputs, the config by a `step config` line.
+        let found = undeclared(&root, &inputs, &[], true, &[], &touched, &mut |_| false);
+        assert!(found.is_empty(), "{found:?}");
+        // Neither declared: both found, whatever spelling reached them.
+        let found = undeclared(&root, &[], &[], false, &[], &touched, &mut |_| false);
+        assert_eq!(
+            found,
+            ["batten.toml", "src/a.rs"].map(String::from).to_vec()
+        );
+        // The config read wants its `step config` line; `inputs` alone is not one.
+        let with_config = ["src/a.rs".to_owned(), CONFIG_FILE.to_owned()];
+        let found = undeclared(&root, &with_config, &[], false, &[], &touched, &mut |_| {
+            false
+        });
+        assert_eq!(found, ["batten.toml"].map(String::from).to_vec());
+        let _ = std::fs::remove_file(&alias);
     }
 
     // Fails by: a lap worktree's stage refused for its mise shim re-reading
