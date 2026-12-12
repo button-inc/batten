@@ -937,6 +937,33 @@ fn scoped_fixture() -> Option<std::path::PathBuf> {
     SCOPED.with(|scoped| scoped.borrow().clone())
 }
 
+/// This thread's fixture scope, for a caller about to hand work to threads it
+/// spawns (CLOUD-3129). `None` wherever no [`with_fixture`] is in force, which
+/// is every production call.
+#[must_use]
+pub fn scope() -> Option<std::path::PathBuf> {
+    scoped_fixture()
+}
+
+/// Run `body` on this thread under `scope`, as [`scope`] read it on the thread
+/// that spawned this one: a worker answers from the fixture its caller was
+/// answering from, as `BATTEN_REST_FIXTURE` reached every thread of a spawned
+/// binary. A `None` scope runs `body` unchanged.
+pub fn in_scope<T>(scope: Option<std::path::PathBuf>, body: impl FnOnce() -> T) -> T {
+    let Some(dir) = scope else {
+        return body();
+    };
+    /// Puts the scope it replaced back when dropped.
+    struct Restore(Option<std::path::PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED.with(|scoped| scoped.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(dir))));
+    body()
+}
+
 /// One GET of `path` answered from the fixture directory `dir`, as [`get`]
 /// answers it when `BATTEN_REST_FIXTURE` names `dir` — for a library caller
 /// that cannot set the environment (this crate forbids the `unsafe` that

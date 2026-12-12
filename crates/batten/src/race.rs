@@ -298,7 +298,8 @@ pub fn authored_log(dir: &std::path::Path, base: &str) -> String {
 
 /// [`authored_log`] over the published-as value read from the environment, so
 /// a case can drive both arms without setting a variable.
-fn authored_log_from(dir: &std::path::Path, base: &str, published: Option<String>) -> String {
+#[doc(hidden)]
+pub fn authored_log_from(dir: &std::path::Path, base: &str, published: Option<String>) -> String {
     let speculated = published.filter(|value| !value.trim().is_empty());
     if let Some(spec_base) = speculated {
         // ANCESTOR OF HEAD, spelled as "the merge base with HEAD is the base
@@ -731,24 +732,31 @@ pub fn with_logs(
     // reads a competitor as claiming nothing after a successful round trip, and
     // recovering pretends the arm was considered. A channel has no such axis.
     let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<Commit>)>();
+    // THE CALLER'S FORGE FIXTURE, CARRIED (CLOUD-3129): an in-process caller
+    // scopes it to its own thread, and a worker would otherwise answer from
+    // none. `None` in production, where nothing scopes one.
+    let answering = crate::rest::scope();
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..FETCH_WIDTH.min(eligible.len()))
             .map(|_| {
                 let (next, eligible, fetch) = (&next, &eligible, &fetch);
                 let tx = tx.clone();
+                let answering = answering.clone();
                 scope.spawn(move || {
-                    loop {
-                        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&(slot, number)) = eligible.get(at) else {
-                            return;
-                        };
-                        // A `None` IS NOT SENT, so it never counts as an
-                        // answer and the fill comes back incomplete. That is
-                        // the whole of how a failed read reaches the caller.
-                        if let Some(log) = fetch(number) {
-                            drop(tx.send((slot, log)));
+                    crate::rest::in_scope(answering, || {
+                        loop {
+                            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&(slot, number)) = eligible.get(at) else {
+                                return;
+                            };
+                            // A `None` IS NOT SENT, so it never counts as an
+                            // answer and the fill comes back incomplete. That is
+                            // the whole of how a failed read reaches the caller.
+                            if let Some(log) = fetch(number) {
+                                drop(tx.send((slot, log)));
+                            }
                         }
-                    }
+                    })
                 })
             })
             .collect();
