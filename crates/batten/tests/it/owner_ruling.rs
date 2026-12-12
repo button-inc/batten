@@ -49,7 +49,18 @@ fn repo_over(name: &str, whole: bool) -> PathBuf {
     let rows = if whole {
         common::committed_config()
     } else {
-        common::committed_rows(&[("rule", "id", RULE), ("rule", "id", "call answer unknown")])
+        // The `issue-read` mint too, and the `[[pattern]]` table it grades
+        // with: a case reads the row before it edits it, and the ruling is
+        // judged against what that read minted.
+        format!(
+            "{}{}",
+            common::committed_rows(&[
+                ("rule", "id", RULE),
+                ("rule", "id", "call answer unknown"),
+                ("mint", "name", "issue-read"),
+            ]),
+            common::declared_patterns()
+        )
     };
     let mut staged = Fixture::new(name)
         .config(&rows)
