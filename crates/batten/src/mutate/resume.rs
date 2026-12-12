@@ -863,20 +863,32 @@ fn select(
     let (held, mut census) = held_census(root, resources, &env)?;
     let expected = expectations(&held, whole_tree);
     census.held -= held.len() - expected.len();
-    let mut skip = Vec::new();
     for ((name, binary), key) in &expected {
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
-        // HELD BEFORE THE RUN (CLOUD-2904, promise 2): a case whose pass is
-        // already receipted under its dependency key is tallied a hit here
-        // and filtered out of the run, never started to be replayed.
+    }
+    census.skip = receipted(state, &expected)?;
+    Ok(census)
+}
+
+/// Of `expected`, every case whose pass is already receipted under its
+/// dependency key, each tallied a [`HIT`] under `state`.
+///
+/// HELD BEFORE THE RUN (CLOUD-2904, promise 2): such a case is filtered out
+/// of the run ([`held_filter`]), never started to be replayed by the wrapper.
+///
+/// # Errors
+///
+/// A hit tally cannot be written.
+fn receipted(state: &Path, expected: &HeldCases) -> Result<Vec<(String, String)>> {
+    let mut skip = Vec::new();
+    for ((name, binary), key) in expected {
         if held_took(state, key).is_some() {
             std::fs::create_dir_all(state.join(HIT))?;
             crate::durable::replace(state.join(HIT).join(expect_name(name, binary)), "")?;
             skip.push((name.clone(), binary.clone()));
         }
     }
-    census.skip = skip;
-    Ok(census)
+    Ok(skip)
 }
 
 /// The pass keys a journaled run expects: `held` without every case the row
@@ -3315,6 +3327,39 @@ mod tests {
             super::held_filter(&own, "ci", &skip).as_deref(),
             Some(r"(kind(test)) - ((binary_id(=batten::it) & test(=a::b(c\))))")
         );
+    }
+
+    /// Fails by: a crash rerun starting a case whose pass is already
+    /// receipted (CLOUD-2904, promise 2), counted: of three expected cases
+    /// with two receipted, two are held, one runs, and the hits tally two.
+    #[test]
+    fn a_crash_rerun_starts_only_the_unreceipted_cases() {
+        let dir = std::env::temp_dir().join(format!("crash-rerun-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = Dir(dir);
+        let expected: super::HeldCases = [("a", "k1"), ("b", "k2"), ("c", "k3")]
+            .into_iter()
+            .map(|(name, key)| ((name.to_owned(), String::from("bin")), key.to_owned()))
+            .collect();
+        super::put_pass_took(state.path(), "k1", b"10").unwrap();
+        super::put_pass_took(state.path(), "k3", b"10").unwrap();
+        let held = super::receipted(state.path(), &expected).unwrap();
+        let run = expected.len() - held.len();
+        let hits = std::fs::read_dir(state.path().join(super::HIT))
+            .unwrap()
+            .count();
+        assert_eq!((held.len(), run, hits), (2, 1, 2), "held, run, hits");
+        let _ = std::fs::remove_dir_all(state.path());
+    }
+
+    /// A scratch directory, by path.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
     }
 
     /// Fails by: a lap worktree and the owner checkout, which share one run
