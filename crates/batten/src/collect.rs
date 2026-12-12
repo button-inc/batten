@@ -797,22 +797,148 @@ fn identity(path: &Path) -> Option<Kept> {
 
 /// One cargo unit: its fingerprint directory, the artifacts that carry its hash,
 /// and when it was last used.
-#[derive(Debug)]
-struct Unit {
-    tree: PathBuf,
-    profile: PathBuf,
-    fingerprint: PathBuf,
-    artifacts: Vec<PathBuf>,
-    last_use: SystemTime,
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct Unit {
+    /// The build tree the unit is under.
+    pub tree: PathBuf,
+    /// Its profile, whose newest unit ranks it ([`plan_collect`]).
+    pub profile: PathBuf,
+    /// Its fingerprint, removed first.
+    pub fingerprint: PathBuf,
+    /// Its artifacts.
+    pub artifacts: Vec<PathBuf>,
+    /// When it was last used.
+    pub last_use: SystemTime,
     /// A scratch entry or the staged copy, taken whole: a live run reads it
     /// with no build lock held.
-    whole: bool,
+    pub whole: bool,
     /// A test suite's scratch fixture, whose writer is a test binary rather
     /// than a build: judged live by [`Request::fixtures_since`].
-    fixture: bool,
+    pub fixture: bool,
     /// A unit its profile's current build graph still references
     /// ([`crate::prune::live_units`]): never collected, however old (CLOUD-2789).
-    in_graph: bool,
+    pub in_graph: bool,
+    /// Whether a run may read it with no lock held ([`read_by_a_run`]): set by
+    /// the scan, so the plan reads it as data.
+    pub read: bool,
+    /// Whether an artifact is one the caller keeps ([`is_kept`]): set by the
+    /// scan, so the plan reads it as data.
+    pub kept: bool,
+}
+
+/// What [`plan_collect`] decides for one unit it lists.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// In its profile's current build graph: passed over, and below the
+    /// minimum reconsidered.
+    Graph,
+    /// Used inside the live window and read by a run with no lock: skipped.
+    Warm,
+    /// An artifact the caller keeps: skipped.
+    Kept,
+    /// Taken, if its profile's lock can be claimed.
+    Take,
+}
+
+/// One unit in the order a pass attempts it, with its verdict.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attempt {
+    /// The unit's index in the listing.
+    pub unit: usize,
+    /// What the plan decided for it.
+    pub verdict: Verdict,
+    /// Whether it was used inside its live window.
+    pub warm: bool,
+}
+
+/// [`plan_collect`]'s answer: the attempts in order, then the graph units a
+/// pass below the minimum takes after them.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// Every unit, ranked.
+    pub first: Vec<Attempt>,
+    /// The graph units a pass below `min_free_mb` reaches, in the same order.
+    pub below_min: Vec<Attempt>,
+}
+
+/// The collect pass's decision over a listing, PURE (CLOUD-2904): `pass_of`
+/// scans the trees once, then applies this plan. Applying it claims each
+/// unit's lock, stops at the need or the deadline, and removes. A case asserts
+/// the plan over a listing.
+///
+/// THE ORDER is [`ranked`]'s: every unit of the least recently built profile
+/// before the next, oldest first within one, and each scratch unit by its own
+/// time. `live_since` and `fixtures_since` are the live windows
+/// ([`Request::live_since`]): the process table read as data, never stubbed.
+/// `foreign` holds the trees of other worktrees, whose warm graph yields below
+/// the minimum.
+#[doc(hidden)]
+#[must_use]
+pub fn plan_collect(
+    units: &[Unit],
+    live_since: Option<SystemTime>,
+    fixtures_since: Option<SystemTime>,
+    below_min: bool,
+    foreign: &[PathBuf],
+) -> Plan {
+    let warm = |unit: &Unit| {
+        if unit.fixture {
+            fixtures_since
+        } else {
+            live_since
+        }
+        .is_some_and(|since| unit.last_use >= since)
+    };
+    let taken = |index: usize, unit: &Unit| Attempt {
+        unit: index,
+        warm: warm(unit),
+        verdict: if warm(unit) && unit.read {
+            Verdict::Warm
+        } else if unit.kept {
+            Verdict::Kept
+        } else {
+            Verdict::Take
+        },
+    };
+    let order = ranked(units);
+    let first: Vec<Attempt> = order
+        .iter()
+        .map(|&index| {
+            let unit = &units[index];
+            if unit.in_graph {
+                Attempt {
+                    unit: index,
+                    verdict: Verdict::Graph,
+                    warm: warm(unit),
+                }
+            } else {
+                taken(index, unit)
+            }
+        })
+        .collect();
+    let below_min = if below_min {
+        order
+            .iter()
+            .filter(|&&index| units[index].in_graph)
+            .filter(|&&index| {
+                let unit = &units[index];
+                // A FOREIGN TREE'S WARM GRAPH YIELDS (#1276, 11 Dec); this
+                // pass's own stays warm.
+                let foreign = foreign
+                    .iter()
+                    .any(|tree| unit.tree.starts_with(tree) || tree.starts_with(&unit.tree));
+                foreign || !warm(unit)
+            })
+            .map(|&index| taken(index, &units[index]))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Plan { first, below_min }
 }
 
 /// Every unit under `tree`, at any depth: every `.fingerprint` directory, nested
@@ -874,6 +1000,8 @@ fn units_in(tree: &Path, fingerprints: Vec<PathBuf>, wholes: &[PathBuf]) -> Vec<
                 fingerprint,
                 whole: false,
                 fixture: false,
+                read: false,
+                kept: false,
             });
         }
     }
@@ -905,6 +1033,8 @@ fn caches_in(tree: &Path, profile: &Path) -> Vec<Unit> {
             artifacts: Vec::new(),
             whole: false,
             fixture: false,
+            read: false,
+            kept: false,
             in_graph: false,
         })
         .collect()
@@ -985,6 +1115,8 @@ fn whole_units(tree: &Path, wholes: &[PathBuf]) -> Vec<Unit> {
                 artifacts: Vec::new(),
                 whole: true,
                 fixture: false,
+                read: false,
+                kept: false,
                 in_graph: false,
             });
             continue;
@@ -1006,6 +1138,8 @@ fn whole_units(tree: &Path, wholes: &[PathBuf]) -> Vec<Unit> {
                     artifacts: Vec::new(),
                     whole: true,
                     fixture: true,
+                    read: false,
+                    kept: false,
                     in_graph: false,
                 }),
         );
@@ -1073,6 +1207,8 @@ fn mutant_copies(dir: &Path, halt: Halt<'_>) -> Vec<Unit> {
             artifacts: Vec::new(),
             whole: true,
             fixture: false,
+            read: false,
+            kept: false,
             in_graph: false,
         })
         .collect()
@@ -1464,17 +1600,6 @@ pub struct Request<'a> {
     pub foreign: &'a [PathBuf],
 }
 
-impl Request<'_> {
-    /// The window that judges `unit` live: a fixture's writers, or a build's.
-    fn live_window(&self, unit: &Unit) -> Option<SystemTime> {
-        if unit.fixture {
-            self.fixtures_since
-        } else {
-            self.live_since
-        }
-    }
-}
-
 /// The live units and scratch, in the order a pass takes them.
 ///
 /// A PROFILE IS RANKED BY ITS LAST BUILD BEFORE ITS UNITS BY THEIRS
@@ -1489,21 +1614,27 @@ impl Request<'_> {
 ///
 /// Scratch is not a profile: each fixture keeps its own time, so one fresh
 /// fixture does not shield every stale one beside it.
-fn ranked(mut live: Vec<Unit>, scratch: Vec<Unit>) -> Vec<Unit> {
-    let mut built: std::collections::HashMap<PathBuf, SystemTime> =
-        std::collections::HashMap::new();
-    for unit in &live {
-        let newest = built.entry(unit.profile.clone()).or_insert(unit.last_use);
+///
+/// The indices of `units` in that order, stably: a profile's time is its newest
+/// non-scratch unit's.
+fn ranked(units: &[Unit]) -> Vec<usize> {
+    let mut built: std::collections::HashMap<&Path, SystemTime> = std::collections::HashMap::new();
+    for unit in units.iter().filter(|unit| !unit.whole) {
+        let newest = built.entry(&unit.profile).or_insert(unit.last_use);
         *newest = (*newest).max(unit.last_use);
     }
-    live.extend(scratch);
-    live.sort_by_key(|unit| {
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    order.sort_by_key(|&index| {
+        let unit = &units[index];
         (
-            built.get(&unit.profile).copied().unwrap_or(unit.last_use),
+            built
+                .get(unit.profile.as_path())
+                .copied()
+                .unwrap_or(unit.last_use),
             unit.last_use,
         )
     });
-    live
+    order
 }
 
 /// Collect: superseded units first, then live units oldest first, until
@@ -1559,7 +1690,8 @@ fn candidates(locks: &[(PathBuf, TreeLock)], copies: Option<&Path>, halt: Halt<'
     if let Some(dir) = copies {
         scratch.extend(mutant_copies(dir, halt));
     }
-    ranked(units, scratch)
+    units.extend(scratch);
+    units
 }
 
 /// [`collect`]'s pass and its `disk-pass` trace line, composed whether or not
@@ -1584,7 +1716,24 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         removed += units;
         freed += bytes;
     }
-    let live = candidates(&locks, request.copies, halt);
+    // SCAN, PLAN, APPLY (CLOUD-2904): the scan lists every unit and the disk
+    // facts the plan reads, `plan_collect` decides, and only the loops below
+    // touch a lock or a file.
+    let mut live = candidates(&locks, request.copies, halt);
+    for unit in &mut live {
+        unit.read = read_by_a_run(unit);
+        unit.kept = unit
+            .artifacts
+            .iter()
+            .any(|artifact| is_kept(artifact, request.kept));
+    }
+    let plan = plan_collect(
+        &live,
+        request.live_since,
+        request.fixtures_since,
+        request.below_min,
+        request.foreign,
+    );
     // WHY A PASS REMOVED WHAT IT DID, counted (CLOUD-2197's trace): measured on
     // #1132, a pass over hundreds of units older than the working set removed
     // none, and nothing said which guard stopped it.
@@ -1592,18 +1741,17 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         candidates: live.len(),
         ..Skipped::default()
     };
-    let mut graph = Vec::new();
-    for unit in live {
+    for attempt in &plan.first {
         if freed >= request.need_bytes || past(request.deadline) {
             break;
         }
+        let unit = &live[attempt.unit];
         // THE CURRENT BUILD GRAPH IS NEVER EVICTED (CLOUD-2789): a pass that
         // cannot reach its need without it stops short and says so
         // (`disk-live`) rather than costing the next build a recompile.
-        if unit.in_graph {
+        if attempt.verdict == Verdict::Graph {
             why.live = true;
             why.graph += 1;
-            graph.push(unit);
             continue;
         }
         // NOTHING GOES PAST A HELD LOCK, EVEN BELOW THE FLOOR (#1276, 11 Dec).
@@ -1614,7 +1762,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
         // `invoked.timestamp` write failed): each a 101 that read as a test
         // red. Below the floor with every profile held, the pass frees nothing
         // and the lap's disk floor stops it, which a restart recovers from.
-        let (bytes, units) = take(&unit, request, &mut why, &mut held);
+        let (bytes, units) = take(unit, *attempt, &mut why, &mut held);
         freed += bytes;
         removed += units;
     }
@@ -1632,31 +1780,22 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
     // ran to 0 MB. What the running build needs is what it has used since it
     // started (`live_window`); a kind it has not touched goes, lock or not.
     if request.below_min {
-        for unit in graph {
+        // A FOREIGN TREE'S WARM GRAPH YIELDS (#1276, 11 Dec): the live window
+        // is one time for the whole pass, the earliest start of any build on
+        // the host, so the lap's own hour-long suite kept the checkout's
+        // recently used graph warm; the `18c542b` lap's passes each skipped
+        // `graph 2037` down to the floor stop, and 5,662 MB went once its
+        // builds ended. Another worktree's graph goes unless its lock is held
+        // (`take` refuses that below); this pass's own stays warm — the plan
+        // leaves it out of `below_min`.
+        for attempt in &plan.below_min {
             if freed >= request.need_bytes || past(request.deadline) {
                 break;
             }
+            let unit = &live[attempt.unit];
             // ONE REASON PER UNIT (CLOUD-2782): a graph unit the live build
             // used is already counted under `graph`, and one this loop takes
             // is no longer skipped at all.
-            // A FOREIGN TREE'S WARM GRAPH YIELDS (#1276, 11 Dec): the live window
-            // is one time for the whole pass, the earliest start of any build
-            // on the host, so the lap's own hour-long suite kept the checkout's
-            // recently used graph warm; the `18c542b` lap's passes each skipped
-            // `graph 2037` down to the floor stop, and 5,662 MB went once its
-            // builds ended. Another worktree's graph goes unless its lock is
-            // held (`take` refuses that below); this pass's own stays warm.
-            let foreign = request
-                .foreign
-                .iter()
-                .any(|tree| unit.tree.starts_with(tree) || tree.starts_with(&unit.tree));
-            if !foreign
-                && request
-                    .live_window(&unit)
-                    .is_some_and(|since| unit.last_use >= since)
-            {
-                continue;
-            }
             // A HELD LOCK STILL PROTECTS ITS GRAPH (10 Dec, lap on `d50ed32`):
             // taken past `debug/.cargo-lock`, 3,058 graph units went, one of
             // them `batten-core`'s while cargo compiled into it, and
@@ -1664,7 +1803,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
             // compiling dates from its last build, so no clock tells it from
             // an unused one; past the lock, only a unit outside every graph
             // goes (the first loop below the floor).
-            let (bytes, units) = take(&unit, request, &mut why, &mut held);
+            let (bytes, units) = take(unit, *attempt, &mut why, &mut held);
             if units > 0 {
                 why.graph = why.graph.saturating_sub(1);
             }
@@ -1715,7 +1854,7 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
 /// Collect one unit under every guard but the graph's: its profile's lock, a
 /// live run's window and the kept files. Returns the bytes freed and the units
 /// removed (`0` or `1`).
-fn take(unit: &Unit, request: &Request<'_>, why: &mut Skipped, held: &mut Held) -> (u64, usize) {
+fn take(unit: &Unit, attempt: Attempt, why: &mut Skipped, held: &mut Held) -> (u64, usize) {
     let mut freed: u64 = 0;
 
     // A LIVE BUILD'S UNITS ARE NEVER COLLECTED, AND THE ROOT IS CARGO'S OWN
@@ -1735,31 +1874,24 @@ fn take(unit: &Unit, request: &Request<'_>, why: &mut Skipped, held: &mut Held) 
         Ok(guards) => guards,
         Err(lock) => {
             why.held += 1;
-            why.live |= request
-                .live_window(unit)
-                .is_some_and(|since| unit.last_use >= since);
+            why.live |= attempt.warm;
             if !held.locks.contains(&lock) {
                 held.locks.push(lock);
             }
             return (0, 0);
         }
     };
-    if request
-        .live_window(unit)
-        .is_some_and(|since| unit.last_use >= since)
-        && read_by_a_run(unit)
-    {
-        why.live = true;
-        why.live_units += 1;
-        return (0, 0);
-    }
-    if unit
-        .artifacts
-        .iter()
-        .any(|artifact| is_kept(artifact, request.kept))
-    {
-        why.kept += 1;
-        return (0, 0);
+    match attempt.verdict {
+        Verdict::Warm => {
+            why.live = true;
+            why.live_units += 1;
+            return (0, 0);
+        }
+        Verdict::Kept => {
+            why.kept += 1;
+            return (0, 0);
+        }
+        Verdict::Graph | Verdict::Take => {}
     }
     // THE FINGERPRINT FIRST: a collection cut off mid-unit leaves a unit with
     // no fingerprint, which cargo rebuilds rather than trusts.
