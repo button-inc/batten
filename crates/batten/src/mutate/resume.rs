@@ -3779,20 +3779,33 @@ fn dependency_key(state: &Path, program: &str, test: &[String]) -> Option<String
 /// Run one case: its exit code, and whether the case itself said it (an
 /// exit, never a signal or a timeout).
 fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
-    let ran = super::spawn_scrubbed(
-        &std::env::current_dir()?,
-        super::Program::Test(program),
-        rest,
-        &[],
+    let ran = super::spawn_command(
+        case_command(&std::env::current_dir()?, program, rest, super::inherited()),
         super::runner_bound(),
         super::Said::Streamed,
-        super::case_scrubbed,
     )?;
     Ok(match ran.outcome {
         super::Outcome::Passed => (0, true),
         super::Outcome::Failed(Some(code)) => (u8::try_from(code).unwrap_or(101), true),
         super::Outcome::Failed(None) | super::Outcome::TimedOut => (101, false),
     })
+}
+
+/// The command [`spawn_case`] runs in `dir`, over the `inherited` names:
+/// every name [`super::case_scrubbed`] takes removed, as no case is a stage.
+fn case_command(
+    dir: &Path,
+    program: &str,
+    rest: &[String],
+    inherited: Vec<String>,
+) -> std::process::Command {
+    super::scrubbed_command(
+        dir,
+        super::Program::Test(program),
+        rest,
+        &[],
+        (super::case_scrubbed, inherited),
+    )
 }
 
 /// What a case's pass is keyed on besides its argv.
@@ -5535,6 +5548,35 @@ mod tests {
             "no seed runs beside a lap"
         );
         batten_base::task::singleton_release(&git_dir, LAND_TASK);
+    }
+
+    /// A JOURNALED CASE NEVER SEES ITS SUPERVISOR'S COUNTERS (#1276, 10 Dec):
+    /// the command a journaled step runs a case with removes the inherited
+    /// `BATTEN_TASK_PID` and `BATTEN_STEP`, and leaves the rest.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case ran a journaled step over a toy crate
+    /// whose case recorded what it saw, 1.3 s; the built command is the
+    /// decision.
+    ///
+    /// Fails by: a case started with either variable, so whatever it runs
+    /// counts toward the lap, or a variable it did not inherit touched.
+    #[test]
+    fn a_cases_command_drops_its_supervisors_counters() {
+        let inherited = [crate::step::TASK_PID, crate::lap_counts::STEP, "PATH"]
+            .map(String::from)
+            .to_vec();
+        let command = case_command(Path::new("."), "case", &[], inherited);
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            removed,
+            [crate::lap_counts::STEP, crate::step::TASK_PID],
+            "the counters removed, `PATH` kept"
+        );
+        assert_eq!(command.get_envs().count(), 2, "nothing set");
     }
 
     #[test]
