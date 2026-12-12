@@ -5506,6 +5506,9 @@ pub const SURFACE: &[CommandDecl] = &[
         effect: Effect::Write,
         flags: &[SESSION],
     },
+    // unreached: "hk plan" CLOUD-2904 a capture verb: run by hand when the hk pin
+    // moves, to recapture `tests/fixtures/hk-plan/*.json`, which
+    // `hk_contract::the_committed_contract_is_the_one_the_binary_derives` reads.
     CommandDecl {
         path: "hk plan",
         id: "hk.plan",
@@ -5833,6 +5836,8 @@ pub const SURFACE: &[CommandDecl] = &[
     // THE TURN'S WAKE-UP (operator ruling, 8 Dec): a session is woken only by a
     // background command that outlives its turn, and an instant one finishes
     // inside it. This waits 5 s and exits, writing nothing.
+    // unreached: "task wake" G4 the only caller is an agent following the Stop
+    // gate's remedy (`turn wake missing`); no production surface runs it.
     CommandDecl {
         path: "task wake",
         id: "task.wake",
