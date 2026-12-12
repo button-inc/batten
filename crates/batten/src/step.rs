@@ -1713,10 +1713,32 @@ fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
     let text = std::fs::read_to_string(root.join(CONFIG_FILE)).ok()?;
     match ask {
         ConfigAsk::Parts(parts) => config_digest(&text, parts),
-        ConfigAsk::Raw => {
-            crate::config::config_raw(&text).map(|raw| format!("config raw {}", key_of(&raw)))
-        }
+        ConfigAsk::Raw => config_raw_said(root, &text),
     }
+}
+
+/// The `step config --raw` line's answer over `text`, the committed config,
+/// kept under its bytes' content key (CLOUD-2904, promise 3): the view is a
+/// pure function of the bytes, and re-deriving it re-parsed the whole
+/// authority on every check, 231M of an unchanged `step check`'s 803M
+/// instructions. A changed byte is another key, so a stale answer never serves.
+fn config_raw_said(root: &Path, text: &str) -> Option<String> {
+    let key = batten_facts::cache::content_key("config-raw/1", &[text.as_bytes()]);
+    let entry = crate::state::repo_state_dir(root)
+        .ok()
+        .map(|dir| dir.join("config-raw").join("authority"));
+    if let Some(said) = entry
+        .as_deref()
+        .and_then(|entry| batten_facts::cache::read(entry, &key))
+    {
+        return Some(String::from_utf8_lossy(&said).into_owned());
+    }
+    let said = crate::config::config_raw(text).map(|raw| format!("config raw {}", key_of(&raw)))?;
+    // An economy: an answer that cannot be kept is derived again next check.
+    if let Some(entry) = &entry {
+        batten_facts::cache::write(entry, &key, said.as_bytes());
+    }
+    Some(said)
 }
 
 /// `step config` (CLOUD-2960): print the part digests `parts` name, every part
@@ -6704,6 +6726,30 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: the `--raw` config line answered from a record kept for other
+    /// bytes, so an edited authority keyed as the old one (CLOUD-2904); or an
+    /// answer that is not the derivation's own.
+    #[test]
+    fn the_raw_config_line_is_its_bytes_derivation_kept_by_content() {
+        let root = crate::scratch::scratch("step-config-raw");
+        let one = "engine = \"1\"\n[[step]]\nid = \"a\"\nrun = [\"true\"]\n";
+        let two = "engine = \"1\"\n[[step]]\nid = \"b\"\nrun = [\"true\"]\n";
+        let derived = |text: &str| {
+            crate::config::config_raw(text).map(|raw| format!("config raw {}", key_of(&raw)))
+        };
+        let first = config_raw_said(&root, one);
+        assert_eq!(
+            (
+                first == derived(one),
+                config_raw_said(&root, one) == first,
+                config_raw_said(&root, two) == derived(two),
+                derived(one) != derived(two),
+            ),
+            (true, true, true, true),
+            "each answer is its bytes' derivation, kept or not"
+        );
+    }
+
     /// Fails by: a toolchain line kept under a key that does not move when
     /// its binary is replaced or its pin is edited, so a new toolchain answers
     /// the old version (CLOUD-2904, promise 3); or one that moves with nothing
@@ -6732,10 +6778,26 @@ mod tests {
         )
         .unwrap();
         let edited = key().unwrap();
+        // THE MANIFEST KEYS BY DEVICE, INODE, SIZE AND NANOSECOND TIMES: a
+        // rewrite at the same size, which an mtime-only stamp can miss within
+        // its tick, still re-keys.
+        let manifest =
+            rustup.join("toolchains/9.9.9-host/lib/rustlib/multirust-channel-manifest.toml");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(&manifest, "v1").unwrap();
+        let manifested = key().unwrap();
+        std::fs::write(&manifest, "v2").unwrap();
+        let rewritten = key().unwrap();
         assert_eq!(
-            (first == again, first == replaced, replaced == edited),
-            (true, false, false),
-            "unchanged holds, a replaced binary and an edited pin each move the key"
+            (
+                first == again,
+                first == replaced,
+                replaced == edited,
+                manifested == rewritten
+            ),
+            (true, false, false, false),
+            "unchanged holds; a replaced binary, an edited pin and a same-size \
+             manifest rewrite each move the key"
         );
     }
 
