@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::common::{Fixture, git_in, run, stderr, stdout, write};
+use crate::common::{self, Fixture, write};
 
 /// The licence table's path, as the engine names it.
 const TABLE: &str = "mise-tasks/sbom-actions.tsv";
@@ -44,24 +44,36 @@ fn carry_branch(name: &str, head: &str) -> PathBuf {
         .git()
         .base_commit()
         .build();
-    git_in(&dir, &["checkout", "-q", "-b", "sbom-actions/carry-probe"]);
+    // IN PROCESS (CLOUD-3129): the branch and its commit are written through
+    // `gitwrite`, where `checkout -b`, `add` and `commit` were three processes.
+    let base = batten::git::resolve_ref(&dir, "HEAD")
+        .expect("HEAD resolves")
+        .expect("the base commit");
+    batten::gitwrite::set_ref(&dir, "refs/heads/sbom-actions/carry-probe", &base)
+        .expect("the branch");
+    std::fs::write(
+        dir.join(".git/HEAD"),
+        "ref: refs/heads/sbom-actions/carry-probe\n",
+    )
+    .expect("HEAD");
     write(&dir, TABLE, head);
-    git_in(&dir, &["add", "-A"]);
-    // `--allow-empty` for `Fixture::work_commit`'s reason: a branch that changes
-    // nothing is a case the verb must still judge, and it has nothing to commit.
-    // Without it `a_branch_that_changed_nothing_earns_no_receipt` dies in setup
-    // rather than reaching the assertion it exists for.
-    git_in(
-        &dir,
-        &["commit", "-q", "--allow-empty", "-m", "ci(deps): carry"],
-    );
+    // Committed even when nothing changed, for `Fixture::work_commit`'s reason:
+    // a branch that changes nothing is a case the verb must still judge
+    // (`a_branch_that_changed_nothing_earns_no_receipt`).
+    commit(&dir, &["batten.toml", TABLE], "ci(deps): carry");
     dir
 }
 
-/// `batten claim carry` as (exit code, stdout, stderr).
+/// `git add <paths> && git commit --allow-empty -m <message>`, in process.
+fn commit(dir: &Path, paths: &[&str], message: &str) {
+    let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+    batten::gitwrite::commit_paths(dir, &paths, message).expect("the commit");
+}
+
+/// `batten claim carry` as (exit code, stdout, stderr), in process.
 fn carry(dir: &Path) -> (Option<i32>, String, String) {
-    let output = run(dir, &["claim", "carry"]);
-    (output.status.code(), stdout(&output), stderr(&output))
+    let ran = common::run_in(dir, &["claim", "carry"]);
+    (Some(ran.code), ran.out, ran.err)
 }
 
 /// Whether the receipt the verb writes is on disk under the branch's name.
@@ -111,8 +123,11 @@ fn a_branch_touching_a_second_path_is_refused() {
     );
     let dir = carry_branch("carry-second-path", &head);
     write(&dir, "notes.md", "an unrelated edit\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "ci(deps): and a note"]);
+    commit(
+        &dir,
+        &["batten.toml", TABLE, "notes.md"],
+        "ci(deps): and a note",
+    );
 
     let (code, report, _) = carry(&dir);
     assert_eq!(code, Some(2), "a second path is not a carry");
