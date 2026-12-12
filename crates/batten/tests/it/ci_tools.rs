@@ -47,11 +47,9 @@
 
 use crate::common;
 
+use common::{Fixture, stdout};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Output;
-
-use common::{Fixture, git_in, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn tools_repo(name: &str, manifest: &str, policy: &str, workflows: &[(&str, &str)]) -> PathBuf {
@@ -126,7 +124,10 @@ fn tools_repo(name: &str, manifest: &str, policy: &str, workflows: &[(&str, &str
     for (path, body) in workflows {
         fixture = fixture.file(path, body);
     }
-    let dir = fixture.git().build();
+    // NO COMMIT (CLOUD-2904): the rule runs in process over the working tree's
+    // `line_sources`, so the `git add` and `git commit` the binary's tracked
+    // view needed are two spawns nothing reads.
+    let dir = fixture.build();
     // The spawns the third direction reads live in the fixture's own config,
     // which is the file the rule names — so they are appended to it rather than
     // written beside it. They go on a COMMENT line: the module is a line scan, so
@@ -141,13 +142,42 @@ fn tools_repo(name: &str, manifest: &str, policy: &str, workflows: &[(&str, &str
         "policy/ci-tools.rego",
         &std::fs::read_to_string(common::at_root("policy/ci-tools.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
     dir
 }
 
-fn check(dir: &Path) -> Output {
-    run(dir, &["check", "--rule", "tool pin wrong"])
+/// What `batten check --rule 'tool pin wrong'` answers over `dir`, decided in
+/// process (CLOUD-2904): the fixture's own config resolved and its rules run
+/// on the tree surface, as the verb does, without spawning the binary. The
+/// exit code is the contract's `0`/`2`, and each finding is the verb's
+/// `batten deny <rule> at <path>[:<line>]` line.
+struct Checked {
+    code: Option<i32>,
+    out: String,
+}
+
+fn check(dir: &Path) -> Checked {
+    let resolved =
+        batten::loader::resolve::resolve(dir, &batten::loader::resolve::Overrides::default())
+            .expect("the fixture's config resolves");
+    let scan = batten::rules::run_static(
+        &resolved.rules,
+        &[],
+        crate::policy_rows::vocabulary(&resolved),
+        dir,
+    )
+    .expect("the read surface runs the rule");
+    let out: String = scan
+        .findings
+        .iter()
+        .map(|finding| match finding.line {
+            Some(line) => format!("batten deny {} at {}:{line}\n", finding.rule, finding.path),
+            None => format!("batten deny {} at {}\n", finding.rule, finding.path),
+        })
+        .collect();
+    Checked {
+        code: Some(if scan.findings.is_empty() { 0 } else { 2 }),
+        out,
+    }
 }
 
 const MANIFEST: &str = "[tools]\nrust = \"1.97\"\n\"aqua:open-policy-agent/opa\" = \"1.0\"\nzig = \"0.13\"\n\n[env]\nX = \"1\"\n";
@@ -174,13 +204,7 @@ fn every_requested_tool_declared_is_a_pass() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "out={} err={}",
-        stdout(&output),
-        stderr(&output)
-    );
+    assert_eq!(output.code, Some(0), "out={} err={}", output.out, "");
 }
 
 #[test]
@@ -195,11 +219,11 @@ fn a_renamed_tool_leaves_the_list_naming_something_undeclared() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("zigg"),
+        output.out.contains("zigg"),
         "the finding names the tool: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -218,7 +242,7 @@ fn a_tool_declared_but_never_installed_is_not_a_failure() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -233,7 +257,7 @@ fn a_key_from_another_table_does_not_count_as_declared() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
 }
 
 #[test]
@@ -248,7 +272,7 @@ fn a_manifest_with_no_tools_table_is_not_a_pass() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
 }
 
 #[test]
@@ -269,11 +293,11 @@ fn a_pull_request_workflow_with_no_list_is_refused() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("lint.yml"),
+        output.out.contains("lint.yml"),
         "the finding names the blind workflow: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -291,7 +315,7 @@ fn a_list_without_the_auto_install_variables_is_refused() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
 }
 
 #[test]
@@ -307,7 +331,7 @@ fn a_variable_set_true_is_not_binding_either() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
 }
 
 #[test]
@@ -328,7 +352,7 @@ fn a_workflow_with_no_pull_request_trigger_is_out_of_scope() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 /// A WORKFLOW THAT TURNS AUTO-INSTALL OFF CLAIMS A BINDING LIST, whatever
@@ -354,11 +378,11 @@ fn a_workflow_binding_auto_install_lists_every_use() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("release.yml"),
+        output.out.contains("release.yml"),
         "the finding names the listless workflow: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -382,11 +406,11 @@ fn a_dispatched_workflow_with_a_decorative_list_is_refused() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("release.yml"),
+        output.out.contains("release.yml"),
         "the finding names the dispatched workflow: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -410,7 +434,7 @@ fn a_dispatched_workflow_with_a_binding_list_passes() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -431,7 +455,7 @@ fn a_pull_request_workflow_that_never_runs_the_installer_is_out_of_scope() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -449,11 +473,11 @@ fn a_spawned_tool_the_list_omits_is_refused() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("opa"),
+        output.out.contains("opa"),
         "the finding names the spawned tool: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -472,7 +496,7 @@ fn a_spawned_tool_the_manifest_does_not_own_is_out_of_scope() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -489,7 +513,7 @@ fn a_spawned_tool_the_list_installs_by_backend_name_resolves() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -504,17 +528,20 @@ fn output_is_pointer_only() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.code, Some(2));
     assert!(
-        !stdout(&output).contains("a-distinctive-step"),
+        !output.out.contains("a-distinctive-step"),
         "the workflow body is payload: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
 #[test]
-fn the_committed_workflows_and_manifest_agree() {
-    // The two self-consumption cases the retiring suite kept, in one run.
+#[ignore = "the committed tree's half, run by the `tree-gates` step"]
+fn committed_tools_over_the_tree() {
+    // The two self-consumption cases the retiring suite kept, in one run. Over
+    // the whole committed checkout through the binary, so `tree-gates`'
+    // (CLOUD-2904); the rule's every arm is held over fixtures above.
     let output = common::run(
         common::committed_repo(),
         &["check", "--rule", "tool pin wrong"],
