@@ -60,7 +60,10 @@ impl Clone {
         let root = common::scratch(&format!("reclaim-census-{name}"));
         let repo = root.join("clone");
         std::fs::create_dir_all(&repo).expect("the clone");
-        common::init_repo(&repo);
+        // THE LAYOUT ONLY (CLOUD-3129): the census keeps its stores under the
+        // git directory and reads no history, so gix's three-file layout stands
+        // in for a copied `git init` template.
+        common::GixRepo::init(&repo);
         Self { repo }
     }
 
