@@ -432,10 +432,17 @@ fn a_signal_in_the_spawn_window_leaves_no_orphan() {
     const STEP: u32 = 20_000;
 
     let home = scratch("pgroup-window-home");
+    // ONE FIXTURE FOR THE WHOLE SWEEP (CLOUD-3132). A git fixture per attempt
+    // was most of the case's 7.4 s alone and pushed it past the 10 s kill under
+    // a loaded run. Each attempt still gets its own directory for the script and
+    // FIFOs, and `batten exec` still runs at the same opted-in root, so every
+    // attempt drives the path it drove before.
+    let root = repo("pgroup-window", true);
     for attempt in 0..SWEEP {
-        let dir = repo(&format!("pgroup-window-{attempt}"), true);
+        let dir = root.join(format!("attempt-{attempt}"));
+        fs::create_dir_all(&dir).expect("an attempt directory");
         let (child, _note, _leash) = leaky_child(&dir);
-        let (mut batten, life) = spawn_exec_held(&dir, &home, &child, &[]);
+        let (mut batten, life) = spawn_exec_held(&root, &home, &child, &[]);
 
         // Walk the offset across the spawn/install window rather than guessing
         // one value for it.
