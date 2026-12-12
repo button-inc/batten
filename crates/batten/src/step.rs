@@ -354,7 +354,13 @@ pub(crate) fn bypassed() -> bool {
 /// no journal answers either (CLOUD-2850). [`BYPASS`] switches off the receipt
 /// alone and keeps the journals, which a fixture needs to drive them.
 pub(crate) fn under_ci() -> bool {
-    set("CI")
+    under_ci_in(|name| std::env::var_os(name))
+}
+
+/// [`under_ci`], the environment read through `var`: `CI` set to something,
+/// and nothing else, [`BYPASS`] least of all.
+pub(crate) fn under_ci_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    var("CI").is_some_and(|value| !value.is_empty())
 }
 
 /// Whether `name` is set to something.
@@ -3152,7 +3158,7 @@ fn run_step_once(
     // BY THE ROW, NEVER BY THE ARGV (CLOUD-2785): `journal = "nextest"`. NOT
     // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
     // journal would answer a case from an earlier run.
-    let journaled = journal_for(step, command, artifacts, err);
+    let journaled = journal_for(step, command, (artifacts, under_ci()), err);
     let declared_argv = journaled
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
@@ -3664,7 +3670,7 @@ pub fn run_selected(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let held = step_lock(step);
-    let Some((mut argv, root)) = journal_for(step, command, None, err) else {
+    let Some((mut argv, root)) = journal_for(step, command, (None, under_ci()), err) else {
         writeln!(
             err,
             "step run: --select needs a journaled nextest row; `{step}` is not one"
@@ -3701,15 +3707,22 @@ fn select_argv(argv: &mut Vec<String>, filterset: &str) {
     argv.splice(at..at, [String::from("-E"), filterset.to_owned()]);
 }
 
-fn journal_for(
+/// The journaled run of `step` over `command`, or `None` with a line on
+/// `err` saying why: no row, `ci` (CLOUD-2850: CI confirms independently),
+/// or a journal that cannot be set up.
+pub(crate) fn journal_for(
     step: &str,
     command: &[String],
-    artifacts: Option<&Artifacts>,
+    (artifacts, ci): (Option<&Artifacts>, bool),
     err: &mut dyn Write,
 ) -> Option<(Vec<String>, crate::git::WorktreeRoot)> {
     // EVERY OUTCOME IS SAID ON THE STEP'S OWN CHANNEL (9 Dec, plan Phase A):
     // the lap's `test:cargo` ran unjournaled with no line saying why, and a
     // note on the raw process stderr reached no capture a lap shows.
+    if ci {
+        let _ = writeln!(err, "batten note journal unavailable for {step}: CI is set");
+        return None;
+    }
     let Some(row) = declared(step) else {
         let _ = writeln!(
             err,
@@ -3717,10 +3730,6 @@ fn journal_for(
         );
         return None;
     };
-    if under_ci() {
-        let _ = writeln!(err, "batten note journal unavailable for {step}: CI is set");
-        return None;
-    }
     if row.journal != Some(crate::step_table::Journal::Nextest) {
         return None;
     }

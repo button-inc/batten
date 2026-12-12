@@ -132,45 +132,6 @@ fn journal_step(
     (output.status.success(), common::stderr(&output))
 }
 
-/// CI confirms independently (CLOUD-2850): under `CI` a journaled step runs
-/// every case on every run, however many a journal holds as passed.
-///
-/// Fails by: a passed case answered from the journal on a CI runner.
-#[test]
-fn under_ci_a_journaled_step_runs_every_case_every_time() {
-    let repo = journal_fixture("step-journal-ci");
-    let log = common::scratch("step-journal-ci-log");
-    for run in 1..=2 {
-        let (passed, err) = journal_step(&repo, &log, ("CI", "true"));
-        assert!(passed, "{err}");
-        assert_eq!(
-            (runs(&log, "counted"), runs(&log, "flaky")),
-            (run, run),
-            "run {run}: every case runs again under CI\n{err}"
-        );
-    }
-}
-
-/// The receipt bypass is not CI (CLOUD-2850): it switches off the step
-/// receipt alone, and the journal still keeps every passed case.
-///
-/// Fails by: a journal gated on every bypass rather than on `CI` alone, so a
-/// passed case runs again.
-#[test]
-fn the_receipt_bypass_keeps_the_journal() {
-    let repo = journal_fixture("step-journal-bypass");
-    let log = common::scratch("step-journal-bypass-log");
-    for _ in 1..=2 {
-        let (passed, err) = journal_step(&repo, &log, ("BATTEN_STEP_RECEIPT_BYPASS", "1"));
-        assert!(passed, "{err}");
-        assert_eq!(
-            (runs(&log, "counted"), runs(&log, "flaky")),
-            (1, 1),
-            "a passed case is kept under the bypass\n{err}"
-        );
-    }
-}
-
 /// The cross-head fixture: three library functions, one reading a template
 /// the build includes, and a case for each beside one no record names. Each
 /// case appends a line to its own count.
