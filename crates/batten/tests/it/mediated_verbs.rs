@@ -174,8 +174,13 @@ fn a_destination_only_copy_denies_the_write_and_allows_the_read() {
 /// `hook::relative_to` normalises its output to `/` for exactly this reason
 /// (CLOUD-1141), having been caught by this same job. This is that lesson one
 /// layer out: the fixture has to speak the caller's spelling, not the platform's.
+///
+/// UNDER THE ROOT THE IN-PROCESS POLICY GOVERNS (CLOUD-2904): every caller is
+/// judged by `common::decided_with_config`, whose policy is rooted at this
+/// checkout, so a path under the spawned fixture's root was outside its
+/// repository and allowed.
 fn absolute(relative: &str) -> String {
-    let joined = root()
+    let joined = common::at_root(".")
         .canonicalize()
         .expect("this checkout resolves")
         .join(relative)
