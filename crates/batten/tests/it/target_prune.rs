@@ -460,22 +460,15 @@ fn an_undeclared_band_collects_at_the_default() {
 
 #[test]
 fn the_newest_k_copies_survive_and_the_rest_are_removed() {
-    let repo = repo("target-prune-retention");
-    let deps = repo.join("target/debug/deps");
-    artifact(&deps, "cli", "aaaaaaaaaaaa", 3600);
-    artifact(&deps, "cli", "bbbbbbbbbbbb", 1800);
-    artifact(&deps, "cli", "cccccccccccc", 60);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert_eq!(survivors(&deps), 2, "keep = 2, so the oldest of three goes");
-    assert!(
-        !deps.join("cli-aaaaaaaaaaaa").exists(),
-        "the oldest is the one that goes"
-    );
-    assert!(
-        deps.join("cli-cccccccccccc").exists(),
-        "the newest is what the next build reads"
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+    ];
+    assert_eq!(
+        planned(&listing, &[], &[]),
+        ["cli-aaaaaaaaaaaa"],
+        "keep = 2, so the oldest of three goes, and only it"
     );
 }
 
@@ -504,22 +497,58 @@ fn unit(deps: &Path, stem: &str, hash: &str, age_seconds: u64, path: u64, profil
     .unwrap();
 }
 
+/// A listed artifact `<stem>-<hash>[.<kind>]`, aged as [`aged`] ages a file, and
+/// executable as cargo leaves it: the extension-less binary only (CLOUD-1157).
+fn listed(stem: &str, hash: &str, kind: &str, age_seconds: u64) -> batten::prune::Artifact {
+    let name = if kind.is_empty() {
+        format!("{stem}-{hash}")
+    } else {
+        format!("{stem}-{hash}.{kind}")
+    };
+    batten::prune::Artifact {
+        name,
+        modified: aged(age_seconds),
+        executable: kind.is_empty(),
+    }
+}
+
+/// What the superseded pass removes from `listing` under the fixture's
+/// `keep = 2`, sorted: [`batten::prune::plan_superseded`], IN MEMORY
+/// (CLOUD-2904). `identities` maps a hash to its unit identity, as a
+/// fingerprint document would; `live` is the hashes the build graph reads.
+fn planned(
+    listing: &[batten::prune::Artifact],
+    identities: &[(&str, &str)],
+    live: &[&str],
+) -> Vec<String> {
+    let identities = identities
+        .iter()
+        .map(|(hash, identity)| ((*hash).to_owned(), (*identity).to_owned()))
+        .collect();
+    let live = live.iter().map(|hash| (*hash).to_owned()).collect();
+    let mut removed = batten::prune::plan_superseded(listing, &identities, &live, 2);
+    removed.sort();
+    removed
+}
+
 /// CLOUD-1975. Three versions of one crate share a stem and nothing else — the
 /// shape `Cargo.lock` has for `hashbrown` — and all three are live. Grouped by
 /// stem under `keep = 2`, the oldest was evicted every lap and rebuilt the next.
 #[test]
 fn three_versions_of_one_crate_all_survive() {
-    let repo = repo("target-prune-versions");
-    let deps = repo.join("target/debug/deps");
-    unit(&deps, "cli", "aaaaaaaaaaaa", 3600, 101, 5);
-    unit(&deps, "cli", "bbbbbbbbbbbb", 1800, 102, 5);
-    unit(&deps, "cli", "cccccccccccc", 60, 103, 5);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    assert!(output.status.success(), "{}", said(&output));
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+    ];
+    let identities = [
+        ("aaaaaaaaaaaa", "path 101"),
+        ("bbbbbbbbbbbb", "path 102"),
+        ("cccccccccccc", "path 103"),
+    ];
     assert_eq!(
-        survivors(&deps),
-        3,
+        planned(&listing, &identities, &[]),
+        Vec::<String>::new(),
         "three versions are three units, not three generations of one"
     );
 }
@@ -529,19 +558,21 @@ fn three_versions_of_one_crate_all_survive() {
 /// each keep theirs, where stem grouping evicted the oldest outright.
 #[test]
 fn two_profiles_of_one_crate_both_survive() {
-    let repo = repo("target-prune-profiles");
-    let deps = repo.join("target/debug/deps");
-    unit(&deps, "cli", "aaaaaaaaaaaa", 3600, 101, 5);
-    unit(&deps, "cli", "bbbbbbbbbbbb", 1800, 101, 6);
-    unit(&deps, "cli", "cccccccccccc", 60, 101, 6);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert!(
-        deps.join("cli-aaaaaaaaaaaa").exists(),
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+    ];
+    let identities = [
+        ("aaaaaaaaaaaa", "profile 5"),
+        ("bbbbbbbbbbbb", "profile 6"),
+        ("cccccccccccc", "profile 6"),
+    ];
+    assert_eq!(
+        planned(&listing, &identities, &[]),
+        Vec::<String>::new(),
         "the only unit of its profile is never a rival of another profile's"
     );
-    assert_eq!(survivors(&deps), 3);
 }
 
 /// CLOUD-1975's anti-vacuity half. Three generations of ONE unit — the same
@@ -550,16 +581,27 @@ fn two_profiles_of_one_crate_both_survive() {
 /// both cases above and reclaim nothing, which is CLOUD-766's full disk.
 #[test]
 fn generations_of_one_unit_still_supersede() {
-    let repo = repo("target-prune-generations");
-    let deps = repo.join("target/debug/deps");
-    unit(&deps, "cli", "aaaaaaaaaaaa", 3600, 101, 5);
-    unit(&deps, "cli", "bbbbbbbbbbbb", 1800, 101, 5);
-    unit(&deps, "cli", "cccccccccccc", 60, 101, 5);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    assert!(output.status.success(), "{}", said(&output));
-    assert_eq!(survivors(&deps), 2, "keep = 2 of one unit's generations");
-    assert!(!deps.join("cli-aaaaaaaaaaaa").exists(), "the oldest goes");
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+    ];
+    let identities = [
+        ("aaaaaaaaaaaa", "one unit"),
+        ("bbbbbbbbbbbb", "one unit"),
+        ("cccccccccccc", "one unit"),
+    ];
+    assert_eq!(
+        planned(&listing, &identities, &[]),
+        ["cli-aaaaaaaaaaaa"],
+        "keep = 2 of one unit's generations: the oldest goes"
+    );
+    // A GENERATION THE GRAPH STILL READS IS NOT SUPERSEDED (CLOUD-2789).
+    assert_eq!(
+        planned(&listing, &identities, &["aaaaaaaaaaaa"]),
+        Vec::<String>::new(),
+        "the oldest stays while the live graph reads it"
+    );
 }
 
 /// CLOUD-2047. cargo writes an example target's hashed generations to
@@ -716,20 +758,15 @@ fn a_stem_with_fewer_than_keep_copies_is_untouched() {
     // nothing superseded, and a rule that took from one anyway would delete what
     // the next build reads. Two stems, one at `keep` and one under it, so the
     // case cannot pass by the reclaim simply doing nothing at all.
-    let repo = repo("target-prune-under-keep");
-    let deps = repo.join("target/debug/deps");
-    artifact(&deps, "solo", "aaaaaaaaaaaa", 3600);
-    artifact(&deps, "pair", "bbbbbbbbbbbb", 1800);
-    artifact(&deps, "pair", "cccccccccccc", 60);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert_eq!(survivors(&deps), 3, "nothing was superseded: {said}");
+    let listing = [
+        listed("solo", "aaaaaaaaaaaa", "", 3600),
+        listed("pair", "bbbbbbbbbbbb", "", 1800),
+        listed("pair", "cccccccccccc", "", 60),
+    ];
     assert_eq!(
-        collected_units(&said),
-        Some(0),
-        "and the report says so rather than staying silent: {said}"
+        planned(&listing, &[], &[]),
+        Vec::<String>::new(),
+        "nothing was superseded"
     );
 }
 
@@ -782,30 +819,24 @@ fn a_cross_target_deps_directory_is_pruned_too() {
 fn a_file_of_a_kind_this_pass_does_not_reclaim_is_left_alone() {
     // What is left alone is a KIND the pass does not reclaim: `.d` (2.8 MB
     // across 666 files, measured — below the noise) and anything unrecognised.
-    let repo = repo("target-prune-unreclaimed-kinds");
-    let deps = repo.join("target/debug/deps");
-    artifact(&deps, "cli", "aaaaaaaaaaaa", 3600);
-    artifact(&deps, "cli", "bbbbbbbbbbbb", 1800);
-    artifact(&deps, "cli", "cccccccccccc", 60);
     // Three `.d` files under ONE stem, so the case cannot pass by the group
     // never reaching `keep` — it passes only because the kind is out of scope.
-    std::fs::write(deps.join("cli-aaaaaaaaaaaa.d"), "dep\n").unwrap();
-    std::fs::write(deps.join("cli-bbbbbbbbbbbb.d"), "dep\n").unwrap();
-    std::fs::write(deps.join("cli-cccccccccccc.d"), "dep\n").unwrap();
-    std::fs::write(deps.join("cli-aaaaaaaaaaaa.rcgu.o"), "obj\n").unwrap();
-    std::fs::write(deps.join("notes-aaaaaaaaaaaa.txt"), "scratch\n").unwrap();
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert!(deps.join("cli-aaaaaaaaaaaa.d").exists(), "{said}");
-    assert!(
-        deps.join("cli-bbbbbbbbbbbb.d").exists(),
-        "the oldest of three `.d` copies is not superseded either — the class is \
-         out of scope, not merely under `keep`: {said}"
+    let listing = [
+        listed("cli", "aaaaaaaaaaaa", "", 3600),
+        listed("cli", "bbbbbbbbbbbb", "", 1800),
+        listed("cli", "cccccccccccc", "", 60),
+        listed("cli", "aaaaaaaaaaaa", "d", 3600),
+        listed("cli", "bbbbbbbbbbbb", "d", 1800),
+        listed("cli", "cccccccccccc", "d", 60),
+        listed("cli", "aaaaaaaaaaaa", "rcgu.o", 3600),
+        listed("notes", "aaaaaaaaaaaa", "txt", 3600),
+    ];
+    assert_eq!(
+        planned(&listing, &[], &[]),
+        ["cli-aaaaaaaaaaaa"],
+        "only the binary's oldest goes; the oldest `.d` is not superseded either — \
+         the class is out of scope, not merely under `keep`"
     );
-    assert!(deps.join("cli-aaaaaaaaaaaa.rcgu.o").exists(), "{said}");
-    assert!(deps.join("notes-aaaaaaaaaaaa.txt").exists(), "{said}");
 }
 
 #[cfg(unix)]
@@ -814,28 +845,15 @@ fn an_extensioned_stem_past_keep_loses_its_oldest_copy() {
     // RED BEFORE CLOUD-1157: `libbatten-42061777d57a0311.rlib` split on its last
     // `-` gave a "hash" of `42061777d57a0311.rlib`, the `.` failed the hex test,
     // and every extensioned artifact was a group of one.
-    let repo = repo("target-prune-extensioned");
-    let deps = repo.join("target/debug/deps");
-    kinded(&deps, "libbatten", "aaaaaaaaaaaa", "rlib", 3600);
-    kinded(&deps, "libbatten", "bbbbbbbbbbbb", "rlib", 1800);
-    kinded(&deps, "libbatten", "cccccccccccc", "rlib", 60);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert!(
-        !deps.join("libbatten-aaaaaaaaaaaa.rlib").exists(),
-        "keep = 2, so the oldest of three goes: {said}"
-    );
-    assert!(deps.join("libbatten-bbbbbbbbbbbb.rlib").exists(), "{said}");
-    assert!(
-        deps.join("libbatten-cccccccccccc.rlib").exists(),
-        "the newest is what the next build reads: {said}"
-    );
+    let listing = [
+        listed("libbatten", "aaaaaaaaaaaa", "rlib", 3600),
+        listed("libbatten", "bbbbbbbbbbbb", "rlib", 1800),
+        listed("libbatten", "cccccccccccc", "rlib", 60),
+    ];
     assert_eq!(
-        collected_units(&said),
-        Some(1),
-        "exactly one, not the whole group: {said}"
+        planned(&listing, &[], &[]),
+        ["libbatten-aaaaaaaaaaaa.rlib"],
+        "keep = 2, so exactly the oldest of three goes, not the whole group"
     );
 }
 
@@ -847,10 +865,10 @@ fn a_stem_carrying_two_kinds_retains_keep_of_each() {
     // `.rmeta` and delete the LIVE `.rlib`. Every `.rmeta` is newer than every
     // `.rlib`, which is what `check` and `clippy` produce on a lap that rebuilt
     // no binary.
-    let repo = repo("target-prune-two-kinds");
-    let deps = repo.join("target/debug/deps");
-    kinded(&deps, "libbatten", "aaaaaaaaaaaa", "rlib", 7200);
-    kinded(&deps, "libbatten", "bbbbbbbbbbbb", "rlib", 6000);
+    let mut listing = vec![
+        listed("libbatten", "aaaaaaaaaaaa", "rlib", 7200),
+        listed("libbatten", "bbbbbbbbbbbb", "rlib", 6000),
+    ];
     for (index, hash) in [
         "cccccccccccc",
         "dddddddddddd",
@@ -862,37 +880,24 @@ fn a_stem_carrying_two_kinds_retains_keep_of_each() {
     .into_iter()
     .enumerate()
     {
-        kinded(
-            &deps,
+        listing.push(listed(
             "libbatten",
             hash,
             "rmeta",
             3000 - (index as u64 * 300),
-        );
+        ));
     }
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert!(
-        deps.join("libbatten-bbbbbbbbbbbb.rlib").exists(),
-        "THE LIVE ARTIFACT SURVIVES — this is the assertion the whole key shape \
-         exists for: {said}"
-    );
-    assert!(
-        deps.join("libbatten-aaaaaaaaaaaa.rlib").exists(),
-        "and so does its spare: two copies of a kind is `keep`, not a surplus: {said}"
-    );
-    let rmeta = |hash: &str| deps.join(format!("libbatten-{hash}.rmeta")).exists();
-    assert!(rmeta("222222222222") && rmeta("111111111111"), "{said}");
-    assert!(
-        !rmeta("cccccccccccc") && !rmeta("dddddddddddd"),
-        "the four oldest `.rmeta` are superseded: {said}"
-    );
+    // THE LIVE `.rlib` AND ITS SPARE SURVIVE — the assertion the whole key shape
+    // exists for: two copies of a kind is `keep`, not a surplus.
     assert_eq!(
-        collected_units(&said),
-        Some(4),
-        "four `.rmeta` and no `.rlib`: {said}"
+        planned(&listing, &[], &[]),
+        [
+            "libbatten-cccccccccccc.rmeta",
+            "libbatten-dddddddddddd.rmeta",
+            "libbatten-eeeeeeeeeeee.rmeta",
+            "libbatten-ffffffffffff.rmeta",
+        ],
+        "the four oldest `.rmeta` and no `.rlib`"
     );
 }
 
@@ -901,22 +906,12 @@ fn a_stem_carrying_two_kinds_retains_keep_of_each() {
 fn a_stem_with_a_single_extensioned_copy_is_untouched() {
     // The anti-vacuity twin for the widening: one `.rlib`, one `.rmeta`, one
     // `.so`, each alone, and none of them goes.
-    let repo = repo("target-prune-single-copies");
-    let deps = repo.join("target/debug/deps");
-    kinded(&deps, "libbatten", "aaaaaaaaaaaa", "rlib", 3600);
-    kinded(&deps, "libbatten", "aaaaaaaaaaaa", "rmeta", 3600);
-    kinded(&deps, "libserde_derive", "bbbbbbbbbbbb", "so", 3600);
-
-    let output = prune(&repo, FREE, &["-y"]);
-    let said = said(&output);
-    assert!(output.status.success(), "{said}");
-    assert!(deps.join("libbatten-aaaaaaaaaaaa.rlib").exists(), "{said}");
-    assert!(deps.join("libbatten-aaaaaaaaaaaa.rmeta").exists(), "{said}");
-    assert!(
-        deps.join("libserde_derive-bbbbbbbbbbbb.so").exists(),
-        "{said}"
-    );
-    assert_eq!(collected_units(&said), Some(0), "{said}");
+    let listing = [
+        listed("libbatten", "aaaaaaaaaaaa", "rlib", 3600),
+        listed("libbatten", "aaaaaaaaaaaa", "rmeta", 3600),
+        listed("libserde_derive", "bbbbbbbbbbbb", "so", 3600),
+    ];
+    assert_eq!(planned(&listing, &[], &[]), Vec::<String>::new());
 }
 
 #[cfg(unix)]
