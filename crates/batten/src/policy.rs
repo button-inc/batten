@@ -5758,7 +5758,8 @@ fn head_of(head: &serde_json::Value) -> Option<(String, u32)> {
 /// never keep them from disagreeing. The projection in
 /// [`crate::rules::tree_document`] already iterates `Fact::ALL`; so does this, so
 /// a fact that gains a tree key gains a schema entry in the same edit and
-/// `mise run schema` is the only thing anyone has to remember.
+/// `cargo run -q -p batten -- artifacts write --schema schema` is the only
+/// thing anyone has to remember.
 ///
 /// # `missing` is here and is not a fact, deliberately
 ///
