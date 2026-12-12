@@ -17666,7 +17666,7 @@ fn run_land_verify_seen(
     let VerifyGate { root, branch, .. } = *gate;
     // THE TWO FACTS, read before this lap records its own verdict.
     let last = land::last_verified(root, branch);
-    let receipt = lap_env::var(lap_env::VERIFY_RECEIPT).unwrap_or_default();
+    let receipt = land_verify_receipt(root);
     let pulled = !receipt.is_empty() && receipt::head_receipt_valid(&receipt);
     let mut counted: Option<(PathBuf, u32)> = None;
     let wall = std::time::Instant::now();
@@ -17783,17 +17783,67 @@ struct VerifyGate<'a> {
 }
 
 /// The lap's verify argv: `$LAND_VERIFY` word-split when set and non-empty,
-/// else the committed `[land] verify` (CLOUD-3044), else empty.
+/// else the committed `[land]`: its `groups` as one `batten step graph run`,
+/// then `batten receipt record <receipt>` only if the graph passed
+/// ([`land_groups_command`], CLOUD-3129), or its `verify` argv (CLOUD-3044),
+/// else empty.
 fn land_verify_command(root: &Path) -> Vec<String> {
     let declared = lap_env::var(lap_env::VERIFY).unwrap_or_default();
     let command: Vec<String> = declared.split_whitespace().map(str::to_owned).collect();
     if !command.is_empty() {
         return command;
     }
+    let land = land_table(root).unwrap_or_default();
+    if land.groups.is_empty() {
+        land.verify
+    } else {
+        land_groups_command(&land.groups, land.receipt.as_deref())
+    }
+}
+
+/// The committed `[land]` table, when the authority loads and declares one.
+fn land_table(root: &Path) -> Option<crate::config_model::Land> {
     resolve::committed(root, &resolve::Overrides::default())
         .ok()
         .and_then(|config| config.land().clone())
-        .map_or_default(|land| land.verify)
+}
+
+/// THE LAP AS DATA (CLOUD-3129, CLOUD-2974 Part 5): `[land] groups` run as one
+/// `batten step graph run`, then — the bundle stops at the first failure —
+/// `batten receipt record <receipt>`, so the receipt is minted only when every
+/// group passed. One process tree, which the trunk race can still cancel
+/// whole; no task runner anywhere in it.
+#[doc(hidden)]
+#[must_use]
+pub fn land_groups_command(groups: &[String], receipt: Option<&str>) -> Vec<String> {
+    let mut command: Vec<String> = ["batten", "step", "graph", "run"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(groups.iter().cloned())
+        .collect();
+    if let Some(receipt) = receipt.filter(|receipt| !receipt.is_empty()) {
+        command.extend(
+            [
+                exec::BUNDLE_SEPARATOR,
+                "batten",
+                "receipt",
+                "record",
+                receipt,
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
+    }
+    command
+}
+
+/// The receipt a verify gate records under: `[land] receipt`, else
+/// `$LAND_VERIFY_RECEIPT` (CLOUD-3129), else none.
+fn land_verify_receipt(root: &Path) -> String {
+    land_table(root)
+        .and_then(|land| land.receipt)
+        .or_else(|| lap_env::var(lap_env::VERIFY_RECEIPT))
+        .unwrap_or_default()
 }
 
 fn run_land_verify_gate(
@@ -38691,6 +38741,49 @@ pub mod build_identity;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+
+    /// THE LAP AS DATA (CLOUD-3129): `[land] groups` become one graph run, and
+    /// the receipt is recorded only behind it, in the same bundle, so a red
+    /// graph mints none. Fails by: the receipt recorded beside the graph
+    /// rather than after it, a group dropped or reordered, or a task runner in
+    /// the argv.
+    #[test]
+    fn the_verify_stage_runs_the_declared_groups_then_records_its_receipt() {
+        let groups = [
+            "verify-entry".to_owned(),
+            "ci=3".to_owned(),
+            "suite=1".to_owned(),
+        ];
+        assert_eq!(
+            super::land_groups_command(&groups, Some("verify")),
+            [
+                "batten",
+                "step",
+                "graph",
+                "run",
+                "verify-entry",
+                "ci=3",
+                "suite=1",
+                ":::",
+                "batten",
+                "receipt",
+                "record",
+                "verify",
+            ]
+        );
+        assert_eq!(
+            super::land_groups_command(&groups, None),
+            [
+                "batten",
+                "step",
+                "graph",
+                "run",
+                "verify-entry",
+                "ci=3",
+                "suite=1"
+            ]
+        );
+    }
 
     /// The engine gate holds the config's own callers to the pin: a step's verb
     /// the pinned binary does not declare is missing, one it declares is not.
