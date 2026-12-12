@@ -63,8 +63,76 @@ pub const ACTIVE: &str = "BATTEN_MUTANT";
 /// whole.
 #[must_use]
 pub fn prelude(probes: usize) -> String {
+    prelude_allowing(probes, &std::collections::BTreeSet::new())
+}
+
+/// The lints the prelude allows, minus every one the workspace `forbid`s
+/// (CLOUD-2904). A `forbid` cannot be lowered: `allow(clippy::all)` over a
+/// workspace forbidding one clippy lint is E0453 on every mutant build, so the
+/// group goes whenever any clippy lint is forbidden. Nothing is lost: a schema
+/// build is `cargo`, not clippy, so no clippy lint fires in it.
+fn allowed(forbidden: &std::collections::BTreeSet<String>) -> String {
+    ["dead_code", "unreachable_pub", "clippy::all"]
+        .into_iter()
+        .filter(|lint| !forbidden.contains(*lint))
+        .filter(|lint| {
+            *lint != "clippy::all" || !forbidden.iter().any(|f| f.starts_with("clippy::"))
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Every lint a workspace manifest sets to `forbid`, as rustc names it
+/// (`clippy::zombie_processes`, `unsafe_code`): `[workspace.lints.*]` and
+/// `[lints.*]`, a bare level or a `{ level = .. }` table.
+#[must_use]
+pub fn forbidden_lints(manifest: &str) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Ok(table) = manifest.parse::<toml::Table>() else {
+        return out;
+    };
+    let tables = [
+        table.get("workspace").and_then(|w| w.get("lints")),
+        table.get("lints"),
+    ];
+    for tools in tables
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+    {
+        for (tool, lints) in tools {
+            for (name, level) in lints.as_table().into_iter().flatten() {
+                let level = level
+                    .as_str()
+                    .or_else(|| level.get("level").and_then(toml::Value::as_str));
+                if level == Some("forbid") {
+                    out.insert(if tool == "rust" {
+                        name.clone()
+                    } else {
+                        format!("{tool}::{name}")
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The forbids of the workspace manifest at `root` (CLOUD-2904): never lowered
+/// by the prelude. An unreadable manifest forbids nothing it can name.
+fn workspace_forbids(root: &std::path::Path) -> std::collections::BTreeSet<String> {
+    crate::fsio::read(root.join("Cargo.toml")).map_or_else(
+        |_| std::collections::BTreeSet::new(),
+        |bytes| forbidden_lints(&String::from_utf8_lossy(&bytes)),
+    )
+}
+
+/// [`prelude`], allowing only what the workspace does not forbid.
+#[must_use]
+pub fn prelude_allowing(probes: usize, forbidden: &std::collections::BTreeSet<String>) -> String {
+    let allow = allowed(forbidden);
     format!(
-        "\n#[doc(hidden)]\n#[allow(dead_code, unreachable_pub, clippy::all)]\n\
+        "\n#[doc(hidden)]\n#[allow({allow})]\n\
 pub(crate) fn __batten_record(line: std::fmt::Arguments<'_>) {{\n    \
 static REACHED: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();\n    \
 if let Some(file) = REACHED.get_or_init(|| {{\n        \
@@ -74,7 +142,7 @@ Some(std::sync::Mutex::new(file))\n    \
 }}) && let Ok(mut file) = file.lock() {{\n        \
 let _ = std::io::Write::write_all(&mut *file, format!(\"{{line}}\\n\").as_bytes()); // one write per line: a forked child shares this append handle\n    \
 }}\n}}\n\
-#[doc(hidden)]\n#[allow(dead_code, unreachable_pub, clippy::all)]\n\
+#[doc(hidden)]\n#[allow({allow})]\n\
 pub(crate) fn __batten_mutant(id: u32) -> bool {{\n    \
 static ACTIVE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();\n    \
 static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u32>>> = std::sync::OnceLock::new();\n    \
@@ -83,7 +151,7 @@ __batten_record(format_args!(\"{{id}}\"));\n    \
 }}\n    \
 *ACTIVE.get_or_init(|| std::env::var(\"BATTEN_MUTANT\").ok().and_then(|v| v.parse().ok())) \
 == Some(id)\n}}\n\
-#[doc(hidden)]\n#[allow(dead_code, unreachable_pub, clippy::all)]\n\
+#[doc(hidden)]\n#[allow({allow})]\n\
 pub(crate) fn __batten_fn(id: usize) {{\n    \
 static SEEN: [std::sync::atomic::AtomicBool; {probes}] = \
 [const {{ std::sync::atomic::AtomicBool::new(false) }}; {probes}];\n    \
@@ -4039,7 +4107,7 @@ pub fn write_schema(
             }
         }
     }
-    let prelude = prelude(schema.probes.len());
+    let prelude = prelude_allowing(schema.probes.len(), &workspace_forbids(root));
     for (file, rendered) in &schema.files {
         let mut text = rendered.text.clone();
         if roots.contains(file) {
@@ -20780,6 +20848,61 @@ mod tests {
         std::fs::write(rendered.join("b.rs"), probed).unwrap();
         let read = |root: &std::path::Path| crate::module_graph::read(root).unwrap().edges;
         assert_eq!(read(&rendered), read(&original));
+    }
+
+    /// CLOUD-2904: a workspace that `forbid`s one clippy lint builds its
+    /// schema. The prelude's `allow(clippy::all)` was E0453 against it on
+    /// every mutant build, so no mutant ran at all.
+    ///
+    /// Fails by: the allow list ignoring the manifest's forbids.
+    #[test]
+    fn a_workspace_forbidding_a_clippy_lint_builds_its_schema() {
+        let manifest = "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n\
+[workspace.lints.clippy]\nzombie_processes = \"forbid\"\npedantic = { level = \"warn\", priority = -1 }\n";
+        let forbidden = forbidden_lints(manifest);
+        assert_eq!(
+            forbidden,
+            BTreeSet::from([
+                "clippy::zombie_processes".to_owned(),
+                "unsafe_code".to_owned()
+            ])
+        );
+        let dir = crate::fixture_root::fixture_root("forbid-schema");
+        let lib = dir.join("lib.rs");
+        std::fs::write(&lib, prelude_allowing(2, &forbidden)).unwrap();
+        // PROCESS-BOUNDARY: the subject is rustc's own lint-level check.
+        #[expect(
+            clippy::disallowed_types,
+            clippy::disallowed_methods,
+            reason = "the verdict is rustc's E0453 on the rendered prelude, which only rustc can give"
+        )]
+        let built = std::process::Command::new(
+            std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned()),
+        )
+        .args([
+            "--crate-type",
+            "lib",
+            "--edition",
+            "2024",
+            "-F",
+            "clippy::zombie_processes",
+            "-F",
+            "unsafe_code",
+            "--out-dir",
+        ])
+        .arg(&dir)
+        .arg(&lib)
+        .output()
+        .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        assert!(
+            prelude(1).contains("clippy::all"),
+            "no forbid keeps the group"
+        );
     }
 
     fn render_all(source: &str, mutants: &[Listed]) -> Rendered {
