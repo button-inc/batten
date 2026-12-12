@@ -140,6 +140,7 @@ pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
 }
 
 pub mod host {
+    //! The host environment the engine reads, through one seam (CLOUD-2904).
     //!
     //! **THE SAME SEAM [`super`] IS, FOR THE HOOK.** A library caller
     //! cannot set the environment (the workspace forbids the `unsafe` `set_var`
