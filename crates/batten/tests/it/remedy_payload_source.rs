@@ -66,7 +66,7 @@ fn every_message_is_found_and_is_the_refusal() {
     let m = messages();
     assert!(m.read_guard.contains("get_issue"));
     assert!(m.search_guard.contains("list_issues"));
-    assert!(m.claim_row.contains("claim-check"));
+    assert!(m.claim_row.contains("batten claim check"));
 }
 
 /// THE PREDICATE, in its runnable shape: `show` names the verb and `--raw` makes

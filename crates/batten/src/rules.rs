@@ -14692,17 +14692,17 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             re_resolved: refuses,
             outside,
         };
+        let root = crate::fixture_root::fixture_root("a_program_named_by_its_path_asks_no_pin");
         for found in [true, false] {
             let mut tried = Vec::new();
-            let _ =
-                spawn_resolving_pinned(&no_pin, Some(Path::new(".")), "/bin/sh", |program, _| {
-                    tried.push(program.to_owned());
-                    if found {
-                        Ok(())
-                    } else {
-                        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-                    }
-                });
+            let _ = spawn_resolving_pinned(&no_pin, Some(&root), "/bin/sh", |program, _| {
+                tried.push(program.to_owned());
+                if found {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+                }
+            });
             assert_eq!(
                 tried.first().map(String::as_str),
                 Some("/bin/sh"),
