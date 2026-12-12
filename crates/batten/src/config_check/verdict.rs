@@ -1322,15 +1322,27 @@ refusal per lap head and tip, so a second Stop passes.",
 /// a question about the pair, and this function knows only one of them.
 #[must_use]
 pub fn vendored() -> Vec<DeclaredVerdict> {
-    // Native rows here, preset rows from their own manifests (CLOUD-1181). The
-    // presets' half used to sit in this same table under a comment, so a preset
-    // class and the preset that raises it were declared in different modules
-    // with nothing tying them together.
-    VENDORED
-        .iter()
-        .map(declared_from)
-        .chain(crate::config_check::preset::verdict_rows())
-        .collect()
+    vendored_rows().to_vec()
+}
+
+/// [`vendored`], built once per process and borrowed (CLOUD-2904): a pure
+/// projection of compiled-in tables, so every caller that only reads it — a
+/// refusal resolving its class, the registry union — shares one build. Rebuilt
+/// per refusal it was 30M of a 92M-instruction case (callgrind, 12 Dec).
+#[must_use]
+pub fn vendored_rows() -> &'static [DeclaredVerdict] {
+    static ROWS: std::sync::LazyLock<Vec<DeclaredVerdict>> = std::sync::LazyLock::new(|| {
+        // Native rows here, preset rows from their own manifests (CLOUD-1181).
+        // The presets' half used to sit in this same table under a comment, so
+        // a preset class and the preset that raises it were declared in
+        // different modules with nothing tying them together.
+        VENDORED
+            .iter()
+            .map(declared_from)
+            .chain(crate::config_check::preset::verdict_rows())
+            .collect()
+    });
+    &ROWS
 }
 
 /// One vendored row, as the registry carries it.

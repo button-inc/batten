@@ -988,8 +988,8 @@ impl Refusal {
         subjects: &[crate::verdict::Subject],
         fix: Fix,
     ) -> Refusal {
-        let registry = crate::config_check::verdict::vendored();
-        Refusal::from_class(rule, &registry, native.id(), subjects, fix)
+        let registry = crate::config_check::verdict::vendored_rows();
+        Refusal::from_class(rule, registry, native.id(), subjects, fix)
     }
 
     /// One of Batten's own refusals with NO `[[rule]]` row behind it
