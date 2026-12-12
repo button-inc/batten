@@ -879,8 +879,18 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         beat: std::time::Duration::from_millis(5),
         beats: 2,
         // A token that moved once and then stands still: the shape a gate
-        // that reported its first step and wedged leaves in the registry.
-        progress: |_, _| Some(String::from("1 wedged")),
+        // that reported its first step and wedged leaves in the registry. A
+        // token that never moved is a gate that does not report, which the
+        // arm never stalls (`land::stalled`), so the first reading differs.
+        progress: |_, _| {
+            static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let read = READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(String::from(if read == 0 {
+                "0 verify"
+            } else {
+                "1 wedged"
+            }))
+        },
         red: |_, _| None,
         disk: None,
     };
