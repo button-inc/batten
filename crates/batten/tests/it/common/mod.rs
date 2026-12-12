@@ -4562,7 +4562,7 @@ pub(crate) fn decided_with_config(config: fn() -> String, raw: &str) -> Option<(
     static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
     let policy = POLICY.get_or_init(|| {
         let root = at_root(".");
-        let dir = scratch(&format!("config-in-{}", std::process::id()));
+        let dir = scratch_outside_tree("config-in", &std::process::id().to_string());
         write(&dir, "batten.toml", &config());
         let mut overrides = batten::loader::resolve::Overrides::default();
         overrides.config_in = Some(dir.to_string_lossy().into_owned());
