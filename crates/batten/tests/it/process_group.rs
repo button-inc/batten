@@ -1070,23 +1070,28 @@ fn a_lap_taking_the_land_singleton_ends_a_running_reach_seed() {
     assert!(owed.is_file(), "it is owed to the lap's end");
 }
 
-/// The tree a build stands up, every member parked on `leash` and holding the
-/// case's life pipe (fd 3, kept from stdin): a background grandchild (a
-/// non-interactive `sh` sets its INT and QUIT to ignored), a child shell with
-/// a great-grandchild under it, and a stubborn child ignoring every catchable
-/// signal, as a build step that traps them. Each says it stands through
-/// `sync` before the next starts, so the signal finds the traps installed;
-/// the whole tree says `ready` through `ready`.
+/// The smallest tree that dies only if the whole group does (CLOUD-2904): the
+/// parent, which the forwarded signal ends, and one stubborn child ignoring
+/// every catchable signal, as a build step that traps them, which only the
+/// escalation ends. Both hold the case's life FIFO (fd 3) and the child is
+/// parked on `leash`.
+///
+/// ONE CHILD STANDS FOR EVERY DEPTH AND EVERY IGNORED SIGNAL. The forwarder
+/// signals the GROUP, so how deep a member sits changes nothing it does; a
+/// member ignoring some signals (a background job a non-interactive `sh`
+/// leaves ignoring INT and QUIT) dies by the same escalation as one ignoring
+/// all; and once the parent is gone the child is an orphan Batten adopts as
+/// subreaper and reaps, which is the deeper member's path too. A subshell
+/// rather than a second `sh`: a fork, not an exec. The child says it stands
+/// through `sync`, so the signal finds its trap installed; the tree says
+/// `ready` through `ready`.
 fn build_tree(dir: &Path, life: &Path, leash: &Note, sync: &Note, ready: &Note) -> PathBuf {
     script_named(
         dir,
         "tree.sh",
         &format!(
             "exec 3>{life}\n\
-             read _ < {leash} &\n\
-             sh -c 'read _ < {leash} & echo x > {sync}; wait' &\n\
-             read _ < {sync}\n\
-             sh -c 'trap \"\" HUP INT QUIT TERM; echo x > {sync}; read _ < {leash}' &\n\
+             (trap '' HUP INT QUIT TERM; echo x > {sync}; read _ < {leash}) &\n\
              read _ < {sync}\n\
              printf ready 1<>{ready}\n\
              wait\n",
@@ -1190,8 +1195,9 @@ fn signal_number(name: &str) -> i32 {
 }
 
 /// Fails by: any forwarded signal, sent to Batten alone, leaving a member of
-/// its tree alive — a background job ignoring INT or QUIT, a great-grandchild,
-/// or a child ignoring every signal (the grace's escalation missing).
+/// its tree alive — the handler for it missing, so its default action ends the
+/// case; the group never signalled; or the stubborn child outliving the call
+/// (the grace's escalation, or the orphan's reap, missing).
 #[test]
 fn a_tree_dies_whole_on_hup() {
     the_tree_dies_whole_on("HUP", false);
