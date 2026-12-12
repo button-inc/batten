@@ -4469,6 +4469,10 @@ pub(crate) fn batten_exe() -> &'static str {
 pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
     static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
     POLICY.get_or_init(|| {
+        // THE RUN'S SHARED COMPILED-POLICY CACHE (CLOUD-2904): this load
+        // touches no scratch, so nothing else in the case points the cache
+        // there, and every case compiled every module cold (~430 ms).
+        share_compiled_policy();
         let root = at_root(".");
         let resolved =
             batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
@@ -4615,6 +4619,8 @@ pub(crate) fn decided_with_config(config: fn() -> String, raw: &str) -> Option<(
     use batten::hook::Decision;
     static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
     let policy = POLICY.get_or_init(|| {
+        // The run's shared compiled-policy cache, as [`committed_policy`].
+        share_compiled_policy();
         let root = at_root(".");
         let dir = scratch_outside_tree("config-in", &std::process::id().to_string());
         write(&dir, "batten.toml", &config());
@@ -5154,6 +5160,8 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
     static POLICY: std::sync::OnceLock<(Vec<String>, batten::hook::Policy)> =
         std::sync::OnceLock::new();
     let (loaded, policy) = POLICY.get_or_init(|| {
+        // The run's shared compiled-policy cache, as [`committed_policy`].
+        share_compiled_policy();
         let root = at_root(".");
         let mut resolved =
             batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
