@@ -3593,7 +3593,10 @@ mod tests {
         let program = bin.to_string_lossy().into_owned();
         let test = [program.as_str(), "--exact", "tests::a", "--nocapture"].map(String::from);
         let target = case_target(&program, &std::env::current_dir().unwrap(), None).unwrap();
-        std::fs::write(journal.join(case_key(Key::Target(&target), &test)), "").unwrap();
+        // A SEALED PASS CARRIES ITS DURATION (CLOUD-2904): `case` runs a seal
+        // with no time again rather than read it as fast, so an empty marker
+        // here made the wrapper run the unexecutable binary.
+        std::fs::write(journal.join(case_key(Key::Target(&target), &test)), "1000").unwrap();
         std::fs::write(&bin, "a relinked build, other bytes").unwrap();
         let mut args = vec![journal.to_string_lossy().into_owned()];
         args.extend(test.iter().cloned());
