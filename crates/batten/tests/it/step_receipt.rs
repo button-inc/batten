@@ -2770,6 +2770,31 @@ fn a_bare_config_line_keys_the_parts_its_run_read() {
     assert_eq!(answer(&repo), "miss", "the part the run read moved");
 }
 
+/// A RUN THAT READ WHICH ROWS ARE UNRESOLVABLE READ THE WHOLE CONFIG: every
+/// table's keys decide it, so an edit to any table misses. Fails by: the part
+/// keyed alone, which kept `config-loads` on one key through an unknown
+/// `[mutate]` key added and removed, replaying a stale failure
+/// (`4def7541b26c`, 12 Dec).
+#[test]
+fn a_run_that_read_the_unresolvable_rows_keys_every_part() {
+    let repo = Repo::with_config("config-reads-whole", &format!("{CONFIG_ROWS}{READS_RULE}"));
+    let reads_unresolvable = ["sh", "-c", "echo unresolvable >>\"$BATTEN_CONFIG_READS\""];
+    let answer = |repo: &Repo| {
+        let out = repo.run_step(&["cfgread"], &reads_unresolvable, &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
+        answer_word(&common::stderr(&out))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    answer(&repo);
+    answer(&repo);
+    assert_eq!(answer(&repo), "hit", "the key is stable");
+    repo.commit_config(&format!(
+        "{CONFIG_ROWS}{READS_RULE}\n[[step]]\nid = \"unread\"\ninputs = [\"input.txt\"]\ntools = [[\"toolv\"]]\n"
+    ));
+    assert_eq!(answer(&repo), "miss", "any table moved");
+}
+
 impl Repo {
     /// [`Repo::new`] over `config` rather than [`TABLE`], committed.
     fn with_config(name: &str, config: &str) -> Self {

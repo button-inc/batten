@@ -3463,6 +3463,10 @@ fn keep_config_reads(step: &str, command: &[String]) {
     );
 }
 
+/// The recorded config parts whose value the whole document decides, so a run
+/// that read one keys every part ([`observed_config_said`]).
+const WHOLE_DOCUMENT_PARTS: [&str; 1] = ["unresolvable"];
+
 /// The bare `batten step config` line's answer for `step` under `command`,
 /// narrowed to the parts its last passing run read, plus whether the whole
 /// config loads (a part no run reads still fails every verb when invalid).
@@ -3480,6 +3484,17 @@ fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<S
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect();
+    // A PART DERIVED FROM THE WHOLE DOCUMENT READ IT ALL: which rows are
+    // `unresolvable` is decided by every table's keys, so a run that read it
+    // keys every part. Narrowed to its named parts, `config-loads` kept one key
+    // through an unknown `[mutate]` key added and removed, and replayed the
+    // stale failure (`4def7541b26c`, 12 Dec).
+    if parts
+        .iter()
+        .any(|part| WHOLE_DOCUMENT_PARTS.contains(&part.as_str()))
+    {
+        return None;
+    }
     let said = config_said(root, &ConfigAsk::Parts(&parts))?;
     let loads = crate::resolve::committed_here(root).is_ok();
     Some(format!("{said}\nconfig loads {loads}"))
