@@ -81,16 +81,25 @@ pub(crate) fn step_writes(source: &str) -> Vec<String> {
 /// Every write to the `step` table outside [`MINT_PATH`], as `file: function`,
 /// across the workspace's sources.
 pub(crate) fn off_path_mints() -> Vec<String> {
+    let sources: Vec<(String, String)> = common::rust_sources()
+        .into_iter()
+        .filter_map(|path| {
+            let source = std::fs::read_to_string(&path).ok()?;
+            Some((path.display().to_string(), source))
+        })
+        .collect();
+    off_path(&sources)
+}
+
+/// Every write to the `step` table in `sources` (`(shown, text)`) standing in a
+/// library source outside [`MINT_PATH`], as `file: function`.
+fn off_path(sources: &[(String, String)]) -> Vec<String> {
     let mut off = Vec::new();
-    for path in common::rust_sources() {
-        let shown = path.display().to_string();
+    for (shown, source) in sources {
         if !shown.contains("/src/") {
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        for function in step_writes(&source) {
+        for function in step_writes(source) {
             let on_path = MINT_PATH
                 .iter()
                 .any(|(file, named)| shown.ends_with(file) && *named == function);
@@ -106,6 +115,25 @@ pub(crate) fn off_path_mints() -> Vec<String> {
 /// `put`, so its rows carry no minter and no revocation can find them.
 #[test]
 fn no_receipt_is_minted_outside_the_mint_path() {
+    // THE JUDGEMENT OVER A SYNTHETIC SET, THE TREE IN `tree-lints` (CLOUD-2904):
+    // a write in the mint path's own function is admitted, the same write in any
+    // other library function is named, and one under `tests/` is not judged.
+    // Every crate source is `mints_over_the_tree`'s.
+    let (file, minter) = MINT_PATH[0];
+    let write = |name: &str| format!("fn {name}() {{ units.put(unit_store::STEP, k, v, c); }}\n");
+    let on = (format!("crates/x/{file}"), write(minter));
+    let stray = ("crates/x/src/other.rs".to_owned(), write("rogue"));
+    let test = ("crates/x/tests/it.rs".to_owned(), write("rogue"));
+    assert!(
+        off_path(&[on.clone(), test]).is_empty(),
+        "the mint path and a test are admitted"
+    );
+    assert_eq!(off_path(&[on, stray]), ["crates/x/src/other.rs: rogue"]);
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn mints_over_the_tree() {
     let off = off_path_mints();
     assert!(off.is_empty(), "receipts minted off the mint path: {off:?}");
 }

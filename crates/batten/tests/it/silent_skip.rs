@@ -31,15 +31,27 @@ fn census(source: &str) -> SkipCensus {
 
 #[test]
 fn no_case_returns_before_it_asserts() {
-    let root = common::at_root("crates/batten");
-    let sources = common::rust_sources();
+    // THE TALLY OVER A SYNTHETIC PAIR, THE TREE IN `tree-lints` (CLOUD-2904): a
+    // file whose only exit is `cfg!`-guarded is walked, counted and admitted; a
+    // file whose case returns early is named by its path. The same tally over
+    // every crate source, with its floors, is `skips_over_the_tree`'s.
+    let clean = "#[test] fn first() { if !cfg!(unix) { return; } run(); }".to_owned();
+    let (cases, guarded, offenders) = tally(&[("clean.rs".to_owned(), clean)]);
+    assert_eq!((cases, guarded), (1, 1));
+    assert!(offenders.is_empty(), "{offenders:?}");
+    let early = "#[test] fn case() { if probe().is_none() { return; } assert!(true); }".to_owned();
+    let (_, _, offenders) = tally(&[("early.rs".to_owned(), early)]);
+    assert_eq!(offenders, ["early.rs: case returns before it asserts"]);
+}
+
+/// Cases walked, guarded exits seen, and every offender, across `sources`
+/// (`(shown, text)`).
+fn tally(sources: &[(String, String)]) -> (usize, usize, Vec<String>) {
     let (mut cases, mut guarded, mut offenders) = (0, 0, Vec::new());
-    for path in &sources {
-        let source = std::fs::read_to_string(path).expect("read a crate source");
-        let found = skip_census(&syn::parse_file(&source).expect("every crate source parses"));
+    for (relative, source) in sources {
+        let found = skip_census(&syn::parse_file(source).expect("every crate source parses"));
         cases += found.cases;
         guarded += found.guarded;
-        let relative = path.strip_prefix(&root).unwrap_or(path).display();
         offenders.extend(
             found
                 .refused
@@ -47,6 +59,26 @@ fn no_case_returns_before_it_asserts() {
                 .map(|case| format!("{relative}: {case} returns before it asserts")),
         );
     }
+    (cases, guarded, offenders)
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn skips_over_the_tree() {
+    let root = common::at_root("crates/batten");
+    let sources: Vec<(String, String)> = common::rust_sources()
+        .iter()
+        .map(|path| {
+            let source = std::fs::read_to_string(path).expect("read a crate source");
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            (relative, source)
+        })
+        .collect();
+    let (cases, guarded, offenders) = tally(&sources);
 
     // ANTI-VACUITY. Cases are counted in the thousands; a census that stopped
     // matching the attribute walks none. Platform-guarded exits number in the

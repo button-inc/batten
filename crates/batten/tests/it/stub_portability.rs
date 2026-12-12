@@ -66,8 +66,12 @@ struct Row {
 fn rows() -> Vec<Row> {
     let config = batten::loader::config::load(&common::committed_config_file("stub_portability"))
         .expect("the committed config loads");
-    config
-        .rules()
+    rows_of(config.rules())
+}
+
+/// The `shell * unsafe` rows among `rules`, each as its matcher.
+fn rows_of(rules: &[batten::config_model::Rule]) -> Vec<Row> {
+    rules
         .iter()
         .filter(|rule| is_portability_row(&rule.id))
         .filter_map(|rule| {
@@ -164,9 +168,57 @@ fn findings(label: &str, source: &str, rows: &[Row]) -> (usize, Vec<String>) {
     (stubs, found)
 }
 
+/// Stubs judged and every finding across `sources` (`(label, text)`).
+fn tally(sources: &[(String, String)], rows: &[Row]) -> (usize, Vec<String>) {
+    let mut stubs = 0;
+    let mut found = Vec::new();
+    for (label, source) in sources {
+        let (count, mut hits) = findings(label, source, rows);
+        stubs += count;
+        found.append(&mut hits);
+    }
+    (stubs, found)
+}
+
+/// A `forbid` row as the loader reads one: `pattern` or `regex`, by `field`.
+fn rule(id: &str, field: &str, value: &str) -> batten::config_model::Rule {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "kind": "forbid",
+        "glob": "mise-tasks/**",
+        field: value,
+        "severity": "deny",
+        "scope": "tree",
+    }))
+    .expect("a forbid row the loader accepts")
+}
+
 /// THE GATE: no stub this suite writes carries a GNU-only spelling.
 #[test]
 fn every_executed_test_stub_is_portable() {
+    // THE GATE OVER A SYNTHETIC SET, THE TREE IN `tree-lints` (CLOUD-2904):
+    // rows built the way the committed config's are (a `pattern` row, a `regex`
+    // row, and a row this tier does not read), held to a portable stub
+    // (admitted) and a GNU-only one (named by its label and row). The committed
+    // rows and every crate's `tests/` are `stubs_over_the_tree`'s.
+    let rows = rows_of(&[
+        rule("shell edit unsafe", "pattern", "sed -i "),
+        rule("shell count unsafe", "regex", r"\$\(wc -l [^|)]*\)"),
+        rule("not a portability row", "pattern", "echo"),
+    ]);
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["shell edit unsafe", "shell count unsafe"]);
+    let portable = "const S: &str = \"#!/bin/sh\\necho ok\\n\";\n".to_owned();
+    let gnu = "const S: &str = \"#!/bin/sh\\nn=$(wc -l < f)\\n\";\n".to_owned();
+    let (stubs, found) = tally(&[("ok.rs".to_owned(), portable)], &rows);
+    assert_eq!((stubs, found), (1, Vec::new()));
+    let (_, found) = tally(&[("gnu.rs".to_owned(), gnu)], &rows);
+    assert_eq!(found, ["gnu.rs:2 shell count unsafe"]);
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn stubs_over_the_tree() {
     let rows = rows();
     let mut loaded: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
     loaded.sort_unstable();
@@ -177,20 +229,19 @@ fn every_executed_test_stub_is_portable() {
     // EVERY WORKSPACE CRATE'S `tests/` (CLOUD-2789), not `crates/batten`'s
     // alone: a suite in a crate cut out of it is still a suite.
     let root = common::at_root("crates");
-    let sources = common::test_sources();
-    let mut stubs = 0;
-    let mut found = Vec::new();
-    for path in &sources {
-        let source = std::fs::read_to_string(path).expect("read a test source");
-        let label = path
-            .strip_prefix(&root)
-            .unwrap_or(path)
-            .display()
-            .to_string();
-        let (count, mut hits) = findings(&label, &source, &rows);
-        stubs += count;
-        found.append(&mut hits);
-    }
+    let sources: Vec<(String, String)> = common::test_sources()
+        .iter()
+        .map(|path| {
+            let source = std::fs::read_to_string(path).expect("read a test source");
+            let label = path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            (label, source)
+        })
+        .collect();
+    let (stubs, found) = tally(&sources, &rows);
     assert!(stubs > 0, "a gate that found no stub judged nothing");
     assert!(
         found.is_empty(),
