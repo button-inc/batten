@@ -3244,9 +3244,30 @@ fn build_git_init_template() -> Option<PathBuf> {
 /// attribution case would feel. Same commands, same order, same values as the
 /// staging build above.
 pub(crate) fn fork_the_template_into(dir: &Path) {
-    git_in(dir, &["init", "-q"]);
-    git_in(dir, &["config", "user.email", "t@example.com"]);
-    git_in(dir, &["config", "user.name", "t"]);
+    // THE LAYOUT `git init -q` AND TWO `git config` CALLS LEAVE, WRITTEN
+    // DIRECTLY (CLOUD-2904), as `GixRepo::init` writes its own: the template is
+    // per process, so those three forks were paid by every case that built a
+    // scratch repository — 5.1 ms of `wait4` in a 10 ms budget (strace, 12 Dec).
+    // Every directory `is_template` and an archiver-safe copy require is here,
+    // and the default branch is the `main` that `init.defaultBranch` named.
+    let git = dir.join(".git");
+    for sub in [
+        "objects/info",
+        "objects/pack",
+        "refs/heads",
+        "refs/tags",
+        "branches",
+        "info",
+    ] {
+        fs::create_dir_all(git.join(sub)).expect("the git layout");
+    }
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\
+         \tlogallrefupdates = true\n[user]\n\temail = t@example.com\n\tname = t\n",
+    )
+    .expect("the repository config");
 }
 
 /// Whether `dir` is a published template this module may copy from.
@@ -3799,10 +3820,19 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerd
     // An absent root declares nothing, as the `read_dir` walk it replaces did; an
     // unreadable PRESENT one is loud, since an empty registry would pass a case
     // asserting that some token is declared nowhere.
-    let files = if root.exists() {
+    let files = if !root.exists() {
+        Vec::new()
+    } else if root.join(".gitignore").exists() {
         batten::git::tree_files(root).expect("the vocabulary root is walkable")
     } else {
-        Vec::new()
+        // A ROOT THAT IGNORES NOTHING NEEDS NO IGNORE ENGINE (CLOUD-2904):
+        // `tree_files`' parallel walker built a gitignore matcher and a pool of
+        // threads per call, 40% of a `policy_cache` case under callgrind, to
+        // list a fixture's one or two modules. A plain walk, `.git` skipped,
+        // lists the same files where no `.gitignore` sits at the root.
+        let mut found = Vec::new();
+        plain_files(root, root, &mut found);
+        found
     };
     for relative in files {
         if Path::new(&relative)
@@ -3820,16 +3850,37 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerd
     // again is the collision `check` refuses (CLOUD-2089) — the binary's
     // definition is the one that renders, so the row would be dead. A fixture module raising a vendored class is a legitimate thing to
     // write, so the filter belongs here rather than in the fixtures.
-    let vendored: std::collections::BTreeSet<String> = batten::config_check::verdict::vendored()
-        .into_iter()
-        .map(|entry| entry.id)
+    // BORROWED, NOT COPIED (CLOUD-2904): `vendored()` cloned every row's doc to
+    // read its id; the shared table is built once per process either way.
+    let vendored: std::collections::BTreeSet<&str> = batten::config_check::verdict::vendored_rows()
+        .iter()
+        .map(|entry| entry.id.as_str())
         .collect();
     let ids: Vec<&str> = found
         .iter()
-        .filter(|id| !vendored.contains(*id))
         .map(String::as_str)
+        .filter(|id| !vendored.contains(id))
         .collect();
     verdicts(&ids)
+}
+
+/// Every file under `dir`, relative to `root` with `/` separators, `.git`
+/// skipped: [`verdicts_in`]'s walk of a root that ignores nothing.
+fn plain_files(root: &Path, dir: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            plain_files(root, &path, found);
+        } else if let Ok(relative) = path.strip_prefix(root) {
+            found.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
 }
 
 /// Every token a module RAISES, read off the two spellings that raise one.
