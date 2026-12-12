@@ -94,8 +94,13 @@ Two principles govern the engine:
   a parse is acquired on first read and shared through the call. No
   per-thread content cache stands in for passing the one value down.
 - **100% async stream processing.** Input is consumed as a stream, not read
-  whole. Concurrency is async tasks, not a thread per pipe. The runtime choice
-  (CLOUD-1945, CLOUD-2782) is not reopened by this ruling.
+  whole. Concurrency is async tasks, not a thread per pipe. **The runtime is
+  chosen by IO class (CLOUD-2692, operator ruling 2026-11-11, recorded at
+  `Cargo.toml` `compio`):** file IO is completion-based on compio (io_uring on
+  Linux with a polling fallback, IOCP on Windows, a pool on macOS), because
+  tokio's file IO is a blocking pool; the network is tokio. Each runtime is
+  current-thread and scoped to its own call, so the two divide the work and
+  never compete.
 
 The table below records CLOUD-747's older verdicts: "threads stay, async confined
 to the network row" because "nothing measured asks otherwise". **Those verdicts
