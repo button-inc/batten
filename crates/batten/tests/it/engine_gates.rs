@@ -37,7 +37,7 @@ fn run(dir: &Path, args: &[&str]) -> Output {
         .state_dir(&data_dir(dir))
         .args(args)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten")
 }
 
@@ -102,13 +102,38 @@ fn a_source_pin_is_refused_on_the_landing_path() {
             "0".repeat(64)
         ),
     );
-    let output = run(&dir, &["engine", "gate"]);
+    // LAPS RUN ON IT (8 Dec, G3), as on a dev pin (CLOUD-2903): only the lap
+    // that lands refuses it.
+    let lap = run(&dir, &["engine", "gate"]);
+    assert!(lap.status.success(), "{}", text(&lap));
+    let output = run(&dir, &["engine", "gate", "--landing"]);
     assert!(!output.status.success(), "{}", text(&output));
     assert!(
         text(&output).contains("engine pin source never lands"),
         "{}",
         text(&output)
     );
+}
+
+/// THE LANDING REFUSAL SAYS WHAT TO DO (CLOUD-3000): over a dev pin, `engine
+/// gate --landing` exits 2 and names the comment-out and the follow-up that
+/// uncomments, so a reader is not left to re-pin and meet the next refusal.
+#[test]
+fn a_dev_pin_at_landing_says_to_comment_out_and_uncomment_after() {
+    let dir = repo(
+        "engine-gate-dev-instruction",
+        "version = 1\nengine = { release = \"v0.0.222-dev.pr1276.20261128054722+52134973caec\" }\n",
+    );
+    let output = run(&dir, &["engine", "gate", "--landing"]);
+    let line = text(&output);
+    assert_eq!(output.status.code(), Some(2), "{line}");
+    for phrase in [
+        "revert nothing",
+        "comment out",
+        "uncomment them in a follow-up",
+    ] {
+        assert!(line.contains(phrase), "{phrase}: {line}");
+    }
 }
 
 /// A fixture forge whose tag read answers 404 and whose release list carries
@@ -146,7 +171,7 @@ fn a_pin_naming_a_draft_is_never_waited_on() {
         .args(["engine", "gate"])
         .env("BATTEN_REST_FIXTURE", &forge)
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten");
     assert!(!output.status.success(), "{}", text(&output));
     assert!(!text(&output).contains("waited"), "{}", text(&output));
@@ -167,7 +192,7 @@ fn a_cached_pin_is_judged_without_asking_about_drafts() {
         .args(["engine", "gate"])
         .env("BATTEN_REST_FIXTURE", &forge)
         .current_dir(&dir)
-        .output()
+        .streamed_output()
         .expect("run batten");
     assert!(output.status.success(), "{}", text(&output));
     assert!(!text(&output).contains("draft"), "{}", text(&output));
@@ -342,4 +367,133 @@ fn a_release_pin_that_loads_and_carries_every_verb_passes() {
     seed_release(&dir, "v9.9.9", 0, &["pr ensure", "gone verb"]);
     let output = run(&dir, &["engine", "gate", "--lane", "lane.yml"]);
     assert!(output.status.success(), "{}", text(&output));
+}
+
+/// A RELEASE PIN NAMING A DEV PRE-RELEASE LANDS THROUGH THIS GATE (CLOUD-2903),
+/// and the same tree under a source pin still does not. The dev pre-release is
+/// fetched as `engine gate` fetches any pin, from the forge's `dev/` namespace
+/// with its build metadata dropped; before this row the gate asked for it under
+/// `releases/download/v<pin>` and nothing answered.
+#[test]
+fn a_release_pin_naming_a_dev_prerelease_passes_and_a_source_pin_still_does_not() {
+    // Linux only, said here so the case compiles everywhere (CLOUD-1148): the
+    // TLS fixture's key material comes from `openssl`.
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let pin = "v0.0.222-dev.pr1290.20261124120000+abcdef012345";
+    let dir = repo(
+        "engine-gate-dev-prerelease",
+        &format!("version = 1\nengine = {{ release = \"{pin}\" }}\n"),
+    );
+    common::write(&dir, "lane.yml", LANE);
+    let (_host, served) = crate::engine_install::release_host(&dir, pin, pin);
+    // THE FORGE'S LAYOUT, SPELLED HERE rather than through `forge_tag`: the
+    // fixture places the release with the function under test, so without this
+    // a gate asking under the bare pin would agree with a fixture serving there.
+    assert!(
+        dir.join("www")
+            .join(crate::engine_install::REPO)
+            .join("releases/download/dev/v0.0.222-dev.pr1290.20261124120000/SHA256SUMS")
+            .is_file(),
+        "the dev pre-release is published under dev/, its metadata dropped"
+    );
+    let gate = |dir: &Path| {
+        common::batten()
+            .state_dir(&data_dir(dir))
+            .args(["engine", "gate", "--lane", "lane.yml"])
+            .envs(served.iter().map(|(name, value)| (name, value)))
+            .current_dir(dir)
+            .streamed_output()
+            .expect("run batten")
+    };
+    let output = gate(&dir);
+    assert!(output.status.success(), "{}", text(&output));
+    let fetched = data_dir(&dir)
+        .join("batten")
+        .join(batten::state::derive_repo_name(&dir.canonicalize().unwrap()).unwrap())
+        .join("engine")
+        .join(pin);
+    assert!(
+        fetched.is_dir(),
+        "the dev pre-release was fetched and cached under its pin"
+    );
+    common::write(
+        &dir,
+        "batten.toml",
+        &format!(
+            "version = 1\nengine = {{ source = \"{}\" }}\n",
+            "0".repeat(64)
+        ),
+    );
+    // A LAP RUNS ON A SOURCE PIN (G3); THE LAP THAT LANDS REFUSES IT.
+    assert!(gate(&dir).status.success(), "a lap runs on a source pin");
+    let source = common::batten()
+        .state_dir(&data_dir(&dir))
+        .args(["engine", "gate", "--landing", "--lane", "lane.yml"])
+        .envs(served.iter().map(|(name, value)| (name, value)))
+        .current_dir(&dir)
+        .streamed_output()
+        .expect("run batten");
+    assert!(!source.status.success(), "{}", text(&source));
+    assert!(
+        text(&source).contains("engine pin source never lands"),
+        "{}",
+        text(&source)
+    );
+}
+
+/// `engine pin version` pins the release this source will be cut as, never
+/// the build identity (CLOUD-2903): `release-plz.yml` runs it through `cargo
+/// run` on the release PR's head, which is a dev build, and a dev identity is
+/// a tag no release publishes. It passes on the unchanged tree and fails on the
+/// naive change that leaves the verb on `engine::release()`.
+#[test]
+fn engine_pin_version_pins_the_package_release_not_the_build() {
+    let dir = repo(
+        "engine-pin-version-package",
+        "version = 1\nengine = { release = \"v0.0.1\" }\n",
+    );
+    let output = run(&dir, &["engine", "pin", "version"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    let want = format!(
+        "engine = {{ release = \"v{}\" }}",
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(config.contains(&want), "{config}");
+    assert!(
+        !config.contains("-dev."),
+        "the build identity is never pinned: {config}"
+    );
+}
+
+/// THE GATE CALLS THE CONFIG-VERB CHECK, IN PROCESS (CLOUD-3129). The pinned
+/// release is a `runs` answer here: it loads the config and declares every verb
+/// but `land corpus`, which the config's own step calls. Fails by: the gate
+/// reading only its `--lane` workflows (no finding, exit 0), which is how a pin
+/// built before `batten land corpus` passed while `lap:corpus` called it; the
+/// unit case on `config_verbs_missing` alone stayed green under that plant.
+#[test]
+fn the_gate_holds_the_configs_own_steps_to_the_pin() {
+    let config = "version = 1\n\
+                  [[step]]\nid = \"corpus\"\nrun = [\"batten\", \"land\", \"corpus\"]\n\
+                  [[step]]\nid = \"lint\"\nrun = [\"batten\", \"config\", \"lint\"]\n";
+    let runs = |args: &[&str]| -> anyhow::Result<bool> { Ok(args != ["land", "corpus", "--help"]) };
+    let mut out = Vec::new();
+    let code = batten::engine_gate_judged(
+        Path::new("batten.toml"),
+        config,
+        "v0.0.1",
+        &[],
+        &runs,
+        &mut out,
+    )
+    .expect("the gate judges");
+    let out = String::from_utf8(out).expect("utf-8");
+    assert_eq!(
+        out,
+        "batten.toml batten land corpus not in engine pin v0.0.1\n"
+    );
+    assert_eq!(code, batten::ExitCode::Violation);
 }

@@ -178,9 +178,8 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
-use common::{declared_board, declared_patterns, run_with_stdin, stderr, stdout};
+use common::{declared_board, declared_patterns};
 
 /// A directory holding only the committed vocabulary, reached by `--config-in`.
 fn vocabulary(name: &str, extra: &str) -> PathBuf {
@@ -197,24 +196,59 @@ fn vocabulary(name: &str, extra: &str) -> PathBuf {
     dir
 }
 
-/// `batten --config-in <config> board check <args>` in `dir`, `input` on stdin.
-fn board_check(dir: &Path, config: &Path, args: &[&str], input: &str) -> Output {
-    let config = config.display().to_string();
-    let mut command = vec!["--config-in", config.as_str(), "board", "check"];
-    command.extend_from_slice(args);
-    run_with_stdin(dir, &command, input)
+pub(crate) use common::{Ran, Said};
+
+/// `batten --config-in <config> board check <args>` in `dir` with `input` as
+/// its payloads, in process (CLOUD-3129): [`batten::board_check_over`] is the
+/// verb once stdin is read, so no process is spawned. `args` is `--cites`,
+/// `--refs`, or neither.
+fn board_check(dir: &Path, config: &Path, args: &[&str], input: &str) -> Ran {
+    assert!(
+        args.iter().all(|arg| ["--cites", "--refs"].contains(arg)),
+        "board check takes no {args:?} in process"
+    );
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    let mut overrides = batten::Overrides::default();
+    overrides.config_in = Some(config.display().to_string());
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = match batten::board_check_over(
+        input,
+        args.contains(&"--cites"),
+        args.contains(&"--refs"),
+        &overrides,
+        &mut out,
+        &mut err,
+    ) {
+        Ok(code) => code.code(),
+        Err(failure) => {
+            err.extend(format!("{failure:#}\n").bytes());
+            if failure.downcast_ref::<batten::UsageError>().is_some() {
+                batten::exit::ExitCode::Usage.code()
+            } else {
+                batten::exit::ExitCode::Internal.code()
+            }
+        }
+    };
+    Ran {
+        code,
+        out: String::from_utf8_lossy(&out).into_owned(),
+        err: String::from_utf8_lossy(&err).into_owned(),
+    }
 }
 
-fn code(output: &Output) -> i32 {
-    output
-        .status
-        .code()
-        .expect("the verb exits rather than dying")
+/// The answer channel alone, from a process or from [`Ran`].
+pub(crate) fn out_text(output: &impl Said) -> String {
+    output.channels().0
+}
+
+fn code(output: &impl Said) -> i32 {
+    output.exit()
 }
 
 /// Both channels, for the substring assertions the suites made over `$output`.
-fn text(output: &Output) -> String {
-    format!("{}{}", stdout(output), stderr(output))
+fn text(output: &impl Said) -> String {
+    let (out, err) = output.channels();
+    format!("{out}{err}")
 }
 
 /// The key a fixture names, spelled from parts where a case needs a citation
@@ -228,7 +262,6 @@ mod graph_check {
     use crate::common;
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
-    use std::process::Output;
 
     /// ONE PASSING READY BLOCK, shared by every row: a Todo row whose block fails
     /// the refinement gate is a violation, so a fixture body is never neutral.
@@ -238,11 +271,16 @@ mod graph_check {
     /// suite run here must not write adjudications into the real store — with a
     /// workspace version for the §6 arrows.
     fn repo(name: &str) -> (PathBuf, PathBuf) {
-        let dir = common::Fixture::new(&format!("board-check-graph-{name}"))
-            .file("Cargo.toml", "[workspace.package]\nversion = \"0.0.125\"\n")
-            .git()
-            .base_commit()
-            .build();
+        // WRITTEN IN PROCESS (CLOUD-3129): the verb reads the repository root
+        // and its receipt store, never history, so a gix-written layout with one
+        // commit stands in for `git init`, `add` and `commit`.
+        let dir = common::scratch(&format!("board-check-graph-{name}"));
+        let manifest = "[workspace.package]\nversion = \"0.0.125\"\n";
+        common::write(&dir, "Cargo.toml", manifest);
+        let git = common::GixRepo::init(&dir);
+        let base = git.commit(None, &[("Cargo.toml", manifest)], "base policy\n");
+        git.point("refs/heads/main", base);
+        git.point("refs/remotes/origin/main", base);
         (dir, vocabulary(&format!("graph-{name}"), ""))
     }
 
@@ -342,7 +380,7 @@ mod graph_check {
         }
     }
 
-    fn check(dir: &Path, config: &Path, board: &Board) -> Output {
+    fn check(dir: &Path, config: &Path, board: &Board) -> super::Ran {
         board_check(dir, config, &[], &board.stream())
     }
 
@@ -500,7 +538,7 @@ mod graph_check {
         let (sparse, dense) = (check(&dir, &config, &few), check(&dir, &config, &many));
         assert_eq!(code(&sparse), 0, "{}", text(&sparse));
         assert_eq!(code(&dense), 0, "{}", text(&dense));
-        assert!(common::stdout(&dense).contains("frontier CLOUD-2"));
+        assert!(crate::board_check::out_text(&dense).contains("frontier CLOUD-2"));
     }
 
     #[test]
@@ -747,7 +785,7 @@ mod graph_check {
         board.issue("CLOUD-3", "Todo", "", "", &[]);
         let output = check(&dir, &config, &board);
         assert_eq!(code(&output), 0, "{}", text(&output));
-        assert!(common::stdout(&output).contains("wip 1"));
+        assert!(crate::board_check::out_text(&output).contains("wip 1"));
     }
 
     #[test]
@@ -758,7 +796,7 @@ mod graph_check {
         board.issue("CLOUD-2", "Todo", "", "", &[]);
         let output = check(&dir, &config, &board);
         assert_eq!(code(&output), 0, "{}", text(&output));
-        let out = common::stdout(&output);
+        let out = crate::board_check::out_text(&output);
         let first = out
             .find("frontier CLOUD-2\n")
             .expect("CLOUD-2 is on the frontier");
@@ -932,7 +970,7 @@ mod graph_check {
         let output = check(&dir, &config, &board);
         assert_eq!(code(&output), 0, "{}", text(&output));
         assert_eq!(
-            common::stdout(&output),
+            crate::board_check::out_text(&output),
             "wip 0\nfrontier CLOUD-2\nboard check: board coherent (2 issues)\n"
         );
     }
@@ -1601,14 +1639,13 @@ mod ready_cites {
     use crate::common;
     use serde_json::json;
     use std::path::{Path, PathBuf};
-    use std::process::Output;
 
     /// A synthetic corpus: a real repository so the tracked paths answer, and
     /// nothing of this repository's own text can satisfy a citation.
     fn synthetic(name: &str) -> (PathBuf, PathBuf) {
         let dir = common::Fixture::new(&format!("board-check-cites-{name}"))
             .file(
-                "crates/batten/src/git.rs",
+                "crates/batten-core/src/git.rs",
                 "fn a_real_test_that_exists_here() {}\n",
             )
             .file(
@@ -1635,7 +1672,7 @@ mod ready_cites {
         .to_string()
     }
 
-    fn cites(dir: &Path, config: &Path, payload: &str) -> Output {
+    fn cites(dir: &Path, config: &Path, payload: &str) -> super::Ran {
         board_check(dir, config, &["--cites"], payload)
     }
 
@@ -1654,7 +1691,7 @@ mod ready_cites {
         ))
         .expect("the fetched fixture");
         let output = common::run_with_stdin(
-            &common::at_root(""),
+            common::committed_repo_whole(),
             &["board", "check", "--cites"],
             &payload,
         );
@@ -1683,7 +1720,7 @@ mod ready_cites {
         ))
         .expect("the fetched fixture");
         let output = common::run_with_stdin(
-            &common::at_root(""),
+            common::committed_repo_whole(),
             &["board", "check", "--cites"],
             &payload,
         );
@@ -1698,7 +1735,7 @@ mod ready_cites {
         ))
         .expect("the fetched fixture");
         let output = common::run_with_stdin(
-            &common::at_root(""),
+            common::committed_repo_whole(),
             &["board", "check", "--cites"],
             &payload,
         );
@@ -1817,7 +1854,7 @@ mod ready_cites {
             &dir,
             &config,
             &block7(
-                "Present: `crates/batten/src/git.rs`. Planned: `tests/layer-check.bats` (new). Stale: `tests/gone.bats`.",
+                "Present: `crates/batten-core/src/git.rs`. Planned: `tests/layer-check.bats` (new). Stale: `tests/gone.bats`.",
             ),
         );
         assert_eq!(code(&output), 2, "{}", text(&output));
@@ -1872,7 +1909,7 @@ mod ready_cites {
         let output = cites(
             &dir,
             &config,
-            &block7("The subject is `crates/batten/src/git.rs`."),
+            &block7("The subject is `crates/batten-core/src/git.rs`."),
         );
         assert_eq!(code(&output), 0, "{}", text(&output));
         assert!(text(&output).contains("1 of 1 citation(s) resolve"));
@@ -1959,7 +1996,6 @@ mod spec_ref {
     use crate::common;
     use serde_json::json;
     use std::path::{Path, PathBuf};
-    use std::process::Output;
 
     /// The witness issue's real clause set: §1, §2, §3, §6, §8 and no §4, with
     /// the label that names two numbers kept verbatim.
@@ -1996,7 +2032,7 @@ mod spec_ref {
         (dir, vocabulary(&format!("refs-{name}"), ""))
     }
 
-    fn refs(dir: &Path, config: &Path, input: &str) -> Output {
+    fn refs(dir: &Path, config: &Path, input: &str) -> super::Ran {
         board_check(dir, config, &["--refs"], input)
     }
 

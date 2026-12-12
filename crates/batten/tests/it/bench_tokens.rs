@@ -69,7 +69,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{Fixture, batten, stderr, stdout};
+use crate::common::{self, Fixture, batten, stderr, stdout};
 
 use std::path::Path;
 use std::process::Output;
@@ -88,7 +88,9 @@ fn check(root: &Path) -> Output {
     command
         .current_dir(root)
         .args(["bench", "tokens", "--check"]);
-    command.output().expect("run batten bench tokens --check")
+    command
+        .streamed_output()
+        .expect("run batten bench tokens --check")
 }
 
 /// THE REPRODUCTION, and it is the case that proves the port carries the
@@ -185,7 +187,7 @@ fn bench_copy(name: &str) -> std::path::PathBuf {
     // Linked under the name the verb looks for: `batten.exe` on Windows, where a
     // bare `batten` is absent.
     std::fs::hard_link(
-        env!("CARGO_BIN_EXE_batten"),
+        common::batten_exe(),
         copy.join(format!(
             "target/debug/batten{}",
             std::env::consts::EXE_SUFFIX

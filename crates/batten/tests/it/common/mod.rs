@@ -35,15 +35,16 @@
 // remainder is not dead code, it is another target's.
 #![allow(dead_code)]
 
+pub(crate) mod state_host;
+
+use batten::capture::Streamed as _;
+use batten::capture::StreamedChild as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: this module IS the end-to-end harness — `rules/rust.md` prefers a test over the compiled binary for anything a consumer depends on, and running a binary is a spawn"
-)]
 use std::process::{Command, Output};
 
-use batten::surface::{ROOT, SURFACE};
+use batten::surface::ROOT;
+use batten::surface_table::SURFACE;
 
 /// Set `path`'s times, file or directory, on every platform the suite runs on.
 ///
@@ -70,11 +71,377 @@ pub(crate) fn set_times(path: &Path, times: fs::FileTimes) {
 }
 
 /// The scratch root inside this crate's `target/`, where fixtures that *are*
-/// repositories live.
+/// repositories live: THIS RUN'S own directory under [`scratch_parent`].
+///
+/// # Owned by a lock, never by a guess about who else is running (CLOUD-2789)
+///
+/// Every nextest run writes under `<parent>/run-<id>`, `<id>` its
+/// `NEXTEST_RUN_ID` (a pid outside nextest), and every case process of that run
+/// holds a SHARED lock on `<parent>/run-<id>.lock` for its whole life. What
+/// collects a finished run is [`reap_finished`], here, on first use: it removes
+/// an entry only once it has taken that entry's lock EXCLUSIVELY, so never while
+/// any case of its run is alive.
+///
+/// The collector it replaces was a shell glob over `target/tmp` and
+/// `target/*/tmp`, guarded by guessing which other `cargo-nextest` processes
+/// shared the directory from their working directory and `CARGO_TARGET_DIR`.
+/// `batten test replay` builds under `target/replay` from a tree outside the
+/// checkout, which neither guess named, so a suite started here wiped
+/// `target/replay/tmp` under a live replay's cases. A lock is the owner itself,
+/// so every layout is covered, `target/mutate` and the next one included, and
+/// each run reaps only its own parent, so no glob reaches another's.
 #[must_use]
 pub(crate) fn target_tmp() -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+    run_scratch().to_path_buf()
 }
+
+/// The directory every run's scratch lives under.
+pub(crate) fn scratch_parent() -> PathBuf {
+    // A RUNTIME OVERRIDE FIRST: cargo bakes `CARGO_TARGET_TMPDIR` into the
+    // binary, so a mutation sweep running one case on several workers at once
+    // gives each its own root here, or two runs would share a fixture path.
+    std::env::var_os(TEST_TMPDIR)
+        .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from)
+}
+
+/// The suffix of the lock file beside each run's scratch directory.
+pub(crate) const RUN_LOCK: &str = ".lock";
+
+/// This run's directory name: one per nextest invocation, shared by its cases.
+fn run_name() -> String {
+    match std::env::var("NEXTEST_RUN_ID") {
+        Ok(id) if !id.is_empty() => format!("run-{}", id.chars().take(8).collect::<String>()),
+        _ => format!("run-pid{}", std::process::id()),
+    }
+}
+
+/// This TEST PROCESS's scratch directory inside the run's, created on first
+/// use, with every sibling whose process has exited reaped first (CLOUD-3018).
+///
+/// nextest runs one process per case, and a run's directory is reaped only
+/// when the NEXT run starts, so one lap kept every case's fixtures: 11,271
+/// directories, 9.1 G, measured 6 Dec, enough to stop a lap at its disk floor.
+/// Per process, a case's fixtures last until a sibling process starting after
+/// it has exited: about one directory per live worker. CRASH-ONLY: no exit hook
+/// is needed, and a killed case's directory goes at the next start, as
+/// [`collect_leaked_state`] does for leaked state.
+fn run_scratch() -> &'static Path {
+    static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
+        std::sync::OnceLock::new();
+    static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| {
+        let run = &RUN.get_or_init(|| held_run(&scratch_parent())).0;
+        // OFF THE CASE'S CLOCK (CLOUD-2904): the reap deletes exited siblings'
+        // fixtures, never this process's own, so the case need not wait on it.
+        // A process that exits mid-reap leaves the rest to the next one, which
+        // is the crash-only contract above.
+        let siblings = run.clone();
+        std::thread::spawn(move || reap_exited(&siblings));
+        let own = run.join(format!("{PROCESS_PREFIX}{}", std::process::id()));
+        fs::create_dir_all(&own).expect("create this process's scratch");
+        share_compiled_policy();
+        // A FAILED CASE KEEPS ITS FIXTURES: a failure message points into
+        // them (a step's capture, a fixture's store), and the reap below a
+        // sibling's start would take them before anyone reads it. The mark is
+        // written on the panic, before the previous hook prints it.
+        let marked = own.join(FAILED_MARK);
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = fs::write(&marked, "");
+            previous(info);
+        }));
+        own
+    })
+}
+
+/// Point this process's compiled-policy cache at the directory every case of
+/// every run shares (CLOUD-2904).
+///
+/// AN ENTRY IS A FUNCTION OF ITS KEY ALONE: the sources, the pattern table, the
+/// origin and the running binary's build ID, so a rebuild misses and nothing
+/// stale is read. Keyed per state root, as each case's own containment would
+/// have it, every case compiled its module cold — about 300 ms for the largest
+/// committed module — and no case that loads a policy fit the trophy. One level
+/// above the run scratch, because `reap_finished` collects every entry of that
+/// parent that is not a live run; `cargo clean` still collects it.
+pub(crate) fn share_compiled_policy() {
+    let shared = scratch_parent()
+        .parent()
+        .map(|target| target.join("batten-policy-cache"));
+    if let Some(shared) = shared
+        && fs::create_dir_all(&shared).is_ok()
+    {
+        batten::testing::share_policy_cache(&shared);
+    }
+}
+
+/// The prefix of a test process's directory inside its run's scratch.
+pub(crate) const PROCESS_PREFIX: &str = "p";
+
+/// The file a process's scratch carries once a case in it panicked: the
+/// directory then outlives the process, until its whole run is reaped.
+pub(crate) const FAILED_MARK: &str = ".failed";
+
+/// Remove every `p<pid>` entry of `run` whose process has exited. Off Linux no
+/// process table is read, so nothing is removed and the run reaper collects it.
+pub(crate) fn reap_exited(run: &Path) {
+    let Ok(listing) = fs::read_dir(run) else {
+        return;
+    };
+    for entry in listing.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(PROCESS_PREFIX))
+            .filter(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        else {
+            continue;
+        };
+        if cfg!(target_os = "linux")
+            && !Path::new("/proc").join(pid).exists()
+            && !entry.path().join(FAILED_MARK).exists()
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// THIS RUN'S directory under the shared temp root, for fixtures whose subject
+/// is that they are NOT inside this checkout: `<temp>/batten-suite/run-<id>`,
+/// held and reaped exactly as [`target_tmp`]'s run is (CLOUD-2334).
+///
+/// The collector it replaces was the nextest setup script, `sh -c`, which wiped
+/// the whole temp root only when it guessed no other `cargo-nextest` was alive
+/// and published the root through `$NEXTEST_ENV`. The lock is the owner, so no
+/// guess is needed, and the root reaches a case and its children through this
+/// helper and [`batten`], never through the process environment.
+#[must_use]
+pub(crate) fn outside_tmp() -> PathBuf {
+    static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
+        std::sync::OnceLock::new();
+    RUN.get_or_init(|| {
+        collect_leaked_state();
+        held_run(&std::env::temp_dir().join(SUITE_TMP))
+    })
+    .0
+    .clone()
+}
+
+/// Remove the state dirs earlier runs leaked into the user's real data home
+/// (CLOUD-3043), before children got a data home of their own.
+///
+/// A leaked entry is named `<fixture>-<pid>-<hex>`: three or more parts.
+/// The real store is `batten-<hex>`, two parts, so it never matches. An entry
+/// whose pid is still alive is left, since an older run may be using it.
+/// Linux only: the liveness check reads `/proc`.
+fn collect_leaked_state() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let Some(home) = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    else {
+        return;
+    };
+    let root = home.join("batten");
+    for entry in fs::read_dir(&root).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let parts: Vec<&str> = name.split('-').collect();
+        let leaked = parts.len() >= 3
+            && parts[parts.len() - 2].bytes().all(|b| b.is_ascii_digit())
+            && parts[parts.len() - 1]
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit());
+        if leaked && !Path::new("/proc").join(parts[parts.len() - 2]).exists() {
+            fs::remove_dir_all(entry.path()).unwrap_or_default();
+        }
+    }
+}
+
+/// The directory under the system temp root that every run's
+/// [`outside_tmp`] lives in.
+pub(crate) const SUITE_TMP: &str = "batten-suite";
+
+/// `parent`'s directory for this run, created, held shared for the process's
+/// life, and with every finished sibling run reaped first.
+fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
+    {
+        let parent = parent.to_path_buf();
+        fs::create_dir_all(&parent).expect("create the scratch parent");
+        // OFF LINUX A HELD LOCK IS WAITED ON THROUGH A HELPER PROCESS, which is
+        // the batten binary; a test binary installs none of its own.
+        let _ = batten_facts::lock_wait::install(lock_helper);
+        let run = run_name();
+        let lock = parent.join(format!("{run}{RUN_LOCK}"));
+        let held = hold_linked(&lock, batten_facts::lock_wait::Mode::Shared, true)
+            .unwrap_or_else(|error| panic!("hold {}: {error}", lock.display()))
+            .expect("a waiting hold answers only once it holds");
+        // HELD BEFORE THE REAP, so this run is never a finished one to a
+        // sibling reaping at the same moment. OFF THE CASE'S CLOCK
+        // (CLOUD-2904): it deletes other, finished runs only, so the case need
+        // not wait on it; a process exiting mid-reap leaves the rest to the next.
+        {
+            let parent = parent.clone();
+            let run = run.clone();
+            std::thread::spawn(move || reap_finished(&parent, &run));
+        }
+        let dir = parent.join(&run);
+        fs::create_dir_all(&dir).expect("create this run's scratch");
+        // THE IN-PROCESS DOOR (CLOUD-2904): a library call over a fixture here
+        // that is not a repository panics rather than reading the checkout
+        // around it, as a spawn there is refused ([`Batten`]).
+        batten::testing::fence_discovery(&dir);
+        (dir, held)
+    }
+}
+
+/// The off-Linux lock-wait helper: the batten binary this suite built.
+fn lock_helper(
+    path: &Path,
+    mode: batten_facts::lock_wait::Mode,
+) -> std::io::Result<std::process::Child> {
+    batten::exec::spawn_lock_helper_as(Path::new(batten_exe()), path, mode)
+}
+
+/// Lock the file at `path` in `mode` — waiting on its holder's release when
+/// `wait`, else answering `None` when it is held — and answer only a lock on
+/// the file STILL LINKED at `path`.
+///
+/// A reaper unlinks a lock file once it has removed the run it guarded, so a
+/// process that opened the old file and was then handed its lock holds a file
+/// nobody else can see: it would believe it owns a path a fresh lock file now
+/// guards. Each such hand-over follows an unlink, so it reopens and tries
+/// again; nothing here waits on a clock.
+pub(crate) fn hold_linked(
+    path: &Path,
+    mode: batten_facts::lock_wait::Mode,
+    wait: bool,
+) -> std::io::Result<Option<batten_facts::lock_wait::Held>> {
+    use batten_facts::lock_wait::{Taken, acquire, try_acquire};
+    loop {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)?;
+        let held = if wait {
+            let opened = identity(&file);
+            // A WAIT THAT FAILS BECAUSE ITS FILE WAS UNLINKED is the same
+            // hand-over as below, met earlier: off this process the wait runs
+            // in a helper that opens `path` itself, and a reaper that removed
+            // the run and unlinked the lock first leaves it nothing to open, so
+            // it exits 2. The path no longer names the file this process
+            // opened, so it reopens and waits again; any other failure stands.
+            let taken = match acquire(file, path, mode, None) {
+                Ok(taken) => taken,
+                Err(_) if opened.is_some() && identity_at(path) != opened => continue,
+                Err(error) => return Err(error),
+            };
+            match taken {
+                Taken::Held(held) => held,
+                Taken::Stopped | Taken::Reentrant => {
+                    return Err(std::io::Error::other("the run lock could not be waited on"));
+                }
+            }
+        } else {
+            match try_acquire(file, mode)? {
+                Some(held) => held,
+                None => return Ok(None),
+            }
+        };
+        if still_linked(held.file(), path) {
+            return Ok(Some(held));
+        }
+    }
+}
+
+/// The device and inode of `file`, where the platform has them.
+fn identity(file: &fs::File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        file.metadata().ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        None
+    }
+}
+
+/// The device and inode of the file linked at `path` right now, if any.
+fn identity_at(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether `file` is the file linked at `path` right now.
+fn still_linked(file: &fs::File, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        match (file.metadata(), fs::metadata(path)) {
+            (Ok(open), Ok(linked)) => open.dev() == linked.dev() && open.ino() == linked.ino(),
+            _ => false,
+        }
+    }
+    // Windows refuses to delete a file another handle holds open, so a lock
+    // file is never unlinked under a holder there.
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path);
+        true
+    }
+}
+
+/// Remove every entry of `parent` but `own` whose run has ended: one whose lock
+/// this process takes EXCLUSIVELY, which no live case of that run would allow.
+/// An entry with no lock file is a run that predates the lock, or a stray, and
+/// its lock is free by construction. A lock file whose entry is gone goes too.
+/// Every failure leaves the entry for the next reaper: this deletes what it has
+/// proven finished and nothing else.
+pub(crate) fn reap_finished(parent: &Path, own: &str) {
+    let Ok(listing) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in listing.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let run = name.strip_suffix(RUN_LOCK).unwrap_or(&name);
+        if run == own || (run != name && parent.join(run).exists()) {
+            // A lock beside a live entry is decided with that entry.
+            continue;
+        }
+        let lock = parent.join(format!("{run}{RUN_LOCK}"));
+        let Ok(Some(held)) = hold_linked(&lock, batten_facts::lock_wait::Mode::Exclusive, false)
+        else {
+            continue;
+        };
+        let target = parent.join(run);
+        if target.is_dir() {
+            let _ = fs::remove_dir_all(&target);
+        } else {
+            let _ = fs::remove_file(&target);
+        }
+        if !target.exists() {
+            let _ = fs::remove_file(&lock);
+        }
+        drop(held);
+    }
+}
+
+/// The variable a mutation sweep sets to move [`target_tmp`] per worker.
+pub(crate) const TEST_TMPDIR: &str = "BATTEN_TEST_TMPDIR";
 
 /// A committed file at the repository root, located from this crate's manifest
 /// directory.
@@ -95,7 +462,7 @@ pub(crate) fn target_tmp() -> PathBuf {
 /// a grammar, and `batten ready lint` tells it so by id. That is the behaviour,
 /// so a fixture opts IN by calling this rather than getting the rows by default.
 pub(crate) fn declared_patterns() -> String {
-    // Memoized for the reason `bypass_env_vars` is (CLOUD-1291): one committed
+    // Memoized (CLOUD-1291): one committed
     // file that cannot change during a run. This one only re-READS rather than
     // re-parsing, so its own share is the smaller one — it is here because
     // leaving one of the three unmemoized is how the next reader concludes the
@@ -119,23 +486,8 @@ pub(crate) fn declared_board() -> String {
 
 fn scan_declared_board() -> String {
     let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
-    let mut rows = String::new();
-    let mut inside = false;
-    for line in text.lines() {
-        // The close is tested before the open for `scan_declared_patterns`'
-        // reason: a table closes at the NEXT header of any kind.
-        if inside && line.starts_with('[') {
-            inside = false;
-        }
-        if line.starts_with("[board]") {
-            inside = true;
-            rows.push('\n');
-        }
-        if inside {
-            rows.push_str(line);
-            rows.push('\n');
-        }
-    }
+    // A table closes at the NEXT header of any kind ([`tables`]).
+    let rows = tables(&text, "[board]");
     assert!(
         rows.contains("ready"),
         "the committed config declares no board, so every fixture built on it \
@@ -144,27 +496,81 @@ fn scan_declared_board() -> String {
     rows
 }
 
+/// Every table under `header` in `text`, each preceded by a blank line: from a
+/// line starting with `header` through the line before the NEXT line starting
+/// with `[` of any kind — including the next row of the same header, so every
+/// row closes and none is swallowed by the one after it.
+///
+/// FOUND, NOT WALKED (CLOUD-3129): the committed config is ~20k lines, and a
+/// line-by-line walk in this unoptimised crate was ~22M instructions a scan,
+/// once per case process. `str::find` is std's, optimised; the bytes cut are
+/// the walk's.
+fn tables(text: &str, header: &str) -> String {
+    let mut rows = String::new();
+    let mut from = 0;
+    while let Some(found) = text[from..].find(header) {
+        let start = from + found;
+        from = start + header.len();
+        if start != 0 && text.as_bytes()[start - 1] != b'\n' {
+            continue;
+        }
+        let end = text[from..]
+            .find("\n[")
+            .map_or(text.len(), |next| from + next + 1);
+        rows.push('\n');
+        rows.push_str(&text[start..end]);
+        if !rows.ends_with('\n') {
+            rows.push('\n');
+        }
+        from = end;
+    }
+    rows
+}
+
+/// [`tables`] cuts exactly the bytes the line walk it replaced cut, over the
+/// committed config, for both headers a fixture reads (CLOUD-3129).
+///
+/// Fails by: a row swallowed by the next, a header matched mid-line, or the
+/// last table's trailing newline lost.
+#[test]
+fn the_found_tables_are_the_walked_ones() {
+    fn walked(text: &str, header: &str) -> String {
+        let mut rows = String::new();
+        let mut inside = false;
+        for line in text.lines() {
+            if inside && line.starts_with('[') {
+                inside = false;
+            }
+            if line.starts_with(header) {
+                inside = true;
+                rows.push('\n');
+            }
+            if inside {
+                rows.push_str(line);
+                rows.push('\n');
+            }
+        }
+        rows
+    }
+    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
+    for header in ["[[pattern]]", "[board]"] {
+        assert_eq!(tables(&text, header), walked(&text, header), "{header}");
+    }
+    let edge = "x = 1\n[board]\na = 1\n[[pattern]]\nid = \"p\"\n[board.x]\n[[pattern]]\nid = \"q\"";
+    for header in ["[[pattern]]", "[board]"] {
+        assert_eq!(
+            tables(edge, header),
+            walked(edge, header),
+            "{header} over the edge text"
+        );
+    }
+}
+
 fn scan_declared_patterns() -> String {
     let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
-    let mut rows = String::new();
-    let mut inside = false;
-    for line in text.lines() {
-        // A row opens at its own header and closes at the NEXT table header of any
-        // kind — including the next `[[pattern]]`, which is why the close is
-        // tested before the open. Testing the open first drops every row but the
-        // last, silently, which is what the first version of this did.
-        if inside && line.starts_with('[') {
-            inside = false;
-        }
-        if line.starts_with("[[pattern]]") {
-            inside = true;
-            rows.push('\n');
-        }
-        if inside {
-            rows.push_str(line);
-            rows.push('\n');
-        }
-    }
+    // A row opens at its own header and closes at the NEXT table header of any
+    // kind — including the next `[[pattern]]` ([`tables`]).
+    let rows = tables(&text, "[[pattern]]");
     assert!(
         rows.contains("ready-opener"),
         "the committed config declares no Ready grammar, so every fixture built \
@@ -234,6 +640,45 @@ pub(crate) fn at_root(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The `[[rule]]` row the committed `batten.toml` declares under `id` — read,
+/// never copied, so a suite exercising a row cannot drift from the row the
+/// engine runs (the `line_sources` a copy pins is exactly the field that rots).
+pub(crate) fn committed_rule(id: &str) -> batten::config_model::Rule {
+    let config =
+        batten::loader::config::load(&at_root("batten.toml")).expect("the committed config loads");
+    config
+        .rules()
+        .iter()
+        .find(|rule| rule.id == id)
+        .unwrap_or_else(|| panic!("the committed config declares `{id}`"))
+        .clone()
+}
+
+/// Every tracked file in this repository declaring a `MUTANT` row at column
+/// zero, under either opener `mutate.rs` honours — the population a row gate
+/// over declarations must be able to read.
+pub(crate) fn declaring_files() -> Vec<String> {
+    let root = at_root(".").canonicalize().expect("this checkout exists");
+    git_in(&root, &["grep", "-lE", "^(#|//)MUTANT "])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The declaring files no glob in `rule`'s `line_sources` selects, as the
+/// engine selects them (`batten::selector`, `literal_separator`).
+pub(crate) fn declaring_files_unread(rule: &batten::config_model::Rule) -> Vec<String> {
+    let selectors: Vec<batten::selector::Selector> = rule
+        .line_sources
+        .iter()
+        .map(|glob| batten::selector::Selector::new(glob).expect("a committed glob compiles"))
+        .collect();
+    declaring_files()
+        .into_iter()
+        .filter(|path| !selectors.iter().any(|selector| selector.matches(path)))
+        .collect()
+}
+
 /// The committed `dist-workspace.toml`, parsed: cargo-dist's config, which the
 /// release, its installers and the package channels all read.
 pub(crate) fn dist_config() -> toml::Table {
@@ -256,10 +701,32 @@ pub(crate) fn dist_config() -> toml::Table {
 /// Read through [`at_root`], so under `mutate sweep` it is the STAGED manifest and
 /// a mutation of the body is what the suite sees.
 pub(crate) fn task_block(name: &str) -> Option<String> {
+    task_block_template(name).map(|block| rendered(&block))
+}
+
+/// [`task_block`] as the manifest spells it, `{{vars.batten}}` unrendered: for
+/// a pin on HOW a task names the engine rather than on what it runs.
+pub(crate) fn task_block_template(name: &str) -> Option<String> {
     let manifest =
         std::fs::read_to_string(at_root("mise.toml")).expect("the task manifest is readable");
     let lines: Vec<String> = manifest.lines().map(str::to_owned).collect();
     batten::mutate::task_block(&lines, name).map(|block| block.join("\n"))
+}
+
+/// `text` with `{{vars.batten}}` rendered as mise renders it in CI: `[vars]
+/// batten` reads `BATTEN_BIN` and never `$CI` (CLOUD-2588), and `ci.yml`'s
+/// workflow `env` sets it to the tree's cargo build (CLOUD-3026), so the value
+/// is read from that workflow. A task spells batten through that var, and a
+/// tier asserting what a task runs asserts the argv mise hands the shell, not
+/// the template.
+pub(crate) fn rendered(text: &str) -> String {
+    let workflow =
+        fs::read_to_string(at_root(".github/workflows/ci.yml")).expect("the CI workflow");
+    let engine = workflow
+        .lines()
+        .find_map(|line| line.strip_prefix("  BATTEN_BIN: "))
+        .expect("ci.yml's workflow env names BATTEN_BIN");
+    text.replace("{{vars.batten}}", engine.trim())
 }
 
 /// One declared key's value out of a task block: a string as its contents, any
@@ -306,20 +773,24 @@ pub(crate) fn task_commands(name: &str) -> Vec<String> {
         .and_then(|tasks| tasks.get(name))
         .and_then(|task| task.get("run"))
     else {
-        return Vec::new();
+        // A WRAPPER THAT RETIRED INTO ITS ROW (CLOUD-2974): callers run the
+        // `[[step]]` row of the same id, so the row's argv is what it RUNS.
+        return step_row_command(name).into_iter().collect();
     };
+    // RENDERED, as `task_block` is: what a task RUNS is the argv mise hands the
+    // shell, and a task spells batten through `{{vars.batten}}` (step 22).
     match run {
         toml::Value::String(body) => body
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .filter(|line| !line.contains("{% raw %}") && !line.contains("{% endraw %}"))
-            .map(str::to_owned)
+            .map(rendered)
             .collect(),
         toml::Value::Array(entries) => entries
             .iter()
             .filter_map(|entry| match entry {
-                toml::Value::String(command) => Some(command.clone()),
+                toml::Value::String(command) => Some(rendered(command)),
                 toml::Value::Table(table) => table
                     .get("task")
                     .and_then(toml::Value::as_str)
@@ -329,6 +800,25 @@ pub(crate) fn task_commands(name: &str) -> Vec<String> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The committed `[[step]]` row `id`'s `run`, joined into the one command it
+/// spawns, or `None` where no row of that id carries a `run`.
+fn step_row_command(id: &str) -> Option<String> {
+    let text = fs::read_to_string(at_root("batten.toml")).ok()?;
+    let parsed: toml::Value = toml::from_str(&text).ok()?;
+    let run = parsed
+        .get("step")?
+        .as_array()?
+        .iter()
+        .find(|row| row.get("id").and_then(toml::Value::as_str) == Some(id))?
+        .get("run")?
+        .as_array()?
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!run.is_empty()).then_some(run)
 }
 
 /// `[tasks.<name>].depends` from the committed `mise.toml`, as task names.
@@ -354,6 +844,134 @@ pub(crate) fn task_depends(name: &str) -> Vec<String> {
     }
 }
 
+/// Every task a task reaches directly: its `depends`, each `mise run X` step, and
+/// each `::: X` member of a `mise run --continue-on-error` fan (the verify fan of
+/// 2026-11-11). A gate moved from `depends` into the fan is still reached, so a
+/// test asking "does verify run X" must not care which of the two spells it.
+pub(crate) fn task_reaches(name: &str) -> Vec<String> {
+    let mut reached = task_depends(name);
+    for line in task_body(name).lines() {
+        // A `step graph run <group>` line (CLOUD-2785) reaches every task its
+        // group's `[[step]]` rows run, which the step table holds, not the body.
+        let groups = graph_groups(line);
+        if !groups.is_empty() {
+            for group in groups {
+                reached.extend(group_rows(&group).into_iter().map(GroupRow::reached));
+            }
+            continue;
+        }
+        let Some(rest) = line.trim().strip_prefix("mise run ") else {
+            continue;
+        };
+        for member in rest.split(":::") {
+            // A FLAG'S VALUE IS NOT A TASK: `--jobs 1 verify:tiers` names
+            // `verify:tiers` (CLOUD-2904's ordered fan), never `1`.
+            let mut words = member.split_whitespace();
+            let mut task = None;
+            while let Some(word) = words.next() {
+                if word == "--jobs" || word == "-j" {
+                    words.next();
+                } else if !word.starts_with('-') {
+                    task = Some(word);
+                    break;
+                }
+            }
+            let Some(task) = task else {
+                continue;
+            };
+            reached.push(task.to_owned());
+            // ONE HOP INTO A FAN MEMBER THAT IS A GRAPH (CLOUD-2904):
+            // `verify:tiers` holds the `step graph run` line tiers 1 and 2 are.
+            for inner in task_body(task).lines() {
+                for group in graph_groups(inner) {
+                    reached.extend(group_rows(&group).into_iter().map(GroupRow::reached));
+                }
+            }
+        }
+    }
+    reached
+}
+
+/// The groups a `… step graph run <group>...` line runs, in order, or none for
+/// any other line: every word before the first flag, a `NAME=N` bound read as
+/// its `NAME` (CLOUD-2789).
+pub(crate) fn graph_groups(line: &str) -> Vec<String> {
+    let Some((_, rest)) = line.split_once("step graph run ") else {
+        return Vec::new();
+    };
+    rest.split_whitespace()
+        // A raw manifest line ends its array entry with `",`.
+        .map(|word| word.trim_matches(|c| c == '"' || c == ','))
+        .take_while(|word| !word.is_empty() && !word.starts_with('-'))
+        .map(|word| {
+            word.split_once('=')
+                .map_or(word, |(group, _)| group)
+                .to_owned()
+        })
+        .collect()
+}
+
+/// One `[[step]]` row of a graph group, as the committed `batten.toml` declares it.
+#[derive(Debug)]
+pub(crate) struct GroupRow {
+    /// The row's `id`.
+    pub id: String,
+    /// The mise task its `run` starts, where it is `mise run <task> …`.
+    pub task: Option<String>,
+    /// The rows it waits for.
+    pub depends_on: Vec<String>,
+    /// Its `run` argv.
+    pub run: Vec<String>,
+}
+
+impl GroupRow {
+    /// The name a graph run reaches this row by: the task its `run` starts,
+    /// or, for a row that runs its own command (CLOUD-2974), its own id, which
+    /// is what callers run.
+    fn reached(self) -> String {
+        self.task.unwrap_or(self.id)
+    }
+}
+
+/// Every `[[step]]` row in `group`, in the order the committed `batten.toml`
+/// lists them.
+pub(crate) fn group_rows(group: &str) -> Vec<GroupRow> {
+    let text = fs::read_to_string(at_root("batten.toml")).expect("the authority");
+    let parsed: toml::Value = toml::from_str(&text).expect("batten.toml parses as TOML");
+    let words = |value: Option<&toml::Value>| -> Vec<String> {
+        value
+            .and_then(toml::Value::as_array)
+            .map_or_default(|items| {
+                items
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+    };
+    parsed
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("group").and_then(toml::Value::as_str) == Some(group))
+        .map(|row| {
+            let run = words(row.get("run"));
+            GroupRow {
+                id: row
+                    .get("id")
+                    .and_then(toml::Value::as_str)
+                    .expect("every step row has an id")
+                    .to_owned(),
+                task: (run.len() > 2 && run[0] == "mise" && run[1] == "run")
+                    .then(|| run[2].clone()),
+                depends_on: words(row.get("depends_on")),
+                run: run.clone(),
+            }
+        })
+        .collect()
+}
+
 /// Every `BATTEN_` variable the command surface declares, derived from the
 /// surface itself so the set cannot drift behind a new flag.
 fn declared_env_vars() -> Vec<&'static str> {
@@ -363,95 +981,6 @@ fn declared_env_vars() -> Vec<&'static str> {
         .filter_map(|flag| flag.env.name())
         .collect();
     names.sort_unstable();
-    names.dedup();
-    names
-}
-
-/// Every BYPASS variable, which the derivation above structurally cannot see
-/// (CLOUD-1227).
-///
-/// # The hole is exactly where it matters most
-///
-/// [`declared_env_vars`] is derived from the command SURFACE so it "cannot drift
-/// behind a new flag". A bypass is not a flag and is never going to be one:
-/// `session.rs` records the global hatch as *"ambient context, not settings:
-/// there is no config-file spelling … so there is no precedence ladder to
-/// declare"*, and CLOUD-437's per-row hatches are a `[[rule]]` COLUMN. So the one
-/// class of variable whose entire purpose is **to stop the engine refusing** is
-/// the one class that survived the scrub.
-///
-/// Measured on `ccb40a13`: with the since-retired general hatch exported, `test:cargo` was
-/// 1543 passed / **2 failed** — both `board_receipts` cases asserting a refusal,
-/// each expecting exit `2` and getting exit `0`. The same tree with nothing
-/// exported was 3270/3270. Four `test:bats` record-keying cases went the same way
-/// in the same run.
-///
-/// **Red was the lucky direction.** Those cases assert that a refusal HAPPENS.
-/// The general case is the mirror: any case asserting a call is ALLOWED is
-/// satisfied by a bypassed engine that never adjudicated — green over a mechanism
-/// that never ran, which is CLOUD-418's vacuity arriving inside the harness. It
-/// is also invisible in CI forever, because CI exports none of these; that
-/// asymmetry is CLOUD-513's, one variable over.
-///
-/// # Derived from the config, never listed here
-///
-/// The per-row hatches are read out of the committed `batten.toml` rather than
-/// enumerated, for [`declared_env_vars`]'s own reason one table over: a list here
-/// stops covering the next row somebody adds, silently, in the direction that
-/// weakens the suite. A config that will not load yields nothing rather than a
-/// panic — this is a scrub, and a fixture with no committed config is a fixture
-/// that has no per-row hatches to inherit.
-fn bypass_env_vars() -> Vec<String> {
-    // MEMOIZED, AND THE DERIVATION IS UNCHANGED (CLOUD-1291). `batten()` calls
-    // this on every fixture command it constructs, and `config::load` over the
-    // committed 356 KB authority was measured at **10.48 ms per call** — a full
-    // parse plus every `validate` pass, of which the file read is 1.2%
-    // (`mise run config-load-bench`). The file is committed and cannot change
-    // during a run, so the memoized value is identical by construction.
-    //
-    // What is memoized is the RESULT of reading the config, never a hand-written
-    // list of hatch names. CLOUD-1227 is explicit about why: a list "stops
-    // covering the next row somebody adds, silently, in the direction that
-    // weakens the suite". The signature is unchanged so no caller has to know.
-    //
-    // AND READ CHEAPLY, BECAUSE THE MEMO IS PER PROCESS (CLOUD-2106). nextest
-    // runs one process per case, so the `LazyLock` saves nothing across the suite
-    // and every spawning case paid the whole validated load at the test binary's
-    // opt-level 0: 242M of `cli::help_leads_with_the_crate_description`'s 251M
-    // instructions. The names are still read out of the committed file; only the
-    // `[[rule]]` rows' `bypass_env` is looked at, and
-    // `the_cheap_bypass_read_names_what_the_full_load_names` holds this read to
-    // the full load's answer.
-    static NAMES: std::sync::LazyLock<Vec<String>> =
-        std::sync::LazyLock::new(|| bypass_env_vars_in(&at_root("batten.toml")));
-    NAMES.clone()
-}
-
-/// `[[rule]].bypass_env` out of the config at `path`, sorted and deduplicated,
-/// without the validated load. A file that will not read or parse yields nothing,
-/// as the full load's failure did.
-///
-/// A two-field serde view rather than a `toml::Value` tree: everything but the
-/// `[[rule]]` rows' one column is skipped by the deserializer instead of built.
-//MUTANT bypass-read-drops-rows|s@^        .filter_map(\x7crule\x7c rule.bypass_env)$@        .filter_map(\x7crule\x7c rule.bypass_env.filter(\x7c_\x7c false))@|the_cheap_bypass_read_names_what_the_full_load_names
-pub(crate) fn bypass_env_vars_in(path: &Path) -> Vec<String> {
-    #[derive(serde::Deserialize)]
-    struct Rows {
-        #[serde(default)]
-        rule: Vec<Row>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Row {
-        bypass_env: Option<String>,
-    }
-    let mut names: Vec<String> = fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<Rows>(&text).ok())
-        .map_or_else(Vec::new, |rows| rows.rule)
-        .into_iter()
-        .filter_map(|rule| rule.bypass_env)
-        .collect();
-    names.sort();
     names.dedup();
     names
 }
@@ -492,27 +1021,129 @@ pub(crate) fn bypass_env_vars_in(path: &Path) -> Vec<String> {
 /// reads back.
 #[must_use]
 pub(crate) fn batten() -> Batten {
-    batten_as(Path::new(env!("CARGO_BIN_EXE_batten")))
+    batten_as(Path::new(batten_exe()))
 }
 
 /// [`batten`], running the engine at `program` instead: the same scrubbed and
 /// pinned environment, so a copy of the binary placed elsewhere (inside a
 /// fixture checkout, say) reads the same state store the case does.
 #[must_use]
+/// The variables a case never inherits from the run that hosts it: the sweep's
+/// own selection, the host session's signals, the lap's exports. ONE LIST, read
+/// by [`batten_as`] and [`task_bash`] alike (CLOUD-2970): `task_bash` kept the
+/// lap's `BATTEN_LAP_BASE`, a commit of this repository, and a fixture's sweep
+/// refused it as `cannot resolve HEAD`, so `an_orphaned_sweep_…` hung.
+pub(crate) fn case_scrubbed() -> Vec<&'static str> {
+    vec![
+        "MUTANT_GATES",
+        "MUTANT_TASKS",
+        "BATTEN_LAP_BASE",
+        // NOR THE LAP'S BRANCH (6 Dec, CLOUD-2971): a lap exports it because
+        // its worktree is detached, and a case's `batten` that inherited it
+        // stamped every fixture record with the LAP's branch, so a record on the
+        // fixture's `main` read as the fixture branch's own and
+        // `a_miss_compares_to_the_merge_target` took `diff_base=record` in
+        // every lap while it passed bare.
+        "BATTEN_LAP_BRANCH",
+        // NOR WHAT A LAP PUBLISHES FOR `land corpus` (CLOUD-3123): a fixture's
+        // corpus step that inherited them read the host lap's scenario.
+        batten::lap_corpus::SCENARIO_ENV,
+        batten::lap_corpus::RATES_ENV,
+        batten::lap_corpus::CHANGE_ENV,
+        // NOR THE STEP THIS SUITE RUNS UNDER (lap 0173a91): `step run
+        // test:cargo` exports it, and a fixture's `land` that inherited it
+        // stamped its own counters as `test:cargo`, so a cold fixture lap
+        // read five ledger rows for its four stages.
+        batten_facts::unit_store::STEP_ENV,
+        batten::mutate::WHOLE_TREE,
+        batten::mutate::RUNNERS,
+        batten::mutate::RUNNER,
+        batten::mutate::SHARD,
+        "MUTANT_PRESETS",
+        "MUTANT_OVERLAY_ENV",
+        "MUTANT_OVERLAY_FEATURES",
+        "MUTANT_OVERLAY_ROOTS",
+        // THE HOST SIGNALS (CLOUD-2709): a suite run inside a cloud session
+        // inherited them and decided `host` one way, and CI the other. A case
+        // that means a host sets it.
+        "CLAUDE_CODE_REMOTE",
+        "BATTEN_ENVIRONMENT",
+        // NOR THE USER'S CLAUDE CODE CONFIG DIRECTORY (CLOUD-2953): it moves
+        // the user-level surface out of the pinned scratch home, so a case that
+        // inherited it would read, and repair, the developer's own settings.
+        "CLAUDE_CONFIG_DIR",
+        // NOR THE HOST SESSION'S ID (CLOUD-2953): setup run outside a checkout
+        // looks the session's recorded home up by it, so an inherited one would
+        // name the developer's own session.
+        "CLAUDE_CODE_SESSION_ID",
+        // NOR THE REMOTE SESSION'S ID (CLOUD-2967): the Stop rung reads it
+        // (`hook.rs`, `Harness::ClaudeCode`) to name this session among those a
+        // final message mentions, so an inherited one names the host's own.
+        "CLAUDE_CODE_REMOTE_SESSION_ID",
+        // NOR THE HOST'S LIVE SESSION (CLOUD-2789): the retired
+        // `wiring::live_session_root` read the cwd of the process this names
+        // (gone with CLOUD-2953), so `doctor`'s `hook-wiring` judged the host
+        // container's session root, and
+        // `doctor::this_repository_is_healthy` and `init`'s read-verb case were
+        // red wherever that session's wiring differed from the land's. A case
+        // that means a live session sets it.
+        "CLAUDE_PID",
+        // NOR THE HOST SESSION'S OWNER (CLOUD-2789): the attribution and
+        // identity judgments read it, so a case inherited whoever ran the suite.
+        // A case that means an owner sets it, as `attribution.rs` does.
+        "CLAUDE_CODE_USER_EMAIL",
+        // THE LAP'S GATE MARKER (CLOUD-2707): a lap exports it to the whole gate,
+        // the suite included, so a placement case would read every head as the
+        // lap's own and its refusal arm could never fail.
+        "BATTEN_LAND_GATE",
+        // THE DISK TRACE (#1276): a lap run under it to measure its collector
+        // handed it to every case, and 17 that read a child's stderr found a
+        // `disk-call` line before the one they assert. A case tracing sets it.
+        "BATTEN_DISK_TRACE",
+        // NOR THE RUNNER'S WATCH (CLOUD-2789): `step run` publishes
+        // `BATTEN_DISK_WATCHED` to the command it watches, the suite under
+        // `test:cargo` and `test:traced` included, and a wrapped compile that
+        // sees it collects nothing. Both `a_wrapped_compile_*` cases failed in
+        // every lap and passed bare. A case about a watched step sets it.
+        batten::step::DISK_WATCHED,
+        // NOR AN AMBIENT SWITCH (CLOUD-2718, carried from 03d50c20 for
+        // CLOUD-1544): the state repository is named by the environment and is
+        // deliberately not a surface flag, so the derivation cannot see it. A
+        // cloud environment sets it for every session, and a case that inherited
+        // it would publish a fixture's receipts to a real remote.
+        batten::session::STATE_REPO_ENV,
+        // NOR THE SCHEMA SWEEP'S RECORDER (#1276): the reach baseline runs this
+        // suite with both exported, so every `batten` a case started recorded
+        // into the OUTER sweep's reach and read its tree. The cases driving a
+        // sweep of their own failed, the baseline failed with them, and no
+        // mutant was ever judged.
+        batten::mutate::schema::REACH,
+        batten::mutate::schema::TREE_ENV,
+        // NOR THE SWEEP'S CARGO SETTINGS OR NEXTEST PROFILE (#1276). The schema
+        // runs its baseline and its judging with these exported, and nextest
+        // hands every case its own profile name. A case driving `cargo` or
+        // `nextest` over a fixture then built into the sweep's shared directory
+        // or asked for `batten-cover`, a profile its fixture has none of: 13 of
+        // 10,086 baseline cases failed for it, and a failed baseline judges no
+        // mutant. `test:cargo` sets none of them.
+        "CARGO_TARGET_DIR",
+        "CARGO_BUILD_BUILD_DIR",
+        "CARGO_INCREMENTAL",
+        "CARGO_PROFILE_TEST_DEBUG",
+        "NEXTEST_PROFILE",
+        // NOT the overlay variable itself: it is how a mutated preset reaches the
+        // `batten` a suite spawns, and scrubbing it judged every preset row
+        // against the embedded, unmutated text (85 false survivors).
+    ]
+}
+
 #[expect(
     clippy::disallowed_types,
-    reason = "stays, and test-only: the subject of an end-to-end test is the compiled binary, so there is nothing to move in-process without testing something else"
+    reason = "stays, and test-only: the one door to the compiled binary, for cases whose subject is the process boundary (argv, exit codes, signals, stdout framing); every other caller is a defect counted by `binary_spawn_ratchet` (CLOUD-2904)"
 )]
 pub(crate) fn batten_as(program: &Path) -> Batten {
     let mut command = Command::new(program);
     for name in declared_env_vars() {
-        command.env_remove(name);
-    }
-    // IN ADDITION TO the derivation, never instead of it (CLOUD-1227). A bypass
-    // is not a surface flag and cannot become one, so it is unreachable from
-    // `declared_env_vars` by construction — the same shape as `BATTEN_BIN` below,
-    // which is set explicitly for the same reason the derivation cannot see it.
-    for name in bypass_env_vars() {
         command.env_remove(name);
     }
     // NOR THE SWEEP'S OWN SELECTION. A registered runner runs this suite as its
@@ -522,17 +1153,18 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
     // case's one gate away and the `mutate.rs` baseline came back red. They are
     // not surface flags, so the derivation above cannot see them; a case that
     // wants one sets it after this.
-    for name in [
-        "MUTANT_GATES",
-        "MUTANT_TASKS",
-        "MUTANT_CHANGED_SINCE",
-        batten::mutate::RUNNERS,
-        batten::mutate::RUNNER,
-        batten::mutate::SHARD,
-    ] {
+    for name in case_scrubbed() {
         command.env_remove(name);
     }
-    command.env("BATTEN_BIN", env!("CARGO_BIN_EXE_batten"));
+    command.env("BATTEN_BIN", batten_exe());
+    // THE SUITE'S TEMP ROOT AND ENGINE, ON THE CHILD'S OWN ENVIRONMENT
+    // (CLOUD-2334): the nextest setup script used to publish both to every case
+    // process; now the helper that spawns the engine sets them, so a case run
+    // by plain `cargo test` gets the same. `BATTEN_ENGINE=local` is Go's
+    // `GOTOOLCHAIN=local` (CLOUD-2232): the suite tests the engine it built.
+    // The engine-pin cases set it otherwise after this.
+    command.env("TMPDIR", outside_tmp());
+    command.env("BATTEN_ENGINE", "local");
     // NO `batten` RESOLVABLE BY NAME from anything the binary under test starts
     // (CLOUD-1951) — see [`ambient_path`].
     command.env("PATH", ambient_path());
@@ -553,14 +1185,26 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
     ] {
         command.env_remove(name);
     }
-    Batten(command)
+    // NOR THE REAL RELEASE HOST (CLOUD-2595). An engine that finds a config
+    // pinning nothing fetches its own release's `SHA256SUMS` to write the pin,
+    // so with network a case's starter or session start was rewritten by
+    // whatever GitHub served that minute. A loopback port nothing listens on
+    // fails the fetch at once; a case that wants a release serves its own and
+    // sets this after, as the engine suites do.
+    command.env("BATTEN_RELEASES", "https://127.0.0.1:9/no-release-host");
+    // THE CASE'S OWN FIXTURE BY DEFAULT (D3, CLOUD-2904): a spawn given no
+    // directory inherited the case's, the crate directory inside the checkout,
+    // and read the real checkout's HEAD, refs and receipts — 181 cases of one
+    // suite. A case that names a directory replaces this one.
+    command.current_dir(case_fixture());
+    Batten(command, batten::capture::Keep::NONE)
 }
 
 /// Place the compiled binary at `at`, by LINK where the filesystem allows one.
 ///
 /// The test binary is ~140 MiB and several suites want it elsewhere, so copying
 /// would write most of a gigabyte per run — and those cases carry
-/// `//MUTANT-SUITE` rows, so a sweep replays them. A hard link is enough: the
+/// `MUTANT-SUITE` rows, so a sweep replays them. A hard link is enough: the
 /// kernel reports the path it was exec'd by (`/proc/self/exe`), which is what a
 /// case placing it inside a checkout needs, and nothing writes THROUGH it. A
 /// symlink would not do, because the exe path resolves to its target. A
@@ -570,7 +1214,7 @@ pub(crate) fn batten_as(program: &Path) -> Batten {
 /// copy fallback would open it truncating and empty the test binary itself.
 pub(crate) fn place_build(at: &Path) -> PathBuf {
     fs::create_dir_all(at.parent().expect("a parent directory")).expect("create the parent");
-    let built = Path::new(env!("CARGO_BIN_EXE_batten"));
+    let built = Path::new(batten_exe());
     let _ = fs::remove_file(at);
     fs::hard_link(built, at)
         .or_else(|_| fs::copy(built, at).map(|_| ()))
@@ -666,7 +1310,7 @@ pub(crate) fn homes(command: &Command) -> Vec<(String, PathBuf)> {
     clippy::disallowed_types,
     reason = "stays, and test-only: the door wraps the one spawn of the binary under test"
 )]
-pub(crate) struct Batten(Command);
+pub(crate) struct Batten(Command, batten::capture::Keep);
 
 #[expect(
     clippy::disallowed_types,
@@ -705,16 +1349,124 @@ fn refuse_fall_through_at(cwd: &Path) {
     );
 }
 
-//MUTANT-SUITE crates/batten/tests/it/harness_isolation.rs
-//MUTANT refused-after-the-spawn|s@^        self.refuse_fall_through();$@@|a_fall_through_is_refused_before_the_child_runs
-//MUTANT task-door-unguarded|s@^        self.refuse_fall_through();$@@|a_task_body_redirected_to_a_fall_through_is_refused_before_it_runs
-//MUTANT piped-door-unguarded|s@^    refuse_fall_through_at(dir);$@@|a_piped_spawn_into_a_fall_through_is_refused_before_it_runs
-impl Batten {
-    /// Panic if this command's working directory falls through to the checkout.
-    fn refuse_fall_through(&self) {
-        if let Some(cwd) = self.0.get_current_dir() {
-            refuse_fall_through_at(cwd);
+/// A fixture repository carrying a copy of every committed file outside
+/// `crates/`, committed once and with `origin/main` pinned at that commit: the
+/// committed tree, as a case about it reads it, in a repository of its own.
+///
+/// THE MOVE OFF THE REAL ROOT (D3, CLOUD-2904). A case about the committed
+/// configuration ran the binary at the checkout itself, so its result read that
+/// checkout's HEAD, refs and receipts as well as the files it was about. The
+/// files are listed by [`batten::git::tree_files`], which reads no `.git`, and
+/// copied as files. One per process, built on first use.
+pub(crate) fn committed_repo() -> &'static Path {
+    static REPO: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    REPO.get_or_init(|| committed_copy("committed", false))
+}
+
+/// [`committed_repo`] with `crates/` too, for a case whose subject reads the
+/// sources: a census over them, a corpus of the suite's own cases.
+pub(crate) fn committed_repo_whole() -> &'static Path {
+    static REPO: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    REPO.get_or_init(|| committed_copy("committed-whole", true))
+}
+
+/// The fixture [`committed_repo`] and [`committed_repo_whole`] build.
+fn committed_copy(name: &str, crates: bool) -> PathBuf {
+    {
+        let dir = scratch_repo(&format!("{name}-{}", std::process::id()));
+        let root = at_root(".");
+        for relative in batten::git::tree_files(&root).expect("the committed tree is walkable") {
+            if !crates && relative.starts_with("crates/") {
+                continue;
+            }
+            let (from, to) = (root.join(&relative), dir.join(&relative));
+            fs::create_dir_all(to.parent().expect("a file has a parent")).expect("parent");
+            // A LINK STAYS A LINK, as git checks one out: `CLAUDE.md` names
+            // `AGENTS.md`, and a copy of its target would be another file.
+            let link = fs::symlink_metadata(&from).is_ok_and(|meta| meta.file_type().is_symlink());
+            #[cfg(unix)]
+            if link {
+                let target = fs::read_link(&from).expect("read a committed link");
+                std::os::unix::fs::symlink(target, &to).expect("recreate a committed link");
+                continue;
+            }
+            if link && from.is_dir() {
+                continue;
+            }
+            fs::copy(&from, &to).unwrap_or_else(|error| panic!("copy {relative}: {error}"));
         }
+        git_in(&dir, &["add", "-A"]);
+        git_in(&dir, &["commit", "-q", "-m", "the committed tree"]);
+        pin_origin_main(&dir);
+        dir
+    }
+}
+
+/// The cases that still spawn the binary inside the checkout, one name a line,
+/// sorted: [`refuse_in_checkout`] refuses every other case.
+///
+/// A RATCHET, NOT AN ALLOWANCE (CLOUD-2904). Each is a case about the
+/// committed tree that runs at the real root rather than in a fixture carrying
+/// copies of what it reads; the list shrinks as each moves, and
+/// `harness_isolation` holds it to live cases in order, so a name cannot linger
+/// after its case moves or is renamed.
+pub(crate) const AT_ROOT_CASES: &str = include_str!("../at_root_cases.txt");
+
+/// Whether the case this process runs is one of [`AT_ROOT_CASES`]: nextest runs
+/// each case in its own process, named after `--exact`.
+fn this_case_runs_at_root() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter()
+        .position(|arg| arg == "--exact")
+        .and_then(|at| args.get(at + 1))
+        .is_some_and(|case| AT_ROOT_CASES.lines().any(|listed| listed == case))
+}
+
+/// The fixture repository a spawn runs in when its case names no directory:
+/// one per process, so a case's spawns share it as they shared a directory.
+pub(crate) fn case_fixture() -> &'static Path {
+    static FIXTURE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    // PER PROCESS BY NAME: the scratch root is the RUN's, shared by every case's
+    // process, so a fixed name would be wiped under a sibling mid-spawn.
+    FIXTURE.get_or_init(|| scratch_repo(&format!("case-cwd-{}", std::process::id())))
+}
+
+/// Panic if a spawn in `cwd` would run inside the checkout holding this build
+/// rather than in a fixture under its scratch root (D3, CLOUD-2904).
+///
+/// THE OTHER HALF OF THE DOOR. [`refuse_fall_through_at`] judges a cwd under
+/// the scratch root; a spawn given NO cwd inherits the case's own, the crate
+/// directory, and one given the root runs there on purpose — either way the
+/// child discovers the real checkout and its result depends on its HEAD, refs
+/// and receipts, not on the case's fixture. A case about the committed tree
+/// copies what it reads into a fixture repository.
+pub(crate) fn refuse_in_checkout(cwd: &Path) {
+    if this_case_runs_at_root() {
+        return;
+    }
+    let cwd =
+        batten::git::canonical(&std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf()));
+    let checkout = batten::git::canonical(&at_root("."));
+    let scratch = batten::git::canonical(&target_tmp());
+    assert!(
+        !cwd.starts_with(&checkout) || cwd.starts_with(&scratch),
+        "batten ran in {}, inside the checkout holding this build: run it in a fixture \
+         repository (`common::scratch_repo`), copying in what a case about the committed \
+         tree reads (CLOUD-2904)",
+        cwd.display()
+    );
+}
+
+impl Batten {
+    /// Panic if this command's working directory — its own, or the case's it
+    /// inherits — falls through to the checkout or runs inside it.
+    fn refuse_fall_through(&self) {
+        let cwd = self.0.get_current_dir().map_or_else(
+            || std::env::current_dir().expect("the case's working directory"),
+            Path::to_path_buf,
+        );
+        refuse_fall_through_at(&cwd);
+        refuse_in_checkout(&cwd);
     }
 
     /// [`std::process::Command::arg`], returning the door so a chain keeps its refusal.
@@ -771,25 +1523,55 @@ impl Batten {
     /// [`std::process::Command::stdin`], returning the door so a chain keeps its refusal.
     pub(crate) fn stdin<T: Into<std::process::Stdio>>(&mut self, cfg: T) -> &mut Self {
         self.0.stdin(cfg);
+        self.1.stdin = true;
         self
     }
 
     /// [`std::process::Command::stdout`], returning the door so a chain keeps its refusal.
     pub(crate) fn stdout<T: Into<std::process::Stdio>>(&mut self, cfg: T) -> &mut Self {
         self.0.stdout(cfg);
+        self.1.stdout = true;
         self
     }
 
     /// [`std::process::Command::stderr`], returning the door so a chain keeps its refusal.
     pub(crate) fn stderr<T: Into<std::process::Stdio>>(&mut self, cfg: T) -> &mut Self {
         self.0.stderr(cfg);
+        self.1.stderr = true;
         self
     }
 
-    /// [`std::process::Command::output`], refused first where it would fall through.
-    pub(crate) fn output(&mut self) -> std::io::Result<Output> {
+    /// [`batten::stream::Streamed::streamed_output`], refused first where it would
+    /// fall through: every stream of the binary under test through the one pump.
+    pub(crate) fn streamed_output(&mut self) -> std::io::Result<Output> {
+        use batten::capture::Streamed as _;
         self.refuse_fall_through();
-        self.0.output()
+        self.0.streamed_output()
+    }
+
+    /// [`Batten::streamed_output`] under `main`'s name. Without it a body that
+    /// spells `.output()` derefs to `std`'s `Command::output`, which captures
+    /// without the pump and skips the refusal above — measured on #1276, where
+    /// the replayed base bodies of `harness_isolation` panicked on drop.
+    ///
+    /// **`std`'s `output` KEEPS A STREAM ITS CALLER SET**, and only captures the
+    /// rest; this door records each one its own setters set, so the old
+    /// spelling keeps them too — a reader that hangs up stays the reader.
+    pub(crate) fn output(&mut self) -> std::io::Result<Output> {
+        let keep = self.1;
+        self.streamed_output_keeping(keep)
+    }
+
+    /// [`batten::stream::Streamed::streamed_output_keeping`], refused first where
+    /// it would fall through: the streams this door's own `stdin`/`stdout`/
+    /// `stderr` set are kept, as `output` kept them.
+    pub(crate) fn streamed_output_keeping(
+        &mut self,
+        keep: batten::capture::Keep,
+    ) -> std::io::Result<Output> {
+        use batten::capture::Streamed as _;
+        self.refuse_fall_through();
+        self.0.streamed_output_keeping(keep)
     }
 
     /// [`std::process::Command::spawn`], refused first where it would fall through.
@@ -1004,9 +1786,9 @@ fn mise_dirs() -> &'static [(&'static str, PathBuf)] {
     reason = "stays with the harness spawn it configures: which mise a child reaches is a property of the child's environment"
 )]
 fn pin_mise(command: &mut Command) {
-    // The declared mutation, in a plain comment because `common/` is harness
-    // rather than a sweep route; its kill is shown by hand (CLOUD-2021):
-    // MUTANT state-redirect-moves-mise|s@command.env(name, dir);@let _ = (name, dir);@|a_redirected_state_root_leaves_mises_installs_where_they_are
+    // cargo-mutants never mutates `tests/`, so this loop's guard is a case:
+    // `primitives::a_redirected_state_root_leaves_mises_installs_where_they_are`
+    // fails when it is skipped (CLOUD-2021, measured on CLOUD-2917).
     for (name, dir) in mise_dirs() {
         command.env(name, dir);
     }
@@ -1020,9 +1802,9 @@ fn pin_mise(command: &mut Command) {
     // Measured on CLOUD-2173: one `SessionStart` in a fixture ran every
     // `session:*` task against the host, 200 processes and 78s. A case run over
     // the real repository has its manifest in its own cwd, below no ceiling.
-    // The declared mutation, in a plain comment for the reason above:
-    // MUTANT fixture-mise-walks-to-checkout|s@^    command.env("MISE_CEILING_PATHS", env!("CARGO_TARGET_TMPDIR"));$@@|every_spawn_stops_mises_walk_at_the_fixture_root
-    command.env("MISE_CEILING_PATHS", env!("CARGO_TARGET_TMPDIR"));
+    // Its guard, for the reason above:
+    // `harness_isolation::every_spawn_stops_mises_walk_at_the_fixture_root`.
+    command.env("MISE_CEILING_PATHS", target_tmp());
 }
 
 /// The mise data dir [`batten`] pins, for the case asserting a state redirect
@@ -1061,10 +1843,13 @@ pub(crate) fn task_body(name: &str) -> String {
             .unwrap_or_else(|| panic!("[tasks.{name}] declares a run body"))
             .to_owned(),
     };
-    body.lines()
-        .filter(|line| !line.contains("{% raw %}") && !line.contains("{% endraw %}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    rendered(
+        &body
+            .lines()
+            .filter(|line| !line.contains("{% raw %}") && !line.contains("{% endraw %}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 /// `[env].<name>` from the committed `mise.toml` — the one declaration a task
@@ -1102,12 +1887,25 @@ pub(crate) fn task_bash(dir: &Path, body: &str) -> Batten {
         .envs(batten::testing::state_pins(scratch_state_root()));
     pin_mise(&mut command);
     pin_home(&mut command);
+    // NO SUITE VARIABLE THE CASE ITSELF INHERITED (U1): a body that runs
+    // nextest over a fixture read the sweep's `NEXTEST_PROFILE` and asked the
+    // fixture for a profile it has none of. The sweep's own spawns remove the
+    // same set ([`batten::mutate::suite_scrubbed`]).
+    for name in case_scrubbed() {
+        command.env_remove(name);
+    }
+    for key in batten::mutate::suite_scrubbed(
+        std::env::vars_os().filter_map(|(key, _)| key.into_string().ok()),
+        &[],
+    ) {
+        command.env_remove(key);
+    }
     // THE BINARY'S DOOR GUARDS THIS ONE TOO (review of #1089). A task body runs
     // the engine through `PATH` from wherever the command stands WHEN IT SPAWNS,
     // so a fixture that is no repository of its own falls through to this
     // checkout here exactly as it would there. Returned as a `Batten`, the check
     // reads the final directory — a caller's later `current_dir` included.
-    Batten(command)
+    Batten(command, batten::capture::Keep::NONE)
 }
 
 /// `[tasks.<task>]` ready to run in `dir` under [`batten`]'s scrubbed
@@ -1172,9 +1970,7 @@ fn scrub(command: &mut std::process::Command, dir: &Path) {
         .or_else(|| std::env::var_os("PATH"))
         .unwrap_or_default();
     // The engine under test follows the stubs, ahead of any installed release.
-    let engine = Path::new(env!("CARGO_BIN_EXE_batten"))
-        .parent()
-        .map(Path::to_path_buf);
+    let engine = Path::new(batten_exe()).parent().map(Path::to_path_buf);
     let path = std::env::join_paths(
         std::iter::once(dir.join("bin"))
             .chain(engine)
@@ -1209,7 +2005,7 @@ pub(crate) fn produce(dir: &Path, task: &str, stdin: &str) -> Output {
         .take()
         .expect("piped stdin")
         .write_all(stdin.as_bytes());
-    child.wait_with_output().expect("run the producer")
+    child.streamed_wait().expect("run the producer")
 }
 
 /// Whether the committed authority declares the OWNER'S protected-path set.
@@ -1255,6 +2051,47 @@ pub(crate) fn require_tool(name: &str) -> PathBuf {
     require_bin(name, name)
 }
 
+/// Whether a reach run started from this case traces its cases, as the schema
+/// asks (`mutate::trace::Host::tracer`): on Linux, with `strace` on `PATH`, and never
+/// from a process already traced. A suite run under `step run`'s own tracer — a
+/// keyed miss of `test:cargo` on Linux (CLOUD-2784) — is such a process, so
+/// every reach it starts records its cases untraced, and each keys on the
+/// whole tree. A case whose subject is a traced selection asserts that
+/// selection here and the untraced fallback elsewhere, never one of them on
+/// every host (CLOUD-2789).
+///
+/// ONE LANE MUST TAKE THE TRACED BRANCH, and [`TRACED_REQUIRED`] names it:
+/// `test:traced`, which `verify` and the `ci` job run outside any `step run`.
+/// There an untraceable host is a misprovisioned lane, so this panics rather
+/// than answer `false` and let the fallback pass for the selection it stands in
+/// for.
+///
+/// # Panics
+///
+/// When [`TRACED_REQUIRED`] is set and this process cannot trace its reach runs.
+#[must_use]
+pub(crate) fn traced() -> bool {
+    let traced = cfg!(target_os = "linux")
+        && !fs::read_to_string("/proc/self/status").is_ok_and(|status| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("TracerPid:"))
+                .is_some_and(|pid| pid.trim() != "0")
+        })
+        && std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|dir| dir.join("strace").is_file());
+    assert!(
+        traced || std::env::var_os(TRACED_REQUIRED).is_none(),
+        "`{TRACED_REQUIRED}` is set, so this lane must trace: Linux, `strace` on PATH, \
+         and no tracer already attached (run it outside `step run`)"
+    );
+    traced
+}
+
+/// Set by `test:traced` (mise.toml): the lane whose cases must take their
+/// traced branch ([`traced`]), so the selection they assert is judged somewhere.
+pub(crate) const TRACED_REQUIRED: &str = "BATTEN_TEST_TRACED_REQUIRED";
+
 /// [`require_tool`] for a pinned tool whose program has another name: `tool` is
 /// the `[tools]` entry's last segment, `bin` the program it provides.
 ///
@@ -1276,7 +2113,7 @@ pub(crate) fn require_bin(tool: &str, bin: &str) -> PathBuf {
     let output = std::process::Command::new("mise")
         .args(["which", bin])
         .current_dir(at_root("."))
-        .output()
+        .streamed_output()
         .expect("run `mise which`");
     let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
     assert!(
@@ -1287,20 +2124,91 @@ pub(crate) fn require_bin(tool: &str, bin: &str) -> PathBuf {
     path
 }
 
-/// A path the committed protected set guards TODAY: the policy authority while the
-/// owner's set is declared, and otherwise the asked ledger the narrower set always
-/// guards (CLOUD-1078).
+/// The `--ca-certificates` selection a `pkl` spawn carries, given the two
+/// candidates: `batten_ca` (`BATTEN_CA_BUNDLE`) when it names a file, else
+/// `ssl_cert` (`SSL_CERT_FILE`) when it names a file, else nothing.
 ///
-/// So a case asserting the committed gate always has a subject to assert over,
-/// rather than returning — and passing — while the owner has their set switched
-/// off (CLOUD-2059).
+/// THE SAME RULE AS `mise.toml`'s `vars.pkl_ca`, WHICH OWNS IT (CLOUD-2409):
+/// the flag REPLACES pkl's roots, so a set-but-missing bundle, or a set-but-empty
+/// one, is never passed. Pure over its arguments, so `pkl_ca.rs` covers it
+/// without mutating the process environment parallel cases read (CLOUD-2841).
 #[must_use]
-pub(crate) fn committed_protected_path() -> &'static str {
-    if committed_protected_declared() {
-        "batten.toml"
-    } else {
-        ".batten/asked.jsonl"
-    }
+pub(crate) fn pkl_ca_selection(
+    batten_ca: Option<std::ffi::OsString>,
+    ssl_cert: Option<std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
+    [batten_ca, ssl_cert]
+        .into_iter()
+        .flatten()
+        .find(|bundle| Path::new(bundle).is_file())
+        .map_or_default(|bundle| vec!["--ca-certificates".into(), bundle])
+}
+
+/// `pkl eval`, with the CA selection already applied: THE ONE WAY THIS SUITE
+/// SPAWNS `pkl` (CLOUD-2841). A case that spawns bare `pkl` in a
+/// TLS-intercepting sandbox fails the handshake on a cold cache and reads a
+/// could-not-fetch as its verdict; one helper means no spawn can forget the
+/// flag, and `pkl_ca.rs`'s census holds every other test file to it.
+#[must_use]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, and test-only (CLOUD-2841): the suite's one `pkl` spawn — `pkl eval` evaluates hk's config and the fix-selection predicate, which the engine does not host; a read with no effect"
+)]
+pub(crate) fn pkl_command() -> Command {
+    let mut command = Command::new(require_tool("pkl"));
+    command.args(pkl_argv(
+        std::env::var_os("BATTEN_CA_BUNDLE"),
+        std::env::var_os("SSL_CERT_FILE"),
+    ));
+    command
+}
+
+/// [`pkl_command`]'s argv over explicit CA candidates rather than the
+/// environment: `eval`, then [`pkl_ca_selection`]'s flag.
+///
+/// AN ARGV, NOT A SPAWN, so `pkl_ca.rs` can show the selection rides on a
+/// runner whose environment sets neither variable (CLOUD-2917) without a
+/// second function returning `Command`, which `spawn bind loose` refuses.
+#[must_use]
+pub(crate) fn pkl_argv(
+    batten_ca: Option<std::ffi::OsString>,
+    ssl_cert: Option<std::ffi::OsString>,
+) -> Vec<std::ffi::OsString> {
+    let mut argv = vec![std::ffi::OsString::from("eval")];
+    argv.extend(pkl_ca_selection(batten_ca, ssl_cert));
+    argv
+}
+
+/// The `pipeline` row this repository retired (CLOUD-2698), byte for byte as it
+/// was committed.
+///
+/// The ROW is gone from `batten.toml` by owner ruling; the `pipeline` kind and
+/// the `tool run loose` class it raised stay in the engine, because a consumer
+/// may still declare one. So the suites that exercise that kind and the refusal
+/// machinery over it carry the row as a fixture instead of borrowing it from
+/// the repository's policy.
+pub(crate) const SUBSTITUTION_ROW: &str = "
+[[rule]]
+id = \"tool select other\"
+kind = \"pipeline\"
+scope = \"mediated_call\"
+severity = \"deny\"
+substitutes = [\"cat\", \"head\", \"tail\", \"sed:-n\", \"grep\", \"rg\", \"find\", \"ls\", \"wc\"]
+reason = \"Use the structured surface this session offers: a range of one file, a pattern across the tree, paths by glob, or what a name resolves to; `rules/scanning.md` picks between them. After a pipe these utilities are allowed.\"
+";
+
+/// [`committed_fixture_with_protected`], plus [`SUBSTITUTION_ROW`]: this
+/// repository's rows with the retired substitution row declared, so the
+/// `pipeline` kind stays under test (CLOUD-2698).
+#[must_use]
+pub(crate) fn committed_fixture_with_substitution(name: &str) -> PathBuf {
+    let dir = committed_fixture_with_protected(name);
+    let path = dir.join("batten.toml");
+    let mut config = std::fs::read_to_string(&path).expect("read the fixture config");
+    config.push_str(SUBSTITUTION_ROW);
+    std::fs::write(&path, config).expect("write the fixture config");
+    git_in(&dir, &["commit", "-qam", "declare the substitution row"]);
+    dir
 }
 
 /// A fixture carrying the committed `batten.toml` and policy modules, with the
@@ -1309,6 +2217,32 @@ pub(crate) fn committed_protected_path() -> &'static str {
 /// committed gate switched on.
 #[must_use]
 pub(crate) fn committed_fixture_with_protected(name: &str) -> PathBuf {
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let config = protected_config();
+    let dir = Fixture::new(name)
+        .config(&config)
+        .git()
+        .base_commit()
+        .build();
+    let modules = dir.join("policy");
+    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
+    for entry in std::fs::read_dir(committed.join("policy")).expect("read committed policy") {
+        let path = entry.expect("a policy entry").path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "rego")
+        {
+            std::fs::copy(&path, modules.join(path.file_name().expect("a file name")))
+                .expect("copy a policy module");
+        }
+    }
+    dir
+}
+
+/// The committed config with the owner's protected set declared and the pin
+/// naming the build under test: [`committed_fixture_with_protected`]'s
+/// config, as text, for an in-process decision over it.
+pub(crate) fn protected_config() -> String {
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let authority =
         std::fs::read_to_string(committed.join("batten.toml")).expect("read the committed config");
@@ -1350,24 +2284,18 @@ pub(crate) fn committed_fixture_with_protected(name: &str) -> PathBuf {
             1,
         )
     };
-    let dir = Fixture::new(name)
-        .config(&config)
-        .git()
-        .base_commit()
-        .build();
-    let modules = dir.join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    for entry in std::fs::read_dir(committed.join("policy")).expect("read committed policy") {
-        let path = entry.expect("a policy entry").path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(path.file_name().expect("a file name")))
-                .expect("copy a policy module");
-        }
+    // THE PIN NAMES THE BUILD UNDER TEST (CLOUD-2903). The committed row pins a
+    // published release, and a test build is a dev pre-release run outside its
+    // tree here, so it answers that pin with nothing and every case would meet
+    // the pin's follow instead of the rows it means to judge.
+    match batten::engine::declared(&config).and_then(|pin| pin.release) {
+        Some(release) => config.replacen(
+            &format!("engine = {{ release = \"{release}\" }}"),
+            &format!("engine = {{ release = \"{}\" }}", batten::engine::release()),
+            1,
+        ),
+        None => config,
     }
-    dir
 }
 
 /// **A THIRD SUPPRESSION CHANNEL, AND THE ONE NEITHER SCRUB IN [`batten`] CAN
@@ -1404,6 +2332,12 @@ pub(crate) fn scratch_state_root() -> &'static Path {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         let dir = target_tmp().join(format!("state-{}", std::process::id()));
+        // WIPED FIRST, LIKE EVERY SCRATCH PATH: pid_max is 32768 here and a run
+        // spawns more processes than that, so this name is a dead process's.
+        // Inherited, it kept that process's store AND its old mtime, so the disk
+        // collector dated a live root stale and removed it between a spend and
+        // the hook that read it (bypass_scrub, a mutation baseline).
+        let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create the scratch state root");
         // THIS process's own library calls resolve the same root its children
         // are pinned to, so a case that spawns and calls in-process reads one
@@ -1453,7 +2387,7 @@ pub(crate) fn run(dir: &Path, args: &[&str]) -> Output {
     batten()
         .args(args)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten")
 }
 
@@ -1579,6 +2513,40 @@ pub(crate) fn state_dir<'a>(command: &'a mut Command, dir: &Path) -> &'a mut Com
 /// and `design audit` both read a JSONL stream on stdin, and two copies of a
 /// spawn-and-pipe helper are two places the environment scrubbing can drift out
 /// of agreement with [`batten`].
+/// Record the OWNER's yes to overriding `rule`'s `verdict` on `subject`'s
+/// path in `dir`'s asked ledger, the line the host's question hook appends
+/// (CLOUD-2926). An owner-only override spends only with one, recorded no
+/// earlier than the admission was issued, so a case calls this between its
+/// `override request` and its `override spend`.
+pub(crate) fn owner_admits(dir: &Path, rule: &str, verdict: &str, subject: &str) {
+    use std::io::Write as _;
+    let path = subject
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .next()
+        .unwrap_or(subject);
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let entry = serde_json::json!({
+        "question": format!("Override `{rule}` (verdict `{verdict}`) for {path}?"),
+        "options": [
+            {"label": "Admit the edit", "description": "Override and make the edit."},
+            {"label": "Refuse", "description": "Leave it alone."},
+        ],
+        "answer": "Admit the edit",
+        "at": at,
+    });
+    let ledger = dir.join(".batten/asked.jsonl");
+    std::fs::create_dir_all(ledger.parent().expect("the ledger has a parent"))
+        .expect("the ledger directory");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&ledger)
+        .expect("the ledger opens");
+    writeln!(file, "{entry}").expect("the ledger line");
+}
+
 #[must_use]
 pub(crate) fn run_with_stdin(dir: &Path, args: &[&str], input: &str) -> Output {
     stdin_run(&mut batten(), dir, args, input)
@@ -1597,11 +2565,8 @@ pub(crate) fn post_tool(
         "tool_input": input,
         "tool_response": response,
     });
-    let output = run_with_stdin(
-        dir,
-        &["adjudicate", "--harness", "exit-code"],
-        &envelope.to_string(),
-    );
+    // In process (CLOUD-2904): the verb's decision, not a spawn per event.
+    let output = adjudicate_output(dir, &["--harness", "exit-code"], &envelope.to_string());
     assert_eq!(output.status.code(), Some(0), "the post-tool hook ran");
 }
 
@@ -1698,6 +2663,7 @@ pub(crate) fn stdin_run(command: &mut Command, dir: &Path, args: &[&str], input:
     // wrapper's own methods, and only the drop check would see a fall-through —
     // after the child had already run. `dir` is the directory set just below.
     refuse_fall_through_at(dir);
+    refuse_in_checkout(dir);
     let mut child = command
         .args(args)
         .current_dir(dir)
@@ -1730,7 +2696,7 @@ pub(crate) fn stdin_run(command: &mut Command, dir: &Path, args: &[&str], input:
         );
     }
     drop(stdin);
-    child.wait_with_output().expect("wait for batten")
+    child.streamed_wait().expect("wait for batten")
 }
 
 /// `output.stdout` as a `String`.
@@ -1757,6 +2723,24 @@ pub(crate) fn unassignable_pid() -> String {
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .map_or_else(|| "4194304".to_owned(), |max| max.to_string())
+}
+
+/// `name` qualified by the RUNNING CASE, so a session id a payload sends is
+/// that case's own (CLOUD-2789, `session_ids.rs`). A session's home is recorded
+/// in the state root by its id, and under plain `cargo test` every case of this
+/// binary shares one state root: two cases sending one fixed id were one
+/// session, and the later one was judged in the earlier one's repository
+/// (ca2f8b3e4).
+///
+/// The case is the name libtest gives the thread it runs each case on — the
+/// case's own path, in process and under nextest alike — so the id is
+/// deterministic run to run (no pid: see [`scratch`] for what a per-run value
+/// in an identity costs). One case calling this twice with one `name` gets one
+/// id back, which is what a case sending a start and then a stop needs.
+#[must_use]
+pub(crate) fn session_id(name: &str) -> String {
+    let current = std::thread::current();
+    format!("{name}@{}", current.name().unwrap_or("unnamed"))
 }
 
 /// An empty scratch directory under `target/`, wiped first.
@@ -1814,6 +2798,28 @@ pub(crate) fn scratch(name: &str) -> PathBuf {
 /// [`scratch`] as a repository of its own: the one shape a directory the binary
 /// runs in may take under [`target_tmp`] (CLOUD-2059), since one without a `.git`
 /// resolves to the checkout holding this build and [`Batten`] refuses the spawn.
+/// Run options that decide on the program the hook decides on, loaded from the
+/// compiled-policy cache the case processes share (CLOUD-2904).
+///
+/// FOR A CASE THAT ASSERTS VERDICTS: which clause of a committed module fires
+/// over which fixture. `rules::run_static` loads with `ModuleChecks::Run`,
+/// which re-derives the config-fault checks from source on every load — about
+/// a second per case for `policy/ci-parity.rego`, so no such case fits the
+/// trophy's budget — and those checks are about the CONFIG, which `verify`'s
+/// run over the real checkout makes once. The verdict program is the same on
+/// both paths: a checked load compiles the bytecode this one reads.
+#[must_use]
+pub(crate) fn on_the_cached_program() -> batten::rules::RunOptions<'static> {
+    batten::rules::RunOptions {
+        half: None,
+        keyed_bases: &[],
+        checks: batten::policy::ModuleChecks::SkipOnHotPath,
+        scope: &batten::rules::Scope::Tree,
+        surface: batten::facts::Surface::Check,
+        now: None,
+    }
+}
+
 #[must_use]
 pub(crate) fn scratch_repo(name: &str) -> PathBuf {
     Fixture::new(name).build()
@@ -1881,11 +2887,9 @@ pub(crate) fn native_row(gate: &str, severity: &str) -> String {
 /// Absent or empty is the default lane and adds nothing, which is what keeps the
 /// ~130 binaries only `test:cargo` runs on the exact paths they have always had.
 ///
-/// **THE COLLECTOR DOES NOT READ THIS NAME** (CLOUD-1912). `clear-scratch` in
-/// `.config/nextest.toml` runs at the start of every nextest invocation, and
-/// `verify` runs several at once; it protects a live run by deferring while any
-/// other `cargo-nextest` is alive, not by sparing names. The qualifier's job is
-/// the one above: two concurrent runs of one task never resolve the same path.
+/// **NO COLLECTOR READS THIS NAME** (CLOUD-1912, CLOUD-2789). A run's scratch
+/// is removed whole, by a reaper holding that run's lock ([`target_tmp`]),
+/// never by sparing or matching names.
 fn in_lane(name: &str) -> String {
     match std::env::var("BATTEN_TEST_SCRATCH_LANE") {
         Ok(lane) if !lane.is_empty() => format!("{name}.lane-{lane}-{}", std::process::id()),
@@ -1917,7 +2921,7 @@ pub(crate) fn write(dir: &Path, path: &str, contents: &str) {
 /// `core.hooksPath` cannot break a fixture, and identity comes through `-c` so
 /// the fixture's own `.git/config` stays as bare as a fresh clone's.
 pub(crate) fn git_in(dir: &Path, args: &[&str]) -> String {
-    let output = git_command(dir, args).output().expect("run git");
+    let output = git_command(dir, args).streamed_output().expect("run git");
     assert!(
         output.status.success(),
         "git {args:?} failed in {}: {}",
@@ -1928,6 +2932,52 @@ pub(crate) fn git_in(dir: &Path, args: &[&str]) -> String {
         .expect("git stdout is UTF-8")
         .trim_end()
         .to_owned()
+}
+
+/// An origin with `main` and a `feature` one commit ahead of it.
+///
+/// Lifted from `linear_check.rs` (CLOUD-2589) so `land.rs` drives `land replay`
+/// and `land lap` over the same shallow and full clones `land linear` is driven
+/// over.
+pub(crate) fn feature_origin(dir: &Path) -> PathBuf {
+    let origin = dir.join("origin");
+    let seed = dir.join("seed");
+    let git = |at: &Path, args: &[&str]| {
+        git_in(at, args);
+    };
+    std::fs::create_dir_all(&origin).expect("origin dir");
+    std::fs::create_dir_all(&seed).expect("seed dir");
+    // Both from the shared template rather than a spawned `git init`. The
+    // origin takes pushes to its unborn default branch as a bare one would.
+    init_repo(&origin);
+    git(&origin, &["config", "receive.denyCurrentBranch", "ignore"]);
+    init_repo(&seed);
+    git(&seed, &["config", "user.email", "t@example.com"]);
+    git(&seed, &["config", "user.name", "t"]);
+    git(&seed, &["config", "commit.gpgsign", "false"]);
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&seed, &["branch", "-M", "main"]);
+    let url = format!("file://{}", origin.display());
+    git(&seed, &["push", "-q", &url, "main"]);
+    git(&seed, &["checkout", "-q", "-b", "feature"]);
+    git(&seed, &["commit", "-q", "--allow-empty", "-m", "work"]);
+    git(&seed, &["push", "-q", &url, "feature"]);
+    origin
+}
+
+/// A `--single-branch` clone of [`feature_origin`]'s `feature`, `--depth 1`
+/// when `shallow`.
+pub(crate) fn feature_clone(dir: &Path, origin: &Path, name: &str, shallow: bool) -> PathBuf {
+    let into = dir.join(name);
+    let url = format!("file://{}", origin.display());
+    let mut args = vec!["clone", "-q", "--branch", "feature", "--single-branch"];
+    if shallow {
+        args.extend(["--depth", "1"]);
+    }
+    let into_str = into.display().to_string();
+    args.extend([url.as_str(), into_str.as_str()]);
+    git_in(dir, &args);
+    into
 }
 
 /// The fenced, identity-pinned `git` invocation [`git_in`] runs.
@@ -1972,13 +3022,29 @@ pub(crate) fn git_in(dir: &Path, args: &[&str]) -> String {
 /// fixture in the run then copies, so a per-fixture defect becomes a per-run one.
 /// The other three are the same class reached by different keys — an inherited
 /// index file, object directory or namespace would be shared the same way.
+/// `git`'s absolute path, resolved from `PATH` once per process (CLOUD-2904):
+/// a bare `git` makes `execve` try every `PATH` entry before the one holding
+/// it, 13 failed calls per spawn on the cloud image. Falls back to the bare
+/// name when no entry holds a `git` file, so a spawn still names the miss.
+pub(crate) fn git_exe() -> &'static Path {
+    static GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    GIT.get_or_init(|| {
+        std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths)
+            .map(|dir| dir.join("git"))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| PathBuf::from("git"))
+    })
+}
+
 #[must_use]
 #[expect(
     clippy::disallowed_types,
     reason = "stays, and test-only: fixtures are built by the reference implementation on purpose, so `git.rs`'s own backend is never asserted against itself"
 )]
 pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_exe());
     command
         .arg("-C")
         .arg(dir)
@@ -2003,7 +3069,7 @@ pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CEILING_DIRECTORIES", env!("CARGO_TARGET_TMPDIR"))
+        .env("GIT_CEILING_DIRECTORIES", target_tmp())
         // A hook a fixture installs runs under git's PATH, so git gets the
         // CLOUD-1951 mask too: no installed `batten` answers a hook by name.
         .env("PATH", ambient_path())
@@ -2034,7 +3100,7 @@ pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
 ///
 /// nextest runs each of the ~2,800 cases in its own process, so a `OnceLock`
 /// here is a `OnceLock` per CASE and would fork `git init` once per case —
-/// exactly the cost it exists to remove. The shared artefact has to live on the
+/// exactly the cost it exists to remove. The shared artifact has to live on the
 /// filesystem; the `OnceLock` below memoizes only the resolved PATH within one
 /// process.
 ///
@@ -2079,7 +3145,7 @@ pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
 /// `.git/config` is the same values by a cheaper route. A fixture that wants a
 /// DIFFERENT identity still sets it after the copy, and one whose subject is an
 /// UNSET identity unsets it — `attribution.rs` already does exactly that.
-fn git_init_template() -> Option<&'static Path> {
+pub(crate) fn git_init_template() -> Option<&'static Path> {
     static TEMPLATE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     TEMPLATE.get_or_init(build_git_init_template).as_deref()
 }
@@ -2178,9 +3244,30 @@ fn build_git_init_template() -> Option<PathBuf> {
 /// attribution case would feel. Same commands, same order, same values as the
 /// staging build above.
 pub(crate) fn fork_the_template_into(dir: &Path) {
-    git_in(dir, &["init", "-q"]);
-    git_in(dir, &["config", "user.email", "t@example.com"]);
-    git_in(dir, &["config", "user.name", "t"]);
+    // THE LAYOUT `git init -q` AND TWO `git config` CALLS LEAVE, WRITTEN
+    // DIRECTLY (CLOUD-2904), as `GixRepo::init` writes its own: the template is
+    // per process, so those three forks were paid by every case that built a
+    // scratch repository — 5.1 ms of `wait4` in a 10 ms budget (strace, 12 Dec).
+    // Every directory `is_template` and an archiver-safe copy require is here,
+    // and the default branch is the `main` that `init.defaultBranch` named.
+    let git = dir.join(".git");
+    for sub in [
+        "objects/info",
+        "objects/pack",
+        "refs/heads",
+        "refs/tags",
+        "branches",
+        "info",
+    ] {
+        fs::create_dir_all(git.join(sub)).expect("the git layout");
+    }
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\
+         \tlogallrefupdates = true\n[user]\n\temail = t@example.com\n\tname = t\n",
+    )
+    .expect("the repository config");
 }
 
 /// Whether `dir` is a published template this module may copy from.
@@ -2262,7 +3349,7 @@ fn git_stamp() -> String {
 /// be wrong too — `objects/info`, `objects/pack`, `refs/heads`, `refs/tags` and
 /// `branches` are all empty in a fresh `init`, and dropping them silently would
 /// hand every fixture a repository git has to repair.
-fn copy_tree(from: &Path, to: &Path) {
+pub(crate) fn copy_tree(from: &Path, to: &Path) {
     fs::create_dir_all(to).expect("create the copy destination");
     for entry in fs::read_dir(from).expect("read the template directory") {
         let entry = entry.expect("a template entry");
@@ -2274,6 +3361,25 @@ fn copy_tree(from: &Path, to: &Path) {
             fs::copy(entry.path(), &target).expect("copy a template file");
         }
     }
+}
+
+/// Date the shared template as used now, so the disk collector keeps it.
+///
+/// A READ IS A USE THE COLLECTOR CANNOT SEE (#1276). It keeps a `target/tmp`
+/// entry written since the earliest live test process started
+/// (`collect::fixtures_since`), dating each by its newest write. The template
+/// is written once and only read after, so once the process that published it
+/// exited, a pass dated it stale and removed it under a live mutation sweep:
+/// lap 9 failed `copy_tree`'s "read the template directory" on `NotFound`. Each
+/// copy now rewrites `HEAD`'s mtime, a child `newest_write` reads, from a
+/// process that is itself in the window. `HEAD`, not the directory: opening a
+/// directory to set its time needs write-attribute access on Windows. A failed
+/// touch is not fatal; the copy then fails where it names the cause.
+fn mark_in_use(template: &Path) {
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .open(template.join("HEAD"))
+        .and_then(|head| head.set_modified(std::time::SystemTime::now()));
 }
 
 /// Make `dir` a git repository.
@@ -2308,6 +3414,7 @@ pub(crate) fn init_repo(dir: &Path) {
         return;
     };
     {
+        mark_in_use(template);
         copy_tree(template, &dir.join(".git"));
         // CHECK WHAT THE COPY PRODUCED, HERE (CLOUD-1832). `copy_tree` creates
         // its destination and copies whatever it finds, so a template that was
@@ -2330,10 +3437,12 @@ pub(crate) fn init_repo(dir: &Path) {
 /// Point `refs/remotes/origin/main` at `refs/heads/main` by writing the loose
 /// ref.
 ///
-/// That is the whole of what `git update-ref` does on a repository this young,
-/// minus a reflog nothing in this workspace reads: all of `crates/batten/src`
-/// mentions reflogs twice, to switch one off and to say there are none, and no
-/// `<ref>@{n}` revision suffix exists in src or tests outside a policy string.
+/// That is what `git update-ref` does on a repository this young, MINUS THE
+/// REFLOG, and the reflog is read: `git::remote_tips_before` takes a remote
+/// tip's pre-call value from its reflog (CLOUD-2923), so a ref pinned here
+/// counts as no tip before a call. A fixture that needs history already on a
+/// remote when a call begins publishes it through `update-ref` instead —
+/// `publish_origin_main(dir, Published::BeforeTheCall)` in `protected_escape.rs`.
 ///
 /// # Panics
 ///
@@ -2360,6 +3469,28 @@ pub(crate) fn pin_origin_main(dir: &Path) {
     let remote = git.join("refs/remotes/origin");
     fs::create_dir_all(&remote).expect("create the remote ref directory");
     fs::write(remote.join("main"), format!("{sha}\n")).expect("write the base ref");
+}
+
+/// Every file under `dir` outside `.git`, relative to `top`, as `add -A` would
+/// stage it.
+fn worktree_files(top: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            worktree_files(top, &path, out);
+        } else if let Ok(relative) = path.strip_prefix(top) {
+            out.push(relative.to_string_lossy().into_owned());
+        }
+    }
 }
 
 /// A scratch repository: a wiped directory, optionally a git repository,
@@ -2522,8 +3653,12 @@ impl Fixture {
             fs::write(&config, format!("must_land_on = \"origin/main\"\n{text}"))
                 .expect("declare the pinned base as the trunk");
         }
-        git_in(&self.dir, &["add", "-A"]);
-        git_in(&self.dir, &["commit", "-q", "-m", "base policy"]);
+        // IN PROCESS (CLOUD-2904): one gix handle writes the blobs, trees,
+        // commit and index that `add -A` + `commit` forked two processes for.
+        let mut paths = Vec::new();
+        worktree_files(&self.dir, &self.dir, &mut paths);
+        batten::gitwrite::commit_paths(&self.dir, &paths, "base policy")
+            .expect("commit the base in process");
         pin_origin_main(&self.dir);
         self
     }
@@ -2583,9 +3718,9 @@ impl Fixture {
 /// Returned by value so the caller can borrow it into a
 /// [`batten::policy::Vocabulary`], which is a borrowing type on purpose.
 #[must_use]
-pub(crate) fn verdicts(ids: &[&str]) -> Vec<batten::verdict::DeclaredVerdict> {
+pub(crate) fn verdicts(ids: &[&str]) -> Vec<batten::config_model::DeclaredVerdict> {
     ids.iter()
-        .map(|id| batten::verdict::DeclaredVerdict {
+        .map(|id| batten::config_model::DeclaredVerdict {
             id: (*id).to_owned(),
             gloss: format!("the fixture class {id}"),
             doc: batten::doc::Doc::default(),
@@ -2593,10 +3728,10 @@ pub(crate) fn verdicts(ids: &[&str]) -> Vec<batten::verdict::DeclaredVerdict> {
             // Advice, which is the default and what every fixture class wants:
             // a repairing class would make the boundary spawn this row's `fix`
             // in suites whose subject is something else entirely (CLOUD-1639).
-            applicability: batten::verdict::Applicability::Advice,
-            routes: vec![batten::verdict::Route {
+            applicability: batten::preset_catalog::Applicability::Advice,
+            routes: vec![batten::config_model::Route {
                 id: "read the authority".to_owned(),
-                kind: batten::verdict::RouteKind::Document,
+                kind: batten::preset_catalog::RouteKind::Document,
                 target: "batten.toml".to_owned(),
                 precondition: None,
             }],
@@ -2637,29 +3772,18 @@ pub(crate) fn committed_patterns() -> Vec<batten::pattern::NamedPattern> {
 }
 
 fn parse_committed_patterns() -> Vec<batten::pattern::NamedPattern> {
-    let text = std::fs::read_to_string(at_root("batten.toml")).expect("batten.toml is committed");
-    // `Table` rather than `Value`: this crate's `toml` parses a bare `Value` as a
-    // single VALUE, so a whole document comes back as "unexpected content,
-    // expected nothing" — measured, and it reddened every case in the tier at
-    // once with a message about the config rather than about the parse.
-    let config: toml::Table = text.parse().expect("the committed config parses");
-    let rows = config
-        .get("pattern")
-        .and_then(toml::Value::as_array)
-        .expect("the committed config declares [[pattern]] rows");
-    let patterns: Vec<batten::pattern::NamedPattern> = rows
+    // THE BUILD SCRIPT PARSED THEM (CLOUD-2697): `build.rs` reads the whole
+    // committed config with a full TOML parser once per build and writes its
+    // `[[pattern]]` rows as a table into `OUT_DIR`, which cargo sets for every
+    // target of this package. Reading and cutting 23,000 lines here cost each
+    // case ~4.5 ms, half of the 10 ms trophy budget, for bytes that cannot
+    // change during a run.
+    const ROWS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/committed_patterns.rs"));
+    let patterns: Vec<batten::pattern::NamedPattern> = ROWS
         .iter()
-        .map(|row| batten::pattern::NamedPattern {
-            id: row
-                .get("id")
-                .and_then(toml::Value::as_str)
-                .expect("every [[pattern]] row carries an id")
-                .to_owned(),
-            regex: row
-                .get("regex")
-                .and_then(toml::Value::as_str)
-                .expect("every [[pattern]] row carries a regex")
-                .to_owned(),
+        .map(|(id, regex)| batten::pattern::NamedPattern {
+            id: (*id).to_owned(),
+            regex: (*regex).to_owned(),
         })
         .collect();
     assert!(
@@ -2681,7 +3805,7 @@ fn parse_committed_patterns() -> Vec<batten::pattern::NamedPattern> {
 /// file, the tokens are literals in it, and a Rego parser here would be a second
 /// one to keep in step with the engine's.
 ///
-/// **Recursive, over the file set the gates see — `batten::rules::tree_files`,
+/// **Recursive, over the file set the gates see — `batten::git::tree_files`,
 /// never a hand-rolled `read_dir` walk** (CLOUD-2035). Three callers pass the
 /// checkout root, and an ignore-blind walk from there descends into `target/`,
 /// where the running suite writes and removes other cases' fixture modules: 270
@@ -2690,17 +3814,25 @@ fn parse_committed_patterns() -> Vec<batten::pattern::NamedPattern> {
 /// committed table declares `<id>`" after the committed module stopped raising
 /// it. A scratch fixture carries no `.gitignore`, so it is walked in full as
 /// before.
-// MUTANT vocabulary-reads-ignored-tree|s@batten::rules::tree_files(root).expect("the vocabulary root is walkable")@std::fs::read_dir(root).into_iter().flatten().flatten().flat_map(\x7cdir\x7c std::fs::read_dir(dir.path()).into_iter().flatten().flatten().map(move \x7cfile\x7c format!("{}/{}", dir.file_name().to_string_lossy(), file.file_name().to_string_lossy()))).collect::<Vec<_>>()@|the_declared_vocabulary_never_reads_an_ignored_directory
 #[must_use]
-pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::verdict::DeclaredVerdict> {
+pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::config_model::DeclaredVerdict> {
     let mut found: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     // An absent root declares nothing, as the `read_dir` walk it replaces did; an
     // unreadable PRESENT one is loud, since an empty registry would pass a case
     // asserting that some token is declared nowhere.
-    let files = if root.exists() {
-        batten::rules::tree_files(root).expect("the vocabulary root is walkable")
-    } else {
+    let files = if !root.exists() {
         Vec::new()
+    } else if root.join(".gitignore").exists() {
+        batten::git::tree_files(root).expect("the vocabulary root is walkable")
+    } else {
+        // A ROOT THAT IGNORES NOTHING NEEDS NO IGNORE ENGINE (CLOUD-2904):
+        // `tree_files`' parallel walker built a gitignore matcher and a pool of
+        // threads per call, 40% of a `policy_cache` case under callgrind, to
+        // list a fixture's one or two modules. A plain walk, `.git` skipped,
+        // lists the same files where no `.gitignore` sits at the root.
+        let mut found = Vec::new();
+        plain_files(root, root, &mut found);
+        found
     };
     for relative in files {
         if Path::new(&relative)
@@ -2718,16 +3850,37 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::verdict::DeclaredVerdict> 
     // again is the collision `check` refuses (CLOUD-2089) — the binary's
     // definition is the one that renders, so the row would be dead. A fixture module raising a vendored class is a legitimate thing to
     // write, so the filter belongs here rather than in the fixtures.
-    let vendored: std::collections::BTreeSet<String> = batten::verdict::vendored()
-        .into_iter()
-        .map(|entry| entry.id)
+    // BORROWED, NOT COPIED (CLOUD-2904): `vendored()` cloned every row's doc to
+    // read its id; the shared table is built once per process either way.
+    let vendored: std::collections::BTreeSet<&str> = batten::config_check::verdict::vendored_rows()
+        .iter()
+        .map(|entry| entry.id.as_str())
         .collect();
     let ids: Vec<&str> = found
         .iter()
-        .filter(|id| !vendored.contains(*id))
         .map(String::as_str)
+        .filter(|id| !vendored.contains(id))
         .collect();
     verdicts(&ids)
+}
+
+/// Every file under `dir`, relative to `root` with `/` separators, `.git`
+/// skipped: [`verdicts_in`]'s walk of a root that ignores nothing.
+fn plain_files(root: &Path, dir: &Path, found: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        if path.is_dir() {
+            plain_files(root, &path, found);
+        } else if let Ok(relative) = path.strip_prefix(root) {
+            found.push(relative.to_string_lossy().replace('\\', "/"));
+        }
+    }
 }
 
 /// Every token a module RAISES, read off the two spellings that raise one.
@@ -2738,30 +3891,49 @@ pub(crate) fn verdicts_in(root: &Path) -> Vec<batten::verdict::DeclaredVerdict> 
 /// declaring one of those is dead vocabulary the load then refuses. Reading the
 /// two positions that actually raise a class is what makes this a projection of
 /// what the module emits rather than of what it mentions.
+/// [`verdicts_in`], declaring only what the modules at `modules` (paths under
+/// `root`) raise: a scan that runs some of a root's modules declares only
+/// their classes, since a declared class nothing in the scan raises is the
+/// registry exhaustion `check` refuses.
+pub(crate) fn verdicts_raised_by(
+    root: &Path,
+    modules: &[&str],
+) -> Vec<batten::config_model::DeclaredVerdict> {
+    let raised: std::collections::BTreeSet<String> = modules
+        .iter()
+        .filter_map(|module| std::fs::read_to_string(root.join(module)).ok())
+        .flat_map(|text| tokens_in(&text))
+        .collect();
+    verdicts_in(root)
+        .into_iter()
+        .filter(|entry| raised.contains(&entry.id))
+        .collect()
+}
+
+/// The openers a module raises a class after.
+const RAISES: &[&str] = &["\"verdict\": \"", "deny contains \""];
+
 fn tokens_in(text: &str) -> Vec<String> {
-    const RAISES: &[&str] = &["\"verdict\": \"", "deny contains \""];
     let mut found = Vec::new();
-    for line in text.lines() {
-        for opener in RAISES {
-            let Some(rest) = line.split_once(opener).map(|(_, rest)| rest) else {
+    // ONE SEARCH PER OPENER OVER THE WHOLE TEXT (CLOUD-2904): splitting each
+    // line on each opener built a fresh substring searcher per line, 10M of a
+    // 63M-instruction warm ci_parity case (callgrind, 12 Dec). A line still
+    // yields at most its FIRST occurrence of an opener, and a token still ends
+    // at the first quote on its own line ([`tokens_in_by_line`] is the oracle).
+    for opener in RAISES {
+        let mut taken_line_end = 0;
+        for (at, _) in text.match_indices(opener) {
+            if at < taken_line_end {
                 continue;
-            };
-            let Some((token, _)) = rest.split_once('"') else {
-                continue;
-            };
-            // THE SHAPE IS THE ARITY, NOT A PREFIX (CLOUD-1284). `V-` is gone,
-            // so what distinguishes a raised class from anything else in this
-            // position is that it is exactly three lowercase words. That is also
-            // what keeps the bound this function's doc comment claims: a `test_`
-            // rule's fixture token — `x probe probex`, `probe`, `one` — is not three words,
-            // so it is still filtered out rather than declared as dead
-            // vocabulary the load would then refuse.
-            let words: Vec<&str> = token.split(' ').collect();
-            let shaped = words.len() == 3
-                && words
-                    .iter()
-                    .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()));
-            if shaped {
+            }
+            let line_end = text[at..]
+                .find('\n')
+                .map_or(text.len(), |offset| at + offset);
+            taken_line_end = line_end;
+            let rest = text[at + opener.len()..line_end].trim_end_matches('\r');
+            if let Some((token, _)) = rest.split_once('"')
+                && shaped(token)
+            {
                 found.push(token.to_owned());
             }
         }
@@ -2769,102 +3941,97 @@ fn tokens_in(text: &str) -> Vec<String> {
     found
 }
 
-/// The text of every attribute in `source` that mentions `lint`, with the
-/// 1-based line it starts on.
-///
-/// A bounded scan rather than a parse: an attribute opens at `#[` or `#![` and
-/// closes at the first `)]` before the NEXT opener. That bound is what makes it
-/// safe over a file that discusses annotations in prose and names a lint in a
-/// `const` — an unbounded search would stitch a doc comment to some later
-/// attribute's closer and report a finding about neither. Measured on
-/// `spawn_census.rs`: the first version of that scan flagged its own inner
-/// `allow` line.
-///
-/// Enough to tell an `expect` from an `allow` and to find a `reason`, which is
-/// all any caller asks. The alternative is a proc-macro parse of the whole crate
-/// to check a property clippy has already enforced the hard half of.
-///
-/// **This lives here because there are two inventories now** — the spawn census
-/// over `disallowed_types` and the delay inventory over `disallowed_methods`
-/// (CLOUD-1177) — and two copies of a scanner are two authorities that can
-/// disagree about what an annotation IS. It is parameterized by the lint for
-/// exactly that reason.
-pub(crate) fn annotations_naming(source: &str, lint: &str) -> Vec<(usize, String)> {
+/// [`tokens_in`] a line at a time: the oracle the single search is held to.
+fn tokens_in_by_line(text: &str) -> Vec<String> {
     let mut found = Vec::new();
-    let mut cursor = 0;
-    while let Some(offset) = source[cursor..].find("#[") {
-        // `#![` opens one character earlier; take the wider span so an inner
-        // attribute is not read as a bare one.
-        let mut open = cursor + offset;
-        if open > 0 && source.as_bytes()[open - 1] == b'!' && open > 1 {
-            open -= 1;
-        }
-        cursor = open + 2;
-        let rest = &source[open..];
-        let Some(close) = rest.find(")]") else {
-            break;
-        };
-        // The next opener bounds this one. An attribute with no `(` — a bare
-        // `#[test]`, or an annotation named without its arguments in a doc
-        // comment — has no closer of its own, so its "closer" belongs to
-        // something further down and it is skipped.
-        let next = rest[2..].find("#[").map_or(rest.len(), |at| at + 2);
-        if close + 2 > next {
-            continue;
-        }
-        // AN ATTRIBUTE INSIDE A COMMENT IS PROSE, NOT AN INVENTORY ROW.
-        //
-        // The bound above handles a doc comment naming an annotation WITHOUT its
-        // arguments — that has no closer of its own and is skipped. It does not
-        // handle one that spells it in full, and that is the shape a module
-        // explaining why its spawn was retired naturally writes: "this was a
-        // child process under `#[expect(clippy::disallowed_types)]`". Seven such
-        // sentences read as seven annotations carrying no `reason`, so the census
-        // reported the prose that RECORDS a retirement as a row that had not
-        // been decided.
-        //
-        // Keyed on the line's own opening rather than on a span search: a
-        // comment marker anywhere earlier in the file says nothing about this
-        // line, and the question is only ever whether THIS attribute is
-        // commented out.
-        let line_start = source[..open].rfind('\n').map_or(0, |at| at + 1);
-        let before = &source[line_start..open];
-        if before.trim_start().starts_with("//") {
-            continue;
-        }
-        // NOR IS ONE INSIDE A STRING LITERAL. `spawn_widening.rs` builds fixture
-        // MODULES as string constants, so the escape a case hands the gate under
-        // test is spelled in full inside quotes — and the census read three of
-        // its own fixtures as undecided rows. An odd number of quotes before the
-        // opener means this `#[` is inside one; escaped quotes do not open or
-        // close, so they are skipped rather than counted.
-        let quotes = before
-            .char_indices()
-            .filter(|&(at, ch)| ch == '"' && !before[..at].ends_with('\\'))
-            .count();
-        if quotes % 2 == 1 {
-            continue;
-        }
-        // AND AN ATTRIBUTE THAT IS NOT A LINT LEVEL IS NOT THIS INVENTORY'S.
-        //
-        // The span bound above stitches a BARE attribute — `#[test]`, which has
-        // no closer of its own — to the next `)]` further down, so a case whose
-        // body mentions the lint made its own `#[test]` a finding. Requiring the
-        // opener to be one of the four level words is what the callers actually
-        // mean by an annotation, and it decides in one comparison rather than by
-        // guessing where a bare attribute ends.
-        let opens_a_level = ["expect(", "allow(", "warn(", "deny("]
-            .iter()
-            .any(|level| rest[2..].trim_start().starts_with(level));
-        if !opens_a_level {
-            continue;
-        }
-        let attribute = &rest[..close + 2];
-        if attribute.contains(lint) {
-            found.push((source[..open].lines().count() + 1, attribute.to_owned()));
+    for line in text.lines() {
+        for opener in RAISES {
+            let Some(rest) = line.split_once(opener).map(|(_, rest)| rest) else {
+                continue;
+            };
+            if let Some((token, _)) = rest.split_once('"')
+                && shaped(token)
+            {
+                found.push(token.to_owned());
+            }
         }
     }
     found
+}
+
+/// Whether `token` is shaped as a raised class.
+///
+/// THE SHAPE IS THE ARITY, NOT A PREFIX (CLOUD-1284). `V-` is gone, so what
+/// distinguishes a raised class from anything else in this position is that it
+/// is exactly three lowercase words. That is also what keeps the bound this
+/// module's doc comment claims: a `test_` rule's fixture token — `x probe
+/// probex`, `probe`, `one` — is not three words, so it is still filtered out
+/// rather than declared as dead vocabulary the load would then refuse.
+fn shaped(token: &str) -> bool {
+    let words: Vec<&str> = token.split(' ').collect();
+    words.len() == 3
+        && words
+            .iter()
+            .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()))
+}
+
+/// Fails by: the single search yielding a token the line-by-line form does
+/// not, or missing one — a second opener on a line, a token with no closing
+/// quote on its line, a CRLF line (CLOUD-2904).
+#[test]
+fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
+    let sorted = |mut tokens: Vec<String>| {
+        tokens.sort();
+        tokens
+    };
+    let mut texts: Vec<String> = [
+        "",
+        "deny contains \"a b c\" if { \"verdict\": \"d e f\" }\n",
+        "deny contains \"a b c\" and deny contains \"x y z\"\n",
+        "\"verdict\": \"a b\nc\"\n",
+        "deny contains \"a b c\"\r\n\"verdict\": \"d e f\"",
+        "deny contains \"Not Three\" \"verdict\": \"g h i\"\n",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for path in batten::git::tree_files(&at_root("policy")).expect("the committed modules") {
+        if path.ends_with(".rego") {
+            texts.push(fs::read_to_string(at_root("policy").join(&path)).unwrap());
+        }
+    }
+    assert!(texts.len() > 50, "the committed modules were read");
+    assert!(
+        texts.iter().any(|text| !tokens_in(text).is_empty()),
+        "some committed module raises a class"
+    );
+    for text in &texts {
+        assert_eq!(
+            sorted(tokens_in(text)),
+            sorted(tokens_in_by_line(text)),
+            "{text:.80}"
+        );
+    }
+}
+
+/// The text of every lint-level attribute in `source` naming `lint`, with the
+/// 1-based line it starts on.
+///
+/// A PARSE, NOT A SCAN (#1276): `batten::codemod::lint_attributes` reads the
+/// syntax tree, so an attribute spelled in a comment, a doc line, a string or a
+/// raw string is no row, and a lint sharing a prefix is not this one. The text
+/// scan it replaces took three bounds (the next opener, a `//` line start, an
+/// odd quote count) and still read `codemod.rs`'s multi-line fixture string as
+/// four undecided rows.
+///
+/// **This lives here because there are two inventories** — the spawn census
+/// over `disallowed_types` and the delay inventory over `disallowed_methods`
+/// (CLOUD-1177) — and two readers are two authorities that can disagree about
+/// what an annotation IS. It is parameterized by the lint for exactly that reason.
+pub(crate) fn annotations_naming(source: &str, lint: &str) -> Vec<(usize, String)> {
+    batten::codemod::lint_attributes(source, batten::codemod::Edition::E2024, lint)
+        .into_iter()
+        .map(|found| (found.line, found.text))
+        .collect()
 }
 
 /// The `reason` an annotation carries, as the author wrote it rather than as the
@@ -2902,19 +4069,121 @@ pub(crate) fn annotation_reason(attribute: &str) -> Option<String> {
 ///
 /// # Panics
 ///
-/// When the sweep finds too few files to be this crate — a silently empty
-/// corpus is what makes every shape assertion over it pass vacuously.
+/// When a workspace member with a `src/` or `tests/` directory contributes no
+/// file to the sweep — a silently narrowed corpus is what makes every shape
+/// assertion over it pass vacuously for the crates it dropped (CLOUD-2789).
 #[must_use]
 pub(crate) fn rust_sources() -> Vec<PathBuf> {
+    // EVERY CRATE'S SOURCES (#1276), not `batten`'s alone: a leaf split out
+    // of it (`batten-fsio`, `batten-stream`) carries the same code and must
+    // stay under the same census, or the split is a way out of every gate.
+    let members = workspace_members();
+    let found = sources_of(&members);
+    for dir in ["src", "tests"] {
+        let gaps = census_gaps(&members, &found, dir);
+        assert!(
+            gaps.is_empty(),
+            "the source sweep read no `{dir}/` file of {gaps:?}"
+        );
+    }
+    found
+}
+
+/// Every workspace member's directory: each `crates/*` carrying a `Cargo.toml`,
+/// sorted. The census [`rust_sources`] is held to, read independently of it.
+///
+/// # Panics
+///
+/// When the workspace's `crates` directory cannot be read.
+#[must_use]
+pub(crate) fn workspace_members() -> Vec<PathBuf> {
+    let mut members: Vec<PathBuf> = fs::read_dir(at_root("crates"))
+        .expect("the workspace's crates directory")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("Cargo.toml").is_file())
+        .collect();
+    members.sort();
+    members
+}
+
+/// Every Rust file under each of `members`' `src/` and `tests/`, sorted.
+#[must_use]
+pub(crate) fn sources_of(members: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    for dir in ["crates/batten/src", "crates/batten/tests"] {
-        collect_rust(&at_root(dir), &mut found);
+    for member in members {
+        for dir in ["src", "tests"] {
+            collect_rust(&member.join(dir), &mut found);
+        }
     }
     found.sort();
+    found
+}
+
+/// The members carrying a `dir/` directory with a Rust file in it that `found`
+/// has no file under: the crates a census silently dropped.
+#[must_use]
+pub(crate) fn census_gaps(members: &[PathBuf], found: &[PathBuf], dir: &str) -> Vec<PathBuf> {
+    members
+        .iter()
+        .filter(|member| {
+            let mut own = Vec::new();
+            collect_rust(&member.join(dir), &mut own);
+            !own.is_empty()
+        })
+        .filter(|member| !found.iter().any(|path| path.starts_with(member.join(dir))))
+        .cloned()
+        .collect()
+}
+
+/// Every workspace crate's PRODUCTION sources: each member's `src`, never its
+/// `tests`. The census a split must not escape (#1276, CLOUD-2789) when the
+/// claim is about engine code rather than about test code: a module moved into
+/// `batten-core` is still engine code, and a walk of `crates/batten/src` alone
+/// stops seeing it the commit it moves.
+///
+/// # Panics
+///
+/// When a member's `src/` contributes no file to the sweep, for the reason
+/// [`rust_sources`] gives.
+#[must_use]
+pub(crate) fn engine_sources() -> Vec<PathBuf> {
+    let src_of = |path: &PathBuf| {
+        path.strip_prefix(at_root("crates"))
+            .ok()
+            .and_then(|rest| rest.components().nth(1))
+            .is_some_and(|dir| dir.as_os_str() == "src")
+    };
+    let found: Vec<PathBuf> = rust_sources().into_iter().filter(src_of).collect();
+    let gaps = census_gaps(&workspace_members(), &found, "src");
     assert!(
-        found.len() > 40,
-        "the source sweep found {} files, which is too few to be the crate",
-        found.len()
+        gaps.is_empty(),
+        "the engine sweep read no `src/` file of {gaps:?}"
+    );
+    found
+}
+
+/// Every workspace crate's TEST sources: each member's `tests/`, never its
+/// `src`. [`engine_sources`]' other half, for a claim about how the suites are
+/// written: a suite in a crate cut out of `batten` is still a suite, and a walk
+/// of `crates/batten/tests` alone stops seeing it (CLOUD-2789).
+///
+/// # Panics
+///
+/// When a member's `tests/` contributes no file to the sweep, for the reason
+/// [`rust_sources`] gives.
+#[must_use]
+pub(crate) fn test_sources() -> Vec<PathBuf> {
+    let tests_of = |path: &PathBuf| {
+        path.strip_prefix(at_root("crates"))
+            .ok()
+            .and_then(|rest| rest.components().nth(1))
+            .is_some_and(|dir| dir.as_os_str() == "tests")
+    };
+    let found: Vec<PathBuf> = rust_sources().into_iter().filter(tests_of).collect();
+    let gaps = census_gaps(&workspace_members(), &found, "tests");
+    assert!(
+        gaps.is_empty(),
+        "the test sweep read no `tests/` file of {gaps:?}"
     );
     found
 }
@@ -2935,7 +4204,7 @@ fn collect_rust(dir: &Path, found: &mut Vec<PathBuf>) {
 
 /// The schema node a config column resolves to, or `None` (CLOUD-1643).
 ///
-/// `path` is spelled as `batten::config::TEXT_CENSUS` spells one: split on `.`,
+/// `path` is spelled as `batten::loader::config::TEXT_CENSUS` spells one: split on `.`,
 /// a segment ending `[]` steps into `properties[key]` and then `items`, and every
 /// step dereferences `$ref` into `$defs` and an `anyOf` with exactly one
 /// non-null branch into that branch.
@@ -2985,31 +4254,52 @@ pub(crate) fn schema_leaf<'a>(
     Some(node)
 }
 
-/// Spawn a just-copied binary, retrying while exec reports `ETXTBSY`.
+/// Spawn a just-copied binary, waiting out `ETXTBSY` on its EVENT.
 ///
 /// A sibling case forking while this copy's write handle was still open hands
 /// that handle to its child, and the kernel refuses to exec a file open for
 /// writing until the child execs and closes it. Measured on #1132 as
-/// `engine_update::the_hook_path_never_builds_a_source_pin` failing with "Text file busy". The
-/// window is the sibling's fork-to-exec, so a short retry outlasts it.
+/// `engine_update::the_hook_path_never_builds_a_source_pin` failing with "Text
+/// file busy". The window is the sibling's fork-to-exec, and its END is an
+/// event the kernel reports: the last write handle's close, `IN_CLOSE_WRITE`.
+/// So the watch is armed BEFORE each attempt — a close between a refused exec
+/// and the watch would otherwise be missed — and a refused attempt blocks on
+/// that close rather than on a clock (CLOUD-2789). Linux is where `ETXTBSY`
+/// lives; elsewhere a refused attempt is simply asked again.
 #[expect(
     clippy::disallowed_types,
     reason = "stays, and test-only: it spawns a private COPY of the binary, which `batten` cannot target"
 )]
 pub(crate) fn spawn_copy(command: &mut std::process::Command) -> std::process::Child {
-    for _ in 0..100 {
+    loop {
+        // The copy as the spawn will resolve it: a relative program is relative
+        // to the command's own directory, when it sets one.
+        #[cfg(target_os = "linux")]
+        let closed = {
+            use rustix::fs::inotify;
+            let program = Path::new(command.get_program());
+            let copy = match command.get_current_dir() {
+                Some(dir) if program.is_relative() => dir.join(program),
+                _ => program.to_path_buf(),
+            };
+            // BEST EFFORT: a program that is not there yet has no write handle
+            // to wait out, and the spawn below reports its own absence.
+            let watch = inotify::init(inotify::CreateFlags::CLOEXEC).expect("an inotify instance");
+            inotify::add_watch(&watch, &copy, inotify::WatchFlags::CLOSE_WRITE)
+                .ok()
+                .map(|_| watch)
+        };
         match command.spawn() {
             Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "bounded by a real terminal state: `ETXTBSY` clears when the sibling child holding the copy's write handle execs, so the poll ends at that exec, capped at `100` tries"
-                )]
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                #[cfg(target_os = "linux")]
+                if let Some(closed) = &closed {
+                    let mut event = [0_u8; 256];
+                    let _ = rustix::io::read(closed, &mut event);
+                }
             }
             spawned => return spawned.expect("run batten"),
         }
     }
-    command.spawn().expect("run batten")
 }
 
 /// Write `ca.pem`/`ca.key` and a `cert.pem`/`key.pem` the CA signed, into `tls`.
@@ -3034,7 +4324,7 @@ pub(crate) fn mint_ca_and_server_certificate(tls: &Path) {
         let run = Command::new("openssl")
             .args(args)
             .current_dir(tls)
-            .output()
+            .streamed_output()
             .expect("openssl is required for the TLS fixture");
         assert!(
             run.status.success(),
@@ -3123,51 +4413,72 @@ impl Drop for TlsWww {
 
 /// Mint a CA into `tls` and serve `root` over HTTPS with it.
 pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: a re-terminating proxy's CA is only reproducible against a real TLS listener, and `openssl s_server` is what serves one on loopback"
-    )]
     use std::process::{Command, Stdio};
 
     mint_ca_and_server_certificate(tls);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: a loopback TLS listener the case starts and stops, so nothing leaves the machine"
-    )]
-    let child = Command::new("openssl")
-        .args(["s_server", "-accept", &port.to_string(), "-cert"])
-        .arg(tls.join("cert.pem"))
-        .arg("-key")
-        .arg(tls.join("key.pem"))
-        .args(["-WWW", "-quiet"])
-        .current_dir(root)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start the local TLS listener");
-    let mut host = TlsWww { port, child };
-    // 600 x 50ms: under the full suite's load `s_server` measured slower than
-    // the 5s `provision.rs` allowed one listener alone. A listener that EXITED is
-    // reported at once rather than waited out.
-    for _ in 0..600 {
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
-            return host;
-        }
-        if let Ok(Some(status)) = host.child.try_wait() {
-            panic!("the TLS listener exited before it bound: {status}");
-        }
+    // The port is free when chosen and released before `s_server` takes it, so
+    // a parallel case can take it in between. `s_server` then exits 0 without
+    // listening (measured: `BIO_bind: Address already in use`, status 0), which
+    // is a lost race, not a broken listener: a fresh port is tried, a bounded
+    // number of times. Lap 24's schema sweep failed `engine_pin` on it.
+    let mut exits = Vec::new();
+    for _ in 0..TLS_PORT_TRIES {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         #[expect(
-            clippy::disallowed_methods,
-            reason = "the interval of a bounded poll: the exit condition is `TcpListener::bind` failing because the listener took the port, and the 600-iteration bound turns a listener that never came up into a failed assertion rather than a hang (CLOUD-1177)"
+            clippy::disallowed_types,
+            reason = "stays, and test-only: a loopback TLS listener the case starts and stops, so nothing leaves the machine"
         )]
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let child = Command::new("openssl")
+            .args(["s_server", "-accept", &port.to_string(), "-cert"])
+            .arg(tls.join("cert.pem"))
+            .arg("-key")
+            .arg(tls.join("key.pem"))
+            .arg("-WWW")
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start the local TLS listener");
+        match tls_listening(TlsWww { port, child }) {
+            Ok(host) => return host,
+            Err(status) => exits.push(status),
+        }
     }
-    panic!("the TLS listener never came up");
+    panic!("the TLS listener exited before it bound on {TLS_PORT_TRIES} ports: {exits:?}");
+}
+
+/// Fresh ports `tls_www` tries before a listener that keeps exiting is a failure.
+const TLS_PORT_TRIES: usize = 8;
+
+/// `host` once its listener holds its port, or the status it exited with first.
+///
+/// WAITED ON THE LISTENER'S OWN WORD (CLOUD-2789): `s_server` says `ACCEPT`
+/// on stdout once it is listening, so this blocks on that line, never on a
+/// clock. A listener that exits first — its port taken by another process —
+/// closes stdout instead, and that EOF hands back the status it exited with.
+/// Without `-quiet`, because that is what silences it. Once listening, the rest
+/// of stdout is drained on a thread, so a chatty listener never blocks on a
+/// full pipe.
+fn tls_listening(mut host: TlsWww) -> Result<TlsWww, std::process::ExitStatus> {
+    use std::io::{BufRead as _, Read as _};
+    let mut said = std::io::BufReader::new(host.child.stdout.take().expect("piped stdout"));
+    let mut line = String::new();
+    while said.read_line(&mut line).unwrap_or(0) > 0 {
+        if line.trim() == "ACCEPT" {
+            std::thread::spawn(move || {
+                let mut rest = [0_u8; 4096];
+                while said.read(&mut rest).unwrap_or(0) > 0 {}
+            });
+            return Ok(host);
+        }
+        line.clear();
+    }
+    Err(host.child.wait().expect("reap the listener that exited"))
 }
 
 /// A directory link on every host the suite runs on: Windows names the kind at
@@ -3185,4 +4496,1306 @@ pub(crate) fn link_file(target: impl AsRef<Path>, link: impl AsRef<Path>) {
     std::os::unix::fs::symlink(target, link).expect("the link is made");
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(target, link).expect("the link is made");
+}
+
+/// This repository's committed config as a step key sees it (CLOUD-2960):
+/// read at run time, without the `engine` pin and without the `[[step]]`
+/// rows' scheduling ([`batten::step::config_view`]). A case that stages the
+/// repository's own rows reads them through this, so it never compiles in the
+/// bytes its step does not key; a case whose subject IS the pin or the
+/// scheduling reads the file whole and says so.
+#[allow(
+    dead_code,
+    reason = "not every test binary stages the committed config"
+)]
+pub(crate) fn committed_config_text() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
+    std::fs::read_to_string(&path).expect("this repository's batten.toml is readable")
+}
+
+/// [`committed_config_text`]'s view: the pin and scheduling removed.
+#[allow(dead_code, reason = "not every test binary reads the view")]
+pub(crate) fn committed_config() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
+    let text = std::fs::read_to_string(&path).expect("this repository's batten.toml is readable");
+    batten::step::config_view(&text).expect("this repository's batten.toml parses")
+}
+
+/// The committed step table's rows, read whole (CLOUD-2974): a case whose
+/// subject is a row's `run`, `group` or `exclude` reads what [`committed_config`]'s
+/// view strips, so the one other read of the checkout config is here too.
+#[allow(dead_code, reason = "not every test binary reads the step table")]
+pub(crate) fn committed_steps() -> Vec<toml::Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
+    let text = std::fs::read_to_string(&path).expect("this repository's batten.toml is readable");
+    let table: toml::Value = toml::from_str(&text).expect("this repository's batten.toml parses");
+    table
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// [`committed_config`] written as `batten.toml` in a scratch directory of its
+/// own, for a case that loads the config by path (CLOUD-2960).
+#[allow(dead_code, reason = "not every test binary loads the committed config")]
+pub(crate) fn committed_config_file(name: &str) -> PathBuf {
+    // ONE DIRECTORY PER CALL: cases of one module run in parallel, and a name
+    // shared between them lets one case clear the file another is reading.
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = scratch(&format!(
+        "committed-config-{name}-{}-{call}",
+        std::process::id()
+    ));
+    let path = dir.join("batten.toml");
+    std::fs::write(&path, committed_config()).expect("the committed config view is writable");
+    path
+}
+
+/// A fifo at `path` (moved from `mutate`, CLOUD-2991). Compiled on every
+/// target so `cross-check` type-checks its callers; a caller off Unix returns
+/// before reaching it, by `cfg!`.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, and test-only: `mkfifo` is the POSIX way to make a fifo, and this suite runs on macOS, where rustix makes none"
+)]
+pub(crate) fn fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo {}", path.display());
+}
+
+/// Block until `pid`, no child of this case, has exited: its pidfd reads ready
+/// then, a zombie included. One already reaped has no pidfd and is gone.
+#[cfg(target_os = "linux")]
+pub(crate) fn await_gone(pid: u32) {
+    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("a pid")).expect("a pid");
+    let Ok(pidfd) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) else {
+        return;
+    };
+    await_gone_fd(&pidfd);
+}
+
+/// Block until the process `pidfd` names has exited (CLOUD-2991): the pidfd
+/// reads ready then, a zombie included. Held from before the wait, so a reused
+/// pid is never mistaken for it.
+#[cfg(target_os = "linux")]
+pub(crate) fn await_gone_fd(pidfd: &std::os::fd::OwnedFd) {
+    let mut fds = [rustix::event::PollFd::new(
+        pidfd,
+        rustix::event::PollFlags::IN,
+    )];
+    while let Err(rustix::io::Errno::INTR) = rustix::event::poll(&mut fds, None) {}
+}
+
+/// A repository policy module's text, read when the case runs, never compiled in.
+///
+/// `batten mutate sweep` mutates `policy/*.rego` in place and reruns the
+/// already-built suite; an `include_str!` froze the unmutated text into the
+/// binary, so every row whose suite embedded its module SURVIVED in 0 s without
+/// the module being read at all.
+pub(crate) fn policy_module(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../policy")
+        .join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The data homes this process's environment names explicitly: the XDG one,
+/// and Windows' roaming folder. Read here, the one place a suite names them
+/// (`primitives::no_suite_sets_the_state_dir_variables_itself`).
+pub(crate) fn named_data_homes() -> Vec<PathBuf> {
+    ["XDG_DATA_HOME", "APPDATA"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// The engine binary this run executes, resolved at run time.
+///
+/// NEXTEST NAMES IT FOR AN ARCHIVED RUN (8 Dec): `env!("CARGO_BIN_EXE_batten")`
+/// is fixed at compile time to the shared `target/debug/batten`, which any
+/// build in the checkout rewrites, so a lap's archived suite ran a binary from
+/// a later commit and six engine-pin cases saw two versions. An archive's run
+/// sets `NEXTEST_BIN_EXE_batten` to its own extracted copy.
+pub(crate) fn batten_exe() -> &'static str {
+    static EXE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        std::env::var("NEXTEST_BIN_EXE_batten")
+            .ok()
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_batten").to_owned())
+    })
+}
+
+/// The committed policy, loaded once per case process from the committed
+/// config and modules (CLOUD-2904): the trophy's in-process decision.
+///
+/// READS ONLY COMMITTED FILES (`batten.toml`, `policy/`), so no fixture copy
+/// is needed; the boundary's tree facts (HEAD, refs, receipts) are
+/// [`batten::hook::Facts::none`], could-not-look, which every row allows on.
+pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
+    static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
+    POLICY.get_or_init(|| {
+        // THE RUN'S SHARED COMPILED-POLICY CACHE (CLOUD-2904): this load
+        // touches no scratch, so nothing else in the case points the cache
+        // there, and every case compiled every module cold (~430 ms).
+        share_compiled_policy();
+        let root = at_root(".");
+        let resolved =
+            batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
+                .expect("the committed config resolves");
+        batten::hook::Policy::from_resolved(
+            &resolved,
+            batten::config_model::Harness::ClaudeCode,
+            &root,
+            None,
+            &|_| true,
+        )
+        .expect("the committed policy loads")
+    })
+}
+
+/// The committed policy's decision on `raw` and its advisories, one rendered
+/// finding per line, over a call the boundary placed in the repository at
+/// `root`: what the binary run there prints on its two streams. A module that
+/// judges only a call reaching a repository (`input.call.roots`) sees one.
+pub(crate) fn said_at(raw: &str, root: &Path) -> Option<String> {
+    use batten::hook::Decision;
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let placed = root
+        .canonicalize()
+        .expect("the root canonicalises")
+        .to_string_lossy()
+        .into_owned();
+    let reach = batten::hook::Reach {
+        cwd: Some(placed.clone()),
+        roots: Some(vec![placed]),
+        home: None,
+        grade: None,
+    };
+    let facts = batten::hook::Facts::none(&stop).with_reach(&reach);
+    let mut said = match composed(committed_policy(), &envelope, &facts) {
+        Decision::Deny(refusal) => {
+            format!(
+                "\"deny\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            )
+        }
+        Decision::Ask(refusal) => {
+            format!(
+                "\"ask\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            )
+        }
+        Decision::Preapproved(refusal) => {
+            format!(
+                "\"allow\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            )
+        }
+        Decision::Allow | Decision::Repaired(_) => String::new(),
+    };
+    for (_, refusal) in batten::hook::nonblocking_findings(committed_policy(), &envelope, &facts) {
+        said.push('\n');
+        said.push_str(&refusal.render_finding(batten::refusal::Arm::Full));
+    }
+    Some(said)
+}
+
+/// The committed policy's decision on a Claude Code payload, in-process,
+/// rendered as text: `deny`/`ask` and the finding line, or empty for an allow.
+/// `None` where the payload does not decode, which the boundary allows.
+pub(crate) fn decide(raw: &str) -> Option<String> {
+    decide_composed(raw)
+}
+
+/// The decision as the binary's boundary composes it with no handler
+/// (`compose` in `lib.rs`): the engine's answer whole, then a module's
+/// `preapprove` asked only on `Allow`. `adjudicate` alone never mints a grant
+/// (only the boundary does), so a case reading it saw every grant as a silent
+/// allow (CLOUD-2904).
+pub(crate) fn composed(
+    policy: &batten::hook::Policy,
+    envelope: &batten::hook::Envelope,
+    facts: &batten::hook::Facts<'_>,
+) -> batten::hook::Decision {
+    match batten::hook::adjudicate(policy, envelope, facts) {
+        batten::hook::Decision::Allow => batten::hook::policy_preapproval(policy, envelope, facts)
+            .map_or(
+                batten::hook::Decision::Allow,
+                batten::hook::Decision::Preapproved,
+            ),
+        decided => decided,
+    }
+}
+
+/// [`decide`]'s body.
+fn decide_composed(raw: &str) -> Option<String> {
+    use batten::hook::Decision;
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let facts = batten::hook::Facts::none(&stop);
+    // AS THE BOUNDARY COMPOSES IT (`compose`, no handler): the engine's answer
+    // whole, then a module's `preapprove` asked only on `Allow`. `adjudicate`
+    // alone never mints a grant, so every granted call read as a silent allow.
+    let decision = composed(committed_policy(), &envelope, &facts);
+    Some(match decision {
+        Decision::Allow => String::new(),
+        Decision::Deny(refusal) => format!(
+            "\"deny\"\n{}",
+            refusal.render_finding(batten::refusal::Arm::Full)
+        ),
+        Decision::Ask(refusal) => format!(
+            "\"ask\"\n{}",
+            refusal.render_finding(batten::refusal::Arm::Full)
+        ),
+        // A grant: the host's `allow` document.
+        Decision::Preapproved(refusal) => format!(
+            "\"allow\"\n{}",
+            refusal.render_finding(batten::refusal::Arm::Full)
+        ),
+        Decision::Repaired(_) => "\"repaired\"".to_owned(),
+    })
+}
+
+/// [`decide`]'s verdict word (`deny`, `ask`, `allow` for a grant) and its
+/// finding line, or `None` for a silent allow — "left to the host".
+pub(crate) fn decided(raw: &str) -> Option<(String, String)> {
+    let text = decide(raw)?;
+    let (word, reason) = text.split_once('\n').unwrap_or((&text, ""));
+    let word = word.trim_matches('"');
+    (!word.is_empty()).then(|| (word.to_owned(), reason.to_owned()))
+}
+
+/// [`decided`] under a policy loaded from `config` alone, in a scratch
+/// directory holding nothing but that `batten.toml` — no repository, no
+/// spawn (CLOUD-2904).
+pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(String, String)> {
+    use batten::hook::Decision;
+    // OUTSIDE THE TREE (CLOUD-2904): the decision is over a config and a
+    // payload, no repository, and a scratch dir under `target/` discovers the
+    // checkout holding this build, which the discovery guard refuses.
+    let dir = scratch_outside_tree("decided-under", name);
+    write(&dir, "batten.toml", config);
+    let resolved =
+        batten::loader::resolve::resolve(&dir, &batten::loader::resolve::Overrides::default())
+            .expect("the config resolves");
+    let policy = batten::hook::Policy::from_resolved(
+        &resolved,
+        batten::config_model::Harness::ClaudeCode,
+        &dir,
+        None,
+        &|_| true,
+    )
+    .expect("the policy loads");
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let (word, refusal) = match composed(&policy, &envelope, &batten::hook::Facts::none(&stop)) {
+        Decision::Allow | Decision::Repaired(_) => return None,
+        Decision::Deny(refusal) => ("deny", refusal),
+        Decision::Ask(refusal) => ("ask", refusal),
+        Decision::Preapproved(refusal) => ("allow", refusal),
+    };
+    Some((
+        word.to_owned(),
+        refusal.render_finding(batten::refusal::Arm::Full),
+    ))
+}
+
+/// [`decided`] under `config` read in place of the committed one, with the
+/// checkout's own policy modules (CLOUD-2904): `config_in` moves layer 1 only,
+/// as the boundary's own config-write probe does. Loaded once per process.
+pub(crate) fn decided_with_config(config: fn() -> String, raw: &str) -> Option<(String, String)> {
+    use batten::hook::Decision;
+    static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
+    let policy = POLICY.get_or_init(|| {
+        // The run's shared compiled-policy cache, as [`committed_policy`].
+        share_compiled_policy();
+        let root = at_root(".");
+        let dir = scratch_outside_tree("config-in", &std::process::id().to_string());
+        write(&dir, "batten.toml", &config());
+        let mut overrides = batten::loader::resolve::Overrides::default();
+        overrides.config_in = Some(dir.to_string_lossy().into_owned());
+        let resolved =
+            batten::loader::resolve::resolve(&root, &overrides).expect("the config resolves");
+        batten::hook::Policy::from_resolved(
+            &resolved,
+            batten::config_model::Harness::ClaudeCode,
+            &root,
+            None,
+            &|_| true,
+        )
+        .expect("the policy loads")
+    });
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let (word, refusal) = match composed(policy, &envelope, &batten::hook::Facts::none(&stop)) {
+        Decision::Allow | Decision::Repaired(_) => return None,
+        Decision::Deny(refusal) => ("deny", refusal),
+        Decision::Ask(refusal) => ("ask", refusal),
+        Decision::Preapproved(refusal) => ("allow", refusal),
+    };
+    Some((
+        word.to_owned(),
+        refusal.render_finding(batten::refusal::Arm::Full),
+    ))
+}
+
+/// [`committed_fixture_with_substitution`]'s config, as text.
+pub(crate) fn substitution_config() -> String {
+    let mut config = protected_config();
+    config.push_str(SUBSTITUTION_ROW);
+    config
+}
+
+/// The exit-code adapter's reading of [`decided`] (CLOUD-2904): a deny, or an
+/// ask nothing can answer, is `2` with its cause; anything else `0`.
+pub(crate) fn decided_exit(raw: &str) -> (Option<i32>, String) {
+    match decided(raw) {
+        Some((word, cause)) if word == "deny" || word == "ask" => (Some(2), cause),
+        _ => (Some(0), String::new()),
+    }
+}
+
+/// The committed task `name`'s `run` entries, each as the argv `bash -c` would
+/// hand the binary: `{{vars.*}}` resolved as mise resolves them under `env`
+/// (a `get_env` default unless `env` names the variable), the leading
+/// `{{vars.batten}}` dropped, and the line split into words with its quoting
+/// removed.
+///
+/// THE TASK'S OWN WIRING, READ IN PROCESS (CLOUD-2904): a case hands these to
+/// the library's decision rather than spawning mise, so what it proves is the
+/// committed argv — its verb, its `--input` rows, its quoting — and not a copy.
+pub(crate) fn task_argv(name: &str, env: &[(&str, &str)]) -> Vec<Vec<String>> {
+    let block = task_block_template(name).unwrap_or_else(|| panic!("[tasks.{name}] is committed"));
+    let parsed: toml::Value = toml::from_str(&block).expect("a task block is a TOML table");
+    let run = parsed
+        .get("tasks")
+        .and_then(toml::Value::as_table)
+        .and_then(|tasks| tasks.values().next())
+        .and_then(|task| task.get("run"))
+        .cloned()
+        .unwrap_or_else(|| panic!("[tasks.{name}] has a run"));
+    let lines: Vec<String> = match run {
+        toml::Value::String(line) => vec![line],
+        toml::Value::Array(lines) => lines
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        other => panic!("[tasks.{name}] run is {other:?}"),
+    };
+    lines
+        .iter()
+        .map(|line| {
+            let line = mise_vars(line, env);
+            let words = shell_words(&line);
+            assert_eq!(
+                words.first().map(String::as_str),
+                Some(BATTEN_VAR),
+                "[tasks.{name}] runs the engine: {line}"
+            );
+            words[1..].to_vec()
+        })
+        .collect()
+}
+
+/// The marker [`mise_vars`] leaves where `{{vars.batten}}` stood.
+const BATTEN_VAR: &str = "\u{0}batten";
+
+/// `line` with every `{{vars.NAME}}` resolved from the committed `[vars]`.
+fn mise_vars(line: &str, env: &[(&str, &str)]) -> String {
+    static VARS: std::sync::LazyLock<toml::Table> = std::sync::LazyLock::new(|| {
+        let manifest = std::fs::read_to_string(at_root("mise.toml")).expect("the task manifest");
+        let parsed: toml::Table = toml::from_str(&manifest).expect("the task manifest is TOML");
+        parsed
+            .get("vars")
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default()
+    });
+    let getenv =
+        regex::Regex::new(r"^\{\{\s*get_env\(name='([A-Z_]+)',\s*default='([^']*)'\)\s*\}\}$")
+            .expect("the get_env shape compiles");
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("{{vars.") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "{{vars.".len()..];
+        let end = after.find("}}").expect("a vars reference closes");
+        let name = &after[..end];
+        if name == "batten" {
+            out.push_str(BATTEN_VAR);
+        } else {
+            let template = VARS
+                .get(name)
+                .and_then(toml::Value::as_str)
+                .unwrap_or_else(|| panic!("[vars] declares {name}"));
+            let value = getenv.captures(template).map_or_else(
+                || template.to_owned(),
+                |found| {
+                    env.iter()
+                        .find(|(key, _)| *key == &found[1])
+                        .map_or_else(|| found[2].to_owned(), |(_, value)| (*value).to_owned())
+                },
+            );
+            out.push_str(&value);
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `line` split into words as a POSIX shell splits it, quotes removed.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote: Option<char> = None;
+    for ch in line.chars() {
+        match (quote, ch) {
+            (Some(open), close) if open == close => quote = None,
+            (None, '\'' | '"') => {
+                quote = Some(ch);
+                word.get_or_insert_with(String::new);
+            }
+            (None, space) if space.is_whitespace() => words.extend(word.take()),
+            (_, other) => word.get_or_insert_with(String::new).push(other),
+        }
+    }
+    assert!(quote.is_none(), "an unclosed quote: {line}");
+    words.extend(word);
+    words
+}
+
+/// What the committed `record derive` + `check --rule` task `name` answers
+/// over `stdin` in `dir`, in process: `(exit, output)` on the task's table —
+/// `1` when the reading refuses (the check entry never runs), `2` when the
+/// preset refuses the record, `0` otherwise. Each refusal is one
+/// `batten deny <rule> at <pointer>` line after the record.
+pub(crate) fn record_task(
+    dir: &Path,
+    name: &str,
+    env: &[(&str, &str)],
+    stdin: &str,
+) -> (Option<i32>, String) {
+    use std::fmt::Write as _;
+    let argv = task_argv(name, env);
+    assert_eq!(
+        argv.len(),
+        2,
+        "[tasks.{name}] records, then checks: {argv:?}"
+    );
+    let (derive, check) = (&argv[0], &argv[1]);
+    assert_eq!(&derive[..2], ["record", "derive"], "{derive:?}");
+    assert_eq!(&check[..2], ["check", "--rule"], "{check:?}");
+    let family = derive[2].clone();
+    let mut inputs = std::collections::BTreeMap::new();
+    let mut words = derive[3..].iter();
+    while let Some(flag) = words.next() {
+        assert_eq!(flag, "--input", "{derive:?}");
+        let pair = words.next().expect("an --input carries a value");
+        let (key, value) = pair.split_once('=').expect("an --input is key=value");
+        inputs.insert(key.to_owned(), value.to_owned());
+    }
+    // The reading resolves its authority and its history from `.`, as the task
+    // does under `dir = "{{cwd}}"`; nextest gives this case its own process.
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    let overrides = batten::loader::resolve::Overrides::default();
+    let record = match batten::record::derive_reading(&family, &inputs, &overrides, Some(stdin)) {
+        Ok(record) => record,
+        Err(why) => return (Some(1), format!("{why:#}")),
+    };
+    let found = batten::board_check::record_refusals(&family, &record).expect("the preset decides");
+    let mut text = record;
+    for violation in &found {
+        let rule = violation.rule.as_deref().unwrap_or_default();
+        let pointer = batten::verdict::render_subjects(&violation.subjects);
+        let _ = writeln!(text, "batten deny {rule} at {pointer}");
+    }
+    (Some(if found.is_empty() { 0 } else { 2 }), text)
+}
+
+/// A repository written in process with gix (CLOUD-2904): no `git` spawn, so a
+/// fixture's history costs microseconds rather than a process per commit.
+pub(crate) struct GixRepo {
+    /// The repository, opened over `dir`.
+    pub repo: gix::Repository,
+}
+
+impl GixRepo {
+    /// `git init` in `dir`, with a fixed committer.
+    pub(crate) fn init(dir: &Path) -> Self {
+        // THE LAYOUT GIT READS, WRITTEN DIRECTLY (CLOUD-2904): `gix::init` also
+        // lays down its template set and resolves the configuration it just
+        // wrote — 1.9M of a 36M-instruction case (callgrind, 12 Dec) for files
+        // no fixture reads.
+        let git = dir.join(".git");
+        for sub in ["objects", "refs/heads", "refs/tags"] {
+            fs::create_dir_all(git.join(sub)).expect("the git layout");
+        }
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        fs::write(
+            git.join("config"),
+            "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n",
+        )
+        .expect("config");
+        let repo = gix::open(dir).expect("open the fixture");
+        Self { repo }
+    }
+
+    fn who() -> gix::actor::Signature {
+        gix::actor::Signature {
+            name: "Fixture".into(),
+            email: "fixture@example.invalid".into(),
+            time: gix::date::Time::new(1_700_000_000, 0),
+        }
+    }
+
+    /// A commit of `files` (flat, root-level) over `parent`, with `message`.
+    pub(crate) fn commit(
+        &self,
+        parent: Option<gix::ObjectId>,
+        files: &[(&str, &str)],
+        message: &str,
+    ) -> gix::ObjectId {
+        let mut entries: Vec<gix::objs::tree::Entry> = files
+            .iter()
+            .map(|(name, body)| gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: (*name).into(),
+                oid: self
+                    .repo
+                    .write_blob(body.as_bytes())
+                    .expect("blob")
+                    .detach(),
+            })
+            .collect();
+        entries.sort_by(|left, right| left.filename.cmp(&right.filename));
+        let tree = self
+            .repo
+            .write_object(&gix::objs::Tree { entries })
+            .expect("tree")
+            .detach();
+        self.repo
+            .write_object(&gix::objs::Commit {
+                tree,
+                parents: parent.into_iter().collect(),
+                author: Self::who(),
+                committer: Self::who(),
+                encoding: None,
+                message: message.into(),
+                extra_headers: Vec::new(),
+            })
+            .expect("commit")
+            .detach()
+    }
+
+    /// Point the full ref `name` at `id`.
+    pub(crate) fn point(&self, name: &str, id: gix::ObjectId) {
+        // A LOOSE REF WRITTEN AS A FILE, NO REFLOG (CLOUD-2904): gix's ref
+        // transaction signs a reflog line, and resolving that signature reads
+        // the local time zone — 3.9M of a 56.9M-instruction case (callgrind,
+        // 12 Dec). A fixture's history is never read through its reflog.
+        let path = self.repo.git_dir().join(name);
+        fs::create_dir_all(path.parent().expect("a ref has a parent")).expect("the ref directory");
+        fs::write(path, format!("{id}\n")).expect("a ref");
+    }
+
+    /// An annotated tag `name` over `target`, its ref written.
+    pub(crate) fn annotated(&self, name: &str, target: gix::ObjectId) {
+        let tag = self
+            .repo
+            .write_object(&gix::objs::Tag {
+                target,
+                target_kind: gix::objs::Kind::Commit,
+                name: name.into(),
+                tagger: Some(Self::who()),
+                message: format!("{name}\n").into(),
+                signature: None,
+            })
+            .expect("tag")
+            .detach();
+        self.point(&format!("refs/tags/{name}"), tag);
+    }
+
+    /// HEAD on `branch`, which points at `id`.
+    pub(crate) fn checkout(&self, branch: &str, id: gix::ObjectId) {
+        let name = format!("refs/heads/{branch}");
+        self.point(&name, id);
+        std::fs::write(self.repo.path().join("HEAD"), format!("ref: {name}\n")).expect("HEAD");
+    }
+}
+
+/// `batten adjudicate --harness exit-code` over `payload` in `dir`, in process
+/// (CLOUD-2904): `(exit, stdout, stderr)` as the binary reports them — a deny
+/// is its line on stderr and `2`, a usage error `1`, anything else `3`.
+pub(crate) fn adjudicate_in(dir: &Path, payload: &str) -> (Option<i32>, String, String) {
+    adjudicate_as(dir, &["--harness", "exit-code"], payload)
+}
+
+/// [`adjudicate_in`] under the verb's own flags: `--harness <name>` and an
+/// optional `--instant <epoch>`, as a spawned `adjudicate` would take them.
+pub(crate) fn adjudicate_as(
+    dir: &Path,
+    flags: &[&str],
+    payload: &str,
+) -> (Option<i32>, String, String) {
+    let mut harness = batten::config_model::Harness::ExitCode;
+    let mut instant = std::time::SystemTime::now();
+    let mut words = flags.iter();
+    while let Some(flag) = words.next() {
+        let value = words.next().expect("a flag carries its value");
+        match *flag {
+            "--harness" => {
+                harness = serde_json::from_value(serde_json::Value::from(*value))
+                    .unwrap_or_else(|_| panic!("a harness named {value}"));
+            }
+            "--instant" => {
+                let seconds: u64 = value.parse().expect("an epoch second");
+                instant = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            }
+            other => panic!("adjudicate takes no {other} in process"),
+        }
+    }
+    // The verb resolves its authority from `.`; nextest gives this case its own
+    // process, so entering the fixture is this case's alone.
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    // THE BOUNDARY'S OPEN SCOPE (CLOUD-3129): `enter` holds one over the hook
+    // call, so its repository discoveries share one open. Without it each
+    // in-process call walked and opened the fixture afresh, ~48 discoveries a
+    // call, which is a cost the binary never pays.
+    let _opens = batten::git::open_scope();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let answered = batten::adjudicate_payload(harness, instant, payload, &mut out, &mut err);
+    let code = match answered {
+        Ok(code) => code.code(),
+        Err(failure) => {
+            if let Some(denial) = failure.downcast_ref::<batten::Denial>() {
+                batten::output::verdict(&mut err, &denial.to_string())
+                    .expect("a Vec takes a write");
+                batten::exit::ExitCode::Violation.code()
+            } else if failure.downcast_ref::<batten::UsageError>().is_some() {
+                err.extend(format!("{failure:#}\n").bytes());
+                batten::exit::ExitCode::Usage.code()
+            } else {
+                err.extend(format!("{failure:#}\n").bytes());
+                batten::exit::ExitCode::Internal.code()
+            }
+        }
+    };
+    (
+        Some(code),
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    )
+}
+
+/// This repository's committed config (with `extra` appended) and its
+/// `policy/*.rego` modules, written to a fresh scratch repository and committed
+/// in process with gix, HEAD on `branch` (CLOUD-2904): the fixture the hook
+/// cases built with `Fixture::new(..).config(..).git().base_commit()` and a
+/// module copy, without a `git` spawn.
+pub(crate) fn committed_policy_repo(name: &str, extra: &str, branch: &str) -> PathBuf {
+    policy_repo_over(name, &format!("{}{extra}", committed_config()), branch)
+}
+
+/// [`committed_policy_repo`] over `config` rather than the committed authority.
+pub(crate) fn policy_repo_over(name: &str, config: &str, branch: &str) -> PathBuf {
+    policy_repo_with(name, config, branch, &[])
+}
+
+/// [`policy_repo_over`] with `extra` files (repo-relative, nested allowed)
+/// written and committed beside the config and the modules.
+pub(crate) fn policy_repo_with(
+    name: &str,
+    config: &str,
+    branch: &str,
+    extra: &[(&str, &str)],
+) -> PathBuf {
+    let dir = scratch(name);
+    // As `Fixture::base_commit` declares it: the pinned base is the trunk.
+    let config = if config.contains("must_land_on") {
+        config.to_owned()
+    } else {
+        format!("must_land_on = \"origin/main\"\n{config}")
+    };
+    let mut files: Vec<(String, String)> = vec![("batten.toml".to_owned(), config)];
+    let committed = at_root("policy");
+    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
+    {
+        let path = entry.expect("a policy directory entry").path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "rego")
+        {
+            let name = path
+                .file_name()
+                .expect("a file name")
+                .to_string_lossy()
+                .into_owned();
+            let body = std::fs::read_to_string(&path).expect("a policy module");
+            files.push((format!("policy/{name}"), body));
+        }
+    }
+    files.extend(
+        extra
+            .iter()
+            .map(|(path, body)| ((*path).to_owned(), (*body).to_owned())),
+    );
+    for (path, body) in &files {
+        write(&dir, path, body);
+    }
+    let repo = GixRepo::init(&dir);
+    let root = repo.nested(&files);
+    let init = repo.commit_tree(None, root, "base policy\n");
+    repo.point("refs/heads/main", init);
+    repo.point("refs/remotes/origin/main", init);
+    repo.checkout(branch, init);
+    index_head(&dir);
+    dir
+}
+
+impl GixRepo {
+    /// A flat tree of `files`.
+    pub(crate) fn tree(&self, files: &[(String, String)]) -> gix::ObjectId {
+        self.tree_with(files, &[])
+    }
+
+    /// A tree of `files` and the subtrees `dirs`, sorted as git requires.
+    pub(crate) fn tree_with(
+        &self,
+        files: &[(String, String)],
+        dirs: &[(&str, gix::ObjectId)],
+    ) -> gix::ObjectId {
+        let mut entries: Vec<gix::objs::tree::Entry> = files
+            .iter()
+            .map(|(name, body)| gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: name.as_str().into(),
+                oid: self
+                    .repo
+                    .write_blob(body.as_bytes())
+                    .expect("blob")
+                    .detach(),
+            })
+            .chain(dirs.iter().map(|(name, oid)| gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Tree.into(),
+                filename: (*name).into(),
+                oid: *oid,
+            }))
+            .collect();
+        entries.sort_by(|left, right| {
+            let key = |entry: &gix::objs::tree::Entry| {
+                let mut name = entry.filename.to_vec();
+                if entry.mode.is_tree() {
+                    name.push(b'/');
+                }
+                name
+            };
+            key(left).cmp(&key(right))
+        });
+        self.repo
+            .write_object(&gix::objs::Tree { entries })
+            .expect("tree")
+            .detach()
+    }
+
+    /// A commit of the tree `tree` over `parent`.
+    pub(crate) fn commit_tree(
+        &self,
+        parent: Option<gix::ObjectId>,
+        tree: gix::ObjectId,
+        message: &str,
+    ) -> gix::ObjectId {
+        self.repo
+            .write_object(&gix::objs::Commit {
+                tree,
+                parents: parent.into_iter().collect(),
+                author: Self::who(),
+                committer: Self::who(),
+                encoding: None,
+                message: message.into(),
+                extra_headers: Vec::new(),
+            })
+            .expect("commit")
+            .detach()
+    }
+}
+
+/// [`adjudicate_in`] as the [`Output`] a spawned `adjudicate` returns, so a
+/// case's assertions over status and stderr read unchanged.
+pub(crate) fn adjudicate_output(dir: &Path, flags: &[&str], payload: &str) -> Output {
+    use std::os::unix::process::ExitStatusExt as _;
+    let (code, out, err) = adjudicate_as(dir, flags, payload);
+    Output {
+        status: std::process::ExitStatus::from_raw(code.unwrap_or(3) << 8),
+        stdout: out.into_bytes(),
+        stderr: err.into_bytes(),
+    }
+}
+
+impl GixRepo {
+    /// The tree of `files`, each a repo-relative path that may nest.
+    pub(crate) fn nested(&self, files: &[(String, String)]) -> gix::ObjectId {
+        let mut here: Vec<(String, String)> = Vec::new();
+        let mut below: std::collections::BTreeMap<String, Vec<(String, String)>> =
+            std::collections::BTreeMap::new();
+        for (path, body) in files {
+            match path.split_once('/') {
+                Some((head, rest)) => below
+                    .entry(head.to_owned())
+                    .or_default()
+                    .push((rest.to_owned(), body.clone())),
+                None => here.push((path.clone(), body.clone())),
+            }
+        }
+        let dirs: Vec<(String, gix::ObjectId)> = below
+            .iter()
+            .map(|(name, inner)| (name.clone(), self.nested(inner)))
+            .collect();
+        let dirs: Vec<(&str, gix::ObjectId)> =
+            dirs.iter().map(|(name, id)| (name.as_str(), *id)).collect();
+        self.tree_with(&here, &dirs)
+    }
+}
+/// [`decide`] over only the committed rows named by `ids` (CLOUD-2904): a case
+/// judges its own rows, so only their modules are compiled, once per process.
+/// The full table's load compiles every mediated module, ~0.6 s unoptimised.
+pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
+    use batten::hook::Decision;
+    static POLICY: std::sync::OnceLock<(Vec<String>, batten::hook::Policy)> =
+        std::sync::OnceLock::new();
+    let (loaded, policy) = POLICY.get_or_init(|| {
+        // The run's shared compiled-policy cache, as [`committed_policy`].
+        share_compiled_policy();
+        let root = at_root(".");
+        let mut resolved =
+            batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
+                .expect("the committed config resolves");
+        resolved
+            .rules
+            .retain(|rule| ids.contains(&rule.id.as_str()));
+        let policy = batten::hook::Policy::from_resolved(
+            &resolved,
+            batten::config_model::Harness::ClaudeCode,
+            &root,
+            None,
+            &|_| true,
+        )
+        .expect("the narrowed policy loads");
+        (ids.iter().map(|id| (*id).to_owned()).collect(), policy)
+    });
+    assert_eq!(loaded, ids, "one row set per case process");
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    Some(
+        match composed(policy, &envelope, &batten::hook::Facts::none(&stop)) {
+            Decision::Allow | Decision::Repaired(_) => String::new(),
+            Decision::Deny(refusal) => format!(
+                "\"deny\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            ),
+            Decision::Ask(refusal) => format!(
+                "\"ask\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            ),
+            Decision::Preapproved(refusal) => format!(
+                "\"allow\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            ),
+        },
+    )
+}
+
+/// The committed `batten.toml`'s array-of-tables blocks selected by key, copied
+/// byte for byte (CLOUD-2904): each `(table, key, value)` takes every
+/// `[[table]]` whose `key = "value"`, with the sub-tables that follow it
+/// (`[[table.x]]`, `[table.x]`). A case resolves a config of only the rows it
+/// is about, so it pays for those rows and not for the whole authority, while
+/// a change to a committed row still changes what the case decides.
+pub(crate) fn committed_rows(selected: &[(&str, &str, &str)]) -> String {
+    // READ ONCE PER PROCESS, NEVER COMPILED IN (CLOUD-2904): an
+    // `include_str!` made the config a build input of this binary, and a step
+    // keys the config only through a `step config` tool line (CLOUD-2960), so
+    // every step that compiles the suite refused the build's read of it.
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let text = TEXT.get_or_init(|| {
+        std::fs::read_to_string(at_root("batten.toml")).expect("the committed config reads")
+    });
+    // THE LINE SCAN RUNS ONCE PER CONFIG, NOT ONCE PER CASE (CLOUD-2904): any
+    // whole-text scan is ~20M instructions at this profile's opt-level 0
+    // (callgrind, 12 Dec: `match_indices` 20M, a `read_until` walk 33M), and
+    // each case is its own process. The offsets are kept in the target's tmp
+    // dir, keyed by the file's length and mtime, and every one is checked
+    // against the text before it is used, so a stale index costs a rescan and
+    // never a wrong row.
+    let wanted: Vec<String> = selected
+        .iter()
+        .map(|(_, key, value)| format!("{key} = \"{value}\""))
+        .collect();
+    let lines = line_index(text);
+    let mut hits: Vec<(usize, usize)> = Vec::new();
+    for (which, want) in wanted.iter().enumerate() {
+        // Row lines are sorted by their text, so each wanted line is a binary
+        // search and nothing in the index is decoded that the search skips.
+        let first = partition(lines.keyed_len(), |at| {
+            line_text(text, lines.keyed(at)) < want.as_str()
+        });
+        for at in first..lines.keyed_len() {
+            let offset = lines.keyed(at);
+            if line_text(text, offset) != want {
+                break;
+            }
+            if offset == 0 || text.as_bytes()[offset - 1] == b'\n' {
+                hits.push((which, offset));
+            }
+        }
+    }
+    let line_at = |start: usize| line_text(text, start).trim_end();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (index, (table, key, value)) in selected.iter().enumerate() {
+        let header = format!("[[{table}]]");
+        let nested_aot = format!("[[{table}.");
+        let nested_tab = format!("[{table}.");
+        let mut hit = false;
+        for (_, row) in hits.iter().filter(|(which, _)| *which == index) {
+            // The header this line sits under: the nearest header above it.
+            let above = partition(lines.headers_len(), |at| lines.header(at) < *row);
+            let Some(start) = above.checked_sub(1).map(|at| lines.header(at)) else {
+                continue;
+            };
+            if line_at(start) != header {
+                continue;
+            }
+            // The block ends at the next header that is not `[[table.` or `[table.`.
+            let end = (above..lines.headers_len())
+                .map(|at| lines.header(at))
+                .find(|next| {
+                    let rest = &text[*next..];
+                    !(rest.starts_with(&nested_aot) || rest.starts_with(&nested_tab))
+                })
+                .unwrap_or(text.len());
+            ranges.push((start, end));
+            hit = true;
+        }
+        assert!(
+            hit,
+            "the committed config declares {:?}",
+            (table, key, value)
+        );
+    }
+    ranges.sort_unstable();
+    ranges.dedup();
+    let mut out = String::from("version = 1\nmust_land_on = \"origin/main\"\n\n");
+    for (start, end) in ranges {
+        for row in text[start..end].lines() {
+            // Comments carry no meaning to the loader; the rows do.
+            if !row.trim_start().starts_with('#') {
+                out.push_str(row);
+                out.push('\n');
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The line of `text` starting at byte `start`, without its newline.
+fn line_text(text: &str, start: usize) -> &str {
+    let rest = &text[start..];
+    rest.split_once('\n').map_or(rest, |(line, _)| line)
+}
+
+/// Whether `line` opens a `[`-header or is an `ident = "…"` row line: the two
+/// shapes [`committed_rows`] selects by.
+fn indexed(line: &str) -> bool {
+    line.starts_with('[')
+        || line.split_once(" = \"").is_some_and(|(key, _)| {
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+        })
+}
+
+/// The first position in `0..len` where `before` stops holding.
+fn partition(len: usize, before: impl Fn(usize) -> bool) -> usize {
+    let (mut low, mut high) = (0, len);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if before(mid) {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+/// The committed config's line offsets as stored: little-endian `u32`s,
+/// header offsets ascending, then row-line offsets sorted by their line's text.
+/// Read in place, so a lookup decodes only the entries it touches.
+struct LineIndex {
+    bytes: Vec<u8>,
+    headers: usize,
+    keyed: usize,
+}
+
+impl LineIndex {
+    fn word(&self, at: usize) -> usize {
+        let at = 8 + at * 4;
+        let mut word = [0; 4];
+        word.copy_from_slice(&self.bytes[at..at + 4]);
+        u32::from_le_bytes(word) as usize
+    }
+
+    fn headers_len(&self) -> usize {
+        self.headers
+    }
+
+    fn header(&self, at: usize) -> usize {
+        self.word(at)
+    }
+
+    fn keyed_len(&self) -> usize {
+        self.keyed
+    }
+
+    fn keyed(&self, at: usize) -> usize {
+        self.word(self.headers + at)
+    }
+
+    /// `bytes` as an index of `text`, when its counts fit and its entries point
+    /// inside the text.
+    fn over(bytes: Vec<u8>, text: &str) -> Option<Self> {
+        let count = |at: usize| -> Option<usize> {
+            Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize)
+        };
+        let (headers, keyed) = (count(0)?, count(4)?);
+        (bytes.len() == 8 + (headers + keyed) * 4).then_some(())?;
+        let index = Self {
+            bytes,
+            headers,
+            keyed,
+        };
+        let last = index.headers.checked_sub(1).map(|at| index.header(at));
+        last.is_none_or(|at| at < text.len()).then_some(index)
+    }
+}
+
+/// The committed config's index, from the cache when its stamp — the file's
+/// length and mtime — still describes the config, else from one scan that
+/// rewrites it. The offsets a lookup uses are re-read against the text by the
+/// caller, so an index the stamp failed to invalidate cannot select a wrong row.
+fn line_index(text: &str) -> LineIndex {
+    let config = at_root("batten.toml");
+    let stamp = fs::metadata(&config)
+        .ok()
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)))
+        .and_then(|(len, modified)| {
+            let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(format!("{len} {}\n", since.as_nanos()))
+        });
+    // BESIDE THE SCRATCH PARENT, NOT IN IT: the reaper collects every lockless
+    // entry under it, so an index kept there lived one run.
+    let home = scratch_parent();
+    let home = home.parent().unwrap_or(&home).to_path_buf();
+    let cache = home.join("committed-rows.idx");
+    if let Some(stamp) = &stamp
+        && let Ok(body) = fs::read(&cache)
+        && let Some(rest) = body.strip_prefix(stamp.as_bytes())
+        && let Some(index) = LineIndex::over(rest.to_vec(), text)
+    {
+        return index;
+    }
+    let mut headers: Vec<u32> = Vec::new();
+    let mut keyed: Vec<u32> = Vec::new();
+    let mut at = 0;
+    for line in text.split('\n') {
+        if line.starts_with('[') {
+            headers.push(u32::try_from(at).expect("the config fits a u32"));
+        } else if indexed(line) {
+            keyed.push(u32::try_from(at).expect("the config fits a u32"));
+        }
+        at += line.len() + 1;
+    }
+    keyed.sort_by(|left, right| {
+        line_text(text, *left as usize).cmp(line_text(text, *right as usize))
+    });
+    let mut bytes = Vec::with_capacity(8 + (headers.len() + keyed.len()) * 4);
+    bytes.extend_from_slice(&u32::try_from(headers.len()).expect("a count").to_le_bytes());
+    bytes.extend_from_slice(&u32::try_from(keyed.len()).expect("a count").to_le_bytes());
+    for word in headers.iter().chain(&keyed) {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    if let Some(stamp) = stamp {
+        let mut body = stamp.into_bytes();
+        body.extend_from_slice(&bytes);
+        // Written beside, then renamed: a parallel case reads the old index or
+        // the new one, never half of one.
+        let partial = cache.with_extension(format!("idx.{}", std::process::id()));
+        let _ = fs::create_dir_all(&home);
+        if fs::write(&partial, body).is_ok() {
+            let _ = fs::rename(&partial, &cache);
+        }
+    }
+    LineIndex::over(bytes, text).expect("a fresh index describes its text")
+}
+
+/// The index `git` would hold after checking `HEAD` out, written by gix: a
+/// gix-written commit leaves none, so `git` reads every file as untracked and a
+/// step reads the tree as dirty (CLOUD-2904).
+pub(crate) fn index_head(dir: &Path) {
+    let repo = gix::open(dir).expect("open the fixture");
+    let tree = repo
+        .head_commit()
+        .expect("a head commit")
+        .tree_id()
+        .expect("its tree")
+        .detach();
+    let state = gix::index::State::from_tree(
+        &tree,
+        &repo.objects,
+        gix::validate::path::component::Options::default(),
+    )
+    .expect("an index from the tree");
+    let mut file = gix::index::File::from_state(state, repo.index_path());
+    file.write(
+        gix::index::write::Options::default(),
+        gix_fs::SharedPermissions::default(),
+    )
+    .expect("write the index");
+}
+
+/// A gix-written repository holding `config` and `files` alone, HEAD on
+/// `branch`, `origin/main` pinned at its one commit (CLOUD-2904): the fixture
+/// for a case resolving only [`committed_rows`].
+pub(crate) fn rows_repo(name: &str, config: &str, branch: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = scratch(name);
+    let mut all: Vec<(String, String)> = vec![("batten.toml".to_owned(), config.to_owned())];
+    all.extend(
+        files
+            .iter()
+            .map(|(path, body)| ((*path).to_owned(), (*body).to_owned())),
+    );
+    for (path, body) in &all {
+        write(&dir, path, body);
+    }
+    let repo = GixRepo::init(&dir);
+    let root = repo.nested(&all);
+    let init = repo.commit_tree(None, root, "base policy\n");
+    repo.point("refs/heads/main", init);
+    repo.point("refs/remotes/origin/main", init);
+    repo.checkout(branch, init);
+    index_head(&dir);
+    dir
+}
+
+/// What an in-process verb said: its exit and both channels (CLOUD-3129), the
+/// answer a spawned binary's [`std::process::Output`] carried.
+#[derive(Debug)]
+pub(crate) struct Ran {
+    pub(crate) code: i32,
+    pub(crate) out: String,
+    pub(crate) err: String,
+}
+
+impl Ran {
+    /// A verb's `Result` and the two channels it wrote, its error mapped to the
+    /// exit the binary's boundary maps it to.
+    pub(crate) fn of(answered: anyhow::Result<batten::ExitCode>, out: &[u8], err: &[u8]) -> Self {
+        let mut err = String::from_utf8_lossy(err).into_owned();
+        let code = match answered {
+            Ok(code) => code.code(),
+            Err(failure) => {
+                {
+                    use std::fmt::Write as _;
+                    let _ = writeln!(err, "{failure:#}");
+                }
+                if failure.downcast_ref::<batten::UsageError>().is_some() {
+                    batten::exit::ExitCode::Usage.code()
+                } else {
+                    batten::exit::ExitCode::Internal.code()
+                }
+            }
+        };
+        Self {
+            code,
+            out: String::from_utf8_lossy(out).into_owned(),
+            err,
+        }
+    }
+}
+
+/// A run's exit and its two channels, from a process or from [`Ran`].
+pub(crate) trait Said {
+    fn exit(&self) -> i32;
+    fn channels(&self) -> (String, String);
+    /// The exit as `Output::status.code()` answers it.
+    fn exit_code(&self) -> Option<i32> {
+        Some(self.exit())
+    }
+}
+
+impl Said for Output {
+    fn exit(&self) -> i32 {
+        self.status
+            .code()
+            .expect("the verb exits rather than dying")
+    }
+    fn channels(&self) -> (String, String) {
+        (stdout(self), stderr(self))
+    }
+}
+
+impl Said for Ran {
+    fn exit(&self) -> i32 {
+        self.code
+    }
+    fn channels(&self) -> (String, String) {
+        (self.out.clone(), self.err.clone())
+    }
+}
+
+/// `batten <args>` in `dir`, IN PROCESS (CLOUD-3129): parsed as the binary
+/// parses and dispatched through `batten::run` with [`batten::Entry::in_process`],
+/// so a case pays no process. A refused parse is the usage error (exit 1),
+/// as `real_main` maps it.
+///
+/// UNLIKE [`run`], it reads THIS process's environment: a case whose verb reads
+/// a variable the spawned helpers scrub ([`case_scrubbed`]) stays on [`run`].
+pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
+    let command_line: Vec<std::ffi::OsString> = std::iter::once("batten")
+        .chain(args.iter().copied())
+        .map(std::ffi::OsString::from)
+        .collect();
+    let entry = batten::Entry::in_process();
+    let cli = match batten::cli::try_parse(entry.followed(), &command_line) {
+        Ok(cli) => cli,
+        Err(refused) => {
+            return Ran {
+                code: batten::exit::ExitCode::Usage.code(),
+                out: String::new(),
+                err: refused.to_string(),
+            };
+        }
+    };
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let answered = batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err);
+    Ran::of(answered, &out, &err)
+}
+
+/// [`run_in`] with `stdin` piped to the verb, as [`run_with_stdin`] pipes it:
+/// the verb reads it through `batten::input`, scoped to this thread.
+pub(crate) fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: &str) -> Ran {
+    batten::input::with_stdin(stdin, || run_in(dir, args))
 }

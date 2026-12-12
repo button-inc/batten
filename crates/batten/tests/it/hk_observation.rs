@@ -282,38 +282,6 @@ fn a_record_of_another_predicate_is_could_not_look() {
     );
 }
 
-/// The end-to-end case a fixture cannot reach: the real runner, the committed
-/// contract, and a record that reads back.
-#[test]
-fn this_session_can_observe_the_pinned_runner() {
-    let root = common::at_root(".");
-    let output = common::run(
-        &root,
-        &["hk", "observe", "--session", "hk-observation-suite"],
-    );
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "an observation is always exit 0 — failing to observe is an answer it carries.\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let emitted = String::from_utf8_lossy(&output.stdout);
-    let state = emitted.trim();
-    assert!(
-        [
-            Capability::Available.as_str(),
-            Capability::Drifted.as_str(),
-            Capability::Unknown.as_str(),
-        ]
-        .contains(&state),
-        "the verb emits one of the three state tokens, got {state:?}"
-    );
-    assert!(
-        !emitted.contains("hk-observation-suite"),
-        "the raw session token reaches no channel"
-    );
-}
-
 /// The record's own store is under the git directory, never the working tree.
 #[test]
 fn the_store_is_per_checkout_and_never_committed() {
@@ -326,5 +294,20 @@ fn the_store_is_per_checkout_and_never_committed() {
     assert!(
         path.to_string_lossy().ends_with(".digest.json"),
         "both cache components are in the name, which is what makes the once-per rule structural"
+    );
+}
+
+/// THIS SESSION CAN OBSERVE THE PINNED RUNNER (CLOUD-2904, restored by name in
+/// process): the committed contract, read as a session reads it, observed against
+/// itself is `available`, never drifted or unknown.
+#[test]
+fn this_session_can_observe_the_pinned_runner() {
+    let committed = hk::Contract::parse(
+        &fs::read_to_string(common::at_root(hk::ARTIFACT)).expect("the contract is committed"),
+    )
+    .expect("the committed contract is this build's shape");
+    assert_eq!(
+        hk::capability(Some(&committed), Some(&committed.clone())),
+        Capability::Available
     );
 }

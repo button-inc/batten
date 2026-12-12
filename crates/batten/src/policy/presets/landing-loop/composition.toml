@@ -1,0 +1,53 @@
+# The landing-loop preset's lap composition (CLOUD-2998).
+#
+# Applies whenever a repository's batten.toml declares no [[stage]] rows; a
+# consumer's rows replace this list whole. Either list passes the same
+# validator before any stage spends.
+#
+# Ready is the step that buys the matrix: from Ready on a stop re-drafts, from
+# Wait on it also cancels the runs the ready bought, and from Lease on it hands
+# the lease back, last.
+
+# Settled before the replay, never after: the replay re-linearizes this branch.
+[[stage]]
+step = "replay"
+effectful = false
+precheck = "bet-settled"
+
+[[stage]]
+step = "verify"
+effectful = false
+
+# The lease is taken before the matrix is bought; acquiring publishes a claim.
+[[stage]]
+step = "lease"
+effectful = true
+on_stop = ["hand-back-lease"]
+
+# The push publishes the head the ready then buys a matrix for; the row that
+# publishes is the row that asks whether the bet is fit to publish.
+[[stage]]
+step = "push"
+effectful = true
+on_stop = ["hand-back-lease"]
+precheck = "bet-live"
+
+[[stage]]
+step = "ready"
+effectful = true
+on_stop = ["redraft", "hand-back-lease"]
+precheck = "base-moved"
+
+# A red, stale or unanswered wait still leaves runs billing: entered on attempt.
+[[stage]]
+step = "wait"
+effectful = true
+owed_on_attempt = true
+on_stop = ["cancel-runs", "redraft", "hand-back-lease"]
+
+# The commit point. The lease is re-read here rather than assumed.
+[[stage]]
+step = "fast-forward"
+effectful = true
+on_stop = ["cancel-runs", "redraft", "hand-back-lease"]
+precheck = "lease-held"

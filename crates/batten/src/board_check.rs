@@ -89,6 +89,7 @@
 //! and the reading carries none of them either: a claim is its key and column,
 //! a citation its token or path.
 
+use crate::preset::ManifestExt as _;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
@@ -217,10 +218,9 @@ pub fn run(
     let mut unjudged = false;
     if ask.cites {
         let cites = Cites::resolve(declared)?;
-        match cites
-            .read(&set, declared)
-            .and_then(|reading| decide(CITES, &reading.lines).map(|decided| (reading, decided)))
-        {
+        match cites.read(&set, declared).and_then(|reading| {
+            decide(declared.root, CITES, &reading.lines).map(|decided| (reading, decided))
+        }) {
             Ok((reading, decided)) => match render_cites(&reading, &decided, out, err)? {
                 Some(proven) => refused |= proven,
                 None => unjudged = true,
@@ -233,10 +233,9 @@ pub fn run(
     }
     if ask.refs {
         let refs = Refs::resolve(declared)?;
-        match refs
-            .read(&set, declared)
-            .and_then(|reading| decide(REFS, &reading.lines).map(|decided| (reading, decided)))
-        {
+        match refs.read(&set, declared).and_then(|reading| {
+            decide(declared.root, REFS, &reading.lines).map(|decided| (reading, decided))
+        }) {
             Ok((reading, decided)) => match render_refs(&reading, &decided, out, err)? {
                 Some((proven, gaps)) => {
                     refused |= proven;
@@ -349,18 +348,18 @@ fn undeclared(key: &str) -> anyhow::Error {
 }
 
 /// A list of globs, compiled.
-fn selectors(globs: &[String]) -> Result<Vec<crate::rules::Selector>> {
+fn selectors(globs: &[String]) -> Result<Vec<crate::selector::Selector>> {
     globs
         .iter()
-        .map(|glob| crate::rules::Selector::new(glob.as_str()))
+        .map(|glob| crate::selector::Selector::new(glob.as_str()))
         .collect()
 }
 
 /// Every tracked path one of `keep` selects and none of `drop` does.
 fn corpus_paths(
     root: &Path,
-    keep: &[crate::rules::Selector],
-    drop: &[crate::rules::Selector],
+    keep: &[crate::selector::Selector],
+    drop: &[crate::selector::Selector],
 ) -> std::result::Result<Vec<String>, String> {
     let tracked = crate::git::tracked_paths(root).map_err(|_| {
         "no repository root to scan — this reads the tree and must not guess".to_owned()
@@ -420,6 +419,59 @@ fn sort_lines(lines: &mut [String]) {
     });
 }
 
+/// What the `tracker-hygiene` preset decides over one record of `family`, in
+/// process: the refusals `batten check --rule` prints for it, each a
+/// [`crate::policy::Violation`]. Empty is the check's `0`.
+///
+/// Compiled from this build's own manifest, as [`decide`] is, but only the
+/// modules that read `family`'s record: every other module in the bundle reads
+/// another family and decides nothing here, and compiling them all is most of
+/// the cost of one decision (CLOUD-2904).
+///
+/// # Errors
+///
+/// Could-not-look: the preset ships no module reading `family`, will not
+/// compile, or faulted over the record.
+pub fn record_refusals(family: &str, record: &str) -> Result<Vec<crate::policy::Violation>> {
+    let manifest = crate::preset_catalog::MANIFESTS
+        .iter()
+        .find(|manifest| manifest.name == PRESET)
+        .ok_or_else(|| UsageError::raise(format!("this build ships no `{PRESET}` preset")))?;
+    let dotted = format!("records.{family}");
+    let bracketed = format!("records[\"{family}\"]");
+    let sources: Vec<(String, String)> = manifest
+        .modules_at(crate::preset_catalog::RuleScope::Tree)
+        .into_iter()
+        .filter(|(_, source)| source.contains(&dotted) || source.contains(&bracketed))
+        .collect();
+    if sources.is_empty() {
+        return Err(UsageError::raise(format!(
+            "the `{PRESET}` preset ships no module reading the {family} record"
+        )));
+    }
+    let bundle = crate::policy::compile(PRESET, &sources, &Value::Object(serde_json::Map::new()))?;
+    let lines: Vec<&str> = record.lines().collect();
+    let input = serde_json::json!({"tree": {"records": {family: lines}}}).to_string();
+    match crate::policy::deny(&bundle, &input) {
+        Look::Is(found) => Ok(found),
+        Look::IsNot | Look::CouldNotLook => Err(UsageError::raise(format!(
+            "the `{PRESET}` preset could not decide the {family} record"
+        ))),
+    }
+}
+
+/// Whether a preset module can raise over an input holding only `family`'s
+/// record: it names that family, or names no `records` family at all (and so
+/// reads through another module's package).
+fn speaks_over(source: &str, family: &str) -> bool {
+    let dotted = format!("records.{family}");
+    let bracketed = format!("records[\"{family}\"]");
+    if source.contains(&dotted) || source.contains(&bracketed) {
+        return true;
+    }
+    !(source.contains("records.") || source.contains("records[\""))
+}
+
 /// Hand one reading to the preset and read back what it decided.
 ///
 /// The preset is compiled from this build's own manifest, so the decision a
@@ -430,13 +482,34 @@ fn sort_lines(lines: &mut [String]) {
 ///
 /// `Err` is could-not-look: the preset is missing from the build, will not
 /// compile, or faulted over the reading.
-fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String> {
-    let manifest = crate::preset::MANIFESTS
+fn decide(
+    root: &std::path::Path,
+    family: &str,
+    lines: &[String],
+) -> std::result::Result<Decided, String> {
+    let manifest = crate::preset_catalog::MANIFESTS
         .iter()
         .find(|manifest| manifest.name == PRESET)
         .ok_or_else(|| format!("this build ships no `{PRESET}` preset to decide with"))?;
-    let sources = manifest.modules_at(crate::rules::RuleScope::Tree);
-    let bundle = crate::policy::compile(PRESET, &sources, &Value::Object(serde_json::Map::new()))
+    // ONLY THE MODULES THAT CAN SPEAK OVER THIS FAMILY (CLOUD-2904): a module
+    // whose every `records` reference names another family reads nothing in an
+    // input holding this one alone, so evaluating it decided nothing — and the
+    // whole preset over one graph reading was 2.7B instructions of a 2.9B case
+    // (callgrind, 12 Dec). A module naming no family reads through another's
+    // package, so it is kept.
+    // A module naming no family may lean on a rule another module defines
+    // (they share one package), so a narrowed set that does not compile falls
+    // back to the whole preset — the behaviour before this narrowing.
+    let all = manifest.modules_at(crate::preset_catalog::RuleScope::Tree);
+    let narrowed: Vec<(String, String)> = all
+        .iter()
+        .filter(|(_, source)| speaks_over(source, family))
+        .cloned()
+        .collect();
+    // Through the content-keyed bytecode cache (CLOUD-2904): a second process
+    // deciding the same family loads the compiled program instead of compiling.
+    let bundle = crate::policy::compile_shipped(root, PRESET, &narrowed)
+        .or_else(|_| crate::policy::compile_shipped(root, PRESET, &all))
         .map_err(|_| format!("the `{PRESET}` preset does not compile"))?;
     let mut records = serde_json::Map::new();
     records.insert(family.to_owned(), Value::from(lines.to_vec()));
@@ -446,18 +519,17 @@ fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String
     document.insert("tree".to_owned(), Value::Object(tree));
     let input = Value::Object(document).to_string();
     let faulted = || format!("the `{PRESET}` preset could not decide over the {family} reading");
-    let violations = match crate::policy::deny(&bundle, &input) {
-        Look::Is(found) => found,
-        Look::IsNot | Look::CouldNotLook => return Err(faulted()),
-    };
-    let strings = |rule: &str| match crate::policy::strings(&bundle, &input, rule) {
-        Look::Is(found) => Ok(found),
-        Look::IsNot | Look::CouldNotLook => Err(faulted()),
-    };
-    let mut frontier = strings(FRONTIER)?;
-    sort_ids(&mut frontier);
-    let mut notes = strings(NOTES)?;
+    // ONE EVALUATION for the violations and both string sets (CLOUD-2904):
+    // three evaluations of one input were 458M instructions of a released case.
+    let (violations, mut lists) =
+        match crate::policy::deny_and_strings(&bundle, &input, &[FRONTIER, NOTES]) {
+            Look::Is(answered) => answered,
+            Look::IsNot | Look::CouldNotLook => return Err(faulted()),
+        };
+    let mut notes = lists.pop().unwrap_or_default();
     sort_lines(&mut notes);
+    let mut frontier = lists.pop().unwrap_or_default();
+    sort_ids(&mut frontier);
     Ok(Decided {
         findings: violations
             .iter()
@@ -587,7 +659,18 @@ impl<'a> Row<'a> {
                     .filter(|url| crate::landed::is_pull_request_url(url))
                     .count()
             });
+        // LINEAR OMITS A NULL FIELD, so a row with no milestone arrives with no
+        // `projectMilestone` key at all, from `get_issue` and from the declared
+        // `list_issues` projection alike (measured on #1276: 1 of 17 listed rows
+        // carried the key; `get_issue` on that one carried it, on the rest it was
+        // missing). Reading every missing key as could-not-look left `board
+        // check` unable to judge 83 of 85 rows. The key's absence asserts "none"
+        // only where the payload carries the row's project, which Linear sends
+        // whenever there is one; with neither, it is still a fetch that did not
+        // look, never a pass.
+        let carries_project = object.contains_key("project") || object.contains_key("projectId");
         let milestone = match object.get("projectMilestone") {
+            None if carries_project => Presence::Empty,
             None => Presence::Absent,
             Some(value) if present(value) => Presence::Set,
             Some(_) => Presence::Empty,
@@ -599,14 +682,13 @@ impl<'a> Row<'a> {
         let blocked_by = relations
             .and_then(|relations| relations.get("blockedBy"))
             .and_then(Value::as_array)
-            .map(|edges| {
+            .map_or_default(|edges| {
                 edges
                     .iter()
                     .filter_map(|edge| edge.get("id").and_then(Value::as_str))
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Some(Self {
             id,
             status,
@@ -715,10 +797,6 @@ pub struct Reading {
 // every row in this file: `batten mutate` judges a row under the `MUTANT-SUITE`
 // line above it (CLOUD-2193), and this is the file's only one. No pattern or
 // case here carries a `|`: the row is split on it.
-//MUTANT-SUITE crates/batten/tests/it/board_check.rs
-//MUTANT blocker-edges-unread|s@^            lines.push(format!("edge\\t{}\\t{}\\t{}", from, field(to), by_num(to).0));$@            let _ = to;@|a_blocked_by_cycle_is_reported_with_its_members
-//MUTANT claim-scan-unread|s@^                        "claim\\t{}\\t{}\\t{}",$@                        "unread\\t{}\\t{}\\t{}",@|a_body_claiming_a_column_the_board_contradicts_is_reported
-//MUTANT readiness-unread|s@^        if \["ready", "review"\].contains(.column) {$@        if false {@|a_todo_issue_with_no_ready_block_is_refused
 
 /// Read the graph over a payload set.
 ///
@@ -824,7 +902,6 @@ pub fn read_graph(
 /// column nobody occupies, is the preset's to decide. A scan whose expressions
 /// will not compose extracted nothing, which is not the same as finding nothing,
 /// so it says `scan broken`.
-//MUTANT empty-column-claims|s@^                if !cited.is_empty() \&\& !claimed.is_empty() {$@                if !cited.is_empty() {@|a_set_with_no_status_scans_a_bare_mention_as_no_claim
 fn read_claims(
     rows: &[Row<'_>],
     grammar: &Grammar,
@@ -951,7 +1028,7 @@ pub fn graph_findings(set: &[Value], declared: &Declared<'_>) -> Result<Vec<Stri
                     .to_owned(),
             )
         })?;
-    let decided = decide(GRAPH, &reading.lines)
+    let decided = decide(declared.root, GRAPH, &reading.lines)
         .map_err(|why| UsageError::raise(format!("board check: {why}")))?;
     if let Some(class) = decided.unknown(&[GRAPH_REPORT, GRAPH_GAP]) {
         return Err(UsageError::raise(format!(
@@ -980,7 +1057,7 @@ fn graph(
         )?;
         return Ok(ExitCode::Internal);
     };
-    let decided = match decide(GRAPH, &reading.lines) {
+    let decided = match decide(declared.root, GRAPH, &reading.lines) {
         Ok(decided) => decided,
         Err(why) => {
             writeln!(err, "::error:: board check: {why}")?;
@@ -1040,9 +1117,6 @@ fn graph(
     Ok(ExitCode::Success)
 }
 
-//MUTANT receipt-carries-no-ids|s@^        if declared.grammar.key_of(id).is_none() {$@        if true {@|a_coherent_board_records_one_receipt_per_id_it_judged
-//MUTANT receipt-mints-any-value|s@^        if declared.grammar.key_of(id).is_none() {$@        if false {@|a_value_that_is_not_an_issue_key_mints_nothing_so_it_cannot_become_a_path
-
 /// One receipt per judged id, the trigger a move guard reads (CLOUD-512).
 ///
 /// MINTED ONLY ON THE SUCCESS PATH: a board carrying violations must not
@@ -1062,7 +1136,7 @@ fn mint_receipts(declared: &Declared<'_>, ids: &[String], now: u64) {
     else {
         return;
     };
-    let Ok(git_dir) = crate::git::git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return;
     };
     let store = git_dir.join("batten-receipts");
@@ -1086,8 +1160,8 @@ struct Cites {
     obligations: Regex,
     cited_test: Regex,
     cited_path: Regex,
-    corpus: Vec<crate::rules::Selector>,
-    exclude: Vec<crate::rules::Selector>,
+    corpus: Vec<crate::selector::Selector>,
+    exclude: Vec<crate::selector::Selector>,
     prospective: Option<String>,
 }
 
@@ -1098,10 +1172,6 @@ struct CiteReading {
     cited: usize,
     history: bool,
 }
-
-//MUTANT fixtures-satisfy-a-citation|s@^        let drop = &self.exclude;$@        let drop: \&[crate::rules::Selector] = \&[];@|a_citation_that_resolves_only_in_a_fixture_and_nowhere_else_is_refused
-//MUTANT superseded-block-is-judged|s@^            start = Some(at);$@            start = start.or(Some(at));@|the_last_opener_is_the_live_block_and_an_earlier_one_is_history
-//MUTANT marker-never-read|s@^                Some(marker) => text.contains(.format!("`{path}` {marker}")),$@                Some(_) => false,@|a_citation_the_block_marks_new_is_prospective_not_fatal
 
 impl Cites {
     fn resolve(declared: &Declared<'_>) -> Result<Self> {
@@ -1155,7 +1225,7 @@ impl Cites {
         }
         let contents: Vec<String> = paths
             .iter()
-            .filter_map(|path| std::fs::read(declared.root.join(path)).ok())
+            .filter_map(|path| crate::fsio::read(declared.root.join(path)).ok())
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .collect();
         let history = !crate::git::is_shallow(declared.root).unwrap_or(true);
@@ -1196,7 +1266,7 @@ impl Cites {
         &self,
         key: &str,
         block: &[&str],
-        clause: &Regex,
+        clause: &crate::ready::Rule,
         contents: &[String],
         lines: &mut BTreeSet<String>,
     ) {
@@ -1283,7 +1353,7 @@ impl Cites {
 /// block kept so a reader can see which clauses went stale, and a superseded
 /// clause carries no obligation. A body with no opener is not this gate's
 /// business — the refinement gate already reports it.
-fn live_block<'a>(opener: &Regex, body: &'a str) -> Option<Vec<&'a str>> {
+fn live_block<'a>(opener: &crate::ready::Rule, body: &'a str) -> Option<Vec<&'a str>> {
     let lines: Vec<&str> = body.lines().collect();
     let mut start = None;
     for (at, line) in lines.iter().enumerate() {
@@ -1370,7 +1440,7 @@ fn render_cites(
 struct Refs {
     citation: Regex,
     tag: Regex,
-    exclude: Vec<crate::rules::Selector>,
+    exclude: Vec<crate::selector::Selector>,
 }
 
 /// One clause citation in the tree: where, which issue, which clause.
@@ -1405,11 +1475,11 @@ impl Refs {
     ///
     /// A file carrying a NUL byte is binary and skipped, `grep -I`'s reading.
     fn hits(&self, root: &Path) -> std::result::Result<BTreeSet<Hit>, String> {
-        let everything = [crate::rules::Selector::new("**")
+        let everything = [crate::selector::Selector::new("**")
             .map_err(|_| "the whole-tree glob does not compile".to_owned())?];
         let mut hits = BTreeSet::new();
         for path in corpus_paths(root, &everything, &self.exclude)? {
-            let Ok(bytes) = std::fs::read(root.join(&path)) else {
+            let Ok(bytes) = crate::fsio::read(root.join(&path)) else {
                 continue;
             };
             if bytes.contains(&0) {
@@ -1566,6 +1636,7 @@ mod tests {
         declared_row, field, graph, graph_findings, payload_set, present, read_claims, readiness,
         render_cites, render_refs, sort_lines,
     };
+    #[cfg(test)]
     use crate::board::Board;
     use crate::exit::ExitCode;
     use crate::pattern::NamedPattern;
@@ -1573,6 +1644,33 @@ mod tests {
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    /// A SECOND DECISION COMPILES NOTHING (CLOUD-2904): the preset, frontier and
+    /// notes entry points included, is read back from the content-keyed cache.
+    /// Fails by: `decide` compiling the preset itself, bypassing the cache.
+    #[test]
+    fn a_second_decision_is_served_from_the_cache() {
+        let dir = crate::scratch::scratch("board-decide-cache");
+        crate::testing::contain_state(&dir.join("state"));
+        let root = dir.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        super::decide(&root, super::GRAPH, &[]).unwrap();
+        let before = crate::policy::engines_constructed();
+        super::decide(&root, super::GRAPH, &[]).unwrap();
+        assert_eq!(
+            crate::policy::engines_constructed(),
+            before,
+            "a warm decision compiles nothing"
+        );
+        assert!(
+            crate::policy::execution_census()
+                .iter()
+                .any(|(id, how, _)| id == super::PRESET
+                    && *how == crate::policy::Execution::Bytecode { cached: true }),
+            "{:?}",
+            crate::policy::execution_census()
+        );
+    }
 
     /// `read_claims` asks only the key's emptiness because the span is this
     /// expression, and it never matches empty. Fails by: an edit that lets it.
@@ -1741,6 +1839,23 @@ mod tests {
         assert_eq!(read(&value), Some(Presence::Empty));
         value["projectMilestone"] = json!({"name": "M1"});
         assert_eq!(read(&value), Some(Presence::Set));
+    }
+
+    /// Fails by: a row Linear sent without the key (it omits nulls) read as a
+    /// fetch that did not look, which blinded the check on every milestone-less
+    /// row; or a payload carrying no project read as judged, which would pass
+    /// a projection that never asked for the field.
+    #[test]
+    fn a_missing_milestone_on_a_row_with_a_project_is_empty() {
+        let read = |value: &Value| Row::read(value).map(|row| row.milestone);
+        let mut value = row("CLOUD-1", "Todo", "");
+        value["project"] = json!("Batten");
+        assert_eq!(read(&value), Some(Presence::Empty));
+        let mut by_id = row("CLOUD-1", "Todo", "");
+        by_id["projectId"] = json!("p-1");
+        assert_eq!(read(&by_id), Some(Presence::Empty));
+        let bare = row("CLOUD-1", "Todo", "");
+        assert_eq!(read(&bare), Some(Presence::Absent));
     }
 
     #[test]

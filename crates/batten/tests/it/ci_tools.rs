@@ -47,11 +47,9 @@
 
 use crate::common;
 
+use common::{Fixture, stdout};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Output;
-
-use common::{Fixture, git_in, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn tools_repo(name: &str, manifest: &str, policy: &str, workflows: &[(&str, &str)]) -> PathBuf {
@@ -126,7 +124,10 @@ fn tools_repo(name: &str, manifest: &str, policy: &str, workflows: &[(&str, &str
     for (path, body) in workflows {
         fixture = fixture.file(path, body);
     }
-    let dir = fixture.git().build();
+    // NO COMMIT (CLOUD-2904): the rule runs in process over the working tree's
+    // `line_sources`, so the `git add` and `git commit` the binary's tracked
+    // view needed are two spawns nothing reads.
+    let dir = fixture.build();
     // The spawns the third direction reads live in the fixture's own config,
     // which is the file the rule names — so they are appended to it rather than
     // written beside it. They go on a COMMENT line: the module is a line scan, so
@@ -141,13 +142,42 @@ fn tools_repo(name: &str, manifest: &str, policy: &str, workflows: &[(&str, &str
         "policy/ci-tools.rego",
         &std::fs::read_to_string(common::at_root("policy/ci-tools.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
     dir
 }
 
-fn check(dir: &Path) -> Output {
-    run(dir, &["check", "--rule", "tool pin wrong"])
+/// What `batten check --rule 'tool pin wrong'` answers over `dir`, decided in
+/// process (CLOUD-2904): the fixture's own config resolved and its rules run
+/// on the tree surface, as the verb does, without spawning the binary. The
+/// exit code is the contract's `0`/`2`, and each finding is the verb's
+/// `batten deny <rule> at <path>[:<line>]` line.
+struct Checked {
+    code: Option<i32>,
+    out: String,
+}
+
+fn check(dir: &Path) -> Checked {
+    let resolved =
+        batten::loader::resolve::resolve(dir, &batten::loader::resolve::Overrides::default())
+            .expect("the fixture's config resolves");
+    let scan = batten::rules::run_static(
+        &resolved.rules,
+        &[],
+        crate::policy_rows::vocabulary(&resolved),
+        dir,
+    )
+    .expect("the read surface runs the rule");
+    let out: String = scan
+        .findings
+        .iter()
+        .map(|finding| match finding.line {
+            Some(line) => format!("batten deny {} at {}:{line}\n", finding.rule, finding.path),
+            None => format!("batten deny {} at {}\n", finding.rule, finding.path),
+        })
+        .collect();
+    Checked {
+        code: Some(if scan.findings.is_empty() { 0 } else { 2 }),
+        out,
+    }
 }
 
 const MANIFEST: &str = "[tools]\nrust = \"1.97\"\n\"aqua:open-policy-agent/opa\" = \"1.0\"\nzig = \"0.13\"\n\n[env]\nX = \"1\"\n";
@@ -174,13 +204,7 @@ fn every_requested_tool_declared_is_a_pass() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "out={} err={}",
-        stdout(&output),
-        stderr(&output)
-    );
+    assert_eq!(output.code, Some(0), "out={} err={}", output.out, "");
 }
 
 #[test]
@@ -195,11 +219,11 @@ fn a_renamed_tool_leaves_the_list_naming_something_undeclared() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("zigg"),
+        output.out.contains("zigg"),
         "the finding names the tool: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -218,7 +242,7 @@ fn a_tool_declared_but_never_installed_is_not_a_failure() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -233,7 +257,7 @@ fn a_key_from_another_table_does_not_count_as_declared() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
 }
 
 #[test]
@@ -248,7 +272,7 @@ fn a_manifest_with_no_tools_table_is_not_a_pass() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
 }
 
 #[test]
@@ -269,11 +293,11 @@ fn a_pull_request_workflow_with_no_list_is_refused() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("lint.yml"),
+        output.out.contains("lint.yml"),
         "the finding names the blind workflow: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -291,7 +315,7 @@ fn a_list_without_the_auto_install_variables_is_refused() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
 }
 
 #[test]
@@ -307,7 +331,7 @@ fn a_variable_set_true_is_not_binding_either() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
 }
 
 #[test]
@@ -328,7 +352,7 @@ fn a_workflow_with_no_pull_request_trigger_is_out_of_scope() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 /// A WORKFLOW THAT TURNS AUTO-INSTALL OFF CLAIMS A BINDING LIST, whatever
@@ -354,11 +378,11 @@ fn a_workflow_binding_auto_install_lists_every_use() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("release.yml"),
+        output.out.contains("release.yml"),
         "the finding names the listless workflow: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -382,11 +406,11 @@ fn a_dispatched_workflow_with_a_decorative_list_is_refused() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("release.yml"),
+        output.out.contains("release.yml"),
         "the finding names the dispatched workflow: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -410,7 +434,7 @@ fn a_dispatched_workflow_with_a_binding_list_passes() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -431,7 +455,7 @@ fn a_pull_request_workflow_that_never_runs_the_installer_is_out_of_scope() {
         ],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -449,11 +473,11 @@ fn a_spawned_tool_the_list_omits_is_refused() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(output.code, Some(2), "{}", output.out);
     assert!(
-        stdout(&output).contains("opa"),
+        output.out.contains("opa"),
         "the finding names the spawned tool: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
@@ -472,7 +496,7 @@ fn a_spawned_tool_the_manifest_does_not_own_is_out_of_scope() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -489,7 +513,7 @@ fn a_spawned_tool_the_list_installs_by_backend_name_resolves() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(output.code, Some(0), "{}", output.out);
 }
 
 #[test]
@@ -504,23 +528,30 @@ fn output_is_pointer_only() {
         )],
     );
     let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.code, Some(2));
     assert!(
-        !stdout(&output).contains("a-distinctive-step"),
+        !output.out.contains("a-distinctive-step"),
         "the workflow body is payload: {:?}",
-        stdout(&output)
+        output.out
     );
 }
 
 #[test]
-fn the_committed_workflows_and_manifest_agree() {
-    // The two self-consumption cases the retiring suite kept, in one run.
-    let output = common::run(&common::at_root(""), &["check", "--rule", "tool pin wrong"]);
+#[ignore = "the committed tree's half, run by the `tree-gates` step"]
+fn committed_tools_over_the_tree() {
+    // The two self-consumption cases the retiring suite kept, in one run. Over
+    // the whole committed checkout through the binary, so `tree-gates`'
+    // (CLOUD-2904); the rule's every arm is held over fixtures above.
+    let output = common::run(
+        common::committed_repo(),
+        &["check", "--rule", "tool pin wrong"],
+    );
     assert_eq!(
         output.status.code(),
         Some(0),
-        "the committed install lists and manifest disagree: {}",
-        stdout(&output)
+        "the committed install lists and manifest disagree: {}{}",
+        stdout(&output),
+        common::stderr(&output)
     );
 }
 
@@ -534,7 +565,7 @@ fn the_committed_workflows_and_manifest_agree() {
 /// where an under-required one is what CI discovers. So: any test-runner run,
 /// filtered or not (`cargo [flags] test|t|nextest run|llvm-cov` other than
 /// `llvm-cov report`, not `--no-run`); `hk check|run` outside the `!slow`
-/// profile (hk's `test` step is `mise run test:cargo`); `mutate sweep`; whatever
+/// profile (hk's `test` step is the `test:cargo` row); `mutate sweep`; whatever
 /// a script in the tree runs; and text the parse cannot read.
 fn suite_facts(run: &str) -> (bool, Vec<String>) {
     // A text that is only comments parses to nothing, which is not unreadable.
@@ -659,12 +690,55 @@ fn tasks_after(words: &[String], at: usize) -> Vec<String> {
 /// `mutate sweep` runs the suites its rows name, `test replay` every modified
 /// case through nextest, `land lap` runs `verify`, and `enforce`, or `check`,
 /// runs `batten.toml`'s `[[rule]] check` commands (only the `--rule` named).
+/// The suite facts of every committed step row `select` takes, given its id and
+/// group: each row's `run` read as one command.
+fn step_row_facts(select: impl Fn(&str, Option<&str>) -> bool) -> (bool, Vec<String>) {
+    let mut direct = false;
+    let mut tasks = Vec::new();
+    for row in common::committed_steps() {
+        let id = row
+            .get("id")
+            .and_then(toml::Value::as_str)
+            .unwrap_or_default();
+        let group = row.get("group").and_then(toml::Value::as_str);
+        if !select(id, group) {
+            continue;
+        }
+        let words: Vec<String> = row
+            .get("run")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let (inner, more) = command_facts(&words, &[]);
+        direct |= inner;
+        tasks.extend(more);
+    }
+    (direct, tasks)
+}
+
 fn batten_facts(args: &[String]) -> (bool, Vec<String>) {
     let mut next = operands_of(args, BATTEN_VALUED);
     match (next.next(), next.next()) {
         (Some("mutate"), Some("sweep"))
         | (Some("test"), Some("replay"))
         | (Some("land"), Some("lap")) => (true, Vec::new()),
+        // A STEP ROW RUNS ITS OWN `run` (CLOUD-2974): `step run <id>` is that
+        // row's command, and `step graph run <group>...` is every row of each
+        // group (a `=N` budget suffix dropped).
+        (Some("step"), Some("run")) => {
+            let ids: Vec<String> = next.next().map(str::to_owned).into_iter().collect();
+            step_row_facts(|id, _| ids.iter().any(|named| named == id))
+        }
+        (Some("step"), Some("graph")) => {
+            let groups: Vec<String> = next
+                .skip_while(|word| *word == "run")
+                .map(|word| word.split('=').next().unwrap_or(word).to_owned())
+                .collect();
+            step_row_facts(|_, group| group.is_some_and(|group| groups.iter().any(|g| g == group)))
+        }
         (Some("enforce" | "check"), _) => {
             // `--rule` repeats, and is spelled `--rule X` or `--rule=X`.
             let only: Vec<&str> = args
@@ -706,9 +780,10 @@ fn rule_checks() -> &'static [(String, Facts)] {
     }
     READING.with(|reading| reading.set(true));
     CHECKS.get_or_init(|| {
-        let config: toml::Value =
-            toml::from_str(&std::fs::read_to_string(common::at_root("batten.toml")).unwrap())
-                .unwrap();
+        let config: toml::Value = toml::from_str(
+            &std::fs::read_to_string(common::committed_config_file("ci_tools")).unwrap(),
+        )
+        .unwrap();
         config
             .get("rule")
             .and_then(toml::Value::as_array)
@@ -834,7 +909,6 @@ const SHELL_VALUED: &[&str] = &["-o", "-O", "+o", "+O", "--rcfile", "--init-file
 /// Every word is tried as a program, so a suite run that is another program's
 /// operand (`ci step -- mise run coverage`) is read too: over-reading only
 /// over-requires.
-//MUTANT suite-via-hk-unseen|s@^            "hk" => @            "hk-unread" => @|every_suite_job_installs_the_pinned_tools_its_cases_require
 fn command_facts(words: &[String], stdin: &[String]) -> (bool, Vec<String>) {
     let mut direct = false;
     let mut tasks = Vec::new();
@@ -1106,7 +1180,6 @@ fn tool_name(key: &str) -> String {
 /// segment. Outside the resolver itself, a call whose first argument is not a
 /// literal, or a `"which"` literal (a `mise which` of a case's own), is refused:
 /// either is a requirement this census cannot read.
-//MUTANT require-call-unread|s@^        required.extend(found.tools);$@@|every_suite_job_installs_the_pinned_tools_its_cases_require
 fn required_tools() -> (BTreeSet<String>, Vec<(String, PathBuf)>) {
     let mut required = BTreeSet::new();
     let mut spawned = Vec::new();
@@ -1145,7 +1218,6 @@ fn required_tools() -> (BTreeSet<String>, Vec<(String, PathBuf)>) {
 
 /// The required tools a job's steps do not install. A mise-action step with no
 /// `install_args` installs every `[tools]` entry, unless it says `install: false`.
-//MUTANT install-all-unread|s@^                && step\["with"\]\["install"\]\.as_bool() != Some(false)$@                \&\& true@|a_job_installs_what_its_mise_steps_say
 fn job_missing(steps: &[yaml_rust2::Yaml], required: &BTreeSet<String>) -> Vec<String> {
     let installing: Vec<&yaml_rust2::Yaml> = steps
         .iter()
@@ -1225,7 +1297,60 @@ fn a_job_installs_what_its_mise_steps_say() {
 /// mise-action step with no `install_args` installs every `[tools]` entry.
 #[test]
 fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
-    use yaml_rust2::YamlLoader;
+    // THE JUDGEMENT OVER A SYNTHETIC MANIFEST AND WORKFLOW, THE TREE IN
+    // `tree-gates` (CLOUD-2904): a job that runs the suite through a suite
+    // task and installs every `[tools]` entry passes; the same job with
+    // `install_args` naming only `rust` is named for the tool it omits; a
+    // requirement no `[tools]` entry pins, and a pinned tool spawned by name,
+    // are each named. Every case's requirements, `mise.toml` and every workflow
+    // are `ci_tools_over_the_tree`'s.
+    let manifest: toml::Value = toml::from_str(
+        "[tools]\nrust = \"1\"\n\"aqua:jqlang/jq\" = \"1\"\n\
+         [tasks.ci]\nrun = \"cargo nextest run --workspace\"\n",
+    )
+    .unwrap();
+    let job = |with: &str| {
+        format!(
+            "jobs:\n  ci:\n    steps:\n      - uses: jdx/mise-action@v2\n{with}      - run: mise run ci\n"
+        )
+    };
+    let required: BTreeSet<String> = ["jq".to_owned()].into();
+    let all = [("ci.yml".to_owned(), job(""))];
+    let (jobs, problems) = judge(&required, &[], &manifest, &all);
+    assert_eq!(jobs, ["ci.yml:ci"]);
+    assert!(problems.is_empty(), "{problems:?}");
+    let narrow = [(
+        "ci.yml".to_owned(),
+        job("        with:\n          install_args: rust\n"),
+    )];
+    let (_, problems) = judge(&required, &[], &manifest, &narrow);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("ci.yml:ci jq")),
+        "{problems:?}"
+    );
+    let unpinned: BTreeSet<String> = ["pkl".to_owned()].into();
+    let (_, problems) = judge(&unpinned, &[], &manifest, &all);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("does not pin")),
+        "{problems:?}"
+    );
+    let spawned = [("jq".to_owned(), PathBuf::from("a.rs"))];
+    let (_, problems) = judge(&required, &spawned, &manifest, &all);
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.contains("spawns a pinned tool") && problem.contains("a.rs")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
+fn ci_tools_over_the_tree() {
     let (required, spawned) = required_tools();
     for floor in ["cargo-dist", "pkl", "node", "jq"] {
         assert!(
@@ -1235,18 +1360,59 @@ fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
     }
     let manifest: toml::Value =
         toml::from_str(&std::fs::read_to_string(common::at_root("mise.toml")).unwrap()).unwrap();
+    let workflows: Vec<(String, String)> = std::fs::read_dir(common::at_root(".github/workflows"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "yml" || ext == "yaml")
+        })
+        .map(|path| {
+            let file = path.file_name().unwrap().to_string_lossy().into_owned();
+            (file, std::fs::read_to_string(&path).unwrap())
+        })
+        .collect();
+    let (suite_jobs, problems) = judge(&required, &spawned, &manifest, &workflows);
+    for expected in [
+        "ci.yml:ci",
+        "rust.yml:musl",
+        "coverage.yml:coverage",
+        "release-plz.yml:cache-warm-musl",
+    ] {
+        assert!(
+            suite_jobs.iter().any(|job| job == expected),
+            "{expected} runs the suite but was not found: {suite_jobs:?}"
+        );
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Every suite-running job across `workflows` (`(file, text)`), and what is
+/// wrong against `manifest`: a requirement it does not pin, two `[tools]`
+/// entries sharing a name, a pinned tool spawned by name, and a suite job
+/// omitting a required tool.
+fn judge(
+    required: &BTreeSet<String>,
+    spawned: &[(String, PathBuf)],
+    manifest: &toml::Value,
+    workflows: &[(String, String)],
+) -> (Vec<String>, Vec<String>) {
+    use yaml_rust2::YamlLoader;
+    let mut problems = Vec::new();
     let keys = manifest["tools"].as_table().expect("[tools]");
     let pinned: BTreeSet<String> = keys.keys().map(|key| tool_name(key)).collect();
-    assert_eq!(
-        pinned.len(),
-        keys.len(),
-        "two [tools] entries share a last segment, so one could satisfy the other"
-    );
+    if pinned.len() != keys.len() {
+        problems.push(
+            "two [tools] entries share a last segment, so one could satisfy the other".to_owned(),
+        );
+    }
     let unpinned: Vec<&String> = required.difference(&pinned).collect();
-    assert!(
-        unpinned.is_empty(),
-        "a case requires a tool mise.toml does not pin: {unpinned:?}"
-    );
+    if !unpinned.is_empty() {
+        problems.push(format!(
+            "a case requires a tool mise.toml does not pin: {unpinned:?}"
+        ));
+    }
     // A pinned tool spawned by name is reached around the resolver: whatever
     // `PATH` holds answers, and no job is held to installing it.
     // The program each pinned tool provides, where it is not the tool's name:
@@ -1269,27 +1435,17 @@ fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
         .filter(|(program, _)| programs.contains(program.as_str()))
         .map(|(program, path)| format!("{}: Command::new(\"{program}\")", path.display()))
         .collect();
-    assert!(
-        around.is_empty(),
-        "a case spawns a pinned tool by name; resolve it with common::require_tool: {around:?}"
-    );
+    if !around.is_empty() {
+        problems.push(format!(
+            "a case spawns a pinned tool by name; resolve it with common::require_tool: {around:?}"
+        ));
+    }
 
-    let suite = suite_tasks(&manifest);
+    let suite = suite_tasks(manifest);
     let mut suite_jobs = Vec::new();
     let mut missing = Vec::new();
-    for entry in std::fs::read_dir(common::at_root(".github/workflows"))
-        .unwrap()
-        .flatten()
-    {
-        let path = entry.path();
-        if !path
-            .extension()
-            .is_some_and(|ext| ext == "yml" || ext == "yaml")
-        {
-            continue;
-        }
-        let file = path.file_name().unwrap().to_string_lossy().into_owned();
-        let docs = YamlLoader::load_from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for (file, text) in workflows {
+        let docs = YamlLoader::load_from_str(text).unwrap();
         let Some(jobs) = docs.first().and_then(|doc| doc["jobs"].as_hash()) else {
             continue;
         };
@@ -1305,27 +1461,18 @@ fn every_suite_job_installs_the_pinned_tools_its_cases_require() {
             }
             suite_jobs.push(format!("{file}:{name}"));
             missing.extend(
-                job_missing(steps, &required)
+                job_missing(steps, required)
                     .into_iter()
                     .map(|tool| format!("{file}:{name} {tool}")),
             );
         }
     }
-    for expected in [
-        "ci.yml:ci",
-        "rust.yml:musl",
-        "coverage.yml:coverage",
-        "release-plz.yml:cache-warm-musl",
-    ] {
-        assert!(
-            suite_jobs.iter().any(|job| job == expected),
-            "{expected} runs the suite but was not found: {suite_jobs:?}"
-        );
+    if !missing.is_empty() {
+        problems.push(format!(
+            "a suite-running job omits a pinned tool a case requires: {missing:?}"
+        ));
     }
-    assert!(
-        missing.is_empty(),
-        "a suite-running job omits a pinned tool a case requires: {missing:?}"
-    );
+    (suite_jobs, problems)
 }
 
 /// The suite predicate counts what runs the suite, through any wrapper task,
@@ -1335,25 +1482,18 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
     let manifest: toml::Value =
         toml::from_str(&std::fs::read_to_string(common::at_root("mise.toml")).unwrap()).unwrap();
     let suite = suite_tasks(&manifest);
-    for task in [
-        "ci",
-        "test:cargo",
-        "test:musl",
-        "coverage",
-        "hooks",
-        "mutant",
-        "verify:test-replay",
-    ] {
+    for task in ["ci", "test:musl", "coverage", "hooks", "mutant"] {
         assert!(suite.contains(task), "{task} runs the suite: {suite:?}");
     }
     // hk's own test step is what makes `hk check --all` a suite run.
     let hk = std::fs::read_to_string(common::at_root("hk.pkl")).unwrap();
-    assert!(hk.contains(r#"check = "mise run test:cargo""#));
+    assert!(hk.contains(r#"check = "\(batten) step run test:cargo""#));
     for run in [
         "mise run ci",
         "mise run -q ci",
         "mise run test:musl",
-        "mise run test:cargo --",
+        "mise run batten -- step run test:cargo",
+        "mise run batten -- step graph run ci=3 cross=2",
         "mise run batten -- ci step --summary x -- mise run coverage",
         "mise exec -- cargo nextest run --workspace",
         "mise exec -- cargo test --workspace",
@@ -1381,7 +1521,7 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
         "mise -C crates run ci",
         "cargo --manifest-path Cargo.toml test",
         "cargo --config net.retry=5 nextest run",
-        "{% if usage.f %}cargo fuzz run x{% else %}mise run test:cargo{% endif %}",
+        "{% if usage.f %}cargo fuzz run x{% else %}mise run ci{% endif %}",
         "{{vars.batten}} mutate sweep",
         "mise run ${{ matrix.task }}",
         "cargo run --quiet --package=batten -- mutate sweep",
@@ -1389,8 +1529,6 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
         "mise run -j 4 ci ::: lint",
         "batten --config-from origin/main mutate sweep",
         "mise run {% if env.X %}lint{% else %}ci{% endif %}",
-        // `enforce` runs the rules' checks, among them a filtered nextest run.
-        "mise run batten -- enforce",
         "mise run --output prefix ci",
         "mise watch ci",
     ] {
@@ -1413,6 +1551,9 @@ fn a_suite_step_is_a_suite_task_or_a_suite_command() {
         "mise exec -- cargo llvm-cov report --summary-only",
         "./install.sh",
         "sh target/distrib/batten-installer.sh",
+        // `enforce` runs the rules' checks, and none is a test run since
+        // `test:config-deprecations` asks the verb instead of nextest (#1276).
+        "mise run batten -- enforce",
     ] {
         assert!(!runs_suite(run, &suite), "{run}");
     }

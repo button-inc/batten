@@ -41,8 +41,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use batten::config_model::Rule;
 use batten::policy::{self, Bundle};
-use batten::rules::Rule;
 
 /// A module publishing one predicate whose id is not its enabling row's — the
 /// shape that defeated the `declared.id == rule` filter in the first place.
@@ -59,7 +59,8 @@ violation contains {"rule": "PREDICATE", "verdict": "stray key probe"} if {
 "#;
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-narrow-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-narrow-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("scratch");
     dir
@@ -93,6 +94,9 @@ fn row(id: &str) -> Rule {
 /// registry equality runs both ways, so a table naming an unraised token is dead
 /// vocabulary and `load` refuses it.
 fn load_fixture(root: &Path, rows: &[Rule]) -> Vec<Bundle> {
+    // THROUGH THE SHARED CACHE (CLOUD-2904): the fixture modules are content-keyed,
+    // so a second process deciding them compiles nothing.
+    common::share_compiled_policy();
     let verdicts = common::verdicts_in(root);
     policy::load(
         root,
@@ -191,18 +195,77 @@ fn the_fixture_bundles_actually_publish_their_predicates() {
 /// empty set for the first assertion and pass it for exactly the wrong reason.
 #[test]
 fn the_committed_bundles_publish_no_engine_side_rule_name() {
-    let root = common::at_root("batten.toml");
+    // THE JUDGEMENT OVER FIXTURE BUNDLES, THE COMMITTED ONES IN `tree-gates`
+    // (CLOUD-2904): a set whose witness predicate is published under a
+    // differently-named row and which publishes no engine-side name passes; a
+    // set that publishes `protected-mutation`, and one whose witness is gone,
+    // are each named. Every committed bundle is `bundles_over_the_tree`'s.
+    let root = scratch("judged");
+    write_bundle(&root, "alpha", "alpha-violated");
+    write_bundle(&root, "beta", "protected-mutation");
+    let clean = load_fixture(&root, &[row("alpha")]);
+    assert!(narrowing_problems(&clean, ("alpha-violated", "alpha")).is_empty());
+    let engine = load_fixture(&root, &[row("alpha"), row("beta")]);
+    let problems = narrowing_problems(&engine, ("alpha-violated", "alpha"));
+    assert!(
+        problems.len() == 1 && problems[0].contains("`protected-mutation` is engine-side"),
+        "{problems:?}"
+    );
+    let problems = narrowing_problems(&clean, ("gone-violated", "alpha"));
+    assert!(
+        problems.len() == 1 && problems[0].contains("differently-named row"),
+        "{problems:?}"
+    );
+}
+
+/// What is wrong with `bundles`: the `witness` predicate (`(predicate, row)`)
+/// not published by exactly its row, and any bundle publishing the engine-side
+/// `protected-mutation`.
+fn narrowing_problems(bundles: &[Bundle], witness: (&str, &str)) -> Vec<String> {
+    let mut problems = Vec::new();
+    // ANTI-VACUITY FIRST, so the refusal below cannot pass over an empty set.
+    if !policy::publishers_of(bundles, witness.0)
+        .into_iter()
+        .eq([witness.1])
+    {
+        problems.push(
+            "the committed tree still publishes a predicate under a differently-named \
+             row — the shape the whole narrowing exists to handle"
+                .to_owned(),
+        );
+    }
+    if !policy::publishers_of(bundles, "protected-mutation").is_empty() {
+        problems.push(format!(
+            "`protected-mutation` is engine-side and no module may publish it; if one \
+             does, every mint against it goes back to evaluating {} bundles over the \
+             whole tree (CLOUD-1571)",
+            bundles.len()
+        ));
+    }
+    problems
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-gates` step"]
+fn bundles_over_the_tree() {
+    // ITS OWN STATE ROOT (CLOUD-2936): the bundle load writes its cache, and
+    // against the developer's store one recording wrote it and the next read it.
+    common::scratch_state_root();
+    let root = common::committed_config_file("admission_narrowing");
     let root = root.parent().expect("the committed config has a parent");
-    let config = batten::resolve::resolve(root, &batten::resolve::Overrides::default())
-        .expect("the committed config resolves");
+    let config =
+        batten::loader::resolve::resolve(root, &batten::loader::resolve::Overrides::default())
+            .expect("the committed config resolves");
     let policy_rows: Vec<_> = config
         .rules
         .iter()
-        .filter(|declared| declared.kind == batten::rules::RuleKind::Policy)
+        .filter(|declared| declared.kind == batten::config_model::RuleKind::Policy)
         .cloned()
         .collect();
+    // THE MODULES ARE THE CHECKOUT'S: the step-key view holds only the
+    // config, so a module path resolves against the repository root.
     let bundles = policy::load(
-        root,
+        &common::at_root("."),
         &policy_rows,
         policy::Vocabulary {
             patterns: &config.patterns,
@@ -217,21 +280,6 @@ fn the_committed_bundles_publish_no_engine_side_rule_name() {
         None,
     )
     .expect("the committed bundles load");
-
-    // ANTI-VACUITY FIRST, so the refusal below cannot pass over an empty set.
-    assert!(
-        policy::publishers_of(&bundles, "issue file same")
-            .into_iter()
-            .eq(["issue file other"]),
-        "the committed tree still publishes a predicate under a differently-named \
-         row — the shape the whole narrowing exists to handle"
-    );
-
-    assert!(
-        policy::publishers_of(&bundles, "protected-mutation").is_empty(),
-        "`protected-mutation` is engine-side and no module may publish it; if one \
-         does, every mint against it goes back to evaluating {} bundles over the \
-         whole tree (CLOUD-1571)",
-        bundles.len()
-    );
+    let problems = narrowing_problems(&bundles, ("issue file same", "issue file other"));
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

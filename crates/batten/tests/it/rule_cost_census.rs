@@ -30,7 +30,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// An empty vocabulary: every row here is a native `forbid`, which raises no
 /// declared verdict token, and `load` refuses a table naming a token nothing
@@ -63,7 +64,8 @@ fn row(id: &str, glob: &str) -> Rule {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-census-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-census-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("policy")).expect("scratch");
     dir

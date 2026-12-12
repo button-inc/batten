@@ -1,5 +1,5 @@
 #MUTANT-SUITE crates/batten/tests/it/policy_presets.rs
-#MUTANT language-unread|s@^\tnot names_shell(path)$@\tfalse@|every_shipped_preset_passes_its_own_suite
+#MUTANT language-unread|s@^\tnot names_shell(path)$@\tfalse@|suite_of::shell_hygiene
 # A shell program says so in its NAME, not only in its first line.
 #
 # A file extension is the portable selector: every tool honours it, before
@@ -44,7 +44,7 @@ shell_interpreters := {"sh", "bash", "dash", "zsh", "ksh"}
 # A first line that declares a shell. Read from the LINES fact, so this decides
 # over files no parser knows — which is the whole reason the fact exists.
 declares_shell(path) if {
-	line := input.tree.lines[path][0]
+	line = input.tree.lines[path][0]
 	startswith(line, "#!")
 	some interpreter in shell_interpreters
 	contains(line, interpreter)

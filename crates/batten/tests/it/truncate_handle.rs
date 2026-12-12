@@ -17,12 +17,6 @@
 //! and no `.append(…)`. A handle held in a variable is refused, because its
 //! access mode is not visible at the call.
 
-/*
-#MUTANT-SUITE crates/batten/tests/it/truncate_handle.rs
-#MUTANT receiver-unread|s@^            if !chain.through_a_write_handle() {$@            if false {@|a_truncation_through_a_variable_is_named
-#MUTANT append-unread|s@^                    "append" => chain.appends = true,$@                    "append" => {}@|a_truncation_through_an_append_chain_is_named
-*/
-
 use crate::common;
 
 use std::path::{Path, PathBuf};
@@ -121,28 +115,58 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
 /// write handle.
 #[test]
 fn every_truncation_goes_through_a_write_handle() {
-    let crates = common::at_root("crates");
-    let mut sources = Vec::new();
-    for entry in std::fs::read_dir(&crates).expect("read crates/") {
-        let src = entry.expect("a crate entry").path().join("src");
-        if src.is_dir() {
-            rust_sources(&src, &mut sources);
-        }
-    }
-    sources.sort();
+    // THE GATE OVER A SYNTHETIC PAIR, THE TREE IN `tree-lints` (CLOUD-2904): a
+    // file truncating through an inline write chain is judged and admitted; a
+    // file truncating through a variable is named by its label. Every crate's
+    // `src` is `truncations_over_the_tree`'s.
+    let chained = "fn f(p: &std::path::Path) -> std::io::Result<()> {\n    \
+                   std::fs::OpenOptions::new().write(true).open(p)?.set_len(0)\n}\n"
+        .to_owned();
+    let (sites, refused) = tally(&[("ok.rs".to_owned(), chained)]);
+    assert_eq!((sites, refused), (1, Vec::new()));
+    let held =
+        "fn f(file: std::fs::File) -> std::io::Result<()> {\n    file.set_len(0)\n}\n".to_owned();
+    let (_, refused) = tally(&[("held.rs".to_owned(), held)]);
+    assert_eq!(refused, ["held.rs:2"]);
+}
+
+/// Truncations judged and every refusal across `sources` (`(label, text)`).
+fn tally(sources: &[(String, String)]) -> (usize, Vec<String>) {
     let mut sites = 0;
     let mut refused = Vec::new();
-    for path in &sources {
-        let source = std::fs::read_to_string(path).expect("read a crate source");
-        let label = path
-            .strip_prefix(&crates)
-            .unwrap_or(path)
-            .display()
-            .to_string();
-        let (count, mut found) = findings(&label, &source);
+    for (label, source) in sources {
+        let (count, mut found) = findings(label, source);
         sites += count;
         refused.append(&mut found);
     }
+    (sites, refused)
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn truncations_over_the_tree() {
+    let crates = common::at_root("crates");
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(&crates).expect("read crates/") {
+        let src = entry.expect("a crate entry").path().join("src");
+        if src.is_dir() {
+            rust_sources(&src, &mut paths);
+        }
+    }
+    paths.sort();
+    let sources: Vec<(String, String)> = paths
+        .iter()
+        .map(|path| {
+            let source = std::fs::read_to_string(path).expect("read a crate source");
+            let label = path
+                .strip_prefix(&crates)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            (label, source)
+        })
+        .collect();
+    let (sites, refused) = tally(&sources);
     assert!(sites > 0, "a gate that found no truncation judged nothing");
     assert!(
         refused.is_empty(),

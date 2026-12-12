@@ -45,200 +45,193 @@
 
 use std::path::PathBuf;
 
-/// What the setup script publishes: how many entries the scratch parent held
-/// *before* it was collected.
-const COLLECTED: &str = "BATTEN_SCRATCH_COLLECTED";
-
-/// What the setup script publishes beside the count: the scratch parents it
-/// covered, `:`-separated, as `pwd -P` paths (CLOUD-1976).
-const ROOTS: &str = "BATTEN_SCRATCH_ROOTS";
-
 /// The scratch parent itself, as the harness resolves it.
 fn parent() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
 }
 
-#[test]
-fn the_collector_ran_for_this_run() {
-    let reading = std::env::var(COLLECTED).unwrap_or_else(|_| {
-        panic!(
-            "{COLLECTED} is unset, so the scratch parent was not collected for this run. \
-             It is published by the `clear-scratch` setup script in `.config/nextest.toml` \
-             through $NEXTEST_ENV. Either the script is gone, or it is no longer wired to \
-             this profile, or it failed before its last statement — and without it the \
-             suite gets ~13.5% slower per accumulated run and no two timing arms are \
-             comparable (CLOUD-1879)."
-        )
-    });
-
-    // ANTI-VACUITY. A variable set to anything would satisfy a presence check, so
-    // the published value must be the shape the script actually writes: a count.
-    // This is what fails if the `$NEXTEST_ENV` line is reduced to a bare marker.
-    //
-    // `trim` BECAUSE A COUNT IS THE CONTRACT AND ITS PADDING IS NOT. BSD `wc -l`
-    // pads to a fixed width where GNU `wc -l` does not, so this read `"       0"`
-    // on macos and `"0"` on the two Linux lanes — one red case out of 5007, on the
-    // one lane whose libc differs. The collector now normalises it, and trimming
-    // here keeps the assertion about the VALUE rather than about which `wc` ran.
-    reading.trim().parse::<u64>().unwrap_or_else(|_| {
-        panic!("{COLLECTED} should be the entry count the collector found, got {reading:?}")
-    });
-
-    // AND THE PARENT THIS RUN WRITES INTO IS ONE IT COVERED (CLOUD-1976). A count
-    // alone passed on the musl lane while the collector took `target/tmp` and the
-    // suite wrote into `target/<triple>/tmp`, which nothing ever collected.
-    //
-    // UNIX ONLY, and the reason is the spelling rather than the property: the
-    // windows lane runs the collector under Git Bash, whose `pwd -P` answers
-    // `/d/a/...` for a parent this process knows as `D:\a\...`, so the two could
-    // never compare equal there however correct the collection was.
-    #[cfg(unix)]
-    {
-        let roots = std::env::var(ROOTS).unwrap_or_default();
-        let parent = parent()
-            .canonicalize()
-            .expect("the scratch parent resolves");
-        assert!(
-            std::env::split_paths(&roots).any(|root| root == parent),
-            "{} is not among the roots the collector covered ({roots:?})",
-            parent.display()
-        );
-    }
-}
-
-/// The committed `clear-scratch` command, exactly as nextest runs it.
-fn collector_command() -> String {
-    let text = std::fs::read_to_string(crate::common::at_root(".config/nextest.toml"))
-        .expect("nextest.toml");
-    let config: toml::Table = text.parse().expect("nextest.toml parses");
-    config["scripts"]["setup"]["clear-scratch"]["command"]
-        .as_str()
-        .expect("clear-scratch declares a command")
-        .to_owned()
-}
-
-/// Run the collector over a fixture target dir holding one sentinel entry, with
-/// a stub `pgrep` first on `PATH` that reports `others` as the live
-/// `cargo-nextest` pids. Returns whether the sentinel survived and the count line
-/// the collector published.
-fn collect_beside(name: &str, others: &str) -> (bool, String) {
-    let (survived, published) = collect_seeded(name, others, &["tmp"]);
-    (survived[0], line_of(&published, COLLECTED))
-}
-
-/// The `KEY=value` line the collector published for `key`, whole.
+/// THIS RUN'S SCRATCH IS ITS OWN, AND HELD FOR ITS LIFE (CLOUD-2789).
 ///
-/// Line-wise since CLOUD-1976, because the collector now publishes a second line
-/// beside the count, and comparing the whole file would couple every case to the
-/// other line's bytes.
-fn line_of(published: &str, key: &str) -> String {
-    published
-        .lines()
-        .find(|line| line.starts_with(&format!("{key}=")))
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
-}
-
-/// The collector, run over a fixture target dir holding one sentinel under each
-/// of `seeds` (paths relative to that target dir). Returns whether each sentinel
-/// survived, in order, and everything the collector published.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject is the shell command nextest runs, so asserting it means running `sh`"
-)]
-fn collect_seeded(name: &str, others: &str, seeds: &[&str]) -> (Vec<bool>, String) {
-    let root = crate::common::scratch(name);
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let stub = bin.join("pgrep");
-    std::fs::write(&stub, format!("#!/bin/sh\nprintf '%s' '{others}'\n")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+/// A case's fixtures live in `<parent>/run-<id>`, and while any case of the run
+/// is alive no other process can take `run-<id>.lock` exclusively, which is the
+/// one thing a reaper must do before removing it. Linux only: `flock(1)` is the
+/// other process asking.
+///
+/// Fails by: the scratch root no longer per run, or the lock not held by a live
+/// case, so another run's reap could take this one's fixtures mid-case.
+///
+/// THE PARENT AS THE RUN RESOLVES IT, never the baked `CARGO_TARGET_TMPDIR`
+/// (CLOUD-2911): a mutation judge hands each run its own fixture root through
+/// the runtime override, so under the judge the baked parent named a directory
+/// this run never used and the case was red in the control run alone.
+#[test]
+fn this_runs_scratch_is_its_own_and_held_while_it_runs() {
+    let own = crate::common::target_tmp();
+    assert_eq!(
+        own.file_name().and_then(|name| name.to_str()),
+        Some(format!("{}{}", crate::common::PROCESS_PREFIX, std::process::id()).as_str()),
+        "{} is not this process's directory",
+        own.display()
+    );
+    let root = own.parent().expect("the run's directory").to_path_buf();
+    let parent = crate::common::scratch_parent();
+    let name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a named run directory")
+        .to_owned();
+    assert!(
+        name.starts_with("run-") && root.parent() == Some(parent.as_path()),
+        "{} is not one run's directory under {}",
+        root.display(),
+        parent.display()
+    );
+    if !cfg!(target_os = "linux") {
+        return;
     }
-    let sentinels: Vec<PathBuf> = seeds
-        .iter()
-        .map(|seed| root.join("target").join(seed).join("sentinel"))
-        .collect();
-    for sentinel in &sentinels {
-        std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
-        std::fs::write(sentinel, "").unwrap();
-    }
-    let published = root.join("nextest-env");
-    let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&crate::common::ambient_path())),
-    )
-    .unwrap();
-    let status = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(collector_command())
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .env("NEXTEST_ENV", &published)
-        .env("PATH", path)
-        .status()
-        .expect("run the collector");
-    assert!(status.success(), "the collector must exit 0");
-    let reading = std::fs::read_to_string(&published).unwrap_or_default();
-    (
-        sentinels.iter().map(|path| path.exists()).collect(),
-        reading,
-    )
+    let lock = parent.join(format!("{name}{}", crate::common::RUN_LOCK));
+    assert!(
+        !free_elsewhere(&lock),
+        "{} is free while this run is alive, so another run's reap would take it",
+        lock.display()
+    );
 }
 
 /// CLOUD-1976. A `--target <triple>` run's scratch parent is
 /// `target/<triple>/tmp`, and the collector used to take `target/tmp` alone, so
 /// the musl lane's parent grew across runs and rode the cache into the next job.
-/// Alone, the collector takes both — and publishes both as covered roots.
-//
-// The declared mutation, in a plain comment because it is shell rather than
-// prose. `.config/nextest.toml` has no `batten mutate` sweep route, so the row is
-// inert under the sweep and its kill was shown by hand (CLOUD-1976):
-// MUTANT collector-skips-triple-roots|s@ "$base"/\*/tmp; do@; do@|a_target_triples_scratch_is_collected_too
+///
+/// SINCE CLOUD-2789 THE REAPER IS THE RUN'S OWN, so the triple's parent is
+/// collected by the triple run's first case, over the parent it writes into:
+/// a run whose lock is free (here, one from before the lock) is taken, and one
+/// whose lock a live case holds is left. No glob of `target/*/tmp` is needed to
+/// reach it, and none reaches a parent another run owns.
+///
+/// Fails by: a triple's finished run left behind, or a live one taken.
 #[test]
 fn a_target_triples_scratch_is_collected_too() {
-    let (survived, published) = collect_seeded(
-        "clear-scratch-triple",
-        "",
-        &["tmp", "x86_64-unknown-linux-musl/tmp"],
-    );
-    assert_eq!(
-        survived,
-        vec![false, false],
-        "a lone run takes the native parent and the triple's alike"
-    );
-    assert_eq!(line_of(&published, COLLECTED), format!("{COLLECTED}=2"));
-    let roots = line_of(&published, ROOTS);
+    let triple = crate::common::scratch("clear-scratch-triple")
+        .join("target")
+        .join("x86_64-unknown-linux-musl")
+        .join("tmp");
+    let finished = triple.join("run-finished").join("sentinel");
+    let live = triple.join("run-live").join("sentinel");
+    for sentinel in [&finished, &live] {
+        std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+        std::fs::write(sentinel, "").unwrap();
+    }
+    let holder = cfg!(target_os = "linux")
+        .then(|| hold_shared(&triple.join(format!("run-live{}", crate::common::RUN_LOCK))));
+    crate::common::reap_finished(&triple, "run-mine");
     assert!(
-        roots.contains("/target/tmp") && roots.contains("/target/x86_64-unknown-linux-musl/tmp"),
-        "both roots are published as covered: {roots}"
+        !finished.exists(),
+        "a triple's finished run was left behind"
     );
+    if let Some(mut holder) = holder {
+        assert!(live.exists(), "a triple's live run was taken");
+        drop(holder.stdin.take());
+        let _ = holder.wait();
+    }
 }
 
-/// CLOUD-1912: `verify` runs several nextest invocations at once, and a later
-/// run's wipe deleted a live case's `current_dir` in an earlier one. With another
-/// run alive the collector must leave the parent alone.
+/// A RUN'S SCRATCH OUTLIVES ANOTHER RUN'S REAP FOR AS LONG AS ITS CASES DO, AND
+/// NOT ONE MOMENT LONGER (CLOUD-2789).
 ///
-/// MUTANT: dropping the `others -eq 0` guard (collect unconditionally) deletes
-/// the sentinel here and this case goes red.
+/// A second process holds `run-other.lock` shared, as a live case of that run
+/// does, and a reap from `run-mine` must leave `run-other` whole; once the
+/// holder exits, the next reap takes the directory and its lock file. The
+/// holder is waited on by its own line and ended by closing its stdin, never by
+/// a clock. Linux only: `flock(1)` is the other process.
+///
+/// Fails by: the reap removing an entry whose lock it did not take (the first
+/// assertion), or never removing a finished run's (the second).
 #[test]
-fn the_collector_defers_while_another_run_is_alive() {
-    let (survived, reading) = collect_beside("clear-scratch-defers", "999999\n");
-    assert!(survived, "a live run's scratch was collected under it");
-    assert_eq!(reading, format!("{COLLECTED}=0"));
+fn a_live_runs_scratch_survives_another_runs_reap() {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let parent = crate::common::scratch("reap-live-run");
+    let sentinel = parent.join("run-other").join("sentinel");
+    std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+    std::fs::write(&sentinel, "").unwrap();
+    let lock = parent.join(format!("run-other{}", crate::common::RUN_LOCK));
+    let mut holder = hold_shared(&lock);
+
+    crate::common::reap_finished(&parent, "run-mine");
+    let alive = sentinel.exists();
+
+    drop(holder.stdin.take());
+    let _ = holder.wait();
+    crate::common::reap_finished(&parent, "run-mine");
+
+    assert!(alive, "a live run's scratch was reaped under it");
+    assert!(
+        !sentinel.exists() && !lock.exists(),
+        "a finished run's scratch and lock were left behind"
+    );
 }
 
-/// ANTI-VACUITY: a collector that never collects passes the case above. Alone,
-/// it must still take the previous run's entries.
+/// An entry with no lock beside it predates the lock or is a stray, and is
+/// reaped; the reaping run's own directory never is.
+///
+/// Fails by: a lockless entry kept forever, which is the CLOUD-1879 growth, or
+/// a run reaping itself.
 #[test]
-fn the_collector_collects_when_it_is_alone() {
-    let (survived, reading) = collect_beside("clear-scratch-alone", "");
-    assert!(
-        !survived,
-        "a lone run left the previous run's scratch behind"
-    );
-    assert_eq!(reading, format!("{COLLECTED}=1"));
+fn a_lockless_entry_is_reaped_and_the_reapers_own_run_is_not() {
+    let parent = crate::common::scratch("reap-lockless");
+    let stray = parent.join("from-before-the-lock").join("sentinel");
+    let own = parent.join("run-mine").join("sentinel");
+    for path in [&stray, &own] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    crate::common::reap_finished(&parent, "run-mine");
+    assert!(!stray.exists(), "a lockless entry was left behind");
+    assert!(own.exists(), "the reaping run took its own scratch");
+}
+
+/// A live run's case, as another process: `flock(1)` holding `lock` shared
+/// until its stdin closes. Returned once it echoes the handshake back, which `cat`
+/// can only do after `flock` took the lock, so a case
+/// waits on that line rather than on a clock.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, and test-only: the live run is a real process holding a real advisory lock"
+)]
+fn hold_shared(lock: &std::path::Path) -> std::process::Child {
+    let mut holder = std::process::Command::new("flock")
+        .arg("-s")
+        .arg(lock)
+        .arg("cat")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the live run's holder");
+    std::io::Write::write_all(holder.stdin.as_mut().expect("piped"), b"held\n")
+        .expect("send the handshake");
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(holder.stdout.take().expect("piped")),
+        &mut line,
+    )
+    .expect("read the holder's line");
+    assert_eq!(line.trim(), "held", "the holder took its lock");
+    holder
+}
+
+/// Whether another process can take `lock` exclusively right now.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, and test-only: the question is whether ANOTHER process can take the lock, so another process asks"
+)]
+fn free_elsewhere(lock: &std::path::Path) -> bool {
+    std::process::Command::new("flock")
+        .args(["-x", "-n"])
+        .arg(lock)
+        .arg("true")
+        .status()
+        .expect("run flock")
+        .success()
 }
 
 /// Every nextest run reports every failure, whichever caller forgot the flag.
@@ -261,6 +254,43 @@ fn the_default_profile_never_fails_fast() {
     );
 }
 
+/// NO PROFILE RETRIES A FAILURE (CLOUD-2789).
+///
+/// A retry passes a case whose result depends on load, timing or another run's
+/// files on its second draw, so the flake is never seen and the gate built on
+/// the suite decides by luck. `default` must say `retries = 0` itself, since
+/// nextest's own default could change under it, and every other profile must
+/// say 0 or inherit `default`'s. The tasks and CI must not raise it either.
+///
+/// Fails by: a profile, `NEXTEST_RETRIES` or a `--retries` flag naming any
+/// retry count above 0.
+#[test]
+fn no_profile_retries_a_failure() {
+    let text = std::fs::read_to_string(crate::common::at_root(".config/nextest.toml"))
+        .expect("nextest.toml");
+    let config: toml::Table = text.parse().expect("nextest.toml parses");
+    let profiles = config["profile"].as_table().expect("a profile table");
+    assert_eq!(
+        profiles["default"].get("retries"),
+        Some(&toml::Value::Integer(0)),
+        "`[profile.default] retries = 0` is stated, not left to nextest's default"
+    );
+    for (name, profile) in profiles {
+        let retries = profile.get("retries");
+        assert!(
+            retries.is_none() || retries == Some(&toml::Value::Integer(0)),
+            "[profile.{name}] retries = {retries:?}"
+        );
+    }
+    for file in ["mise.toml", ".github/workflows/ci.yml"] {
+        let text = std::fs::read_to_string(crate::common::at_root(file)).expect(file);
+        assert!(
+            !text.contains("NEXTEST_RETRIES") && !text.contains("--retries"),
+            "{file} raises nextest's retry count"
+        );
+    }
+}
+
 #[test]
 fn the_parent_survives_its_own_collection() {
     // The collector removes the parent and recreates it. Recreating is not
@@ -273,5 +303,256 @@ fn the_parent_survives_its_own_collection() {
         parent.is_dir(),
         "the scratch parent {} must exist after collection — `common::scratch` joins onto it",
         parent.display()
+    );
+}
+
+/// EVERY FIXTURE UNDER `target/` IS IN ITS RUN'S OWN SCRATCH (CLOUD-2789).
+///
+/// A run's scratch is safe from every other run only because it lives in
+/// `run-<id>` under a lock its live cases hold (`common::target_tmp`). A case
+/// that joined onto `CARGO_TARGET_TMPDIR` itself would write beside every run,
+/// where no lock guards it and a reaper takes it as a stray mid-case: the
+/// flake this design removed, regrown one call site at a time. So the variable
+/// is read in exactly two places: the door, and the case asserting the parent.
+///
+/// Fails by: any other source naming the variable as a string literal, the
+/// spelling `env!`, `var` and `var_os` all need.
+#[test]
+fn only_the_door_reads_the_target_tmpdir() {
+    let allowed = ["tests/it/common/mod.rs", "tests/it/scratch_hygiene.rs"];
+    let readers: Vec<String> = crate::common::rust_sources()
+        .into_iter()
+        .filter(|path| !allowed.iter().any(|door| path.ends_with(door)))
+        .filter(|path| {
+            std::fs::read_to_string(path).is_ok_and(|text| reads_the_target_tmpdir(&text))
+        })
+        .map(|path| path.display().to_string())
+        .collect();
+    assert!(
+        readers.is_empty(),
+        "these read CARGO_TARGET_TMPDIR around `common::target_tmp`, so their \
+         fixtures sit outside any run's lock: {readers:?}"
+    );
+}
+
+/// Whether `source` reads cargo's target tmpdir variable: names it quoted.
+fn reads_the_target_tmpdir(source: &str) -> bool {
+    source.contains(concat!("\"CARGO_TARGET_", "TMPDIR\""))
+}
+
+/// The reader the gate above stands on: a quoted read is caught in each
+/// spelling, and prose naming the variable in backticks is not.
+///
+/// Fails by: the reader matching nothing (every gate above passes vacuously)
+/// or matching prose (every doc mention becomes a finding).
+#[test]
+fn the_tmpdir_reader_tells_a_read_from_a_mention() {
+    for read in [
+        concat!("env!(\"CARGO_TARGET_", "TMPDIR\")"),
+        concat!("std::env::var(\"CARGO_TARGET_", "TMPDIR\")"),
+        concat!("std::env::var_os(\"CARGO_TARGET_", "TMPDIR\")"),
+    ] {
+        assert!(reads_the_target_tmpdir(read), "{read}");
+    }
+    assert!(!reads_the_target_tmpdir(
+        "/// cargo's `CARGO_TARGET_TMPDIR` is integration-only"
+    ));
+}
+
+/// THE SUITE'S TMPDIR IS THIS RUN'S, AND HELD (CLOUD-2334): children get
+/// `TMPDIR` = `common::outside_tmp()`, reaped by the same lock scheme as the
+/// scratch root, so no setup script is needed to collect it.
+///
+/// Fails by: the root moving out from under the lock, or the lock not held.
+#[test]
+fn the_suite_tmpdir_is_this_runs_and_held() {
+    let root = crate::common::outside_tmp();
+    let parent = root.parent().expect("a parent");
+    assert_eq!(
+        parent.file_name().and_then(|n| n.to_str()),
+        Some(crate::common::SUITE_TMP)
+    );
+    let lock = parent.join(format!(
+        "{}.lock",
+        root.file_name().and_then(|n| n.to_str()).expect("a name")
+    ));
+    assert!(lock.is_file(), "the run's lock exists");
+    assert!(!free_elsewhere(&lock), "the run holds its lock");
+}
+
+/// No setup script: collection is the lock scheme's, and a script is shell.
+#[test]
+fn nextest_declares_no_setup_script() {
+    let config = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.config/nextest.toml"),
+    )
+    .expect("read nextest config");
+    assert!(
+        !config.contains("[scripts.setup"),
+        "a setup script is declared"
+    );
+}
+
+/// A CHILD'S `TMPDIR` IS THIS RUN'S ROOT (CLOUD-2334): the setup script used to
+/// publish it to every case process; now `common::batten_as` sets it on each
+/// child's own environment, so the engine a case spawns writes its temp files
+/// under the run's held root and nowhere the reap does not reach.
+///
+/// Fails by: `batten_as` no longer setting `TMPDIR`, or setting it to a path
+/// other than `common::outside_tmp()`.
+#[test]
+fn a_childs_tmpdir_is_this_runs_root() {
+    let out = crate::common::batten()
+        .args(["step", "env", "--", "TMPDIR"])
+        .current_dir(crate::common::outside_tmp())
+        .output()
+        .expect("run the child");
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        printed.contains(&*crate::common::outside_tmp().to_string_lossy()),
+        "the child's TMPDIR is the run's root: {printed:?}, stderr {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The variable naming the lock [`a_reaped_wait_holds`]'s child waits on.
+const REAPED_LOCK: &str = "BATTEN_REAPED_LOCK";
+
+/// A WAIT WHOSE LOCK IS REAPED UNDER ITS HELPER REOPENS AND HOLDS (CLOUD-2334).
+///
+/// A case waits on a run lock through a helper that opens the lock's path
+/// itself. A sibling run's reaper that took the lock first, removed the run and
+/// unlinked the file left the helper nothing to open: it exited 2 and
+/// `held_run` panicked, one lap in N (`test:skill-contract`, 4d23097fa). This
+/// case holds the helper at stop point `W1`, after it was spawned and before
+/// it opens the path, unlinks the lock and releases it there, then lets the
+/// helper go.
+///
+/// Fails by: `hold_linked` treating the helper's failure as final, so the
+/// child panics instead of reopening and holding the fresh lock.
+#[cfg(unix)]
+#[test]
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, test-only: the waiter must be another process, whose helper inherits the stop point from its environment, and a FIFO is made by `mkfifo`, which no door in `common` makes"
+)]
+fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
+    use batten_facts::lock_wait::{Mode, try_acquire};
+    use batten_facts::stop::{GO, REPORT, STOP};
+    use std::io::Write as _;
+    let dir = crate::common::outside_tmp().join("reaped-wait");
+    std::fs::remove_dir_all(&dir).unwrap_or_default();
+    std::fs::create_dir_all(&dir).expect("the case's directory");
+    let lock = dir.join("run.lock");
+    let (report, go) = (dir.join("report"), dir.join("go"));
+    for fifo in [&report, &go] {
+        let made = std::process::Command::new("mkfifo")
+            .arg(fifo)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "mkfifo {}", fifo.display());
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock)
+        .expect("open the lock");
+    let reaper = try_acquire(file, Mode::Exclusive)
+        .expect("take the lock")
+        .expect("no one else holds it");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        .args([
+            "scratch_hygiene::a_reaped_wait_holds",
+            "--exact",
+            "--ignored",
+            "--quiet",
+            "--test-threads=1",
+        ])
+        .env(REAPED_LOCK, &lock)
+        .env(STOP, "W1")
+        .env(REPORT, &report)
+        .env(GO, &go)
+        .spawn()
+        .expect("start the waiter");
+    let held_at = std::fs::read_to_string(&report).expect("the helper reports at W1");
+    assert!(!held_at.trim().is_empty(), "the helper named its pid");
+    std::fs::remove_file(&lock).expect("the reaper unlinks the lock");
+    drop(reaper);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&go)
+        .and_then(|mut fifo| fifo.write_all(b"g"))
+        .expect("release the helper");
+    let status = child.wait().expect("the waiter ends");
+    assert!(status.success(), "the waiter reopened and held the lock");
+}
+
+/// The waiting half of [`a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds`],
+/// run as its own process.
+#[cfg(unix)]
+#[test]
+#[ignore = "run by a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds"]
+fn a_reaped_wait_holds() {
+    let lock = std::path::PathBuf::from(std::env::var_os(REAPED_LOCK).expect("the lock"));
+    let _installs = crate::common::outside_tmp();
+    let held = crate::common::hold_linked(&lock, batten_facts::lock_wait::Mode::Shared, true)
+        .expect("the wait ends")
+        .expect("a waiting hold answers once it holds");
+    drop(held);
+}
+
+/// THIS PROCESS NEVER RESOLVES THE USER'S REAL DATA HOME (CLOUD-3043): a
+/// library call in a test process resolved the default
+/// `<home>/.local/share/batten` and left a `<fixture>-<pid>-<hash>` state dir
+/// there per run, 962 of them, and any walk of that directory paid for all of
+/// them. Under nextest, with no data home named in the environment, the data
+/// directory is the run's `<temp>/batten-suite/run-<id>/data-home`.
+///
+/// Fails by: `contained_data_dir` answering nothing under nextest, so the
+/// process falls back to the user's home.
+#[test]
+fn this_process_never_resolves_the_real_data_home() {
+    // NO SILENT EXIT (`silent_skip`): a data home the environment names
+    // explicitly is the one it chose, and any other must be the run's own.
+    assert!(
+        std::env::var_os("NEXTEST_RUN_ID").is_some(),
+        "the suite runs under nextest, which gives each test process its own data home"
+    );
+    let resolved = batten::state::data_dir().expect("a data directory");
+    let suite = std::env::temp_dir().join(crate::common::SUITE_TMP);
+    let named = crate::common::named_data_homes();
+    assert!(
+        resolved.starts_with(&suite) || named.iter().any(|home| resolved.starts_with(home)),
+        "the data home is the run's or the one named, never the user's: {}",
+        resolved.display()
+    );
+}
+
+/// Fails by: a test process's fixtures kept until the NEXT run starts, which
+/// held 9.1 G in one lap (CLOUD-3018); or a live process's directory reaped.
+#[test]
+fn an_exited_processs_scratch_is_reaped_and_a_live_ones_is_not() {
+    let run = crate::common::target_tmp().join("reap-exited");
+    let prefix = crate::common::PROCESS_PREFIX;
+    // A pid no process holds: above the kernel's pid ceiling.
+    let gone = run.join(format!("{prefix}4194305"));
+    let live = run.join(format!("{prefix}{}", std::process::id()));
+    let other = run.join("not-a-process");
+    let failed = run.join(format!("{prefix}4194306"));
+    for dir in [&gone, &live, &other, &failed] {
+        std::fs::create_dir_all(dir).expect("a scratch entry");
+    }
+    std::fs::write(failed.join(crate::common::FAILED_MARK), "").expect("the failure mark");
+    crate::common::reap_exited(&run);
+    assert!(
+        failed.exists(),
+        "an exited process whose case failed keeps its scratch"
+    );
+    assert!(!gone.exists(), "an exited process's scratch is reaped");
+    assert!(live.exists(), "a live process's scratch is kept");
+    assert!(
+        other.exists(),
+        "an entry that names no process is left alone"
     );
 }

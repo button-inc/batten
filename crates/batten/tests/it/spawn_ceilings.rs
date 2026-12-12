@@ -55,7 +55,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, run_with_stdin, stderr};
+use common::{Fixture, stderr};
 
 /// This repository's own rows, as committed — never a fixture rewriting them.
 ///
@@ -63,7 +63,7 @@ use common::{Fixture, run_with_stdin, stderr};
 /// reason: a suite asserting a hand-written copy of the row would pass over a
 /// config that says something else.
 fn repo(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(include_str!("../../../../batten.toml"));
+    let staged = Fixture::new(name).config(&common::committed_config());
     let modules = staged.path().join("policy");
     std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
     let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -110,13 +110,9 @@ fn payload(tool: &str, prompt: &str) -> String {
 }
 
 fn verdict(repo: &Path, tool: &str, prompt: &str) -> Option<i32> {
-    run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(tool, prompt),
-    )
-    .status
-    .code()
+    let _ = repo;
+    // IN-PROCESS (CLOUD-2904): the committed rows and modules' own decision.
+    common::decided_exit(&payload(tool, prompt)).0
 }
 
 /// THE RETIREMENT, PINNED: a prompt naming many tracked paths is not refused
@@ -144,22 +140,18 @@ fn naming_many_tracked_paths_is_not_refused() {
 /// with its own arithmetic.
 #[test]
 fn an_oversize_prompt_is_refused() {
-    let repo = repo("row6-budget");
-    tracked(&repo, &["a.txt"]);
+    // IN-PROCESS (CLOUD-2904): the ceiling reads the prompt alone, so no
+    // tracked tree is staged.
+    let repo = PathBuf::new();
 
     // 6100 characters over four is 1525, past the declared 1500.
     let over = "x".repeat(6100);
-    let refusal = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "exit-code"],
-        &payload("Agent", &over),
-    );
+    let (code, text) = common::decided_exit(&payload("Agent", &over));
     assert_eq!(
-        refusal.status.code(),
+        code,
         Some(2),
         "a prompt past the declared token ceiling is refused"
     );
-    let text = stderr(&refusal);
     assert!(
         text.contains("prompt measure wrong"),
         "and the row that refused is the budget row, not the manifest one: {text}"
@@ -180,8 +172,9 @@ fn an_oversize_prompt_is_refused() {
 /// pass every case above.
 #[test]
 fn only_a_spawn_is_judged() {
-    let repo = repo("row6-selectors");
-    tracked(&repo, &["a.txt", "b.txt", "c.txt", "d.txt"]);
+    // IN PROCESS (CLOUD-2904): the committed rows and modules decide; no
+    // fixture repository, as `verdict` already takes none.
+    let repo = PathBuf::new();
     // Past the token ceiling, the one spawn row left.
     let over = "x".repeat(6100);
     // ASSERTED BY THE ROWS THAT MUST STAY SILENT, not by the exit code. A tool
@@ -197,12 +190,7 @@ fn only_a_spawn_is_judged() {
         "mcp__Linear__save_issue",
         "mcp__Linear__list_issues",
     ] {
-        let output = run_with_stdin(
-            &repo,
-            &["adjudicate", "--harness", "exit-code"],
-            &payload(tool, &over),
-        );
-        let text = stderr(&output);
+        let (_, text) = common::decided_exit(&payload(tool, &over));
         assert!(
             !text.contains("prompt measure wrong"),
             "this call commits no fresh context window, so the spawn ceiling owes it \
@@ -217,13 +205,11 @@ fn only_a_spawn_is_judged() {
         "whatever prefix the host minted, this is the spawning verb"
     );
     // An absent projection is could-not-look, which allows.
-    let no_prompt = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "exit-code"],
+    let no_prompt = common::decided_exit(
         r#"{"hook_event_name":"PreToolUse","tool_name":"Agent","tool_input":{"subagent_type":"Explore"}}"#,
     );
     assert_eq!(
-        no_prompt.status.code(),
+        no_prompt.0,
         Some(0),
         "a spawn carrying no prompt is nothing this can measure"
     );
@@ -233,14 +219,80 @@ fn only_a_spawn_is_judged() {
 /// checkout has one implementer, so a worktree spawn, the host's worktree tool
 /// and an implementing agent type are refused, and a read-only search is not.
 fn spawn(repo: &Path, tool: &str, input: &serde_json::Value) -> (Option<i32>, String) {
+    spawn_on(repo, tool, input, true)
+}
+
+/// [`spawn`] on a stated host (CLOUD-2709): a Claude Code cloud session when
+/// `cloud`, a developer's machine otherwise, each by the harness's own signal.
+fn spawn_on(
+    repo: &Path,
+    tool: &str,
+    input: &serde_json::Value,
+    cloud: bool,
+) -> (Option<i32>, String) {
     let payload = serde_json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": input,
     })
     .to_string();
-    let output = run_with_stdin(repo, &["adjudicate", "--harness", "exit-code"], &payload);
-    (output.status.code(), stderr(&output))
+    let mut invocation = common::batten();
+    if cloud {
+        invocation.env("CLAUDE_CODE_REMOTE", "true");
+    }
+    let output = common::stdin_run(
+        &mut invocation,
+        repo,
+        &["adjudicate", "--harness", "claude-code"],
+        &payload,
+    );
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        stderr(&output)
+    );
+    let refused = said.contains("\"permissionDecision\":\"deny\"");
+    (Some(if refused { 2 } else { 0 }), said)
+}
+
+/// A worktree on a developer's machine is the practice, by every route.
+#[test]
+fn a_worktree_on_a_machine_is_allowed() {
+    let repo = repo("spawn-place-machine");
+    for (tool, input) in [
+        (
+            "Agent",
+            serde_json::json!({"subagent_type": "Explore", "isolation": "worktree", "prompt": "x"}),
+        ),
+        ("EnterWorktree", serde_json::json!({})),
+        (
+            "Bash",
+            serde_json::json!({"command": "git worktree add ../wt"}),
+        ),
+    ] {
+        let (code, text) = spawn_on(&repo, tool, &input, false);
+        assert_eq!(code, Some(0), "{tool}: {text}");
+    }
+}
+
+/// CLOUD-2709: `git worktree add` through the shell is the route the first two
+/// arms left open, measured on PR #1276.
+#[test]
+fn a_shell_worktree_add_is_refused() {
+    let repo = repo("spawn-place-shell-add");
+    let (code, text) = spawn(
+        &repo,
+        "Bash",
+        &serde_json::json!({"command": "git -C . worktree add ../wt"}),
+    );
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("spawn place wrong"), "{text}");
+    let (listed, text) = spawn(
+        &repo,
+        "Bash",
+        &serde_json::json!({"command": "git worktree list"}),
+    );
+    assert_eq!(listed, Some(0), "{text}");
 }
 
 #[test]
@@ -323,8 +375,8 @@ fn every_committed_host_tool_row_names_a_live_tool() {
         "WebSearch",
         "Write",
     ];
-    let config: toml::Value = toml::from_str(include_str!("../../../../batten.toml"))
-        .expect("the committed config parses");
+    let config: toml::Value =
+        toml::from_str(&common::committed_config()).expect("the committed config parses");
     let rules = config["rule"]
         .as_array()
         .expect("the committed config has rules");
@@ -356,9 +408,9 @@ fn the_refusal_carries_no_prompt_bytes() {
     tracked(&repo, &["a.txt", "b.txt", "c.txt", "d.txt"]);
     let secret = "hunter2-do-not-echo-me";
     // Refused by the token ceiling, the spawn row that remains.
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &payload("Agent", &format!("{} remember {secret}", "x".repeat(6100))),
     );
     let rendered = format!(

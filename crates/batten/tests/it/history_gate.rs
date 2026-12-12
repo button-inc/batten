@@ -20,13 +20,40 @@ use common::{Fixture, git_in, run_with_stdin, stderr, without_session_handlers};
 const ROW: &str = "tool select other";
 const ROW_LINE: &str = "id = \"tool select other\"";
 
+/// The cases' fixture: a minimal authority holding [`ROW`] alone (CLOUD-2904).
+///
+/// The committed config grades the history gate with no `native` row, so the
+/// gate runs at its default `deny` there and here alike; what only the whole
+/// config can show — that no committed row switches it off — is
+/// [`history_census_the_committed_config_gates_an_unread_row_edit`]'s, run by
+/// the `shape-census` step.
+fn fixture(name: &str) -> PathBuf {
+    common::adjudicable_with(name, &format!("{}\n{OTHER_ROW}", common::SUBSTITUTION_ROW))
+}
+
+/// The second row the shared-commit cases sweep beside [`ROW`]. They test how
+/// `policy explain --history` prints a commit over two rows, which any second
+/// row exercises; a plain one keeps the committed module it would need out.
+const OTHER_ROW: &str = "[[rule]]\n\
+                         id = \"path write unsafe\"\n\
+                         kind = \"forbid\"\n\
+                         glob = \"src/**\"\n\
+                         pattern = \"never\"\n\
+                         scope = \"tree\"\n\
+                         severity = \"deny\"\n\
+                         no_fix_reason = \"a fixture row\"\n";
+
 /// A fixture whose `HEAD` carries the committed authority AND its policy
 /// modules: without the modules the config does not load, and the landed floor
 /// admits any edit of the authority — which would pass every case vacuously.
-fn fixture(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(&without_session_handlers(include_str!(
-        "../../../../batten.toml"
-    )));
+fn committed_fixture(name: &str) -> PathBuf {
+    // Plus the retired substitution row (CLOUD-2698), the row every case edits.
+    let config = format!(
+        "{}{}",
+        without_session_handlers(&common::committed_config()),
+        common::SUBSTITUTION_ROW
+    );
+    let staged = Fixture::new(name).config(&config);
     let modules = staged.path().join("policy");
     std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
     let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy");
@@ -48,7 +75,7 @@ fn fixture(name: &str) -> PathBuf {
 fn edit(repo: &Path, session: &str, old: &str, new: &str) -> String {
     let payload = serde_json::json!({
         "hook_event_name": "PreToolUse",
-        "session_id": session,
+        "session_id": common::session_id(session),
         "tool_name": "Edit",
         "tool_input": {
             "file_path": repo.join("batten.toml").display().to_string(),
@@ -58,11 +85,7 @@ fn edit(repo: &Path, session: &str, old: &str, new: &str) -> String {
     });
     // Claude Code's adapter, whose tool vocabulary names `Edit` as a write; the
     // refusal travels in its decision document on stdout.
-    let run = run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload.to_string(),
-    );
+    let run = common::adjudicate_output(repo, &["--harness", "claude-code"], &payload.to_string());
     format!("{}{}", common::stdout(&run), stderr(&run))
 }
 
@@ -75,16 +98,12 @@ fn edit_row(repo: &Path, session: &str) -> String {
 fn read_history(repo: &Path, session: &str) {
     let payload = serde_json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": session,
+        "session_id": common::session_id(session),
         "tool_name": "Bash",
         "tool_input": { "command": format!("batten policy explain '{ROW}' --history") },
         "tool_response": { "stdout": "the history", "stderr": "", "interrupted": false },
     });
-    let _ = run_with_stdin(
-        repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &payload.to_string(),
-    );
+    let _ = common::adjudicate_output(repo, &["--harness", "claude-code"], &payload.to_string());
 }
 
 fn refused(line: &str) -> bool {
@@ -167,6 +186,50 @@ fn an_edit_to_a_rule_row_without_its_history_read_is_refused() {
     assert!(!refused(&line), "the same edit after the read: {line}");
 }
 
+/// THE WHOLE-CONFIG HALF (CLOUD-2904): the committed authority, with every
+/// row and module, still refuses an unread row's edit and admits it after the
+/// read — the property the minimal [`fixture`] cannot see, since only a
+/// committed row could grade the gate off. Ignored in the suite and run by the
+/// `shape-census` step, because a whole-config load cannot meet the trophy.
+#[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn history_census_the_committed_config_gates_an_unread_row_edit() {
+    let repo = committed_fixture("history-census");
+    let line = edit_row(&repo, "s1");
+    assert!(
+        refused(&line),
+        "the committed authority refuses an unread row: {line}"
+    );
+    read_history(&repo, "s1");
+    let line = edit_row(&repo, "s1");
+    assert!(!refused(&line), "and admits it after the read: {line}");
+}
+
+/// Fails by: a `PostToolUse` that carries no result minting the read, as if
+/// the call had answered (CLOUD-2789).
+#[test]
+fn a_history_read_with_no_result_does_not_admit() {
+    let repo = fixture("history-no-result");
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": common::session_id("s1"),
+        "tool_name": "Bash",
+        "tool_input": { "command": format!("batten policy explain '{ROW}' --history") },
+    });
+    let _ = common::adjudicate_output(&repo, &["--harness", "claude-code"], &payload.to_string());
+    let line = edit_row(&repo, "s1");
+    assert!(
+        refused(&line),
+        "a read that never answered admits nothing: {line}"
+    );
+    read_history(&repo, "s1");
+    let line = edit_row(&repo, "s1");
+    assert!(
+        !refused(&line),
+        "the same read with its result admits: {line}"
+    );
+}
+
 #[test]
 fn another_contexts_receipt_does_not_admit() {
     let repo = fixture("history-other-context");
@@ -201,28 +264,20 @@ fn a_compaction_drops_the_history_receipt() {
     assert!(!refused(&edit_row(&repo, "s1")), "read, so admitted");
     let start = serde_json::json!({
         "hook_event_name": "SessionStart",
-        "session_id": "s1",
+        "session_id": common::session_id("s1"),
         "source": "compact",
     });
-    let _ = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &start.to_string(),
-    );
+    let _ = common::adjudicate_output(&repo, &["--harness", "claude-code"], &start.to_string());
     let line = edit_row(&repo, "s1");
     assert!(refused(&line), "what was read left the window: {line}");
     // RESUME KEEPS IT: the window carried over.
     read_history(&repo, "s1");
     let resume = serde_json::json!({
         "hook_event_name": "SessionStart",
-        "session_id": "s1",
+        "session_id": common::session_id("s1"),
         "source": "resume",
     });
-    let _ = run_with_stdin(
-        &repo,
-        &["adjudicate", "--harness", "claude-code"],
-        &resume.to_string(),
-    );
+    let _ = common::adjudicate_output(&repo, &["--harness", "claude-code"], &resume.to_string());
     assert!(!refused(&edit_row(&repo, "s1")), "a resume keeps the read");
 }
 

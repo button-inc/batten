@@ -675,7 +675,8 @@ reason = "unreachable"
 /// returns `"excluded-base"`.
 #[test]
 fn a_keyed_row_excluded_by_its_modifier_does_not_supply_the_base() {
-    let dir = std::env::temp_dir().join(format!("batten-keyed-base-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-keyed-base-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch");
     // TWO keyed rows over one command, declaration order significant. The first
@@ -709,19 +710,33 @@ reason = "publishing needs a key"
 "#,
     )
     .expect("write config");
-    let resolved = batten::resolve::resolve(&dir, &batten::resolve::Overrides::default())
-        .expect("the config resolves");
-    let policy =
-        batten::hook::Policy::from_resolved(&resolved, batten::hook::Harness::ExitCode, &dir, None)
-            .expect("the policy assembles");
+    let resolved =
+        batten::loader::resolve::resolve(&dir, &batten::loader::resolve::Overrides::default())
+            .expect("the config resolves");
+    let policy = batten::hook::Policy::from_resolved(
+        &resolved,
+        batten::config_model::Harness::ExitCode,
+        &dir,
+        None,
+        &|server| {
+            resolved
+                .mcp
+                .as_ref()
+                .is_some_and(|mcp| batten::mcp::answers(mcp, &dir, server))
+        },
+    )
+    .expect("the policy assembles");
 
     let payload = serde_json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "gh pr create"},
     });
-    let call = batten::hook::decode(batten::hook::Harness::ClaudeCode, &payload.to_string())
-        .expect("the payload decodes");
+    let call = batten::hook::decode(
+        batten::config_model::Harness::ClaudeCode,
+        &payload.to_string(),
+    )
+    .expect("the payload decodes");
 
     assert_eq!(
         policy.key_base_for(&call),
@@ -738,8 +753,11 @@ reason = "publishing needs a key"
         "tool_name": "Bash",
         "tool_input": {"command": "gh pr create", "state": "In Review"},
     });
-    let named = batten::hook::decode(batten::hook::Harness::ClaudeCode, &named.to_string())
-        .expect("the payload decodes");
+    let named = batten::hook::decode(
+        batten::config_model::Harness::ClaudeCode,
+        &named.to_string(),
+    )
+    .expect("the payload decodes");
     assert_eq!(
         policy.key_base_for(&named),
         Some("excluded-base"),

@@ -13,9 +13,33 @@
 //!
 //! No test target compiles this file; what it writes is judged where it is
 //! read, by `o200k`'s parity case against tiktoken itself.
-//MUTANT-SUITE crates/batten/src/o200k.rs
+//!
+//! It STAMPS THE BUILD'S IDENTITY (CLOUD-2903) as `BATTEN_BUILD_VERSION`, the
+//! one value `config::VERSION` reads: the package version for the release
+//! build `BATTEN_RELEASE_TAG` marks, a dev pre-release for every other build
+//! (`src/build_identity.rs` decides; this script only gathers the facts).
+//!
+//! It also REFUSES TO BUILD a crate carrying a hand-written Rust mutation
+//! marker or a second cargo-mutants argv ([`mutation_markers`], CLOUD-2253):
+//! the Rust tier is cargo-mutants' alone, and a build is the one step nothing
+//! skips.
 
+use std::collections::BTreeMap;
 use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+#[path = "src/mutation_markers.rs"]
+mod mutation_markers;
+
+// `pub` for the library, which declares the same file as `pub mod
+// build_identity` so an integration case can render an identity; here it is
+// a private module, where that visibility reaches nothing.
+#[expect(
+    unreachable_pub,
+    reason = "the library exports these items; only this script's private copy cannot reach them (CLOUD-2903)"
+)]
+#[path = "src/build_identity.rs"]
+mod identity;
 
 /// The two special tokens: never produced by ordinary encoding, so never in
 /// the merge table.
@@ -25,7 +49,48 @@ type Built = Result<(), Box<dyn std::error::Error>>;
 
 fn main() -> Built {
     println!("cargo:rerun-if-changed=build.rs");
-    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").ok_or("cargo sets OUT_DIR")?);
+    // TEST BINARIES LINK NON-PIE ON linux-gnu (CLOUD-2904): a PIE `it` makes the
+    // loader apply ~300k relocations before main, ~3 ms on every per-case
+    // process. Objects stay PIC, so proc-macros and shipped musl/macOS builds are
+    // untouched; only the test link changes.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+    {
+        println!("cargo:rustc-link-arg-tests=-no-pie");
+        // `-tests` never reaches the LIB's unit-test binary, which stayed PIE
+        // (CLOUD-3122). Packed relative relocations keep every target PIE and
+        // shrink the loader's relocation pass to a bitmap walk.
+        println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
+        // EVERY DEV-PROFILE TARGET LINKS NON-PIE, the lib's unit-test binary
+        // included (CLOUD-2904). RELR still makes the loader write every
+        // relative relocation, faulting in 3.8 MB of `.data.rel.ro`: a third
+        // of a trivial lib case's instructions. `PROFILE` is `release` for
+        // every profile inheriting it, `dist` included, so no shipped artifact
+        // loses PIE or its ASLR.
+        if std::env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-link-arg=-no-pie");
+        }
+    }
+    let manifest = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").ok_or("cargo sets CARGO_MANIFEST_DIR")?,
+    );
+    // BEFORE the tables' early return below: a rerun that returned there first
+    // would leave `env!("BATTEN_BUILD_VERSION")` unset.
+    stamp_identity(&manifest)?;
+    refuse_hand_rolled_mutation(&manifest)?;
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("cargo sets OUT_DIR")?);
+    committed_patterns(&manifest, &out)?;
+    compiler_digest(&manifest, &out)?;
+    // THE TABLES ARE BUILT ONCE PER `OUT_DIR`, which cargo keys on this package
+    // and its dependencies: the scan above reruns this script on every source
+    // edit, and rebuilding a 200k-entry table each time would put seconds on
+    // every build for bytes that cannot have changed.
+    if ["o200k.bin", "o200k_dfa.bin", "o200k_pattern.rs"]
+        .iter()
+        .all(|file| out.join(file).is_file())
+    {
+        return Ok(());
+    }
     let bpe = tiktoken_rs::o200k_base()?;
     let mut entries: Vec<(Vec<u8>, u32)> = (0..=200_018_u32)
         .filter(|rank| !SPECIAL_RANKS.contains(rank))
@@ -75,5 +140,322 @@ fn main() -> Built {
         "/// `o200k_base`'s pre-tokenizer, copied from tiktoken-rs at build time.\npub const PATTERN: &str = {:?};",
         tiktoken_rs::O200K_BASE_PAT_STR
     )?;
+    Ok(())
+}
+
+/// Emit `BATTEN_BUILD_VERSION`, and the rerun triggers that keep it current.
+///
+/// The marked release build runs no git at all. Any other build gathers HEAD's
+/// branch, committer second and source digest; where git answers nothing the
+/// identity is `<next>-dev.unknown`, so no build fails for want of git, and a
+/// tracked input that will not read drops only the digest, with one warning.
+fn stamp_identity(manifest: &Path) -> Built {
+    for name in [
+        identity::RELEASE_MARKER,
+        identity::BUILD_PR,
+        identity::BUILD_COMMITTED,
+        identity::BUILD_LINE,
+        identity::BUILD_SOURCE_TRACKED,
+        "GITHUB_REF",
+    ] {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let mut facts = identity::Facts {
+        package: std::env::var("CARGO_PKG_VERSION")?,
+        marker: std::env::var(identity::RELEASE_MARKER)
+            .ok()
+            .filter(|marker| !marker.is_empty()),
+        line: None,
+        committed: None,
+        digest: None,
+    };
+    if facts.marker.is_none()
+        && let Some(repo) = open_repository(manifest)
+        && let Some(top) = repo.workdir().map(Path::to_path_buf)
+    {
+        watch(&repo, &top);
+        let branch = repo
+            .head_name()
+            .ok()
+            .flatten()
+            .map(|name| name.shorten().to_string());
+        facts.line = Some(identity::line(
+            std::env::var(identity::BUILD_PR).ok().as_deref(),
+            std::env::var("GITHUB_REF").ok().as_deref(),
+            branch.as_deref(),
+        )?);
+        facts.committed = repo
+            .head_commit()
+            .ok()
+            .and_then(|commit| commit.time().ok())
+            .and_then(|time| u64::try_from(time.seconds).ok());
+        facts.digest = digest(&repo, &top);
+    } else if facts.marker.is_none()
+        && let Some(committed) = std::env::var(identity::BUILD_COMMITTED)
+            .ok()
+            .and_then(|committed| committed.parse().ok())
+    {
+        // A SOURCE BUILD WITH NO GIT (nix, CLOUD-2903): the builder names the
+        // commit second and the line, and a builder whose source IS the tracked
+        // tree lets the digest be folded from the directory. So a flake build
+        // reports `<next>-dev.nix.<ts>+<digest>`, honest about being a source
+        // build and naming its tree, rather than `dev.unknown`.
+        facts.committed = Some(committed);
+        facts.line = Some(identity::line(
+            std::env::var(identity::BUILD_PR).ok().as_deref(),
+            None,
+            std::env::var(identity::BUILD_LINE).ok().as_deref(),
+        )?);
+        if std::env::var(identity::BUILD_SOURCE_TRACKED).is_ok_and(|tracked| tracked == "1") {
+            facts.digest = manifest
+                .parent()
+                .and_then(Path::parent)
+                .and_then(digest_of_directory);
+        }
+    }
+    println!(
+        "cargo:rustc-env=BATTEN_BUILD_VERSION={}",
+        identity::identity(&facts)?
+    );
+    // THE HOST TRIPLE (CLOUD-2973): scopes a step record's run, never a key
+    // (CLOUD-3044, C10).
+    println!(
+        "cargo:rustc-env=BATTEN_HOST_TRIPLE={}",
+        std::env::var("TARGET").unwrap_or_default()
+    );
+    Ok(())
+}
+
+/// Watch every input the identity reads, ONLY WHERE IT EXISTS: cargo reads a
+/// missing `rerun-if-changed` path as stale on every build. HEAD's ref file is
+/// never named (it is missing exactly when the ref is packed): `refs/heads` is
+/// watched as a directory, which cargo scans recursively, so a commit on any
+/// branch is seen, and a detached commit rewrites `HEAD`.
+fn watch(repo: &gix::Repository, top: &Path) {
+    let mut watched: Vec<PathBuf> = ["crates", "Cargo.toml", "Cargo.lock"]
+        .iter()
+        .map(|path| top.join(path))
+        .collect();
+    // Where `git rev-parse --git-path` puts each: a worktree's own HEAD and
+    // index live in its git dir, the refs in the common dir it shares.
+    watched.extend(["HEAD", "index"].map(|path| repo.git_dir().join(path)));
+    watched
+        .extend(["packed-refs", "refs/heads", "reftable"].map(|path| repo.common_dir().join(path)));
+    for path in watched.iter().filter(|path| path.exists()) {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+}
+
+/// The first [`identity::DIGEST_HEX`] hex of the source digest over the
+/// INDEX's engine inputs, as `engine stamp` computes it: tracked membership,
+/// the bytes on disk. `None` when git answers nothing, there is no input, or a
+/// tracked input will not read (deleted but not yet `git rm`'d), which prints
+/// one warning naming it.
+fn digest(repo: &gix::Repository, top: &Path) -> Option<String> {
+    let index = repo.index_or_empty().ok()?;
+    let mut inputs = BTreeMap::new();
+    for entry in index.entries() {
+        let Ok(path) = std::str::from_utf8(entry.path(&index)) else {
+            continue;
+        };
+        if !(path == "Cargo.toml" || path == "Cargo.lock" || path.starts_with("crates/")) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(top.join(path)) else {
+            println!(
+                "cargo:warning=batten's build identity carries no source digest: {path} is tracked and will not read"
+            );
+            return None;
+        };
+        inputs.insert(path.to_owned(), bytes);
+    }
+    identity::source_digest(&inputs).map(|digest| digest[..identity::DIGEST_HEX].to_owned())
+}
+
+/// [`digest`] over a source directory that IS the tracked tree (a flake's
+/// `src = self`): every file under `crates/`, plus `Cargo.toml` and
+/// `Cargo.lock`, by its `/`-joined relative path. `None` when one will not read.
+fn digest_of_directory(top: &Path) -> Option<String> {
+    let mut files = Vec::new();
+    every_file(&top.join("crates"), &mut files);
+    files.extend(["Cargo.toml", "Cargo.lock"].map(|name| top.join(name)));
+    let mut inputs = BTreeMap::new();
+    for path in files {
+        let relative = path
+            .strip_prefix(top)
+            .ok()?
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        inputs.insert(relative, std::fs::read(&path).ok()?);
+    }
+    identity::source_digest(&inputs).map(|digest| digest[..identity::DIGEST_HEX].to_owned())
+}
+
+/// Every file under `dir`, recursively, `target/` excluded.
+fn every_file(dir: &Path, into: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name != "target") {
+                every_file(&path, into);
+            }
+        } else {
+            into.push(path);
+        }
+    }
+}
+
+/// The repository holding `manifest`, read in process through `gix` and
+/// spawning nothing, or `None` outside one. The nearest ancestor with a `.git`
+/// (a directory, or a worktree's file), opened `isolated`: no global or system
+/// config is read, so the script's reads stay the ones a receipt-keyed step
+/// declares.
+fn open_repository(manifest: &Path) -> Option<gix::Repository> {
+    let top = manifest.ancestors().find(|dir| dir.join(".git").exists())?;
+    gix::open_opts(top, gix::open::Options::isolated()).ok()
+}
+
+/// Refuse the build where the crate's Rust carries a mutation marker anywhere, or
+/// builds a cargo-mutants argv outside its one site ([`mutation_markers`]).
+/// Pointers only: `path:line`, never the line (rule 4).
+fn refuse_hand_rolled_mutation(manifest: &Path) -> Built {
+    let mut sources = Vec::new();
+    for dir in ["src", "tests", "benches", "examples"] {
+        let root = manifest.join(dir);
+        // ONLY A DIRECTORY THAT EXISTS IS WATCHED: cargo reads a missing
+        // `rerun-if-changed` path as stale on every build, which reran this
+        // script and rebuilt the library on every mutation row (75s a row).
+        if !root.is_dir() {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", root.display());
+        rust_files(&root, &mut sources);
+    }
+    sources.push(manifest.join("build.rs"));
+    let mut markers = Vec::new();
+    let mut argv_sites = Vec::new();
+    for path in &sources {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        // `/`-joined on every host: `display()` renders `src\mutate.rs` on
+        // Windows, which never equals `CARGO_MUTANTS_SITE` and failed the
+        // one-site check on the file it names (x86_64-pc-windows-gnu dist).
+        let relative = path
+            .strip_prefix(manifest)
+            .unwrap_or(path)
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        markers.extend(
+            mutation_markers::marker_lines(&text)
+                .into_iter()
+                .map(|line| format!("{relative}:{line}")),
+        );
+        let argv = text.matches(mutation_markers::CARGO_MUTANTS_ARGV).count();
+        if argv > 0 {
+            argv_sites.push((relative, argv));
+        }
+    }
+    if !markers.is_empty() {
+        return Err(format!(
+            "hand-written Rust mutation marker(s) at {}: cargo-mutants owns every Rust source and \
+             reads none of them (CLOUD-2253); delete them",
+            markers.join(", ")
+        )
+        .into());
+    }
+    let one_site = argv_sites.len() == 1
+        && argv_sites[0] == (mutation_markers::CARGO_MUTANTS_SITE.to_owned(), 1);
+    if !one_site {
+        let sites: Vec<String> = argv_sites
+            .iter()
+            .map(|(path, count)| format!("{path} ({count})"))
+            .collect();
+        return Err(format!(
+            "a cargo-mutants argv is built at [{}], not once in {}: cargo-mutants runs as \
+             itself through `mutate::cargo_mutants_argv`, never a second harness (CLOUD-2253)",
+            sites.join(", "),
+            mutation_markers::CARGO_MUTANTS_SITE
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// Every `.rs` file under `dir`, recursively; a missing directory is none.
+fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, into);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            into.push(path);
+        }
+    }
+}
+
+/// The committed `[[pattern]]` rows as a Rust table, for test builds
+/// (CLOUD-2697).
+///
+/// A case that judges with the committed grammar paid ~17 ms to parse the whole
+/// root `batten.toml` for 179 rows before compiling ~5 ms of regexes. Parsed here,
+/// once per build, a case pays only the compile. A packaged crate carries no root
+/// config, so the table is empty there, as the runtime read's default was.
+/// `policy.rs`'s blake3 digest as a 32-byte array literal, for
+/// `policy::compiler_digest` (CLOUD-2904). The bytes are fixed when the crate
+/// builds, and hashing their 470 KB again in every process was 1.2M of a warm
+/// `ci_parity` case's instructions (callgrind, 12 Dec).
+fn compiler_digest(manifest: &Path, out: &Path) -> Built {
+    let source = manifest.join("src/policy.rs");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let digest = blake3::hash(&std::fs::read(&source)?);
+    let bytes: Vec<String> = digest
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte}"))
+        .collect();
+    std::fs::write(
+        out.join("compiler_digest.rs"),
+        format!("[{}]", bytes.join(", ")),
+    )?;
+    Ok(())
+}
+
+fn committed_patterns(manifest: &Path, out: &Path) -> Built {
+    // THE ONE READ OF THE CHECKOUT CONFIG a build script can make: it has no `common`.
+    let config = manifest.join("../../batten.toml");
+    println!("cargo:rerun-if-changed={}", config.display());
+    let rows: Vec<(String, String)> = std::fs::read_to_string(&config)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| {
+            table
+                .get("pattern")
+                .and_then(|rows| rows.as_array())
+                .cloned()
+        })
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|row| {
+            let text = |key: &str| row.get(key)?.as_str().map(str::to_owned);
+            Some((text("id")?, text("regex")?))
+        })
+        .collect();
+    let mut table = Vec::from(&b"&[\n"[..]);
+    for (id, regex) in rows {
+        writeln!(table, "    ({id:?}, {regex:?}),")?;
+    }
+    table.extend_from_slice(b"]\n");
+    std::fs::write(out.join("committed_patterns.rs"), table)?;
     Ok(())
 }

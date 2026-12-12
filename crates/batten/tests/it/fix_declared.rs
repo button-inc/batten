@@ -1,12 +1,8 @@
 //! Every rule declares its remedy: `fix` or `no_fix_reason`, exactly one, and a
 //! reason names its class and the missing substrate (CLOUD-1576).
 //!
-//! The mutations this suite reddens, declared in `crates/batten/src/remedy.rs`:
-//!
-//! MUTANT fix-and-reason-both-admitted|
-//! MUTANT empty-fix-reason-admitted|
-
-use batten::waiver::Date;
+//! It reddens a mutant of `crates/batten-base/src/remedy.rs` that admits both a fix
+//! and a reason, or an empty reason.
 
 const COMMAND: &str = "version = 1\n\n[[rule]]\nid = \"r\"\nkind = \"command\"\nglob = \"**/*.rs\"\n\
                        check = \"true\"\nseverity = \"deny\"\nscope = \"tree\"\n";
@@ -18,8 +14,14 @@ fn with(base: &str, extra: &str) -> String {
 }
 
 fn smells(text: &str) -> Vec<&'static str> {
-    let today = Date::parse("2026-09-30").unwrap();
-    batten::lint::smells(text, "test", None, today, &[])
+    smells_from(text, "test")
+}
+
+/// `source` is where `text` was read: the repository's own `batten.toml` is
+/// judged as that file, so this tree's build answers the engine pin it carries
+/// (`engine::check`'s in-tree arm), as every task in the tree does.
+fn smells_from(text: &str, source: &str) -> Vec<&'static str> {
+    batten::lint::smells(text, source, None, &[])
         .unwrap()
         .into_iter()
         .map(|smell| smell.id.as_str())
@@ -32,7 +34,7 @@ fn a_row_with_both_keys_is_malformed() {
         COMMAND,
         "fix = \"true\"\nno_fix_reason = \"class 3 (review): a judgement\"\n",
     );
-    let err = batten::config::parse(&text, "test").unwrap_err();
+    let err = batten::loader::config::parse(&text, "test").unwrap_err();
     assert!(format!("{err:#}").contains("never both"), "{err:#}");
     assert!(batten::remedy::malformed(Some("true"), Some("class 3 (x): y")).is_some());
 }
@@ -41,7 +43,7 @@ fn a_row_with_both_keys_is_malformed() {
 fn a_blank_reason_is_malformed() {
     for blank in ["", "   ", "\t\n"] {
         let text = with(FORBID, &format!("no_fix_reason = {blank:?}\n"));
-        let err = batten::config::parse(&text, "test").unwrap_err();
+        let err = batten::loader::config::parse(&text, "test").unwrap_err();
         assert!(
             format!("{err:#}").contains("is blank"),
             "{blank:?}: {err:#}"
@@ -53,8 +55,8 @@ fn a_blank_reason_is_malformed() {
 fn one_key_alone_is_well_formed() {
     // The anti-vacuity mirror: the refusals above would pass on a loader that
     // refused every row, so a single key of either kind must load.
-    batten::config::parse(&with(COMMAND, "fix = \"true\"\n"), "test").unwrap();
-    batten::config::parse(
+    batten::loader::config::parse(&with(COMMAND, "fix = \"true\"\n"), "test").unwrap();
+    batten::loader::config::parse(
         &with(
             FORBID,
             "no_fix_reason = \"class 3 (review): a judgement\"\n",
@@ -107,8 +109,9 @@ fn every_rule_in_this_repository_declares_its_remedy() {
     // The whole-tree instance of the predicate, over this repository's own
     // authority — the consumer this gate exists for is first of all this one.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root.join("batten.toml")).unwrap();
-    let found: Vec<_> = smells(&text)
+    let config = root.join("batten.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let found: Vec<_> = smells_from(&text, &config.to_string_lossy())
         .into_iter()
         .filter(|id| *id == "remedy-undeclared" || *id == "fix-reason-unclassed")
         .collect();

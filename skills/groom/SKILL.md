@@ -61,10 +61,14 @@ Then the decision checks, which are about the row against itself:
    (CLOUD-1567). If the evidence in hand decides it, decide it in the row. If it
    genuinely does not, write the open question and leave the row in Backlog.
 6. **Tests that discriminate.** Each `tests[]` entry names a real or clearly
-   new file, a case that fails without the change and passes with it, and a
-   `MUTANT <slug>|` row that `batten mutate` can reach or an honest statement
-   that it cannot (CLOUD-1526 clause 8). A file picked because it exists is the
-   defect `rules/scanning.md` measured, not a test obligation.
+   new file, a case that fails without the change and passes with it, and its
+   `mutation`. For a file `MUTANT_RUNNERS` gives a runner (every `.rs` file is
+   cargo-mutants'), `mutation` is that runner's id, `cargo-mutants`, and the
+   runner generates the mutants: never ask for a `//MUTANT` row in a `.rs` file,
+   which the census refuses as `runner-owned`. For a Rego module or a manifest
+   task, it is a `#MUTANT <slug>|` row `batten mutate` can reach, or an honest
+   statement that it cannot (CLOUD-1526 clause 8). A file picked because it
+   exists is the defect `rules/scanning.md` measured, not a test obligation.
 7. **Prescription vs acceptance.** Does doing exactly what the row prescribes
    satisfy the row's own §2 and §7? Where they disagree, the acceptance is the
    spec (`mem:workflow/board-states`).
@@ -88,8 +92,12 @@ run in parallel.
   written. The isolation is the lever; do not skip it because L1 looked clean.
   Models also under-ask unless pushed to, which is why the brief demands
   its questions.
-- Every finding is either fixed in the row with evidence, or answered in the
-  row. A divergence between its restated goal and yours is a defect in the row.
+- Every behaviour-changing finding is either fixed in the row with evidence, or
+  answered in the row. Wiring findings are the implementer's and hold nothing.
+  A divergence between its restated goal and yours is a defect in the row.
+- At most two rounds per row: round 2 checks only round 1's findings against
+  the row's diff, then the row is decided. Never spawn a third; the loop has no
+  fixed point (CLOUD-3123 ran four). The brief holds the rule.
 - Post its report on the row as a comment, with the fixes it caused.
 
 Measured cost: about 81k tokens and 5 minutes per row. Spend it only on rows

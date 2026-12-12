@@ -26,6 +26,7 @@
 #![cfg(unix)]
 
 use crate::common;
+use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -98,11 +99,6 @@ const EXPLAINED: &str = "the-followed-build-explained";
 /// in. Functions rather than consts because `str::repeat` is not `const`.
 fn pinned() -> String {
     "1".repeat(64)
-}
-
-/// What a stub build stamps itself with.
-fn built() -> String {
-    "2".repeat(64)
 }
 
 /// The release directory every case's build lives in: the default layout, and
@@ -224,7 +220,7 @@ fn run_from(
         .unwrap()
         .write_all(stdin.as_bytes())
         .unwrap();
-    child.wait_with_output().expect("wait for batten")
+    child.streamed_wait().expect("wait for batten")
 }
 
 fn run(binary: &Path, dir: &Path, args: &[&str], stdin: &str) -> Output {
@@ -307,16 +303,15 @@ fn bash_envelope(session: &str, command: &str) -> String {
 /// would spawn the crash twice to learn the same thing.
 ///
 /// The two arms are separate cases, and the split is about the mutation sweep
-/// rather than taste: `mutate` replays a Rust suite as `cargo test -- <case>`,
-/// so three `//MUTANT` rows naming ONE function each paid for the other arm's
-/// spawns and both floor invocations, none of which can redden the mutant
-/// under test.
+/// rather than taste: a mutant of one arm replaying ONE function would pay for
+/// the other arm's spawns and both floor invocations, none of which can redden
+/// it.
 #[test]
 fn a_crashing_followed_build_never_fails_the_hook_open() {
     // Through `follow_pin`: the installed engine stands IN the checkout.
     let (dir, _installed, binary) = case_tree("crash-follow");
     pin_source(&dir, &pinned());
-    crashing_build(&dir, &built());
+    crashing_build(&dir, &pinned());
 
     let output = run(
         &binary,
@@ -345,7 +340,7 @@ fn a_crashing_handed_off_build_never_fails_the_hook_open() {
         &bash_envelope("crash-handoff", "ls"),
     );
     pin_source(&dir, &pinned());
-    crashing_build(&dir, &built());
+    crashing_build(&dir, &pinned());
 
     let output = run_from(
         &binary,
@@ -371,7 +366,7 @@ fn the_floor_still_decides_over_rules_that_will_not_load() {
         &bash_envelope("crash-floor", "ls"),
     );
     pin_source(&dir, &pinned());
-    crashing_build(&dir, &built());
+    crashing_build(&dir, &pinned());
 
     let write = envelope(
         "crash-floor",
@@ -414,7 +409,7 @@ fn a_followed_exec_still_passes_its_childs_code_and_bytes_through() {
     let (dir, _installed, binary) = case_tree("exec-passthrough");
     pin_source(&dir, &pinned());
     let build = private_build(&conventional_release(&dir).join("batten"));
-    stamp(&build, &built());
+    stamp(&build, &pinned());
 
     // `--tee` because capturing is `exec`'s default since CLOUD-429; the claim
     // here is that a FOLLOWED engine's passthrough is byte-for-byte what an
@@ -458,7 +453,7 @@ fn a_followed_builds_decision_reaches_the_harness_whole() {
     pin_source(&dir, &pinned());
     stub_build(
         &conventional_release(&dir),
-        &built(),
+        &pinned(),
         &format!("#!/bin/sh\necho \"{DECIDED}\"\necho \"{EXPLAINED}\" >&2\nexit 2\n"),
     );
 
@@ -586,23 +581,16 @@ fn a_release_pin_the_hook_cannot_fetch_falls_through_and_says_so() {
     );
 }
 
-/// A SOURCE PIN WITH NO BUILD IS BUILT, OFF THE HOOK PATH (CLOUD-2062).
+/// A SOURCE PIN IS NEVER BUILT BEHIND A VERB (CLOUD-3110, owner 8 Dec: "we
+/// don't auto build source pins").
 ///
-/// The `None if may_build` arm, which `the_hook_path_never_builds_a_source_pin`
-/// pins only from the other side: that case proves the HOOK does not build, and
-/// is satisfied whether or not any other verb does. Mutating the guard to
-/// `false` therefore survived the whole suite — nothing asserted that a verb
-/// which MAY build reaches `install_source` at all.
-///
-/// Asserted without a successful cargo build, because none is needed to
-/// discriminate. The fixture carries no manifest, so the install attempt fails
-/// at once and the refusal names `cargo build --release -p batten`. Measured by
-/// hand against the arm's other reading, which is what a verb that never
-/// attempts the build does: it runs, prints the effective config and exits `0`
-/// — no refusal of any kind, because a stale SOURCE pin stops nothing by
-/// itself. So both halves are named, the attempt and the silence.
+/// This case asserted the opposite until 9 Dec: a verb with no build to follow
+/// ran `install_source`, and the refusal named `cargo build --release -p
+/// batten`. A source pin is frozen, installed by `batten engine install`, so a
+/// verb with no engine stamped with the pin is refused, naming the install,
+/// and runs nothing: neither cargo nor the verb the follow preceded.
 #[test]
-fn a_source_pin_with_no_build_is_built_off_the_hook_path() {
+fn a_source_pin_with_no_stamped_engine_is_refused_and_never_built() {
     let (dir, _installed, binary) = case_tree("source-pin-builds");
     pin_source(&dir, &pinned());
     assert!(
@@ -614,12 +602,17 @@ fn a_source_pin_with_no_build_is_built_off_the_hook_path() {
     assert_ne!(
         output.status.code(),
         Some(0),
-        "a pin that could not be built is reported, never run past: {}",
+        "a pin with no stamped engine is reported, never run past: {}",
         text(&output)
     );
     assert!(
-        common::stderr(&output).contains("cargo build --release -p batten"),
-        "and the build is what was attempted: {}",
+        common::stderr(&output).contains("`batten engine install`"),
+        "the refusal names the install: {}",
+        text(&output)
+    );
+    assert!(
+        !common::stderr(&output).contains("cargo build"),
+        "and nothing was built: {}",
         text(&output)
     );
     assert!(
@@ -646,7 +639,7 @@ fn a_source_pin_is_followed_into_a_redirected_target_dir() {
     let (dir, _installed, binary) = case_tree("redirected-target");
     pin_source(&dir, &pinned());
     let elsewhere = common::scratch_outside_tree("engine-2376", "redirected-target-dir");
-    speaking_build(&elsewhere.join("release"), &built());
+    speaking_build(&elsewhere.join("release"), &pinned());
     assert!(
         !conventional_release(&dir).join("batten").exists(),
         "the only build is the redirected one"
@@ -695,7 +688,7 @@ fn the_handoff_reads_no_target_dir_of_this_process() {
     pin_source(&dir, &pinned());
     // Under the authority's root, so a containment test would admit it, and
     // reachable only by reading this process's variable.
-    speaking_build(&dir.join("elsewhere").join("release"), &built());
+    speaking_build(&dir.join("elsewhere").join("release"), &pinned());
     assert!(
         !conventional_release(&dir).join("batten").exists(),
         "the only build is the redirected one"

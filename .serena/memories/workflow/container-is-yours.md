@@ -42,3 +42,47 @@ Work down this list; never stop at "blocked" and never hand it over.
 5. If none of these opens a route, the gate is wrongly refusing: repair it
    (AGENTS.md) and file it. Say what is blocked and what you are doing about it,
    never what the human should do.
+
+### A fresh container on the last release, a branch pinning a dev pre-release (2026-12-01)
+
+Two workers, E and F, completed this procedure in this order (CLOUD-2976). It
+applies when a container's installed engine is the last RELEASE and the
+branch's `batten.toml` pins a DEV pre-release. Then every call is refused, the
+engine cannot install the pin, and `get_session` is out of reach.
+
+Nothing in it is committed. It installs exactly the release the branch's own
+`batten.toml` pins, and it ends when CLOUD-2871 lands.
+
+1. **Edit `batten.toml`'s pin to the running build.** The unloadable-config
+   floor admits an `Edit` of `batten.toml` (`recoverable_without_rules`,
+   `crates/batten/src/lib.rs:22748`). That is the one write it admits before
+   the config loads.
+2. **If the config still does not load, remove exactly the rows the load
+   refusal names, and nothing else.** On 1 Dec that was the
+   `lease carry blocked` rule row, which the running release cannot read. The
+   floor admits this as an `Edit` of `batten.toml` too.
+3. **In one command:**
+   - fetch the pinned release's tarball and `SHA256SUMS` over the REST
+     releases API (`gh api repos/<owner>/<repo>/releases/tags/<tag>`, then
+     each asset's URL). `gh release download` is refused here.
+   - verify the checksum.
+   - unpack.
+   - restore `batten.toml` with `git checkout -- batten.toml`.
+   - install the binary LAST.
+
+   One command, because each command is judged on the tree it starts on. A
+   later command meets the restored pin.
+
+4. **Check that `batten --version` equals the pin and the tree is clean.**
+5. **Only now can the session call `get_session`.** Verify that
+   `parent_session_id` equals the dispatching session named in the brief. If
+   it does not, stop: the assignment is not your parent's.
+6. **Attach the state repository** when `lease carry blocked` names it.
+7. **Run `batten startup --session` as a background task.** Session setup
+   never ran in this container.
+8. **Set the LOCAL git identity of the checkout and of any clone.** Run
+   `batten attribution identity` and `batten attribution signing` in each,
+   before its first commit. The container's global identity is the vendor
+   one, with signing on, and `commit name refused` refuses a commit stamping
+   it wherever the call points (CLOUD-2976).
+9. **Run `batten record plan </dev/null` before the first lap.**

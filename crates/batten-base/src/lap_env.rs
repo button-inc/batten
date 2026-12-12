@@ -1,0 +1,167 @@
+//! The environment settings a land lap reads, through one seam (CLOUD-3126):
+//! `LAND_VERIFY`, `LAND_WORKFLOW`, `GH_REPO`, `LAND_ENTRY_GATES`,
+//! `LAND_BODY_GATES`, `LAND_BODY_SOURCE`, `LAND_VERIFY_RECEIPT`,
+//! `LEASE_BEAT_NOTE` and `LEASE_STOP_NOTE` — every one a consumer's task
+//! runner may export for a lap to act on, so a lap run in process under that
+//! runner inherited all of them, and the two notes spawned a program at every
+//! lap.
+//!
+//! **THE SAME SEAM [`crate::rest::with_fixture`] IS, FOR THE SAME REASON.** A
+//! library caller cannot set the environment (the workspace forbids the
+//! `unsafe` `set_var` needs), so a lap was configurable only from a spawned
+//! binary, and a lap run in process inherited whatever the host's environment
+//! declared — a container's `LAND_ENTRY_GATES` stopped it at the entry gates.
+//! [`with_env`] scopes a [`LapEnv`] to the calling thread and replaces every one
+//! settings at once, so nothing the host set leaks into the run. Outside a
+//! scope, [`var`] reads the environment, as the binary always has.
+
+/// `$LAND_VERIFY`: the verify gate's argv, word-split.
+pub const VERIFY: &str = "LAND_VERIFY";
+/// `$LAND_WORKFLOW`: the workflow carrying the fast-forward verdict.
+pub const WORKFLOW: &str = "LAND_WORKFLOW";
+/// `$GH_REPO`: the forge repository, where the remote cannot name it.
+pub const REPO: &str = "GH_REPO";
+/// `$LAND_ENTRY_GATES`: the entry gates asked of the pull request body.
+pub const ENTRY_GATES: &str = "LAND_ENTRY_GATES";
+/// `$LAND_BODY_GATES`: the gates the ready step asks of the body.
+pub const BODY_GATES: &str = "LAND_BODY_GATES";
+/// `$LAND_BODY_SOURCE`: the program that reads the pull request's body.
+pub const BODY_SOURCE: &str = "LAND_BODY_SOURCE";
+/// `$LAND_VERIFY_RECEIPT`: the receipt a pulled verify verdict is read from.
+pub const VERIFY_RECEIPT: &str = "LAND_VERIFY_RECEIPT";
+/// `$LEASE_BEAT_NOTE`: the census beat a landing writes as it opens.
+pub const BEAT_NOTE: &str = "LEASE_BEAT_NOTE";
+/// `$LEASE_STOP_NOTE`: the census stop a landing writes as it ends.
+pub const STOP_NOTE: &str = "LEASE_STOP_NOTE";
+
+/// The settings, each `None` where unset.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LapEnv {
+    /// [`VERIFY`].
+    pub verify: Option<String>,
+    /// [`WORKFLOW`].
+    pub workflow: Option<String>,
+    /// [`REPO`].
+    pub repo: Option<String>,
+    /// [`ENTRY_GATES`].
+    pub entry_gates: Option<String>,
+    /// [`BODY_GATES`].
+    pub body_gates: Option<String>,
+    /// [`BODY_SOURCE`].
+    pub body_source: Option<String>,
+    /// [`VERIFY_RECEIPT`].
+    pub verify_receipt: Option<String>,
+    /// [`BEAT_NOTE`].
+    pub beat_note: Option<String>,
+    /// [`STOP_NOTE`].
+    pub stop_note: Option<String>,
+    /// Variables the lap hands its gate's environment, beside the ones it
+    /// publishes itself: what a spawned lap inherited from its caller's
+    /// environment, which a library caller cannot set (CLOUD-2904).
+    pub published: Vec<(String, String)>,
+}
+
+impl LapEnv {
+    /// The setting `name` holds, or `None` for a name that is not one of the
+    /// lap's.
+    #[expect(
+        clippy::option_option,
+        reason = "the outer `None` is a name that is not one of the lap's; the inner, a setting left unset"
+    )]
+    fn get(&self, name: &str) -> Option<Option<&str>> {
+        let held = match name {
+            VERIFY => &self.verify,
+            WORKFLOW => &self.workflow,
+            REPO => &self.repo,
+            ENTRY_GATES => &self.entry_gates,
+            BODY_GATES => &self.body_gates,
+            BODY_SOURCE => &self.body_source,
+            VERIFY_RECEIPT => &self.verify_receipt,
+            BEAT_NOTE => &self.beat_note,
+            STOP_NOTE => &self.stop_note,
+            _ => return None,
+        };
+        Some(held.as_deref())
+    }
+}
+
+/// The [`LapEnv`] scoped to this thread, if any: what a caller hands a thread
+/// it starts, so the scope reaches work the lap runs off its own thread.
+#[must_use]
+pub fn current() -> Option<LapEnv> {
+    SCOPED.with(|scoped| scoped.borrow().clone())
+}
+
+/// The scoped [`LapEnv`]'s [`LapEnv::published`] pairs; none outside a scope,
+/// where the gate inherits this process's environment as it always has.
+#[must_use]
+pub fn published() -> Vec<(String, String)> {
+    SCOPED.with(|scoped| {
+        scoped
+            .borrow()
+            .as_ref()
+            .map_or_else(Vec::new, |env| env.published.clone())
+    })
+}
+
+thread_local! {
+    /// The settings [`with_env`] scoped to this thread, if any.
+    static SCOPED: std::cell::RefCell<Option<LapEnv>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The setting `name`: the scoped [`LapEnv`]'s where one is scoped to this
+/// thread and `name` is one of the lap's, else the environment's.
+#[must_use]
+pub fn var(name: &str) -> Option<String> {
+    let scoped = SCOPED.with(|scoped| {
+        scoped
+            .borrow()
+            .as_ref()
+            .and_then(|env| env.get(name).map(|held| held.map(str::to_owned)))
+    });
+    match scoped {
+        Some(held) => held,
+        None => std::env::var(name).ok(),
+    }
+}
+
+/// Run `body` with `env` answering every lap setting on this thread, the
+/// previous scope restored on the way out, unwinding included.
+pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
+    /// Puts the scope it replaced back when dropped.
+    struct Restore(Option<LapEnv>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED.with(|scoped| scoped.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(env))));
+    body()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fails by: a scoped setting losing to the host's environment, or an
+    /// unset one in the scope falling through to it, or the scope outliving
+    /// its body (CLOUD-3126).
+    #[test]
+    fn a_scoped_lap_env_replaces_every_setting_and_ends_with_its_body() {
+        let path = std::env::var("PATH").ok();
+        let env = LapEnv {
+            verify: Some(String::from("true")),
+            ..LapEnv::default()
+        };
+        with_env(env, || {
+            assert_eq!(var(VERIFY).as_deref(), Some("true"));
+            assert_eq!(var(ENTRY_GATES), None, "unset in the scope is unset");
+            assert_eq!(
+                var("PATH"),
+                path,
+                "a name outside the lap's reads the environment"
+            );
+        });
+        assert_eq!(var(VERIFY), std::env::var(VERIFY).ok(), "the scope ended");
+    }
+}

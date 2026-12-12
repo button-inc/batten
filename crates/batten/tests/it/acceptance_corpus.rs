@@ -28,11 +28,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::rules::RuleExt as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::config::Config;
+use batten::config_model::Config;
 use batten::severity::RuleSeverity;
 
 /// Items in the pinned source blob `ceba3afd`.
@@ -324,7 +325,7 @@ fn every_source_item_has_exactly_one_recorded_disposition() {
         match entry.bucket {
             Bucket::RuleExitOnly(id) | Bucket::RuleWarn(id) => {
                 let rule = config
-                    .rules
+                    .rules()
                     .iter()
                     .find(|rule| rule.id == id)
                     .unwrap_or_else(|| {
@@ -334,7 +335,7 @@ fn every_source_item_has_exactly_one_recorded_disposition() {
                         )
                     });
                 let expected = match entry.bucket {
-                    Bucket::RuleWarn(_) => RuleSeverity::Warn,
+                    Bucket::RuleWarn(_) => RuleSeverity::Advise,
                     _ => RuleSeverity::Deny,
                 };
                 assert_eq!(
@@ -358,7 +359,7 @@ fn every_source_item_has_exactly_one_recorded_disposition() {
 
     // The other direction: no rule in the fixture is unaccounted for, so the
     // table cannot go stale by addition either.
-    for rule in &config.rules {
+    for rule in config.rules() {
         assert!(
             DISPOSITIONS.iter().any(|entry| matches!(
                 entry.bucket,
@@ -380,7 +381,7 @@ fn the_materialized_fixture_validates_against_the_derived_schema() {
     let dir = materialize("schema");
     let output = common::batten()
         .args(["generate", "schema"])
-        .output()
+        .streamed_output()
         .expect("run batten generate schema");
     assert_eq!(output.status.code(), Some(0));
     let schema: serde_json::Value =
@@ -408,9 +409,12 @@ fn every_program_and_path_shaped_argument_resolves_inside_the_fixture() {
     // from the fixture alone.
     let dir = materialize("containment");
     let config = materialized_config(&dir);
-    assert!(!config.rules.is_empty(), "an empty ruleset would pass here");
+    assert!(
+        !config.rules().is_empty(),
+        "an empty ruleset would pass here"
+    );
 
-    for rule in &config.rules {
+    for rule in config.rules() {
         let check = rule
             .check
             .as_deref()

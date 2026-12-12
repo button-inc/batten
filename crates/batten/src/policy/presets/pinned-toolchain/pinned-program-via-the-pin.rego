@@ -1,5 +1,5 @@
 #MUTANT-SUITE crates/batten/tests/it/policy_presets.rs
-#MUTANT mediation-unread|s@^\tnot entry.mediated$@\tfalse@|every_shipped_preset_passes_its_own_suite
+#MUTANT mediation-unread|s@^\tnot entry.mediated$@\tfalse@|suite_of::pinned_toolchain
 # A pinned toolchain: a program the pin provides is reached through the pin.
 #
 # The practice is that a project which pins its tools gets the pinned ones. A
@@ -34,7 +34,7 @@ rules contains "pin reach loose"
 # names every program in a project: a refusal on a failure to look would refuse
 # the project.
 provided contains name if {
-	names := input.facts["pinned-programs"]
+	names = input.facts["pinned-programs"]
 	is_array(names)
 	some name in names
 }

@@ -32,16 +32,7 @@
 //! The predicate lives here rather than in the engine, so `mutate`'s file arm
 //! seds the right target when this path is a gate name in `MUTANT_GATES`.
 
-/*
-#MUTANT-SUITE crates/batten/tests/it/stub_portability.rs
-#MUTANT shebang-gate-dropped|s@    if !value.starts_with("#!") {@    if false {@|a_payload_string_is_not_a_stub
-#MUTANT rows-unread|s@    id.starts_with("shell ") \&\& id.ends_with(" unsafe")@    id.is_empty()@|a_gnu_only_spelling_in_a_stub_is_named
-#MUTANT macro-tokens-skipped|s@        self.tokens(\&mac.tokens);@        let _ = \&mac.tokens;@|a_stub_inside_format_is_seen
-*/
-
 use crate::common;
-
-use std::path::{Path, PathBuf};
 
 use syn::visit::Visit;
 
@@ -73,10 +64,14 @@ struct Row {
 /// The `shell * unsafe` rows, read from the committed config — one authority for
 /// the patterns, never a second spelling of them here.
 fn rows() -> Vec<Row> {
-    let config =
-        batten::config::load(&common::at_root("batten.toml")).expect("the committed config loads");
-    config
-        .rules
+    let config = batten::loader::config::load(&common::committed_config_file("stub_portability"))
+        .expect("the committed config loads");
+    rows_of(config.rules())
+}
+
+/// The `shell * unsafe` rows among `rules`, each as its matcher.
+fn rows_of(rules: &[batten::config_model::Rule]) -> Vec<Row> {
+    rules
         .iter()
         .filter(|rule| is_portability_row(&rule.id))
         .filter_map(|rule| {
@@ -173,20 +168,57 @@ fn findings(label: &str, source: &str, rows: &[Row]) -> (usize, Vec<String>) {
     (stubs, found)
 }
 
-fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read a test directory") {
-        let path = entry.expect("a test directory entry").path();
-        if path.is_dir() {
-            rust_sources(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            out.push(path);
-        }
+/// Stubs judged and every finding across `sources` (`(label, text)`).
+fn tally(sources: &[(String, String)], rows: &[Row]) -> (usize, Vec<String>) {
+    let mut stubs = 0;
+    let mut found = Vec::new();
+    for (label, source) in sources {
+        let (count, mut hits) = findings(label, source, rows);
+        stubs += count;
+        found.append(&mut hits);
     }
+    (stubs, found)
+}
+
+/// A `forbid` row as the loader reads one: `pattern` or `regex`, by `field`.
+fn rule(id: &str, field: &str, value: &str) -> batten::config_model::Rule {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "kind": "forbid",
+        "glob": "mise-tasks/**",
+        field: value,
+        "severity": "deny",
+        "scope": "tree",
+    }))
+    .expect("a forbid row the loader accepts")
 }
 
 /// THE GATE: no stub this suite writes carries a GNU-only spelling.
 #[test]
 fn every_executed_test_stub_is_portable() {
+    // THE GATE OVER A SYNTHETIC SET, THE TREE IN `tree-lints` (CLOUD-2904):
+    // rows built the way the committed config's are (a `pattern` row, a `regex`
+    // row, and a row this tier does not read), held to a portable stub
+    // (admitted) and a GNU-only one (named by its label and row). The committed
+    // rows and every crate's `tests/` are `stubs_over_the_tree`'s.
+    let rows = rows_of(&[
+        rule("shell edit unsafe", "pattern", "sed -i "),
+        rule("shell count unsafe", "regex", r"\$\(wc -l [^|)]*\)"),
+        rule("not a portability row", "pattern", "echo"),
+    ]);
+    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["shell edit unsafe", "shell count unsafe"]);
+    let portable = "const S: &str = \"#!/bin/sh\\necho ok\\n\";\n".to_owned();
+    let gnu = "const S: &str = \"#!/bin/sh\\nn=$(wc -l < f)\\n\";\n".to_owned();
+    let (stubs, found) = tally(&[("ok.rs".to_owned(), portable)], &rows);
+    assert_eq!((stubs, found), (1, Vec::new()));
+    let (_, found) = tally(&[("gnu.rs".to_owned(), gnu)], &rows);
+    assert_eq!(found, ["gnu.rs:2 shell count unsafe"]);
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn stubs_over_the_tree() {
     let rows = rows();
     let mut loaded: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
     loaded.sort_unstable();
@@ -194,23 +226,22 @@ fn every_executed_test_stub_is_portable() {
     expected.sort_unstable();
     assert_eq!(loaded, expected, "the portability rows this tier reads");
 
-    let root = common::at_root("crates/batten/tests");
-    let mut sources = Vec::new();
-    rust_sources(&root, &mut sources);
-    sources.sort();
-    let mut stubs = 0;
-    let mut found = Vec::new();
-    for path in &sources {
-        let source = std::fs::read_to_string(path).expect("read a test source");
-        let label = path
-            .strip_prefix(&root)
-            .unwrap_or(path)
-            .display()
-            .to_string();
-        let (count, mut hits) = findings(&label, &source, &rows);
-        stubs += count;
-        found.append(&mut hits);
-    }
+    // EVERY WORKSPACE CRATE'S `tests/` (CLOUD-2789), not `crates/batten`'s
+    // alone: a suite in a crate cut out of it is still a suite.
+    let root = common::at_root("crates");
+    let sources: Vec<(String, String)> = common::test_sources()
+        .iter()
+        .map(|path| {
+            let source = std::fs::read_to_string(path).expect("read a test source");
+            let label = path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            (label, source)
+        })
+        .collect();
+    let (stubs, found) = tally(&sources, &rows);
     assert!(stubs > 0, "a gate that found no stub judged nothing");
     assert!(
         found.is_empty(),

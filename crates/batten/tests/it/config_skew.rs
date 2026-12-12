@@ -76,7 +76,7 @@ fn check(dir: &std::path::Path) -> std::process::Output {
         .current_dir(dir)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten check")
 }
 
@@ -103,10 +103,12 @@ fn an_unknown_key_names_the_rebuild() {
     // The parse error still leads: it carries the line, and the note is an
     // addition rather than a replacement.
     assert!(said.contains("invalid config"), "got: {said}");
-    // THE POINTER THE DEFECT WAS MISSING. Naming the task is the whole remedy;
-    // an agent that reads only "invalid config" edits the wrong file.
+    // THE POINTER THE DEFECT WAS MISSING. Naming the install is the whole
+    // remedy; an agent that reads only "invalid config" edits the wrong file.
+    // The pinned engine's install, never a tree build (CLOUD-2840): under a
+    // release pin a build is the engine nobody pinned.
     assert!(
-        said.contains("mise run install:local"),
+        said.contains("batten engine install"),
         "the rebuild must be named, or the reader edits a file that is correct: {said}"
     );
     // BOTH READINGS, because the parser cannot decide between them and a
@@ -155,7 +157,7 @@ fn a_malformed_config_does_not_mention_a_rebuild() {
     assert_eq!(output.status.code(), Some(1), "got: {said}");
     assert!(said.contains("invalid config"), "got: {said}");
     assert!(
-        !said.contains("mise run install:local"),
+        !said.contains("batten engine install"),
         "a syntax error is not a version skew, and sending the reader to rebuild \
          a current binary is this defect with the subject swapped: {said}"
     );
@@ -176,7 +178,7 @@ fn a_schema_fault_that_names_no_unknown_key_does_not_mention_a_rebuild() {
     assert_eq!(output.status.code(), Some(1), "got: {said}");
     assert!(said.contains("invalid config"), "got: {said}");
     assert!(
-        !said.contains("mise run install:local"),
+        !said.contains("batten engine install"),
         "a type fault is not a version skew: {said}"
     );
 }
@@ -194,14 +196,12 @@ id = "readable-handler"
 on = "user-prompt-submit"
 run = ["true"]
 owner = "CLOUD-1775"
-expires = "2027-02-28"
 
 [[hook.handler]]
 id = "from-a-newer-schema"
 on = "user-prompt-submit"
 run = ["true"]
 owner = "CLOUD-1775"
-expires = "2027-02-28"
 this_key_does_not_exist_in_any_version = true
 "#;
 
@@ -258,7 +258,7 @@ fn the_dropped_handler_is_named_and_its_neighbour_survives() {
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
     assert!(
@@ -322,7 +322,7 @@ this_key_does_not_exist_in_any_version = true
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten config show");
     let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), stderr(&out));
     assert!(
@@ -390,8 +390,8 @@ fn the_parser_still_words_an_unknown_key_the_way_the_predicate_expects() {
 fn a_failing_load_with_no_committed_schema_derives_nothing() {
     let dir = common::scratch("schema-skew-absent");
     let source = dir.join("batten.toml");
-    let before = ::batten::config::schema_derivations();
-    let parsed = ::batten::config::parse(
+    let before = ::batten::loader::config::schema_derivations();
+    let parsed = ::batten::loader::config::parse(
         "version = 1\nnot_a_key = true\n",
         source.to_str().expect("utf-8 path"),
     );
@@ -400,7 +400,7 @@ fn a_failing_load_with_no_committed_schema_derives_nothing() {
         "an unknown top-level key must not deserialize"
     );
     assert_eq!(
-        ::batten::config::schema_derivations(),
+        ::batten::loader::config::schema_derivations(),
         before,
         "no sibling schema file, so no derivation"
     );
@@ -409,9 +409,9 @@ fn a_failing_load_with_no_committed_schema_derives_nothing() {
 /// Derived once per process, and the same bytes every call (§6).
 #[test]
 fn the_schema_is_derived_once_per_process() {
-    let before = ::batten::config::schema_derivations();
-    let first = ::batten::config::schema().expect("derives");
-    let second = ::batten::config::schema().expect("derives");
+    let before = ::batten::loader::config::schema_derivations();
+    let first = ::batten::loader::config::schema().expect("derives");
+    let second = ::batten::loader::config::schema().expect("derives");
     assert_eq!(first, second, "byte-stable across calls");
-    assert_eq!(::batten::config::schema_derivations() - before, 1);
+    assert_eq!(::batten::loader::config::schema_derivations() - before, 1);
 }

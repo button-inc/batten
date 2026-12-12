@@ -24,121 +24,9 @@
 
 use crate::common;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
-
-/// The row as `batten.toml` declares it, deserialized rather than
-/// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
-/// the same column census a consumer's config does and a row the loader would
-/// refuse cannot be smuggled in by hand.
-pub(crate) fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
-        "id": "shell retire partial",
-        "kind": "policy",
-        "scope": "tree",
-        "base": "origin/main",
-        // `**` because the committed row carries it (CLOUD-1080): a withdrawal's
-        // declared subject is routinely under neither governed prefix, and a
-        // narrow delta hides its death rather than reporting it.
-        "delta_sources": ["**"],
-        // MIRRORS THE COMMITTED ROW, and `tests/**/*.bats` is load-bearing
-        // rather than tidiness, for two independent reasons that both landed.
-        // CLOUD-1294: without the entry a suite's lines are never read, so
-        // `base-lines` has no entry for it and every case below would pass or
-        // fail for the wrong reason. CLOUD-1088: the added arm's admission
-        // clause reads `input.tree.lines[path]`, so a fixture whose
-        // `line_sources` did not reach a bats path would evaluate that clause
-        // over a key nothing fills and report the declaration ignored — on
-        // exactly the surface the row is about.
-        "line_sources": ["mise-tasks/*.sh", "crates/batten/tests/**/*.rs", "tests/**/*.bats"],
-        "module": "policy/shell-retirement.rego",
-        "severity": "deny",
-    }))
-    .expect("the row batten.toml declares")
-}
-
-/// A repository whose `origin/main` carries `base`, with `head` applied on top.
-///
-/// `origin/main` is a real remote-tracking ref rather than a local branch,
-/// because that is the name the committed row declares and a fixture that
-/// resolved a different one would be testing a different question.
-pub(crate) fn repo(name: &str, base: &[(&str, &str)], head: &Head<'_>) -> PathBuf {
-    let root = common::scratch(&format!("shell-retirement-{name}"));
-    common::git_in(&root, &["init", "--initial-branch=main"]);
-    write_all(&root, base);
-    install_module(&root);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "base"]);
-    // The remote-tracking ref the row names, pointed at the base commit. No
-    // remote is configured: `base_delta` resolves a rev, and a fetch would make
-    // the fixture depend on the network for a question that is local.
-    let base_sha = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(
-        &root,
-        &["update-ref", "refs/remotes/origin/main", &base_sha],
-    );
-
-    for path in head.removed {
-        fs::remove_file(root.join(path)).expect("remove at head");
-    }
-    write_all(&root, head.written);
-    root
-}
-
-/// What the working tree does to the base: files written, files removed.
-pub(crate) struct Head<'a> {
-    pub(crate) written: &'a [(&'a str, &'a str)],
-    pub(crate) removed: &'a [&'a str],
-}
-
-fn write_all(root: &Path, files: &[(&str, &str)]) {
-    for (path, body) in files {
-        let full = root.join(path);
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent).expect("scratch parent");
-        }
-        fs::write(full, body).expect("write fixture file");
-    }
-}
-
-pub(crate) fn install_module(root: &Path) {
-    let source = common::at_root("policy/shell-retirement.rego")
-        .canonicalize()
-        .expect("the committed module is where the row says it is");
-    fs::create_dir_all(root.join("policy")).expect("scratch policy dir");
-    fs::copy(source, root.join("policy/shell-retirement.rego")).expect("install committed module");
-}
-
-/// The vocabulary the installed module needs, read off the module itself
-/// (CLOUD-1050). Derived rather than listed: this fixture copies the COMMITTED
-/// module in so it cannot drift, and a hand-written table beside it would.
-pub(crate) fn scan(root: &Path) -> rules::Scan {
-    let verdicts = common::verdicts_in(root);
-    // THE COMMITTED PATTERN TABLE, and it stopped being optional the moment the
-    // module started resolving `data.batten.patterns[…]` (CLOUD-1219). An empty
-    // table makes `check_pattern_refs` refuse the load — every case in this file
-    // goes red at once, over a module that is fine. Derived from the committed
-    // config for `install_module`'s reason: a hand-written copy would drift and
-    // pass here while the real gate was broken.
-    let patterns = common::committed_patterns();
-    rules::run_static(
-        &[row()],
-        &[],
-        batten::policy::Vocabulary {
-            patterns: &patterns,
-            verdicts: &verdicts,
-            words: None,
-            recorders: &[],
-            registers: &[],
-            traversals: &[],
-            records: &[],
-        },
-        root,
-    )
-    .expect("the read surface runs a policy row")
-}
+use crate::shell_retirement_fixture::{Head, install_module, repo, scan, write_all};
 
 fn findings(root: &Path) -> Vec<String> {
     scan(root)
@@ -1524,6 +1412,37 @@ fn a_repointing_that_also_changes_the_rest_of_the_line_is_refused() {
         "dropping ` 2>/dev/null` alongside the repointing is a second edit: {:?}",
         findings(&root)
     );
+    // A SUFFIX CHANGED TO ONE OF THE SAME LENGTH, so the span between the kept
+    // prefix and the suffix is exactly the retired path: only the suffix test can
+    // tell this from a clean repointing.
+    let root = repo(
+        "span-drift-same-length",
+        &[
+            ("mise-tasks/old-gate.sh", GATE),
+            (
+                "mise-tasks/caller.sh",
+                "#!/usr/bin/env bash\n\"$(dirname \"$0\")/old-gate.sh\" --qq\n",
+            ),
+        ],
+        &Head {
+            written: &[
+                (
+                    "mise-tasks/caller.sh",
+                    "#!/usr/bin/env bash\nmise run old-gate --zz\n",
+                ),
+                (
+                    "crates/batten/tests/old_gate.rs",
+                    &ledger_running("mise-tasks/old-gate.sh", "mise run old-gate"),
+                ),
+            ],
+            removed: &["mise-tasks/old-gate.sh"],
+        },
+    );
+    assert!(
+        findings(&root).contains(&"shell retire other".to_owned()),
+        "changing the argument alongside the repointing is a second edit: {:?}",
+        findings(&root)
+    );
 }
 
 /// N4 — THE LOAD-BEARING NEGATIVE. Without the "span is a reference to a deleted
@@ -1954,5 +1873,71 @@ fn a_bats_case_spending_a_surviving_binding_is_refused() {
         findings(&root),
         vec![String::from("shell retire other")],
         "the binding is still there, so nothing about this case is going away"
+    );
+    // AND ANOTHER VARIABLE'S BINDING DYING IS NOT THIS ONE'S: the removal drops a
+    // second binding that also names the retired path, and keeps `HOOK`'s, so
+    // only the binding's own name tells the two apart.
+    let two = BIND_SUITE.replacen(
+        "\tHOOK=",
+        "\tOTHER=\"$BATS_TEST_DIRNAME/../mise-tasks/old-gate.sh\"\n\tHOOK=",
+        1,
+    );
+    let root = repo(
+        "bats-bind-other-dies",
+        &[
+            ("mise-tasks/old-gate.sh", GATE),
+            ("mise-tasks/other.sh", GATE),
+            ("tests/binding.bats", &two),
+        ],
+        &Head {
+            written: &[
+                ("tests/binding.bats", BIND_SUITE_BINDING_KEPT),
+                (
+                    "crates/batten/tests/old_gate.rs",
+                    &ledger("mise-tasks/old-gate.sh"),
+                ),
+            ],
+            removed: &["mise-tasks/old-gate.sh"],
+        },
+    );
+    assert_eq!(
+        findings(&root),
+        vec![String::from("shell retire other")],
+        "`HOOK`'s binding survives, so the case spending it is not going away"
+    );
+    // AND THE SAME, WITH THE CASE KEPT: only the spend line goes, beside the
+    // other binding. The two removals above also drop the `@test` block, and
+    // its header is refused by `case_earns_removal` whatever this arm decides —
+    // so neither could observe the binding's name, and #1276's sweep measured
+    // `bats-binding-survives` surviving both. Here the spend line is the only
+    // removal no other arm judges.
+    let spend_moved = two.replacen("\trun grep -q \"$HOOK\" wiring\n", "", 1);
+    let spend_moved = spend_moved.replacen(
+        "\tOTHER=\"$BATS_TEST_DIRNAME/../mise-tasks/old-gate.sh\"\n",
+        "",
+        1,
+    );
+    let root = repo(
+        "bats-bind-spend-moved",
+        &[
+            ("mise-tasks/old-gate.sh", GATE),
+            ("mise-tasks/other.sh", GATE),
+            ("tests/binding.bats", &two),
+        ],
+        &Head {
+            written: &[
+                ("tests/binding.bats", &spend_moved),
+                (
+                    "crates/batten/tests/old_gate.rs",
+                    &ledger("mise-tasks/old-gate.sh"),
+                ),
+            ],
+            removed: &["mise-tasks/old-gate.sh"],
+        },
+    );
+    assert_eq!(
+        findings(&root),
+        vec![String::from("shell retire other")],
+        "`OTHER`'s binding dying buys nothing for a line spending `HOOK`"
     );
 }

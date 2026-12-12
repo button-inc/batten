@@ -60,27 +60,19 @@ impl Clone {
         let root = common::scratch(&format!("reclaim-census-{name}"));
         let repo = root.join("clone");
         std::fs::create_dir_all(&repo).expect("the clone");
-        common::init_repo(&repo);
+        // THE LAYOUT ONLY (CLOUD-3129): the census keeps its stores under the
+        // git directory and reads no history, so gix's three-file layout stands
+        // in for a copied `git init` template.
+        common::GixRepo::init(&repo);
         Self { repo }
     }
 
-    /// `batten record census <args>` under the boot `boot`.
+    /// `batten record census <args>` under the boot `boot`, in process.
     fn at(&self, boot: &str, args: &[&str]) -> (Option<i32>, String) {
-        let out = common::batten()
-            .args(["record", "census"])
-            .args(args)
-            .current_dir(&self.repo)
-            .env("BATTEN_BOOT_TIME", boot)
-            .output()
-            .expect("run the census");
-        (
-            out.status.code(),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
-        )
+        let mut words = vec!["census"];
+        words.extend_from_slice(args);
+        let ran = recorded(&self.repo, Some(boot), &words);
+        (Some(ran.code), format!("{}{}", ran.out, ran.err))
     }
 
     fn run(&self, args: &[&str]) -> (Option<i32>, String) {
@@ -114,11 +106,47 @@ impl Clone {
 
     /// One family's whole records, as `record fold` reads them back.
     fn fold(&self, family: &str) -> String {
-        let out = common::run(&self.repo, &["record", "fold", family]);
-        assert_eq!(out.status.code(), Some(0), "fold {family}");
-        common::stdout(&out)
+        let ran = recorded(&self.repo, None, &["fold", family]);
+        assert_eq!(ran.code, 0, "fold {family}: {}", ran.err);
+        ran.out
     }
+}
 
+/// `batten record <words>` in `dir`, in process (CLOUD-3129): parsed as the
+/// binary parses it and handed to `record::run`, with [`batten::reclaim::boot_time`]
+/// answering `boot` where one is given, as `BATTEN_BOOT_TIME` did.
+fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common::Ran {
+    use std::ffi::OsString;
+    let argv: Vec<OsString> = ["batten", "record"]
+        .iter()
+        .chain(words)
+        .map(OsString::from)
+        .collect();
+    // A refused parse is the binary's usage error, exit 1, as `real_main` maps it.
+    let parsed = match batten::cli::try_parse(&batten::cli::Followed::decided(), &argv) {
+        Ok(parsed) => parsed,
+        Err(refused) => {
+            return common::Ran {
+                code: batten::exit::ExitCode::Usage.code(),
+                out: String::new(),
+                err: refused.to_string(),
+            };
+        }
+    };
+    let Some(batten::cli::Command::Record { command }) = parsed.command else {
+        panic!("`record` parses as the record verb");
+    };
+    std::env::set_current_dir(dir).expect("enter the fixture");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let run = || batten::record::run(command, &batten::Overrides::default(), &mut out, &mut err);
+    let answered = match boot {
+        Some(boot) => batten::reclaim::with_boot_time(boot, run),
+        None => run(),
+    };
+    common::Ran::of(answered, &out, &err)
+}
+
+impl Clone {
     fn beats(&self) -> String {
         self.fold("reclaim-beats")
     }
@@ -285,13 +313,8 @@ fn a_sensor_never_kills_what_it_observes() {
     // OUTSIDE THIS TREE, because `scratch` lives under `target/` and discovery
     // from there would find this repository and write to its real store.
     let outside = common::scratch_outside_tree("batten-reclaim-census", "outside");
-    let out = common::batten()
-        .args(["record", "census", "note", "h"])
-        .current_dir(&outside)
-        .env("BATTEN_BOOT_TIME", THIS_BOOT)
-        .output()
-        .expect("run the census");
-    assert_eq!(out.status.code(), Some(0));
+    let out = recorded(&outside, Some(THIS_BOOT), &["census", "note", "h"]);
+    assert_eq!(out.code, 0, "{}", out.err);
 }
 
 #[test]
@@ -415,7 +438,8 @@ fn the_census_tasks_are_retired_onto_the_verb() {
     for task in ["reclaim-census", "session:census"] {
         assert!(manifest["tasks"].get(task).is_none(), "[tasks.{task:?}]");
     }
-    let config = std::fs::read_to_string(common::at_root("batten.toml")).expect("batten.toml");
+    let config = std::fs::read_to_string(common::committed_config_file("reclaim_census"))
+        .expect("batten.toml");
     let parsed: toml::Value = toml::from_str(&config).expect("batten.toml parses");
     let handlers = parsed["hook"]["handler"].as_array().expect("handler rows");
     let row = handlers

@@ -21,11 +21,13 @@
 # 0.20s -> 4.51s. A 22x slowdown on a case with nothing to read is not that
 # case's work.
 #
-# WHY A SETUP SCRIPT AND NOT `scratch` COLLECTING SIBLINGS. nextest runs each case
-# in its own process, concurrently; a fixture deleting a sibling's directory is
-# exactly the "one case deleting another's `.git` mid-run" failure
-# `common/mod.rs` records being repaired one file at a time. A setup script runs
-# ONCE, before any test process exists, so it cannot race one.
+# THE SIBLINGS ARE COLLECTED BY THE CASES NOW, UNDER A LOCK (CLOUD-2789). This
+# header once argued a setup script over `scratch` collecting siblings, because
+# a case deleting a sibling's directory was the "one case deleting another's
+# `.git` mid-run" failure. That holds for a sibling CASE's directory; a sibling
+# RUN's is a different object, and "before any test process exists" held only
+# within one invocation. So a run's directory is removed only by a process that
+# holds its lock exclusively, which no live case of it allows.
 #
 # WHY NOT IN `[tasks."test:cargo"]`. That task is one door — `verify`, `ci` and
 # `mise run test` all reach the suite through it — but `windows`, `macos` and
@@ -36,96 +38,33 @@
 # WIPE AT START, NEVER AT END, which is `cargo-test-support`'s property and worth
 # keeping: a failing case leaves its tree on disk to `cd` into. Collection here is
 # the previous run's, never this one's.
-#
-# The guard is not decoration: this removes a directory tree, so it refuses any
-# path that is not the scratch parent rather than trusting the expansion.
-experimental = ["setup-scripts"]
 
-[scripts.setup.clear-scratch]
-# `tr -d` ON THE COUNT, AND IT IS A PORTABILITY BUG RATHER THAN TIDINESS.
-# BSD `wc -l` (macOS) pads its output to a fixed width — `"       0"` — where GNU
-# `wc -l` emits the bare digits. `$(...)` strips newlines and NOT leading spaces,
-# so the published value parsed on the glibc and musl lanes and failed on macos
-# alone. Measured: run 35539151175, `the_collector_ran_for_this_run` red with
-# `got "       0"` while 5006 other cases passed. The contract this publishes is
-# a COUNT, so it is normalised here rather than tolerated at every reader.
-#
-# THE WIPE WAITS FOR EVERY OTHER RUN TO FINISH (CLOUD-1912). "Before any test
-# process exists" holds only within ONE invocation, and `verify` runs several at
-# once (`common/mod.rs`, `scratch`'s CLOUD-1164 note): a later run's `rm -rf`
-# deleted `config_schema`'s 13s case's `current_dir` mid-case, and its next spawn
-# failed `NotFound` — 4 of 5 `verify` runs, 2026-09-25. So the collector counts
-# the OTHER `cargo-nextest` processes alive (its own parent, `$PPID`, excluded)
-# and collects only when there are none; a deferred run publishes 0 and leaves
-# its entries for the next run that is alone. Where `pgrep` does not exist the
-# runner is a fresh CI box running one nextest, and the collection proceeds.
-#
-# EVERY `<triple>/tmp` TOO (CLOUD-1976). A `--target <triple>` run's
-# `CARGO_TARGET_TMPDIR` is `target/<triple>/tmp`, never `target/tmp`, so the musl
-# lane's scratch parent was collected by nothing, grew across runs, and rode the
-# `cache-warm-musl` cache into the next job. The glob matches only directories
-# that exist, and cargo creates a target's tmp when it builds the integration
-# targets, before any setup script runs. The unmatched glob's literal is skipped,
-# and so is `tmp/tmp`, which would be a fixture of the native run's own.
-#
-# `BATTEN_ENGINE=local` (CLOUD-2232) is Go's `GOTOOLCHAIN=local`: the suite tests
-# the engine it built, so a branch's SOURCE pin is not enforced on it. The
-# engine-pin cases unset it, since enforcement is what they test; a release pin
-# is enforced either way.
-#
-# `BATTEN_SCRATCH_ROOTS` is what this run COVERS, collected or deferred, as
-# `:`-separated `pwd -P` paths, so `scratch_hygiene.rs` can assert that the
-# parent the running suite writes into is one of them.
-command = """sh -c 'base="${CARGO_TARGET_DIR:-target}"; others=0; if command -v pgrep >/dev/null 2>&1; then others=$(pgrep -x cargo-nextest | grep -cvx "$PPID"); fi; n=0; roots=""; for d in "$base/tmp" "$base"/*/tmp; do case "$d" in "$base/*/tmp"|"$base/tmp/tmp") continue ;; */tmp) ;; *) echo "clear-scratch: refusing $d" >&2; exit 1 ;; esac; if [ "$others" -eq 0 ]; then c=$(ls -1 "$d" 2>/dev/null | wc -l | tr -d "[:space:]"); n=$((n + c)); rm -rf "$d"; fi; mkdir -p "$d" && r=$(cd "$d" && pwd -P) && roots="${roots:+$roots:}$r"; done; echo "BATTEN_SCRATCH_COLLECTED=$n" >> "$NEXTEST_ENV" && echo "BATTEN_SCRATCH_ROOTS=$roots" >> "$NEXTEST_ENV" && echo "BATTEN_ENGINE=local" >> "$NEXTEST_ENV"'"""
+# NO SETUP SCRIPT (CLOUD-2334). The shared temp root is `common::outside_tmp()`:
+# `<temp>/batten-suite/run-<id>`, held and reaped by the same lock scheme, and
+# handed to children as `TMPDIR` with `BATTEN_ENGINE=local` (CLOUD-2232) on their
+# own Command env. A shell script guessing at other runs with `pgrep` is gone.
 
-[[profile.default.scripts]]
-filter = "all()"
-setup = "clear-scratch"
-
-# THE HANG GUARD, AND THE RATCHET THAT WILL BECOME A SLOW-TEST BAN (CLOUD-1571).
+# FLAG AT 10MS, KILL AT 10S, RATCHET ON THE FLAG (operator ruling, CLOUD-2904).
 #
-# `slow-timeout.period` is when nextest MARKS a case slow and prints it;
-# `period x terminate-after` is when it KILLS it, reporting TIMEOUT — a FAILURE,
-# because `on-timeout` defaults to "fail". `policy/nextest-slow.rego` gates the
-# PRODUCT, so neither half can be raised alone to weaken it.
+# The whole suite runs in seconds, so a case over 10ms is presumed off the
+# testing trophy: it spawns the binary, builds a fixture repository or compiles
+# a crate to assert what an in-process call to the library's interface decides.
+# `period = "10ms"` names every such case on every run; `terminate-after = 1000`
+# kills one at 10s, a TIMEOUT that fails the run (`on-timeout` defaults to
+# "fail").
 #
-# WHAT THIS BOUNDS TODAY IS A HANG, NOT A BUDGET, and that retreat is measured
-# rather than preferred. Four calibrated kills were each refused by CI:
+# THE RATCHET IS ON THE FLAG. `bench/suites/FLAGGED` commits how many cases this
+# period flags; `batten record suites` (step `test:cargo-flagged`, after
+# `test:cargo`) exits 2 when a run flags more, and `--write` lowers the count.
+# Nothing in the tool raises it: a raise is a hand edit a reviewer sees.
+# `policy/nextest-slow.rego` refuses a period above 10ms, a kill above 10s, and
+# a tree without the committed count.
 #
-#   90s   -> `agentic_record::a_replay_...`  TIMEOUT 90.022s, under verify load
-#   240s  -> the same case                   TIMEOUT 240.210s, windows runner
-#   90s   -> the three `symbols` cases       TIMEOUT ~90.2s,   windows runner
-#   300s  -> four `mutate` cases             TIMEOUT 300.0s,   2-vCPU linux ci
-#
-# The last is the clearest: those four are ~9s each on this container. A 30x
-# spread between the box a threshold is chosen on and the runners it is enforced
-# on means no locally-measured per-case number is safe, and every kill DESTROYS
-# the measurement that would have set the right one — each line above is the
-# threshold the case was stopped at, never what it costs. Five guesses would be
-# the same mistake five times.
-#
-# SO THE NUMBER COMES FROM THE JOB BUDGET INSTEAD, which is a real bound rather
-# than a guess. `ci.yml` declares `timeout-minutes: 87` for this job on this
-# repository's own convention of measured p95 x3. A 1200s per-test kill sits far
-# above every case observed on any runner, well inside that budget so it names
-# the failing TEST rather than letting the job die anonymously, and still catches
-# the class the ban exists for: a genuine hang. Measured on this branch —
-# `land.bats`'s mid-wait race sat 40 MINUTES at 0% CPU holding the landing lease
-# (CLOUD-1661), which is what an unbounded case actually costs.
-#
-# `period = "10s"` is unchanged and is the VISIBILITY half: 11 cases here, 8 on
-# windows, 4 on the ci runner are named on every run. That list, gathered across
-# platforms over time, is what a future step ratchets the kill down onto — with
-# data nobody had when this was first armed.
-#
-# NO PER-CASE OVERRIDES REMAIN. The three that existed — `agentic_record` and the
-# `symbols` trio — were each 1200s, so the default now covers them and a separate
-# row would assert a bound it no longer sets. CLOUD-1641 still owns
-# `agentic_record`'s real cost and is NOT closed by this: the override went away
-# because the floor rose, not because the case got fast.
+# This replaces a 10s visibility period and a 1200s runaway guard that called
+# itself "the ratchet that will become a slow-test ban" and never ratcheted.
 #MUTANT store-moved|s@^\[profile\.default\]$@[store]\ndir = "target/elsewhere"\n\n[profile.default]@|every_report_lands_where_record_suites_reads_it
 [profile.default]
-slow-timeout = { period = "10s", terminate-after = 120 }
+slow-timeout = { period = "10ms", terminate-after = 1000 }
 # EVERY RUN REPORTS EVERY FAILURE. nextest's default fail-fast stops scheduling
 # at the first failure, so a leg reports one defect per CI round: the macos job
 # stopped at 2 failures with 1,814 cases never run, and the windows, macos and
@@ -133,6 +72,12 @@ slow-timeout = { period = "10s", terminate-after = 120 }
 # here, once, it covers every invocation that reads this file — including one
 # added later that never heard of the flag.
 fail-fast = false
+# NO RETRIES, STATED RATHER THAN INHERITED (CLOUD-2789). nextest's default is
+# 0 today; a retry turns a case whose result depends on load into a green that
+# hides it, and this repository's gates are only as deterministic as their
+# suite. `narrow` inherits it and `mutants` restates it;
+# `scratch_hygiene::no_profile_retries_a_failure` holds every profile to 0.
+retries = 0
 
 # EVERY RUN LEAVES ITS PER-CASE TIMES BEHIND (CLOUD-2059). nextest writes this to
 # `target/nextest/<profile>/junit.xml`, and `batten record suites` reads it into a
@@ -144,6 +89,20 @@ fail-fast = false
 #MUTANT junit-unwired|s@^path = "junit.xml"$@path = ""@|the_default_profile_writes_a_junit_report
 [profile.default.junit]
 path = "junit.xml"
+
+# CHEAP CASES FIRST. A unit case decides in milliseconds. An `it` case that
+# spawns the binary or builds a fixture repository to test library behaviour is
+# the trophy violation the 10ms flag names, not the shape an `it` case should
+# have: behaviour is an in-process call to the interface, and only the consumer
+# contract (argv, exit codes, output) runs the binary. Scheduling the unit cases first
+# means the first failure, and the mutant it catches under `mutants`'
+# fail-fast, arrives at unit speed whenever a unit case can see it (operator
+# ruling, 2026-11-10: order the tests from cheap to expensive). Priority orders
+# scheduling only; every case still runs under `default`'s no-fail-fast.
+# Overrides on `default` apply to every profile, `mutants` and `narrow` included.
+[[profile.default.overrides]]
+filter = 'kind(lib)'
+priority = 100
 
 # NO `ci` PROFILE (CLOUD-2588). It set nothing of its own and inherited every
 # key from `default`, so selecting it under `$CI` moved only the report
@@ -162,3 +121,18 @@ path = "junit.xml"
 #MUTANT narrow-profile-undeclared|s@^\[profile\.narrow\]$@[profile.narrow-gone]@|a_subset_gate_never_overwrites_the_full_suites_report
 #MUTANT narrow-report-renamed|s@^\[profile\.narrow\]$@[profile.narrow]\njunit = { path = "narrow.xml" }@|every_report_lands_where_record_suites_reads_it
 [profile.narrow]
+
+# cargo-mutants' runs (CLOUD-2253), selected by `mutant:changed`'s
+# `NEXTEST_PROFILE`. A mutant is decided by its first failing case, so the run
+# stops there, and a retry would turn a caught mutant into a flake read as
+# missed. Every other key is `default`'s.
+[profile.mutants]
+fail-fast = true
+retries = 0
+
+# THE TROPHY AS AN EXIT CODE (CLOUD-2904). `default` only FLAGS a case at 10 ms;
+# this profile KILLS it there, so a run over a filter exits 0 exactly when every
+# case in it is on the trophy. A dispatched session's Done is this command's exit
+# over its own filter: `cargo nextest run --profile trophy -E '<filter>'`.
+[profile.trophy]
+slow-timeout = { period = "10ms", terminate-after = 1 }

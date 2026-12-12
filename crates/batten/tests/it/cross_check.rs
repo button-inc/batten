@@ -15,9 +15,9 @@
 //! # Read as commands, whichever way the task is spelled
 //!
 //! The retired suite read a shell body with `awk`. CLOUD-843 moves task bodies to
-//! argv lists one package at a time, so this reads the task's COMMANDS through
-//! [`common::task_commands`]: every `cargo check` the task runs is held to the
-//! same flags, whether it arrives as a line of a body or an entry of a list.
+//! argv lists one package at a time; CLOUD-2974 moves the task to the
+//! `cross-check` step row, so this reads the row's `run` through `step_run`:
+//! every `cargo check` it runs is held to the same flags.
 
 // CLOUD-1268's fifth arm: `mise.toml` does not die, so every arm names it.
 //
@@ -32,18 +32,41 @@
 
 use crate::common;
 
-/// Every command of `[tasks.cross-check]` that runs `cargo check`.
+/// The `run` of every step row the retired `cross-check` task ran — `cross-check`
+/// and its `cross-check:<crate>` package rows — each joined into one command
+/// line; empty when there is none.
+fn step_run(id: &str) -> Vec<String> {
+    let package = format!("{id}:");
+    common::committed_steps()
+        .iter()
+        .filter(|row| {
+            row.get("id")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|row_id| row_id == id || row_id.starts_with(&package))
+        })
+        .filter_map(|row| row.get("run").and_then(toml::Value::as_array))
+        .map(|run| {
+            run.iter()
+                .filter_map(toml::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+/// Every command of the `cross-check` step rows that runs `cargo check`.
 ///
 /// Asserted non-empty by every caller, so a task that stopped type-checking
 /// altogether reads as a failure rather than as nothing to hold to a flag.
 fn checks() -> Vec<String> {
-    let checks: Vec<String> = common::task_commands("cross-check")
+    // THE `cross-check` STEP ROWS (CLOUD-2974): the task that ran them is gone.
+    let checks: Vec<String> = step_run("cross-check")
         .into_iter()
         .filter(|command| command.contains("cargo check"))
         .collect();
     assert!(
         !checks.is_empty(),
-        "[tasks.cross-check] runs no `cargo check` at all"
+        "the `cross-check` step rows run no `cargo check` at all"
     );
     checks
 }
@@ -60,12 +83,96 @@ fn cross_check_type_checks_test_code_not_only_the_library_and_bins() {
     }
 }
 
+/// Every check is target-scoped, and together they cover the WHOLE workspace.
+///
+/// Per-package rows since the split (CLOUD-2789: `cross-check:facts`, `:base`,
+/// `:core`, each keyed on its own package so it re-runs only when that package
+/// moves), so "every command says `--workspace`" stopped being the property.
+/// The property is the union: exactly one `--workspace` row, and every package
+/// it `--exclude`s is checked by a `-p` row of its own — an exclude nothing
+/// picks up is a package the task silently stopped checking.
 #[test]
 fn the_check_is_still_target_scoped_so_the_flag_widened_coverage() {
-    for check in checks() {
+    let checks = checks();
+    let mut packages = std::collections::BTreeSet::new();
+    let mut excluded = std::collections::BTreeSet::new();
+    let mut workspace_rows = 0;
+    for check in &checks {
         assert!(check.contains("--target"), "an unscoped check: {check}");
-        assert!(check.contains("--workspace"), "a partial check: {check}");
+        let words: Vec<&str> = check.split_whitespace().collect();
+        for pair in words.windows(2) {
+            match pair[0] {
+                "-p" | "--package" => {
+                    packages.insert(pair[1].to_owned());
+                }
+                "--exclude" => {
+                    excluded.insert(pair[1].to_owned());
+                }
+                _ => {}
+            }
+        }
+        if words.contains(&"--workspace") {
+            workspace_rows += 1;
+        }
     }
+    assert_eq!(
+        workspace_rows, 1,
+        "exactly one row checks the workspace: {checks:?}"
+    );
+    let unchecked: Vec<&String> = excluded.difference(&packages).collect();
+    assert!(
+        unchecked.is_empty(),
+        "excluded from the workspace row and checked by no package row: {unchecked:?}"
+    );
+    // AND THE UNION IS THE WORKSPACE, read from the workspace and not the task
+    // (CLOUD-2789): the `--workspace` row checks every member it does not
+    // exclude, so what the checks cover is `(members - excluded) ∪ packages`,
+    // and it must be exactly the members — no member dropped, and no `-p` or
+    // `--exclude` naming a package that is not one.
+    let root: toml::Table = toml::from_str(
+        &std::fs::read_to_string(common::at_root("Cargo.toml")).expect("the root manifest"),
+    )
+    .expect("the root manifest parses");
+    let workspace = root.get("workspace").expect("a workspace");
+    // The members ARE the `crates/*` directories only while the workspace says
+    // so and excludes none: `cargo metadata`'s own membership, read without a
+    // spawn.
+    assert_eq!(
+        workspace.get("members"),
+        Some(&toml::Value::Array(vec![toml::Value::from("crates/*")])),
+        "the workspace's membership moved: read it here as cargo does"
+    );
+    assert!(
+        workspace.get("exclude").is_none(),
+        "the workspace excludes a member"
+    );
+    let members: std::collections::BTreeSet<String> = common::workspace_members()
+        .iter()
+        .map(|dir| {
+            let manifest: toml::Table = toml::from_str(
+                &std::fs::read_to_string(dir.join("Cargo.toml")).expect("a member manifest"),
+            )
+            .expect("a member manifest parses");
+            manifest["package"]["name"]
+                .as_str()
+                .expect("a member names its package")
+                .to_owned()
+        })
+        .collect();
+    let covered: std::collections::BTreeSet<String> = members
+        .difference(&excluded)
+        .cloned()
+        .chain(packages.iter().cloned())
+        .collect();
+    assert_eq!(
+        covered, members,
+        "the cross-check covers exactly the workspace's members"
+    );
+    let strangers: Vec<&String> = excluded.difference(&members).collect();
+    assert!(
+        strangers.is_empty(),
+        "excluded but not a workspace member: {strangers:?}"
+    );
 }
 
 #[test]
@@ -75,9 +182,17 @@ fn it_stays_a_check_never_a_build() {
     // build` or `cargo test` here would need a target linker, and the Darwin
     // triples' real link is `darwin-link`'s job by design.
     let build = regex::Regex::new(r"cargo (build|test|run)").expect("a valid expression");
-    let commands = common::task_commands("cross-check");
-    assert!(!commands.is_empty(), "[tasks.cross-check] runs nothing");
+    let commands = step_run("cross-check");
+    assert!(
+        !commands.is_empty(),
+        "the `cross-check` step row runs nothing"
+    );
+    // The engine's own launcher is not the gate: a body spells batten through
+    // `{{vars.batten}}`, rendered as `cargo run … --` when `BATTEN_BIN` is
+    // unset, and what this pins is the command the step then runs.
+    let launcher = common::rendered("{{vars.batten}}");
     for command in commands {
+        let command = command.replace(&launcher, "batten");
         assert!(
             !build.is_match(&command),
             "cross-check builds rather than checks: {command}"
@@ -92,5 +207,23 @@ fn cross_check_denies_warnings_so_a_dead_cfg_gated_helper_fails() {
     for check in checks() {
         assert!(check.contains("RUSTFLAGS="), "no RUSTFLAGS: {check}");
         assert!(check.contains("-D warnings"), "warnings tolerated: {check}");
+    }
+}
+
+/// The compiler does the reduction to one `path:line:col: error: …` line per
+/// diagnostic, so a failure names its line and not a page of span art.
+///
+/// `main` held this as `the_cross_check_asks_the_compiler_for_one_line_per_diagnostic`
+/// in `turn_cross_check.rs`, which was deleted whole with the per-turn detached
+/// check (229841f43) while the flag it pinned stayed on the task.
+///
+/// Fails by: dropping the flag from any `cargo check` of the task.
+#[test]
+fn the_cross_check_asks_the_compiler_for_one_line_per_diagnostic() {
+    for check in checks() {
+        assert!(
+            check.contains("--message-format=short"),
+            "cross-check emits span art, not one line per diagnostic: {check}"
+        );
     }
 }

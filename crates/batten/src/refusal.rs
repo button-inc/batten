@@ -39,71 +39,61 @@
 //! `crates/batten`, constructed at every deny site, never re-typed per harness —
 //! is what this module is.
 
-use std::path::Path;
+#[cfg(test)]
+use crate::config_check::refusal::validate;
+use crate::config_model::Ceiling;
+use serde::{Serialize, Serializer};
 
-use serde::{Deserialize, Serialize, Serializer};
+/// A mediated call refused by policy: maps to [`ExitCode::Violation`] (exit `2`)
+/// with the reason on stderr, which is what a hook host reads as the deny.
+///
+/// [`ExitCode::Violation`]: crate::ExitCode::Violation
+///
+/// **ONLY A [`Refusal`] MAKES ONE (CLOUD-2078).** The field is private and both
+/// constructors take a classed refusal and the arm to render, so nothing
+/// outside this module can build a verdict from prose, which the compiler
+/// rather than a review decides.
+///
+/// It lives here, beside [`Refusal`], rather than in [`crate::error`], so the
+/// module every other one reports through names no refusal (CLOUD-2789).
+#[derive(Debug)]
+pub struct Denial(String);
 
-/// The `[refusal]` table: what one emitted mediated line may cost.
-///
-/// **Declared, never a literal in the crate** (non-negotiable rule 2, and the
-/// same reasoning `[budget.instructions]` is built on): a ceiling written into
-/// `crates/batten` is this repository's judgement compiled into every consumer's
-/// engine, and a consumer whose harness renders differently could not move it
-/// without a release. [`crate::budget::BudgetSet`] is the landed shape this
-/// copies — a ceiling and nothing else, absent meaning unenforced, because a
-/// threshold nobody declared is not a threshold of zero.
-///
-/// The unit is **estimated tokens**, on `budget.rs`'s own bytes-per-token
-/// convention rather than a tokenizer: this is a ceiling on a line, checked off
-/// the hot path, and a real BPE pass here would be the dependency CLOUD-1284
-/// deliberately kept to `[dev-dependencies]`.
-///
-/// It is not [`crate::verdict`]'s `GLOSS_MAX`, which stays. That bounds one
-/// FIELD — the gloss `explain` prints — and this bounds the emitted LINE. Both
-/// exist for the same reason and neither substitutes for the other: with the
-/// gloss off the hot path, `GLOSS_MAX` is what stops it growing back into a
-/// paragraph where nothing measures it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Ceiling {
-    /// The ceiling on estimated tokens for ONE emitted mediated refusal line.
-    /// The boundary is `<=`: exactly at budget passes, matching
-    /// [`crate::budget::Report::over_budget`] so the two thresholds in this tree
-    /// do not disagree about their own edge.
-    ///
-    /// **Bounds the REPEAT arm** — the compact `<token> <pointers> <rule-id>`
-    /// every firing after the first emits. The first sighting is a different
-    /// quantity and has its own key below.
-    pub max_tokens: usize,
-    /// The ceiling on the FIRST sighting of a rule, which carries the class
-    /// definition (CLOUD-1637).
-    ///
-    /// **A second key rather than a second meaning for the first**, because the
-    /// two arms are different quantities: `max_tokens` prices prose a reader has
-    /// already read, and this prices the one firing where they have not. Folding
-    /// them would force a consumer to choose between bounding the repeat usefully
-    /// and letting the definition arrive at all.
-    ///
-    /// Absent means unbounded, which is the answer every other budget in this
-    /// tree gives an undeclared row: the ceiling is the consumer's statement
-    /// about their own line, and inventing one here would be this crate deciding
-    /// a consumer fact.
-    ///
-    /// What it bounds is the ROUTE LIST, never the line. Over budget, routes are
-    /// dropped from the end and the gloss never is; when `<token> <pointers>
-    /// <rule-id> — <gloss>; <first route>` is itself over, it is emitted anyway.
-    /// See [`crate::hook::deny_text`] for why that irreducible case is a decision
-    /// rather than an oversight.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_sighting_max_tokens: Option<usize>,
+impl std::fmt::Display for Denial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
-impl Ceiling {
+impl std::error::Error for Denial {}
+
+impl Denial {
+    /// Build a [`Denial`] as an [`anyhow::Error`], ready to `return Err(..)`.
+    ///
+    /// Named `raise` for symmetry with [`crate::UsageError::raise`]: it returns an
+    /// [`anyhow::Error`] wrapping the `Denial`, not `Self`.
+    #[must_use]
+    pub fn raise(refusal: &Refusal, arm: Arm) -> anyhow::Error {
+        anyhow::Error::new(Denial(refusal.render_finding(arm)))
+    }
+
+    /// [`Denial::raise`] opening with the reading legend, for the first finding
+    /// of a context's epoch (CLOUD-2145).
+    #[must_use]
+    pub fn raise_opened(refusal: &Refusal, arm: Arm, legend: Option<&str>) -> anyhow::Error {
+        let rendered = refusal.render_finding(arm);
+        anyhow::Error::new(Denial(match legend {
+            Some(legend) => format!("{legend}\n{rendered}"),
+            None => rendered,
+        }))
+    }
+}
+
+/// `Ceiling` behaviour that belongs to this module's layer, not the type's (CLOUD-2793).
+pub trait CeilingExt: Sized {
     /// Whether one emitted REPEAT line is over the declared ceiling.
     #[must_use]
-    pub fn over(&self, line: &str) -> bool {
-        crate::budget::estimate_tokens(line) > self.max_tokens
-    }
+    fn over(&self, line: &str) -> bool;
 
     /// Whether one emitted FIRST-SIGHTING line is over the declared ceiling.
     ///
@@ -112,59 +102,18 @@ impl Ceiling {
     /// A fallback would bound the long arm by the short arm's number, which is a
     /// ceiling nothing can satisfy wearing a default.
     #[must_use]
-    pub fn over_first_sighting(&self, line: &str) -> bool {
-        self.first_sighting_max_tokens
-            .is_some_and(|max| crate::budget::estimate_tokens(line) > max)
-    }
+    fn over_first_sighting(&self, line: &str) -> bool;
 }
 
-/// Refuse a `[refusal]` table that declares a ceiling nothing could satisfy.
-///
-/// A zero ceiling would refuse every line including the shortest possible one,
-/// which is the switched-off gate CLOUD-418 names: it fires on everything, so
-/// the first person to run it turns it off. Refused at load, in the same
-/// direction and for the same reason `budget.rs` refuses an empty set.
-///
-/// # Errors
-///
-/// When the declared ceiling is zero.
-pub fn validate(ceiling: Option<&Ceiling>) -> Result<(), String> {
-    let Some(declared) = ceiling else {
-        return Ok(());
-    };
-    if declared.max_tokens == 0 {
-        return Err(
-            "`[refusal] max_tokens = 0` refuses every line a refusal could emit, including the \
-             shortest one the grammar can spell — a ceiling nothing can satisfy is a gate that \
-             gets switched off rather than one that holds"
-                .to_owned(),
-        );
+impl CeilingExt for Ceiling {
+    fn over(&self, line: &str) -> bool {
+        crate::token_estimate::estimate_tokens(line) > self.max_tokens
     }
-    if declared.first_sighting_max_tokens == Some(0) {
-        return Err(
-            "`[refusal] first_sighting_max_tokens = 0` refuses every first sighting a refusal \
-             could emit, including the irreducible one — and the first sighting is the only \
-             firing that carries the class definition, so a zero there withholds the remedy \
-             from the one reader who has not read it"
-                .to_owned(),
-        );
+
+    fn over_first_sighting(&self, line: &str) -> bool {
+        self.first_sighting_max_tokens
+            .is_some_and(|max| crate::token_estimate::estimate_tokens(line) > max)
     }
-    // The first sighting carries strictly more than the repeat — the same line
-    // plus a gloss and at least one route — so a first-sighting ceiling at or
-    // below the repeat's cannot be met by any line that arm can compose. Refused
-    // here rather than discovered as an arm that silently never renders its
-    // definition, which is the defect this row exists to remove.
-    if let Some(first) = declared.first_sighting_max_tokens
-        && first <= declared.max_tokens
-    {
-        return Err(format!(
-            "`[refusal] first_sighting_max_tokens = {first}` is not above `max_tokens = {}`, and \
-             a first sighting is the repeat line plus a gloss and a route — so no line this arm \
-             can compose would fit, and the definition would never render",
-            declared.max_tokens
-        ));
-    }
-    Ok(())
 }
 
 /// What to run instead — the half of a refusal that makes it actionable.
@@ -247,7 +196,7 @@ pub struct Refusal {
     /// is where the registry is already in hand, which keeps the projection pure
     /// and the boundary free of a second registry lookup.
     #[serde(skip)]
-    routes: Vec<crate::verdict::Route>,
+    routes: Vec<crate::config_model::Route>,
     /// The rendered pointers, as [`crate::verdict::render_subjects`] spells them
     /// (CLOUD-2075). The ` at <subjects>` clause of both arms.
     #[serde(skip)]
@@ -278,7 +227,7 @@ pub struct Refusal {
     /// The declared class this refusal belongs to, when it has one (CLOUD-1050).
     ///
     /// `Some` for every one of Batten's OWN refusal sites, which name a
-    /// [`crate::verdict::Native`] variant and so cannot raise a class nobody
+    /// [`crate::error::Native`] variant and so cannot raise a class nobody
     /// declared — the coupling is the type system's rather than a convention's.
     /// `None` for a refusal composed from a consumer's `[[rule]]` row, whose
     /// remedy is the consumer's declared `reason` under house style §8 and which
@@ -361,10 +310,6 @@ pub struct Refusal {
 /// Rule 4 is untouched: this binds only what the refusal already renders, and
 /// `bindings` is `skip_serializing`, so `-J` output and `schema/*.json` do not
 /// move.
-//MUTANT-SUITE crates/batten/src/hook.rs
-//MUTANT printed-spelling-dropped|s@^    let mut spellings = vec!\[bound_subject(&render_subjects(subjects))\];$@    let mut spellings: Vec<String> = Vec::new();@|a_subject_copied_from_the_refusal_line_admits_the_write
-//MUTANT path-spelling-dropped|s@^    let path = subjects.iter().find_map(crate::verdict::Subject::path).map(bound_subject);$@    let path: Option<String> = None;@|a_spent_admission_admits_the_write_it_was_taken_for
-//MUTANT class-spelling-raw|s@^        return vec!\[bound_subject(token)\];$@        return vec![token.to_owned()];@|a_refusal_naming_nothing_binds_its_class_as_a_request_spells_it
 fn admission_bindings(token: &str, subjects: &[crate::verdict::Subject]) -> Vec<String> {
     use crate::verdict::{bound_subject, render_subjects};
     if subjects.is_empty() {
@@ -378,169 +323,11 @@ fn admission_bindings(token: &str, subjects: &[crate::verdict::Subject]) -> Vec<
     spellings
 }
 
-/// Whether this RULE has already explained itself this session, marking it if
-/// not (CLOUD-1386, re-keyed by CLOUD-1637).
-///
-/// **KEYED ON THE PAIR — the rule AND the class — because each alone is wrong in
-/// one direction, and both directions were measured.**
-///
-/// It digested the CLASS TOKEN for its whole life, on the premise that the class
-/// is what gets explained. That holds only where a class has one raiser, and it
-/// does not for the native-kind population: `[[rule]]` rows of kind `shape`,
-/// `receipt`, `forbid`, `pipeline`, `command`, `ratchet` and `secrets` declare no
-/// class of their own and raise the kind's native one, so every plain `shape`
-/// row (eleven in this config when CLOUD-1806 counted) raises `call name
-/// refused` and ten `receipt` rows share four classes. Under a token key the
-/// first `shape` row to fire consumed the sighting for all of them, and the
-/// next row's FIRST firing rendered as a repeat with its
-/// rule-specific remedy never pointed at. CLOUD-1637's second amendment is where
-/// that was corrected, and it prescribed the rule id.
-///
-/// **The rule id alone is wrong the other way, which the amendment did not
-/// count.** A rule can raise SEVERAL classes: `verdict-not-discarded` is one row
-/// and raises `verdict read dropped`, `verdict carry other` and `turn watch
-/// dropped`. Measured on a fixture whose store started empty, firing the three in
-/// order: the first carried its definition and the second and third came back
-/// compact on their own FIRST firing — the same silent withholding, one axis over.
-///
-/// So the key is what the line actually delivers, which is neither name by
-/// itself: the class's gloss AND the row's remedy, and a reader who has seen one
-/// pairing has not seen the other. Recorded on CLOUD-1637 so the prescribed
-/// single key is not reinstated as a simplification.
-///
-/// The key space does not grow for the population that was already 1:1: where a
-/// rule is its class's sole raiser the pair has one member per name, and after
-/// CLOUD-1638 collapses the two names there it is one string repeated.
-///
-/// It also makes the store reachable for an UNDECLARED refusal, which has a rule
-/// id and no token — the pair degenerates to the id. That is what lets the
-/// undeclared arm below be bounded at all rather than repeating its long form
-/// identically forever.
-///
-/// **The repeat cost and the first-sighting value are different quantities**, and
-/// a refusal renderer that cannot tell them apart has to pick one and be wrong
-/// about the other. CLOUD-1286 removed the class's route from every declared
-/// refusal because it was paying it on every firing; the measured consequence was
-/// a reader who met `branch write unsafe` for the first time, learned nothing
-/// actionable, and reported a working gate as a design defect. Neither "always"
-/// nor "never" is right. "Once" is.
-///
-/// SCOPED TO THE CONTEXT, NOT THE CLONE (CLOUD-2075). The store lives under
-/// `$GIT_DIR/batten-sightings/<digest(context)>/<digest(key)>`, where the context
-/// is the session plus the agent id where a subagent is the reader — a
-/// subagent's first sighting used to come back compact because another context
-/// in the clone had already marked it. Each file holds the full arm's text, for
-/// a reader of the store; nothing re-delivers it.
-///
-/// **A window is an epoch, and a new one starts empty (CLOUD-2145).** A
-/// `SessionStart` that loses the window — `compact`, `clear`, `startup` —
-/// forgets this context alone, and each gate's NEXT firing is full again; one
-/// that carries it over — `resume`, `fork` — keeps it. Nothing is pushed at the
-/// boundary: an eager re-delivery paid for every gate the previous window met,
-/// most of which never fire again, into one channel with a size cap.
-///
-/// **A failure to read or write answers TRUE**, which is the direction that
-/// matters: an unreadable store means the class explains itself again, costing a
-/// clause. The opposite default would silently withhold the remedy from a reader
-/// who has never seen it, which is the whole defect.
-#[must_use]
-pub fn first_sighting(root: &Path, context: &str, key: &str, full: &str) -> bool {
-    let Some(dir) = context_dir(root, context) else {
-        return true;
-    };
-    // One file per key, CREATED EXCLUSIVELY (CLOUD-2145): the existence test and
-    // the mark are one operation, so of a parallel batch of identical firings
-    // exactly one reads "first". A check-then-write let every one of them.
-    let path = dir.join(crate::provision::digest(key.as_bytes()));
-    let _ = std::fs::create_dir_all(&dir);
-    // An error other than "already there" answers TRUE: an unwritable store
-    // means the next firing explains itself again, which is the safe direction.
-    //
-    // UNSYNCED (CLOUD-2315): this runs on every refused call, and a marker lost
-    // to a power failure costs one repeated explanation — the same answer as an
-    // unwritable store. Measured, its `fsync` was 40 ms of one deny.
-    crate::durable::create_exclusive_as(&path, full, crate::durable::Persist::Atomic)
-        .unwrap_or(true)
-}
-
-/// The one sentence a finding cannot carry itself, delivered once per epoch
-/// ahead of the first finding that reaches a context (CLOUD-2145): where a
-/// definition no longer in context is looked up. The line's shape is NOT
-/// described here: it is the same every time, so the first finding shows it.
-pub const LEGEND: &str = "`batten policy explain <class>` prints any finding's definition.";
-
-/// The sighting key the legend is marked under: no class token has a space-free
-/// spelling, so it collides with none.
-const LEGEND_KEY: &str = "legend";
-
-/// Whether this context's epoch still owes the legend, marking it delivered.
-//MUTANT legend-every-firing|s@^    first_sighting(root, context, LEGEND_KEY, LEGEND)$@    true@|the_first_finding_of_an_epoch_carries_the_legend
-#[must_use]
-pub fn legend_due(root: &Path, context: &str) -> bool {
-    first_sighting(root, context, LEGEND_KEY, LEGEND)
-}
-
-/// `text` with the legend ahead of it if this context has not had it this epoch.
-#[must_use]
-pub fn with_legend(root: &Path, context: &str, text: &str) -> String {
-    if legend_due(root, context) {
-        return format!("{LEGEND}\n{text}");
-    }
-    text.to_owned()
-}
-
-/// The directory one context's sightings live in.
-//MUTANT sighting-context-ignored|s@^    Some(store.join(crate::provision::digest(context.as_bytes())))$@    Some(store.join(crate::provision::digest(b"")))@|two_contexts_in_one_clone_each_get_the_full_text
-fn context_dir(root: &Path, context: &str) -> Option<std::path::PathBuf> {
-    let store = crate::git::git_dir(root).ok()?.join(STORE);
-    Some(store.join(crate::provision::digest(context.as_bytes())))
-}
-
-/// Which arm this firing of `refusal` gets in `context`, marking it seen.
-//MUTANT sight-always-first|s@^    if !first_sighting(root, context, \&key, \&full) {$@    if false {@|a_warn_advisory_is_full_once_then_a_pointer
-#[must_use]
-pub fn sight(root: &Path, context: &str, refusal: &Refusal) -> Arm {
-    let full = refusal.render_finding(Arm::Full);
-    let key = refusal.sighting_key();
-    if !first_sighting(root, context, &key, &full) {
-        return Arm::Pointer;
-    }
-    Arm::Full
-}
-
-/// Which arm `refusal` WOULD get in `context`, marking nothing (CLOUD-2175).
-///
-/// The advisory channel decides what fits by this, then marks only what it
-/// admits: a finding marked and then cut would read as delivered to a reader
-/// who never saw it, and its next firing would be the pointer alone.
-#[must_use]
-pub fn peek(root: &Path, context: &str, refusal: &Refusal) -> Arm {
-    let Some(dir) = context_dir(root, context) else {
-        return Arm::Full;
-    };
-    let key = refusal.sighting_key();
-    if dir.join(crate::provision::digest(key.as_bytes())).exists() {
-        Arm::Pointer
-    } else {
-        Arm::Full
-    }
-}
-
-/// Forget every item this ONE context has seen (CLOUD-2075). Other contexts in
-/// the clone are never touched.
-//MUTANT forget-sightings-noop|s@^        let _ = std::fs::remove_dir_all(dir);$@        let _ = dir;@|a_session_start_forgets_only_that_contexts_sightings
-pub fn forget_sightings(root: &Path, context: &str) {
-    if let Some(dir) = context_dir(root, context) {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
-
 /// An item's identity: the rule, the class, and a digest of its DEFINITION, so
 /// an edit to a gloss, route, precondition or reason mid-cycle is a new item
 /// that renders in full again (CLOUD-1582, absorbed).
-//MUTANT sighting-key-ignores-definition|s@^    let digest = crate::provision::digest(definition.as_bytes());$@    let digest = crate::provision::digest(b"");@|an_edited_definition_is_a_new_item_mid_cycle
 fn key_of(rule: &str, class: Option<&str>, definition: &str) -> String {
-    let digest = crate::provision::digest(definition.as_bytes());
+    let digest = crate::digest::sha256_hex(definition.as_bytes());
     format!("{rule}\u{1f}{}\u{1f}{digest}", class.unwrap_or_default())
 }
 
@@ -710,7 +497,6 @@ fn read_body(line: &str, rule: String, verdict: Option<String>) -> Parsed {
 /// leaving every other line byte-identical (CLOUD-2075 §D). `mark(key, full)`
 /// consults and marks the reader's store and answers whether this is the first
 /// sighting.
-//MUTANT boundary-collapse-skipped|s@^        let rewritten = if arm == Arm::Pointer { pointer } else { body };$@        let rewritten = body;@|collapse_cuts_a_marked_full_arm_to_its_pointer_prefix
 pub fn collapse(text: &str, mut mark: impl FnMut(&str, &str) -> bool) -> String {
     let mut lines: Vec<&str> = Vec::new();
     for body in text.split('\n') {
@@ -725,13 +511,6 @@ pub fn collapse(text: &str, mut mark: impl FnMut(&str, &str) -> bool) -> String 
     lines.join("\n")
 }
 
-/// Where the per-session sightings live, under `$GIT_DIR`.
-///
-/// A FACT ABOUT THIS SESSION, NOT A RECEIPT: nothing here attests that a decision
-/// was taken, it records that a sentence has been read. Filing it beside the
-/// receipts would put a note where every reader expects a claim.
-const STORE: &str = "batten-sightings";
-
 /// Which of a finding's two renderings a firing gets (CLOUD-2075).
 ///
 /// The pointer arm is a byte PREFIX of the full arm and carries the same
@@ -745,85 +524,12 @@ pub enum Arm {
     Pointer,
 }
 
-/// The word every finding line opens with, naming the binary that raised it and
-/// that `policy explain` is run through (CLOUD-2145). No harness writes a line
-/// opening `batten <severity> `, so it is also what tells a finding apart from
-/// a host's own messages.
-pub const PROVENANCE: &str = "batten";
-
-/// What a line is, as its second word (CLOUD-2145): for a finding, how it
-/// bears on the call — `deny` refused it, `warn` must be answered soon, `note`
-/// eventually — and `remedy` for a line that is no finding at all but how a
-/// rule's findings are fixed. One ASCII token each, the shape of a compiler's
-/// `error`/`warning`/`help`.
-///
-/// THE WORD, NOT THE SHAPE, SAYS IT IS A REMEDY: a finding may name no subject
-/// (`batten deny plan write refused; run ExitPlanMode…`), so a missing ` at `
-/// cannot mark a remedy line, and a reader merging stdout and stderr would read
-/// `batten deny <rule> — …` as a second finding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Severity {
-    /// The call was refused.
-    #[default]
-    Deny,
-    /// An advisory to answer before the work goes much further.
-    Warn,
-    /// An advisory with no deadline.
-    Note,
-    /// Not a finding: how a rule's findings, each on its own line, are fixed.
-    Remedy,
-}
-
-impl Severity {
-    /// Every head word.
-    pub const ALL: [Severity; 4] = [
-        Severity::Deny,
-        Severity::Warn,
-        Severity::Note,
-        Severity::Remedy,
-    ];
-
-    /// The word the line carries.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Severity::Deny => "deny",
-            Severity::Warn => "warn",
-            Severity::Note => "note",
-            Severity::Remedy => "remedy",
-        }
-    }
-
-    /// The severity an advisory of `tier` is printed under.
-    #[must_use]
-    pub const fn of_tier(tier: crate::severity::AdvisoryTier) -> Severity {
-        match tier {
-            crate::severity::AdvisoryTier::Warning | crate::severity::AdvisoryTier::Caution => {
-                Severity::Warn
-            }
-            crate::severity::AdvisoryTier::Advisory => Severity::Note,
-        }
-    }
-}
-
-/// Whether `text` opens with a finding's head, `batten <severity> `.
-#[must_use]
-pub fn is_headed(text: &str) -> bool {
-    Severity::ALL.iter().any(|severity| {
-        text.strip_prefix(PROVENANCE)
-            .and_then(|rest| rest.strip_prefix(' '))
-            .and_then(|rest| rest.strip_prefix(severity.word()))
-            .is_some_and(|rest| rest.starts_with(' '))
-    })
-}
-
-/// The ONE spelling of a finding's head, `batten <severity> <name>`. Every line
-/// that reports a finding opens with this; `emission_census` refuses a
-/// hand-spelled one.
-#[must_use]
-pub fn head(severity: Severity, name: &str) -> String {
-    format!("{PROVENANCE} {} {}", severity.word(), plain(name))
-}
+use crate::grammar::PROVENANCE;
+use crate::grammar::Severity;
+use crate::grammar::head;
+#[cfg(test)]
+use crate::grammar::is_headed;
+use crate::grammar::{RULE_HOP_PLACEHOLDER, plain};
 
 /// The two names a finding line labels, so a reader can always tell a rule
 /// from a verdict (CLOUD-2075).
@@ -859,20 +565,9 @@ fn quoted(name: &str) -> String {
     format!("'{}'", name.replace('\'', "\\'"))
 }
 
-/// Pointer text made safe for the grammar: it can never contain the tail
-/// opener or the clause separator.
-fn plain(text: &str) -> String {
-    text.replace(" — ", " - ").replace("; ", ", ")
-}
-
 /// How every rendered override route opens; [`parse_finding`] drops these
 /// segments from an item's definition because their subject varies per firing.
 const OVERRIDE_OPENER: &str = "admit with batten override request ";
-
-/// CLOUD-1806's class route. The hop [`finding_line`] appends names the same
-/// verb with the real id, so a route whose target is this placeholder is
-/// dropped at render rather than printed twice.
-pub(crate) const RULE_HOP_PLACEHOLDER: &str = "batten policy explain '<rule-id>'";
 
 /// The one projection every channel carries (CLOUD-2075, CLOUD-2142):
 /// `<label> '<name>'[ at <S>](; <route>)*[ — ['<T>' ]<definition>]`,
@@ -892,14 +587,6 @@ pub(crate) const RULE_HOP_PLACEHOLDER: &str = "batten policy explain '<rule-id>'
 /// Nothing is shed and no ceiling is consulted: `[refusal]`'s keys are
 /// measured by `refusal_ceiling`'s corpus case, which reports an over-ceiling
 /// line rather than truncating one.
-//MUTANT full-arm-reason-dropped|s@^    let remedy = refusal.remedy();$@    let remedy = None::<\&str>;@|a_first_sighting_carries_the_rows_reason_and_both_labels
-//MUTANT reason-replaces-do-dropped|s@^        Some(remedy) => vec!\[remedy\],$@        Some(_) => refusal.doc.act.iter().map(String::as_str).collect(),@|a_rule_reason_replaces_the_class_do
-//MUTANT repeat-carries-definition|s@^    let repeat = arm == Arm::Pointer;$@    let repeat = false;@|the_repeat_carries_every_pointer_and_no_definition
-//MUTANT repeat-drops-routes|s@^    for route in routes(refusal) {$@    for route in routes(refusal).into_iter().take(if arm == Arm::Full { usize::MAX } else { 0 }) {@|the_repeat_carries_every_pointer_and_no_definition
-//MUTANT named-by-rule|s@^    let name = refusal.verdict().unwrap_or(refusal.rule());$@    let name = if refusal.rule().is_empty() { refusal.verdict().unwrap_or_default() } else { refusal.rule() };@|a_finding_is_named_by_its_violation_class
-//MUTANT advice-routes-dropped|s@^    for route in routes(refusal) {$@    for route in routes(refusal).into_iter().take(0) {@|a_warn_advisory_carries_its_document_route_on_an_allowed_pre_tool_call
-//MUTANT raising-row-dropped|s@^    if raised_by {$@    if false {@|a_first_sighting_names_the_row_that_raised_it
-//MUTANT severity-unprinted|s@^    let mut line = head(refusal.severity, name);$@    let mut line = head(Severity::Deny, name);@|an_advisory_finding_carries_its_severity
 fn finding_line(refusal: &Refusal, arm: Arm) -> String {
     // THE VIOLATION'S NAME (CLOUD-2145): the class, whose definition is the one
     // a reader holds and looks up, and which explains the pointers below. Only a
@@ -955,7 +642,7 @@ fn finding_line(refusal: &Refusal, arm: Arm) -> String {
     let remedy = refusal.remedy();
     let act: Vec<&str> = match remedy {
         Some(remedy) => vec![remedy],
-        None => refusal.doc.act.iter().map(String::as_str).collect(),
+        None => refusal.doc.act.iter().map(AsRef::as_ref).collect(),
     };
     let sections = crate::doc::render(&refusal.doc, &act);
     if !sections.is_empty() {
@@ -1013,10 +700,8 @@ pub fn override_routes(rule: &str, class: &str, subjects: &[impl AsRef<str>]) ->
 }
 
 /// One route's text, or `None` where it does not render.
-//MUTANT override-route-unrendered|s@^    if route.kind == RouteKind::Override {$@    if route.kind == RouteKind::Override \&\& false {@|the_override_route_on_the_line_is_the_request_that_admits
-//MUTANT route-reader-unnamed|s@^        Some(reader) => format!("{text} via {reader}"),$@        Some(_) => text,@|a_document_route_into_a_read_redirected_path_names_its_reader
-fn route_text(refusal: &Refusal, route: &crate::verdict::Route) -> Option<String> {
-    use crate::verdict::RouteKind;
+fn route_text(refusal: &Refusal, route: &crate::config_model::Route) -> Option<String> {
+    use crate::preset_catalog::RouteKind;
     if route.kind == RouteKind::Override {
         let class = refusal.verdict()?;
         if !refusal.finding_paths.is_empty() {
@@ -1041,20 +726,18 @@ fn route_text(refusal: &Refusal, route: &crate::verdict::Route) -> Option<String
 
 /// A CLI failure as one classed finding (CLOUD-2078), plus the diagnosis lines
 /// that follow it: `None` for a [`crate::error::Passthrough`] (no output of
-/// Batten's own) or a [`crate::error::Denial`] (already a rendered finding).
+/// Batten's own) or a [`crate::refusal::Denial`] (already a rendered finding).
 ///
 /// A [`crate::UsageError`] is its declared class, or `input parse refused`; any
 /// other error is `verb run broken` with its chain as subjects, outermost first.
 /// A finding is ONE line, so each message's first line is the subject and the
 /// rest — a TOML parse caret, a multi-line detail — is returned to print after it.
-//MUTANT usage-failure-misclassed|s@^        let class = usage.verdict.unwrap_or(Native::UsageRefused);$@        let class = usage.verdict.unwrap_or(Native::RunBroken);@|every_cli_failure_renders_its_verdict_label
-//MUTANT config-fault-class-dropped|s@^        let class = usage.verdict.unwrap_or(Native::UsageRefused);$@        let class = Native::UsageRefused;@|every_config_fault_names_its_table_s_declared_class
 #[must_use]
 pub fn of_failure(failure: &anyhow::Error) -> Option<(Refusal, String)> {
     if failure
         .downcast_ref::<crate::error::Passthrough>()
         .is_some()
-        || failure.downcast_ref::<crate::error::Denial>().is_some()
+        || failure.downcast_ref::<crate::refusal::Denial>().is_some()
     {
         return None;
     }
@@ -1064,7 +747,7 @@ pub fn of_failure(failure: &anyhow::Error) -> Option<(Refusal, String)> {
         (head, lines.collect::<Vec<_>>().join("\n"))
     };
     if let Some(usage) = failure.downcast_ref::<crate::UsageError>() {
-        use crate::verdict::Native;
+        use crate::error::Native;
         let class = usage.verdict.unwrap_or(Native::UsageRefused);
         let (head, rest) = split(&usage.message);
         // ALREADY A FINDING: a raiser that rendered its own refusal (`check`'s
@@ -1085,7 +768,7 @@ pub fn of_failure(failure: &anyhow::Error) -> Option<(Refusal, String)> {
             rest.push(tail);
         }
     }
-    let refusal = Refusal::engine(crate::verdict::Native::RunBroken, &subjects, Fix::None);
+    let refusal = Refusal::engine(crate::error::Native::RunBroken, &subjects, Fix::None);
     Some((refusal, rest.join("\n")))
 }
 
@@ -1098,12 +781,10 @@ pub fn of_failure(failure: &anyhow::Error) -> Option<(Refusal, String)> {
 /// subject: every finding of the rule is already its own line, so a count here
 /// would say twice what the reader holds. `None` where the row declares neither
 /// a fix nor a reason and is no class: such a line would say nothing.
-//MUTANT rule-remedy-dropped|s@^        Some(crate::findings::Remediation::Fix(argv)) => Fix::Run(argv.join(" ")),$@        Some(crate::findings::Remediation::Fix(_)) => Fix::None,@|a_rules_fix_is_its_remedy_and_its_reason_its_definition
-//MUTANT fix-route-unrendered|s@^        Fix::Run(command) => refusal.with_command_route(\&command),$@        Fix::Run(_) => refusal,@|a_rules_fix_is_its_remedy_and_its_reason_its_definition
 #[must_use]
 pub fn of_rule(
     rule: &str,
-    registry: &[crate::verdict::DeclaredVerdict],
+    registry: &[crate::config_model::DeclaredVerdict],
     remediation: Option<&crate::findings::Remediation>,
 ) -> Option<Refusal> {
     let severity = Severity::Remedy;
@@ -1132,9 +813,6 @@ pub fn of_rule(
     })
 }
 
-//MUTANT-SUITE crates/batten/tests/it/advisory_drain.rs
-//MUTANT remedy-reranked|s@^        if self.severity != Severity::Remedy {$@        if true {@|a_drained_rules_remedy_rides_its_first_drain_only
-//MUTANT-SUITE crates/batten/src/hook.rs
 impl Refusal {
     /// Build a refusal. The [`Fix`] is required, which is the contract.
     pub fn new(rule: impl Into<String>, reason: impl Into<String>, fix: Fix) -> Refusal {
@@ -1186,9 +864,9 @@ impl Refusal {
     /// Name the reader each document route's target is read through, where the
     /// consumer's `[[redirect]]` declares one (CLOUD-2075).
     #[must_use]
-    pub fn read_through(mut self, redirects: &[crate::redirect::Redirect]) -> Refusal {
+    pub fn read_through(mut self, redirects: &[crate::config_model::Redirect]) -> Refusal {
         for route in &self.routes {
-            if route.kind == crate::verdict::RouteKind::Document
+            if route.kind == crate::preset_catalog::RouteKind::Document
                 && let Some(reader) = crate::redirect::resolve_read(redirects, &route.target)
             {
                 self.readers.insert(route.target.clone(), reader.to_owned());
@@ -1202,9 +880,9 @@ impl Refusal {
     /// drops (CLOUD-2145). [`Refusal::remedy`] then does not say it twice.
     #[must_use]
     pub fn with_command_route(mut self, command: &str) -> Refusal {
-        self.routes.push(crate::verdict::Route {
+        self.routes.push(crate::config_model::Route {
             id: "rule fix".to_owned(),
-            kind: crate::verdict::RouteKind::Command,
+            kind: crate::preset_catalog::RouteKind::Command,
             target: command.to_owned(),
             precondition: None,
         });
@@ -1216,13 +894,26 @@ impl Refusal {
     /// (CLOUD-2207's view of a stored response).
     #[must_use]
     pub fn with_document_route(mut self, path: &str) -> Refusal {
-        self.routes.push(crate::verdict::Route {
+        self.routes.push(crate::config_model::Route {
             id: "view read first".to_owned(),
-            kind: crate::verdict::RouteKind::Document,
+            kind: crate::preset_catalog::RouteKind::Document,
             target: path.to_owned(),
             precondition: None,
         });
         self
+    }
+
+    /// [`Refusal::with_document_route`] as the ONLY route, and no fix (CLOUD-2284).
+    ///
+    /// For a pointer whose store is not a JSON document: the class's own
+    /// `--field` route refuses there, so every route it printed failed. The fix
+    /// is cleared too, or `remedy` would print that command once it is no
+    /// longer a route target.
+    #[must_use]
+    pub fn with_only_document_route(mut self, path: &str) -> Refusal {
+        self.routes.clear();
+        self.fix = Fix::None;
+        self.with_document_route(path)
     }
 
     /// Mark this refusal's subjects as separate tree findings at `paths`, so
@@ -1269,14 +960,14 @@ impl Refusal {
     pub fn preconditions(&self) -> Vec<(&str, &str)> {
         self.routes
             .iter()
-            .filter(|route| route.kind == crate::verdict::RouteKind::Override)
+            .filter(|route| route.kind == crate::preset_catalog::RouteKind::Override)
             .filter_map(|route| Some((route.id.as_str(), route.precondition.as_deref()?)))
             .collect()
     }
 
     /// Build one of Batten's OWN refusals, from a declared class (CLOUD-1050).
     ///
-    /// The caller names a [`crate::verdict::Native`] variant and the pointers it
+    /// The caller names a [`crate::error::Native`] variant and the pointers it
     /// can offer; the gloss and the remedy come off the vendored registry, so
     /// neither is a string this call site chose. That is what makes CLOUD-122's
     /// contract structural on the native path: [`crate::verdict::validate`]
@@ -1291,12 +982,12 @@ impl Refusal {
     #[must_use]
     pub fn declared(
         rule: impl Into<String>,
-        native: crate::verdict::Native,
+        native: crate::error::Native,
         subjects: &[crate::verdict::Subject],
         fix: Fix,
     ) -> Refusal {
-        let registry = crate::verdict::vendored();
-        Refusal::from_class(rule, &registry, native.id(), subjects, fix)
+        let registry = crate::config_check::verdict::vendored_rows();
+        Refusal::from_class(rule, registry, native.id(), subjects, fix)
     }
 
     /// One of Batten's own refusals with NO `[[rule]]` row behind it
@@ -1309,7 +1000,7 @@ impl Refusal {
     /// `hook.handler.<id>`, a capture reason.
     #[must_use]
     pub fn engine(
-        native: crate::verdict::Native,
+        native: crate::error::Native,
         subjects: &[crate::verdict::Subject],
         fix: Fix,
     ) -> Refusal {
@@ -1320,7 +1011,7 @@ impl Refusal {
     ///
     /// **Not a third constructor** (CLOUD-1285 is explicit about not writing
     /// one): [`Refusal::declared`] is this function with the token taken from a
-    /// [`crate::verdict::Native`], and every line below used to live there. It is
+    /// [`crate::error::Native`], and every line below used to live there. It is
     /// split out because a POLICY MODULE's refusal carries a token the module
     /// raised and the consumer's registry declares, so there is no `Native` to
     /// name — and before this that path called [`Refusal::new`] and threw the
@@ -1329,7 +1020,7 @@ impl Refusal {
     #[must_use]
     pub fn from_class(
         rule: impl Into<String>,
-        registry: &[crate::verdict::DeclaredVerdict],
+        registry: &[crate::config_model::DeclaredVerdict],
         token: &str,
         subjects: &[crate::verdict::Subject],
         fix: Fix,
@@ -1345,16 +1036,14 @@ impl Refusal {
             // already in hand — a second lookup downstream would be a second
             // authority over which routes the class declares.
             routes: crate::verdict::resolve(registry, token)
-                .map(|(entry, _)| entry.routes.clone())
-                .unwrap_or_default(),
+                .map_or_default(|(entry, _)| entry.routes.clone()),
             subjects: crate::verdict::render_subjects(subjects),
             readers: std::collections::BTreeMap::new(),
             gloss: crate::verdict::gloss_of(registry, token)
                 .unwrap_or_default()
                 .to_owned(),
             doc: crate::verdict::resolve(registry, token)
-                .map(|(entry, _)| entry.doc.clone())
-                .unwrap_or_default(),
+                .map_or_default(|(entry, _)| entry.doc.clone()),
             verdict: Some(token.to_owned()),
             reason: crate::verdict::render_line(registry, token, subjects),
             fix,
@@ -1525,17 +1214,17 @@ fn sentence(text: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     /// AN ENGINE FINDING NAMES ITS CLASS, NEVER A RULE NOTHING RESOLVES
     /// (CLOUD-2078), and its first sighting names no raising row: it has none.
     #[test]
     fn an_engine_finding_carries_no_rule_label() {
         let refusal = Refusal::engine(
-            crate::verdict::Native::RunBroken,
+            crate::error::Native::RunBroken,
             &[crate::verdict::artifact("disk full")],
             Fix::None,
         );
-        let class = crate::verdict::Native::RunBroken.id();
+        let class = crate::error::Native::RunBroken.id();
         for arm in [Arm::Pointer, Arm::Full] {
             let line = refusal.render_finding(arm);
             assert!(
@@ -1558,7 +1247,7 @@ mod tests {
     fn absorbing_joins_a_new_subject_and_its_bindings_once() {
         let refusal = |subject: &str| {
             Refusal::engine(
-                crate::verdict::Native::RunBroken,
+                crate::error::Native::RunBroken,
                 &[crate::verdict::artifact(subject)],
                 Fix::None,
             )
@@ -1613,7 +1302,7 @@ mod tests {
         let (refusal, rest) = of_failure(&failure).expect("an internal failure renders");
         assert_eq!(
             refusal.verdict(),
-            Some(crate::verdict::Native::RunBroken.id())
+            Some(crate::error::Native::RunBroken.id())
         );
         let line = refusal.render_finding(Arm::Pointer);
         let outer = line.find("write the store").expect("outer cause named");
@@ -1648,7 +1337,7 @@ mod tests {
     fn a_rendered_usage_refusal_is_not_wrapped_in_a_second_finding() {
         let inner = Refusal::declared(
             "banned",
-            crate::verdict::Native::SpawningRuleOnReadVerb,
+            crate::error::Native::SpawningRuleOnReadVerb,
             &[crate::verdict::artifact("command")],
             Fix::None,
         )
@@ -1695,7 +1384,7 @@ mod tests {
         // construct a refusal with no way out even by omission.
         let refusal = Refusal::declared(
             "provision",
-            crate::verdict::Native::ScannerUnprovisioned,
+            crate::error::Native::ScannerUnprovisioned,
             &[crate::verdict::Subject::Artifact {
                 artifact: "gitleaks".to_owned(),
             }],
@@ -1732,7 +1421,7 @@ mod tests {
         // silently flattened three tiers into one.
         let refusal = Refusal::declared(
             "protected-mutation",
-            crate::verdict::Native::ProtectedMutation,
+            crate::error::Native::ProtectedMutation,
             &[],
             Fix::Run("use `serena rename_memory`".to_owned()),
         );
@@ -1794,7 +1483,7 @@ mod tests {
     fn the_pointer_arm_is_a_byte_prefix_of_the_full_arm() {
         let refusal = Refusal::declared(
             "protected-mutation",
-            crate::verdict::Native::ProtectedMutation,
+            crate::error::Native::ProtectedMutation,
             &[crate::verdict::Subject::Path {
                 path: "docs/a.md".to_owned(),
             }],
@@ -1862,7 +1551,7 @@ mod tests {
     #[test]
     fn a_ceiling_admits_a_line_of_exactly_its_tokens() {
         let line = "batten deny some-gate at x; run batten check";
-        let tokens = crate::budget::estimate_tokens(line);
+        let tokens = crate::token_estimate::estimate_tokens(line);
         assert!(!ceiling(tokens, Some(tokens)).over(line));
         assert!(!ceiling(tokens, Some(tokens)).over_first_sighting(line));
         assert!(ceiling(tokens - 1, Some(tokens - 1)).over(line));
@@ -1947,7 +1636,7 @@ mod tests {
     fn a_passthrough_or_a_denial_is_no_failure_to_render() {
         assert!(of_failure(&crate::error::Passthrough::raise(3)).is_none());
         let refusal = Refusal::new("g", "r", Fix::None);
-        assert!(of_failure(&crate::error::Denial::raise(&refusal, Arm::Full)).is_none());
+        assert!(of_failure(&crate::refusal::Denial::raise(&refusal, Arm::Full)).is_none());
     }
 
     /// Fails by: two refusals that differ in more than their subjects folded
@@ -1956,7 +1645,7 @@ mod tests {
     fn only_a_classed_refusal_differing_in_subjects_absorbs() {
         let refusal = |subject: &str| {
             Refusal::engine(
-                crate::verdict::Native::RunBroken,
+                crate::error::Native::RunBroken,
                 &[crate::verdict::artifact(subject)],
                 Fix::None,
             )
@@ -1976,7 +1665,7 @@ mod tests {
     #[test]
     fn a_refusals_routes_name_their_kinds() {
         let route =
-            |id: &str, kind, target: &str, precondition: Option<&str>| crate::verdict::Route {
+            |id: &str, kind, target: &str, precondition: Option<&str>| crate::config_model::Route {
                 id: id.to_owned(),
                 kind,
                 target: target.to_owned(),
@@ -1986,19 +1675,19 @@ mod tests {
         refusal.routes.extend([
             route(
                 "run it",
-                crate::verdict::RouteKind::Command,
+                crate::preset_catalog::RouteKind::Command,
                 "rules/y.md",
                 Some("p"),
             ),
             route(
                 "admit",
-                crate::verdict::RouteKind::Override,
+                crate::preset_catalog::RouteKind::Override,
                 "",
                 Some("owner said so"),
             ),
         ]);
         assert_eq!(refusal.preconditions(), [("admit", "owner said so")]);
-        let redirect = crate::redirect::Redirect {
+        let redirect = crate::config_model::Redirect {
             glob: "rules/**".to_owned(),
             mutation: "m".to_owned(),
             read: Some("reader".to_owned()),
@@ -2016,12 +1705,12 @@ mod tests {
                 .iter()
                 .any(|route| route.contains("mise run x"))
         );
-        let native = Refusal::engine(crate::verdict::Native::RunBroken, &[], Fix::None);
+        let native = Refusal::engine(crate::error::Native::RunBroken, &[], Fix::None);
         assert_eq!(
             native.gloss(),
             crate::verdict::gloss_of(
-                &crate::verdict::vendored(),
-                crate::verdict::Native::RunBroken.id()
+                &crate::config_check::verdict::vendored(),
+                crate::error::Native::RunBroken.id()
             )
             .unwrap_or_default()
         );
@@ -2043,22 +1732,22 @@ mod tests {
             .collect();
         let with_override = |refusal: Refusal| {
             let mut refusal = refusal;
-            refusal.routes.push(crate::verdict::Route {
+            refusal.routes.push(crate::config_model::Route {
                 id: "admit".to_owned(),
-                kind: crate::verdict::RouteKind::Override,
+                kind: crate::preset_catalog::RouteKind::Override,
                 target: String::new(),
                 precondition: None,
             });
             refusal
         };
-        let class = crate::verdict::Native::RunBroken.id();
+        let class = crate::error::Native::RunBroken.id();
         let mediated = with_override(Refusal::engine(
-            crate::verdict::Native::RunBroken,
+            crate::error::Native::RunBroken,
             &subjects,
             Fix::None,
         ));
         let gathered = with_override(
-            Refusal::engine(crate::verdict::Native::RunBroken, &subjects, Fix::None)
+            Refusal::engine(crate::error::Native::RunBroken, &subjects, Fix::None)
                 .over_findings(&paths),
         );
         // The override route is the one pushed last; the class's own come first.
@@ -2074,107 +1763,6 @@ mod tests {
                 override_route("", class, "a.rs"),
                 override_route("", class, "b/c.rs")
             ))
-        );
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
-mod sightings {
-    use super::*;
-
-    /// A git repository to key the store against.
-    fn repo(name: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("batten-sighting-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the fixture directory");
-        // A real git directory, because `first_sighting` keys its store off
-        // `$GIT_DIR`: without one every case below measures the unreadable-store
-        // arm instead of the once-per-session one under test. In-process through
-        // `gix` — the fixture needs a `.git`, not the git binary (CLOUD-1924).
-        crate::gitwrite::init_on_main(&dir).expect("git init");
-        dir
-    }
-
-    /// ONCE, THEN NEVER — and both halves are the assertion.
-    ///
-    /// The first half alone is satisfied by a predicate that always answers true,
-    /// which is the "always" rendering CLOUD-1286 removed for cost. The second
-    /// alone is satisfied by one that always answers false, which is the "never"
-    /// rendering that cost a session. Neither is right and only the pair says so.
-    #[test]
-    fn a_class_explains_itself_once_and_then_stops() {
-        let dir = repo("once");
-        assert!(
-            first_sighting(&dir, "s", "branch write unsafe", "full"),
-            "a class this context has not raised explains itself"
-        );
-        assert!(
-            !first_sighting(&dir, "s", "branch write unsafe", "full"),
-            "and does not explain itself a second time"
-        );
-    }
-
-    /// The store is KEYED, so one class going quiet does not silence another.
-    #[test]
-    fn each_class_is_counted_on_its_own() {
-        let dir = repo("keyed");
-        assert!(first_sighting(&dir, "s", "branch write unsafe", "a"));
-        assert!(
-            first_sighting(&dir, "s", "path write refused", "b"),
-            "a different class has still never been seen"
-        );
-    }
-
-    /// THE CLEAR IS THE LOAD-BEARING HALF, and it is per context: forgetting one
-    /// context leaves another's sightings alone (CLOUD-2075).
-    #[test]
-    fn a_new_session_hears_it_again() {
-        let dir = repo("cleared");
-        assert!(first_sighting(&dir, "a", "branch write unsafe", "full"));
-        assert!(first_sighting(&dir, "b", "branch write unsafe", "full"));
-        assert!(!first_sighting(&dir, "a", "branch write unsafe", "full"));
-
-        forget_sightings(&dir, "a");
-        assert!(
-            first_sighting(&dir, "a", "branch write unsafe", "full"),
-            "session start forgets, so the next reader is told"
-        );
-        assert!(
-            !first_sighting(&dir, "b", "branch write unsafe", "full"),
-            "and another context keeps what it saw"
-        );
-    }
-
-    /// The legend rides the first delivery of an epoch and no later one, and a
-    /// forgotten context hears it again (CLOUD-2145).
-    #[test]
-    fn the_legend_comes_once_per_epoch() {
-        let dir = repo("legend");
-        let first = with_legend(&dir, "s", "line one");
-        assert!(first.starts_with(LEGEND) && first.ends_with("line one"));
-        assert_eq!(with_legend(&dir, "s", "line two"), "line two");
-        assert!(
-            with_legend(&dir, "t", "other").starts_with(LEGEND),
-            "another context is its own epoch"
-        );
-        forget_sightings(&dir, "s");
-        assert!(with_legend(&dir, "s", "again").starts_with(LEGEND));
-    }
-
-    /// A TREE WITH NO GIT DIRECTORY ANSWERS TRUE, which is the safe direction:
-    /// an unreachable store costs a clause, where the opposite default costs a
-    /// reader the only actionable part of the refusal.
-    #[test]
-    fn an_unreachable_store_explains_itself_rather_than_going_quiet() {
-        let dir = std::env::temp_dir().join(format!("batten-no-git-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("the fixture directory");
-        assert!(first_sighting(&dir, "s", "branch write unsafe", "full"));
-        assert!(
-            first_sighting(&dir, "s", "branch write unsafe", "full"),
-            "and keeps doing so, because nothing could record that it had"
         );
     }
 }

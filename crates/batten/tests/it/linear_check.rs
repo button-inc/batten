@@ -29,6 +29,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -37,7 +38,7 @@ fn linear(dir: &Path) -> Output {
     common::batten()
         .args(["land", "linear", "main"])
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten land linear")
 }
 
@@ -49,56 +50,16 @@ fn said(out: &Output) -> String {
     )
 }
 
-/// An origin with `main` and a `feature` one commit ahead of it.
-fn origin(dir: &Path) -> PathBuf {
-    let origin = dir.join("origin");
-    let seed = dir.join("seed");
-    let git = |at: &Path, args: &[&str]| {
-        common::git_in(at, args);
-    };
-    std::fs::create_dir_all(&origin).expect("origin dir");
-    std::fs::create_dir_all(&seed).expect("seed dir");
-    // Both from the shared template rather than a spawned `git init`. The
-    // origin takes pushes to its unborn default branch as a bare one would.
-    common::init_repo(&origin);
-    git(&origin, &["config", "receive.denyCurrentBranch", "ignore"]);
-    common::init_repo(&seed);
-    git(&seed, &["config", "user.email", "t@example.com"]);
-    git(&seed, &["config", "user.name", "t"]);
-    git(&seed, &["config", "commit.gpgsign", "false"]);
-    git(&seed, &["commit", "-q", "--allow-empty", "-m", "one"]);
-    git(&seed, &["branch", "-M", "main"]);
-    let url = format!("file://{}", origin.display());
-    git(&seed, &["push", "-q", &url, "main"]);
-    git(&seed, &["checkout", "-q", "-b", "feature"]);
-    git(&seed, &["commit", "-q", "--allow-empty", "-m", "work"]);
-    git(&seed, &["push", "-q", &url, "feature"]);
-    origin
-}
-
-fn clone(dir: &Path, origin: &Path, name: &str, shallow: bool) -> PathBuf {
-    let into = dir.join(name);
-    let url = format!("file://{}", origin.display());
-    let mut args = vec!["clone", "-q", "--branch", "feature", "--single-branch"];
-    if shallow {
-        args.extend(["--depth", "1"]);
-    }
-    let into_str = into.display().to_string();
-    args.extend([url.as_str(), into_str.as_str()]);
-    common::git_in(dir, &args);
-    into
-}
-
 /// The trap the retired body's explicit refspec existed for, stated as a
 /// property of git — and the reason the verb fetches the reference by name.
 #[test]
 fn the_naive_fetch_exits_0_while_resolving_nothing_in_a_single_branch_clone() {
     let dir = common::scratch("linear-check-naive");
-    let origin = origin(&dir);
-    let clone = clone(&dir, &origin, "naive", false);
+    let origin = common::feature_origin(&dir);
+    let clone = common::feature_clone(&dir, &origin, "naive", false);
     common::git_in(&clone, &["fetch", "-q", "origin", "main"]);
     let resolved = common::git_command(&clone, &["rev-parse", "origin/main"])
-        .output()
+        .streamed_output()
         .expect("git rev-parse");
     assert!(
         !resolved.status.success(),
@@ -106,13 +67,13 @@ fn the_naive_fetch_exits_0_while_resolving_nothing_in_a_single_branch_clone() {
     );
 }
 
-/// `#MUTANT linear-shallow-trusted` reddens here: a shallow clone's truncated
+/// A mutant trusting a shallow clone reddens here: its truncated
 /// history is refused as could-not-look, never read as an ancestry answer.
 #[test]
 fn a_shallow_clone_is_could_not_look_and_names_the_remedy() {
     let dir = common::scratch("linear-check-shallow");
-    let origin = origin(&dir);
-    let clone = clone(&dir, &origin, "shallow", true);
+    let origin = common::feature_origin(&dir);
+    let clone = common::feature_clone(&dir, &origin, "shallow", true);
     let out = linear(&clone);
     assert_eq!(
         out.status.code(),
@@ -123,15 +84,15 @@ fn a_shallow_clone_is_could_not_look_and_names_the_remedy() {
     assert!(said(&out).contains("--unshallow"), "{}", said(&out));
 }
 
-/// `#MUTANT linear-fetch-failure-trusted` reddens here. The remote is an address
+/// A mutant trusting a failed fetch reddens here. The remote is an address
 /// nothing listens on, so the fetch cannot complete without touching a network,
 /// and the verb must not fall back to whatever tracking ref the clone holds —
 /// the stale-main false green the retired body's `set -e` history records.
 #[test]
 fn a_fetch_that_cannot_complete_is_could_not_look_and_never_a_pass() {
     let dir = common::scratch("linear-check-unreachable");
-    let origin = origin(&dir);
-    let clone = clone(&dir, &origin, "unreachable", false);
+    let origin = common::feature_origin(&dir);
+    let clone = common::feature_clone(&dir, &origin, "unreachable", false);
     common::git_in(
         &clone,
         &[
@@ -153,6 +114,54 @@ fn a_fetch_that_cannot_complete_is_could_not_look_and_never_a_pass() {
         "{}",
         said(&out)
     );
+}
+
+/// UNDER THE LAP'S OWN GATE THE VERB READS THE TIP REPLAY SET, AND FETCHES
+/// NOTHING (CLOUD-1991, CLOUD-2253 B5). The remote here is an address nothing
+/// listens on, so only a read of the tracking ref can answer: the same clone
+/// outside a lap is still could-not-look, the case above. Trunk movement during
+/// the gate is the gate's watcher arm's to catch
+/// (`the_watcher_reads_the_trunk_on_its_interval_until_it_moves`).
+///
+/// Fails by: the lap's gate paying a second trunk fetch, or a lap reading a
+/// tracking ref that is not there as linear.
+#[test]
+fn under_the_laps_gate_linearity_reads_the_tip_replay_set() {
+    let dir = common::scratch("linear-check-lapped");
+    let origin = common::feature_origin(&dir);
+    let clone = common::feature_clone(&dir, &origin, "lapped", false);
+    let lapped = |clone: &Path| {
+        common::batten()
+            .args(["land", "linear", "main"])
+            .env("BATTEN_LAND_GATE", "1")
+            .current_dir(clone)
+            .streamed_output()
+            .expect("run batten land linear")
+    };
+    common::git_in(
+        &clone,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "http://127.0.0.1:9/nothing.git",
+        ],
+    );
+    let unset = lapped(&clone);
+    assert_eq!(
+        unset.status.code(),
+        Some(batten::exit::ExitCode::Internal.code()),
+        "no tracking ref is still a fetch, and this one cannot complete: {}",
+        said(&unset)
+    );
+    let url = format!("file://{}", origin.display());
+    common::git_in(
+        &clone,
+        &["fetch", "-q", &url, "main:refs/remotes/origin/main"],
+    );
+    let out = lapped(&clone);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+    assert!(!said(&out).contains("could not fetch"), "{}", said(&out));
 }
 
 #[test]

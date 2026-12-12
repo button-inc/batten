@@ -9,9 +9,9 @@
 //! so this is also the scratch-repo tier proving the bundle decides for a consumer
 //! that is not this one.
 //! The producer was `[tasks.sbom-binary-record]`'s inline body until CLOUD-843
-//! retired it onto the verb; `[tasks.sbom-binary]` is argv glue now that
-//! produces, `[tasks.sbom-binary-check]` the one rule, and their shape is
-//! asserted at the foot of this file.
+//! retired it onto the verb; the `dist:lap:sbom` row produces, the `dist:lap`
+//! row is the one rule, the release workflow calls both by id (CLOUD-3129), and
+//! their shape is asserted at the foot of this file.
 //!
 //! # RETIREMENT LEDGER, PER PATH — what `shell retire partial` reads
 //!
@@ -21,7 +21,7 @@
 // changed: "THE NEGATIVE SELF-TEST: an empty inventory must not report green" crates/batten/src/policy/presets/supply-chain/binary-inventory-is-lockfile-bound.rego refused as `cargo list empty` through `check`, exit 2 rather than 1; the `(0 rust-crate` sentence was the program's prose, and the count is the finding's second subject
 // carried: "ONE package is the other vacuous shape, and also fails" crates/batten/src/policy/presets/supply-chain/binary-inventory-is-lockfile-bound.rego kind:mechanism
 // carried: "the count is filtered to rust-crate, so a self-artifact cannot pad it" crates/batten/src/sbom.rs kind:verb
-// changed: "a refused inventory leaves no asset behind" mise.toml `[tasks.sbom-binary]` is one argv that produces and `[tasks.sbom-binary-check]` one that decides, two tasks because the producer's stdout is `$GITHUB_OUTPUT`'s and the finding's is the log's — so a refusal fails its own step with the asset still on the runner's disk; that step is the workflow's last before the upload, and a failed step publishes nothing. `the_binary_task_produces_and_its_check_task_decides` asserts the split and `the_release_workflow_uploads_the_binary_sbom_only_after_the_task_passes` the workflow's order and channel, the two halves the property now rests on
+// changed: "a refused inventory leaves no asset behind" the `dist:lap:sbom` row is one argv that produces and the `dist:lap` row one that decides, the release workflow calling each by id, two steps because the producer's stdout is `$GITHUB_OUTPUT`'s and the finding's is the log's — so a refusal fails its own step with the asset still on the runner's disk; that step is the workflow's last before the upload, and a failed step publishes nothing. `the_binary_task_produces_and_its_check_task_decides` asserts the split and `the_release_workflow_uploads_the_binary_sbom_only_after_the_task_passes` the workflow's order and channel, the two halves the property now rests on
 // changed: "a crate absent from Cargo.lock fails, naming counts and not the crate" crates/batten/src/policy/presets/supply-chain/binary-inventory-is-lockfile-bound.rego refused as `cargo list wrong` through `check`; the count of foreign crates is the finding's subject where the program printed `1 of 2`, and the crate's name is still never printed
 // carried: "SUBSET, NOT EQUALITY: a lockfile larger than the recovery passes" crates/batten/src/policy/presets/supply-chain/binary-inventory-is-lockfile-bound.rego kind:mechanism
 // changed: "the asset name comes from dist's stem rule, so seven legs cannot race" crates/batten/src/dist.rs the stem is `dist::archive_stem` — `<subject>-v<version>-<target>`, the one naming contract `batten dist --stem` and `release install` also read — computed in-process rather than by spawning a program
@@ -153,7 +153,11 @@ fn batten(dir: &Path, args: &[&str]) -> Output {
         .env("PATH", path)
         .env("FIXTURE", dir)
         .stdin(Stdio::null())
-        .output()
+        .streamed_output_keeping(batten::capture::Keep {
+            stdin: true,
+            stdout: false,
+            stderr: false,
+        })
         .expect("run batten")
 }
 
@@ -368,31 +372,54 @@ fn no_target_is_a_usage_error_never_a_pass() {
 
 #[test]
 fn the_binary_task_produces_and_its_check_task_decides() {
-    // Two tasks because two channels: `sbom-binary`'s stdout is appended to
+    // Two rows because two channels: `dist:lap:sbom`'s stdout is appended to
     // `$GITHUB_OUTPUT`, so it may carry the producer's KEY=VALUE pointers and
     // nothing else — a refusal printed there would reach the output file rather
-    // than the job log. The decision is therefore its own task, and the producer
-    // must not run it.
+    // than the job log. The decision is therefore its own row, and the producer
+    // must not run it. No mise task restates either row (CLOUD-3129): the
+    // workflow calls them by id.
+    // BY ITS HEADER, NOT A PARSE (CLOUD-3129): a task is declared by its
+    // `[tasks.<name>]` line, and parsing the whole manifest cost the budget.
     let manifest = fs::read_to_string(at_root("mise.toml")).expect("the manifest");
-    let parsed: toml::Value = toml::from_str(&manifest).expect("mise.toml parses as TOML");
-    let run = |task: &str| -> String {
-        parsed["tasks"][task]["run"]
-            .as_str()
-            .unwrap_or_else(|| panic!("[tasks.{task}] is one argv"))
-            .to_owned()
+    for task in ["sbom-binary", "sbom-binary-check"] {
+        assert!(
+            !manifest
+                .lines()
+                .any(|line| line.trim() == format!("[tasks.{task}]")
+                    || line.trim() == format!("[tasks.\"{task}\"]")),
+            "[tasks.{task}] restates a row; callers run the row by id"
+        );
+    }
+    // THE ROWS WHOLE (CLOUD-2974): `committed_config`'s view strips `run`. Each
+    // row's own `[[step]]` block is parsed, not the 20k-line file (CLOUD-3129).
+    let config = common::committed_config_text();
+    let row = |id: &str| -> String {
+        let at = config
+            .find(&format!("\nid = \"{id}\"\n"))
+            .unwrap_or_else(|| panic!("the {id} row is declared"));
+        let end = config[at + 1..]
+            .find("\n[")
+            .map_or(config.len(), |end| at + 1 + end);
+        let block: toml::Value = toml::from_str(&config[at..end]).expect("the row parses");
+        block
+            .get("run")
+            .and_then(toml::Value::as_array)
+            .unwrap_or_else(|| panic!("the {id} row runs an argv"))
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
     };
-    let produce = run("sbom-binary");
-    assert!(
-        produce.ends_with("sbom --binary {{usage.binary}} --target {{usage.target}}"),
-        "{produce}"
-    );
+    let produce = row("dist:lap:sbom");
+    assert!(produce.starts_with("batten sbom --binary "), "{produce}");
+    assert!(produce.contains(" --target "), "{produce}");
     assert!(!produce.contains(" check "), "{produce}");
     // The committed row enabling `supply-chain` is `commit grade unsafe`: one row
     // per preset and scope (`policy::load`), so the SBOM half is decided there and
     // `cargo list other` is the module's own rule, not a config row.
-    let decide = run("sbom-binary-check");
-    assert!(
-        decide.ends_with("check --rule 'commit grade unsafe'"),
+    let decide = row("dist:lap");
+    assert_eq!(
+        decide, "batten check --rule commit grade unsafe",
         "{decide}"
     );
 }
@@ -414,10 +441,10 @@ fn the_release_workflow_uploads_the_binary_sbom_only_after_the_task_passes() {
         let Some(steps) = job["steps"].as_vec() else {
             continue;
         };
-        let Some(at) = steps
-            .iter()
-            .position(|step| field(step, "run").contains("mise run sbom-binary "))
-        else {
+        let Some(at) = steps.iter().position(|step| {
+            let run = field(step, "run");
+            run.contains("step run dist:lap:sbom")
+        }) else {
             continue;
         };
         let produce = &steps[at];
@@ -430,13 +457,15 @@ fn the_release_workflow_uploads_the_binary_sbom_only_after_the_task_passes() {
         // The decision is its own step, whose stdout is the job log: never the
         // step that appends to `$GITHUB_OUTPUT`, and never redirected itself.
         assert!(
-            !field(produce, "run").contains("sbom-binary-check"),
+            !field(produce, "run")
+                .trim_end()
+                .ends_with("step run dist:lap"),
             "the check does not share the output-file step"
         );
         let decide = steps
             .iter()
-            .position(|step| field(step, "run").contains("mise run sbom-binary-check"))
-            .expect("a step runs `mise run sbom-binary-check`");
+            .position(|step| field(step, "run").trim_end().ends_with("step run dist:lap"))
+            .expect("a step runs the `dist:lap` row");
         assert!(decide > at, "the check follows the inventory step");
         assert!(
             !field(&steps[decide], "run").contains('>'),
@@ -479,5 +508,5 @@ fn the_release_workflow_uploads_the_binary_sbom_only_after_the_task_passes() {
         }
         judged += 1;
     }
-    assert!(judged > 0, "a job runs `mise run sbom-binary`");
+    assert!(judged > 0, "a job runs the `dist:lap:sbom` row");
 }

@@ -131,23 +131,20 @@ impl Payload {
         let blocked_by = relations
             .and_then(|r| r.get("blockedBy"))
             .and_then(serde_json::Value::as_array)
-            .map(|edges| ids_of(edges))
-            .unwrap_or_default();
+            .map_or_default(|edges| ids_of(edges));
         let all_relations = relations
             .and_then(serde_json::Value::as_object)
-            .map(|map| {
+            .map_or_default(|map| {
                 map.values()
                     .flat_map(|value| match value {
                         serde_json::Value::Array(edges) => ids_of(edges),
                         other => other
                             .get("id")
                             .and_then(serde_json::Value::as_str)
-                            .map(|id| vec![id.to_owned()])
-                            .unwrap_or_default(),
+                            .map_or_default(|id| vec![id.to_owned()]),
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Ok(Self {
             id: value
                 .get("id")
@@ -252,6 +249,209 @@ const REQUIRED_CLAIMS: [&str; 5] = [
     "tests",
 ];
 
+/// One grammar token (CLOUD-3122).
+///
+/// A row this module resolves itself is built as a [`meta::Regex`] with the
+/// literal prefilter, the one-pass DFA and the full DFA off: the same matching
+/// semantics as [`Regex`], which wraps the same engine, at about 40% of the
+/// compile cost — `ready-defer-verb`'s literal alternation alone built a
+/// prefilter costing more than the rest of the row. The bodies searched are a
+/// tracker row's, so the forgone search speed is never felt. A row the caller
+/// already compiled ([`Grammar::from_compiled`]) is kept as it came, so the
+/// hook path never compiles a pattern twice.
+///
+/// [`meta::Regex`]: regex_automata::meta::Regex
+#[derive(Debug)]
+pub struct Rule {
+    engine: Engine,
+    source: String,
+}
+
+#[derive(Debug)]
+enum Engine {
+    Lent(Regex),
+    Own(std::sync::OnceLock<regex_automata::meta::Regex>),
+}
+
+/// One match of a [`Rule`], as [`regex::Match`] reports one.
+#[derive(Debug, Clone, Copy)]
+pub struct Hit<'h> {
+    haystack: &'h str,
+    start: usize,
+    end: usize,
+}
+
+impl<'h> Hit<'h> {
+    /// Where the match begins, in bytes.
+    #[must_use]
+    pub const fn start(&self) -> usize {
+        self.start
+    }
+
+    /// Where the match ends, in bytes.
+    #[must_use]
+    pub const fn end(&self) -> usize {
+        self.end
+    }
+
+    /// The matched text.
+    #[must_use]
+    pub fn as_str(&self) -> &'h str {
+        &self.haystack[self.start..self.end]
+    }
+}
+
+impl Rule {
+    /// The configuration every owned rule is built with.
+    fn config() -> regex_automata::meta::Config {
+        regex_automata::meta::Config::new()
+            .auto_prefilter(false)
+            .onepass(false)
+            .dfa(false)
+            .hybrid(false)
+    }
+
+    fn build(source: &str) -> std::result::Result<regex_automata::meta::Regex, ()> {
+        regex_automata::meta::Builder::new()
+            .configure(Self::config())
+            .build(source)
+            .map_err(|_| ())
+    }
+
+    fn lent(regex: Regex) -> Self {
+        Self {
+            source: regex.as_str().to_owned(),
+            engine: Engine::Lent(regex),
+        }
+    }
+
+    fn owned(source: &str) -> std::result::Result<Self, ()> {
+        let built = Self::build(source)?;
+        Ok(Self {
+            source: source.to_owned(),
+            engine: Engine::Own(std::sync::OnceLock::from(built)),
+        })
+    }
+
+    /// Built on first use: a test's committed grammar, where a case pays only
+    /// for the rows its body reaches (CLOUD-2697).
+    fn deferred(source: &str) -> Self {
+        Self {
+            source: source.to_owned(),
+            engine: Engine::Own(std::sync::OnceLock::new()),
+        }
+    }
+
+    fn own<'s>(
+        &'s self,
+        cell: &'s std::sync::OnceLock<regex_automata::meta::Regex>,
+    ) -> &'s regex_automata::meta::Regex {
+        // Only a deferred rule reaches the build, and only a test makes one;
+        // `recorder`'s `a_rows_pattern_ids_are_every_one_it_can_read` resolves
+        // every committed row eagerly, so a row that will not build fails there.
+        cell.get_or_init(|| {
+            Self::build(&self.source).unwrap_or_else(|()| {
+                #[expect(
+                    clippy::unwrap_used,
+                    reason = "`$^` is a literal that cannot fail to build; it is the \
+                              matches-nothing fallback for a test row that did"
+                )]
+                Self::build("$^").unwrap()
+            })
+        })
+    }
+
+    /// The expression as declared.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.source
+    }
+
+    /// Whether the rule matches anywhere in `haystack`.
+    #[must_use]
+    pub fn is_match(&self, haystack: &str) -> bool {
+        match &self.engine {
+            Engine::Lent(regex) => regex.is_match(haystack),
+            Engine::Own(cell) => self.own(cell).is_match(haystack),
+        }
+    }
+
+    /// The leftmost match.
+    #[must_use]
+    pub fn find<'h>(&self, haystack: &'h str) -> Option<Hit<'h>> {
+        match &self.engine {
+            Engine::Lent(regex) => regex.find(haystack).map(|m| Hit {
+                haystack,
+                start: m.start(),
+                end: m.end(),
+            }),
+            Engine::Own(cell) => self.own(cell).find(haystack).map(|m| Hit {
+                haystack,
+                start: m.start(),
+                end: m.end(),
+            }),
+        }
+    }
+
+    /// Every non-overlapping match, left to right.
+    #[must_use]
+    pub fn find_iter<'h>(&self, haystack: &'h str) -> std::vec::IntoIter<Hit<'h>> {
+        match &self.engine {
+            Engine::Lent(regex) => regex
+                .find_iter(haystack)
+                .map(|m| Hit {
+                    haystack,
+                    start: m.start(),
+                    end: m.end(),
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+            Engine::Own(cell) => self
+                .own(cell)
+                .find_iter(haystack)
+                .map(|m| Hit {
+                    haystack,
+                    start: m.start(),
+                    end: m.end(),
+                })
+                .collect::<Vec<_>>()
+                .into_iter(),
+        }
+    }
+
+    /// The text of the first capture group of the leftmost match.
+    #[must_use]
+    pub fn first_group<'h>(&self, haystack: &'h str) -> Option<&'h str> {
+        match &self.engine {
+            Engine::Lent(regex) => regex
+                .captures(haystack)
+                .and_then(|found| found.get(1))
+                .map(|group| group.as_str()),
+            Engine::Own(cell) => {
+                let own = self.own(cell);
+                let mut caps = own.create_captures();
+                own.captures(haystack, &mut caps);
+                caps.get_group(1)
+                    .map(|span| &haystack[span.start..span.end])
+            }
+        }
+    }
+
+    /// `haystack` with every match replaced by the literal `with`.
+    #[must_use]
+    pub fn replace_all(&self, haystack: &str, with: &str) -> String {
+        let mut out = String::with_capacity(haystack.len());
+        let mut last = 0;
+        for hit in self.find_iter(haystack) {
+            out.push_str(&haystack[last..hit.start]);
+            out.push_str(with);
+            last = hit.end;
+        }
+        out.push_str(&haystack[last..]);
+        out
+    }
+}
+
 /// **Resolution is loud, never lenient.** A missing row is could-not-look — the
 /// same posture `input.tree.missing` takes — because a grammar token that
 /// silently resolved to nothing would make the clause it anchors report clean
@@ -259,12 +459,12 @@ const REQUIRED_CLAIMS: [&str; 5] = [
 /// is the one failure this whole module exists to avoid.
 #[derive(Debug)]
 pub struct Grammar {
-    opener: Regex,
-    parent_opener: Regex,
-    legacy_opener: Regex,
-    clause_label: Regex,
-    open_questions: Regex,
-    legacy_clause_notation: Regex,
+    opener: Rule,
+    parent_opener: Rule,
+    legacy_opener: Rule,
+    clause_label: Rule,
+    open_questions: Rule,
+    legacy_clause_notation: Rule,
     /// From which creation instant a Ready block must carry the claims object
     /// rather than prose (CLOUD-472). `None` is could-not-look and exempts
     /// everything.
@@ -305,22 +505,22 @@ pub struct Grammar {
     /// load inside it would be a second authority over which reviews are owed,
     /// and the two could disagree for a caller that resolved with overrides.
     pressure_test_reviews: Vec<crate::facts::ReviewQuery>,
-    bump_label: Regex,
-    commit_type: Regex,
-    bump_token: Regex,
-    break_denial: Regex,
-    break_qualified: Regex,
-    gate_intro: Regex,
-    gate_intro_line: Regex,
-    deny_severity: Regex,
-    replay_named: Regex,
-    replay_count: Regex,
-    defer_verb: Regex,
-    key: Regex,
-    closing_verb: Regex,
+    bump_label: Rule,
+    commit_type: Rule,
+    bump_token: Rule,
+    break_denial: Rule,
+    break_qualified: Rule,
+    gate_intro: Rule,
+    gate_intro_line: Rule,
+    deny_severity: Rule,
+    replay_named: Rule,
+    replay_count: Rule,
+    defer_verb: Rule,
+    key: Rule,
+    closing_verb: Rule,
     /// A negator sitting on the closing verb, which unmakes the claim.
-    closing_negation: Regex,
-    mention_markup: Regex,
+    closing_negation: Rule,
+    mention_markup: Rule,
 }
 
 /// The `[[pattern]]` ids this predicate reads.
@@ -351,6 +551,7 @@ pub const REQUIRED_PATTERNS: &[&str] = &[
     "ready-defer-verb",
     "ready-issue-key",
     "ready-closing-verb",
+    "ready-closing-negation",
     "ready-issue-mention-markup",
 ];
 
@@ -367,11 +568,32 @@ impl Grammar {
             let Some(row) = patterns.iter().find(|row| row.id == id) else {
                 return Err(Self::undeclared(id));
             };
-            Regex::new(&row.regex).map_err(|_| {
+            Rule::owned(&row.regex).map_err(|()| {
                 UsageError::raise(format!(
                     "ready: the `[[pattern]]` row `{id}` does not compile as a regular expression"
                 ))
             })
+        })
+    }
+
+    /// [`Self::resolve`] with each row compiled on first use (CLOUD-2697).
+    ///
+    /// Every id must still be DECLARED, checked here at once, so a missing row
+    /// is the same could-not-look; a row that will not compile is found only
+    /// when a body reaches it, and then matches nothing. For a caller judging a
+    /// few bodies in a short-lived process — a suite's case — which pays only
+    /// for the rows those bodies reach. The binary resolves eagerly.
+    ///
+    /// # Errors
+    ///
+    /// [`UsageError`] naming the first id the table does not declare.
+    pub fn resolve_lazily(patterns: &[crate::pattern::NamedPattern]) -> Result<Self> {
+        Self::assemble(&|id| {
+            patterns
+                .iter()
+                .find(|row| row.id == id)
+                .map(|row| Rule::deferred(&row.regex))
+                .ok_or_else(|| Self::undeclared(id))
         })
     }
 
@@ -386,11 +608,12 @@ impl Grammar {
     ///
     /// [`UsageError`] naming the first id the table does not carry — the same
     /// refusal [`Grammar::resolve`] raises, because it is the same gap.
-    pub fn from_compiled(patterns: &std::collections::BTreeMap<String, Regex>) -> Result<Self> {
+    pub fn from_compiled(patterns: &crate::pattern::CompiledPatterns) -> Result<Self> {
         Self::assemble(&|id| {
             patterns
                 .get(id)
                 .cloned()
+                .map(Rule::lent)
                 .ok_or_else(|| Self::undeclared(id))
         })
     }
@@ -456,7 +679,7 @@ impl Grammar {
 
     /// Every field, from one lookup — so the two entry points above cannot drift
     /// into resolving different token sets.
-    fn assemble(find: &dyn Fn(&str) -> Result<Regex>) -> Result<Self> {
+    fn assemble(find: &dyn Fn(&str) -> Result<Rule>) -> Result<Self> {
         Ok(Self {
             opener: find("ready-opener")?,
             parent_opener: find("ready-parent-opener")?,
@@ -497,7 +720,10 @@ impl Grammar {
     /// declares the whole of [`REQUIRED_PATTERNS`].
     #[cfg(test)]
     pub(crate) fn committed() -> Self {
-        match Self::resolve(&committed_patterns()) {
+        // Every id must still be DECLARED, checked here at once; each row
+        // compiles on first use (CLOUD-2697), and `recorder`'s
+        // `a_rows_pattern_ids_are_every_one_it_can_read` compiles them all.
+        match Self::resolve_lazily(&committed_patterns()) {
             Ok(grammar) => grammar,
             Err(err) => panic!("the committed [[pattern]] table must declare the grammar: {err}"),
         }
@@ -510,7 +736,7 @@ impl Grammar {
     /// and an exemption tested only on plain-text fixtures is dead code in
     /// production.
     fn strip_mentions(&self, text: &str) -> String {
-        self.mention_markup.replace_all(text, "").into_owned()
+        self.mention_markup.replace_all(text, "")
     }
 }
 
@@ -526,32 +752,17 @@ pub(crate) fn committed_patterns() -> Vec<crate::pattern::NamedPattern> {
     ROWS.clone()
 }
 
+/// The root config's `[[pattern]]` rows, parsed by `build.rs` once per build
+/// (CLOUD-2697): parsing the whole config here cost every judging case ~17 ms.
 #[cfg(test)]
 fn read_committed_patterns() -> Vec<crate::pattern::NamedPattern> {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../batten.toml"))
-        .unwrap_or_default();
-    match crate::facts::Format::Toml.read(&text) {
-        crate::facts::Look::Is(crate::facts::Node::Map(map)) => match map.get("pattern") {
-            Some(crate::facts::Node::List(items)) => items
-                .iter()
-                .filter_map(|item| {
-                    let crate::facts::Node::Map(row) = item else {
-                        return None;
-                    };
-                    let text_of = |key: &str| match row.get(key) {
-                        Some(crate::facts::Node::Text(value)) => Some(value.clone()),
-                        _ => None,
-                    };
-                    Some(crate::pattern::NamedPattern {
-                        id: text_of("id")?,
-                        regex: text_of("regex")?,
-                    })
-                })
-                .collect(),
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    }
+    const ROWS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/committed_patterns.rs"));
+    ROWS.iter()
+        .map(|(id, regex)| crate::pattern::NamedPattern {
+            id: (*id).to_owned(),
+            regex: (*regex).to_owned(),
+        })
+        .collect()
 }
 
 /// The grammar's rows, lent to the sibling gates over the same bodies
@@ -567,13 +778,13 @@ fn read_committed_patterns() -> Vec<crate::pattern::NamedPattern> {
 impl Grammar {
     /// The opener row: where a Ready block begins.
     #[must_use]
-    pub fn opener(&self) -> &Regex {
+    pub fn opener(&self) -> &Rule {
         &self.opener
     }
 
     /// The clause-label row: where a clause begins.
     #[must_use]
-    pub fn clause_label(&self) -> &Regex {
+    pub fn clause_label(&self) -> &Rule {
         &self.clause_label
     }
 
@@ -608,6 +819,22 @@ const BREAKING_FOOTER: &str = r"BREAKING CHANGE:";
 
 /// A scope suffix on a commit type, stripped before the type is read.
 const SCOPE_SUFFIX: &str = r"[(][^)]*[)]";
+
+/// The fixed expressions, compiled once per process rather than on every
+/// `lint` call (CLOUD-2697): `POINTER`'s `\w` alone cost each call ~2 ms.
+static SCOPE_SUFFIX_RE: std::sync::LazyLock<Rule> =
+    std::sync::LazyLock::new(|| fixed(SCOPE_SUFFIX));
+static BREAKING_FOOTER_RE: std::sync::LazyLock<Rule> =
+    std::sync::LazyLock::new(|| fixed(BREAKING_FOOTER));
+static CLAIMS_FENCE_RE: std::sync::LazyLock<Rule> =
+    std::sync::LazyLock::new(|| fixed(CLAIMS_FENCE));
+static POINTER_RE: std::sync::LazyLock<Rule> = std::sync::LazyLock::new(|| fixed(POINTER));
+
+/// A fixed expression on the grammar's engine (CLOUD-3122): `POINTER`'s Unicode
+/// `\w` cost a full `Regex` build more than the rest of `lint` together.
+fn fixed(pattern: &str) -> Rule {
+    Rule::owned(pattern).unwrap_or_else(|()| Rule::lent(compiled(pattern)))
+}
 
 fn compiled(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|_| {
@@ -720,8 +947,6 @@ fn closes_a_key(text: &str, at: usize) -> bool {
 // expression, which is what makes it discriminate: `key_of` and `keys_in`
 // compose no key expression of their own, so there is nothing else here for a
 // mutation to reach.
-//MUTANT-SUITE crates/batten/tests/it/issue_key.rs
-//MUTANT case-insensitive-key-accepted|s@^            Regex::new(&row.regex)@            Regex::new(\&format!("(?i){}", row.regex))@|the_committed_reader_refuses_the_lowercase_spelling
 impl Grammar {
     /// Is this WHOLE string a key? The four shell `case` globs' question.
     ///
@@ -845,7 +1070,7 @@ fn emit_keys(grammar: &Grammar, label: &str, text: &str) -> String {
 }
 
 /// The 1-indexed line of the first match, or `None`.
-fn first_line(pattern: &Regex, lines: &[&str]) -> Option<usize> {
+fn first_line(pattern: &Rule, lines: &[&str]) -> Option<usize> {
     lines
         .iter()
         .position(|line| pattern.is_match(line))
@@ -865,7 +1090,7 @@ fn first_line(pattern: &Regex, lines: &[&str]) -> Option<usize> {
 /// regime must not guess, because guessing either way manufactures a violation
 /// or launders one.
 pub fn workspace_version(root: &Path) -> Result<String> {
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).map_err(|_| {
+    let manifest = crate::fsio::read_to_string(root.join("Cargo.toml")).map_err(|_| {
         UsageError::raise(format!(
             "ready: cannot read the workspace version from {}/Cargo.toml — §6 needs it to know \
              which SemVer arrows fire",
@@ -895,14 +1120,20 @@ pub fn workspace_version(root: &Path) -> Result<String> {
     )))
 }
 
+/// Whether `version` is a `0.0.x` version — Cargo's no-compatibility range,
+/// where release-plz bumps the patch whatever the type says — read through the
+/// one semver parse (CLOUD-2906), so `0.0.221-dev.…` counts and `0.00.1` (no
+/// version at all) does not.
+fn below_minor_one(version: &str) -> bool {
+    crate::version::parse(version).is_some_and(|version| version.major == 0 && version.minor == 0)
+}
+
 // CLOUD-806's two arms, carried off the retired `mise-tasks/ready-lint.sh`
 // (CLOUD-1221). The first drops the body emission, so a consumer reading the
 // derived fact silently gets nothing and cannot tell that from an empty body. The
 // second takes it back on the `no-ready-block` refusal, which is where it was
 // first written: the fact then exists for refined rows only, and an unrefined
 // row's stray citation — the likeliest kind — becomes invisible.
-//MUTANT emission-dropped|s@^    report.emissions.push(emit_keys($@    std::mem::drop(emit_keys(@|the_bodys_cited_keys_are_emitted_before_any_verdict
-//MUTANT emission-after-the-verdict|s@^            rule: "no-ready-block".to_owned(),$@            rule: { report.emissions.clear(); "no-ready-block".to_owned() },@|the_bodys_cited_keys_are_emitted_before_any_verdict
 /// Lint one payload against the checkable Ready clauses.
 ///
 /// **The order of the checks is the order of the report**, and it is the shell
@@ -930,6 +1161,11 @@ pub fn lint(grammar: &Grammar, payload: &Payload, root: &Path) -> Result<Report>
         &grammar.strip_mentions(&payload.description),
     ));
 
+    // EVERY ROW WITH A BODY IS JUDGED (CLOUD-2969), in either dialect and with
+    // no cutover: a waived gate is a dead gate. Before the block check, so an
+    // unrefined row's dead pointers are found too.
+    check_pointers(payload, root, &mut report);
+
     let Some(ready_start) = first_line(&grammar.opener, &lines) else {
         report.findings.push(Finding {
             line: 0,
@@ -954,7 +1190,7 @@ pub fn lint(grammar: &Grammar, payload: &Payload, root: &Path) -> Result<Report>
     // back to the opener, which is what the shell's `line_of` does: a pointer
     // that names the block is still a pointer, where naming line 0 would read as
     // "the body as a whole" and mean something else.
-    let line_of = |pattern: &Regex| -> usize {
+    let line_of = |pattern: &Rule| -> usize {
         first_line(pattern, &block_lines).map_or(ready_start, |n| ready_start + n - 1)
     };
 
@@ -1057,7 +1293,7 @@ pub fn lint(grammar: &Grammar, payload: &Payload, root: &Path) -> Result<Report>
     // measured failure that opened this row, where every clause was present and
     // none had been pressure-tested. This asks a different question that shape
     // cannot answer: has a PARTICULAR vendored prompt run over these exact bytes?
-    // It is a comparison of two digests, so no model verdict reaches the exit
+    // It is a comparison of two digests, so no gated-model verdict reaches the exit
     // code (rule 3), and it cannot be satisfied by better prose because the prose
     // is the input to the hash.
     //
@@ -1106,16 +1342,13 @@ pub fn lint(grammar: &Grammar, payload: &Payload, root: &Path) -> Result<Report>
 // is a `no bump` type, since a releasable one collapses to the same answer either
 // way. The second drops the unqualified-denial refusal, which is the whole
 // failure CLOUD-842 reversed: the five landed rows were silent, not warned.
-//MUTANT break-read-off-the-whole-line|s@^    let breaking = type_token.contains('!')@    let breaking = bump_line.contains('!')@|the_break_marker_is_read_off_the_type_token_and_never_off_the_line
-//MUTANT break-claim-refusal-dropped|s@^    if grammar.break_denial.is_match(bump_line) .*{$@    if false {@|a_negative_break_claim_must_name_the_surface_it_denies_about
-//MUTANT type-read-after-answer|s@^        .find(\x7cm\x7c (..answer_at).contains(\&m.start()))$@        .next()@|a_type_named_after_a_none_answer_does_not_make_the_row_land_a_commit
 /// §6: the commit type and the bump must agree, and a break denial must name a
 /// surface.
 fn check_bump(
     grammar: &Grammar,
     root: &Path,
     block_lines: &[&str],
-    line_of: &dyn Fn(&Regex) -> usize,
+    line_of: &dyn Fn(&Rule) -> usize,
     report: &mut Report,
 ) -> Result<()> {
     let label = &grammar.bump_label;
@@ -1138,14 +1371,13 @@ fn check_bump(
         .commit_type
         .find_iter(bump_line)
         .find(|m| (..answer_at).contains(&m.start()))
-        .map(|m| m.as_str().to_owned())
-        .unwrap_or_default();
-    let scope = compiled(SCOPE_SUFFIX);
+        .map_or_default(|m| m.as_str().to_owned());
+    let scope = &*SCOPE_SUFFIX_RE;
     let commit_type = scope
         .replace_all(&type_token, "")
         .replace(['`', '!'], "")
         .to_lowercase();
-    let breaking = type_token.contains('!') || compiled(BREAKING_FOOTER).is_match(bump_line);
+    let breaking = type_token.contains('!') || BREAKING_FOOTER_RE.is_match(bump_line);
 
     if grammar.break_denial.is_match(bump_line) && !grammar.break_qualified.is_match(bump_line) {
         report.findings.push(Finding {
@@ -1161,8 +1393,7 @@ fn check_bump(
     let mut declared = grammar
         .bump_token
         .find(bump_line)
-        .map(|m| m.as_str().to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|m| m.as_str().to_lowercase());
     if declared == "none" {
         "no bump".clone_into(&mut declared);
     }
@@ -1227,7 +1458,7 @@ fn check_bump(
     // releases nothing at any version, so folding it into patch would demand a
     // bump the tool never produces, the same error in the other direction.
     let mut why = String::new();
-    if version.starts_with("0.0.") && expected != "no bump" {
+    if below_minor_one(&version) && expected != "no bump" {
         "patch".clone_into(&mut expected);
         " below 0.1.0".clone_into(&mut why);
     }
@@ -1252,7 +1483,6 @@ fn check_bump(
 // Carried off the retired `mise-tasks/ready-lint.sh` (CLOUD-1221): the mutation
 // drops the deny conjunct, so every gate-introducing block is demanded a replay —
 // including the `warn` ones the clause deliberately leaves alone.
-//MUTANT replay-demanded-of-a-warn-gate|s@^    if !grammar.gate_intro.is_match(block) .. !grammar.deny_severity.is_match(block) {$@    if !grammar.gate_intro.is_match(block) {@|a_deny_gate_owes_a_replay_and_a_warn_gate_does_not
 /// §7: a new deny gate reports its firing rate before its severity is chosen.
 ///
 /// CLOUD-751. Showing a gate CAN fail on a fixture (CLOUD-418) is a different
@@ -1262,13 +1492,13 @@ fn check_bump(
 /// often is noise a reader can weigh, where a `deny` that fires often stops the
 /// fleet — which is why the obligation attaches to `deny` alone.
 ///
-/// Presence and shape only, never whether the number is good: judging an
-/// acceptable false-positive rate is a model verdict and rule 3 forbids it. The
-/// author reports; the reader decides.
+/// Presence and shape only, never whether the number is good: a rate is only
+/// judged against a declared threshold, and a Ready block declares none, so
+/// there is nothing to compare it with. The author reports; the reader decides.
 fn check_replay(
     grammar: &Grammar,
     block: &str,
-    line_of: &dyn Fn(&Regex) -> usize,
+    line_of: &dyn Fn(&Rule) -> usize,
     report: &mut Report,
 ) {
     if !grammar.gate_intro.is_match(block) || !grammar.deny_severity.is_match(block) {
@@ -1303,7 +1533,6 @@ fn check_replay(
 /// CLOUD-1092 both lived in — a declaration disagreeing with the table it is
 /// checked against — is not expressible here at all. That is the difference
 /// between checking a claim and removing the chance to make a wrong one.
-//MUTANT empty-tests-admitted-beyond-docs|s@declared == "docs"@!declared.is_empty()@|a_refactor_row_still_owes_its_tests
 fn check_claims(
     grammar: &Grammar,
     payload: &Payload,
@@ -1312,16 +1541,13 @@ fn check_claims(
     block_line: usize,
     report: &mut Report,
 ) -> Result<bool> {
-    let Some(found) = compiled(CLAIMS_FENCE).captures(block) else {
-        return Ok(false);
-    };
-    let Some(source) = found.get(1) else {
+    let Some(source) = CLAIMS_FENCE_RE.first_group(block) else {
         return Ok(false);
     };
     // A fence that is not an object is a violation rather than an absent one:
     // the author reached for the mechanism and mis-typed it, and reading that as
     // "no object here" would silently drop them back onto the prose path.
-    let Ok(claims) = serde_json::from_str::<serde_json::Value>(source.as_str()) else {
+    let Ok(claims) = serde_json::from_str::<serde_json::Value>(source) else {
         report.findings.push(Finding {
             line: block_line,
             rule: "claims-object-unparseable".to_owned(),
@@ -1398,7 +1624,7 @@ fn check_claims(
         claims
             .get("tests")
             .and_then(serde_json::Value::as_array)
-            .map(|tests| tests
+            .map_or_default(|tests| tests
                 .iter()
                 .filter_map(|entry| {
                     let file = entry.get("file").and_then(serde_json::Value::as_str)?;
@@ -1407,7 +1633,6 @@ fn check_claims(
                 })
                 .collect::<Vec<_>>()
                 .join(" "))
-            .unwrap_or_default()
     ));
 
     check_claimed_gate(&claims, block_line, report);
@@ -1485,6 +1710,131 @@ fn check_claimed_prior_art(claims: &serde_json::Value, line: usize, report: &mut
 fn owed_from(from: Option<&str>, payload: &Payload) -> bool {
     from.zip(payload.created_at.as_deref())
         .is_some_and(|(from, created)| created >= from)
+}
+
+/// A tree pointer (CLOUD-2969): a path with at least one `/` and a known
+/// extension, optionally `:N` or `:N-M`. A ref such as `origin/main`, a command
+/// or a URL never matches, and a bare basename is deliberately out of scope.
+const POINTER: &str = r"^[\w.-]+(/[\w.-]+)+\.(rs|rego|toml|yml|yaml|pkl|md|json|sh)(:\d+(-\d+)?)?$";
+
+/// The single-backtick code spans of one line, outside fences. A run of two or
+/// more backticks opens a span only its own length closes, and that span is
+/// skipped: `` `a` `` holds a quoted pointer, not a pointer.
+fn single_spans(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'`' {
+            at += 1;
+            continue;
+        }
+        let run = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+        let open = at + run;
+        let mut close = None;
+        let mut scan = open;
+        while scan < bytes.len() {
+            if bytes[scan] == b'`' {
+                let other = bytes[scan..].iter().take_while(|&&b| b == b'`').count();
+                if other == run {
+                    close = Some(scan);
+                    break;
+                }
+                scan += other;
+            } else {
+                scan += 1;
+            }
+        }
+        let Some(end) = close else {
+            break;
+        };
+        if run == 1 {
+            spans.push(&line[open..end]);
+        }
+        at = end + run;
+    }
+    spans
+}
+
+/// The `file` strings of `claims[key][]`, or the strings of `claims[key][]`.
+fn claimed_paths(
+    claims: Option<&serde_json::Value>,
+    key: &str,
+    field: Option<&str>,
+) -> Vec<String> {
+    claims
+        .and_then(|claims| claims.get(key))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| match field {
+            Some(field) => entry.get(field).and_then(serde_json::Value::as_str),
+            None => entry.as_str(),
+        })
+        .map(|path| path.trim().to_owned())
+        .collect()
+}
+
+/// `pointer-unresolved`, `pointer-line-past-end` and `pointer-unread`
+/// (CLOUD-2969), as NOTES on the data channel, never findings.
+///
+/// A REPORT, NOT A REFUSAL. The owner ruled on 2 Dec that a ticket is about
+/// requirements, that a line pointer is not one, and that a tree state does not
+/// belong in a ticket. So a pointer that does not resolve leaves `ready lint`
+/// and `claim-check` at exit 0: the author is told, the row is not held. That
+/// also retired the claims `ref` key the first version read — a row pinning a
+/// commit is the tree state the ruling keeps out.
+///
+/// Resolved at `HEAD`, the checkout that will build the row: a branch's own
+/// code is not on the trunk yet. The note carries the body line, never the path.
+fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
+    let claims = CLAIMS_FENCE_RE
+        .first_group(&payload.description)
+        .and_then(|source| serde_json::from_str::<serde_json::Value>(source).ok());
+    let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
+    exempt.extend(claimed_paths(claims.as_ref(), "creates", None));
+
+    let pointer = &*POINTER_RE;
+    let mut found = Vec::new();
+    let mut fenced = false;
+    for (index, line) in payload.description.lines().enumerate() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        for span in single_spans(line) {
+            if pointer.is_match(span) {
+                found.push((index + 1, span.to_owned()));
+            }
+        }
+    }
+    found.retain(|(_, span)| {
+        let path = span.split(':').next().unwrap_or_default();
+        !exempt.iter().any(|exempt| exempt == path)
+    });
+    for (line, span) in found {
+        let mut parts = span.splitn(2, ':');
+        let path = parts.next().unwrap_or_default();
+        let last = parts
+            .next()
+            .and_then(|range| range.rsplit('-').next())
+            .and_then(|n| n.parse::<usize>().ok());
+        let note = match crate::git::read_at(root, "HEAD", path) {
+            Ok(crate::git::BaseBlob::Found { text, .. }) => {
+                if last.is_none_or(|last| last <= text.lines().count()) {
+                    continue;
+                }
+                "pointer-line-past-end"
+            }
+            Ok(crate::git::BaseBlob::AbsentAtRef { .. }) => "pointer-unresolved",
+            // Could not look — no HEAD, or a read that errored. Said, not passed.
+            Ok(crate::git::BaseBlob::RefUnreachable { .. }) | Err(_) => "pointer-unread",
+        };
+        report.emissions.push(format!("{note} {line}"));
+    }
 }
 
 /// Whether `entry[key]` is a string with something in it — the one reading of
@@ -1594,7 +1944,7 @@ fn check_claimed_type(
     // reason the prose path's arm gives — folding it into patch would demand a
     // bump the tool never produces.
     let version = workspace_version(root)?;
-    if version.starts_with("0.0.") && bump != NO_RELEASE {
+    if below_minor_one(&version) && bump != NO_RELEASE {
         bump = "patch";
     }
     report.emissions.push(format!("bump {bump}"));
@@ -1659,7 +2009,10 @@ fn check_claimed_tests(claims: &serde_json::Value, line: usize, report: &mut Rep
                 });
             }
         }
-        // `mutation` NAMES A DECLARED `#MUTANT` SLUG (CLOUD-472). The field
+        // `mutation` NAMES A DECLARED `#MUTANT` SLUG (CLOUD-472), or, for a file
+        // `MUTANT_RUNNERS` gives a runner (every `.rs` file), that runner's id:
+        // `cargo-mutants` generates the mutants there, and a hand-written
+        // mutation row in a `.rs` file is refused as `runner-owned`. The field
         // landed under CLOUD-418 as prose describing the mutation that would
         // kill the case — which is a better claim than nothing and is still not
         // joinable to anything. A slug is: `batten mutate` resolves it, applies
@@ -1700,7 +2053,6 @@ fn check_claimed_tests(claims: &serde_json::Value, line: usize, report: &mut Rep
 /// its presence keeps the answer it had. The claims object's `blockers` key is a
 /// key rather than prose, and [`check_claimed_blockers`] still holds it to the
 /// edges.
-//MUTANT prose-blockers-from-the-sentence|s@^        \&payload.blocked_by.join(" "),$@        \&payload.description,@|a_section_eight_sentence_is_never_read_as_a_claim
 fn emit_prose_blockers(grammar: &Grammar, payload: &Payload, report: &mut Report) {
     report.emissions.push(emit_keys(
         grammar,
@@ -1722,7 +2074,9 @@ fn emit_prose_blockers(grammar: &Grammar, payload: &Payload, report: &mut Report
 fn check_deferrals(grammar: &Grammar, payload: &Payload, report: &mut Report) {
     let plain = grammar.strip_mentions(&payload.description);
     let plain_lines: Vec<&str> = plain.lines().collect();
-    let hit = compiled(&format!(
+    // On the grammar's engine (CLOUD-3122): a full `Regex` build of this
+    // composed expression was ~0.9 ms of every lint.
+    let hit = fixed(&format!(
         r"({})[^.]{{0,40}}?{}",
         grammar.defer_verb.as_str(),
         grammar.key.as_str()
@@ -1767,6 +2121,12 @@ pub const VERDICT_READY: &str = "ready";
 
 /// The token a block carrying at least one finding renders as.
 pub const VERDICT_UNREADY: &str = "unready";
+
+/// The verdict of a write that closed its row: nothing left to refine.
+pub const VERDICT_CLOSED: &str = "closed";
+
+/// The tracker status types that close a row.
+const CLOSED_STATUS_TYPES: [&str; 3] = ["completed", "canceled", "duplicate"];
 
 /// What this authority says about one raw tracker payload, **in the spawned
 /// program's own contract** rather than in this crate's (CLOUD-1100).
@@ -1834,7 +2194,7 @@ pub fn adjudicate(
 ///
 /// # BASENAMES RESOLVE, AND AN AMBIGUOUS ONE RESOLVES TO NOTHING
 ///
-/// Bodies here write `git.rs:107`, not `crates/batten/src/git.rs`. Measured on
+/// Bodies here write `git.rs:107`, not `crates/batten-core/src/git.rs`. Measured on
 /// the three rows the retired program was built from, exact path matching found
 /// ZERO and basename resolution found all three — so exact matching would ship a
 /// sensor blind to its own corpus. Where several tracked paths share a basename
@@ -1959,6 +2319,17 @@ pub fn verdict_token(
     payload: &serde_json::Value,
     root: &Path,
 ) -> Option<&'static str> {
+    // A CLOSED ROW IS SETTLED, NOT UNREFINED (CLOUD-3078): "close the row you
+    // filed and fix it in this diff" is `issue file unclear`'s own remedy, and
+    // a close read back `unready` off its body, so the gate refused the very
+    // write it asks for and every edit after it.
+    if payload
+        .get("statusType")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|status| CLOSED_STATUS_TYPES.contains(&status))
+    {
+        return Some(VERDICT_CLOSED);
+    }
     match adjudicate(grammar, payload, root) {
         Some((0, _)) => Some(VERDICT_READY),
         Some((1, _)) => Some(VERDICT_UNREADY),
@@ -1976,7 +2347,7 @@ pub fn verdict_token(
 #[cfg(test)]
 mod issue_key_tests {
     use super::Grammar;
-
+    #[cfg(test)]
     /// The consumer's own key, spelled from parts so this file carries no
     /// derivation of the token — `no-tracker-key-in-core` refuses one anywhere
     /// under `crates/**`, and a test is not exempt from the rule it is testing.
@@ -2079,15 +2450,84 @@ mod issue_key_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod lint_tests {
+    /// The first corpus line on which `rule` and `regex` report different match
+    /// spans, or `None` when they agree everywhere.
+    fn divergence<'c>(
+        rule: &super::Rule,
+        regex: &regex::Regex,
+        corpus: &'c str,
+    ) -> Option<&'c str> {
+        corpus.lines().find(|line| {
+            let ours: Vec<(usize, usize)> =
+                rule.find_iter(line).map(|m| (m.start(), m.end())).collect();
+            let theirs: Vec<(usize, usize)> = regex
+                .find_iter(line)
+                .map(|m| (m.start(), m.end()))
+                .collect();
+            ours != theirs
+        })
+    }
+
+    /// CLOUD-3122: the Ready grammar's rows run on `meta::Regex` with the
+    /// prefilter and DFAs off. This decides that every committed `[[pattern]]`
+    /// row reports the same matches as `regex::Regex` does over the committed
+    /// config itself plus a refined body, line by line. Fails by: a planted
+    /// row whose two spellings differ — the comparison must see that.
+    #[test]
+    fn every_committed_row_matches_as_the_runtime_engine_does() {
+        let corpus = format!(
+            "{}\n**Refinement — Ready (a summary)**\n* **Commit / bump (§6).** `ci` → **no bump**.\n\
+             CLOUD-12 closes CLOUD-3; not breaking; deferred to CLOUD-9\n<issue id=\"x\">CLOUD-4</issue>\n",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../batten.toml"))
+        );
+        let rows = super::committed_patterns();
+        assert!(
+            rows.len() > 100,
+            "the committed table is read: {}",
+            rows.len()
+        );
+        for row in &rows {
+            let Ok(regex) = regex::Regex::new(&row.regex) else {
+                continue;
+            };
+            let rule = super::Rule::owned(&row.regex).expect("a row regex compiles builds");
+            assert_eq!(
+                divergence(&rule, &regex, &corpus),
+                None,
+                "{} diverges",
+                row.id
+            );
+        }
+        let planted = super::Rule::owned("(?i)ready").unwrap();
+        let runtime = regex::Regex::new("ready").unwrap();
+        assert!(
+            divergence(&planted, &runtime, &corpus).is_some(),
+            "a planted divergence is seen"
+        );
+    }
+
     use super::{
-        Grammar, Payload, Report, adjudicate, body_text, filled, lint, named_paths, owed_from,
-        tokens_in, verdict_token, workspace_version,
+        Grammar, Payload, Report, adjudicate, below_minor_one, body_text, filled, lint,
+        named_paths, owed_from, tokens_in, verdict_token, workspace_version,
     };
+    #[cfg(test)]
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use super::issue_key_tests::key;
+
+    /// The `0.0.x` collapse reads the parsed version (CLOUD-2906).
+    #[test]
+    fn the_patch_collapse_reads_a_parsed_zero_zero_version() {
+        assert!(below_minor_one("0.0.221"));
+        assert!(below_minor_one(
+            "0.0.221-dev.pr1.20261124T050057Z+3f9c2a1b7d04"
+        ));
+        assert!(!below_minor_one("0.1.0"));
+        assert!(!below_minor_one("0.00.1"));
+        assert!(!below_minor_one("0.0"));
+    }
 
     /// Here rather than beside the other key cases because a consumer's own
     /// expression has to be compiled, and this module is the one that may
@@ -2098,7 +2538,7 @@ mod lint_tests {
         // one bounded at three digits matches a prefix of a four-digit number,
         // and only the trailing-digit boundary refuses that prefix.
         let mut grammar = Grammar::committed();
-        grammar.key = regex::Regex::new("TEST-[0-9]{1,3}").expect("compiles");
+        grammar.key = super::Rule::lent(regex::Regex::new("TEST-[0-9]{1,3}").expect("compiles"));
         assert!(grammar.keys_in("TEST-1234").is_empty());
         assert_eq!(grammar.keys_in("TEST-123 done").len(), 1);
     }
@@ -2211,7 +2651,12 @@ mod lint_tests {
     #[test]
     fn the_body_cites_its_keys_before_any_verdict() {
         let grammar = Grammar::committed();
-        let report = linted(&grammar, &format!("see {}", key(5)), None, Path::new("."));
+        let report = linted(
+            &grammar,
+            &format!("see {}", key(5)),
+            None,
+            &crate::fixture_root::fixture_root("the_body_cites_its_keys_before_any_verdict"),
+        );
         assert_eq!(
             report.emissions.first().map(String::as_str),
             Some(&*format!("cites-body {}", key(5)))
@@ -2222,7 +2667,8 @@ mod lint_tests {
     #[test]
     fn a_finding_points_at_its_line_in_the_description() {
         let grammar = Grammar::committed();
-        let root = Path::new(".");
+        let root =
+            &crate::fixture_root::fixture_root("a_finding_points_at_its_line_in_the_description");
         let report = linted(&grammar, &format!("intro\n\n{OPENER}\n"), None, root);
         assert_eq!(rules(&report), ["3:ready-block-without-clauses"]);
         let report = linted(
@@ -2249,7 +2695,9 @@ mod lint_tests {
     #[test]
     fn the_clause_floor_spares_a_parent_and_a_block_with_a_clause() {
         let grammar = Grammar::committed();
-        let root = Path::new(".");
+        let root = &crate::fixture_root::fixture_root(
+            "the_clause_floor_spares_a_parent_and_a_block_with_a_clause",
+        );
         assert_eq!(
             rules(&linted(&grammar, &format!("{OPENER}\n"), None, root)),
             ["1:ready-block-without-clauses"]
@@ -2362,7 +2810,8 @@ mod lint_tests {
     #[test]
     fn a_deny_gate_owes_its_replay_and_nothing_else_does() {
         let grammar = Grammar::committed();
-        let root = Path::new(".");
+        let root =
+            &crate::fixture_root::fixture_root("a_deny_gate_owes_its_replay_and_nothing_else_does");
         let gate = "* **Gate (§3).** `mise-tasks/thing-check.sh`, severity = deny.";
         let found = rules(&linted(
             &grammar,
@@ -2641,7 +3090,9 @@ mod lint_tests {
     #[test]
     fn a_deferral_is_held_to_the_relations_and_never_to_the_row_itself() {
         let grammar = Grammar::committed();
-        let root = Path::new(".");
+        let root = &crate::fixture_root::fixture_root(
+            "a_deferral_is_held_to_the_relations_and_never_to_the_row_itself",
+        );
         let body = format!(
             "{OPENER}\n{SOURCE}\nThe rest is deferred to {}.\nAnd {} is now mine.\n",
             key(2),
@@ -2666,7 +3117,9 @@ mod lint_tests {
     #[test]
     fn the_adjudication_answers_in_the_shell_programs_codes() {
         let grammar = Grammar::committed();
-        let root = Path::new(".");
+        let root = &crate::fixture_root::fixture_root(
+            "the_adjudication_answers_in_the_shell_programs_codes",
+        );
         let value = |body: &str, relations: Option<Value>| {
             let mut value = json!({"id": key(1), "description": body});
             if let Some(relations) = relations {
@@ -2694,6 +3147,12 @@ mod lint_tests {
             Some(2)
         );
         assert_eq!(verdict_token(&grammar, &partial, root), None);
+        // CLOUD-3078: the same unrefined body, closed, is settled.
+        let mut closed = unready.clone();
+        closed["statusType"] = json!("duplicate");
+        assert_eq!(verdict_token(&grammar, &closed, root), Some("closed"));
+        closed["statusType"] = json!("backlog");
+        assert_eq!(verdict_token(&grammar, &closed, root), Some("unready"));
     }
 
     #[test]

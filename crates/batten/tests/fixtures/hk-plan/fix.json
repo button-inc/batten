@@ -1,0 +1,183 @@
+{
+  "generatedAt": "2026-12-11T23:48:53.621292871+00:00",
+  "groups": [
+    {
+      "id": "group_0",
+      "stepIds": [
+        "shfmt",
+        "taplo-format",
+        "taplo-format-schema",
+        "pkl-format",
+        "prettier",
+        "deno-fmt",
+        "rego",
+        "engine-pin",
+        "cargo-fmt"
+      ]
+    }
+  ],
+  "hook": "fix",
+  "profiles": [
+    "slow"
+  ],
+  "runType": "fix",
+  "steps": [
+    {
+      "fileCount": 3,
+      "metadata": {
+        "effect": "write"
+      },
+      "name": "shfmt",
+      "orderIndex": 0,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "taplo"
+      ],
+      "fileCount": 29,
+      "metadata": {
+        "effect": "write"
+      },
+      "name": "taplo-format",
+      "orderIndex": 1,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "29 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "taplo-schema"
+      ],
+      "fileCount": 3,
+      "metadata": {
+        "effect": "write"
+      },
+      "name": "taplo-format-schema",
+      "orderIndex": 2,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "3 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "dependsOn": [
+        "pkl"
+      ],
+      "fileCount": 2,
+      "metadata": {
+        "effect": "write"
+      },
+      "name": "pkl-format",
+      "orderIndex": 3,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "2 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 74,
+      "metadata": {
+        "effect": "write"
+      },
+      "name": "prettier",
+      "orderIndex": 4,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "74 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 100,
+      "name": "deno-fmt",
+      "orderIndex": 5,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "100 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 187,
+      "name": "rego",
+      "orderIndex": 6,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "187 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 973,
+      "name": "engine-pin",
+      "orderIndex": 7,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "973 files matched",
+          "kind": "filter_match"
+        },
+        {
+          "detail": "required profile(s) enabled",
+          "kind": "profile_include"
+        }
+      ],
+      "status": "included"
+    },
+    {
+      "fileCount": 751,
+      "name": "cargo-fmt",
+      "orderIndex": 8,
+      "parallelGroupId": "group_0",
+      "reasons": [
+        {
+          "detail": "751 files matched",
+          "kind": "filter_match"
+        }
+      ],
+      "status": "included"
+    }
+  ]
+}

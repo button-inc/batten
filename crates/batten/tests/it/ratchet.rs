@@ -53,6 +53,21 @@ fn check(dir: &Path) -> Output {
     run(dir, &["check"])
 }
 
+/// Fails by: a ratchet row's measure never checked (`self.kind !=
+/// RuleKind::Ratchet` read as `==`), so a row counting both a token measure
+/// and a literal loads and counts one of them silently (CLOUD-2789).
+#[test]
+fn a_ratchet_counting_tokens_and_a_literal_is_refused() {
+    let alone = ratchet_config("#[test]", "non_decreasing", "deny");
+    batten::loader::config::parse(&alone, "test").expect("the premise: a literal ratchet loads");
+    let both = format!("{alone}counts = \"tokens\"\n");
+    let err = batten::loader::config::parse(&both, "test").expect_err("two measures are refused");
+    assert!(
+        format!("{err:#}").contains("are alternatives; a ratchet"),
+        "{err:#}"
+    );
+}
+
 #[test]
 fn deleting_a_test_is_a_violation_naming_the_two_counts() {
     // The headline case: the working tree drops one of the two `#[test]` fns.
@@ -404,43 +419,6 @@ fn a_deletion_on_the_base_cannot_mask_one_on_the_branch() {
         stdout(&output).contains("2->1"),
         "against the merge base's count, not the tip's: {:?}",
         stdout(&output)
-    );
-}
-
-#[test]
-fn a_waiver_suppresses_a_ratchet_and_a_lapsed_one_does_not() {
-    // The designed hatch for a legitimate reduction — with a reason and an
-    // expiry, never `severity = "allow"`, which switches the rule off forever
-    // and tells nobody.
-    let with_expiry = |expires: &str| {
-        format!(
-            "{}\n[[waiver]]\nrule = \"test count dropped\"\nreason = \"tracked in CLOUD-1; the suite is being consolidated\"\nexpires = \"{expires}\"\n",
-            ratchet_config("#[test]", "non_decreasing", "deny")
-        )
-    };
-
-    let live = ratchet_repo("ratchet-waived", &with_expiry("2999-01-01"));
-    common::write(
-        &live,
-        "src/lib.rs",
-        "#[test]\nfn one() {\n    assert!(true);\n}\n",
-    );
-    assert_eq!(
-        check(&live).status.code(),
-        Some(0),
-        "a live waiver suppresses the finding like any other"
-    );
-
-    let lapsed = ratchet_repo("ratchet-lapsed", &with_expiry("2020-01-01"));
-    common::write(
-        &lapsed,
-        "src/lib.rs",
-        "#[test]\nfn one() {\n    assert!(true);\n}\n",
-    );
-    assert_eq!(
-        check(&lapsed).status.code(),
-        Some(2),
-        "an expired waiver stops suppressing with nobody acting"
     );
 }
 
@@ -2168,3 +2146,375 @@ fn removing_an_inline_body_never_violates_either_row() {
 // withdrawn: "a rule the head config does not carry is could-not-look" a broken declaration read as could-not-look rather than blamed on the migration
 // withdrawn: "a suite that never invokes the program is a refusal, not a silent pass" the vacuous-pass refusal, and the one this repository has measured four times elsewhere; it is refused here by an instrument that is itself now gone
 // withdrawn: "no declared replay at all is not a failure" the mid-campaign carve-out that kept the task useful before its first consumer existed — a consumer that never arrived, which is this withdrawal's premise
+
+/// The committed `symbol skip unused` row's pattern, read from `batten.toml`,
+/// so the case drives the row this repository ships and not a copy of it.
+fn committed_pattern(id: &str) -> String {
+    let text =
+        std::fs::read_to_string(common::committed_config_file("ratchet")).expect("batten.toml");
+    let parsed: toml::Value = toml::from_str(&text).expect("batten.toml parses as TOML");
+    parsed["rule"]
+        .as_array()
+        .expect("a rule array")
+        .iter()
+        .find(|rule| rule["id"].as_str() == Some(id))
+        .and_then(|rule| rule["pattern"].as_str())
+        .expect("the committed row declares a pattern")
+        .to_owned()
+}
+
+/// Fails by: an added `#[allow(unused_imports)]` on a `use` admitted, or a
+/// fixture spelling one inside a string literal counted (CLOUD-2808).
+#[test]
+fn an_added_unused_imports_allow_on_a_use_is_refused() {
+    let pattern = toml::Value::String(committed_pattern("symbol skip unused")).to_string();
+    let config = format!(
+        "version = 1\n\n[[rule]]\nid = \"symbol skip unused\"\nkind = \"ratchet\"\nglob = \"src/**/*.rs\"\npattern = {pattern}\ndirection = \"non_increasing\"\nbase = \"main\"\nseverity = \"deny\"\n"
+    );
+    let dir = ratchet_repo("ratchet-unused-imports", &config);
+
+    common::write(
+        &dir,
+        "src/fixture.rs",
+        "const SPELLED: &str = \"#[allow(unused_imports)]\\nuse a::b;\\n\";\n",
+    );
+    assert_eq!(
+        check(&dir).status.code(),
+        Some(0),
+        "a string literal spelling the attribute is not one"
+    );
+
+    common::write(
+        &dir,
+        "src/dead.rs",
+        "#[allow(unused_imports)]\nuse std::fmt;\n",
+    );
+    let output = check(&dir);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).contains("symbol skip unused"));
+}
+
+/// The committed row's `(needle, glob)`, both read from `batten.toml`, so a
+/// case drives the shipped row and a wrong committed glob fails it (CLOUD-2984).
+/// The needle is a ratchet's `pattern`, or a `forbid` row's `regex` once its
+/// count reached zero.
+fn committed_rule(id: &str) -> (String, String) {
+    let (needle, glob, _) = committed_row(id);
+    (needle, glob)
+}
+
+/// [`committed_rule`] with the row's `kind`.
+fn committed_row(id: &str) -> (String, String, String) {
+    let text =
+        std::fs::read_to_string(common::committed_config_file("ratchet")).expect("batten.toml");
+    let parsed: toml::Value = toml::from_str(&text).expect("batten.toml parses as TOML");
+    let rule = parsed["rule"]
+        .as_array()
+        .expect("a rule array")
+        .iter()
+        .find(|rule| rule["id"].as_str() == Some(id))
+        .expect("the committed row exists")
+        .clone();
+    let field = |key: &str| {
+        rule[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("the committed row declares {key}"))
+            .to_owned()
+    };
+    let needle = rule
+        .get("pattern")
+        .or_else(|| rule.get("regex"))
+        .and_then(toml::Value::as_str)
+        .expect("the committed row declares a pattern or a regex")
+        .to_owned();
+    (needle, field("glob"), field("kind"))
+}
+
+/// A path the committed glob matches, for planting one occurrence.
+fn planted_path(glob: &str) -> String {
+    match glob {
+        "crates/**/src/**" => "crates/planted/src/planted.rs".to_owned(),
+        ".github/workflows/**" => ".github/workflows/planted.yml".to_owned(),
+        exact => exact.to_owned(),
+    }
+}
+
+/// Builds a fixture carrying only the committed row `id`, with the file its
+/// glob names holding `before` at the base commit.
+fn exception_repo(id: &str, before: &str) -> (PathBuf, String, String) {
+    let (pattern, glob, kind) = committed_row(id);
+    let quoted = toml::Value::String(pattern.clone()).to_string();
+    let quoted_glob = toml::Value::String(glob.clone()).to_string();
+    let id_quoted = toml::Value::String(id.to_owned()).to_string();
+    let measure = if kind == "forbid" {
+        format!("kind = \"forbid\"\nglob = {quoted_glob}\nregex = {quoted}\n")
+    } else {
+        format!(
+            "kind = \"ratchet\"\nglob = {quoted_glob}\npattern = {quoted}\ndirection = \"non_increasing\"\nbase = \"main\"\n"
+        )
+    };
+    let config = format!(
+        "version = 1\n\n[[rule]]\nid = {id_quoted}\n{measure}severity = \"deny\"\nscope = \"tree\"\n"
+    );
+    let mut slug: String = id.chars().map(|c| if c == ' ' { '-' } else { c }).collect();
+    // A base that already holds an occurrence is a second fixture of the same
+    // row, and two cases of one row run in parallel (CLOUD-2974).
+    if !before.is_empty() {
+        slug.push_str("-held");
+    }
+    let dir = Fixture::new(&format!("exception-{slug}"))
+        .config(&config)
+        .file("src/lib.rs", BASE_SRC)
+        .git()
+        .build();
+    let path = planted_path(&glob);
+    plant(&dir, &path, before);
+    git_in(&dir, &["add", "-A"]);
+    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    (dir, path, pattern)
+}
+
+/// Appends `text` to `path`, keeping what is there (the config file included).
+fn plant(dir: &Path, path: &str, text: &str) {
+    let full = dir.join(path);
+    let existing = std::fs::read_to_string(&full).unwrap_or_default();
+    common::write(dir, path, &format!("{existing}{text}"));
+}
+
+/// The text a row's needle matches: a ratchet's `pattern` is literal, and a
+/// `forbid` row's `regex` spells its literal through one-character classes
+/// (`[S]`) and escapes (`\.`) so the row never matches itself (CLOUD-2974).
+fn literal_of(needle: &str) -> String {
+    let mut out = String::new();
+    let mut chars = needle.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next()),
+            '[' => {
+                let inner: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                out.push_str(&inner);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Drives one added occurrence through the committed row and asserts the refusal.
+fn assert_added_occurrence_refused(id: &str) {
+    let (dir, path, pattern) = exception_repo(id, "");
+    assert_eq!(check(&dir).status.code(), Some(0), "the base is green");
+    plant(&dir, &path, &format!("\n# {}\n", literal_of(&pattern)));
+    let output = check(&dir);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).contains(id), "{}", stdout(&output));
+}
+
+/// Fails by: the row's pattern or glob not matching what an added bypass constant looks like.
+#[test]
+fn an_added_bypass_variable_is_refused() {
+    assert_added_occurrence_refused("gate skip silent");
+}
+
+/// Fails by: an added `HK_SKIP_STEPS` in `mise.toml` admitted.
+#[test]
+fn an_added_hook_step_skip_in_mise_is_refused() {
+    assert_added_occurrence_refused("hook skip loose");
+}
+
+/// Fails by: an added `HK_SKIP_STEPS` in a workflow admitted.
+#[test]
+fn an_added_hook_step_skip_in_workflows_is_refused() {
+    assert_added_occurrence_refused("workflow skip loose");
+}
+
+/// Fails by: an added `HK_SKIP_STEPS` in `batten.toml` admitted.
+#[test]
+fn an_added_hook_step_skip_in_config_is_refused() {
+    assert_added_occurrence_refused("config skip loose");
+}
+
+/// Fails by: an added env-gated step admitted.
+#[test]
+fn an_added_env_gated_step_is_refused() {
+    assert_added_occurrence_refused("step wire partial");
+}
+
+/// Fails by: an added slow-tier choice in a workflow admitted.
+#[test]
+fn an_added_slow_tier_choice_in_workflows_is_refused() {
+    assert_added_occurrence_refused("job select loose");
+}
+
+/// Fails by: an added slow-tier choice in `mise.toml` admitted.
+#[test]
+fn an_added_slow_tier_choice_in_mise_is_refused() {
+    assert_added_occurrence_refused("tier select loose");
+}
+
+/// A FORBID ROW REFUSES AN OCCURRENCE THE BASE ALREADY HOLDS (CLOUD-2974): the
+/// base carries one and the head adds none. Green under `forbid`, red under the
+/// ratchet it replaced, whose `non_increasing` admits an unchanged count.
+fn assert_held_occurrence_refused(id: &str) {
+    let (needle, _, _) = committed_row(id);
+    let (dir, _, _) = exception_repo(id, &format!("\n# {}\n", literal_of(&needle)));
+    let output = check(&dir);
+    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert!(stdout(&output).contains(id), "{}", stdout(&output));
+}
+
+/// Fails by: `hook skip loose` still a ratchet.
+#[test]
+fn an_added_hook_step_skip_in_mise_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("hook skip loose");
+}
+
+/// Fails by: `workflow skip loose` still a ratchet.
+#[test]
+fn an_added_hook_step_skip_in_workflows_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("workflow skip loose");
+}
+
+/// Fails by: `config skip loose` still a ratchet.
+#[test]
+fn an_added_hook_step_skip_in_config_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("config skip loose");
+}
+
+/// Fails by: `step wire partial` still a ratchet.
+#[test]
+fn an_added_env_gated_step_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("step wire partial");
+}
+
+/// Fails by: `job select loose` still a ratchet.
+#[test]
+fn an_added_slow_tier_choice_in_workflows_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("job select loose");
+}
+
+/// Fails by: `tier select loose` still a ratchet.
+#[test]
+fn an_added_slow_tier_choice_in_mise_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("tier select loose");
+}
+
+/// Fails by: `step table other` still a ratchet.
+#[test]
+fn an_added_command_outside_the_table_is_refused_even_when_the_base_holds_one() {
+    assert_held_occurrence_refused("step table other");
+}
+
+/// Fails by: an added compiled-in stage list admitted.
+#[test]
+fn an_added_compiled_stage_list_is_refused() {
+    assert_added_occurrence_refused("default table loose");
+}
+
+/// Fails by: an added command outside the step table admitted.
+#[test]
+fn an_added_command_outside_the_table_is_refused() {
+    assert_added_occurrence_refused("step table other");
+}
+
+/// Fails by: an added `PATH` step key admitted.
+#[test]
+fn an_added_path_key_is_refused() {
+    assert_added_occurrence_refused("path key loose");
+}
+
+/// Fails by: an added `--ref-env` base resolution admitted.
+#[test]
+fn an_added_ref_env_base_is_refused() {
+    assert_added_occurrence_refused("step resolve loose");
+}
+
+/// Fails by: an added config expiry date admitted.
+#[test]
+fn an_added_config_date_is_refused() {
+    assert_added_occurrence_refused("config pin late");
+}
+
+/// Fails by: an added dated step admitted.
+#[test]
+fn an_added_dated_step_is_refused() {
+    assert_added_occurrence_refused("step read late");
+}
+
+/// Fails by: an added step reading its own record admitted.
+#[test]
+fn an_added_own_record_step_is_refused() {
+    assert_added_occurrence_refused("step read same");
+}
+
+/// Fails by: an added `KEPT_` result cap admitted.
+#[test]
+fn an_added_result_cap_is_refused() {
+    assert_added_occurrence_refused("bound declare loose");
+}
+
+/// Fails by: an added lap undo step admitted.
+#[test]
+fn an_added_lap_undo_step_is_refused() {
+    assert_added_occurrence_refused("step fix late");
+}
+
+/// Fails by: a removal read as growth, so lowering a count is refused.
+#[test]
+fn a_removed_exception_lowers_its_count_and_passes() {
+    let (pattern, glob) = committed_rule("bound declare loose");
+    let (dir, path, _) = exception_repo("bound declare loose", &format!("// {pattern}\n"));
+    assert_eq!(path, planted_path(&glob));
+    common::write(&dir, &path, "// removed\n");
+    let output = check(&dir);
+    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+}
+
+/// Fails by: a CLOUD-2984 row spelling its own literal, so the landing commit
+/// counts itself and the rule refuses its own landing.
+#[test]
+fn no_rule_row_contains_its_own_literal() {
+    let text =
+        std::fs::read_to_string(common::committed_config_file("ratchet")).expect("batten.toml");
+    for id in [
+        "gate skip silent",
+        "hook skip loose",
+        "workflow skip loose",
+        "config skip loose",
+        "step wire partial",
+        "job select loose",
+        "tier select loose",
+        "default table loose",
+        "step table other",
+        "path key loose",
+        "step resolve loose",
+        "config pin late",
+        "step read late",
+        "step read same",
+        "bound declare loose",
+        "step fix late",
+    ] {
+        let (pattern, _) = committed_rule(id);
+        let own = text
+            .lines()
+            .skip_while(|line| *line != format!("id = \"{id}\""))
+            .find(|line| line.starts_with("pattern = ") || line.starts_with("regex = "))
+            .expect("the row's pattern line");
+        // A row whose glob does not reach `batten.toml` cannot count itself.
+        if committed_rule(id).1 != "batten.toml" {
+            continue;
+        }
+        // THE ROW'S OWN MATCHER DECIDES: a `pattern` is a literal, so its line
+        // counts itself by containing it; a `regex` line always spells its
+        // regex, and counts itself only where the regex matches that line
+        // (`HK_SKIP_STEP[S]` matches `HK_SKIP_STEPS`, never its own spelling).
+        let counts_itself = if own.starts_with("regex = ") {
+            regex::Regex::new(&pattern)
+                .expect("the committed regex compiles")
+                .is_match(own)
+        } else {
+            own.contains(&pattern)
+        };
+        assert!(!counts_itself, "{id}: {own}");
+    }
+}

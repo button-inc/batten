@@ -30,43 +30,37 @@
 # refuses a threshold spelled as a `[[pattern]]` row for the opposite reason —
 # arithmetic is not a concept with one spelling — and this is not that.
 #
-# THE RATCHET IS "NEVER ABOVE", NOT "ALWAYS EXACTLY". `ceiling_seconds` is the
-# committed maximum kill threshold. Lowering it in `.config/nextest.toml` is free,
-# which is the whole point: a branch that makes the suite faster tightens the
-# bound without negotiating with this gate. Raising it above the ceiling is
-# refused, and lowering the CEILING is a reviewed edit to this file that a reader
-# sees in the diff. That asymmetry is what a ratchet is.
+# THE CEILINGS ARE "NEVER ABOVE", NOT "ALWAYS EXACTLY". `flag_ceiling_ms` (10ms)
+# bounds the period that FLAGS a case slow and `ceiling_ms` (10s) the threshold
+# that KILLS one (CLOUD-2904, operator ruling 11 Dec). Lowering either in
+# `.config/nextest.toml` is free; raising either is refused.
 #
-# AND THE DAY-ONE CEILING IS A RUNAWAY GUARD RATHER THAN A PER-CASE SLOW BAN,
-# which is a measured retreat rather than a preference. Three calibration attempts
-# were each refused by CI: a 90s kill, then a 240s override, then 1200s, and the
-# last refusal was the three `symbols` cases at exactly 90s. CLOUD-1439 documents
-# why those three: they share one cold `cargo clippy` build, so under parallelism
-# one builds and two WAIT, and nextest bills all three the build. On the Windows
-# runner that build is far slower than on any box this repository can measure
-# from. A fourth guess at a number nobody here can observe is the same mistake a
-# fourth time.
+# THE RATCHET IS ON THE FLAG, AND THIS MODULE HOLDS ITS ANCHOR. How many cases the
+# period flags is committed at `bench/suites/FLAGGED`, and `batten record suites`
+# (step `test:cargo-flagged`) exits 2 when a run flags more. This module refuses a
+# tree without that file, because a run with nothing to compare against passes
+# any count. A flag period above 10ms is the other way to loosen the ratchet —
+# fewer cases flagged, none faster — so it is refused here too.
 #
-# So the ceiling starts above the whole known band — Windows reports 8 cases over
-# 10s and 3 over 90s — and the VISIBILITY period stays at 10s, so every one of
-# those cases is named on every run. The ban today is on runaway and hung tests;
-# tightening it toward the per-case target is exactly what this ratchet exists to
-# do, one reviewed step at a time, on cross-platform data nobody had when it was
-# armed.
+# THE PREVIOUS DAY-ONE CEILING (1200s kill, 10s flag) was a runaway guard that
+# promised to walk down and never did. A suite meant to run in seconds has no
+# case that needs 10s; one that does is the defect the kill names.
 #
 # NO INLINE REGEX, AND THE PARSE IS STRING BUILTINS ONLY. An inline pattern is
 # refused at load and this is not a concept the `[[pattern]]` registry should
 # carry, so both halves are read by splitting the line.
 #
 # AND AN UNREADABLE DECLARATION REFUSES RATHER THAN PASSING, which is the
-# direction that matters. nextest accepts `2m` and `500ms` as well as `10s`; both
+# direction that matters. nextest accepts `2m` as well as `10ms` and `10s`; it
 # would leave `to_number` undefined, the comparison unreachable, and the gate
 # silently green over a bound nobody is enforcing. So the absent, the
 # unterminated and the unreadable are ONE class — every one of them means no ban
 # is in force that this gate can vouch for.
 #MUTANT-SUITE crates/batten/tests/it/nextest_slow.rs
-#MUTANT terminator-unread|s@^\tcontains(line, "terminate-after")$@\ttrue@|a_declaration_without_terminate_after_is_refused
-#MUTANT ceiling-may-rise|s@^\tkill > ceiling_seconds$@\tfalse@|a_period_above_the_ceiling_is_refused
+#MUTANT unterminated-override-admitted|s@^\tsome i in slow_timeout_at$@\tsome i in slow_timeout_at; contains(lines[i], "terminate-after")@|an_unterminated_override_citing_no_row_is_refused
+#MUTANT ceiling-may-rise|s@^\tkill > ceiling_ms$@\tfalse@|a_period_above_the_ceiling_is_refused
+#MUTANT flag-may-rise|s@^\tperiod > flag_ceiling_ms$@\tfalse@|a_flag_period_above_10ms_is_refused
+#MUTANT flag-count-unread|s@^\ttrim_space(line) != ""$@\tfalse@|a_period_below_the_ceiling_is_clean
 #MUTANT declaration-unread|s@^lines := input.tree.lines\[config\]$@lines := []@|the_committed_config_declares_a_terminating_slow_timeout
 #MUTANT override-reason-unread|s@^\tnot filed(i)$@\ttrue@|an_override_that_cites_a_row_is_clean
 #MUTANT multiplier-ignored|s@^\tkill := period \* multiplier$@\tkill := period@|a_small_period_with_a_large_multiplier_is_refused
@@ -109,15 +103,16 @@ rules contains "suite retry refused"
 # which is where non-negotiable rule 1 puts it.
 config := ".config/nextest.toml"
 
-# The ceiling, in seconds: the largest KILL THRESHOLD this repository accepts,
-# where the threshold is `period x terminate-after` and not the period alone.
-#
-# Walked down as the suite gets faster, one reviewed step at a time. It sits above
-# today's whole known band on the slowest runner, so the gate's first firing can
-# only be on a change that loosens the bound — never on the tree it inherits,
-# which is the shape `fixture-forks.rego` records as the one that gets an
-# exception written for it "and the exception is what rots".
-ceiling_seconds := 1200
+# The ceilings, in MILLISECONDS so `10ms x 1000` compares exactly (CLOUD-2904,
+# operator ruling 11 Dec): a case is FLAGGED slow at 10ms and KILLED at 10s. The
+# kill is `period x terminate-after`, never the period alone; the flag is the
+# period. Lowering either in `.config/nextest.toml` is free.
+ceiling_ms := 10000
+
+flag_ceiling_ms := 10
+
+# The committed count of flagged cases `batten record suites` ratchets against.
+flagged_count := "bench/suites/FLAGGED"
 
 # The committed runner config, by line index — the index is load-bearing, because
 # which SECTION a `slow-timeout` sits under is what says whether it is the default
@@ -138,15 +133,22 @@ section(i) := header if {
 	header := trim_space(lines[max(before)])
 }
 
-# A non-comment line declaring BOTH halves of the ban. `period` alone only
-# reports; it is `terminate-after` that kills, so a declaration carrying one and
-# not the other is not a ban and must not read as one.
-terminating_at contains i if {
+# A non-comment `slow-timeout` line, whatever it declares.
+slow_timeout_at contains i if {
 	some i, line in lines
 	not startswith(trim_space(line), "#")
 	contains(line, "slow-timeout")
-	contains(line, "period")
-	contains(line, "terminate-after")
+}
+
+# A `slow-timeout` line carrying a period. Whether it also KILLS is
+# `kill_seconds`'s question, not this one's: `period` alone only reports and it
+# is `terminate-after` that kills, and `kill_seconds` reads the multiplier by
+# splitting on that word, so a line without it yields no kill and refuses as
+# unbounded. A `terminate-after` conjunct here was redundant for the default
+# bound — no case could observe it — and for an override it was a HOLE, below.
+terminating_at contains i if {
+	some i in slow_timeout_at
+	contains(lines[i], "period")
 }
 
 # THE DEFAULT BOUND: what every case is held to, and the only thing the ceiling
@@ -160,8 +162,14 @@ terminating contains lines[i] if {
 # — bounding them by the default's number would make the exception mechanism
 # unusable, and a gate that forbids the sanctioned escape is the shape that gets
 # switched off. What they owe instead is a filed reason, below.
+#
+# EVERY `slow-timeout` OVERRIDE, TERMINATING OR NOT. Read through a
+# `terminate-after` conjunct, an override declaring only a period was no override
+# at all: it lifted the kill for its tests — nextest kills nothing without a
+# multiplier — and owed no reason, so the least bounded exception was the one this
+# gate never asked about.
 override_at contains i if {
-	some i in terminating_at
+	some i in slow_timeout_at
 	startswith(section(i), "[[profile.default.overrides]]")
 }
 
@@ -181,7 +189,7 @@ header_of(i) := max([j |
 # override this repository carried until CLOUD-2059 had no comment of its own and
 # read as filed only through another section's citation.
 filed(i) if {
-	h := header_of(i)
+	h = header_of(i)
 	some j, line in lines
 	j < h
 	contains(line, "CLOUD-")
@@ -217,21 +225,43 @@ scheduled_at contains i if {
 	startswith(section(i), "[[profile.")
 }
 
-# The kill threshold in seconds: `period x terminate-after`, read with string
-# builtins alone.
-#
-# Undefined where either half is not readable — a period that is not `<digits>s`,
-# or a multiplier that is not an integer — which is deliberate and is what the
-# `nextest-slow-unbounded` arm below turns into a refusal, rather than letting
-# `2m` or `500ms` leave the comparison unreachable and the gate green.
-kill_seconds contains kill if {
-	some line in terminating
+# A declaration's quoted period, in milliseconds: `<digits>ms` or `<digits>s`.
+# Undefined for any other unit (`2m`), which refuses below rather than passing.
+period_ms(line) := ms if {
+	quoted := split(line, "\"")
+	count(quoted) > 1
+	value := quoted[1]
+	endswith(value, "ms")
+	ms := to_number(trim_suffix(value, "ms"))
+}
+
+period_ms(line) := ms if {
 	quoted := split(line, "\"")
 	count(quoted) > 1
 	value := quoted[1]
 	endswith(value, "s")
 	not endswith(value, "ms")
-	period := to_number(trim_suffix(value, "s"))
+	ms := to_number(trim_suffix(value, "s")) * 1000
+}
+
+# The default bound's flag period, in milliseconds, on a TERMINATING line: a
+# period with no `terminate-after` is already `suite bind missing`, and one
+# refusal per defect is what the pointer contract asks.
+flag_ms contains period_ms(line) if {
+	some line in terminating
+	contains(line, "terminate-after")
+}
+
+# The kill threshold in milliseconds: `period x terminate-after`, read with
+# string builtins alone.
+#
+# Undefined where either half is not readable — a period in a unit `period_ms`
+# does not convert, or a multiplier that is not an integer — which is deliberate
+# and is what the `suite bind missing` arm below turns into a refusal, rather
+# than letting `2m` leave the comparison unreachable and the gate green.
+kill_ms contains kill if {
+	some line in terminating
+	period := period_ms(line)
 
 	after := split(line, "terminate-after")
 	count(after) > 1
@@ -253,18 +283,44 @@ violation contains {
 	"verdict": "suite bind missing",
 	"subjects": [{"path": config}],
 } if {
-	count(kill_seconds) == 0
+	count(kill_ms) == 0
 }
 
-# THE RATCHET. A kill threshold above the committed ceiling is refused; below it
-# is free, so making the suite faster never has to negotiate with this gate.
+# NO COMMITTED FLAG COUNT, so the ratchet on the flag has nothing to hold a run
+# to: `batten record suites` reads `bench/suites/FLAGGED` and passes any count
+# when it is absent. Deleting the file is disarming the ratchet.
+violation contains {
+	"rule": "suite bind missing",
+	"verdict": "suite bind missing",
+	"subjects": [{"path": flagged_count}],
+} if {
+	not flag_committed
+}
+
+flag_committed if {
+	some line in input.tree.lines[flagged_count]
+	trim_space(line) != ""
+}
+
+# THE CEILING. A kill threshold above 10s is refused; below it is free.
 violation contains {
 	"rule": "bound edit refused",
 	"verdict": "bound edit refused",
 	"subjects": [{"path": config}],
 } if {
-	some kill in kill_seconds
-	kill > ceiling_seconds
+	some kill in kill_ms
+	kill > ceiling_ms
+}
+
+# AND THE FLAG. A period above 10ms flags fewer cases, which lowers the count the
+# ratchet holds without making one case faster: it is the ratchet loosened.
+violation contains {
+	"rule": "bound edit refused",
+	"verdict": "bound edit refused",
+	"subjects": [{"path": config}],
+} if {
+	some period in flag_ms
+	period > flag_ceiling_ms
 }
 
 # AN EXCEPTION NOBODY EXPLAINED. A per-test override is how a legitimately slow
@@ -314,9 +370,13 @@ deny contains finding if {
 # questions over the compiled binary against the real committed file. Both tiers,
 # per `rules/policy-modules.md`, and the second is not optional.
 
-tree(lines) := {"tree": {"lines": lines}}
+# Every fixture carries a committed flag count unless it says otherwise, so a
+# case about the runner config fires only its own arm.
+tree(lines) := {"tree": {"lines": object.union({"bench/suites/FLAGGED": ["0"]}, lines)}}
 
-armed := ["[profile.default]", "slow-timeout = { period = \"10s\", terminate-after = 120 }"]
+bare_tree(lines) := {"tree": {"lines": lines}}
+
+armed := ["[profile.default]", "slow-timeout = { period = \"10ms\", terminate-after = 1000 }"]
 
 report_only := ["[profile.default]", "slow-timeout = \"10s\""]
 
@@ -336,7 +396,7 @@ test_an_armed_declaration_at_the_ceiling_is_clean if {
 test_a_kill_threshold_below_the_ceiling_is_clean if {
 	count(violation) == 0 with input as tree({".config/nextest.toml": [
 		"[profile.default]",
-		"slow-timeout = { period = \"5s\", terminate-after = 4 }",
+		"slow-timeout = { period = \"5ms\", terminate-after = 4 }",
 	]})
 }
 
@@ -348,12 +408,29 @@ test_a_period_without_terminate_after_is_refused if {
 
 # THE HOLE THE FIRST VERSION SHIPPED WITH. A small period and a large multiplier
 # carries the kill past the ceiling while the period alone stays well inside it —
-# `10 x 100` is 1000s. A gate bounding the period would pass this and ban nothing.
+# `10ms x 2000` is 20s. A gate bounding the period would pass this and ban nothing.
 test_a_small_period_with_a_large_multiplier_is_refused if {
 	count(violation) == 1 with input as tree({".config/nextest.toml": [
 		"[profile.default]",
-		"slow-timeout = { period = \"10s\", terminate-after = 200 }",
+		"slow-timeout = { period = \"10ms\", terminate-after = 2000 }",
 	]})
+}
+
+# THE FLAG HAS ITS OWN CEILING. A 20ms period kills at 2s, well inside the kill
+# ceiling, and flags fewer cases: the ratchet loosened without a case sped up.
+test_a_flag_period_above_10ms_is_refused if {
+	some v in violation with input as tree({".config/nextest.toml": [
+		"[profile.default]",
+		"slow-timeout = { period = \"20ms\", terminate-after = 100 }",
+	]})
+	v.verdict == "bound edit refused"
+}
+
+# AND THE COMMITTED COUNT IS REQUIRED: without it the ratchet holds nothing.
+test_an_absent_flag_count_is_refused if {
+	some v in violation with input as bare_tree({".config/nextest.toml": armed})
+	v.subjects[0].path == "bench/suites/FLAGGED"
+	v.verdict == "suite bind missing"
 }
 
 test_a_kill_threshold_above_the_ceiling_is_refused if {
@@ -388,7 +465,7 @@ test_the_refusal_points_at_the_runner_config if {
 
 unfiled_override := [
 	"[profile.default]",
-	"slow-timeout = { period = \"10s\", terminate-after = 30 }",
+	"slow-timeout = { period = \"10ms\", terminate-after = 1000 }",
 	"",
 	"[[profile.default.overrides]]",
 	"filter = 'test(something_slow)'",
@@ -397,7 +474,7 @@ unfiled_override := [
 
 filed_override := [
 	"[profile.default]",
-	"slow-timeout = { period = \"10s\", terminate-after = 30 }",
+	"slow-timeout = { period = \"10ms\", terminate-after = 1000 }",
 	"",
 	"# CLOUD-1641 owns making this case fast; deleting this row is its acceptance.",
 	"[[profile.default.overrides]]",
@@ -410,7 +487,33 @@ filed_override := [
 # that no row was cited for it.
 test_an_override_citing_no_row_is_refused if {
 	count(violation) == 1 with input as tree({".config/nextest.toml": unfiled_override})
+	count(violation) == 1 with input as tree({".config/nextest.toml": unfiled_scheduling})
+	count(violation) == 1 with input as tree({".config/nextest.toml": unfiled_unterminated})
 }
+
+# AN OVERRIDE THAT LIFTS THE KILL, citing nothing: a period and no
+# `terminate-after` kills nothing for the tests it selects, so it owes a reason
+# exactly as a terminating override does.
+unfiled_unterminated := [
+	"[profile.default]",
+	"slow-timeout = { period = \"10ms\", terminate-after = 1000 }",
+	"",
+	"[[profile.default.overrides]]",
+	"filter = 'test(something_heavy)'",
+	"slow-timeout = { period = \"60s\" }",
+]
+
+# A SCHEDULING override (`threads-required`, `test-group`) citing no row is the
+# same refusal, and the only shape that reaches the scheduling-key arm: the
+# override above sets `slow-timeout`.
+unfiled_scheduling := [
+	"[profile.default]",
+	"slow-timeout = { period = \"10ms\", terminate-after = 1000 }",
+	"",
+	"[[profile.default.overrides]]",
+	"filter = 'test(something_heavy)'",
+	"threads-required = 4",
+]
 
 # AND THE SAME OVERRIDE WITH A ROW IS CLEAN, which is what shows the refusal turns
 # on the missing reason rather than on the override existing at all. Without this

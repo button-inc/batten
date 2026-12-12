@@ -175,18 +175,9 @@ fn refusal(text: &str, pointer: &str) -> bool {
         .any(|said| said == line || said.starts_with(&carried))
 }
 
-/// Whether any refusal names `id`, whichever kind.
-fn refuses(text: &str, id: &str) -> bool {
-    let lead = format!("{id} ");
-    text.lines()
-        .map(str::trim)
-        .any(|said| said.starts_with(&lead) && said.ends_with(&format!("rule '{RULE}'")))
-}
-
 #[test]
 fn with_no_stdin_it_reports_what_the_tag_shipped() {
-    let dir = repo("bare");
-    let (code, text) = released(&dir, "v0.0.2", "");
+    let (code, text) = decided("v0.0.2", "");
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("range\tv0.0.1..v0.0.2\n"), "{text}");
     assert!(
@@ -203,32 +194,89 @@ fn with_no_stdin_it_reports_what_the_tag_shipped() {
 /// history" and turned the release job red after the release had shipped.
 #[test]
 fn an_annotated_tag_reports_what_it_shipped() {
-    let dir = repo("annotated");
-    commit(&dir, "fix: the fourth thing", "Refs: CLOUD-4");
-    git(&dir, &["tag", "-a", "v0.0.3", "-m", "v0.0.3"]);
-    let (code, text) = released(&dir, "v0.0.3", "");
-    assert_eq!(code, Some(0), "{text}");
+    // The walk itself is this case's subject, so it reads a real history: three
+    // commits and two tags written in process with gix, the newest ANNOTATED,
+    // then the git half of the reading run over them.
+    let dir = common::scratch("released-annotated");
+    let repo = gix::init(&dir).expect("init");
+    let who = gix::actor::Signature {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: gix::date::Time::new(1_700_000_000, 0),
+    };
+    let tree = repo.empty_tree().id;
+    let mut parent: Option<gix::ObjectId> = None;
+    let mut write = |message: &str| {
+        let id = repo
+            .write_object(&gix::objs::Commit {
+                tree,
+                parents: parent.iter().copied().collect(),
+                author: who.clone(),
+                committer: who.clone(),
+                encoding: None,
+                message: message.into(),
+                extra_headers: Vec::new(),
+            })
+            .expect("commit")
+            .detach();
+        parent = Some(id);
+        id
+    };
+    let first = write("feat: the first thing\n\nRefs: CLOUD-1\n");
+    let fourth = write("fix: the fourth thing\n\nRefs: CLOUD-4\n");
+    let tag = repo
+        .write_object(&gix::objs::Tag {
+            target: fourth,
+            target_kind: gix::objs::Kind::Commit,
+            name: "v0.0.3".into(),
+            tagger: Some(who.clone()),
+            message: "v0.0.3\n".into(),
+            signature: None,
+        })
+        .expect("tag")
+        .detach();
+    for (name, id) in [("refs/tags/v0.0.2", first), ("refs/tags/v0.0.3", tag)] {
+        repo.reference(
+            name,
+            id,
+            gix::refs::transaction::PreviousValue::Any,
+            "fixture",
+        )
+        .expect("ref");
+    }
+    let declared = declared();
+    let inputs: std::collections::BTreeMap<String, String> = [
+        ("hold".to_owned(), "released-hold-marker".to_owned()),
+        ("tag".to_owned(), "v0.0.3".to_owned()),
+    ]
+    .into();
+    let text = batten::released::reading(
+        &inputs,
+        declared.config.board().as_ref(),
+        declared.config.patterns(),
+        &dir,
+        "",
+    )
+    .expect("an annotated tag walks");
     assert!(text.contains("range\tv0.0.2..v0.0.3\n"), "{text}");
     assert!(text.contains("shipped\tCLOUD-4\n"), "{text}");
 }
 
 #[test]
 fn an_in_review_issue_the_tag_shipped_is_movable_and_others_are_left_alone() {
-    let dir = repo("movable");
-    let (code, text) = released(&dir, "v0.0.2", &set(&[in_review("CLOUD-2")]));
+    let (code, text) = decided("v0.0.2", &set(&[in_review("CLOUD-2")]));
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&row("CLOUD-2", "review", "free")), "{text}");
     assert!(text.contains("census\tissues=1\n"), "{text}");
     // A payload with no commit field behaves exactly as it always did.
     let done = issue("CLOUD-2", "Done", "", PR, "");
-    let (code, text) = released(&dir, "v0.0.2", &set(&[done]));
+    let (code, text) = decided("v0.0.2", &set(&[done]));
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&row("CLOUD-2", "other", "free")), "{text}");
 }
 
 #[test]
 fn an_issue_holding_itself_open_is_held() {
-    let dir = repo("held");
     let held = issue(
         "CLOUD-2",
         "In Review",
@@ -236,69 +284,62 @@ fn an_issue_holding_itself_open_is_held() {
         PR,
         "",
     );
-    let (code, text) = released(&dir, "v0.0.2", &set(std::slice::from_ref(&held)));
+    let (code, text) = decided("v0.0.2", &set(std::slice::from_ref(&held)));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains(&row("CLOUD-2", "review", "held")), "{text}");
-    assert!(refusal(&text, "CLOUD-2"), "{text}");
+    assert!(points_at(&text, "CLOUD-2"), "{text}");
     // A held issue does not suppress the movable one beside it.
-    let (code, text) = released(&dir, "v0.0.2", &set(&[held, in_review("CLOUD-3")]));
+    let (code, text) = decided("v0.0.2", &set(&[held, in_review("CLOUD-3")]));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains(&row("CLOUD-3", "review", "free")), "{text}");
-    assert!(!refuses(&text, "CLOUD-3"), "{text}");
+    assert!(!points_at(&text, "CLOUD-3"), "{text}");
 }
 
 #[test]
 fn the_marker_holds_only_in_review_and_is_opt_in() {
-    let dir = repo("marker");
     let done = issue("CLOUD-2", "Done", "DO-NOT-CLOSE", PR, "");
-    let (code, text) = released(&dir, "v0.0.2", &set(&[done]));
+    let (code, text) = decided("v0.0.2", &set(&[done]));
     assert_eq!(code, Some(0), "{text}");
-    assert!(!refuses(&text, "CLOUD-2"), "{text}");
+    assert!(!points_at(&text, "CLOUD-2"), "{text}");
     // No marker and an empty description still moves.
-    let (code, text) = released(&dir, "v0.0.2", &set(&[in_review("CLOUD-2")]));
+    let (code, text) = decided("v0.0.2", &set(&[in_review("CLOUD-2")]));
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&row("CLOUD-2", "review", "free")), "{text}");
 }
 
 #[test]
 fn a_commit_the_tag_contains_is_a_second_way_in() {
-    let dir = repo("second-way");
-    let tip = git(&dir, &["rev-parse", "HEAD"]);
-    let (code, text) = released(&dir, "v0.0.2", &set(&[with_commit("CLOUD-9", &tip, "")]));
+    let (code, text) = decided("v0.0.2", &set(&[with_commit("CLOUD-9", TIP, "")]));
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&row("CLOUD-9", "review", "free")), "{text}");
     // A tag the commit is not in does not ship it.
-    let (code, text) = released(&dir, "v0.0.1", &set(&[with_commit("CLOUD-9", &tip, "")]));
+    let (code, text) = decided("v0.0.1", &set(&[with_commit("CLOUD-9", TIP, "")]));
     assert_eq!(code, Some(0), "{text}");
     assert!(!text.contains("CLOUD-9"), "{text}");
     // And a second way to be FOUND is never a way past being HELD.
-    let held = with_commit("CLOUD-9", &tip, "DO-NOT-CLOSE");
-    let (code, text) = released(&dir, "v0.0.2", &set(&[held]));
+    let held = with_commit("CLOUD-9", TIP, "DO-NOT-CLOSE");
+    let (code, text) = decided("v0.0.2", &set(&[held]));
     assert_eq!(code, Some(2), "{text}");
-    assert!(refusal(&text, "CLOUD-9"), "{text}");
+    assert!(points_at(&text, "CLOUD-9"), "{text}");
 }
 
 #[test]
 fn a_commit_an_earlier_tag_shipped_is_not_new() {
-    let dir = repo("earlier");
-    let first = git(&dir, &["rev-parse", "v0.0.1"]);
-    let (code, text) = released(&dir, "v0.0.2", &set(&[with_commit("CLOUD-9", &first, "")]));
+    let (code, text) = decided("v0.0.2", &set(&[with_commit("CLOUD-9", sha(1), "")]));
     assert_eq!(code, Some(0), "{text}");
     assert!(!text.contains("CLOUD-9"), "{text}");
 }
 
 #[test]
 fn an_unknown_commit_is_ignored_and_a_double_match_is_reported_once() {
-    let dir = repo("commits");
     let bad = with_commit("CLOUD-9", "not-a-sha", "");
-    let (code, text) = released(&dir, "v0.0.2", &set(&[bad, in_review("CLOUD-2")]));
+    let (code, text) = decided("v0.0.2", &set(&[bad, in_review("CLOUD-2")]));
     assert_eq!(code, Some(0), "{text}");
     assert!(
         text.contains(&row("CLOUD-2", "review", "free")) && !text.contains("CLOUD-9"),
         "{text}"
     );
-    let tip = git(&dir, &["rev-parse", "HEAD"]);
-    let (code, text) = released(&dir, "v0.0.2", &set(&[with_commit("CLOUD-2", &tip, "")]));
+    let (code, text) = decided("v0.0.2", &set(&[with_commit("CLOUD-2", TIP, "")]));
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(text.matches("shipped\tCLOUD-2\n").count(), 1, "{text}");
     assert_eq!(
@@ -310,40 +351,52 @@ fn an_unknown_commit_is_ignored_and_a_double_match_is_reported_once() {
 
 #[test]
 fn a_chore_only_tag_reports_cleanly_and_still_matches_by_commit() {
-    let dir = repo("chore");
-    commit(&dir, "chore: release v0.0.3", "");
-    git(&dir, &["tag", "v0.0.3"]);
-    let (code, text) = released(&dir, "v0.0.3", &set(&[in_review("CLOUD-9")]));
+    // `v0.0.3` is the modelled chore-only release, tipped by commit 4.
+    let (code, text) = decided("v0.0.3", &set(&[in_review("CLOUD-9")]));
     assert_eq!(code, Some(0), "{text}");
     assert!(!text.contains("shipped\t"), "{text}");
     assert!(text.contains("census\tissues=0\n"), "{text}");
-    let tip = git(&dir, &["rev-parse", "HEAD"]);
-    let (code, text) = released(&dir, "v0.0.3", &set(&[with_commit("CLOUD-9", &tip, "")]));
+    let (code, text) = decided("v0.0.3", &set(&[with_commit("CLOUD-9", sha(4), "")]));
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&row("CLOUD-9", "review", "free")), "{text}");
 }
 
 #[test]
 fn an_absent_tag_or_unreadable_stdin_is_could_not_look() {
-    let dir = repo("absent");
-    let (code, text) = released(&dir, "v9.9.9", "");
-    assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains("no such tag"), "{text}");
-    assert_eq!(released(&dir, "", "").0, Some(1));
-    assert_eq!(released(&dir, "v0.0.2", "not json").0, Some(1));
+    // The tag's existence is the one git read this case pays for: against this
+    // checkout, a tag no release ever carried.
+    let declared = declared();
+    let read = |tag: Option<&str>| {
+        let mut inputs: std::collections::BTreeMap<String, String> =
+            [("hold".to_owned(), "released-hold-marker".to_owned())].into();
+        if let Some(tag) = tag {
+            inputs.insert("tag".to_owned(), tag.to_owned());
+        }
+        batten::released::reading(
+            &inputs,
+            declared.config.board().as_ref(),
+            declared.config.patterns(),
+            &common::at_root("."),
+            "",
+        )
+        .map_err(|why| format!("{why:#}"))
+    };
+    let why = read(Some("v9.9.9")).expect_err("an absent tag records nothing");
+    assert!(why.contains("no such tag"), "{why}");
+    assert!(read(None).is_err());
+    assert_eq!(decided("v0.0.2", "not json").0, Some(1));
 }
 
 #[test]
 fn an_in_review_issue_with_no_pr_is_refused_by_rule() {
-    let dir = repo("no-pr");
     let bare = issue("CLOUD-2", "In Review", "", "[]", "");
-    let (code, text) = released(&dir, "v0.0.2", &set(std::slice::from_ref(&bare)));
+    let (code, text) = decided("v0.0.2", &set(std::slice::from_ref(&bare)));
     assert_eq!(code, Some(2), "{text}");
     assert!(
         text.contains("refusal\tCLOUD-2\tin-review-no-pr\n"),
         "{text}"
     );
-    assert!(refusal(&text, "CLOUD-2"), "{text}");
+    assert!(points_at(&text, "CLOUD-2"), "{text}");
     // A non-PR attachment is not a linked PR.
     let doc = issue(
         "CLOUD-2",
@@ -352,27 +405,26 @@ fn an_in_review_issue_with_no_pr_is_refused_by_rule() {
         r#"[{"url":"https://example.com/notes"}]"#,
         "",
     );
-    let (code, text) = released(&dir, "v0.0.2", &set(&[doc]));
+    let (code, text) = decided("v0.0.2", &set(&[doc]));
     assert_eq!(code, Some(2), "{text}");
-    assert!(refusal(&text, "CLOUD-2"), "{text}");
+    assert!(points_at(&text, "CLOUD-2"), "{text}");
     // A refused issue does not suppress the movable one beside it.
-    let (code, text) = released(&dir, "v0.0.2", &set(&[bare, in_review("CLOUD-3")]));
+    let (code, text) = decided("v0.0.2", &set(&[bare, in_review("CLOUD-3")]));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains(&row("CLOUD-3", "review", "free")), "{text}");
-    assert!(!refuses(&text, "CLOUD-3"), "{text}");
+    assert!(!points_at(&text, "CLOUD-3"), "{text}");
 }
 
 #[test]
 fn held_and_refused_are_both_reported() {
-    let dir = repo("both");
     let refused = issue("CLOUD-2", "In Review", "x", "[]", "");
     let held = issue("CLOUD-3", "In Review", "DO-NOT-CLOSE", PR, "");
-    let (code, text) = released(&dir, "v0.0.2", &set(&[refused, held]));
+    let (code, text) = decided("v0.0.2", &set(&[refused, held]));
     assert_eq!(code, Some(2), "{text}");
     assert!(
-        refusal(&text, "CLOUD-2")
+        points_at(&text, "CLOUD-2")
             && text.contains("refusal\tCLOUD-2\tin-review-no-pr\n")
-            && refusal(&text, "CLOUD-3")
+            && points_at(&text, "CLOUD-3")
             && text.contains(&row("CLOUD-3", "review", "held")),
         "{text}"
     );
@@ -380,18 +432,16 @@ fn held_and_refused_are_both_reported() {
 
 #[test]
 fn a_done_issue_is_never_judged_nor_asked_for_keys() {
-    let dir = repo("done");
-    let (code, text) = released(
-        &dir,
+    let (code, text) = decided(
         "v0.0.2",
         r#"[{"id":"CLOUD-2","status":"Done","attachments":[],"relations":{"blockedBy":[]}}]"#,
     );
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.contains(&row("CLOUD-2", "other", "free")) && !refuses(&text, "CLOUD-2"),
+        text.contains(&row("CLOUD-2", "other", "free")) && !points_at(&text, "CLOUD-2"),
         "{text}"
     );
-    let (code, text) = released(&dir, "v0.0.2", r#"[{"id":"CLOUD-2","status":"Done"}]"#);
+    let (code, text) = decided("v0.0.2", r#"[{"id":"CLOUD-2","status":"Done"}]"#);
     assert_eq!(code, Some(0), "{text}");
     assert!(
         !text.contains("description") && !text.contains("relations"),
@@ -450,14 +500,13 @@ fn an_in_review_payload_with_no_relations_is_refused_and_named() {
 
 #[test]
 fn a_blocker_outside_the_piped_set_is_not_a_refusal() {
-    let dir = repo("dangling");
     let dangling = format!(
         r#"{{"id":"CLOUD-2","status":"In Review","description":"","attachments":{PR},"relations":{{"blockedBy":[{{"id":"CLOUD-999"}}]}}}}"#
     );
-    let (code, text) = released(&dir, "v0.0.2", &set(&[dangling]));
+    let (code, text) = decided("v0.0.2", &set(&[dangling]));
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains(&row("CLOUD-2", "review", "free")), "{text}");
-    assert!(!refuses(&text, "CLOUD-2"), "{text}");
+    assert!(!points_at(&text, "CLOUD-2"), "{text}");
 }
 
 /// A GATE THAT DID NOT RUN IS NEVER A PASS. The retired body refused a child
@@ -512,7 +561,8 @@ fn the_reading_carries_no_pr_predicate_and_the_marker_has_one_authority() {
         !source.contains(&marker),
         "the marker is the row's, not the reading's"
     );
-    let config = std::fs::read_to_string(common::at_root("batten.toml")).expect("the config");
+    let config =
+        std::fs::read_to_string(common::committed_config_file("released")).expect("the config");
     assert_eq!(
         config
             .lines()
@@ -528,11 +578,170 @@ fn the_reading_carries_no_pr_predicate_and_the_marker_has_one_authority() {
 /// sibling tracker gate does — and carries no shell of its own.
 #[test]
 fn the_committed_task_records_then_checks_the_one_row() {
-    let block = common::task_block("released").expect("[tasks.released]");
+    let block = common::task_block_template("released").expect("[tasks.released]");
     let argv = common::task_value(&block, "run");
     assert!(argv.contains("record derive released"), "{argv}");
     assert!(argv.contains(&format!("check --rule '{ROW}'")), "{argv}");
     assert_eq!(argv.matches("{{vars.batten}} ").count(), 2, "{argv}");
     assert_eq!(common::task_value(&block, "dir"), "{{cwd}}");
     assert!(common::task_value(&block, "shell").is_empty(), "{argv}");
+}
+
+/// THE CALL SHAPE BEFORE THE RELEASE GLOB EXISTED (CLOUD-2906): `tag` and
+/// `hold` alone still record, the glob read from the tag's own prefix. A
+/// consumer task written against that shape must not start exiting 1.
+#[test]
+fn the_tag_and_hold_call_shape_still_records() {
+    let dir = repo("old-shape");
+    let output = common::run(
+        &dir,
+        &[
+            "record",
+            "derive",
+            "released",
+            "--input",
+            "tag=v0.0.2",
+            "--input",
+            "hold=released-hold-marker",
+        ],
+    );
+    let text = said(&output);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("range\tv0.0.1..v0.0.2\n"), "{text}");
+}
+
+/// `batten release previous` (CLOUD-2906): the nearest ancestor RELEASE under
+/// the glob. A pre-release and a `dev/` tag nearer the head are never the
+/// predecessor; the first release has none (an empty line); a tag that is not
+/// a release is exit 2.
+#[test]
+fn release_previous_names_the_nearest_ancestor_release_only() {
+    let dir = repo("previous");
+    commit(&dir, "feat: a candidate", "Refs: CLOUD-4");
+    git(&dir, &["tag", "v0.0.3-rc.1"]);
+    commit(&dir, "feat: a dev build", "Refs: CLOUD-5");
+    git(&dir, &["tag", "dev/v0.0.3-dev.pr1.20261124050057"]);
+    git(&dir, &["tag", "v0.0.3-dev.pr1.20261124050057"]);
+    commit(&dir, "fix: the release", "Refs: CLOUD-6");
+    git(&dir, &["tag", "v0.0.3"]);
+    let previous = |tag: &str| {
+        let output = common::run(
+            &dir,
+            &["release", "previous", "--tag", tag, "--pattern", "v[0-9]*"],
+        );
+        (output.status.code(), said(&output))
+    };
+    let (code, text) = previous("v0.0.3");
+    assert_eq!((code, text.as_str()), (Some(0), "v0.0.2\n"), "{text}");
+    let (code, text) = previous("v0.0.1");
+    assert_eq!((code, text.as_str()), (Some(0), "\n"), "{text}");
+    let (code, text) = previous("v0.0.3-rc.1");
+    assert_eq!(
+        code,
+        Some(batten::exit::ExitCode::Violation.code()),
+        "{text}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// THE DECISION, IN PROCESS (CLOUD-2904). Every case above the line below calls
+// `batten::released::judge` over an already-read release — the history the
+// fixture clone's two tags would hand it — and decides the record with the
+// preset the committed row loads (`batten::released::refusals`). The git half
+// is the task's, proved wired by the `mise` cases further down.
+// ---------------------------------------------------------------------------
+
+/// A full sha the modelled history carries, one per commit.
+const fn sha(n: u8) -> &'static str {
+    match n {
+        1 => "1111111111111111111111111111111111111111",
+        2 => "2222222222222222222222222222222222222222",
+        3 => "3333333333333333333333333333333333333333",
+        _ => "4444444444444444444444444444444444444444",
+    }
+}
+
+/// The tip of `v0.0.2`, the commit `rev-parse HEAD` named in the clone.
+const TIP: &str = "3333333333333333333333333333333333333333";
+
+/// What each modelled tag ships: its range, its messages, its commits. The
+/// shape of the fixture clone: `v0.0.1` naming CLOUD-1; `v0.0.2` adding
+/// CLOUD-2 and CLOUD-3; `v0.0.3` a chore-only release.
+fn history(tag: &str) -> (&'static str, &'static str, &'static [u8]) {
+    match tag {
+        "v0.0.1" => ("v0.0.1", "feat: the first thing\n\nRefs: CLOUD-1\n", &[1]),
+        "v0.0.2" => (
+            "v0.0.1..v0.0.2",
+            "feat: the second thing\n\nRefs: CLOUD-2\n\nfix: the third thing\n\nRefs: CLOUD-3\n",
+            &[2, 3],
+        ),
+        _ => ("v0.0.2..v0.0.3", "chore: release v0.0.3\n", &[4]),
+    }
+}
+
+/// The committed authority's board, patterns and hold marker, loaded once.
+struct Declared {
+    config: batten::config_model::Config,
+}
+
+fn declared() -> Declared {
+    // ONE DIRECTORY PER CASE: every case reaches this through `decided`, and
+    // a shared name let two cases write one authority at once.
+    let case = std::thread::current()
+        .name()
+        .unwrap_or("main")
+        .replace("::", "-");
+    let dir = common::scratch(&format!("released-declared-{case}"));
+    common::write(&dir, "batten.toml", &authority(&common::declared_board()));
+    let config = batten::loader::config::load(&dir.join("batten.toml")).expect("the authority");
+    Declared { config }
+}
+
+/// `judge` over the modelled `tag`, then the preset over its record:
+/// `(exit, record + one `batten deny` line per refusal)` on the task's table.
+fn decided(tag: &str, stdin: &str) -> (Option<i32>, String) {
+    use std::fmt::Write as _;
+    let declared = declared();
+    let patterns = declared.config.patterns();
+    let board = declared.config.board().as_ref();
+    let inputs: std::collections::BTreeMap<String, String> =
+        [("hold".to_owned(), "released-hold-marker".to_owned())].into();
+    let hold = batten::released::held_by(patterns, &inputs).expect("the hold row");
+    let grammar = batten::ready::Grammar::resolve(patterns).expect("the grammar");
+    let (range, messages, shas) = history(tag);
+    let commits: std::collections::BTreeSet<String> =
+        shas.iter().map(|n| sha(*n).to_owned()).collect();
+    let resolve = |given: &str| {
+        (1..=4)
+            .map(sha)
+            .find(|full| *full == given)
+            .map(str::to_owned)
+    };
+    let release = batten::released::Release {
+        range,
+        messages,
+        commits: &commits,
+        resolve: &resolve,
+    };
+    let root = common::at_root(".");
+    let record =
+        match batten::released::judge(&release, &hold, &grammar, board, patterns, &root, stdin) {
+            Ok(record) => record,
+            Err(why) => return (Some(1), format!("{why:#}")),
+        };
+    let found = batten::released::refusals(&record).expect("the preset decides");
+    let mut text = record;
+    for violation in &found {
+        let rule = violation.rule.as_deref().unwrap_or_default();
+        let pointer = batten::verdict::render_subjects(&violation.subjects);
+        let _ = writeln!(text, "batten deny {rule} at {pointer}");
+    }
+    (Some(if found.is_empty() { 0 } else { 2 }), text)
+}
+
+/// Whether any refusal points at `id`.
+fn points_at(text: &str, id: &str) -> bool {
+    text.lines()
+        .filter_map(|line| line.strip_prefix(&format!("batten deny {RULE} at ")))
+        .any(|pointer| pointer == id || pointer.starts_with(&format!("{id} ")))
 }

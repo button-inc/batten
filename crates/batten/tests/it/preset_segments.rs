@@ -32,14 +32,6 @@
 
 use crate::common;
 
-use std::path::PathBuf;
-
-use common::{run_with_stdin, stderr};
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn payload(command: &str) -> String {
     let encoded = serde_json::to_string(command).expect("a command is encodable");
     format!(
@@ -50,13 +42,13 @@ fn payload(command: &str) -> String {
 
 /// The exit code and the refusal text together, because both are asserted.
 fn adjudicate(command: &str) -> (Option<i32>, String) {
-    let outcome = run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &payload(command),
-    );
-    let code = outcome.status.code();
-    (code, stderr(&outcome))
+    // IN-PROCESS (CLOUD-2904): the committed policy's decision, read as the
+    // exit-code adapter reads it — a deny (or an unanswerable ask) is `2` with
+    // its cause, anything else `0`.
+    match common::decided(&payload(command)) {
+        Some((word, cause)) if word == "deny" || word == "ask" => (Some(2), cause),
+        _ => (Some(0), String::new()),
+    }
 }
 
 /// Denied, and denied by the PRESET rather than by a neighbour.
@@ -192,6 +184,11 @@ fn another_tool_is_not_judged_wherever_it_sits() {
     // flag is not its business — in a list as much as alone.
     assert_allowed("hg push --force");
     assert_allowed("cd /tmp && hg push --force");
+    // `gh` is projected a subcommand as git is (CLOUD-2354), so `push` reaches
+    // the module and only the program anchor tells the two apart; `hg` has no
+    // subcommand at all and would pass with the anchor deleted.
+    assert_allowed("mise exec -- gh push --force origin main");
+    assert_allowed("cd /tmp && mise exec -- gh push --force origin main");
 }
 
 #[test]
@@ -265,9 +262,54 @@ fn a_groups_closing_paren_does_not_hide_the_last_argument() {
 fn a_closing_paren_does_not_invent_a_deny_either() {
     // The mirror. Stripping a group's punctuation must not make an ordinary
     // grouped command guilty, and must not reach INSIDE a command substitution:
-    // `binary=$(which gh)` is ONE word to `hook::segments`, and its `)` closes
-    // the `$(` within it rather than a group around it.
+    // `binary=$(which hg)` is ONE word to `hook::segments`, and its `)` closes
+    // the `$(` within it rather than a group around it. Not a pinned program:
+    // probing one bare is `pin probe bare`'s own refusal (CLOUD-2633).
     assert_allowed("(git push origin feature)");
     assert_allowed("(hg push --force)");
-    assert_allowed("binary=$(which gh)");
+    assert_allowed("binary=$(which hg)");
+}
+
+/// CLOUD-2691: `+` is git's per-ref force, so a refspec carrying it is a force
+/// push however it is otherwise spelled.
+#[test]
+fn a_refspec_force_denies() {
+    assert_preset_denies("git push origin +HEAD:main");
+    assert_preset_denies("git push origin +feature");
+    assert_preset_allows("git push origin HEAD:main");
+}
+
+/// A bundled short force is an honest spelling; `-of` is a push option named
+/// `f`, and the lease is the sanctioned flag.
+#[test]
+fn a_bundled_short_force_denies() {
+    for command in [
+        "git push -fu origin main",
+        "git push -uf origin main",
+        "git push -4f origin main",
+    ] {
+        assert_preset_denies(command);
+    }
+    for command in [
+        "git push -u origin main",
+        "git push -of origin main",
+        "git push --force-with-lease origin main",
+    ] {
+        assert_preset_allows(command);
+    }
+}
+
+/// `push` must be git's subcommand: `git stash push` carries no refspec.
+#[test]
+fn a_push_word_outside_the_subcommand_is_not_a_push() {
+    assert_preset_allows("git stash push -m +wip");
+    assert_preset_allows("git stash push -- +file");
+}
+
+/// A word an option consumes is its value, never a force.
+#[test]
+fn a_push_option_value_is_not_a_force() {
+    assert_preset_allows("git push -o +opt origin main");
+    assert_preset_allows("git push --push-option +opt origin main");
+    assert_preset_allows("git push -uo +opt origin main");
 }

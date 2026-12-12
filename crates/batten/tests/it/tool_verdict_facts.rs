@@ -245,7 +245,7 @@ fn fixture(name: &str, record: Option<(&str, &str)>, status: &str, subject_now: 
 fn check(dir: &Path) -> std::process::Output {
     let mut command = batten();
     command.current_dir(dir).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]
@@ -552,7 +552,8 @@ fn a_successful_record_says_nothing() {
 // same dead gate one level in.
 
 /// The shipped predicate, never a copy of it.
-const SHIPPED: &str = include_str!("../../../../policy/validator-verdict-clean.rego");
+static SHIPPED: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("validator-verdict-clean.rego"));
 
 /// Registers the shipped module over the id its `owned` set actually names.
 const SHIPPED_CONFIG: &str = r#"version = 1
@@ -586,7 +587,7 @@ target = "validator-verdict-clean.rego"
 fn shipped_fixture(name: &str) -> PathBuf {
     let dir = scratch(&format!("validator-verdict-clean-{name}"));
     write(&dir, "batten.toml", SHIPPED_CONFIG);
-    write(&dir, "validator-verdict-clean.rego", SHIPPED);
+    write(&dir, "validator-verdict-clean.rego", SHIPPED.as_str());
     write(&dir, "subject.toml", SUBJECT);
     git_in(&dir, &["init", "-q", "-b", "main", "."]);
     dir
@@ -663,7 +664,9 @@ fn validate(dir: &Path) -> std::process::Output {
     command
         .current_dir(dir)
         .args(["record", "validate", "config-validator"]);
-    command.output().expect("run batten record validate")
+    command
+        .streamed_output()
+        .expect("run batten record validate")
 }
 
 #[test]

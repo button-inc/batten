@@ -70,30 +70,19 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use common::{Fixture, run, run_with_stdin, stderr};
+use common::{run, stderr};
 
 /// This repository's own rows, as committed — never a fixture rewriting them.
+/// This repository's three decided rows, as committed — copied out of
+/// `batten.toml` by id, never a fixture rewriting them (CLOUD-2904).
 fn repo(name: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(include_str!("../../../../batten.toml"));
-    let modules = staged.path().join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("policy");
-    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
-    {
-        let entry = entry.expect("a policy directory entry");
-        let path = entry.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(entry.file_name())).expect("copy a policy module");
-        }
-    }
-    staged.git().base_commit().build()
+    let rows: Vec<(&str, &str, &str)> = DECIDED
+        .iter()
+        .map(|(_, rule)| ("rule", "id", *rule))
+        .collect();
+    common::rows_repo(name, &common::committed_rows(&rows), "main", &[])
 }
 
 fn payload(tool: &str) -> String {
@@ -127,11 +116,8 @@ fn every_spelling_of_a_decided_verb_is_refused() {
             // No server prefix at all, which is a shape a host may expose.
             (*verb).to_owned(),
         ] {
-            let refusal = run_with_stdin(
-                &repo,
-                &["adjudicate", "--harness", "exit-code"],
-                &payload(&tool),
-            );
+            let refusal =
+                common::adjudicate_output(&repo, &["--harness", "exit-code"], &payload(&tool));
             assert_eq!(
                 refusal.status.code(),
                 Some(2),
@@ -181,11 +167,7 @@ fn a_verb_merely_containing_a_decided_one_is_untouched() {
         "mcp__Linear__list_issues",
         "Read",
     ] {
-        let output = run_with_stdin(
-            &repo,
-            &["adjudicate", "--harness", "exit-code"],
-            &payload(tool),
-        );
+        let output = common::adjudicate_output(&repo, &["--harness", "exit-code"], &payload(tool));
         let text = stderr(&output);
         for (_, rule) in DECIDED {
             assert!(
@@ -214,14 +196,14 @@ fn each_refusal_names_its_own_remedy() {
     let repo = repo("row4-remedy");
     for (verb, remedy) in [
         // A subscription is what `land` replaces, so the loop is the remedy.
-        ("subscribe_pr_activity", "mise run land"),
+        ("subscribe_pr_activity", "batten land lap"),
         // A timer is what a backgrounded task's exit replaces.
         ("send_later", "act on its exit"),
         ("create_trigger", "act on its exit"),
     ] {
-        let refusal = run_with_stdin(
+        let refusal = common::adjudicate_output(
             &repo,
-            &["adjudicate", "--harness", "exit-code"],
+            &["--harness", "exit-code"],
             &payload(&format!("mcp__Claude_Code_Remote__{verb}")),
         );
         assert_eq!(refusal.status.code(), Some(2), "{verb} is refused");
@@ -231,12 +213,102 @@ fn each_refusal_names_its_own_remedy() {
         // off the line rather than guessed from word positions.
         let id = crate::common::refusing_rule(&text)
             .unwrap_or_else(|| panic!("{verb}: a deny labels its rule: {text}"));
-        let explained = run(&repo, &["policy", "rule", &id]);
-        assert_eq!(explained.status.code(), Some(0), "{verb}: the row resolves");
-        let explained_text = String::from_utf8_lossy(&explained.stdout);
+        // The row's own text, as the resolved authority carries it (what
+        // `policy rule <id>` prints), read in process.
+        let resolved = batten::loader::resolve::resolve(&repo, &batten::Overrides::default())
+            .expect("the fixture resolves");
+        let explained_text = resolved
+            .rules
+            .iter()
+            .find(|rule| rule.id == id)
+            .and_then(|rule| rule.reason.clone())
+            .unwrap_or_else(|| panic!("{verb}: the row {id} resolves with a reason"));
         assert!(
             explained_text.contains(remedy),
             "{verb}'s refusal must reach its own remedy ({remedy}), got: {explained_text}"
         );
     }
+}
+
+/// `batten policy tools` names every `mediated_call` row's `tool` from the
+/// committed config — the fact the guard's `--covers` used to restate.
+///
+/// Fails by: the scope filter inverted, which lists the tools of every row
+/// that is NOT a mediated call and drops the three decided verbs.
+#[test]
+fn policy_tools_names_every_mediated_selector() {
+    let dir = repo("connector-verbs-policy-tools");
+    let output = run(&dir, &["policy", "tools"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    let names: Vec<&str> = said.lines().collect();
+    for (verb, _) in DECIDED {
+        assert!(names.contains(verb), "{verb} missing: {said}");
+    }
+    let mut sorted = names.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(names, sorted, "one sorted, deduplicated list");
+}
+
+/// A row the census never sees, planted before the committed rows: one
+/// refusing `subscribe_pr_activity` under another id, one deciding a neighbour.
+const PLANTED: &str = "[[rule]]\nid = \"review watch other\"\nkind = \"shape\"\nscope = \"mediated_call\"\nseverity = \"deny\"\ntool = \"{tool}\"\nreason = \"planted\"\n\n";
+
+/// THE CENSUS CAN FAIL, BOTH WAYS (CLOUD-2904): the fast, in-process proof for
+/// the whole-config census the `shape-census` step runs at verify
+/// (`cli::the_committed_shape_rules_fire_on_every_banned_shape` and
+/// `cli::the_committed_config_decides_no_allowed_call`). A conflicting row
+/// takes the attribution from the committed one, which the deny arm's
+/// `refusing_rule` check reads; a row deciding a neighbour refuses a call the
+/// allow arm requires to pass.
+#[test]
+fn a_planted_row_trips_the_census_both_ways() {
+    let rows: Vec<(&str, &str, &str)> = DECIDED
+        .iter()
+        .map(|(_, rule)| ("rule", "id", *rule))
+        .collect();
+    let committed = common::committed_rows(&rows);
+    let with = |tool: &str| {
+        let planted = PLANTED.replace("{tool}", tool);
+        // Planted after the header lines and before the committed rows, so it is
+        // declared first.
+        committed.replacen("\n\n", &format!("\n\n{planted}"), 1)
+    };
+    // The deny arm: the committed row no longer attributes the refusal.
+    let dir = common::rows_repo(
+        "census-planted-deny",
+        &with("subscribe_pr_activity"),
+        "main",
+        &[],
+    );
+    let refusal = common::adjudicate_output(
+        &dir,
+        &["--harness", "exit-code"],
+        &payload("mcp__Claude_Code_Remote__subscribe_pr_activity"),
+    );
+    let text = stderr(&refusal);
+    assert_ne!(
+        crate::common::refusing_rule(&text).as_deref(),
+        Some("review watch refused"),
+        "a conflicting row must move the attribution the census reads: {text}"
+    );
+    // The allow arm: a neighbour is now decided.
+    let dir = common::rows_repo(
+        "census-planted-allow",
+        &with("resubscribe_pr_activity"),
+        "main",
+        &[],
+    );
+    let decided = common::adjudicate_output(
+        &dir,
+        &["--harness", "exit-code"],
+        &payload("mcp__x__resubscribe_pr_activity"),
+    );
+    assert_eq!(
+        decided.status.code(),
+        Some(2),
+        "a row deciding a neighbour must refuse it: {}",
+        stderr(&decided)
+    );
 }

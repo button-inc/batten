@@ -74,7 +74,7 @@ rules contains "redirect write unread"
 # `sleep` or `git` token survives, because every ALLOW row already fails some
 # other conjunct. Each of these corrupts the conjunct that carries the verdict.
 #MUTANT redirect-binding-ignored|s@^	segment\["input-redirect"\] == false@	true@|a_redirect_bound_to_the_commits_own_element_is_a_message_source
-#MUTANT background-not-consulted|s@^	input.call\["run-in-background"\] != true@	true@|a_backgrounded_bare_sleep_raises_only_the_timer
+#MUTANT background-not-consulted|s@^	input.call\["run-in-background"\] != true@	true@|a_backgrounded_bare_sleep_raises_the_timer_and_not_the_foreground_rule
 # The mutation restores the exemption this row removed: with the partition term
 # forced false, a backgrounded `sleep` loop carrying a condition falls through
 # `timer run refused` exactly as it did before, and only a case asserting THAT
@@ -210,6 +210,30 @@ violation contains {
 	count(process_probes) > 0
 }
 
+# A LOOP OVER A TASK'S OUTPUT FILE NEEDS NO SLEEP TO BE THE DUPLICATE (CLOUD-3091).
+# The arm above asks for `sleeps`, so `until grep … <task>.output; do inotifywait
+# …; done` was admitted on 8 Dec; with `inotifywait` not installed its body failed
+# at once and the loop spun a core until stopped by hand. The exit notice arrives
+# whatever the body is, and a body that never blocks is a busy-poll. Foreground
+# too: a foreground busy-poll is worse, not better.
+#MUTANT task-output-loop-needs-sleep|s@^\tcount(task_output_loops) > 0$@\tfalse@|a_task_output_loop_without_a_sleep_is_refused
+violation contains {
+	"rule": "task watch duplicate",
+	"verdict": "task watch duplicate",
+	"subjects": [{"count": count(task_output_loops)}],
+} if {
+	not sleeps
+	count(task_output_loops) > 0
+}
+
+# Every loop segment in this call that names a harness task-output path.
+task_output_loops contains i if {
+	some i, segment in input.call.segments
+	segment.construct.kind in {"until", "while"}
+	some word in segment.words
+	regex.match(data.batten.patterns["harness-task-output"], word)
+}
+
 # EVERY `mise` CALL IS BACKGROUNDED, WITH NO EXEMPTION LIST.
 #
 # AGENTS.md has carried the rule as a duration — "any command that can exceed ~2
@@ -296,6 +320,28 @@ output_redirect(word) if word in {">", ">>", "&>", "&>>", "2>", "2>>", "1>", "1>
 sleeps if {
 	some segment in input.call.segments
 	basename(segment.words[words_program_index(segment.words)]) == "sleep"
+}
+
+# `read -t N` IS A SLEEP UNDER ANOTHER NAME (CLOUD-3080): reading a source that
+# never yields a line (`</dev/zero`) blocks for exactly its timeout, and an
+# agent ran a dozen foreground poll loops of that shape that `sleep` never caught.
+#MUTANT read-timeout-not-a-sleep|s@^\tstartswith(word, "-t")$@\tfalse@|a_foreground_read_with_a_timeout_is_a_sleep
+sleeps if {
+	some segment in input.call.segments
+	basename(segment.words[words_program_index(segment.words)]) == "read"
+	some word in segment.words
+	startswith(word, "-t")
+}
+
+# `tail --pid` IS A WAKE-UP TIMER TOO (CLOUD-3080): `timeout 90 tail --pid=N -f
+# /dev/null` waits out a process the harness already reports, whatever the
+# background flag; an agent ran it the turn after the `read -t` rule landed.
+#MUTANT tail-pid-not-a-sleep|s@^\tstartswith(word, "--pid")$@\tfalse@|a_tail_waiting_on_a_pid_is_a_sleep
+sleeps if {
+	some segment in input.call.segments
+	basename(segment.words[words_program_index(segment.words)]) == "tail"
+	some word in segment.words
+	startswith(word, "--pid")
 }
 
 # Every reader of the LOCAL process table in this call.
@@ -391,7 +437,7 @@ process_probes contains i if {
 # wanted.
 condition_program(segment) := name if {
 	segment.construct.kind in {"until", "while"}
-	name := basename(segment.words[words_program_index(segment.words)])
+	name = basename(segment.words[words_program_index(segment.words)])
 }
 
 # `git commit`, resolved over WORDS the engine split rather than a string this
@@ -404,7 +450,7 @@ condition_program(segment) := name if {
 # its own root, and a migration that silently fixed it would be changing the
 # predicate rather than moving it.
 git_commit_words(words) if {
-	idx := words_program_index(words)
+	idx = words_program_index(words)
 	basename(words[idx]) == "git"
 	subcommands := [w |
 		some i, w in words
@@ -421,7 +467,7 @@ words_program_index(words) := idx if {
 		some i, w in words
 		not skippable(w)
 	]
-	idx := candidates[0]
+	idx = candidates[0]
 }
 
 # Does this segment tell git to read the message from STDIN? `-F -`, a cluster
@@ -466,7 +512,7 @@ default first_word(_) := ""
 
 first_word(s) := w if {
 	parts := [p | some p in split(trim_space(s), " "); p != ""]
-	w := parts[0]
+	w = parts[0]
 }
 
 # A line is body text while some opener above it is still unclosed. The
@@ -560,12 +606,12 @@ tokens(stage) := [t | some t in split(trim_space(stage), " "); t != ""]
 # false negative the bash carries, because a wrapper's non-flag argument is
 # where its look-through stops.
 program_index(stage) := idx if {
-	toks := tokens(stage)
+	toks = tokens(stage)
 	candidates := [i |
 		some i, t in toks
 		not skippable(t)
 	]
-	idx := candidates[0]
+	idx = candidates[0]
 }
 
 skippable(tok) if {
@@ -582,12 +628,12 @@ skippable(tok) if {
 
 basename(tok) := b if {
 	parts := split(tok, "/")
-	b := parts[count(parts) - 1]
+	b = parts[count(parts) - 1]
 }
 
 git_commit(stage) if {
-	toks := tokens(stage)
-	idx := program_index(stage)
+	toks = tokens(stage)
+	idx = program_index(stage)
 	basename(toks[idx]) == "git"
 	words := [w |
 		some i, w in toks
@@ -754,6 +800,43 @@ test_a_foreground_sleep_is_refused if {
 		"segments": [seg(["sleep", "90"], null, false)],
 	}}
 	v.rule == "sleep run blocked"
+}
+
+test_a_foreground_read_with_a_timeout_is_a_sleep if {
+	some v in violation with input as {"call": {
+		"command": "read -t 3 </dev/zero",
+		"run-in-background": null,
+		"segments": [seg(["read", "-t", "3"], null, true)],
+	}}
+	v.rule == "sleep run blocked"
+}
+
+test_a_poll_loop_reading_with_a_timeout_is_a_sleep if {
+	some v in violation with input as {"call": {
+		"command": "while pgrep -f x >/dev/null; do read -t3 </dev/zero; done",
+		"run-in-background": false,
+		"segments": [
+			seg(["pgrep", "-f", "x"], ";", true),
+			seg(["read", "-t3"], ";", true),
+		],
+	}}
+	v.rule == "sleep run blocked"
+}
+
+test_a_tail_waiting_on_a_pid_is_a_sleep if {
+	sleeps with input as {"call": {
+		"command": "timeout 90 tail --pid=32271 -f /dev/null",
+		"run-in-background": true,
+		"segments": [seg(["timeout", "90", "tail", "--pid=32271", "-f", "/dev/null"], null, false)],
+	}}
+}
+
+test_a_read_without_a_timeout_is_not_a_sleep if {
+	not sleeps with input as {"call": {
+		"command": "read -r line",
+		"run-in-background": null,
+		"segments": [seg(["read", "-r", "line"], null, false)],
+	}}
 }
 
 test_a_sleep_in_a_later_segment_is_refused_too if {

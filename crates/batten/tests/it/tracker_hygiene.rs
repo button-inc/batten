@@ -279,6 +279,22 @@ fn landing_then_releasing_clears_the_same_issue() {
     assert_eq!(code, Some(0), "{text}");
 }
 
+/// A pre-release the glob matches shipped nothing (CLOUD-2906): a Done row
+/// whose commit only `v1.1.0-rc.1` reaches is unreleased, and the release
+/// itself clears it.
+#[test]
+fn a_row_shipped_only_under_a_pre_release_tag_is_not_released() {
+    let dir = done_repo("pre-release");
+    land(&dir, "feat: work\n\nRefs: CLOUD-499");
+    release(&dir, "v1.1.0-rc.1");
+    let (code, text) = gate(&dir, "done", &DONE, &done_board("CLOUD-499"));
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("CLOUD-499"), "{text}");
+    release(&dir, "v1.1.0");
+    let (code, text) = gate(&dir, "done", &DONE, &done_board("CLOUD-499"));
+    assert_eq!(code, Some(0), "{text}");
+}
+
 #[test]
 fn one_released_ref_is_enough_even_with_a_later_unreleased_one() {
     let dir = done_repo("most-released");
@@ -1177,7 +1193,7 @@ fn the_committed_gates_record_then_check_the_one_row() {
         ("deferral-check", "deferral"),
         ("closing-key-check", "closing-key"),
     ] {
-        let block = common::task_block(task).unwrap_or_else(|| panic!("[tasks.{task}]"));
+        let block = common::task_block_template(task).unwrap_or_else(|| panic!("[tasks.{task}]"));
         let argv = common::task_value(&block, "run");
         assert!(
             argv.contains(&format!("record derive {family}")),
@@ -1234,31 +1250,62 @@ fn task(dir: &Path, name: &str, env: &[(&str, &str)], stdin: &str) -> (Option<i3
     (output.status.code(), said(&output))
 }
 
+// ---------------------------------------------------------------------------
+// The committed tasks, in process (CLOUD-2904): each fixture's history is
+// written with gix, and the task's own argv is handed to the library.
+// ---------------------------------------------------------------------------
+
+/// [`fixture`]'s authority, committed as `main`'s first commit with gix, HEAD
+/// on `head`, and `origin/main` following `main`. The `(dir, repo, init)`.
+fn task_fixture(
+    name: &str,
+    patterns: bool,
+    head: &str,
+) -> (PathBuf, common::GixRepo, gix::ObjectId) {
+    let dir = scratch(&format!("tracker-hygiene-task-{name}"));
+    let table = if patterns {
+        common::declared_patterns()
+    } else {
+        String::new()
+    };
+    let config = authority(&table);
+    write(&dir, "batten.toml", &config);
+    let repo = common::GixRepo::init(&dir);
+    let init = repo.commit(None, &[("batten.toml", &config)], "chore: init\n");
+    repo.point("refs/heads/main", init);
+    repo.point("refs/remotes/origin/main", init);
+    repo.checkout(head, init);
+    (dir, repo, init)
+}
+
 #[test]
 fn the_committed_done_check_refuses_until_a_release_contains_the_issue() {
-    let dir = done_repo("task");
-    land(&dir, "feat: work\n\nRefs: CLOUD-499");
-    let (code, text) = task(&dir, "done-check", &[], &done_board("CLOUD-499"));
+    let (dir, repo, init) = task_fixture("done", false, "main");
+    repo.point("refs/tags/v0.0.1", init);
+    let landed = repo.commit(Some(init), &[], "feat: work\n\nRefs: CLOUD-499\n");
+    repo.checkout("main", landed);
+    repo.point("refs/remotes/origin/main", landed);
+    let (code, text) = common::record_task(&dir, "done-check", &[], &done_board("CLOUD-499"));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("CLOUD-499"), "{text}");
-    release(&dir, "v0.0.2");
-    let (code, text) = task(&dir, "done-check", &[], &done_board("CLOUD-499"));
+    repo.point("refs/tags/v0.0.2", landed);
+    let (code, text) = common::record_task(&dir, "done-check", &[], &done_board("CLOUD-499"));
     assert_eq!(code, Some(0), "{text}");
 }
 
 #[test]
 fn the_committed_done_pr_check_refuses_a_draft_and_licenses_a_merge() {
-    let dir = duplicate_repo("task-done-pr");
+    let (dir, _, _) = task_fixture("done-pr", false, "work");
     let draft = set(&[issue(
         "CLOUD-420",
         &[url(7)],
         &[pull(7, "open", false, true)],
     )]);
-    let (code, text) = task(&dir, "done-pr-check", &[], &draft);
+    let (code, text) = common::record_task(&dir, "done-pr-check", &[], &draft);
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("CLOUD-420"), "{text}");
     let landed = set(&[issue("CLOUD-420", &[url(7)], &[merged(7)])]);
-    let (code, text) = task(&dir, "done-pr-check", &[], &landed);
+    let (code, text) = common::record_task(&dir, "done-pr-check", &[], &landed);
     assert_eq!(code, Some(0), "{text}");
 }
 
@@ -1284,14 +1331,14 @@ fn the_committed_deferral_check_refuses_an_ownerless_deferral_only() {
 
 #[test]
 fn the_committed_closing_key_check_refuses_a_named_key_and_cannot_look_at_nothing() {
-    let dir = closing_repo("task", &[]);
-    let (code, text) = task(&dir, "closing-key-check", &[], "Refs: CLOUD-192\n");
+    let (dir, _, _) = task_fixture("closing", true, "work");
+    let (code, text) = common::record_task(&dir, "closing-key-check", &[], "Refs: CLOUD-192\n");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("CLOUD-192"), "{text}");
-    let (code, text) = task(&dir, "closing-key-check", &[], "Closes CLOUD-192\n");
+    let (code, text) = common::record_task(&dir, "closing-key-check", &[], "Closes CLOUD-192\n");
     assert_eq!(code, Some(0), "{text}");
     // The reading refuses, so the check entry never runs: could-not-look.
-    let (code, text) = task(&dir, "closing-key-check", &[], "");
+    let (code, text) = common::record_task(&dir, "closing-key-check", &[], "");
     assert_eq!(code, Some(1), "{text}");
 }
 
@@ -1301,15 +1348,15 @@ fn the_committed_closing_key_check_refuses_a_named_key_and_cannot_look_at_nothin
 /// could-not-look rather than the default.
 #[test]
 fn the_committed_duplicate_close_check_honours_the_window_override() {
-    let dir = duplicate_repo("task-window");
+    let (dir, _, _) = task_fixture("window", false, "work");
     let rows = [
         row("CLOUD-777", None, Some("2026-08-21T02:37:52.000Z"), None),
         row("CLOUD-817", Some(OP), None, Some("CLOUD-777")),
     ]
     .join("\n");
-    let (code, text) = task(&dir, "duplicate-close-check", &[], &rows);
+    let (code, text) = common::record_task(&dir, "duplicate-close-check", &[], &rows);
     assert_eq!(code, Some(0), "the default is the second: {text}");
-    let (code, text) = task(
+    let (code, text) = common::record_task(
         &dir,
         "duplicate-close-check",
         &[("DUPLICATE_CLOSE_WINDOW", "16")],
@@ -1317,7 +1364,7 @@ fn the_committed_duplicate_close_check_honours_the_window_override() {
     );
     assert_eq!(code, Some(2), "the minute: {text}");
     assert!(text.contains("CLOUD-817>CLOUD-777"), "{text}");
-    let (code, text) = task(
+    let (code, text) = common::record_task(
         &dir,
         "duplicate-close-check",
         &[("DUPLICATE_CLOSE_WINDOW", "sixty")],

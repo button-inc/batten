@@ -182,7 +182,7 @@ fn a_measurement_builds_the_repository_it_was_asked_about() {
         .args(["perf", "measure"])
         .current_dir(&repo)
         .env("PATH", path)
-        .output()
+        .streamed_output()
         .expect("run perf measure");
     assert!(
         !output.status.success(),
@@ -536,7 +536,7 @@ printf '#!/bin/sh\n# built from %s\nexec '"'"'%s'"'"' "$@"\n' "$manifest" '{batt
 chmod +x "$target/$profile/batten"
 "#,
         log = log.display(),
-        batten = env!("CARGO_BIN_EXE_batten"),
+        batten = common::batten_exe(),
     );
     let hyperfine = format!(
         r#"#!/bin/sh
@@ -552,11 +552,11 @@ for word in "$@"; do
   esac
 done
 {{
-  printf '{{"results":['
+  printf '{{"schema_version":2,"primary_metric":"time_wall_clock","results":['
   index=0
   while [ "$index" -lt "$commands" ]; do
     [ "$index" -gt 0 ] && printf ','
-    printf '{{"mean":0.01,"times":[0.01,0.02,0.03]}}'
+    printf '{{"measurements":[{{"time_wall_clock":{{"value":0.01,"unit":"second"}}}},{{"time_wall_clock":{{"value":0.02,"unit":"second"}}}},{{"time_wall_clock":{{"value":0.03,"unit":"second"}}}}],"summary":{{"time_wall_clock":{{"unit":"second","mean":0.01}}}}}}'
     index=$((index + 1))
   done
   printf ']}}'
@@ -591,6 +591,8 @@ fn measurable(name: &str) -> std::path::PathBuf {
         )
         .file("Cargo.toml", "[workspace]\n")
         .file("crates/batten/src/lib.rs", "// base\n")
+        .file("crates/batten/src/hookcost.rs", "// base\n")
+        .file("mise.toml", "[tools]\n")
         .file(".gitignore", "stub-bin/\ninstruments.log\ntarget/\n");
     for file in ["batten.toml.in", "lib.rs.in"] {
         let path = format!("crates/batten/tests/fixtures/repos/forbid-clean/{file}");
@@ -636,7 +638,7 @@ fn perf(
     for (key, value) in env {
         command.env(key, value);
     }
-    command.output().expect("run batten perf")
+    command.streamed_output().expect("run batten perf")
 }
 
 /// Commit a change to the crate source on top of the base, and answer with
@@ -681,8 +683,20 @@ fn a_measurement_times_every_path_off_its_release_build() {
         "posttool",
         "stop",
         "wired",
+        "session-start",
+        "lap-corpus-clear",
+        "cargo-fmt",
+        "cargo-fmt-worst",
+        "taplo",
+        "taplo-format",
+        "merge-conflict-markers",
+        "conventional-commit",
+        "commit-attribution",
     ] {
-        assert!(records.contains(id), "the {id} path is recorded: {records}");
+        assert!(
+            records.contains(&format!("path={id} ")),
+            "the {id} path is recorded: {records}"
+        );
     }
     let argv = instrumented(&repo);
     assert!(argv.contains("--profile release"), "{argv}");
@@ -690,7 +704,37 @@ fn a_measurement_times_every_path_off_its_release_build() {
         .lines()
         .filter(|line| line.starts_with("hyperfine "))
         .collect();
-    assert_eq!(timed.len(), 7, "{argv}");
+    // 16 SINCE `lap-corpus-clear` (CLOUD-3123): `land corpus` untriggered.
+    assert_eq!(timed.len(), 16, "{argv}");
+    // THE ROW THE HOOK CALLS, WITH ITS STAGED FILE (CLOUD-2974): the arm that
+    // timed `batten enforce --rule …` now times `step run
+    // merge-conflict-markers -- <file>`, as `hk.pkl` runs it. Quoting a
+    // multi-word argument is proven where it is implemented
+    // (`perf::tests::a_word_with_a_space_or_quote_is_quoted_for_the_runner`).
+    assert!(
+        argv.contains("step run merge-conflict-markers -- crates/batten/src/hookcost.rs"),
+        "{argv}"
+    );
+    // The steps that moved to `slow` are no commit-time arm (CLOUD-2852).
+    for retired in ["config lint", "test cover missing"] {
+        assert!(!argv.contains(retired), "{argv}");
+    }
+    // The formatter arms run the `cargo-fmt` row over ONE file each, as the
+    // hook does: the median staged file, and the largest as the unbudgeted
+    // worst case.
+    for file in ["crates/batten/src/hookcost.rs", "crates/batten/src/lib.rs"] {
+        assert!(
+            argv.contains(&format!("step run cargo-fmt -- {file}")),
+            "{argv}"
+        );
+    }
+    // The commit fixture carries its one staged change per subject.
+    let commit = repo.join("target/perf/commit-repo");
+    let staged = common::git_in(&commit, &["diff", "--cached", "--name-only"]);
+    assert_eq!(
+        staged.lines().collect::<Vec<_>>(),
+        ["batten.toml", "crates/batten/src/hookcost.rs", "mise.toml"]
+    );
     for line in timed {
         assert_eq!(
             line.contains("--prepare"),
@@ -715,7 +759,7 @@ fn a_pair_over_a_changed_head_measures_both_arms() {
     let repo = measurable("perf-pair-whole");
     let (base, head) = committed_head(&repo);
     let path = instruments(&repo);
-    let paired = perf(&repo, &path, &["pair"], &[("BENCH_BASE_REF", &base)]);
+    let paired = perf(&repo, &path, &["pair"], &[("BATTEN_LAP_BASE", &base)]);
     assert!(paired.status.success(), "{}", said(&paired));
     for arm in ["arm=base", "arm=head"] {
         assert!(stdout(&paired).contains(arm), "{}", said(&paired));
@@ -743,11 +787,59 @@ fn a_dirty_head_is_not_kept_as_a_base() {
     let (base, head) = committed_head(&repo);
     common::write(&repo, "crates/batten/src/lib.rs", "// dirty\n");
     let path = instruments(&repo);
-    let paired = perf(&repo, &path, &["pair"], &[("BENCH_BASE_REF", &base)]);
+    let paired = perf(&repo, &path, &["pair"], &[("BATTEN_LAP_BASE", &base)]);
     assert!(paired.status.success(), "{}", said(&paired));
     let head_key = batten::perf::base_key(&repo, &head).unwrap();
     assert!(
         !base_arm_is_built(&perf_dir(&repo), &head_key),
         "a dirty head is not kept"
     );
+}
+
+/// A COMMIT ARM TIMES THE COMMAND THE HOOK RUNS (CLOUD-2974). Every step this
+/// repository's hook config runs as `step run <id>` is timed as that argv, so
+/// the arm pays the row's runner exactly as a commit does. Read here, in
+/// `tests/`, because the hook config is this consumer's artifact (rule 1).
+///
+/// Fails by: an arm timing the command the row replaced (it timed `batten
+/// enforce` while the hook paid 5.5 s in the runner).
+#[test]
+fn a_commit_arm_times_the_row_the_hook_calls() {
+    let pkl = std::fs::read_to_string(common::at_root("hk.pkl")).unwrap_or_default();
+    assert!(!pkl.is_empty(), "hk.pkl reads");
+    let arms = batten::perf::commit_arms("batten", "x.toml");
+    let mut seen = 0;
+    for (id, argv) in &arms {
+        // The arm's own step: the first `check` after its first `["<id>"]`,
+        // which is the commit-time one (a pre-push step of the same name comes
+        // later in the file and is not this arm's).
+        let Some(at) = pkl.find(&format!("[\"{id}\"]")) else {
+            continue;
+        };
+        let check = pkl[at..]
+            .lines()
+            .find(|line| line.trim_start().starts_with("check ="))
+            .unwrap_or_default();
+        // The row bare, or with the staged files the hook passes after `--`.
+        let with_files = check.contains(&format!("step run {id} -- {{{{files}}}}\""));
+        if check.contains(&format!("step run {id}\"")) || with_files {
+            seen += 1;
+            // Compared as the command line it is: this case times nothing and
+            // spawns nothing, so it reaches no tracer.
+            let line = argv[1..].join(" ");
+            if with_files {
+                assert!(
+                    line.starts_with(&format!("step run {id} -- ")),
+                    "the `{id}` arm times what the hook runs, with a file: {line}"
+                );
+            } else {
+                assert_eq!(
+                    line,
+                    format!("step run {id}"),
+                    "the `{id}` arm times what the hook runs"
+                );
+            }
+        }
+    }
+    assert!(seen > 0, "no commit arm's step calls a row: {arms:?}");
 }

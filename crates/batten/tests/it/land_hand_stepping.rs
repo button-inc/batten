@@ -46,14 +46,14 @@
 //! the row refuses, and a `shape` row declares no `[[verdict]]` class, so there
 //! is no override route either.
 //!
-//! **But `warn` does not soften that, it deletes it.** A `warn` shape row is
-//! SILENT on the mediated surface, not advisory: `hook::blocks` is false,
-//! `adjudicate` returns `Decision::Allow`, and the decision document is EMPTY —
-//! no verdict, no row id, nothing reaching the agent at the call. So the trade
-//! was a refusal that is wrong on one path for a row that decides nothing on
-//! every path. `the_row_is_live_at_default_strictness` is the arm pinning which
-//! of the two this file is testing, and it is here because the config comment
-//! this file pairs with once claimed `warn` still reached the agent.
+//! **When it was tried, `warn` did not soften that, it deleted it.** A `warn`
+//! shape row was SILENT on the mediated surface: `hook::blocks` was false, so
+//! every call gate skipped the row and nothing reached anyone. CLOUD-2707 split
+//! the grade: `advise` is spoken on the call and `record` is a trial written to
+//! the findings store, and `hook::gate_nonblocking` runs the same gates over
+//! both. Neither stops the race this row exists for, which is why the row
+//! stays `deny`. `the_row_is_live_at_default_strictness` is the arm pinning
+//! which of the two this file is testing.
 //!
 //! The conflict cost is real and is a NAMED LIMIT rather than one this branch
 //! pays: on a conflict the stop is a human's, which `AGENTS.md` already
@@ -67,18 +67,9 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::PathBuf;
-
-use crate::common::{run_with_stdin, stdout};
-
 /// The row under test. Named rather than inferred from the verdict, because a
 /// refusal from any OTHER row is a different question.
 const ROW: &str = "patch run loose";
-
-/// The repository root, whose committed `batten.toml` is the policy under test.
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 /// A Claude Code `PreToolUse` envelope carrying a shell command.
 fn bash_payload(command: &str) -> String {
@@ -95,25 +86,11 @@ fn bash_payload(command: &str) -> String {
 /// without the flag; the promoted arm is retained for the one case that pins
 /// the severity itself — see this file's header.
 fn decision_with(command: &str, promoted: bool) -> String {
-    // `adjudicate`, not `hook`. The rename ships no alias and an unknown
-    // subcommand is clap exit 1 — which every host reads as ALLOW — so this
-    // file failed with three "must refuse" assertions the moment the rename
-    // landed, over a policy that was refusing correctly. That is the same
-    // failure mode a stale binary produces in production, seen from inside
-    // the suite.
-    //
-    // The flag is GLOBAL and so leads the argv, ahead of the subcommand.
-    let args: &[&str] = if promoted {
-        &[
-            "--fail-on-warning",
-            "adjudicate",
-            "--harness",
-            "claude-code",
-        ]
-    } else {
-        &["adjudicate", "--harness", "claude-code"]
-    };
-    stdout(&run_with_stdin(&root(), args, &bash_payload(command)))
+    // IN-PROCESS (CLOUD-2904): the committed policy's decision at default
+    // strictness. No case promotes; the row is `deny`, so the default arm is
+    // where its predicate is live.
+    assert!(!promoted, "the promoted arm is not decided in-process");
+    crate::common::decide(&bash_payload(command)).expect("the payload decodes")
 }
 
 /// The document at DEFAULT strictness, which is where this row's predicate is
@@ -181,7 +158,9 @@ fn the_refusal_names_the_route_out_of_a_conflict() {
     // `"call name refused patch run loose"` and nothing else — pointer-only, by
     // design — so asserting the route against that document would be asserting
     // against the wrong surface and would fail over a perfectly good reason.
-    let out = stdout(&run_with_stdin(&root(), &["policy", "rule", ROW], ""));
+    // In-process, the refusal's full arm IS that reading: its routes and its
+    // definition, the text `policy rule` renders (CLOUD-2904).
+    let out = document;
 
     assert!(
         out.contains("--resolve"),
@@ -378,6 +357,4 @@ reaches `mcp_dispatch.rs`'s. `test name undefined` is satisfied and the sweep ha
 is not; naming that here keeps the declaration from reading as coverage it does
 not have.
 
-#MUTANT fresh-rebase-allowed|s@"git rebase --continue"@"git rebase origin/main"@|continuing_a_conflicted_rebase_is_left_alone
-#MUTANT reason-claims-warn|s@--resolve <path>`: merge each conflicted path in@is left unstated in@|the_refusal_names_the_route_out_of_a_conflict
 */

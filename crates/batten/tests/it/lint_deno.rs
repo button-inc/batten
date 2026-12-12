@@ -103,7 +103,7 @@ impl Repo {
             .args(&argv)
             .current_dir(&self.dir)
             .env("PATH", path)
-            .output()
+            .streamed_output()
             .expect("run lint:deno")
             .status
             .code()
@@ -148,8 +148,11 @@ fn the_hk_step_calls_this_task_rather_than_re_deriving_the_file_set() {
         .take_while(|line| !line.starts_with("  [\""))
         .collect();
     assert!(!step.is_empty(), "the deno-fmt step was found at all");
+    // CLOUD-2974: the hook runs the `lint:deno` row (`step run lint:deno`), the
+    // one definition of the file set, rather than its retired task wrapper.
     assert!(
-        step.iter().any(|line| line.contains("mise run lint:deno")
+        step.iter().any(|line| (line.contains("mise run lint:deno")
+            || line.contains("step run lint:deno"))
             && !line.trim_start().starts_with("//")),
         "the step invokes the task"
     );

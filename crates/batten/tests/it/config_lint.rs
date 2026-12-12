@@ -97,8 +97,8 @@
 //! no command surface — `config lint --host-rules` already shipped — so both are
 //! `kind:mechanism`.
 //!
-// carried: mise-tasks/ci-drift.sh crates/batten/src/ci.rs kind:mechanism crates/batten/tests/it/config_lint.rs
-// carried: tests/ci-drift.bats crates/batten/src/ci.rs kind:mechanism crates/batten/tests/it/config_lint.rs
+// carried: mise-tasks/ci-drift.sh crates/batten-base/src/ci.rs kind:mechanism crates/batten/tests/it/config_lint.rs
+// carried: tests/ci-drift.bats crates/batten-base/src/ci.rs kind:mechanism crates/batten/tests/it/config_lint.rs
 //!
 //! ## CARRIED — the decision half, which this file already covered
 //!
@@ -140,12 +140,23 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::StreamedChild as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, batten, stderr, stdout};
+use common::{Fixture, Ran, Said, batten};
+
+/// The answer channel, from a spawned process or an in-process [`Ran`].
+fn stdout(output: &impl Said) -> String {
+    output.channels().0
+}
+
+/// The other channel, from a spawned process or an in-process [`Ran`].
+fn stderr(output: &impl Said) -> String {
+    output.channels().1
+}
 
 /// Create a temp repo containing a `batten.toml` with `contents`.
 fn repo_with_config(name: &str, contents: &str) -> PathBuf {
@@ -165,10 +176,10 @@ fn pr_fixture(name: &str, base: &str, working: &str) -> PathBuf {
         .build()
 }
 
-fn lint(dir: &Path, extra: &[&str]) -> Output {
+fn lint(dir: &Path, extra: &[&str]) -> Ran {
     let mut args = vec!["config", "lint"];
     args.extend_from_slice(extra);
-    common::run(dir, &args)
+    common::run_in(dir, &args)
 }
 
 /// A pull request that WEAKENS policy, whose work commit carries `trailer` as a
@@ -249,7 +260,7 @@ fn question(answer: &str) -> serde_json::Value {
 /// ledger this tier reads is one the engine wrote (CLOUD-1078, CLOUD-845).
 fn ask(dir: &Path, answer: &str) -> usize {
     batten::record_asked_for_test(
-        batten::hook::Harness::ClaudeCode,
+        batten::config_model::Harness::ClaudeCode,
         "AskUserQuestion",
         &question(answer),
         dir,
@@ -262,7 +273,7 @@ fn ask(dir: &Path, answer: &str) -> usize {
 fn a_commit_trailer_alone_admits_nothing() {
     let dir = weakening_pr("lint-admit-trailer-only", Some(PAIR));
     let out = lint(&dir, &["--config-from", "origin/main"]);
-    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(2), "{}", stdout(&out));
     assert!(!stdout(&out).contains("admitted"), "{}", stdout(&out));
 }
 
@@ -273,7 +284,7 @@ fn an_answered_question_admits_the_weakening_it_names() {
     let dir = weakening_pr("lint-admit-asked", None);
     assert_eq!(ask(&dir, "Admit it"), 1, "the hook recorded the answer");
     let out = lint(&dir, &["--config-from", "origin/main"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(0), "{}", stdout(&out));
     assert!(
         stdout(&out).contains(&format!("admitted {PAIR} (asked)")),
         "{}",
@@ -308,7 +319,7 @@ fn an_answer_recorded_above_the_checkout_lands_in_the_checkout() {
         "a repository that does not declare Batten gets no ledger"
     );
     let out = lint(&consumer, &["--config-from", "origin/main"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(0), "{}", stdout(&out));
     assert!(
         stdout(&out).contains(&format!("admitted {PAIR} (asked)")),
         "{}",
@@ -323,7 +334,7 @@ fn a_question_answered_the_other_way_admits_nothing() {
     let dir = weakening_pr("lint-admit-declined", None);
     assert_eq!(ask(&dir, "Refuse"), 1);
     let out = lint(&dir, &["--config-from", "origin/main"]);
-    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(2), "{}", stdout(&out));
 }
 
 /// A hand-composed envelope is not a host asking anyone. The neutral contract
@@ -332,7 +343,7 @@ fn a_question_answered_the_other_way_admits_nothing() {
 fn a_hand_composed_answer_is_never_recorded() {
     let dir = weakening_pr("lint-admit-hand", None);
     let written = batten::record_asked_for_test(
-        batten::hook::Harness::ExitCode,
+        batten::config_model::Harness::ExitCode,
         "AskUserQuestion",
         &question("Admit it"),
         &dir,
@@ -340,7 +351,7 @@ fn a_hand_composed_answer_is_never_recorded() {
     assert_eq!(written, 0);
     assert!(!dir.join(batten::asked::LEDGER).exists());
     let out = lint(&dir, &["--config-from", "origin/main"]);
-    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(2), "{}", stdout(&out));
 }
 
 /// An answer given for an earlier change is not an answer about this one: a
@@ -360,7 +371,7 @@ fn an_answer_inherited_from_the_base_admits_nothing() {
     common::write(&dir, "batten.toml", &base.replace("\"deny\"", "\"warn\""));
     common::git_in(&dir, &["commit", "-q", "-am", "the pull request"]);
     let out = lint(&dir, &["--config-from", "origin/main"]);
-    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(2), "{}", stdout(&out));
 }
 
 /// A ledger whose recorded lines were edited records nothing, so it admits
@@ -386,7 +397,7 @@ fn a_rewritten_ledger_admits_nothing() {
     common::write(&dir, "batten.toml", &base.replace("\"deny\"", "\"warn\""));
     common::git_in(&dir, &["commit", "-q", "-am", "the pull request"]);
     let out = lint(&dir, &["--config-from", "origin/main"]);
-    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(2), "{}", stdout(&out));
 }
 
 #[test]
@@ -416,7 +427,7 @@ fn an_unclaimed_run_decides_no_admission_at_all() {
     // This is the consumer that never adopted the mechanism.
     let dir = weakening_pr("lint-admit-unclaimed", Some(PAIR));
     let out = lint(&dir, &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(0), "{}", stdout(&out));
     assert!(!stdout(&out).contains("admitted"), "{}", stdout(&out));
 }
 
@@ -429,7 +440,7 @@ fn a_claimed_branch_is_armed_at_its_fork_point_without_a_base_ref() {
     claim(&dir);
     let out = lint(&dir, &[]);
     assert_eq!(
-        out.status.code(),
+        Some(out.exit()),
         Some(2),
         "a weakening nobody answered must refuse with no --config-from: {}",
         stdout(&out)
@@ -456,10 +467,10 @@ fn the_claim_armed_run_admits_what_was_answered_before_any_commit_exists() {
         .build();
     claim(&dir);
     let out = lint(&dir, &[]);
-    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(2), "{}", stdout(&out));
     ask(&dir, "Admit it");
     let out = lint(&dir, &[]);
-    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(0), "{}", stdout(&out));
     assert!(stdout(&out).contains("(asked)"), "{}", stdout(&out));
 }
 
@@ -480,7 +491,7 @@ fn a_config_below_the_repository_root_is_not_armed_by_the_roots_claim() {
     );
     claim(&dir);
     // The premise: at the root, this claimed branch IS armed and refuses.
-    assert_eq!(lint(&dir, &[]).status.code(), Some(2));
+    assert_eq!(lint(&dir, &[]).exit_code(), Some(2));
 
     let nested = dir.join("nested");
     fs::create_dir_all(&nested).unwrap();
@@ -491,9 +502,56 @@ fn a_config_below_the_repository_root_is_not_armed_by_the_roots_claim() {
     .unwrap();
     let out = lint(&nested, &[]);
     assert_eq!(
-        out.status.code(),
+        Some(out.exit()),
         Some(0),
         "a nested config is judged single-tree, never against the root's history: {}",
+        stdout(&out)
+    );
+}
+
+/// A linked worktree carrying its own `batten.toml` IS the root of its
+/// authority (CLOUD-2532), so its claimed branch is armed at its fork point.
+///
+/// `repo_root` from a linked worktree is the MAIN checkout, so comparing `here`
+/// against it never matched and the claim never armed there: a weakening on a
+/// claimed worktree branch passed the pre-commit lint that refuses it in the
+/// main checkout. The claim is read from the worktree's own git dir, which is
+/// where `git_dir` keys a worktree's receipts.
+#[test]
+fn a_claimed_worktree_branch_is_armed_at_its_fork_point() {
+    let main = weakening_pr("lint-admit-worktree", Some(PAIR));
+    let linked = common::scratch("lint-admit-worktree-linked");
+    let _ = fs::remove_dir_all(&linked);
+    common::git_in(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "linked",
+            linked.to_str().unwrap_or_default(),
+            "HEAD",
+        ],
+    );
+    let git_dir = common::git_in(&linked, &["rev-parse", "--absolute-git-dir"]);
+    let store = Path::new(git_dir.trim()).join("batten-receipts");
+    fs::create_dir_all(&store).unwrap();
+    fs::write(
+        store.join(batten::claim::receipt_name("linked")),
+        "CLOUD-1\nready-lint pass\n",
+    )
+    .unwrap();
+    let out = lint(&linked, &[]);
+    assert_eq!(
+        Some(out.exit()),
+        Some(2),
+        "a claimed worktree branch's unanswered weakening must refuse: {}",
+        stdout(&out)
+    );
+    assert!(
+        stdout(&out).contains("severity-lowered"),
+        "{}",
         stdout(&out)
     );
 }
@@ -525,7 +583,7 @@ fn the_claim_armed_run_does_not_charge_the_branch_for_trunk_changes() {
 
     let out = lint(&dir, &[]);
     assert_eq!(
-        out.status.code(),
+        Some(out.exit()),
         Some(0),
         "a trunk change after the fork is not this branch's weakening: {}",
         stdout(&out)
@@ -534,7 +592,7 @@ fn the_claim_armed_run_does_not_charge_the_branch_for_trunk_changes() {
     // tree DOES read as lowered, which is what makes the case above a statement
     // about which base the claim arms at rather than about an empty diff.
     let out = lint(&dir, &["--config-from", "origin/main"]);
-    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert_eq!(Some(out.exit()), Some(2), "{}", stdout(&out));
 }
 
 /// A `forbid` rule at the given severity.
@@ -555,7 +613,7 @@ fn a_clean_config_exits_zero_and_still_states_its_count() {
         &format!("version = 1\nprotected = [\"a\"]\n{}", rule("r", "deny")),
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(Some(output.exit()), Some(0));
     assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
 }
 
@@ -565,7 +623,7 @@ fn an_empty_protected_set_is_a_violation_with_a_pointer() {
     // config, the same class as a rule finding.
     let dir = repo_with_config("lint-empty-protected", "version = 1\nprotected = []\n");
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert_eq!(
         stdout(&output),
         "batten.toml:2 empty-protected-set\nconfig-lint: 1 smell(s)\n"
@@ -579,7 +637,7 @@ fn the_pointer_names_the_line_the_key_is_written_on() {
         "version = 1\n\n# a comment\n\nprotected = []\n",
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert!(
         stdout(&output).starts_with("batten.toml:5 empty-protected-set\n"),
         "got: {}",
@@ -594,7 +652,7 @@ fn an_absent_set_is_not_a_smell() {
     // ignore it. Deletion of a populated set is caught by the base-ref class.
     let dir = repo_with_config("lint-absent-set", "version = 1\n");
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(Some(output.exit()), Some(0));
     assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
 }
 
@@ -606,11 +664,48 @@ fn a_rule_switched_off_is_a_smell() {
         &format!("version = 1\n{}", rule("no-todo", "allow")),
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert!(
         stdout(&output).contains("rule-disabled"),
         "got: {}",
         stdout(&output)
+    );
+}
+
+#[test]
+fn a_pin_below_another_key_is_invalid_and_still_loads() {
+    // The pin heads the file, after only `version`: below any other key the file
+    // is refused by name and line, never by a load error, so the engine that
+    // must read the pin to follow it still can.
+    let pin = format!(
+        "engine = {{ release = \"v{}\" }}\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let dir = repo_with_config(
+        "lint-pin-buried",
+        &format!("version = 1\nunlanded = [\"x\"]\n{pin}"),
+    );
+    // THE SPAWNED BINARY, not `run_in`: the pin is `enter`'s to read and follow,
+    // and an in-process run starts past it (`Entry::in_process`).
+    let output = common::run(&dir, &["config", "lint"]);
+    assert_eq!(Some(output.exit()), Some(2), "{}", stdout(&output));
+    assert_eq!(
+        stdout(&output),
+        "batten.toml:3 engine-pin-out-of-order\nconfig-lint: 1 smell(s)\n"
+    );
+    let show = common::run(&dir, &["config", "show"]);
+    assert!(
+        (show.exit() == 0),
+        "a buried pin still loads: {}",
+        stdout(&show)
+    );
+    let headed = repo_with_config(
+        "lint-pin-headed",
+        &format!("version = 1\n{pin}unlanded = [\"x\"]\n"),
+    );
+    assert!(
+        !stdout(&lint(&headed, &[])).contains("engine-pin-out-of-order"),
+        "a pin under `version` is in order"
     );
 }
 
@@ -621,7 +716,7 @@ fn every_empty_set_is_reported_and_the_output_is_byte_stable() {
         "version = 1\nunlanded = []\nscope = []\nprotected = []\n",
     );
     let first = lint(&dir, &[]);
-    assert_eq!(first.status.code(), Some(2));
+    assert_eq!(Some(first.exit()), Some(2));
     assert_eq!(
         stdout(&first),
         "batten.toml:2 empty-unlanded-set\n\
@@ -630,10 +725,7 @@ fn every_empty_set_is_reported_and_the_output_is_byte_stable() {
          config-lint: 3 smell(s)\n"
     );
     let second = lint(&dir, &[]);
-    assert_eq!(
-        first.stdout, second.stdout,
-        "the report must be byte-stable"
-    );
+    assert_eq!(first.out, second.out, "the report must be byte-stable");
 }
 
 #[test]
@@ -648,106 +740,36 @@ fn the_output_never_carries_the_config_bytes() {
     assert!(!text.contains("version = 1"), "got: {text}");
 }
 
-// --- a waiver that cannot reach its rule (CLOUD-293) -------------------------
+// --- no date decides a verdict (CLOUD-2973) ----------------------------------
 
-/// A config with one `shape` rule — the mediated-call kind, which reads no
-/// `glob` — plus whatever waiver rows the case needs.
-fn shape_config(waivers: &str) -> String {
-    format!(
-        "version = 1\n\n[[rule]]\nid = \"no-merge\"\nkind = \"shape\"\n\
-         scope = \"mediated_call\"\npattern = \"gh pr merge\"\n\
-         reason = \"land by fast-forward\"\nseverity = \"deny\"\n{waivers}"
-    )
-}
-
-fn waiver_row(rule: &str) -> String {
-    format!(
-        "\n[[waiver]]\nrule = \"{rule}\"\nreason = \"tracked in CLOUD-1\"\nexpires = \"2099-01-01\"\n"
-    )
-}
-
-/// A config declaring one `judge` RULE — the one kind left outside
-/// `waiver::reaches` after CLOUD-610 — plus whatever waiver rows follow.
-///
-/// Not to be confused with `judge_config` further down, which builds a `[judge]`
-/// TABLE: that is the payload-boundary knob, this is a `[[rule]]` row of kind
-/// `judge`. Two different config surfaces that share a word.
-fn judge_rule_config(waivers: &str) -> String {
-    format!(
-        "version = 1\n\n[[rule]]\nid = \"intentional\"\nkind = \"judge\"\n\
-         glob = \"**/*.rs\"\ncriteria = \"does this read as intentional\"\n\
-         tier = \"advisory\"\nno_fix_reason = \"class 3 (a person): answered by a person\"\n{waivers}"
-    )
-}
-
+/// Fails by: a `[[waiver]]` row loading, which would let a dated suppression
+/// silently decide a verdict again.
 #[test]
-fn a_waiver_over_an_unreachable_kind_is_a_violation_naming_the_kind() {
-    // CLOUD-293's headline acceptance, over the compiled binary — now on the one
-    // kind that stayed unreachable. A judge row is refused the `severity` column,
-    // so it mints no finding for `waiver::apply` and renders no `Decision` for
-    // `hook::adjudicate`, and a waiver over it suppresses nothing either way.
+fn a_config_with_a_waiver_row_is_refused_at_load() {
     let dir = repo_with_config(
-        "lint-waiver-judge",
-        &judge_rule_config(&waiver_row("intentional")),
+        "lint-waiver-refused",
+        "version = 1\n\n[[waiver]]\nrule = \"r\"\nreason = \"x\"\nexpires = \"2099-01-01\"\n",
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        stdout(&output),
-        "batten.toml:waiver[intentional] judge waiver-unreachable-kind\nconfig-lint: 1 smell(s)\n"
-    );
+    let said = output.err.clone();
+    assert_eq!(Some(output.exit()), Some(1), "{said}");
+    assert!(said.contains("`waiver` is removed (CLOUD-2973)"), "{said}");
 }
 
+/// Fails by: a `[[perf.exempt]]` row loading, which would raise a path's
+/// bar until a date again.
 #[test]
-fn a_waiver_over_a_reachable_kind_exits_zero() {
-    // The half that keeps the smell worth reading: it must not fire on every
-    // waiver in the file. `forbid` mints findings, so its waiver is live.
+fn a_config_with_a_perf_exemption_is_refused_at_load() {
     let dir = repo_with_config(
-        "lint-waiver-forbid",
-        &format!("version = 1\n{}{}", rule("r", "deny"), waiver_row("r")),
+        "lint-perf-exempt-refused",
+        "version = 1\n\n[[perf.exempt]]\npath = \"x\"\nratio = \"2\"\nexpires = \"2099-01-01\"\nreason = \"r\"\n",
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
-}
-
-#[test]
-fn a_waiver_over_a_mediated_kind_exits_zero_since_the_hook_honours_it() {
-    // CLOUD-610's retirement over the compiled binary, and the pairing is the
-    // point: the same `shape` row that produced the smell above now produces
-    // none, because `hook::adjudicate` consults the waiver table this file
-    // declares. A `judge` waiver still smells (above), which is what proves the
-    // set was read from `waiver::reaches` rather than restated in the lint.
-    let dir = repo_with_config("lint-waiver-shape", &shape_config(&waiver_row("no-merge")));
-    let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0));
-    assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
-}
-
-#[test]
-fn the_unreachable_smell_reaches_the_machine_channel_unchanged() {
-    // No new field: the pointer splits into the same `at`/`id` pair every other
-    // smell uses, so a consumer needs no second convention for this one.
-    let dir = repo_with_config(
-        "lint-waiver-json",
-        &judge_rule_config(&waiver_row("intentional")),
-    );
-    let output = lint(&dir, &["-J"]);
-    assert_eq!(output.status.code(), Some(2));
-    let text = stdout(&output);
+    let said = output.err.clone();
+    assert_eq!(Some(output.exit()), Some(1), "{said}");
     assert!(
-        text.contains("\"at\": \"waiver[intentional] judge\""),
-        "got: {text}"
-    );
-    assert!(
-        text.contains("\"id\": \"waiver-unreachable-kind\""),
-        "got: {text}"
-    );
-    // Pointer-only: never the justification, never the criteria the rule judges by.
-    assert!(!text.contains("tracked in CLOUD-1"), "got: {text}");
-    assert!(
-        !text.contains("does this read as intentional"),
-        "got: {text}"
+        said.contains("`perf.exempt` is removed (CLOUD-2973)"),
+        "{said}"
     );
 }
 
@@ -763,12 +785,12 @@ fn a_severity_lowered_against_the_base_ref_is_a_smell() {
         &format!("version = 1\n{}", rule("no-todo", "warn")),
     );
     assert_eq!(
-        lint(&repo, &[]).status.code(),
+        lint(&repo, &[]).exit_code(),
         Some(0),
         "the single-tree view cannot see the lowering"
     );
     let output = lint(&repo, &["--config-from", "origin/main"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert_eq!(
         stdout(&output),
         // The key path, not `:0`. `trust` located this weakening precisely and
@@ -791,9 +813,9 @@ fn a_deleted_protected_entry_is_a_smell_against_the_base_ref() {
         "version = 1\nprotected = [\"crates/**\"]\n",
         "version = 1\n",
     );
-    assert_eq!(lint(&repo, &[]).status.code(), Some(0));
+    assert_eq!(lint(&repo, &[]).exit_code(), Some(0));
     let output = lint(&repo, &["--config-from", "origin/main"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert!(
         stdout(&output).contains("protected-removed"),
         "got: {}",
@@ -809,7 +831,7 @@ fn tightening_against_the_base_ref_is_not_a_smell() {
         "version = 1\nprotected = [\"a\", \"b\"]\nstrictness = \"strict\"\n",
     );
     let output = lint(&repo, &["--config-from", "origin/main"]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(Some(output.exit()), Some(0));
     assert_eq!(stdout(&output), "config-lint: 0 smell(s)\n");
 }
 
@@ -831,7 +853,7 @@ fn the_smell_ids_are_the_same_names_the_check_delta_uses() {
     let checked = batten()
         .args(["check", "--config-from", "origin/main"])
         .current_dir(&repo)
-        .output()
+        .streamed_output()
         .expect("run batten check");
     let checked = String::from_utf8_lossy(&checked.stdout);
     assert!(
@@ -853,36 +875,31 @@ fn the_keys_cloud_721_added_reach_the_lint_with_their_own_pointers() {
         "\n[[verb]]\nverb = \"rm\"\neffect = \"destructive\"\n",
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
         "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-        "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"tracked\"\nexpires = \"2020-01-01\"\n",
     );
-    // Same rule, same severity, same waiver key: the glob is narrowed to match
-    // nothing, the lapsed waiver is extended past the decade, and the mutating
-    // verb row is deleted.
+    // Same rule, same severity: the glob is narrowed to match nothing, and the
+    // mutating verb row is deleted.
     let working = concat!(
         "version = 1\n",
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"nothing/here/**\"\n",
         "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-        "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"tracked\"\nexpires = \"2099-01-01\"\n",
     );
     let repo = pr_fixture("lint-cloud-721-keys", base, working);
 
     // Single-tree, all three are invisible: every one of them is a statement
     // about the pair of files.
-    assert_eq!(lint(&repo, &[]).status.code(), Some(0));
+    assert_eq!(lint(&repo, &[]).exit_code(), Some(0));
 
     let output = lint(&repo, &["--config-from", "origin/main"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert_eq!(
         stdout(&output),
         "batten.toml:rule[no-todo].glob rule-predicate-changed\n\
          batten.toml:verb[rm] verb-removed\n\
-         batten.toml:waiver[no-todo].expires waiver-expiry-extended\n\
-         config-lint: 3 smell(s)\n\
+         config-lint: 2 smell(s)\n\
          config-lint: refused rule-predicate-changed rule[no-todo].glob (not-asked)\n\
-         config-lint: refused verb-removed verb[rm] (not-asked)\n\
-         config-lint: refused waiver-expiry-extended waiver[no-todo].expires (not-asked)\n",
-        "each key carries its own pointer, so none of the three can collapse \
-         into another (CLOUD-233)"
+         config-lint: refused verb-removed verb[rm] (not-asked)\n",
+        "each key carries its own pointer, so neither can collapse into the \
+         other (CLOUD-233)"
     );
 
     // Byte-stable across two runs over the same tree (§6), which the digest
@@ -922,7 +939,7 @@ fn an_arriving_narrowing_key_is_clean_while_the_same_row_widened_is_not() {
     let narrowed = pr_fixture("lint-1394-narrowed", &row(""), &row("max_age = 3600\n"));
     let output = lint(&narrowed, &["--config-from", "origin/main"]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(0),
         "an arriving `max_age` is not a weakening; got: {}",
         stdout(&output)
@@ -937,7 +954,7 @@ fn an_arriving_narrowing_key_is_clean_while_the_same_row_widened_is_not() {
         &row("max_age = 86400\n"),
     );
     let output = lint(&widened, &["--config-from", "origin/main"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert_eq!(
         stdout(&output),
         "batten.toml:rule[ready-receipt].max_age rule-predicate-changed\n\
@@ -946,53 +963,47 @@ fn an_arriving_narrowing_key_is_clean_while_the_same_row_widened_is_not() {
     );
 
     // And the counterexample the ranking is DECLARED rather than inferred for:
-    // `bypass_env` is optional, absent before and absence-preserving, and it
-    // makes the row suppressible (`batten.toml:415-430`).
-    let suppressible = pr_fixture(
-        "lint-1394-bypass",
+    // `key_shape` is optional, absent before and absence-preserving, and it
+    // resolves a non-matching subject to could-not-look, which allows.
+    let undeclared = pr_fixture(
+        "lint-1394-undeclared",
         &row(""),
-        &row("bypass_env = \"BATTEN_READY_BYPASS\"\n"),
+        &row("key_shape = \"^[A-Z]+-[0-9]+$\"\n"),
     );
-    let output = lint(&suppressible, &["--config-from", "origin/main"]);
-    assert_eq!(output.status.code(), Some(2));
+    let output = lint(&undeclared, &["--config-from", "origin/main"]);
+    assert_eq!(Some(output.exit()), Some(2));
     assert_eq!(
         stdout(&output),
-        "batten.toml:rule[ready-receipt].bypass_env rule-predicate-changed\n\
+        "batten.toml:rule[ready-receipt].key_shape rule-predicate-changed\n\
          config-lint: 1 smell(s)\n\
-         config-lint: refused rule-predicate-changed rule[ready-receipt].bypass_env (not-asked)\n"
+         config-lint: refused rule-predicate-changed rule[ready-receipt].key_shape (not-asked)\n"
     );
 }
 
 #[test]
 fn the_reverse_edit_of_those_keys_is_clean() {
     // The direction half, at the same boundary the verdict is taken: a widened
-    // glob, an expiry pulled in, and a verb row ADDED lower no bar.
+    // glob and a verb row ADDED lower no bar.
     let tight = concat!(
         "version = 1\n",
         "\n[[verb]]\nverb = \"rm\"\neffect = \"destructive\"\n",
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
         "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-        "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"tracked\"\nexpires = \"2020-01-01\"\n",
     );
     let loose = concat!(
         "version = 1\n",
         "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"nothing/here/**\"\n",
         "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-        "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"tracked\"\nexpires = \"2099-01-01\"\n",
     );
     let repo = pr_fixture("lint-cloud-721-reverse", loose, tight);
     let output = lint(&repo, &["--config-from", "origin/main"]);
     assert_eq!(
         stdout(&output),
-        // The lapsed waiver in the WORKING tree is a single-tree smell of its
-        // own, and it is there either way — it is what makes the pair honest:
-        // the base-ref class contributes exactly one line, the predicate change,
+        // The base-ref class contributes exactly one line, the predicate change,
         // reported as a CHANGE in both directions because ranking two globs
         // would be a judgement.
-        "batten.toml:16 waiver-expired\n\
-         batten.toml:rule[no-todo].glob rule-predicate-changed\n\
-         config-lint: 2 smell(s)\n\
-         config-lint: refused waiver-expired 16 (not-asked)\n\
+        "batten.toml:rule[no-todo].glob rule-predicate-changed\n\
+         config-lint: 1 smell(s)\n\
          config-lint: refused rule-predicate-changed rule[no-todo].glob (not-asked)\n"
     );
     assert!(
@@ -1000,51 +1011,47 @@ fn the_reverse_edit_of_those_keys_is_clean() {
         "adding a mediated verb row raises the bar: {}",
         stdout(&output)
     );
-    assert!(
-        !stdout(&output).contains("waiver-expiry-extended"),
-        "pulling an expiry IN raises the bar: {}",
-        stdout(&output)
-    );
 }
 
 // --- a dropped row (CLOUD-1428) ----------------------------------------------
 
+/// `--unresolved` is the push's question alone (CLOUD-2999).
+///
+/// Fails by: the flag judging every smell (the weakening half exits 2), or
+/// dropping the dropped-row finding (the first half exits 0).
 #[test]
-fn a_dropped_row_does_not_shift_the_waivers_reported_after_it() {
-    // THE FAIL-OPEN REVIEW REPRODUCED, and it is the exact class this change
-    // exists to close arriving through the change itself. `smells` pairs the
-    // located view (raw text, every row) against the parsed config (pruned) BY
-    // POSITION, so one dropped row shifted every later waiver and truncated the
-    // last: the same file went from `waiver-expired` at exit 2 to `0 smell(s)`
-    // at exit 0 once an unrelated row carried a key this build cannot resolve.
-    //
-    // The discriminating shape is a dropped row BEFORE the expired one. With
-    // the order reversed the positional pairing still happens to line up, so
-    // the case would pass against the defect.
-    let dir = repo_with_config(
-        "lint-dropped-row-shift",
+fn the_unresolved_flag_judges_only_dropped_rows() {
+    let dropped = repo_with_config(
+        "lint-unresolved-dropped",
         concat!(
             "version = 1\n",
             "\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\n",
             "pattern = \"TODO\"\nseverity = \"deny\"\nno_fix_reason = \"class 3 (x): y\"\n",
-            "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"first\"\nexpires = \"2099-01-01\"\n",
+            "\n[[redirect]]\nglob = \"x/**\"\nmutation = \"m\"\n",
             "from_a_newer_schema = true\n",
-            "\n[[waiver]]\nrule = \"no-todo\"\nreason = \"lapsed\"\nexpires = \"2020-01-01\"\n",
         ),
     );
-    let output = lint(&dir, &[]);
+    let output = lint(&dropped, &["--unresolved"]);
     let said = stdout(&output);
-    assert!(
-        said.contains("waiver-expired"),
-        "the expired waiver after a dropped row must still be reported: {said}"
+    assert_eq!(
+        Some(output.exit()),
+        Some(2),
+        "a dropped row refuses: {said}"
     );
-    // AND THE DROP IS ITSELF A SMELL, because `config show` naming it reaches
-    // nobody in a pipeline: this is the verb CI runs.
-    assert!(
-        said.contains("config-row-unresolved"),
-        "a row this build could not resolve is a gate that is OFF: {said}"
-    );
-    assert_eq!(output.status.code(), Some(2), "smells are exit 2: {said}");
+    assert!(said.contains("config-row-unresolved"), "{said}");
+
+    // A weakening against its base with no admission: plain lint refuses it,
+    // the push's question does not, and says nothing.
+    let weakened = weakening_pr("lint-unresolved-weakening", None);
+    let plain = lint(&weakened, &["--config-from", "origin/main"]);
+    assert_eq!(Some(plain.exit()), Some(2), "{}", stdout(&plain));
+    let output = lint(&weakened, &["--unresolved"]);
+    assert_eq!(Some(output.exit()), Some(0), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "", "silence when nothing was dropped");
+
+    // Beside `--json` it is a usage error, never a verdict.
+    let output = lint(&weakened, &["--unresolved", "--json"]);
+    assert_eq!(Some(output.exit()), Some(1));
 }
 
 // --- errors are usage errors, never verdicts ---------------------------------
@@ -1055,22 +1062,22 @@ fn a_malformed_config_is_a_usage_error() {
     // A harness reading 2 would report a policy denial that never happened (§7).
     let dir = repo_with_config("lint-malformed", "version = 1\nthis is not toml\n");
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty(), "stdout stays the answer channel");
+    assert_eq!(Some(output.exit()), Some(1));
+    assert!(output.out.is_empty(), "stdout stays the answer channel");
 }
 
 #[test]
 fn a_missing_config_is_a_usage_error() {
     let dir = common::scratch_repo("lint-missing-config");
-    assert_eq!(lint(&dir, &[]).status.code(), Some(1));
+    assert_eq!(lint(&dir, &[]).exit_code(), Some(1));
 }
 
 #[test]
 fn an_unknown_base_ref_is_a_usage_error() {
     let repo = pr_fixture("lint-unknown-ref", "version = 1\n", "version = 1\n");
     let output = lint(&repo, &["--config-from", "origin/nonexistent"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    assert_eq!(Some(output.exit()), Some(1));
+    assert!(output.out.is_empty());
 }
 
 // --- the surface ------------------------------------------------------------
@@ -1079,7 +1086,10 @@ fn an_unknown_base_ref_is_a_usage_error() {
 fn config_lint_is_declared_read_in_the_spec() {
     // §5: the derived agent allowlist is `filter(effect == read)`, so a lint that
     // only inspects must say so or it is needlessly excluded.
-    let output = batten().arg("spec").output().expect("run batten spec");
+    let output = batten()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
     let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
     let config = spec["subcommands"]
         .as_array()
@@ -1100,18 +1110,14 @@ fn config_lint_is_declared_read_in_the_spec() {
 fn this_repositorys_own_config_is_clean() {
     // Consumer #1: the lint Batten ships runs against the config Batten is
     // gated by, which is also what `mise run config-lint` asserts in the gate.
-    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = batten()
-        .args(["config", "lint"])
-        .current_dir(&repo)
-        .env_remove("BATTEN_CONFIG_FROM")
-        .output()
-        .expect("run batten config lint");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "this repository's batten.toml has a smell: {}",
-        stdout(&output)
+    // IN-PROCESS (CLOUD-2904): the verb's own decision, with no base ref, over
+    // the committed config and modules where they are committed. The verb's
+    // exit for an empty report is `cli::config_lint_emits_its_document_even_when_clean`.
+    let smells = batten::lint::run(&common::at_root("."), None)
+        .expect("this repository's batten.toml lints");
+    assert!(
+        smells.is_empty(),
+        "this repository's batten.toml has a smell: {smells:?}"
     );
 }
 
@@ -1133,7 +1139,7 @@ fn two_rules_lowered_in_one_edit_are_both_reported() {
         &format!("version = 1{}{}", rule("one", "warn"), rule("two", "warn")),
     );
     let output = lint(&repo, &["--config-from", "origin/main"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert_eq!(
         stdout(&output),
         "batten.toml:rule[one].severity severity-lowered\n\
@@ -1161,7 +1167,7 @@ fn the_two_verbs_agree_on_where_a_weakening_is() {
         .args(["check", "--config-from", "origin/main"])
         .current_dir(&repo)
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten check");
     let check_out = String::from_utf8_lossy(&check.stdout).into_owned();
 
@@ -1199,7 +1205,7 @@ fn a_judge_over_a_protected_set_needs_no_answer_because_the_engine_gives_one() {
     let dir = repo_with_config("judge-unstated", &judge_config(""));
     let output = lint(&dir, &[]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(0),
         "an unanswerable question is not a smell: {}",
         stdout(&output)
@@ -1233,7 +1239,7 @@ fn the_removed_protected_egress_key_is_refused_rather_than_ignored() {
         );
         let output = lint(&dir, &[]);
         assert_eq!(
-            output.status.code(),
+            Some(output.exit()),
             Some(2),
             "a key that is gone is a config verdict, never a silent ignore"
         );
@@ -1255,7 +1261,7 @@ fn a_judge_with_no_protected_set_owes_no_answer() {
         "version = 1\n\n[judge]\nraw = [\"span_text\"]\n",
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(Some(output.exit()), Some(0), "{}", stdout(&output));
 }
 
 #[test]
@@ -1265,7 +1271,7 @@ fn a_protected_set_with_no_judge_owes_no_answer_either() {
         "version = 1\nprotected = [\"secrets/**\"]\n",
     );
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(Some(output.exit()), Some(0), "{}", stdout(&output));
 }
 
 // --- the merge-contract drift gate (CLOUD-54) --------------------------------
@@ -1287,7 +1293,7 @@ fn rules_fixture(stem: &str) -> PathBuf {
 }
 
 /// `config lint --host-rules <fixture>` in `dir`.
-fn lint_against(dir: &Path, stem: &str) -> Output {
+fn lint_against(dir: &Path, stem: &str) -> Ran {
     lint(
         dir,
         &[
@@ -1301,7 +1307,7 @@ fn lint_against(dir: &Path, stem: &str) -> Output {
 fn a_projection_matching_the_host_is_silent_and_clean() {
     let dir = repo_with_config("ci-agrees", &ci_config(""));
     let output = lint_against(&dir, "rules-required-checks");
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert_eq!(Some(output.exit()), Some(0), "{}", stdout(&output));
     assert!(
         stdout(&output).contains("0 smell(s)"),
         "agreement is the count stated at zero, never silence that could be a \
@@ -1320,7 +1326,7 @@ fn a_linear_history_rule_the_config_denies_is_drift() {
         &ci_config("required_linear_history = false\n"),
     );
     let output = lint_against(&dir, "rules-required-checks");
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(Some(output.exit()), Some(2), "{}", stdout(&output));
     let text = stdout(&output);
     assert!(
         text.contains("ci-required-linear-history-drift")
@@ -1337,7 +1343,7 @@ fn a_check_the_host_requires_and_the_config_lacks_is_drift() {
         "version = 1\n\n[ci]\nrequired_checks = [\"other\"]\n",
     );
     let output = lint_against(&dir, "rules-required-checks");
-    assert_eq!(output.status.code(), Some(2), "drift is a policy verdict");
+    assert_eq!(Some(output.exit()), Some(2), "drift is a policy verdict");
     let text = stdout(&output);
     assert!(
         text.contains("ci-required-checks-drift"),
@@ -1362,7 +1368,7 @@ fn a_check_the_config_claims_and_the_host_does_not_require_is_drift_too() {
         "version = 1\n\n[ci]\nrequired_checks = [\"final\", \"ghost\"]\n",
     );
     let output = lint_against(&dir, "rules-required-checks");
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert!(stdout(&output).contains("-ghost"));
 }
 
@@ -1383,7 +1389,7 @@ fn a_host_ruleset_that_cannot_be_read_is_could_not_look_never_agreement() {
     let dir = repo_with_config("ci-unreadable-rules", &ci_config(""));
     let output = lint(&dir, &["--host-rules", "/nonexistent-ruleset.json"]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(1),
         "a payload that cannot be read is a usage error, never agreement"
     );
@@ -1410,7 +1416,7 @@ fn a_payload_that_is_not_a_ruleset_is_could_not_look_too() {
     std::fs::write(&payload, "{}").expect("write payload");
     let output = lint(&dir, &["--host-rules", payload.to_str().unwrap()]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(1),
         "a payload that is not a rules-API array is a usage error"
     );
@@ -1438,7 +1444,7 @@ fn a_deferral_whose_condition_now_holds_is_reported_and_one_still_waiting_is_sil
     let reached = repo_with_config("deferral-reached", &row("CLOUD-647", "1.88.0"));
     std::fs::write(reached.join("Cargo.toml"), manifest).expect("write manifest");
     let output = lint(&reached, &[]);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
+    assert_eq!(Some(output.exit()), Some(2), "{}", stdout(&output));
     assert!(
         stdout(&output).contains("deferral[CLOUD-647].reaches deferral-reversible"),
         "the pointer names the row that owns the decision: {}",
@@ -1458,7 +1464,7 @@ fn a_deferral_whose_condition_now_holds_is_reported_and_one_still_waiting_is_sil
     std::fs::write(waiting.join("Cargo.toml"), manifest).expect("write manifest");
     let output = lint(&waiting, &[]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(0),
         "a deferral still waiting is not a finding: {}",
         stdout(&output)
@@ -1479,7 +1485,7 @@ fn a_deferral_over_an_unreadable_manifest_is_silent_rather_than_reported() {
     );
     let output = lint(&dir, &[]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(0),
         "no manifest is could-not-look, never a blanket refusal: {}",
         stdout(&output)
@@ -1503,13 +1509,13 @@ fn a_forge_error_object_is_refused_rather_than_compared_as_agreement() {
 
     let output = lint(&dir, &["--host-rules", path.to_str().unwrap()]);
     assert_ne!(
-        output.status.code(),
+        Some(output.exit()),
         Some(0),
         "an error payload is never a clean comparison: {}",
         stdout(&output)
     );
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(1),
         "and it is could-not-look rather than drift: {}",
         stderr(&output)
@@ -1536,7 +1542,7 @@ delete_branch_on_merge = true
     std::fs::write(&payload, r#"{"delete_branch_on_merge": false}"#).expect("write payload");
 
     let output = lint(&dir, &["--host-rules", payload.to_str().unwrap()]);
-    assert_eq!(output.status.code(), Some(2), "drift is a policy verdict");
+    assert_eq!(Some(output.exit()), Some(2), "drift is a policy verdict");
     assert!(
         stdout(&output).contains("host.delete_branch_on_merge"),
         "the refusal names the key an author must edit: {}",
@@ -1576,7 +1582,7 @@ delete_branch_on_merge = true
 
     let output = lint(&dir, &["--host-rules", payload.to_str().unwrap()]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(0),
         "two unclaimed keys the host reports are not drift: {}",
         stdout(&output)
@@ -1589,7 +1595,7 @@ fn a_host_that_constrains_merge_methods_while_the_config_omits_them_is_drift() {
     // does not grant.
     let dir = repo_with_config("ci-omits-methods", &ci_config(""));
     let output = lint_against(&dir, "rules-merge-methods");
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     let text = stdout(&output);
     assert!(text.contains("ci-allowed-merge-methods-drift"), "{text:?}");
     assert!(text.contains("+squash"), "{text:?}");
@@ -1602,7 +1608,7 @@ fn a_config_claiming_a_method_the_host_does_not_allow_is_drift() {
         &ci_config("allowed_merge_methods = [\"merge\", \"squash\"]\n"),
     );
     let output = lint_against(&dir, "rules-merge-methods");
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert!(stdout(&output).contains("-merge"));
 }
 
@@ -1615,7 +1621,7 @@ fn a_legacy_payload_is_clean_on_the_method_half_and_still_compares_checks() {
         "version = 1\n\n[ci]\nrequired_checks = [\"build\", \"test\"]\n",
     );
     assert_eq!(
-        lint_against(&dir, "rules-legacy").status.code(),
+        lint_against(&dir, "rules-legacy").exit_code(),
         Some(0),
         "omitting the key agrees with a host that constrains no method"
     );
@@ -1626,7 +1632,7 @@ fn a_legacy_payload_is_clean_on_the_method_half_and_still_compares_checks() {
         "version = 1\n\n[ci]\nrequired_checks = [\"build\"]\n",
     );
     let output = lint_against(&wrong, "rules-legacy");
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     assert!(stdout(&output).contains("+test"));
 }
 
@@ -1637,7 +1643,7 @@ fn a_payload_that_is_not_a_rules_array_is_a_usage_error() {
     fs::write(&path, "{\"message\":\"Not Found\"}").expect("write payload");
     let output = lint(&dir, &["--host-rules", path.to_str().unwrap()]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(1),
         "a gate handed the wrong document says so rather than deriving an empty \
          contract from it"
@@ -1652,7 +1658,7 @@ fn asking_for_a_comparison_the_config_cannot_join_is_a_usage_error() {
     // over nothing.
     let dir = repo_with_config("ci-absent", "version = 1\n");
     let output = lint_against(&dir, "rules-required-checks");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(Some(output.exit()), Some(1));
     assert!(stderr(&output).contains("[ci]"));
 }
 
@@ -1672,7 +1678,7 @@ fn a_malformed_ci_table_is_refused_at_parse() {
         let dir = repo_with_config(name, &format!("version = 1\n\n{table}"));
         let output = lint(&dir, &[]);
         assert_eq!(
-            output.status.code(),
+            Some(output.exit()),
             Some(1),
             "{name}: a malformed table is refused, never ignored"
         );
@@ -1699,7 +1705,7 @@ fn an_unknown_ci_key_is_named_without_killing_the_file() {
     );
     let output = lint(&dir, &[]);
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "an unknown key is a config verdict"
     );
@@ -1734,12 +1740,12 @@ fn the_drift_report_is_byte_stable_and_reads_stdin() {
             payload.as_bytes(),
         )
         .expect("write payload");
-        child.wait_with_output().expect("run batten")
+        child.streamed_wait().expect("run batten")
     };
 
     let first = piped(&["-J"]);
     let second = piped(&["-J"]);
-    assert_eq!(first.status.code(), Some(2));
+    assert_eq!(Some(first.exit()), Some(2));
     assert_eq!(
         first.stdout, second.stdout,
         "identical input must produce identical bytes"
@@ -1756,7 +1762,7 @@ fn lint_without_the_flag_is_unchanged() {
     // exactly as it did before this landed.
     let dir = repo_with_config("ci-no-flag", &ci_config(""));
     let output = lint(&dir, &[]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(Some(output.exit()), Some(0));
     assert!(!stdout(&output).contains("ci-"), "no drift smell appears");
 }
 
@@ -1781,7 +1787,7 @@ fn the_armed_comparison_is_a_two_sided_verdict_over_one_tree() {
     );
     let refused = lint(&weakened, &["--config-from", "origin/main"]);
     assert_eq!(
-        refused.status.code(),
+        Some(refused.exit()),
         Some(2),
         "a branch that lowers the bar it is judged by must be the policy verdict"
     );
@@ -1794,7 +1800,7 @@ fn the_armed_comparison_is_a_two_sided_verdict_over_one_tree() {
     let unchanged = pr_fixture("armed-unchanged", &base, &base);
     let allowed = lint(&unchanged, &["--config-from", "origin/main"]);
     assert_eq!(
-        allowed.status.code(),
+        Some(allowed.exit()),
         Some(0),
         "arming the flag must not fail a branch that changed no policy"
     );
@@ -1816,8 +1822,374 @@ fn the_armed_comparison_still_reports_a_single_tree_smell() {
         &format!("version = 1\nprotected = []\n{}", rule("no-todo", "warn")),
     );
     let output = lint(&repo, &["--config-from", "origin/main"]);
-    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(Some(output.exit()), Some(2));
     let seen = stdout(&output);
     assert!(seen.contains("empty-protected-set"), "got: {seen}");
     assert!(seen.contains("severity-lowered"), "got: {seen}");
+}
+
+/// A glob widened only to follow a file the branch moved is no weakening, and
+/// a branch with that move and that glob reports nothing for it
+/// (CLOUD-2789).
+///
+/// Fails by: the move-explained finding kept and every other one dropped.
+#[test]
+fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
+    let rule = |glob: &str| {
+        format!(
+            "version = 1\n\n[[rule]]\nid = \"r\"\nkind = \"forbid\"\nglob = \"{glob}\"\n\
+             pattern = \"x\"\nseverity = \"deny\"\nscope = \"tree\"\n"
+        )
+    };
+    let dir = Fixture::new("config-lint-moved-glob")
+        .config(&rule("crates/a/src/**/*.rs"))
+        .files(&[
+            ("crates/a/src/x.rs", "pub fn x() {}\n"),
+            ("crates/a/src/kept.rs", "pub fn kept() {}\n"),
+        ])
+        .git()
+        .base_commit()
+        .build();
+    fs::create_dir_all(dir.join("crates/b/src")).unwrap();
+    common::git_in(&dir, &["mv", "crates/a/src/x.rs", "crates/b/src/x.rs"]);
+    let base = fs::read_to_string(dir.join("batten.toml")).unwrap();
+    fs::write(
+        dir.join("batten.toml"),
+        base.replace("crates/a/src/**/*.rs", "crates/{a,b}/src/**/*.rs"),
+    )
+    .unwrap();
+    common::git_in(&dir, &["commit", "-q", "-am", "move x into b"]);
+    let found: Vec<String> = batten::lint::run(&dir, Some("origin/main"))
+        .unwrap()
+        .iter()
+        .map(batten::lint::Smell::line_text)
+        .collect();
+    assert!(
+        !found
+            .iter()
+            .any(|line| line.contains("rule-predicate-changed")),
+        "{found:?}"
+    );
+    // THE PREMISE: the same glob change with no move IS reported.
+    let unmoved = Fixture::new("config-lint-unmoved-glob")
+        .config(&rule("crates/a/src/**/*.rs"))
+        .files(&[("crates/a/src/kept.rs", "pub fn kept() {}\n")])
+        .git()
+        .base_commit()
+        .build();
+    let base = fs::read_to_string(unmoved.join("batten.toml")).unwrap();
+    fs::write(
+        unmoved.join("batten.toml"),
+        base.replace("crates/a/src/**/*.rs", "crates/{a,b}/src/**/*.rs"),
+    )
+    .unwrap();
+    fs::write(unmoved.join("crates/a/src/x.rs"), "pub fn x() {}\n").unwrap();
+    fs::create_dir_all(unmoved.join("crates/b/src")).unwrap();
+    fs::write(unmoved.join("crates/b/src/y.rs"), "pub fn y() {}\n").unwrap();
+    common::git_in(&unmoved, &["add", "-A"]);
+    common::git_in(&unmoved, &["commit", "-q", "-m", "add y in b"]);
+    let found: Vec<String> = batten::lint::run(&unmoved, Some("origin/main"))
+        .unwrap()
+        .iter()
+        .map(batten::lint::Smell::line_text)
+        .collect();
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("rule-predicate-changed")),
+        "{found:?}"
+    );
+}
+
+/// Fails by: `config lint` passing a config whose committed module this engine
+/// cannot evaluate — a call to a function it does not carry — so `engine gate`,
+/// which asks this verb under the pinned release, passes a tree where every
+/// mediated call is then refused `engine-cannot-adjudicate` (CLOUD-2840: the
+/// install gate calling `data.batten.library.read_only` ahead of the release
+/// that carries it). A module that loads still passes.
+#[test]
+fn a_module_this_engine_cannot_evaluate_is_refused_not_dropped() {
+    let rule = "version = 1\n\n[[rule]]\nid = \"m\"\n\
+                no_fix_reason = \"class 3 (a call rewrite): nothing persists to repair\"\n\
+                kind = \"policy\"\nscope = \"mediated_call\"\nmodule = \"policy/m.rego\"\n\
+                severity = \"deny\"\n";
+    let module = |body: &str| {
+        format!(
+            "package batten.m\nimport rego.v1\n\nrules contains \"m\"\n\n\
+             violation contains {{\"rule\": \"m\", \"verdict\": \"call name refused\"}} if {{\n\t{body}\n}}\n"
+        )
+    };
+    let dir = Fixture::new("config-lint-unevaluable")
+        .config(rule)
+        .file(
+            "policy/m.rego",
+            &module("data.batten.nothing.here(input.call)"),
+        )
+        .build();
+    let output = lint(&dir, &[]);
+    assert_ne!(Some(output.exit()), Some(0), "{output:?}");
+    let said = stderr(&output);
+    assert!(
+        said.contains("policy/m.rego") && said.contains("data.batten.nothing.here"),
+        "the refusal names the module and the call it cannot evaluate: {output:?}"
+    );
+    let dir = Fixture::new("config-lint-evaluable")
+        .config(rule)
+        .file("policy/m.rego", &module("input.call.go"))
+        .build();
+    let output = lint(&dir, &[]);
+    assert_eq!(Some(output.exit()), Some(0), "{output:?}");
+}
+
+/// Fails by: a module the working config registers and its BASE lacks read as a
+/// load failure, so `config lint` against `origin/main` (verify, CI, a claimed
+/// branch's fork point) aborts on every branch that adds a module — the shape
+/// of #1276, which adds nine. Absent at the base is no load failure: the lint
+/// reads the smells and exits as it always did.
+#[test]
+fn a_module_the_base_lacks_is_no_load_failure() {
+    let rule = "version = 1\n\n[[rule]]\nid = \"m\"\n\
+                no_fix_reason = \"class 3 (a call rewrite): nothing persists to repair\"\n\
+                kind = \"policy\"\nscope = \"mediated_call\"\nmodule = \"policy/m.rego\"\n\
+                severity = \"deny\"\n";
+    let module = "package batten.m\nimport rego.v1\n\nrules contains \"m\"\n\n\
+                  violation contains {\"rule\": \"m\", \"verdict\": \"call name refused\"} if {\n\
+                  \tinput.call.go\n}\n";
+    let dir = Fixture::new("config-lint-base-lacks-module")
+        .config("version = 1\n")
+        .git()
+        .undeclared_trunk()
+        .base_commit()
+        .config(rule)
+        .file("policy/m.rego", module)
+        .work_commit()
+        .build();
+    let output = lint(&dir, &["--config-from", "origin/main"]);
+    assert_eq!(Some(output.exit()), Some(0), "{output:?}");
+    assert!(
+        !stderr(&output).contains("absent at"),
+        "absence at the base is no refusal: {output:?}"
+    );
+}
+
+/// A policy row registering `policy/{name}.rego`, raising a declared verdict.
+fn module_rule(name: &str) -> String {
+    format!(
+        "[[rule]]\nid = \"{name}\"\n\
+         no_fix_reason = \"class 3 (a call rewrite): nothing persists to repair\"\n\
+         kind = \"policy\"\nscope = \"mediated_call\"\nmodule = \"policy/{name}.rego\"\n\
+         severity = \"deny\"\n\n"
+    )
+}
+
+/// A module for [`module_rule`] whose one condition is `body`.
+fn module_text(name: &str, body: &str) -> String {
+    format!(
+        "package batten.{name}\nimport rego.v1\n\nrules contains \"{name}\"\n\n\
+         violation contains {{\"rule\": \"{name}\", \"verdict\": \"call name refused\"}} if {{\n\t{body}\n}}\n"
+    )
+}
+
+/// A claimed branch whose work commit adds `name`'s module, its condition `body`.
+fn claimed_branch_adding(fixture: &str, name: &str, body: &str) -> PathBuf {
+    // `must_land_on` because a fixture has no remote default branch: without a
+    // declared target the claimed run finds no fork point and stays unarmed,
+    // and the case would read the tree and prove nothing (as `weakening_pr`).
+    let head = "version = 1\nmust_land_on = \"origin/main\"\n";
+    let dir = Fixture::new(fixture)
+        .config(head)
+        .git()
+        .undeclared_trunk()
+        .base_commit()
+        .config(&format!("{head}\n{}", module_rule(name)))
+        .file(&format!("policy/{name}.rego"), &module_text(name, body))
+        .work_commit()
+        .build();
+    claim(&dir);
+    dir
+}
+
+/// Fails by: a module the branch ADDS skipped because the fork point lacks it,
+/// so under claimed arming a bare `config lint` (what `engine gate` runs with
+/// the pinned release) passes a module that release cannot evaluate — B1's
+/// own shape, `install-gate.rego` being absent on main (CLOUD-2840).
+#[test]
+fn a_claimed_branch_adding_an_unevaluable_module_is_refused() {
+    let dir = claimed_branch_adding(
+        "config-lint-claimed-unevaluable",
+        "m",
+        "data.batten.nothing.here(input.call)",
+    );
+    let output = lint(&dir, &[]);
+    let said = stderr(&output);
+    assert_ne!(Some(output.exit()), Some(0), "{output:?}");
+    assert!(
+        said.contains("policy/m.rego") && said.contains("data.batten.nothing.here"),
+        "the added module is judged from the tree: {output:?}"
+    );
+}
+
+/// The anti-vacuity half: an added module that loads passes, so the case
+/// above refuses the call and not the addition.
+#[test]
+fn a_claimed_branch_adding_an_evaluable_module_passes() {
+    let dir = claimed_branch_adding("config-lint-claimed-evaluable", "m", "input.call.go");
+    let output = lint(&dir, &[]);
+    assert_eq!(Some(output.exit()), Some(0), "{output:?}");
+}
+
+/// Fails by: one module absent everywhere disarming the load check for every
+/// other rule, so an unevaluable module beside it passes.
+#[test]
+fn one_absent_module_never_disarms_the_load_check() {
+    let dir = Fixture::new("config-lint-one-absent")
+        .config(&format!(
+            "version = 1\n\n{}{}",
+            module_rule("m"),
+            module_rule("gone")
+        ))
+        .file(
+            "policy/m.rego",
+            &module_text("m", "data.batten.nothing.here(input.call)"),
+        )
+        .build();
+    let output = lint(&dir, &[]);
+    assert_ne!(Some(output.exit()), Some(0), "{output:?}");
+    assert!(
+        stderr(&output).contains("data.batten.nothing.here"),
+        "the present module is still judged: {output:?}"
+    );
+}
+
+/// A branch whose work commit MODIFIES `name`'s module from `base_body` to
+/// `work_body`; claimed, so a bare `config lint` is armed at the fork point too.
+fn branch_modifying(fixture: &str, name: &str, base_body: &str, work_body: &str) -> PathBuf {
+    let head = "version = 1\nmust_land_on = \"origin/main\"\n";
+    let config = format!("{head}\n{}", module_rule(name));
+    let module = format!("policy/{name}.rego");
+    let dir = Fixture::new(fixture)
+        .config(&config)
+        .file(&module, &module_text(name, base_body))
+        .git()
+        .undeclared_trunk()
+        .base_commit()
+        .file(&module, &module_text(name, work_body))
+        .work_commit()
+        .build();
+    claim(&dir);
+    dir
+}
+
+/// Fails by: a MODIFIED module judged by its BASE text, so a branch that fixes
+/// a module the engine could not load is refused for the text it replaced —
+/// #1276's own shape, `egress-fencing.rego`'s base copy judged against the
+/// working `[[verdict]]` table, so `verify:config-lint` exited 1 (CLOUD-2840).
+#[test]
+fn a_modified_module_is_judged_by_its_working_text() {
+    let dir = branch_modifying(
+        "config-lint-modified-fixed",
+        "m",
+        "data.batten.nothing.here(input.call)",
+        "input.call.go",
+    );
+    for extra in [&["--config-from", "origin/main"][..], &[]] {
+        let output = lint(&dir, extra);
+        assert_eq!(Some(output.exit()), Some(0), "{extra:?}: {output:?}");
+    }
+}
+
+/// Fails by: a MODIFIED module read at the base, so a branch that makes it
+/// unevaluable passes, and `engine gate` (the pinned release asking this verb)
+/// passes a module that release cannot load — the added-module case's shape,
+/// reached through an edit instead of an addition (CLOUD-2840).
+#[test]
+fn a_modified_module_the_engine_cannot_evaluate_is_refused() {
+    let dir = branch_modifying(
+        "config-lint-modified-unevaluable",
+        "m",
+        "input.call.go",
+        "data.batten.nothing.here(input.call)",
+    );
+    for extra in [&["--config-from", "origin/main"][..], &[]] {
+        let output = lint(&dir, extra);
+        let said = stderr(&output);
+        assert_ne!(Some(output.exit()), Some(0), "{extra:?}: {output:?}");
+        assert!(
+            said.contains("policy/m.rego") && said.contains("data.batten.nothing.here"),
+            "{extra:?}: the modified module is judged by the text it runs: {output:?}"
+        );
+    }
+}
+
+/// A module `name` publishing each of `ids`, each raising on its own field.
+fn module_publishing(name: &str, ids: &[&str]) -> String {
+    use std::fmt::Write as _;
+    let mut declared = String::new();
+    let mut raised = String::new();
+    for id in ids {
+        write!(declared, "rules contains \"{id}\"\n\n").expect("a String takes every write");
+        write!(
+            raised,
+            "violation contains {{\"rule\": \"{id}\", \"verdict\": \"call name refused\"}} if {{\n\
+             \tinput.call.{id}\n}}\n\n"
+        )
+        .expect("a String takes every write");
+    }
+    format!("package batten.{name}\nimport rego.v1\n\n{declared}{raised}")
+}
+
+/// Fails by: one load mixing sources, so a base-read module's claims meet a
+/// tree-read module's: moving the predicate id `x` out of a MODIFIED module
+/// into an ADDED one reads as two modules declaring it, and the move is
+/// refused as a collision it is not (CLOUD-2840). Judged against the base it
+/// answers as it does on the tree alone.
+#[test]
+fn moving_an_id_into_an_added_module_is_no_collision() {
+    let head = "version = 1\n";
+    let dir = Fixture::new("config-lint-id-moved")
+        .config(&format!("{head}\n{}", module_rule("a")))
+        .file("policy/a.rego", &module_publishing("a", &["a", "x"]))
+        .git()
+        .undeclared_trunk()
+        .base_commit()
+        .config(&format!("{head}\n{}{}", module_rule("a"), module_rule("b")))
+        .file("policy/a.rego", &module_publishing("a", &["a"]))
+        .file("policy/b.rego", &module_publishing("b", &["b", "x"]))
+        .work_commit()
+        .build();
+    let against_base = lint(&dir, &["--config-from", "origin/main"]);
+    let tree = lint(&dir, &[]);
+    for output in [&against_base, &tree] {
+        assert!(
+            !stderr(output).contains("both declare"),
+            "the id was moved, not duplicated: {output:?}"
+        );
+    }
+    assert_eq!(
+        Some(against_base.exit()),
+        Some(tree.exit()),
+        "{against_base:?}"
+    );
+}
+
+/// Fails by: a bundle root that is THERE but holds no module read as sources
+/// absent, so the rule is left unloaded, the set checks stand down, and a gate
+/// enabling nothing passes as configured. Only a root that is not there at all
+/// is absent; this one is refused, naming it (CLOUD-2840).
+#[test]
+fn an_empty_bundle_root_is_refused_not_unloaded() {
+    let config = "version = 1\n\n[[rule]]\nid = \"b\"\n\
+                  no_fix_reason = \"class 3 (a call rewrite): nothing persists to repair\"\n\
+                  kind = \"policy\"\nscope = \"mediated_call\"\nbundle = \"policy/b/\"\n\
+                  severity = \"deny\"\n";
+    let dir = Fixture::new("config-lint-empty-bundle")
+        .config(config)
+        .file("policy/b/README.md", "no module here\n")
+        .build();
+    let output = lint(&dir, &[]);
+    assert_ne!(Some(output.exit()), Some(0), "{output:?}");
+    assert!(
+        stderr(&output).contains("carries no `.rego` module"),
+        "the empty root is named: {output:?}"
+    );
 }

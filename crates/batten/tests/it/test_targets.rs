@@ -32,7 +32,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The predicate id the module declares.
 const TARGET_ADDED: &str = "test place duplicate";
@@ -337,6 +338,28 @@ fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
         .filter_map(|line| line.trim().strip_prefix("mod ")?.strip_suffix(';'))
         .map(str::to_owned)
         .collect();
+    // A FILE ANOTHER TEST BINARY COMPILES IS COMPILED (CLOUD-2904): a case
+    // that needs its own process-wide state — `shell_retirement_cost`'s
+    // counting global allocator — lives in a sibling binary that includes it
+    // by `#[path = "it/<name>.rs"]`. Declaring it in `main.rs` as well would
+    // compile it twice and tax every `it` case with that allocator. Kept apart
+    // from `declared`, so it excuses a file only from "undeclared" and never
+    // satisfies the check that each `main.rs` line resolves.
+    let mut compiled_elsewhere = std::collections::BTreeSet::new();
+    for entry in
+        fs::read_dir(group.parent().expect("the tests directory")).expect("the tests directory")
+    {
+        let path = entry.expect("a tests entry").path();
+        if path.extension().is_none_or(|ext| ext != "rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("a sibling test binary");
+        compiled_elsewhere.extend(text.lines().filter_map(|line| {
+            let inner = line.trim().strip_prefix("#[path = \"it/")?;
+            let module = inner.strip_suffix(".rs\"]")?;
+            Some(module.strip_suffix("/mod").unwrap_or(module).to_owned())
+        }));
+    }
 
     let mut present = std::collections::BTreeSet::new();
     for entry in fs::read_dir(&group).expect("the group directory") {
@@ -356,14 +379,40 @@ fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
         }
     }
 
-    let undeclared: Vec<&String> = present.difference(&declared).collect();
+    let undeclared: Vec<&String> = present
+        .difference(&declared)
+        .filter(|name| !compiled_elsewhere.contains(*name))
+        .collect();
     assert!(
         undeclared.is_empty(),
         "a file in the group with no `mod` line is never compiled and its cases \
          never run — add it to `crates/batten/tests/it/main.rs`: {undeclared:?}"
     );
 
-    let unresolved: Vec<&String> = declared.difference(&present).collect();
+    // A `mod` WITH A `#[path]` RESOLVES WHERE THE PATH POINTS (CLOUD-3129):
+    // `tree_checks` is the `tree-gates` example's own file, shared rather than
+    // copied. It resolves when that file exists, and is unresolved when not.
+    let mut pathed = std::collections::BTreeSet::new();
+    let mut lines = main.lines().map(str::trim).peekable();
+    while let Some(line) = lines.next() {
+        let Some(target) = line
+            .strip_prefix("#[path = \"")
+            .and_then(|rest| rest.strip_suffix("\"]"))
+        else {
+            continue;
+        };
+        if let Some(module) = lines
+            .peek()
+            .and_then(|next| next.strip_prefix("mod ")?.strip_suffix(';'))
+            && group.join(target).is_file()
+        {
+            pathed.insert(module.to_owned());
+        }
+    }
+    let unresolved: Vec<&String> = declared
+        .difference(&present)
+        .filter(|name| !pathed.contains(*name))
+        .collect();
     assert!(
         unresolved.is_empty(),
         "a `mod` line naming nothing that resolves: {unresolved:?}"
@@ -382,6 +431,5 @@ fn every_grouped_test_file_is_declared_and_every_declaration_resolves() {
 /// The file stem, or the directory name for a `mod.rs` module.
 fn name_of(path: &Path) -> String {
     path.file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_default(|stem| stem.to_string_lossy().into_owned())
 }

@@ -794,6 +794,31 @@ fn a_backgrounded_wait_polling_a_task_output_file_is_refused() {
 }
 
 #[test]
+fn a_task_output_loop_without_a_sleep_is_refused() {
+    // CLOUD-3091: the duplicate arm asked for a `sleep`, so a loop whose body
+    // blocks some other way, or not at all, walked through. Measured 8 Dec: the
+    // first command below was admitted, `inotifywait` was not installed, and
+    // the loop spun until it was stopped by hand.
+    let root = fixture("polls-a-task-output-without-sleep");
+    for (command, background) in [
+        (
+            "until grep -q Finished /tmp/claude-0/x/tasks/b2abnw7a8.output; do inotifywait -qq /tmp/claude-0/x/tasks/b2abnw7a8.output; done",
+            true,
+        ),
+        (
+            "until grep -q Finished /tmp/claude-0/x/tasks/b2abnw7a8.output; do true; done",
+            false,
+        ),
+    ] {
+        let (deny, text) = hook_background(&root, command, background);
+        assert!(
+            deny && text.contains("task watch duplicate"),
+            "`{command}` should be refused as a duplicate watch: {text}"
+        );
+    }
+}
+
+#[test]
 fn the_probing_program_is_not_what_decides_a_task_output_poll() {
     // The arm asks about the TARGET, never the program, and this is the case
     // that pins it: `grep` is one of several ways to read the same file, and an
@@ -937,4 +962,60 @@ fn a_backgrounded_input_redirect_is_untouched() {
     // Reading a file INTO a backgrounded command discards nothing.
     let root = fixture("background-stdin");
     allowed_background(&root, "cargo build < /tmp/answers", true);
+}
+
+// THE REFUSAL SAYS HOW TO FIND THE WAITS THAT ARE ALLOWED (CLOUD-3025). The
+// three rows that refuse a wait routed only to `run_in_background` and
+// `mise run alive`, the local process the harness already reports, and never
+// to a wait for a condition it cannot report (a head's check runs, a
+// dispatched workflow). An agent refused a sleep while waiting on a dev build
+// concluded no wait existed. The route states the DISCOVERY PROCEDURE, never
+// the set: the waits change, so a listed set goes stale. The procedure is
+// `batten spec` and the polling `interval` flag, so this asserts the routes
+// name both, that the flag still finds at least one surface row, and that no
+// route names a wait verb itself.
+#[test]
+fn every_wait_refusal_routes_to_the_procedure_that_finds_the_waits() {
+    let waits: Vec<&str> = batten::surface_table::SURFACE
+        .iter()
+        .filter(|row| row.flags.iter().any(|flag| flag.id == "interval"))
+        .map(|row| row.path)
+        .collect();
+    assert!(!waits.is_empty(), "the procedure finds no wait verb");
+    let config: toml::Value =
+        toml::from_str(&common::committed_config()).expect("the root batten.toml parses");
+    let verdicts = config
+        .get("verdict")
+        .and_then(toml::Value::as_array)
+        .expect("the root config declares verdicts");
+    for id in [
+        "sleep run blocked",
+        "timer run refused",
+        "task watch duplicate",
+    ] {
+        let verdict = verdicts
+            .iter()
+            .find(|v| v.get("id").and_then(toml::Value::as_str) == Some(id))
+            .unwrap_or_else(|| panic!("no `{id}` verdict"));
+        let targets: Vec<&str> = verdict
+            .get("route")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.get("target").and_then(toml::Value::as_str))
+            .collect();
+        assert!(
+            targets
+                .iter()
+                .any(|t| t.contains("`batten spec`") && t.contains("`interval`")),
+            "`{id}` routes to no discovery procedure: {targets:?}"
+        );
+        for wait in &waits {
+            let spelled = format!("batten {wait}");
+            assert!(
+                !targets.iter().any(|t| t.contains(&spelled)),
+                "`{id}` lists `{spelled}` instead of the procedure: {targets:?}"
+            );
+        }
+    }
 }

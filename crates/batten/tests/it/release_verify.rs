@@ -359,7 +359,7 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "path", &head, "--post"])
-        .output()
+        .streamed_output()
         .expect("run release path");
     assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
     assert!(common::stdout(&output).contains("release path: success"));
@@ -414,7 +414,7 @@ fn release_path_reports_a_refused_post_rather_than_posting_it() {
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "path", &head, "--post"])
-        .output()
+        .streamed_output()
         .expect("run release path");
     assert_eq!(output.status.code(), Some(3), "{}", common::stderr(&output));
     assert!(
@@ -496,7 +496,7 @@ fn verify_uncut(name: &str, extra: &[(&str, &str, &str)], flags: &[&str]) -> (Op
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "verify", "v9.9.9"])
         .args(flags)
-        .output()
+        .streamed_output()
         .expect("run release verify");
     (output.status.code(), common::stderr(&output))
 }
@@ -595,7 +595,7 @@ fn release_path_uncut_at(
         .args(&global)
         .args(["release", "path", &head])
         .args(flags)
-        .output()
+        .streamed_output()
         .expect("run release path");
     (
         output.status.code(),
@@ -616,12 +616,14 @@ fn a_release_head_whose_release_is_not_cut_is_not_sealed_once_settings_are_green
     assert!(stdout.contains("release path: failure"), "{stdout}");
 }
 
-/// THE RELEASE PR AS CI GRADES IT (CLOUD-2549): the trunk's engine, judged by
-/// the trunk's config through `--config-from`, over a head whose own
-/// `batten.toml` pins the NEXT release. Reading the trunk from that file
-/// refused the pin before anything was graded, and exited 3.
+/// THE PIN IS NEVER IGNORED, `--config-from` INCLUDED (CLOUD-2904, owner 4
+/// Dec: batten "never ignores its pin"). A head whose `batten.toml` pins a
+/// release no forge serves yet is refused at the fetch of that pin, naming it,
+/// and graded under no other engine. Replaces CLOUD-2549's case, which graded
+/// such a head under the trunk's engine: under the rule a head pins its dev
+/// prerelease until its last step.
 #[test]
-fn a_release_head_pinning_the_next_release_is_graded_under_config_from() {
+fn a_head_pinning_an_unpublished_release_is_refused_under_config_from() {
     let version = env!("CARGO_PKG_VERSION");
     let (code, stdout, stderr) = release_path_uncut_at(
         "release-path-next-pin",
@@ -629,9 +631,15 @@ fn a_release_head_pinning_the_next_release_is_graded_under_config_from() {
         &["--config-from", "{base}"],
         &["--seal", "release-guard.yml"],
     );
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.contains("release path: failure"), "{stdout}");
-    assert!(!stderr.contains("could not look"), "{stderr}");
+    assert_ne!(code, Some(0), "graded under another engine: {stdout}");
+    assert!(
+        !stdout.contains("release path:"),
+        "nothing graded: {stdout}"
+    );
+    assert!(
+        stderr.contains("fetch"),
+        "the pin's fetch is what refused: {stderr}"
+    );
 }
 
 /// AN UNCUT RELEASE FAILS ONLY UNDER THE SEAL (CLOUD-2518). Every other caller
@@ -1129,7 +1137,7 @@ fn release_discard_deletes_a_draft_and_its_tag_over_the_forge() {
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "discard", "v1.0.1"])
-        .output()
+        .streamed_output()
         .expect("run release discard");
     assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
     let asked = std::fs::read_to_string(forge.join("args")).unwrap_or_default();

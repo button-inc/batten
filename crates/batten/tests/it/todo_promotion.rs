@@ -41,7 +41,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, run, run_with_stdin, stderr, stdout};
+use common::{run, stderr, stdout};
 
 /// This repository's own rows, as committed — never a fixture rewriting them.
 ///
@@ -50,34 +50,31 @@ use common::{Fixture, run, run_with_stdin, stderr, stdout};
 /// would pass over a config that says something else. `include_str!` reads it at
 /// compile time, so a row edited in `batten.toml` is exercised by the next run
 /// rather than by whoever remembers to update a duplicate.
+/// The committed promotion rows alone (CLOUD-2904): the `issue-read` and
+/// `groom` mints and the two `save_issue` rows these cases decide. The whole
+/// config's other rows are the `shape-census` step's.
+fn rows() -> String {
+    // The `[[pattern]]` table too: the `issue-read` mint's `{authority:ready}`
+    // field is the Ready grammar's verdict, and the grammar is those rows.
+    format!(
+        "{}{}",
+        common::committed_rows(&[
+            ("mint", "name", "issue-read"),
+            ("mint", "name", "groom"),
+            ("rule", "id", "plan grade unread"),
+            ("rule", "id", "plan file loose"),
+        ]),
+        common::declared_patterns()
+    )
+}
+
 fn repo(name: &str) -> PathBuf {
-    repo_with(name, include_str!("../../../../batten.toml"))
+    repo_with(name, &rows())
 }
 
 /// [`repo`] over `config` rather than the committed authority alone.
 fn repo_with(name: &str, config: &str) -> PathBuf {
-    let staged = Fixture::new(name).config(config);
-    // Copied by ENUMERATION rather than by name, and staged before the commit so
-    // they are tracked like the config is: naming a consumer's policy filenames
-    // in `crates/**` is non-negotiable rule 1's violation, and `no-consumer-repo-
-    // name` computes that rather than trusting a reader to notice.
-    let modules = staged.path().join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("policy");
-    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
-    {
-        let entry = entry.expect("a policy directory entry");
-        let path = entry.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(entry.file_name())).expect("copy a policy module");
-        }
-    }
-    staged.git().base_commit().build()
+    common::rows_repo(name, config, "main", &[])
 }
 
 /// A body whose Ready block opens and then says nothing checkable.
@@ -121,9 +118,9 @@ fn pre_tool(tool: &str, input: &str) -> String {
 fn completed(repo: &Path, tool: &str, response: &str) {
     // The STATUS is deliberately discarded: a post-tool event carries no verdict,
     // so asserting one would be asserting this call's own irrelevance.
-    let _ = run_with_stdin(
+    let _ = common::adjudicate_output(
         repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &post_tool(tool, response),
     );
 }
@@ -158,10 +155,12 @@ fn promoting_an_unready_row_is_refused_and_a_groomed_one_is_allowed() {
     read_the_row(&repo, UNREADY_BODY);
     let minted = receipt(&repo, "issue-read.CLOUD-1").expect("the read minted its own receipt");
     let fields: Vec<&str> = minted.trim().split(' ').collect();
+    // Plus the owner rulings (CLOUD-2966), appended after the verdict.
     assert_eq!(
         fields.len(),
-        6,
-        "the five fields the hand-run task writes, plus the verdict: {minted}"
+        7,
+        "the five fields the hand-run task writes, plus the verdict and the \
+         rulings: {minted}"
     );
     assert_eq!(
         fields[5], "unready",
@@ -223,9 +222,9 @@ fn the_refusal_names_this_row_and_carries_no_body() {
     let repo = repo("todo-promotion-refusal-shape");
     read_the_row(&repo, UNREADY_BODY);
 
-    let refusal = run_with_stdin(
+    let refusal = common::adjudicate_output(
         &repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &pre_tool("mcp__Linear__save_issue", PROMOTION),
     );
     let text = stderr(&refusal);
@@ -353,23 +352,10 @@ fn a_uuid_id_fails_open_rather_than_denying() {
 // A ROW IS GROOMED BEFORE IT IS PROMOTED (CLOUD-2294).
 // ---------------------------------------------------------------------------
 
-/// The `groom` mint and its promotion row, as they will be committed once a
-/// release carries `key_from_input` and `key_shape`: the pinned engine refuses a
-/// config column it predates, so the committed authority cannot hold them yet.
-/// Appended to the committed rows, so every other promotion gate still applies.
+/// The promotion row, appended to the committed rows so every other promotion
+/// gate still applies. The `groom` mint it reads is committed (CLOUD-2965),
+/// so only the rule is appended: a second mint row would declare it twice.
 const GROOM_ROWS: &str = r#"
-[[mint]]
-name = "groom"
-tool = "Skill"
-selects_at = "skill"
-selects = "groom"
-key = "named"
-key_from_input = "args"
-key_shape = "^[A-Z][A-Z0-9]*-[0-9]+$"
-requires = []
-mode = "replace"
-body = "{now}"
-
 [[rule]]
 id = "plan grade missing"
 kind = "receipt"
@@ -386,10 +372,7 @@ reason = "Run the `groom` skill with the row's key as its argument, then retry t
 "#;
 
 fn groomed_repo(name: &str) -> PathBuf {
-    repo_with(
-        name,
-        &format!("{}{GROOM_ROWS}", include_str!("../../../../batten.toml")),
-    )
+    repo_with(name, &format!("{}{GROOM_ROWS}", rows()))
 }
 
 /// The `groom` skill dispatched over `args`, answered as the live host answers.
@@ -400,9 +383,9 @@ fn groom(repo: &Path, args: &str) {
 /// The promotion's verdict and what it printed, so a case can say WHICH row
 /// refused rather than only that one did.
 fn decided(repo: &Path, input: &str) -> (Option<i32>, String) {
-    let output = run_with_stdin(
+    let output = common::adjudicate_output(
         repo,
-        &["adjudicate", "--harness", "exit-code"],
+        &["--harness", "exit-code"],
         &pre_tool("mcp__Linear__save_issue", input),
     );
     (

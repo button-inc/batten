@@ -33,70 +33,21 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::StreamedChild as _;
 
 use std::io::Write as _;
 use std::process::Stdio;
 
-use common::{at_root, batten, write};
+use common::{batten, write};
 
-/// The hatches the committed config declares, read the way the helper reads them.
-fn declared_row_hatches() -> Vec<String> {
-    batten::config::load(&at_root("batten.toml"))
-        .expect("the committed config loads")
-        .rules
-        .iter()
-        .filter_map(|rule| rule.bypass_env.clone())
-        .collect()
-}
-
-/// The variable names `batten()` marks for REMOVAL on the child.
-fn scrubbed() -> Vec<String> {
-    batten()
-        .get_envs()
-        .filter(|(_, value)| value.is_none())
-        .filter_map(|(name, _)| name.to_str().map(str::to_owned))
-        .collect()
-}
-
-/// THE PER-ROW HALF, AND IT IS VACUOUS TODAY — which this case says out loud
-/// rather than hiding behind a passing assertion.
+/// A ROW DECLARING A HATCH IS REFUSED AT LOAD (CLOUD-2984).
 ///
-/// CLOUD-437 gave every `[[rule]]` a `bypass_env` column, and **no committed row
-/// declares one**: `batten.toml:273` records that the four `gh`-lifecycle rows
-/// *"WOULD DECLARE `bypass_env = "BATTEN_GH_GUARD_BYPASS"` AND DO NOT YET"*
-/// (CLOUD-1027). So the loop below runs zero times.
-///
-/// The first draft of this case asserted the set was non-empty, to keep itself
-/// honest. That assertion FAILED, which is the anti-vacuity guard working: the
-/// premise was wrong, and CLOUD-1227's own acceptance overstated it. Corrected on
-/// the row rather than deleted here.
-///
-/// The derivation still earns its place, and that is what the second assertion
-/// pins: the scrub reads the config, so the day a row declares a hatch it is
-/// covered without anyone remembering. A hand-written list would not be — it
-/// would stop covering the next row silently, in the direction that weakens the
-/// suite, which is `Config::protected_readers`' recorded failure one table over.
+/// The per-row hatch column is gone with the engine read behind it: a config
+/// that still names one fails to load, naming the column, rather than loading
+/// a row a variable could switch off.
 #[test]
-fn every_row_declared_hatch_is_scrubbed() {
-    let names = scrubbed();
-    for hatch in declared_row_hatches() {
-        assert!(
-            names.contains(&hatch),
-            "a row-declared hatch must be scrubbed too: {hatch} not in {names:?}"
-        );
-    }
-}
-
-/// THE CHEAP READ IS HELD TO THE FULL LOAD (CLOUD-2106).
-///
-/// `common` reads the hatches through a lenient TOML view rather than the
-/// validated load, because the load was 96% of a spawning case's own CPU. A cheap
-/// read that missed a row would scrub less, silently, so both readers are compared
-/// on a config that DOES declare a hatch — the committed one declares none today,
-/// which would make the comparison vacuous — and on the committed file itself.
-#[test]
-fn the_cheap_bypass_read_names_what_the_full_load_names() {
-    let root = common::scratch_repo("bypass-cheap-read");
+fn a_rule_declaring_bypass_env_is_refused_at_load() {
+    let root = common::scratch_repo("bypass-row-refused");
     write(
         &root,
         "batten.toml",
@@ -104,25 +55,17 @@ fn the_cheap_bypass_read_names_what_the_full_load_names() {
          scope = \"mediated_call\"\nseverity = \"deny\"\npattern = \"touch guarded.txt\"\n\
          reason = \"the fixture declares a hatch\"\nbypass_env = \"BATTEN_FIXTURE_HATCH\"\n",
     );
-    let full = |path: &std::path::Path| -> Vec<String> {
-        let mut names: Vec<String> = batten::config::load(path)
-            .expect("the config loads")
-            .rules
-            .iter()
-            .filter_map(|rule| rule.bypass_env.clone())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
-    };
-    let fixture = root.join("batten.toml");
-    assert_eq!(
-        common::bypass_env_vars_in(&fixture),
-        vec![String::from("BATTEN_FIXTURE_HATCH")]
+    // THE ROW IS REFUSED, NOT THE FILE: the loader drops a row it cannot read
+    // and records it as unresolvable by id, so a row a variable could have
+    // switched off never reaches the policy.
+    let config = batten::loader::config::load(&root.join("batten.toml"))
+        .expect("the file itself still reads");
+    assert!(config.rules().is_empty(), "the hatched row is not loaded");
+    assert!(
+        format!("{:?}", config.unresolvable()).contains("no-touching"),
+        "the refused row is named: {:?}",
+        config.unresolvable()
     );
-    assert_eq!(common::bypass_env_vars_in(&fixture), full(&fixture));
-    let committed = at_root("batten.toml");
-    assert_eq!(common::bypass_env_vars_in(&committed), full(&committed));
 }
 
 /// THE REMOVED GLOBAL HATCH OPENS NOTHING, asserted on the compiled binary.
@@ -241,14 +184,15 @@ fn the_ambient_state_root_never_reaches_the_binary_under_test() {
 
 /// THE ANTI-VACUITY MIRROR for the case above, and the same shape
 /// `the_hatch_is_load_bearing` uses one screen up: it shows an admission
-/// genuinely disarming the committed policy, so redirecting the store it lives in
-/// is load-bearing rather than tidy.
+/// genuinely disarming the protected policy, so redirecting the store it lives
+/// in is load-bearing rather than tidy.
 ///
-/// Over the REAL repository root, deliberately — a scratch fixture would prove
-/// the mechanism and miss the defect, because the defect IS that these suites
-/// share the real repository's segment. Contained only because the case above now
-/// holds: every spawn here writes into the suite's own state root, so issuing and
-/// spending a real admission cannot touch the developer's store.
+/// Over a FIXTURE checkout that guards a file of its own
+/// (CLOUD-2926, admitted by the owner): spending a `protected-mutation`
+/// admission needs the owner's own recorded yes in the guarded checkout's
+/// ledger, and a case must never write the real one. The fixture's ledger is
+/// the case's to seed. The admission still lands in the suite's own state root,
+/// which is the containment the case above holds.
 ///
 /// MEASURED 2026-09-02, before the redirect landed. A spent admission for
 /// `batten.toml` — taken by hand, for unrelated work, hours earlier in the same
@@ -259,11 +203,21 @@ fn the_ambient_state_root_never_reaches_the_binary_under_test() {
 /// while a record on the machine was admitting it.
 #[test]
 fn an_admission_in_the_store_disarms_the_committed_protected_gate() {
-    let root = at_root("batten.toml");
-    let root = root.parent().expect("the committed config has a parent");
-    // Whatever the committed set guards today, so the case asserts while the
-    // owner's own set is switched off rather than returning (CLOUD-2059).
-    let subject = common::committed_protected_path();
+    // A GUARDED FILE OF ITS OWN, never the ledger: the owner's answer is
+    // written into `.batten/asked.jsonl`, and a guarded ledger would change
+    // under the admission that names it, which voids the admission.
+    let subject = "guarded.txt";
+    let root = common::Fixture::new("bypass-scrub-admission")
+        .config(&format!(
+            "version = 1\nprotected = [\"{subject}\"]\n\n\
+             [[verb]]\nverb = \"mv\"\neffect = \"write\"\n\
+             redirect = \"write through the surface that owns the file\"\n"
+        ))
+        .file(subject, "guarded\n")
+        .git()
+        .base_commit()
+        .build();
+    let root = root.as_path();
     let payload = serde_json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
@@ -275,7 +229,7 @@ fn an_admission_in_the_store_disarms_the_committed_protected_gate() {
     assert_eq!(
         refused,
         Some(2),
-        "the committed policy must refuse on its own, or the comparison below proves nothing"
+        "the policy must refuse on its own, or the comparison below proves nothing"
     );
 
     let answers = "precondition=the suite is demonstrating that this channel admits, which is \
@@ -310,21 +264,40 @@ fn an_admission_in_the_store_disarms_the_committed_protected_gate() {
         .to_owned();
     assert!(!admission.is_empty(), "the request must name an address");
 
-    let spent = common::run(
-        root,
-        &[
-            "override",
-            "spend",
-            "--admission",
-            &admission,
-            "--rule",
-            "protected-mutation",
-            "--verdict",
-            "path write refused",
-            "--subject",
-            subject,
-        ],
+    let try_spend = || {
+        common::run(
+            root,
+            &[
+                "override",
+                "spend",
+                "--admission",
+                &admission,
+                "--rule",
+                "protected-mutation",
+                "--verdict",
+                "path write refused",
+                "--subject",
+                subject,
+            ],
+        )
+    };
+    // THE AGENT'S OWN ANSWERS NEVER SPEND IT (CLOUD-2926): before the owner's
+    // yes, the spend is could-not-look and the gate still refuses.
+    let unanswered = try_spend();
+    assert_eq!(
+        unanswered.status.code(),
+        Some(3),
+        "no owner answer, no spend: {}",
+        String::from_utf8_lossy(&unanswered.stderr)
     );
+    assert_eq!(
+        run(common::batten().current_dir(root), &payload),
+        Some(2),
+        "an unspent admission admits nothing"
+    );
+
+    common::owner_admits(root, "protected-mutation", "path write refused", subject);
+    let spent = try_spend();
     assert!(
         spent.status.success(),
         "the admission must spend: {}",
@@ -362,7 +335,7 @@ fn run(command: &mut std::process::Command, payload: &str) -> Option<i32> {
         .write_all(payload.as_bytes())
         .expect("write the payload");
     child
-        .wait_with_output()
+        .streamed_wait()
         .expect("the hook answers")
         .status
         .code()

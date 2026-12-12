@@ -44,10 +44,19 @@ use std::process::Output;
 use common::{batten, git_in, scratch, stderr, stdout, write};
 
 /// The shipped predicate, never a copy of it.
-const MODULE: &str = include_str!("../../../../policy/pr-partition-restated.rego");
+static MODULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| common::policy_module("pr-partition-restated.rego"));
 
 /// The shipped configuration, read so the fixture's copy can be held to it.
-const SHIPPED: &str = include_str!("../../../../batten.toml");
+/// The FILE WHOLE, not `common::committed_config` (CLOUD-2960): the case holds
+/// a row's pattern to the bytes as written, escapes included. Read at run
+/// time, so no build of the suite reads the config.
+fn shipped() -> String {
+    std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml"),
+    )
+    .expect("this repository's batten.toml is readable")
+}
 
 /// The pattern the shipped registry declares, copied here because a fixture
 /// carries its own `batten.toml` and cannot read the repository's.
@@ -102,7 +111,7 @@ target = "pr-partition-restated.rego"
 fn fixture(name: &str, prose: &str) -> PathBuf {
     let repo = scratch(&format!("pr-partition-{name}"));
     write(&repo, "batten.toml", &config());
-    write(&repo, "pr-partition-restated.rego", MODULE);
+    write(&repo, "pr-partition-restated.rego", MODULE.as_str());
     write(&repo, "prose/notes.md", prose);
     git_in(&repo, &["init", "-q", "-b", "main", "."]);
     // Tracked, because `line_sources` reads the tracked set and a suite over an
@@ -114,7 +123,7 @@ fn fixture(name: &str, prose: &str) -> PathBuf {
 fn check(repo: &Path) -> Output {
     let mut command = batten();
     command.current_dir(repo).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 fn refuses(name: &str, prose: &str) {
@@ -136,7 +145,7 @@ fn the_shipped_row_is_the_one_under_test() {
     // narrowed, and the suite would report coverage of a pattern that no longer
     // ships.
     assert!(
-        SHIPPED.contains(PATTERN),
+        shipped().contains(PATTERN),
         "the fixture's pattern is no longer the shipped `pr-partition-prose` row"
     );
 }
@@ -198,7 +207,7 @@ fn an_unreadable_source_is_reported_rather_than_passed() {
     // is what caught the module asking for a cause that cannot occur.
     let repo = scratch("pr-partition-unreadable");
     write(&repo, "batten.toml", &config());
-    write(&repo, "pr-partition-restated.rego", MODULE);
+    write(&repo, "pr-partition-restated.rego", MODULE.as_str());
     std::fs::create_dir_all(repo.join("prose")).expect("create prose dir");
     std::fs::write(repo.join("prose/notes.md"), [0xff, 0xfe, 0x00, 0x80])
         .expect("write invalid utf-8");

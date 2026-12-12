@@ -71,7 +71,7 @@ fn the_lint_is_denied_in_the_manifest_itself() {
     // `clippy.toml` alone. Every other lint in this table is `warn`, promoted to
     // an error only by `mise run lint:clippy`'s `-D warnings`. CLOUD-822 measured
     // the consequence: `mise exec -- cargo clippy -p batten --all-targets` — the
-    // escape `cargo run loose`'s own refusal text recommends — omits that flag and
+    // escape `pin table other`'s own refusal text recommends — omits that flag and
     // missed 10 `expect_used` errors. A spawn gate at `warn` would report clean
     // over an unannotated spawn under a sanctioned command, and the agent would
     // then quote the clean run as verification.
@@ -261,11 +261,41 @@ fn every_annotation_is_an_expect_carrying_a_verdict() {
     //
     // Pointer-only per non-negotiable rule 4: a path and a line, never the
     // annotated source.
+    //
+    // THE PREDICATE OVER A SYNTHETIC SET, THE TREE IN `tree-lints` (CLOUD-2904):
+    // one annotation it accepts and one of each class it refuses, in-process
+    // under the trophy's 10 ms; every crate source is `verdicts_over_the_tree`'s.
+    let accepted = format!("#[expect({LINT}, reason = \"stays: the design\")]\nfn a() {{}}\n");
+    assert_eq!(
+        unverdicted(&[("ok.rs".to_owned(), accepted)]),
+        Vec::<String>::new(),
+        "an `expect` opening with a verdict is an inventory row"
+    );
+    for (refused, class) in [
+        (
+            format!("#[allow({LINT}, reason = \"stays\")]\nfn a() {{}}\n"),
+            "allow",
+        ),
+        (format!("#[expect({LINT})]\nfn a() {{}}\n"), "no-reason"),
+        (
+            format!("#[expect({LINT}, reason = \"maybe\")]\nfn a() {{}}\n"),
+            "no-verdict",
+        ),
+    ] {
+        let problems = unverdicted(&[("bad.rs".to_owned(), refused)]);
+        assert!(
+            problems.iter().any(|problem| problem.contains(class)),
+            "the `{class}` shape is refused: {problems:?}"
+        );
+    }
+}
+
+/// Every spawn annotation in `sources` (`(shown, text)`) that is not an `expect`
+/// whose reason opens with a verdict, as `shown:line class`.
+fn unverdicted(sources: &[(String, String)]) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
-    for path in rust_sources() {
-        let source = fs::read_to_string(&path).expect("read a crate source file");
-        let shown = path.display().to_string();
-        for (line, attribute) in census_attributes(&source) {
+    for (shown, source) in sources {
+        for (line, attribute) in census_attributes(source) {
             if attribute.contains("allow(") {
                 problems.push(format!("{shown}:{line} allow — must be expect"));
                 continue;
@@ -283,11 +313,45 @@ fn every_annotation_is_an_expect_carrying_a_verdict() {
             }
         }
     }
+    problems
+}
+
+/// How many of `sources` carry a spawn verdict.
+fn files_with_verdicts(sources: &[(String, String)]) -> usize {
+    sources
+        .iter()
+        .filter(|(_, source)| !census_attributes(source).is_empty())
+        .count()
+}
+
+/// Every crate source as `(shown, text)`.
+fn shown_tree() -> Vec<(String, String)> {
+    rust_sources()
+        .into_iter()
+        .map(|path| {
+            let source = fs::read_to_string(&path).expect("read a crate source file");
+            (path.display().to_string(), source)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn verdicts_over_the_tree() {
+    // BOTH PREDICATES OVER EVERY CRATE SOURCE (CLOUD-2904): the suite's cases
+    // hold each to a synthetic set; `tree-lints` runs this in every verify.
+    let tree = shown_tree();
+    let problems = unverdicted(&tree);
     assert!(
         problems.is_empty(),
         "every spawn annotation is an inventory row and must open with a verdict \
          ({VERDICTS:?}):\n  {}",
         problems.join("\n  ")
+    );
+    let annotated = files_with_verdicts(&tree);
+    assert!(
+        annotated >= 5,
+        "only {annotated} files carry a spawn verdict — the sweep is not reaching the crate"
     );
 }
 
@@ -300,17 +364,14 @@ fn the_census_is_not_empty() {
     // prevent. So the discriminator is that the sweep found some.
     //
     // A floor rather than a count: the number is clippy's to maintain, and a
-    // pinned figure here would be the table this row deleted.
-    let annotated = rust_sources()
-        .into_iter()
-        .filter(|path| {
-            let source = fs::read_to_string(path).expect("read a crate source file");
-            !census_attributes(&source).is_empty()
-        })
-        .count();
-    assert!(
-        annotated >= 5,
-        "only {annotated} files carry a spawn verdict — the sweep is not reaching the crate"
+    // pinned figure here would be the table this row deleted. The counter is
+    // held here to see a file with a verdict and none without; the floor over
+    // the real crate is `verdicts_over_the_tree`'s (CLOUD-2904).
+    let one = format!("#[expect({LINT}, reason = \"stays\")]\nfn a() {{}}\n");
+    let none = "fn b() {}\n".to_owned();
+    assert_eq!(
+        files_with_verdicts(&[("a.rs".to_owned(), one), ("b.rs".to_owned(), none)]),
+        1
     );
 }
 

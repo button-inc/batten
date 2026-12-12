@@ -51,7 +51,18 @@ fn root() -> PathBuf {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     // Per PROCESS: nextest runs each case in its own, and a shared name races.
     ROOT.get_or_init(|| {
-        common::committed_fixture_with_protected(&format!("mediated-verbs-{}", std::process::id()))
+        let root = common::committed_fixture_with_substitution(&format!(
+            "mediated-verbs-{}",
+            std::process::id()
+        ));
+        // THE REPOSITORY'S OWN IGNORE RULE, which the fixture builder does not
+        // copy: without it `target/debug/scratch` is an untracked, judgeable
+        // write, and the `claim read unread` receipt row refuses it for want of
+        // a claim, so `ORDINARY` stops being the ordinary write it stands for.
+        std::fs::write(root.join(".gitignore"), "/target\n").expect("write .gitignore");
+        common::git_in(&root, &["add", ".gitignore"]);
+        common::git_in(&root, &["commit", "-q", "-m", "ignore target"]);
+        root
     })
     .clone()
 }
@@ -70,13 +81,18 @@ fn bash_payload(command: &str) -> String {
 /// `exit-code` rather than `claude-code`: the code *is* the whole channel there,
 /// so a verdict is read from the status without parsing a decision document.
 fn verdict(command: &str) -> Option<i32> {
-    run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &bash_payload(command),
-    )
-    .status
-    .code()
+    in_process(command).0
+}
+
+/// The exit-code adapter's reading of the in-process decision over this
+/// suite's config (CLOUD-2904): a deny, or an unanswerable ask, is `2` with
+/// its cause; anything else `0`. The tree's facts are could-not-look, so the
+/// ignore rule the spawned fixture needed for `ORDINARY` is not consulted.
+fn in_process(command: &str) -> (Option<i32>, String) {
+    match common::decided_with_config(common::substitution_config, &bash_payload(command)) {
+        Some((word, cause)) if word == "deny" || word == "ask" => (Some(2), cause),
+        _ => (Some(0), String::new()),
+    }
 }
 
 fn assert_denied(command: &str) {
@@ -110,11 +126,7 @@ fn assert_allowed(command: &str) {
 /// `_memory`; no other row's text does. A caller that stops emitting that token
 /// fails this, which is the direction worth protecting.
 fn assert_not_refused_as_a_write(command: &str) {
-    let refusal = stderr(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "exit-code"],
-        &bash_payload(command),
-    ));
+    let refusal = in_process(command).1;
     assert!(
         !refusal.contains("_memory"),
         "the verb table must read this as a read, whatever else refuses it: \
@@ -162,8 +174,13 @@ fn a_destination_only_copy_denies_the_write_and_allows_the_read() {
 /// `hook::relative_to` normalises its output to `/` for exactly this reason
 /// (CLOUD-1141), having been caught by this same job. This is that lesson one
 /// layer out: the fixture has to speak the caller's spelling, not the platform's.
+///
+/// UNDER THE ROOT THE IN-PROCESS POLICY GOVERNS (CLOUD-2904): every caller is
+/// judged by `common::decided_with_config`, whose policy is rooted at this
+/// checkout, so a path under the spawned fixture's root was outside its
+/// repository and allowed.
 fn absolute(relative: &str) -> String {
-    let joined = root()
+    let joined = common::at_root(".")
         .canonicalize()
         .expect("this checkout resolves")
         .join(relative)
@@ -415,10 +432,10 @@ fn a_command_describing_a_shape_is_not_that_shape() {
     // this hold, and it is worth pinning at this surface because every one of
     // these strings is something this repository's own commits legitimately say.
     assert_allowed(&format!(
-        "git commit -m \"explain why cp x {GUARDED} is refused\""
+        "git commit -m \"docs: explain why cp x {GUARDED} is refused\""
     ));
     assert_allowed(&format!(
-        "git commit -m \"note that sed -i over {GUARDED} denies\""
+        "git commit -m \"docs: note that sed -i over {GUARDED} denies\""
     ));
 }
 
@@ -686,7 +703,7 @@ fn an_interpreter_writing_through_a_heredoc_body_is_refused() {
 /// about readers when it is evidence about substitution.
 #[test]
 fn a_declared_reader_may_still_read_a_protected_path() {
-    assert_allowed(&format!("taplo lint {AUTHORITY}"));
+    assert_allowed(&format!("mise exec -- taplo lint {AUTHORITY}"));
 }
 
 /// THE LIVE REPRO CLOUD-1804 REPORTED, and it is red without `crate::readers`.
@@ -779,7 +796,7 @@ fn a_named_program_whose_mutating_rows_do_not_match_is_still_allowed() {
 /// — otherwise it would refuse most of what an agent runs.
 #[test]
 fn an_unknown_program_is_untouched_away_from_a_protected_path() {
-    assert_allowed("python3 -c \"open('target/debug/scratch','w')\"");
+    assert_allowed("mise exec -- python3 -c \"open('target/debug/scratch','w')\"");
     assert_allowed("perl -pi -e s/a/b/ README.md");
 }
 
@@ -860,13 +877,21 @@ fn an_unknown_program_on_a_later_line_is_still_refused() {
 
 #[test]
 fn a_newline_did_not_become_a_separator() {
-    // THE BOUND, asserted rather than assumed. Promoting a newline in
-    // `segments` would have changed every landed `pipeline` verdict, so the case
-    // that would notice is a discard shape written across lines: it is still ONE
-    // segment, so the pager still discards the verdict and the call is still
-    // refused. A newline-as-separator would have made these two commands and
-    // allowed the first.
+    // THE BOUND, asserted rather than assumed. bash runs `mise run verify` on
+    // its own and then fails on `| tail -1` (measured: `bash -c $'echo
+    // ran\n| tail -1'` prints `ran`, exits 2), so the call's status is the
+    // syntax error's, never the gate's, and the call is refused. Since `rable`
+    // 0.2.2 rejects the whole string, what is judged is the prefix bash runs.
     assert_denied("mise run verify\n| tail -1");
+}
+
+#[test]
+fn a_line_bash_runs_before_a_syntax_error_is_judged() {
+    // CLOUD-2707's suite: a parse failure on a LATER line abstained on the whole
+    // call, while bash executed every complete line before it. A protected
+    // mutation followed by any unparseable line walked around every gate.
+    assert_denied(&format!("rm {GUARDED}\n| tail -1"));
+    assert_denied(&format!("echo ok\nrm {GUARDED}\n)("));
 }
 
 // --- CLOUD-1109: clause 3 resolves against the caller's cwd -------------------

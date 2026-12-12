@@ -21,7 +21,7 @@
 //!
 //! Had the walk gone into the task body they would have become `// changed:` arms
 //! pointing at `mise.toml` with nothing asserting them. It is
-//! `crates/batten/src/cargo_graph.rs` instead, and these cases run it, so all
+//! `crates/batten-base/src/cargo_graph.rs` instead, and these cases run it, so all
 //! eight CARRY. `.py` is outside `under_mise_tasks` (`shell-retirement.rego:159`)
 //! so that file adds no shell rule.
 //!
@@ -42,16 +42,17 @@
 // carried: "the repo's real graph is clean today" policy/evaluator-closure.rego kind:mechanism
 // carried: "an IO crate reachable from the evaluator is refused at exit 2" policy/evaluator-closure.rego kind:mechanism
 // carried: "an IO crate the workspace depends on directly, but the evaluator does not, is not the evaluator's" policy/evaluator-closure.rego kind:mechanism
-// carried: "an unactivated optional IO dependency of the evaluator is not reported" crates/batten/src/cargo_graph.rs kind:mechanism crates/batten/tests/it/evaluator_closure.rs
-// carried: "the same optional dependency, activated, IS reported" crates/batten/src/cargo_graph.rs kind:mechanism crates/batten/tests/it/evaluator_closure.rs
+// carried: "an unactivated optional IO dependency of the evaluator is not reported" crates/batten-base/src/cargo_graph.rs kind:mechanism crates/batten/tests/it/evaluator_closure.rs
+// carried: "the same optional dependency, activated, IS reported" crates/batten-base/src/cargo_graph.rs kind:mechanism crates/batten/tests/it/evaluator_closure.rs
 // carried: "no evaluator node at all is could-not-look, not a clean bill" policy/evaluator-closure.rego kind:mechanism
 // carried: "the refusal is pointer-only: the crate name, never the path that reached it" policy/evaluator-closure.rego kind:mechanism
-// carried: "a dev-dependency of the evaluator is not in the built closure" crates/batten/src/cargo_graph.rs kind:mechanism crates/batten/tests/it/evaluator_closure.rs
+// carried: "a dev-dependency of the evaluator is not in the built closure" crates/batten-base/src/cargo_graph.rs kind:mechanism crates/batten/tests/it/evaluator_closure.rs
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use common::{git_in, init_repo, run, run_with_stdin, scratch, write};
 
@@ -130,7 +131,7 @@ fn record(dir: &std::path::Path, lines: &str) {
 /// Drive the REAL walk over a `cargo metadata` document, through the REAL verb.
 ///
 /// The activated-edge reachability itself lives in
-/// `crates/batten/src/cargo_graph.rs` and is asserted directly by that module's
+/// `crates/batten-base/src/cargo_graph.rs` and is asserted directly by that module's
 /// own `#[cfg(test)] mod tests` — one walk, shared with `macos-link`, so the two
 /// gates cannot drift apart the way their two copies did.
 ///
@@ -462,6 +463,44 @@ fn a_resolution_that_would_rewrite_the_lockfile_is_could_not_look() {
     );
 }
 
+/// THE WALK ITSELF, IN-PROCESS (CLOUD-2904): from the evaluator's node, an
+/// activated dependency is reached and a dormant optional one, or a
+/// dev-dependency, is not. The real graph's answer is the `layer reach unsafe`
+/// gate's, asked on every check over `mise run evaluator-closure-record`.
+///
+/// Fails by: the walk crossing an edge the build never compiles, or stopping
+/// short of one it does.
+#[test]
+fn the_closure_walk_reaches_only_what_the_evaluator_builds() {
+    use batten::cargo_graph::Graph;
+    let reached = |document: &str| -> Vec<String> {
+        let meta: serde_json::Value = serde_json::from_str(document).expect("a metadata document");
+        let graph = Graph::from_metadata(&meta);
+        let roots = graph.roots_matching(|name| name == "batten");
+        assert!(!roots.is_empty(), "the evaluator is in the graph");
+        let ids = graph.reachable(roots);
+        graph
+            .named_in_order(&ids)
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
+            .collect()
+    };
+    let has = |names: &[String], name: &str| names.iter().any(|n| n == name);
+    let activated = reached(&chain("reqwest", "null", true, r#""std", "http""#));
+    assert!(
+        has(&activated, "regorus") && has(&activated, "reqwest"),
+        "{activated:?}"
+    );
+    let dormant = reached(&chain("reqwest", "null", true, r#""std""#));
+    assert!(
+        has(&dormant, "regorus") && !has(&dormant, "reqwest"),
+        "{dormant:?}"
+    );
+    let dev = reached(&chain("reqwest", r#""dev""#, false, r#""std""#));
+    assert!(!has(&dev, "reqwest"), "{dev:?}");
+}
+
+/// Restored by name (CLOUD-2904): removed by ae5afa86e, the only case resolving the REAL graph.
 #[test]
 #[expect(
     clippy::disallowed_types,
@@ -474,7 +513,7 @@ fn the_repos_real_graph_is_clean_today() {
     let metadata = std::process::Command::new("cargo")
         .args(["metadata", "--locked", "--format-version", "1"])
         .current_dir("../..")
-        .output()
+        .streamed_output()
         .expect("cargo metadata runs");
     assert!(metadata.status.success(), "the lockfile is current");
 

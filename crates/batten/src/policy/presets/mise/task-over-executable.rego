@@ -1,5 +1,5 @@
 #MUTANT-SUITE crates/batten/tests/it/policy_presets.rs
-#MUTANT alias-table-emptied|s@^\tsome name, argv in defined$@\tsome name, argv in {}@|every_shipped_preset_passes_its_own_suite
+#MUTANT alias-table-emptied|s@^\tsome name, argv in defined$@\tsome name, argv in {}@|suite_of::mise
 # A task runner's task is reached through the task, not through its program.
 #
 # The practice is that a project which defines a task has already decided how
@@ -46,7 +46,7 @@ rules contains "task reach loose"
 # pipeline, a sequence, a multi-line body — and is skipped here rather than
 # guessed at: its first word is not what running it would reach.
 defined[name] := argv if {
-	tasks := input.facts.tasks
+	tasks = input.facts.tasks
 	is_object(tasks)
 	some name, argv in tasks
 	is_array(argv)

@@ -29,7 +29,7 @@
 //!
 //! Resolved through `mise which cargo` at this repository's root, as the retired
 //! suite did: the toy crate lives outside the tree, so a bare `cargo` there would
-//! resolve to whatever is ambient — the exact defect `no-bare-cargo` refuses. A
+//! resolve to whatever is ambient — the exact defect `pin table other` refuses. A
 //! host with no pinned cargo FAILS (`common::require_tool`): it used to return,
 //! and every case here passed over a clippy it never ran (CLOUD-2059).
 //!
@@ -52,6 +52,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,7 +113,7 @@ fn toy_clippy(cargo: &Path, dir: &Path) -> (bool, String) {
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("CARGO_BUILD_RUSTFLAGS")
         .env_remove("CLIPPY_CONF_DIR")
-        .output()
+        .streamed_output()
         .expect("cargo clippy runs");
     let said = format!(
         "{}{}",

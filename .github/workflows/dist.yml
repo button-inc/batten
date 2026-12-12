@@ -1,4 +1,6 @@
 name: dist
+#MUTANT-SUITE crates/batten/tests/it/dist.rs
+#MUTANT release-build-unmarked|s@^      BATTEN_RELEASE_TAG: .*$@@|the_release_build_is_marked_by_its_tag
 
 # workflow-shell: CLOUD-2554 the release's dist job moved here verbatim, and a
 # pull request's run takes the landing-lease step every pull-request job starts
@@ -29,10 +31,19 @@ on:
         required: false
         type: string
         default: ""
+      pr:
+        description: The pull request a dev pre-release is cut for (`dev-prerelease.yml`); empty on every other caller. It names the build's identity and nothing else
+        required: false
+        type: string
+        default: ""
 
 # A CALLER'S `env:` DOES NOT REACH A CALLED WORKFLOW, so the binding is
 # declared here (CLOUD-2553): each leg installs its list and nothing else.
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
 
@@ -53,6 +64,20 @@ jobs:
   dist:
     name: dist (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    # THE RELEASE MARKER (CLOUD-2903). `build.rs` stamps the package version as
+    # the build's identity only when this names `v{package version}`; every
+    # other build reports a dev pre-release. JOB level, not the build step's:
+    # every `mise run batten` step here is a `cargo run`, so a step-level marker
+    # would rebuild the library as it flipped. Empty on a pull request, whose
+    # legs therefore build dev identities; the release passes the draft's tag.
+    #
+    # THE DEV PRE-RELEASE IS THIS BUILD (CLOUD-2903, CLOUD-2989):
+    # `dev-prerelease.yml` calls this file with `pr`, so a dev build is every
+    # leg the release builds, through the same steps, differing only in the
+    # identity `BATTEN_BUILD_PR` stamps and the channel it publishes to.
+    env:
+      BATTEN_RELEASE_TAG: ${{ inputs.tag }}
+      BATTEN_BUILD_PR: ${{ inputs.pr }}
     timeout-minutes: 45 # budget: grandfathered measured=2026-10-15
     # NO `permissions:` HERE: a called job runs under its caller's grant,
     # so the release grants its upload and attestation scopes and a pull
@@ -136,7 +161,7 @@ jobs:
       # binary ahead of the checkout's own for every later step in the job.
       - name: Landing lease precondition
         # A pull request's run only: a release is no branch's to lease.
-        if: ${{ inputs.tag == '' }}
+        if: ${{ inputs.tag == '' && inputs.pr == '' }}
         # EXPLICIT, as at `rust.yml`'s Windows leg: with no `shell:` the Windows
         # leg hands this bash body to PowerShell, which refuses the `\`
         # continuation and reds the leg's first step.
@@ -204,10 +229,11 @@ jobs:
       # and the attestation would faithfully attest to the compromised build.
       - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
         # LOCKED INSTALLS ARE THIS STEP'S, NOT THE WORKFLOW'S (CLOUD-2527, as in
-        # `rust.yml`). `[settings] lockfile = false` turns locked installs off with
-        # the install-time write it denies (CLOUD-223); this step restores them.
-        # Set workflow-wide it also let every later mise call write the checkout's
-        # lock on the macOS legs, which every pull request now runs.
+        # `rust.yml`). Until CLOUD-2881 `[settings] lockfile = false` turned locked
+        # installs off with the install-time write it denied (CLOUD-223), and this
+        # step restored them; set workflow-wide it also let every later mise call
+        # write the checkout's lock on the macOS legs. `[settings]` now lock every
+        # install and no install writes, so this is the belt.
         env:
           MISE_LOCKFILE: "true"
         with:
@@ -232,7 +258,7 @@ jobs:
           #   cargo-dist        builds, archives and checksums the leg
           #   cargo-auditable   every leg builds through it (dist's `cargo-auditable`)
           #   zig, cargo-zigbuild   dist's linker chain for the non-host Linux legs
-          #   syft              `sbom-binary` on every leg
+          #   syft              `dist:lap:sbom` on every leg
           #   gh                the `gh release upload` steps
           #   nfpm              the Linux legs' .deb, .rpm and .apk (CLOUD-2298)
           #
@@ -254,6 +280,37 @@ jobs:
           DIST_BUILD_TOOL: cargo-dist
           DIST_TARGET: ${{ matrix.target }}
         run: mise run batten -- ci step --outputs --arg-env DIST_TARGET -- mise run dist --
+      # THE DEV CHANNEL (CLOUD-2903): the leg's archive, renamed by the build's
+      # own identity, travels to `dev-prerelease.yml`'s publish. The identity is
+      # read off the binary where the runner can exec it; the legs it cannot
+      # (a cross-built target) built the same commit under the same env.
+      - name: Name the dev archive by the build's identity
+        if: inputs.pr != ''
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.dist.outputs.archive }}
+          BINARY: ${{ steps.dist.outputs.binary }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dev
+          ext=${ARCHIVE##*"$TARGET"}
+          if identity=$(BATTEN_ENGINE=local "$BINARY" --version 2>/dev/null); then
+            identity=${identity#batten }
+            printf '%s\n' "$identity" >"dev/identity-${TARGET}"
+          else
+            identity=$(BATTEN_ENGINE=local mise run batten -- --version)
+            identity=${identity#batten }
+          fi
+          cp "$ARCHIVE" "dev/batten-v${identity%%+*}-${TARGET}${ext}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: inputs.pr != ''
+        with:
+          name: dev-${{ matrix.target }}
+          path: dev/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
       # UPLOAD FIRST, ATTEST SECOND (CLOUD-258). The reverse order shipped, and
       # every release from v0.0.31 to v0.0.36 attached zero binaries: all seven
       # legs built, then died on the attestation with
@@ -372,16 +429,20 @@ jobs:
         if: matrix.build-tool != 'cross'
         id: sbom
         shell: bash
+        # THE ROW ITSELF (CLOUD-2974, CLOUD-3129): the `dist:lap:sbom` row, which
+        # prints only the asset's `sbom=`/`packages=` pointers, and reads the binary at
+        # `${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/${DIST_BINARY}`,
+        # where `dist` built it (`dist.rs`'s `built_dir`).
         env:
-          BINARY: ${{ steps.dist.outputs.binary }}
-          TARGET: ${{ matrix.target }}
-        run: mise run batten -- ci step --outputs --arg-env BINARY --arg-env TARGET -- mise run sbom-binary --
+          DIST_HOST: ${{ matrix.target }}
+          DIST_BINARY: ${{ contains(matrix.target, 'windows') && 'batten.exe' || 'batten' }}
+        run: mise run batten -- ci step --outputs -- mise run batten -- step run dist:lap:sbom
       # The decision, as its own step so its finding reaches THIS log rather than
       # the `$GITHUB_OUTPUT` the step above appends to.
       - name: Refuse an inventory that catalogs nothing
         if: matrix.build-tool != 'cross'
         shell: bash
-        run: mise run sbom-binary-check
+        run: mise run batten -- step run dist:lap
       - name: Refuse to upload the SBOM into anything but a draft of this sha
         if: inputs.tag != '' && matrix.build-tool != 'cross'
         env:

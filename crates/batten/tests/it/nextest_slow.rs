@@ -36,7 +36,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The predicate ids the module declares.
 const UNBOUNDED: &str = "suite bind missing";
@@ -46,7 +47,10 @@ const UNFILED: &str = "waiver file missing";
 
 /// The committed default bound, so a case adding one line fires only its own arm.
 const ARMED: &str =
-    "[profile.default]\nslow-timeout = { period = \"10s\", terminate-after = 120 }\n";
+    "[profile.default]\nslow-timeout = { period = \"10ms\", terminate-after = 1000 }\n";
+
+/// The committed flag count the ratchet holds a run to.
+const FLAGGED: &str = "bench/suites/FLAGGED";
 
 /// [`ARMED`] with an override that gives one case the whole machine, citing
 /// nothing.
@@ -58,14 +62,22 @@ const CONFIG: &str = ".config/nextest.toml";
 /// `period` with no `terminate-after` only REPORTS. Not a ban.
 const REPORT_ONLY: &str = "[profile.default]\nslow-timeout = \"10s\"\n";
 
-/// Above the ceiling the module commits to: 30s x 60 is 1800s against 1200s.
+/// Above the kill ceiling the module commits to: 10ms x 1500 is 15s against 10s.
 const RAISED_BODY: &str =
-    "[profile.default]\nslow-timeout = { period = \"30s\", terminate-after = 60 }\n";
+    "[profile.default]\nslow-timeout = { period = \"10ms\", terminate-after = 1500 }\n";
 
 /// A fixture tree carrying a runner config with `body`, or none at all when
-/// `body` is `None`.
+/// `body` is `None`, and a committed flag count.
 fn repo(name: &str, body: Option<&str>) -> PathBuf {
-    let root = common::scratch(name);
+    let root = repo_without_count(name, body);
+    fs::create_dir_all(root.join("bench/suites")).expect("scratch bench dir");
+    fs::write(root.join(FLAGGED), "0\n").expect("write the flag count");
+    root
+}
+
+/// [`repo`] with no committed flag count.
+fn repo_without_count(name: &str, body: Option<&str>) -> PathBuf {
+    let root = common::scratch_repo(name);
     fs::create_dir_all(root.join(".config")).expect("scratch config dir");
     if let Some(body) = body {
         fs::write(root.join(CONFIG), body).expect("write the runner config");
@@ -92,7 +104,7 @@ fn row() -> Rule {
         "id": "suite grade late",
         "kind": "policy",
         "scope": "tree",
-        "lines": [CONFIG],
+        "lines": [CONFIG, FLAGGED],
         "module": "policy/nextest-slow.rego",
         "severity": "deny",
     }))
@@ -171,6 +183,13 @@ fn an_absent_runner_config_is_refused() {
 fn a_declaration_without_terminate_after_is_refused() {
     let root = repo("nextest-slow-report-only", Some(REPORT_ONLY));
     assert_eq!(rules_fired(&root), vec![UNBOUNDED.to_owned()]);
+    // A PERIOD WITH NO MULTIPLIER is just as unbounded: `kill_seconds` reads the
+    // multiplier by splitting on `terminate-after`, so this line yields no kill.
+    let root = repo(
+        "nextest-slow-period-only",
+        Some("[profile.default]\nslow-timeout = { period = \"10s\" }\n"),
+    );
+    assert_eq!(rules_fired(&root), vec![UNBOUNDED.to_owned()]);
 }
 
 /// THE RATCHET, over the engine. A period above the committed ceiling is refused.
@@ -185,14 +204,14 @@ fn a_period_above_the_ceiling_is_refused() {
 /// That version bounded `period` alone. `period` is only when a case is MARKED
 /// slow; `terminate-after` is the multiplier that decides when it is actually
 /// killed, so a small period with a large multiplier passed the gate while
-/// banning nothing — 10s x 200 is a 2000s kill behind a period well inside any
+/// banning nothing — 10ms x 2000 is a 20s kill behind a period at the flag
 /// ceiling. The bound has to be on the product, because the product is what
 /// refuses a test.
 #[test]
 fn a_small_period_with_a_large_multiplier_is_refused() {
     let root = repo(
         "nextest-slow-large-multiplier",
-        Some("[profile.default]\nslow-timeout = { period = \"10s\", terminate-after = 200 }\n"),
+        Some("[profile.default]\nslow-timeout = { period = \"10ms\", terminate-after = 2000 }\n"),
     );
     assert_eq!(
         rules_fired(&root),
@@ -210,9 +229,28 @@ fn a_small_period_with_a_large_multiplier_is_refused() {
 fn a_period_below_the_ceiling_is_clean() {
     let root = repo(
         "nextest-slow-lowered",
-        Some("[profile.default]\nslow-timeout = { period = \"4s\", terminate-after = 9 }\n"),
+        Some("[profile.default]\nslow-timeout = { period = \"4ms\", terminate-after = 9 }\n"),
     );
     assert!(rules_fired(&root).is_empty());
+}
+
+/// THE FLAG HAS ITS OWN CEILING. A 20ms period kills at 2s, inside the kill
+/// ceiling, and flags fewer cases: the ratchet loosened with no case faster.
+#[test]
+fn a_flag_period_above_10ms_is_refused() {
+    let root = repo(
+        "nextest-slow-flag-raised",
+        Some("[profile.default]\nslow-timeout = { period = \"20ms\", terminate-after = 100 }\n"),
+    );
+    assert_eq!(rules_fired(&root), vec![RAISED.to_owned()]);
+}
+
+/// THE RATCHET'S ANCHOR. `batten record suites` passes any count where no count
+/// is committed, so a tree without one has disarmed the ratchet on the flag.
+#[test]
+fn an_absent_flag_count_is_refused() {
+    let root = repo_without_count("nextest-slow-no-count", Some(ARMED));
+    assert_eq!(rules_fired(&root), vec![UNBOUNDED.to_owned()]);
 }
 
 /// A UNIT THE MODULE CANNOT CONVERT REFUSES rather than leaving the comparison
@@ -258,6 +296,24 @@ fn an_override_citing_no_row_is_refused() {
     let root = repo(
         "nextest-slow-unfiled",
         Some(&format!("{ARMED}{UNFILED_THREADS}")),
+    );
+    assert_eq!(rules_fired(&root), vec![UNFILED.to_owned()]);
+}
+
+/// AN OVERRIDE THAT LIFTS THE KILL, citing nothing. A `slow-timeout` with a
+/// period and no `terminate-after` kills nothing, so for the tests it selects it
+/// is the ban switched off — the least bounded exception there is. Read through a
+/// `terminate-after` conjunct it was no override at all and owed no reason
+/// (#1276's sweep, where `terminator-unread` survived because no other case could
+/// observe that conjunct).
+#[test]
+fn an_unterminated_override_citing_no_row_is_refused() {
+    let root = repo(
+        "nextest-slow-unterminated-override",
+        Some(&format!(
+            "{ARMED}\n[[profile.default.overrides]]\nfilter = 'test(heavy)'\n\
+             slow-timeout = {{ period = \"60s\" }}\n"
+        )),
     );
     assert_eq!(rules_fired(&root), vec![UNFILED.to_owned()]);
 }
