@@ -2389,12 +2389,11 @@ fn the_dev_prerelease_builds_exactly_what_the_release_builds() {
     let inputs = |file: &str, job: &str| -> Vec<String> {
         workflow_doc(file)["jobs"][job]["with"]
             .as_hash()
-            .map(|with| {
+            .map_or_default(|with| {
                 with.keys()
                     .filter_map(|key| key.as_str().map(str::to_owned))
                     .collect()
             })
-            .unwrap_or_default()
     };
     assert_eq!(inputs("release-artifacts.yml", "dist"), ["sha", "tag"]);
     assert_eq!(inputs("dev-prerelease.yml", "build"), ["sha", "pr"]);

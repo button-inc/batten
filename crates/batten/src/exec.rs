@@ -3643,6 +3643,49 @@ pub(crate) fn tools_root<'a>(
     lap_tree.map_or(repo_root, crate::git::WorktreeRoot::path)
 }
 
+/// `run_one`'s one spawn: the program resolved in `tools_root`, the declared
+/// environment and the lap's tree applied, the group set at the spawn. A name
+/// not found is a usage error naming it, as any other spawn failure is.
+fn spawn_child(
+    tools_root: &Path,
+    program: &str,
+    args: &[String],
+    published: &[(String, String)],
+    lap_tree: Option<&crate::git::WorktreeRoot>,
+    decision: GroupDecision,
+) -> Result<std::process::Child> {
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays: this is the verb's one spawn, and the child's argv, streams and exit code all pass through untouched — an in-process form would be a different verb (CLOUD-285)"
+    )]
+    let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
+        let mut builder = Command::new(OsString::from(program));
+        builder
+            .args(extra.iter().map(OsString::from))
+            .args(args.iter().map(OsString::from))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        keep_only_declared(&mut builder);
+        builder.envs(published.iter().map(|(name, value)| (name, value)));
+        // Every other run inherits the caller's working directory.
+        if let Some(tree) = &lap_tree {
+            builder.current_dir(tree.path());
+        }
+        group_at_spawn(&mut builder, decision);
+        builder.spawn()
+    });
+
+    match spawned {
+        Ok(child) => Ok(child),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(UsageError::raise(format!(
+            "exec: cannot run `{program}`: not found on PATH"
+        ))),
+        Err(err) => Err(UsageError::raise(format!(
+            "exec: cannot run `{program}`: {err}"
+        ))),
+    }
+}
+
 /// Run one command: spawn it, tee it, capture it, and report nothing.
 ///
 /// Everything that used to be the whole of `run_in_with`, minus the reporting.
@@ -3692,40 +3735,14 @@ fn run_one(
     // toolchain manifest and lock (traced 8 Dec), so an uncommitted toolchain
     // edit there changed what the lap ran.
     let tools_root = tools_root(lap_tree.as_ref(), repo_root);
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this is the verb's one spawn, and the child's argv, streams and exit code all pass through untouched — an in-process form would be a different verb (CLOUD-285)"
-    )]
-    let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
-        let mut builder = Command::new(OsString::from(program));
-        builder
-            .args(extra.iter().map(OsString::from))
-            .args(args.iter().map(OsString::from))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        keep_only_declared(&mut builder);
-        builder.envs(published.iter().map(|(name, value)| (name, value)));
-        // Every other run inherits the caller's working directory.
-        if let Some(tree) = &lap_tree {
-            builder.current_dir(tree.path());
-        }
-        group_at_spawn(&mut builder, decision);
-        builder.spawn()
-    });
-
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Err(UsageError::raise(format!(
-                "exec: cannot run `{program}`: not found on PATH"
-            )));
-        }
-        Err(err) => {
-            return Err(UsageError::raise(format!(
-                "exec: cannot run `{program}`: {err}"
-            )));
-        }
-    };
+    let mut child = spawn_child(
+        tools_root,
+        program,
+        args,
+        published,
+        lap_tree.as_ref(),
+        decision,
+    )?;
 
     // THE FIRST STATEMENT AFTER THE SPAWN, deliberately. Everything below this
     // line — two `Drain::spawn` calls, two `Spool::open` calls — is the file IO

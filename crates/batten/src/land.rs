@@ -3030,6 +3030,22 @@ fn branch_moved_since(
     moved
 }
 
+/// The trunk a race watches and the base this lap replayed onto: the
+/// tracking ref's commit, or the trunk's recorded base where it does not
+/// resolve. `None` where no trunk is watched.
+fn trunk_watched<'a>(
+    root: &Path,
+    trunk: Option<(&'a crate::main_watch::Config, &str)>,
+) -> Option<(&'a crate::main_watch::Config, String)> {
+    trunk.map(|(trunk, reference)| {
+        let replayed_onto = crate::git::resolve_ref(root, &crate::lease::tracking_ref(reference))
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| trunk.base.clone());
+        (trunk, replayed_onto)
+    })
+}
+
 /// The gate, raced against the base it was asked about (CLOUD-423's other half).
 ///
 /// # What this reclaims, and why it is not [`stale`]
@@ -3095,13 +3111,7 @@ pub fn verify_raced(
     ceiling: Option<&Ceiling>,
 ) -> Result<Verified> {
     let head = crate::git::head_commit(root).context("land: read this clone's HEAD")?;
-    let watched = trunk.map(|(trunk, reference)| {
-        let replayed_onto = crate::git::resolve_ref(root, &crate::lease::tracking_ref(reference))
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| trunk.base.clone());
-        (trunk, replayed_onto)
-    });
+    let watched = trunk_watched(root, trunk);
     let started = std::time::Instant::now();
     // THE ROOT THE GATE'S GROUP NOTE IS WRITTEN UNDER, resolved once for both
     // arms' cancel: `verify` hands `exec` the resolved repository root, and the
@@ -3159,11 +3169,8 @@ pub fn verify_raced(
 
         let arms = Arms {
             raced: tx.clone(),
-
             cancelled,
-
             stop,
-
             bell,
         };
         let owner = owner.as_path();
