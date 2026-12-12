@@ -961,18 +961,40 @@ impl Situation<'_> {
 /// because a chain that ends by pointing at nothing is indistinguishable from one
 /// somebody deleted the middle of — which is the tamper-evidence `prev` is here to
 /// provide.
+///
+/// **A LINK THE STORE LACKS RESOLVES FROM ITS COMMIT BLOCK** (CLOUD-2904). A
+/// spent admission's block is in the commit it justified and "verifiable with
+/// the store deleted" ([`blocks`]), so a store that never held a link (pulled
+/// from another checkout, or carried before publish carried whole chains) reads
+/// it from history, and a block that does not recompute is still a tamper. A
+/// link in neither place was never spent: an admission issued and abandoned,
+/// the head the next request named as its `prev`. That admitted nothing, so the
+/// chain ends there; measured on `b4bfd0615`, whose `Admits-prev` is such a
+/// head and which no commit or published set ever held. History is read once,
+/// and only when the store misses; a walk that cannot read it refuses.
 fn chain_terminates(repo_root: &Path, record: &Record) -> bool {
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     seen.insert(record.admission.clone());
     let mut cursor = record.binding.prev.clone();
+    let mut history: Option<Option<Vec<Articulation>>> = None;
     while let Some(link) = cursor.clone() {
         if !seen.insert(link.clone()) {
             return false;
         }
-        let Some(previous) = load(repo_root, &link) else {
+        if let Some(previous) = load(repo_root, &link) {
+            cursor.clone_from(&previous.binding.prev);
+            continue;
+        }
+        let Some(spent) = history.get_or_insert_with(|| {
+            crate::git::messages_reachable_from(repo_root, "HEAD").map(|log| blocks(&log))
+        }) else {
             return false;
         };
-        cursor.clone_from(&previous.binding.prev);
+        match spent.iter().find(|block| block.claimed == link) {
+            Some(block) if block.recomputes() => cursor.clone_from(&block.binding.prev),
+            Some(_) => return false,
+            None => return true,
+        }
     }
     true
 }
@@ -1461,6 +1483,57 @@ mod tests {
         right.rule = "a".to_owned();
         right.verdict = "b".to_owned();
         assert_ne!(address(&left), address(&right));
+    }
+
+    /// A LINK THE STORE LACKS RESOLVES FROM ITS COMMIT BLOCK; a link nothing
+    /// ever spent ends the chain; a block that does not recompute still refuses.
+    ///
+    /// Fails by: refusing a chain whose spent link lives only in history (every
+    /// admission on a subject pulled from another checkout reads chain-broken),
+    /// or accepting a link whose block was edited after the fact.
+    #[test]
+    fn a_link_the_store_lacks_resolves_from_its_commit_block() {
+        let dir = crate::scratch::scratch("admission-chain-history");
+        crate::testing::contain_state(&dir.join("state"));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        crate::gitwrite::init_on_main(&repo).unwrap();
+        let mut root = Record::issue(binding());
+        root.state = State::Spent;
+        let mut tampered = Record::issue(Binding {
+            subject: "c.rs".to_owned(),
+            ..binding()
+        });
+        tampered
+            .binding
+            .answers
+            .insert("lost".to_owned(), "edited after".to_owned());
+        std::fs::write(repo.join("a"), "a").unwrap();
+        crate::gitwrite::commit_paths(
+            &repo,
+            &[String::from("a")],
+            &format!("spend\n\n{}\n{}", block(&root), block(&tampered)),
+        )
+        .unwrap();
+        let child = |prev: &str| {
+            Record::issue(Binding {
+                prev: Some(prev.to_owned()),
+                ..binding()
+            })
+        };
+        std::fs::create_dir_all(store_dir(&repo).unwrap()).unwrap();
+        assert!(
+            chain_terminates(&repo, &child(&root.admission)),
+            "a spent link in history resolves"
+        );
+        assert!(
+            chain_terminates(&repo, &child("never-spent-head")),
+            "a link nothing spent ends the chain"
+        );
+        assert!(
+            !chain_terminates(&repo, &child(&tampered.admission)),
+            "a block that does not recompute refuses"
+        );
     }
 
     #[test]
