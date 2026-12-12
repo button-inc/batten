@@ -771,6 +771,63 @@ fn pinned_wrapper(state: &Path, exe: &Path, image: &Path) -> Result<std::path::P
     Ok(pinned)
 }
 
+/// The census decision over one format's sealed `records` (CLOUD-2904): each
+/// record held under its key where `now`, today's selection digest by case,
+/// still reads its recorded one; counted moved, unread or another digest
+/// version where not, and keyed all the same. `relabelled` says the format
+/// was stamped under another digest version; `build`, `folds` and `env` are
+/// the key's build half, each package's unprobed fold and the environment.
+/// Pure: no tree, no store, no render. Returns how many keyed records moved.
+pub fn judge_sealed(
+    records: &[&schema::Sealed],
+    now: &std::collections::BTreeMap<(String, String), Option<String>>,
+    (relabelled, build, folds, env): (
+        bool,
+        &str,
+        &std::collections::BTreeMap<String, String>,
+        &str,
+    ),
+    census: &mut Census,
+    held: &mut HeldCases,
+) -> usize {
+    let mut keyed_moved = 0;
+    for record in records {
+        // A MOVED CASE IS KEYED TOO (F6, crash-only): its key is what its
+        // recorded reach reads NOW, as a held case's is, so the pass it
+        // earns this run is published under it and a container that pulls
+        // it holds the case. Unkeyed, every case a change reached passed
+        // into nothing, and a lap killed before its seed left none.
+        let Some(tested) = now.get(&record.case).and_then(Option::as_deref) else {
+            census.moved += 1;
+            census.unread += 1;
+            continue;
+        };
+        if tested != record.tested.as_str() {
+            if relabelled {
+                census.version += 1;
+            } else {
+                census.moved += 1;
+            }
+            keyed_moved += 1;
+        }
+        let (name, binary) = &record.case;
+        // THE CASE'S OWN PACKAGE'S UNPROBED FOLD (CLOUD-2904, C6).
+        let package = binary
+            .split_once("::")
+            .map_or(binary.as_str(), |(package, _)| package);
+        let fold = folds
+            .get(package)
+            .or_else(|| folds.get(EVERY_UNPROBED))
+            .map_or("", String::as_str);
+        let build = format_build(&build, fold);
+        held.insert(
+            record.case.clone(),
+            expected(name, binary, tested, &build, env),
+        );
+    }
+    keyed_moved
+}
+
 /// The format tag of a run's journal key ([`run_key`]), moved whenever what
 /// the key reads changes, so a journal of another reading is never this one's.
 const RUN_KEY_FORMAT: &str = "rk1";
@@ -1214,40 +1271,13 @@ pub fn held_census_over(
             schema::test_digests(root, &index, &format.dirs, &cases, &keyed)
         });
         lines.extend(census_lines(&records, &now, &parts));
-        for record in records {
-            // A MOVED CASE IS KEYED TOO (F6, crash-only): its key is what its
-            // recorded reach reads NOW, as a held case's is, so the pass it
-            // earns this run is published under it and a container that pulls
-            // it holds the case. Unkeyed, every case a change reached passed
-            // into nothing, and a lap killed before its seed left none.
-            let Some(tested) = now.get(&record.case).and_then(Option::as_deref) else {
-                census.moved += 1;
-                census.unread += 1;
-                continue;
-            };
-            if tested != record.tested.as_str() {
-                if relabelled {
-                    census.version += 1;
-                } else {
-                    census.moved += 1;
-                }
-                keyed_moved += 1;
-            }
-            let (name, binary) = &record.case;
-            // THE CASE'S OWN PACKAGE'S UNPROBED FOLD (CLOUD-2904, C6).
-            let package = binary
-                .split_once("::")
-                .map_or(binary.as_str(), |(package, _)| package);
-            let fold = folds
-                .get(package)
-                .or_else(|| folds.get(EVERY_UNPROBED))
-                .map_or("", String::as_str);
-            let build = format_build(&build, fold);
-            held.insert(
-                record.case.clone(),
-                expected(name, binary, tested, &build, env),
-            );
-        }
+        keyed_moved += judge_sealed(
+            &records,
+            &now,
+            (relabelled, &build, &folds, env),
+            &mut census,
+            &mut held,
+        );
     }
     census.held = held.len() - keyed_moved;
     Ok(Judged {
@@ -3493,6 +3523,119 @@ mod tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
             .unwrap();
+    }
+
+    /// One sealed record of case `name` in binary `fix`, recorded at `tested`.
+    fn sealed(name: &str, tested: &str) -> super::schema::Sealed {
+        super::schema::Sealed {
+            case: (name.to_owned(), String::from("fix")),
+            ran: Default::default(),
+            format: String::from("f"),
+            tested: tested.to_owned(),
+            parts: String::new(),
+        }
+    }
+
+    /// The census decision over `records` and today's digests `now`, under
+    /// `relabelled`: the census, the cases held and the keyed moved count.
+    fn judged_over(
+        records: &[super::schema::Sealed],
+        now: &[(&str, Option<&str>)],
+        relabelled: bool,
+    ) -> (super::Census, Vec<String>, usize) {
+        let now = now
+            .iter()
+            .map(|(name, digest)| {
+                (
+                    ((*name).to_owned(), String::from("fix")),
+                    digest.map(str::to_owned),
+                )
+            })
+            .collect();
+        let records: Vec<&super::schema::Sealed> = records.iter().collect();
+        let mut census = super::Census::default();
+        let mut held = super::HeldCases::new();
+        let moved = super::judge_sealed(
+            &records,
+            &now,
+            (relabelled, "build", &Default::default(), "env"),
+            &mut census,
+            &mut held,
+        );
+        (
+            census,
+            held.keys().map(|(name, _)| name.clone()).collect(),
+            moved,
+        )
+    }
+
+    /// Fails by: a record whose digest stands counted moved or left unkeyed,
+    /// or a moved one not counted (CLOUD-2904, the census decision in
+    /// isolation): of three records, one stands, one moved, one unread; the
+    /// unread one alone goes unkeyed.
+    #[test]
+    fn the_census_holds_what_stands_and_counts_what_moved() {
+        let (census, keyed, moved) = judged_over(
+            &[sealed("a", "1"), sealed("b", "2"), sealed("c", "3")],
+            &[("a", Some("1")), ("b", Some("9")), ("c", None)],
+            false,
+        );
+        assert_eq!(
+            (census.moved, census.unread, census.version, moved, keyed),
+            (2, 1, 0, 1, vec![String::from("a"), String::from("b")]),
+            "moved b and c, c unread, b keyed again, a held"
+        );
+    }
+
+    /// Fails by: a record moved under another digest version counted as moved
+    /// code (CLOUD-2904): relabelled, the move is a version.
+    #[test]
+    fn a_relabelled_move_is_a_version_never_moved_code() {
+        let (census, _, moved) = judged_over(&[sealed("a", "1")], &[("a", Some("2"))], true);
+        assert_eq!((census.version, census.moved, moved), (1, 0, 1));
+    }
+
+    /// Fails by: a held case keyed apart from its digest, build or
+    /// environment, so its pass is read under the wrong key (CLOUD-2904).
+    #[test]
+    fn a_held_key_is_the_dependency_half_of_its_digest() {
+        let records = [sealed("a", "1")];
+        let records: Vec<&super::schema::Sealed> = records.iter().collect();
+        let now = [(("a".to_owned(), "fix".to_owned()), Some("1".to_owned()))].into();
+        let mut held = super::HeldCases::new();
+        super::judge_sealed(
+            &records,
+            &now,
+            (false, "build", &Default::default(), "env"),
+            &mut super::Census::default(),
+            &mut held,
+        );
+        assert_eq!(
+            held.values().next().map(String::as_str),
+            Some(
+                super::expected("a", "fix", "1", &super::format_build("build", ""), "env").as_str()
+            )
+        );
+    }
+
+    /// Fails by: a command that does not build as the sweep did read as swept
+    /// (CLOUD-2904, `Census.unswept`): its census says unswept and holds none.
+    #[test]
+    fn a_command_built_unlike_the_sweep_is_unswept() {
+        let dir = std::env::temp_dir().join(format!("select-unswept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::durable::unsynced_in_this_process();
+        let census = super::select(
+            &dir,
+            &dir.join("state"),
+            &Default::default(),
+            &[String::from("cargo"), String::from("test")],
+            &[],
+        )
+        .unwrap();
+        assert_eq!((census.unswept, census.held), (true, 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A scratch directory, by path.
