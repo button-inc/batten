@@ -10409,6 +10409,20 @@ pub fn claim_checkout_facts(repo: &Path, branch: &str) -> CheckoutFacts {
     )
 }
 
+/// Whether `branch` has a ref in `repo`, through the real checkout's one read:
+/// `claim_checkout_facts`'s second fact alone, for a case asking only that.
+#[doc(hidden)]
+#[must_use]
+pub fn claim_branch_exists(repo: &Path, branch: &str) -> bool {
+    let overrides = Overrides::default();
+    Checkout {
+        repo,
+        authority: repo,
+        overrides: &overrides,
+    }
+    .branch_exists(branch)
+}
+
 /// `claim check` from the payload on: judge, report, and mint on a pull.
 #[allow(clippy::too_many_arguments)]
 fn claim_check_judged(
