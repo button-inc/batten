@@ -34,7 +34,11 @@ fn said(repo: &str, command: &str) -> String {
         "tool_input": {"command": command},
     })
     .to_string();
-    common::decide(&payload).expect("the payload decodes")
+    // PLACED IN THE CHECKOUT, as the binary run there was: `path edit unsafe`
+    // judges only a call that reaches a repository. The decision and the
+    // advisory channel together, as the binary's stdout and stderr were: a
+    // `warn` row allows the call and speaks beside it.
+    common::said_at(&payload, &common::at_root(".")).expect("the payload decodes")
 }
 
 /// `program measure first`: a profiler run by hand is sent to the skill, and a

@@ -372,11 +372,26 @@ fn decision_with_env(command: &str, key: &str, value: &str) -> String {
     // IN-PROCESS (CLOUD-2904): a variable suppresses a refusal only through a
     // row declaring it, so the committed config must name none, and the
     // committed policy's decision is then the one this call gets.
+    // AN `--exclude` IS NO DECLARATION (CLOUD-2904): a step's `env` tool line
+    // names a variable to keep it OUT of that step's key (d139c05da), which
+    // reads nothing of its value. Any other mention could be a row reading it.
     let config =
         std::fs::read_to_string(common::at_root("batten.toml")).expect("read the committed config");
+    let lines: Vec<&str> = config.lines().collect();
+    let declaring: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains(key))
+        .filter(|(at, _)| {
+            at.checked_sub(1)
+                .and_then(|before| lines.get(before))
+                .is_none_or(|before| before.trim() != "\"--exclude\",")
+        })
+        .map(|(at, _)| at + 1)
+        .collect();
     assert!(
-        !config.contains(key),
-        "a row declares `{key}` (={value}), so it could suppress"
+        declaring.is_empty(),
+        "a row declares `{key}` (={value}) at batten.toml lines {declaring:?}, so it could suppress"
     );
     decision(command)
 }

@@ -4484,6 +4484,54 @@ pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
     })
 }
 
+/// The committed policy's decision on `raw` and its advisories, one rendered
+/// finding per line, over a call the boundary placed in the repository at
+/// `root`: what the binary run there prints on its two streams. A module that
+/// judges only a call reaching a repository (`input.call.roots`) sees one.
+pub(crate) fn said_at(raw: &str, root: &Path) -> Option<String> {
+    use batten::hook::Decision;
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let placed = root
+        .canonicalize()
+        .expect("the root canonicalises")
+        .to_string_lossy()
+        .into_owned();
+    let reach = batten::hook::Reach {
+        cwd: Some(placed.clone()),
+        roots: Some(vec![placed]),
+        home: None,
+        grade: None,
+    };
+    let facts = batten::hook::Facts::none(&stop).with_reach(&reach);
+    let mut said = match batten::hook::adjudicate(committed_policy(), &envelope, &facts) {
+        Decision::Deny(refusal) => {
+            format!(
+                "\"deny\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            )
+        }
+        Decision::Ask(refusal) => {
+            format!(
+                "\"ask\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            )
+        }
+        Decision::Preapproved(refusal) => {
+            format!(
+                "\"allow\"\n{}",
+                refusal.render_finding(batten::refusal::Arm::Full)
+            )
+        }
+        Decision::Allow | Decision::Repaired(_) => String::new(),
+    };
+    for (_, refusal) in batten::hook::nonblocking_findings(committed_policy(), &envelope, &facts) {
+        said.push('\n');
+        said.push_str(&refusal.render_finding(batten::refusal::Arm::Full));
+    }
+    Some(said)
+}
+
 /// The committed policy's decision on a Claude Code payload, in-process,
 /// rendered as text: `deny`/`ask` and the finding line, or empty for an allow.
 /// `None` where the payload does not decode, which the boundary allows.
@@ -4529,7 +4577,10 @@ pub(crate) fn decided(raw: &str) -> Option<(String, String)> {
 /// spawn (CLOUD-2904).
 pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(String, String)> {
     use batten::hook::Decision;
-    let dir = scratch(name);
+    // OUTSIDE THE TREE (CLOUD-2904): the decision is over a config and a
+    // payload, no repository, and a scratch dir under `target/` discovers the
+    // checkout holding this build, which the discovery guard refuses.
+    let dir = scratch_outside_tree("decided-under", name);
     write(&dir, "batten.toml", config);
     let resolved =
         batten::loader::resolve::resolve(&dir, &batten::loader::resolve::Overrides::default())
