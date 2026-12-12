@@ -1668,34 +1668,6 @@ fn an_unsharded_run_runs_the_archived_binaries() {
     assert_eq!(runs(&log, "counted"), 1, "{err}");
 }
 
-/// Fails by: an edit inside one comment line running every case again — the
-/// journal keyed on Rust content ids rather than on the binaries' digests.
-#[test]
-fn an_identical_test_binary_runs_no_case() {
-    let repo = journal_fixture("step-archive-identical");
-    let log = common::scratch("step-archive-identical-log");
-    let (passed, err) = journal_step(&repo, &log, ("BATTEN_TEST_UNUSED", "1"));
-    assert!(passed, "{err}");
-    assert_eq!(
-        (runs(&log, "counted"), runs(&log, "flaky")),
-        (1, 1),
-        "{err}"
-    );
-    common::write(
-        &repo,
-        "src/lib.rs",
-        &format!("{LIB}// a comment, no code\n"),
-    );
-    common::git_in(&repo, &["commit", "-qam", "a comment"]);
-    let (passed, err) = journal_step(&repo, &log, ("BATTEN_TEST_UNUSED", "1"));
-    assert!(passed, "{err}");
-    assert_eq!(
-        (runs(&log, "counted"), runs(&log, "flaky")),
-        (1, 1),
-        "a byte-identical binary holds every case\n{err}"
-    );
-}
-
 /// Fails by: a case target without its binary's digest (the changed binary's
 /// cases held on a stale pass), or a Rust edit moving every binary's journal
 /// (the unchanged binary's cases rerun).
