@@ -19445,9 +19445,6 @@ run = [
   "batten-core",
   "--all-targets",
   "--all-features",
-  "--",
-  "-D",
-  "warnings",
 ]
 inputs = [
   "crates",
@@ -19485,9 +19482,6 @@ run = [
   "batten-facts",
   "--all-targets",
   "--all-features",
-  "--",
-  "-D",
-  "warnings",
 ]
 inputs = [
   "crates/batten-facts",
@@ -19607,9 +19601,6 @@ run = [
   "batten-base",
   "--all-targets",
   "--all-features",
-  "--",
-  "-D",
-  "warnings",
 ]
 inputs = [
   "crates/batten-base",
@@ -20819,8 +20810,6 @@ id = "cross-check"
 group = "cross"
 depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
 run = [
-  "env",
-  "RUSTFLAGS=-D warnings",
   "cargo",
   "check",
   "--workspace",
@@ -20862,8 +20851,6 @@ id = "cross-check:facts"
 group = "cross"
 depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
 run = [
-  "env",
-  "RUSTFLAGS=-D warnings",
   "cargo",
   "check",
   "-p",
@@ -20985,9 +20972,6 @@ run = [
   "batten-core",
   "--all-targets",
   "--all-features",
-  "--",
-  "-D",
-  "warnings",
 ]
 inputs = [
   "crates/batten-core",
@@ -21096,8 +21080,6 @@ id = "cross-check:core"
 group = "cross"
 depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
 run = [
-  "env",
-  "RUSTFLAGS=-D warnings",
   "cargo",
   "check",
   "-p",
@@ -21212,8 +21194,6 @@ id = "cross-check:base"
 group = "cross"
 depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
 run = [
-  "env",
-  "RUSTFLAGS=-D warnings",
   "cargo",
   "check",
   "-p",

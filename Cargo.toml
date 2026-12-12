@@ -28,6 +28,13 @@ authors = ["Button Inc."]
 redundant_homepage = "allow"
 
 [workspace.lints.rust]
+# EVERY WARNING IS AN ERROR, FROM ONE PLACE (CLOUD-2907 H2). This was two flag
+# channels: clippy's `-- -D warnings` and cross-check's `RUSTFLAGS=-D warnings`.
+# The second changed the target units' flags, so cross-check rebuilt every
+# dependency that every other build of that target had already compiled. Here
+# it is part of each workspace crate's own lint set, which never reaches a
+# dependency unit.
+warnings = { level = "deny", priority = -2 }
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
