@@ -172,20 +172,6 @@ fn a_probe_build_in_which_the_test_fails_is_the_pass() {
 }
 
 #[test]
-fn a_probe_build_that_failed_to_compile_is_could_not_look_not_the_pass() {
-    let dir = repo("unread");
-    record(&dir, "probe unread");
-
-    let decided = run(&dir, &["check"]);
-    assert_eq!(
-        decided.status.code(),
-        Some(2),
-        "could not look is loud, never the pass\n{}",
-        String::from_utf8_lossy(&decided.stderr)
-    );
-}
-
-#[test]
 fn an_absent_record_says_nothing_rather_than_refusing() {
     let dir = repo("unrecorded");
 

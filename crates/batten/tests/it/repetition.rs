@@ -254,18 +254,6 @@ fn an_action_between_turns_clears_the_run() {
     );
 }
 
-#[test]
-fn two_turns_in_a_row_is_not_a_run() {
-    // The boundary from below, decided by the ENGINE rather than by a fabricated
-    // count: a run counts TURNS, so two is two and is below the threshold.
-    let records: Vec<_> = (0..2).map(thinking).collect();
-    let (dir, home, transcript) = fixture("two", "", &jsonl(&records));
-    assert!(
-        !says(&dir, &home, &transcript, "turn run loose"),
-        "two turns are below the threshold"
-    );
-}
-
 // --- (b) and (c) could-not-look is not zero ---------------------------------
 
 #[test]

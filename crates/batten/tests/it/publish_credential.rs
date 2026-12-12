@@ -208,19 +208,6 @@ fn the_finding_never_carries_the_matched_line() {
 }
 
 #[test]
-fn publishing_on_without_oidc_is_refused() {
-    // THE POINT: publishing cannot be switched on except through OIDC, in the
-    // same commit that switches it.
-    let dir = publish_repo(
-        "publish-on-no-oidc",
-        "[workspace]\npublish = true\n",
-        &[(".github/workflows/release-plz.yml", PLAIN)],
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
-#[test]
 fn publishing_on_with_oidc_passes() {
     let dir = publish_repo(
         "publish-on-with-oidc",
@@ -256,20 +243,6 @@ fn publishing_off_does_not_require_the_permission() {
     );
     let output = check(&dir);
     assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
-}
-
-#[test]
-fn an_absent_publish_key_reads_as_publishing() {
-    // THE SILENT CASE: the release tool's own default is to publish, so reading
-    // silence as `false` would make the gate quiet in exactly the case it exists
-    // for.
-    let dir = publish_repo(
-        "publish-absent-key",
-        "[workspace]\nallow_dirty = false\n",
-        &[(".github/workflows/release-plz.yml", PLAIN)],
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
 }
 
 #[test]

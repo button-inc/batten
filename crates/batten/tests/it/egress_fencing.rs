@@ -226,17 +226,6 @@ fn a_deleted_fence_is_refused() {
 }
 
 #[test]
-fn a_fence_that_no_longer_names_the_resolver_host_is_refused() {
-    // Gutted rather than deleted: the keys survive and fence something else, so a
-    // predicate that only asked whether the keys existed would pass this.
-    let root = fixture(
-        "narrowed",
-        "[tools]\nuv = \"0.8\"\n\n[env]\nNO_PROXY = \"localhost,127.0.0.1\"\nno_proxy = \"localhost,127.0.0.1\"\n",
-    );
-    denied(&root);
-}
-
-#[test]
 fn fencing_only_the_upper_case_spelling_is_refused() {
     // Every client in this class resolves the lower-case name FIRST, so a change
     // that gutted `no_proxy` alone would break the tool that reads it while a

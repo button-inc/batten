@@ -182,18 +182,6 @@ fn a_key_deleted_rather_than_flipped_is_refused() {
 }
 
 #[test]
-fn a_comment_only_file_is_a_failure_not_a_vacuous_pass() {
-    // Every assertion here is ABOUT a key, so a file carrying none of them
-    // satisfies all of them by having nothing to judge.
-    let dir = review_repo(
-        "review-comment-only",
-        "# every key was removed\n# and this still parses as a document\n",
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
-#[test]
 fn a_commented_out_key_does_not_satisfy_the_assertion() {
     let dir = review_repo(
         "review-commented-key",

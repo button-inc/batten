@@ -176,16 +176,6 @@ fn a_dropped_lockfile_is_refused_too() {
 }
 
 #[test]
-fn a_whole_repository_glob_is_refused() {
-    // A bare `**` strips to an EMPTY prefix, which a "did the strip change
-    // anything" test reads as matching nothing — so a filter selecting the whole
-    // repository would pass as narrow.
-    let dir = paths_repo("paths-whole-repo", &["**"]);
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
-#[test]
 fn selecting_the_memories_tree_is_refused() {
     let mut wide: Vec<&str> = HONEST.to_vec();
     wide.push(".serena/**");

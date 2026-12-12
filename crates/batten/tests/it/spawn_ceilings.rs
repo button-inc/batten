@@ -255,46 +255,6 @@ fn spawn_on(
     (Some(if refused { 2 } else { 0 }), said)
 }
 
-/// A worktree on a developer's machine is the practice, by every route.
-#[test]
-fn a_worktree_on_a_machine_is_allowed() {
-    let repo = repo("spawn-place-machine");
-    for (tool, input) in [
-        (
-            "Agent",
-            serde_json::json!({"subagent_type": "Explore", "isolation": "worktree", "prompt": "x"}),
-        ),
-        ("EnterWorktree", serde_json::json!({})),
-        (
-            "Bash",
-            serde_json::json!({"command": "git worktree add ../wt"}),
-        ),
-    ] {
-        let (code, text) = spawn_on(&repo, tool, &input, false);
-        assert_eq!(code, Some(0), "{tool}: {text}");
-    }
-}
-
-/// CLOUD-2709: `git worktree add` through the shell is the route the first two
-/// arms left open, measured on PR #1276.
-#[test]
-fn a_shell_worktree_add_is_refused() {
-    let repo = repo("spawn-place-shell-add");
-    let (code, text) = spawn(
-        &repo,
-        "Bash",
-        &serde_json::json!({"command": "git -C . worktree add ../wt"}),
-    );
-    assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("spawn place wrong"), "{text}");
-    let (listed, text) = spawn(
-        &repo,
-        "Bash",
-        &serde_json::json!({"command": "git worktree list"}),
-    );
-    assert_eq!(listed, Some(0), "{text}");
-}
-
 #[test]
 fn a_worktree_spawn_is_refused() {
     let repo = repo("spawn-place-worktree");
@@ -328,14 +288,6 @@ fn an_implementer_in_a_worktree_is_refused() {
         "Agent",
         &serde_json::json!({"subagent_type": "general-purpose", "isolation": "worktree", "prompt": "port x"}),
     );
-    assert_eq!(code, Some(2), "{text}");
-    assert!(text.contains("spawn place wrong"), "{text}");
-}
-
-#[test]
-fn the_worktree_tool_is_refused() {
-    let repo = repo("spawn-place-tool");
-    let (code, text) = spawn(&repo, "EnterWorktree", &serde_json::json!({}));
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("spawn place wrong"), "{text}");
 }

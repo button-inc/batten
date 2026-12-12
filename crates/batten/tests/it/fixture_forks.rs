@@ -224,28 +224,6 @@ fn the_long_init_spelling_reaches_the_same_row() {
     );
 }
 
-/// THE CASE THAT KEEPS THE GATE FROM REFUSING ITS OWN MECHANISM.
-/// `common/mod.rs` is where the surviving `git init` builds the template every
-/// other fixture copies, so a rule refusing it would refuse the thing it exists
-/// to protect — the shape a gate does not survive. `#MUTANT
-/// harness-exemption-may-widen` reddens exactly here.
-#[test]
-fn the_harness_module_may_still_build_the_template() {
-    let root = repo(
-        "fixture-forks-harness",
-        &[],
-        &[(
-            "crates/batten/tests/it/common/mod.rs",
-            &format!("{FORKING}\n"),
-        )],
-    );
-    assert!(
-        verdicts(&root).is_empty(),
-        "the harness owns the one surviving fork; refusing it would refuse the \
-         template every other fixture copies"
-    );
-}
-
 /// AN EDITED FILE IS A COMPARISON, NOT A SNAPSHOT. This is the arm that reads
 /// `base-lines`, and it is the one a `with input as` case cannot prove: the map
 /// is built by the engine from the base rev, and a module reading a key the

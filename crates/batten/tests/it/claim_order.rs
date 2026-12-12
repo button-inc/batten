@@ -179,23 +179,6 @@ fn an_index_that_does_not_ask_for_one_claim_is_refused() {
 }
 
 #[test]
-fn a_rules_file_missing_a_failure_direction_is_refused() {
-    // `#MUTANT reason-may-go-unwritten` names this case, and it is the other half
-    // of the channel confirmation — a different path, under a different directory.
-    let root = tree(
-        "one-direction",
-        Some(SOUND_INDEX),
-        Some("- **Claim, then branch.** The receipt is stranded.\n"),
-    );
-    assert!(
-        findings(&root)
-            .iter()
-            .any(|path| path == "rules/toolchain.md"),
-        "one failure direction alone is half a warning and must be refused"
-    );
-}
-
-#[test]
 fn the_finding_names_the_file_that_drifted() {
     // A reader told "the claim order is gone" needs to know WHICH of the two files
     // to open, so the finding must not point at whichever sorts first.

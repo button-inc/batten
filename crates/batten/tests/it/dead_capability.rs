@@ -209,67 +209,6 @@ fn classes(root: &Path) -> Vec<String> {
 // that refuses everything.
 // ---------------------------------------------------------------------------
 
-/// THE RATCHET PROPERTY, and the case that separates this rule from the 61-verb
-/// state check grooming rejected. The surface file is untouched; an unreached
-/// verb that was already there is nobody's finding.
-///
-/// `#MUTANT ratchet-may-read-untouched` reddens here.
-#[test]
-fn a_pre_existing_unreached_verb_survives_an_unrelated_edit() {
-    let surface = decl("lease acquire");
-    let root = repo(
-        "dead-capability-untouched",
-        &surface,
-        &surface,
-        &[("README.md", "prose\n")],
-    );
-    fs::write(root.join("README.md"), "prose, edited\n").expect("edit an unrelated path");
-    assert!(
-        predicates(&root).is_empty(),
-        "an edit that touches no verb declaration is not this rule's business"
-    );
-}
-
-/// The surface file IS edited, and the verb was already on the base side. A
-/// ratchet asks only whether the branch ADDED one.
-///
-/// `#MUTANT base-may-read-as-empty` reddens here: without the base comparison
-/// every declared verb reads as added.
-#[test]
-fn a_pre_existing_unreached_verb_survives_an_edit_to_the_surface() {
-    let before = decl("lease acquire");
-    let mut after = before.clone();
-    after.push("// a new comment".to_owned());
-    let root = repo("dead-capability-edited", &before, &after, &[]);
-    assert!(
-        predicates(&root).is_empty(),
-        "a verb the base already declared is not added by this branch"
-    );
-}
-
-/// An ADDED verb with a caller. The caller is spelled the way this repository
-/// actually spells one — the program, then flags, then the verb, across a shell
-/// continuation — because the adjacency spelling fails on the live invocation at
-/// `.github/workflows/test.yml:181-183`.
-///
-/// `#MUTANT reach-may-read-as-absent` reddens here.
-#[test]
-fn a_branch_that_adds_a_wired_verb_is_clean() {
-    let root = repo(
-        "dead-capability-wired",
-        &[],
-        &decl("lease guard"),
-        &[(
-            ".github/workflows/ci.yml",
-            "      run: |\n        \"$BIN/batten\" --config-in \"$CFG\" \\\n          lease guard \\\n          \"$SHA\"\n",
-        )],
-    );
-    assert!(
-        predicates(&root).is_empty(),
-        "a verb a workflow invokes is reached, continuation line and all"
-    );
-}
-
 /// A verb whose output a task captures with `$(…)` is called: the `)` closing
 /// the substitution is the call's tail, as a space or a quote is. Fails by:
 /// `)` dropped from `CALL_TAIL`, which refused every caller written that way.

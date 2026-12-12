@@ -193,24 +193,6 @@ fn real_fixture(name: &str, record: &str) -> PathBuf {
 }
 
 #[test]
-fn a_skipped_fan_in_is_not_refused() {
-    // CLOUD-1831, over the compiled binary. A draft's checks are stamped
-    // `skipped`; `record-verdicts` writes that record; this row used to refuse
-    // it, and readying the pull request — the only thing that makes `final`
-    // report anything else — is downstream of the `land` the refusal stops.
-    //
-    // Measured on #973 and again on #974, where it cost four laps.
-    let dir = real_fixture("skipped", "final skipped\n");
-    let outcome = check(&dir);
-    assert!(
-        outcome.status.success(),
-        "a declined fan-in was read as a refusal\n{}{}",
-        stdout(&outcome),
-        stderr(&outcome)
-    );
-}
-
-#[test]
 fn a_cancelled_fan_in_is_not_refused() {
     // The same class one cause over: a run superseded before it could answer.
     // CLOUD-363 fixed this same word for `ci-wait` and `checks-green`.

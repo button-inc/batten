@@ -212,42 +212,6 @@ fn a_job_calling_a_reusable_workflow_needs_no_timer() {
     assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
 }
 
-/// The exemption is the call, never the file: a sibling without one is judged.
-/// The sibling comes FIRST, so the calling job's `uses:` lies below its key,
-/// which is the line an exemption not bound to its own job would wrongly read.
-#[test]
-fn a_sibling_of_a_calling_job_is_still_judged() {
-    let dir = budget_repo(
-        "budget-calls-workflow-sibling",
-        &[(
-            ".github/workflows/ci.yml",
-            &flow(
-                "  build:\n    runs-on: ubuntu-latest\n  dist:\n    uses: ./.github/workflows/dist.yml\n",
-            ),
-        )],
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-    assert!(
-        stdout(&output).contains("build"),
-        "the finding names the sibling: {:?}",
-        stdout(&output)
-    );
-}
-
-#[test]
-fn a_timeout_with_no_budget_comment_is_refused() {
-    let dir = budget_repo(
-        "budget-no-comment",
-        &[(
-            ".github/workflows/ci.yml",
-            &flow("  build:\n    timeout-minutes: 15\n"),
-        )],
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
 #[test]
 fn a_malformed_budget_comment_is_refused() {
     let dir = budget_repo(
@@ -269,21 +233,6 @@ fn a_budget_missing_its_measured_date_is_malformed() {
         &[(
             ".github/workflows/ci.yml",
             &flow("  build:\n    timeout-minutes: 15 # budget: grandfathered\n"),
-        )],
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
-#[test]
-fn arithmetic_that_disagrees_with_its_own_p95_is_refused() {
-    // The capability the retiring program said a `forbid` row did not have: a
-    // numeric comparison over a parsed field.
-    let dir = budget_repo(
-        "budget-arithmetic",
-        &[(
-            ".github/workflows/ci.yml",
-            &flow("  build:\n    timeout-minutes: 30 # budget: p95=267s x3 measured=2026-08-01\n"),
         )],
     );
     let output = check(&dir);

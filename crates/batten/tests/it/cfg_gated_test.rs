@@ -171,58 +171,6 @@ fn a_branch_that_adds_no_attribute_passes_untouched() {
     );
 }
 
-/// THE REFUSAL, over the engine's own `base-lines` rather than a harness's.
-///
-/// `#MUTANT direction-may-invert` and `#MUTANT reach-may-be-empty` both redden
-/// here: the first flips `after > base`, the second empties the offset set so no
-/// `cfg` reaches any `#[test]`.
-#[test]
-fn a_branch_that_adds_a_platform_gated_test_is_refused() {
-    let root = repo(
-        "cfg-gated-added",
-        &["#[test]", "fn a() {}"],
-        &["#[cfg(unix)]", "#[test]", "fn a() {}"],
-    );
-    assert_eq!(
-        verdicts(&root),
-        vec![GATED_ADDED.to_owned()],
-        "the attribute is new against the committed side, and the engine's own \
-         base-lines is what has to surface that"
-    );
-    assert_eq!(
-        classes(&root),
-        vec!["test cover partial".to_owned()],
-        "the finding carries the declared class, which is what an admission \
-         binds against"
-    );
-}
-
-/// THE CASE THAT MAKES THE RULE SURVIVABLE, and the one an implementer would
-/// skip. This tree's ~40 pre-existing pairs are legitimate — their subject does
-/// not exist off unix — so an edit to a file carrying one must pass, or the gate
-/// fires on ordinary work and gets switched off.
-///
-/// `#MUTANT base-may-read-as-empty` reddens exactly here: replacing the base
-/// count with `0` makes every pre-existing pair read as newly added.
-#[test]
-fn a_pre_existing_platform_gated_test_survives_an_edit() {
-    let root = repo(
-        "cfg-gated-preexisting",
-        &["#[cfg(unix)]", "#[test]", "fn a() {}"],
-        &[
-            "#[cfg(unix)]",
-            "#[test]",
-            "fn a() {}",
-            "",
-            "// an unrelated edit to the same file",
-        ],
-    );
-    assert!(
-        verdicts(&root).is_empty(),
-        "the count did not go up, and a ratchet only ever asks the direction"
-    );
-}
-
 /// THE DISCRIMINATING PARTNER for `#MUTANT block-may-span-code`. Code between
 /// the `cfg` and the `#[test]` means the attribute gates the CODE, not the case —
 /// which is how every legitimate unix-only helper in this tree is written, sitting

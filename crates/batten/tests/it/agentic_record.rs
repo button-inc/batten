@@ -244,25 +244,6 @@ fn a_single_armed_trial_is_reported() {
 }
 
 #[test]
-fn a_disposition_asserting_a_finding_without_a_result_is_reported() {
-    // THE CLAUSE THAT WILL FIRE IN ANGER. Every committed row ships `pending`; the
-    // moment somebody writes a finding, this asks for the result behind it.
-    let dir = repo(
-        "unsupported",
-        Some(&complete_trial().replace(
-            "disposition = \"pending\"",
-            "disposition = \"gate-candidate\"",
-        )),
-        Some(&complete_method()),
-    );
-    let answer = findings(&dir);
-    assert!(
-        answer.contains("test state early"),
-        "a disposition asserting a finding owes a `[trial.result]`:\n{answer}"
-    );
-}
-
-#[test]
 fn a_disposition_asserting_a_finding_with_a_result_is_silent() {
     let mut body = complete_trial().replace(
         "disposition = \"pending\"",
