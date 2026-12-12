@@ -828,6 +828,17 @@ const BREAKING_FOOTER: &str = r"BREAKING CHANGE:";
 /// A scope suffix on a commit type, stripped before the type is read.
 const SCOPE_SUFFIX: &str = r"[(][^)]*[)]";
 
+/// The ```json fence's body in `text`, by [`CLAIMS_FENCE`]: built only for a
+/// text carrying the fence's opening literal, which it cannot match without
+/// (CLOUD-3122), so a body with no fence never compiles its `(?s).`.
+fn claims_fence(text: &str) -> Option<&str> {
+    if text.contains("```json") {
+        CLAIMS_FENCE_RE.first_group(text)
+    } else {
+        None
+    }
+}
+
 /// The fixed expressions, compiled once per process rather than on every
 /// `lint` call (CLOUD-2697): `POINTER`'s `\w` alone cost each call ~2 ms.
 static SCOPE_SUFFIX_RE: std::sync::LazyLock<Rule> =
@@ -1383,11 +1394,14 @@ fn check_bump(
         .find_iter(bump_line)
         .find(|m| (..answer_at).contains(&m.start()))
         .map_or_default(|m| m.as_str().to_owned());
-    let scope = &*SCOPE_SUFFIX_RE;
-    let commit_type = scope
-        .replace_all(&type_token, "")
-        .replace(['`', '!'], "")
-        .to_lowercase();
+    // ONLY A TOKEN WITH A `(` CARRIES A SCOPE (CLOUD-3122): the suffix cannot
+    // match without one, so a token with none never builds the expression.
+    let unscoped = if type_token.contains('(') {
+        SCOPE_SUFFIX_RE.replace_all(&type_token, "")
+    } else {
+        type_token.clone()
+    };
+    let commit_type = unscoped.replace(['`', '!'], "").to_lowercase();
     let breaking = type_token.contains('!') || BREAKING_FOOTER_RE.is_match(bump_line);
 
     if grammar.break_denial.is_match(bump_line) && !grammar.break_qualified.is_match(bump_line) {
@@ -1552,7 +1566,7 @@ fn check_claims(
     block_line: usize,
     report: &mut Report,
 ) -> Result<bool> {
-    let Some(source) = CLAIMS_FENCE_RE.first_group(block) else {
+    let Some(source) = claims_fence(block) else {
         return Ok(false);
     };
     // A fence that is not an object is a violation rather than an absent one:
@@ -1838,8 +1852,7 @@ fn claimed_paths(
 /// Resolved at `HEAD`, the checkout that will build the row: a branch's own
 /// code is not on the trunk yet. The note carries the body line, never the path.
 fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
-    let claims = CLAIMS_FENCE_RE
-        .first_group(&payload.description)
+    let claims = claims_fence(&payload.description)
         .and_then(|source| serde_json::from_str::<serde_json::Value>(source).ok());
     let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
     exempt.extend(claimed_paths(claims.as_ref(), "creates", None));
@@ -2123,6 +2136,15 @@ fn emit_prose_blockers(grammar: &Grammar, payload: &Payload, report: &mut Report
 fn check_deferrals(grammar: &Grammar, payload: &Payload, report: &mut Report) {
     let plain = grammar.strip_mentions(&payload.description);
     let plain_lines: Vec<&str> = plain.lines().collect();
+    // BUILT ONLY FOR A LINE THAT CAN HIT (CLOUD-3122): the composed expression
+    // matches a verb and then a key on one line, so a body where no line
+    // carries both never builds it; its `[^.]{0,40}` cost ~2 M instructions.
+    if !plain_lines
+        .iter()
+        .any(|line| grammar.defer_verb.is_match(line) && grammar.key.is_match(line))
+    {
+        return;
+    }
     // On the grammar's engine (CLOUD-3122): a full `Regex` build of this
     // composed expression was ~0.9 ms of every lint.
     let hit = fixed(&format!(
