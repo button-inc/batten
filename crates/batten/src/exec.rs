@@ -294,7 +294,6 @@ pub(crate) fn resolved_argv(root: Option<&Path>, program: &str) -> (String, Vec<
 /// A grace period rather than an immediate kill, because the forwarded signal is
 /// the one a well-behaved child cleans up on; escalating instantly would throw
 /// away the orderly shutdown that forwarding exists to deliver.
-#[cfg(unix)]
 pub(crate) const GROUP_GRACE: Duration = Duration::from_secs(5);
 
 /// How long the pipes have to reach EOF once the child has been reaped.
@@ -401,6 +400,7 @@ fn group_is_empty(pgid: rustix::process::Pid) -> bool {
 
 /// Make this process the subreaper of its descendants, so an owned tree's
 /// orphan is reparented here rather than to PID 1 (Linux only; best effort).
+#[cfg(unix)]
 fn become_subreaper() {
     #[cfg(target_os = "linux")]
     {
@@ -416,6 +416,7 @@ fn become_subreaper() {
 /// gone means it is reaped and every zombie left in the group is an orphan
 /// [`become_subreaper`] adopted. A reused pid only defers the reap to a later
 /// poll; it never takes a process that is not the group's.
+#[cfg(unix)]
 fn reap_orphans(pgid: rustix::process::Pid) {
     #[cfg(target_os = "linux")]
     {
@@ -439,6 +440,7 @@ fn reap_orphans(pgid: rustix::process::Pid) {
 /// Elsewhere an orphan's death signals no one, so each wait is bounded by
 /// [`UNWATCHED_WAIT`] and the loop rechecks the group. A pipe that cannot be
 /// armed at all ends the grace as an expired one does.
+#[cfg(unix)]
 struct Wake {
     reader: std::os::unix::net::UnixStream,
     ids: Vec<signal_hook::SigId>,
@@ -447,8 +449,10 @@ struct Wake {
 /// The longest one [`Wake::wait`] parks where a death need not wake it: off
 /// Linux an orphan's death signals no subreaper, so the wait is bounded and
 /// the loop rechecks the group (CLOUD-2904).
+#[cfg(unix)]
 const UNWATCHED_WAIT: Duration = Duration::from_millis(20);
 
+#[cfg(unix)]
 impl Wake {
     /// The pipe a [`Wake`] reads and its write end, made before the worker
     /// starts so the main thread can keep a write end to poke.
@@ -502,6 +506,7 @@ impl Wake {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Wake {
     fn drop(&mut self) {
         for id in self.ids.drain(..) {
@@ -1080,18 +1085,9 @@ struct Outcome {
     /// the record is emitted and every capture is sealed — and in a bundle that
     /// is a decision about the whole bundle rather than about one command.
     ///
-    /// Read on unix only, because only unix has signals: the non-unix
-    /// [`Forwarding`] stub always answers `None` and the re-raise is
-    /// `#[cfg(unix)]`, so nothing there can read this. Declared dead with
-    /// `expect` rather than `allow`, so the day a Windows path grows a reason to
-    /// read it the annotation goes red instead of quietly staying true.
-    #[cfg_attr(
-        not(unix),
-        expect(
-            dead_code,
-            reason = "windows has no signals: the `Forwarding` stub always answers None and the re-raise is cfg(unix), so nothing reads this there"
-        )
-    )]
+    /// Read on every target since CLOUD-2904's group settlement: the `expect`
+    /// that declared it dead off unix went red, as it was written to, the day a
+    /// Windows path read it (CLOUD-3129), so it is gone.
     received: Option<i32>,
 }
 
