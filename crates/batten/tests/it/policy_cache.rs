@@ -408,6 +408,45 @@ fn bytecode_answers_as_the_interpreter_does() {
     assert_eq!(refused, 2, "the corpus reaches both refusal shapes");
 }
 
+/// A module's own `with input as` cases reach the comparison, and both
+/// evaluators answer each alike: the per-row body below, over one minimal
+/// module (CLOUD-2904). The committed rows are `mediated_rows_over_the_tree`'s.
+#[test]
+fn a_modules_own_cases_reach_the_comparison() {
+    let root = root_with("cases", WITH_CASES);
+    let checked = load(&root, policy::ModuleChecks::RunOverSelection);
+    let interpreted = checked
+        .as_interpreted()
+        .expect("a checked load keeps its interpreter");
+    let compiled = load(&root, policy::ModuleChecks::SkipOnHotPath);
+    let cases = policy::case_inputs(&interpreted).expect("its case inputs are readable");
+    assert!(!cases.is_empty(), "its `with input as` cases are collected");
+    for input in &cases {
+        assert_eq!(
+            decided(&compiled, input),
+            decided(&interpreted, input),
+            "{input}"
+        );
+    }
+}
+
+/// One refusal and one case proving it, `with input as`.
+const WITH_CASES: &str = r#"
+package batten.cached
+
+import rego.v1
+
+rules contains "write refused probe"
+
+violation contains {"rule": "write refused probe", "verdict": "write refused probe"} if {
+    input.call.operation == "write"
+}
+
+test_a_write_is_refused if {
+    count(violation) == 1 with input as {"call": {"operation": "write"}}
+}
+"#;
+
 /// The same agreement over every bundle this repository enables on the
 /// mediated surface, so a construct the bytecode compiler reads differently is
 /// found here rather than as a wrong verdict on a tool call.
@@ -415,9 +454,12 @@ fn bytecode_answers_as_the_interpreter_does() {
 /// ONE CASE PER MEDIATED ROW (CLOUD-2904): the loop over all of them ran past
 /// nextest's kill in one process. The corpus floor the loop summed is held
 /// per row: a mediated row whose module writes `with input as` yields case
-/// inputs.
-mod the_repositorys_bundles_answer_alike_compiled_and_interpreted {
-    crate::policy_rows::per_row!(super::mediated_row_answers_alike);
+/// inputs. Each reads the committed config, so each is `#[ignore]`d out of the
+/// suite and run by `tree-gates`; the comparison itself is held over minimal
+/// modules by `bytecode_answers_as_the_interpreter_does` and
+/// `a_modules_own_cases_reach_the_comparison`.
+mod mediated_rows_over_the_tree {
+    crate::policy_rows::per_row_ignored!(super::mediated_row_answers_alike);
 }
 
 /// The repository's mediated rows, in declaration order.
@@ -433,9 +475,11 @@ fn mediated(resolved: &batten::loader::resolve::Resolved) -> Vec<Rule> {
         .collect()
 }
 
-/// This repository enables mediated policy, each row with a slot.
+/// This repository enables mediated policy, each row with a slot. Reads the
+/// committed config, so it is `tree-gates`' (CLOUD-2904).
 #[test]
-fn every_mediated_row_has_a_slot() {
+#[ignore = "the committed config's half, run by the `tree-gates` step"]
+fn mediated_slots_over_the_tree() {
     let (_, resolved) = crate::policy_rows::resolved();
     let count = mediated(&resolved).len();
     assert!(count > 0, "this repository enables mediated policy");
@@ -533,12 +577,4 @@ fn mediated_row_answers_alike(slot: usize) {
             );
         }
     }
-}
-
-/// Restored by name (CLOUD-2904; removed by a7c5eb9a0, which split its loop into
-/// the per-row module of the same name). The whole-set half of the original:
-/// mediated policy is enabled and every row has its per-row case.
-#[test]
-fn the_repositorys_bundles_answer_alike_compiled_and_interpreted() {
-    every_mediated_row_has_a_slot();
 }
