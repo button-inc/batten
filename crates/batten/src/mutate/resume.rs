@@ -3078,6 +3078,12 @@ fn flaky_suspects_in(report: &str, held: &HeldCases) -> Option<(Vec<(String, Str
 /// target in the run's journal, or under its dependency key where the run
 /// selected it.
 fn case(args: &[String]) -> Result<u8> {
+    case_with(args, &spawn_case)
+}
+
+/// [`case`], running a case through `run` (its program and the rest of its
+/// argv, answering its exit and whether the case itself said it).
+fn case_with(args: &[String], run: &dyn Fn(&str, &[String]) -> Result<(u8, bool)>) -> Result<u8> {
     // A CASE OUTLIVES NO RUNNER (CLOUD-2970): nextest runs each case in its own
     // group, so a killed run's nextest left this wrapper and its case under
     // init. At 60 s libtest's "running for over 60 seconds" line hit the dead
@@ -3168,7 +3174,7 @@ fn case(args: &[String]) -> Result<u8> {
     }
     tally(SPAWNED);
     let started = std::time::Instant::now();
-    let (code, said) = spawn_case(program, rest)?;
+    let (code, said) = run(program, rest)?;
     let took = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     // ONLY A CASE'S OWN EXIT IS A VERDICT: one killed by a signal (its run
     // stopped, CLOUD-2970) or a timeout answered nothing about this binary,
@@ -5860,7 +5866,7 @@ mod tests {
     /// answers either again without running.
     ///
     /// IN PROCESS (CLOUD-2904): the case ran a journaled step three times over
-    /// a toy crate, 2.0 s. Here each "binary" is a script counting its runs;
+    /// a toy crate, 2.0 s. Here each case runs through a counter ([`case_with`]);
     /// that a moved non-Rust input moves the journal is [`run_key`]'s
     /// (`a_rust_edit_moves_the_run_key_and_nothing_else_of_the_tree_does`).
     ///
@@ -5868,40 +5874,26 @@ mod tests {
     /// red run again or answered green, or a failure kept as a pass.
     #[test]
     fn each_passed_case_runs_once_and_a_red_replays() {
-        use std::os::unix::fs::PermissionsExt as _;
         let base = crate::fixture_root::fixture_root("test-run-once");
         let journal = base.join(BIN).join("journal");
         std::fs::create_dir_all(&journal).unwrap();
-        let count = base.join("count");
-        let script = |name: &str, code: u8| {
+        let ran = std::cell::Cell::new(0);
+        // EACH CASE "RUNS" THROUGH A COUNTER: the binary's name says its exit.
+        let counted = |program: &str, _: &[String]| {
+            ran.set(ran.get() + 1);
+            Ok((u8::from(program.ends_with("fail-00")), true))
+        };
+        let run = |name: &str| {
             let bin = base.join(name);
-            std::fs::write(
-                &bin,
-                format!(
-                    "#!/bin/sh\necho {name} >> '{}'\nexit {code}\n",
-                    count.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-            bin.to_string_lossy().into_owned()
-        };
-        let run = |program: &str| {
+            std::fs::write(&bin, name).unwrap();
             let mut args = vec![journal.to_string_lossy().into_owned()];
-            args.extend([program, "--exact", "tests::a"].map(String::from));
-            case(&args).unwrap()
+            args.extend([bin.to_string_lossy().as_ref(), "--exact", "tests::a"].map(String::from));
+            (case_with(&args, &counted).unwrap(), ran.get())
         };
-        let runs = || {
-            std::fs::read_to_string(&count)
-                .unwrap_or_default()
-                .lines()
-                .count()
-        };
-        let (passing, failing) = (script("pass-00", 0), script("fail-00", 3));
-        assert_eq!((run(&passing), runs()), (0, 1), "a first run runs it");
-        assert_eq!((run(&passing), runs()), (0, 1), "a pass runs once");
-        assert_eq!((run(&failing), runs()), (3, 2), "a failure runs");
-        assert_eq!((run(&failing), runs()), (3, 2), "and replays its red");
+        assert_eq!(run("pass-00"), (0, 1), "a first run runs it");
+        assert_eq!(run("pass-00"), (0, 1), "a pass runs once");
+        assert_eq!(run("fail-00"), (1, 2), "a failure runs");
+        assert_eq!(run("fail-00"), (1, 2), "and replays its red");
     }
 
     #[test]
