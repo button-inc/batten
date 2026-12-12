@@ -405,3 +405,65 @@ fn claps_command_needs_no_annotation() {
          annotation here would mean the gate had reproduced the very defect it exists to fix"
     );
 }
+
+#[test]
+fn every_member_crate_inherits_the_workspace_lints() {
+    // THE DENY REACHES EVERY CRATE (CLOUD-2904). The two levels above live in
+    // `[workspace.lints]`, which binds only a crate that opts in with
+    // `[lints] workspace = true`. A member without it compiles its spawns under
+    // clippy's defaults, where `disallowed_types` is warn and a stale `#[expect]`
+    // is a warning, so the census would be silent there. This replaces
+    // `spawn_census_clippy`'s toy-crate runs: what clippy does at `deny` is
+    // clippy's semantics, adopted; that every crate is AT `deny` is ours.
+    let mut members = Vec::new();
+    for entry in fs::read_dir(at_root("crates")).expect("the crates directory") {
+        let manifest = entry.expect("an entry").path().join("Cargo.toml");
+        if manifest.is_file() {
+            members.push(manifest);
+        }
+    }
+    assert!(
+        members.len() > 1,
+        "the workspace has member crates: {members:?}"
+    );
+    let inherits = Node::Bool(true);
+    for manifest in members {
+        let text = fs::read_to_string(&manifest).expect("a member manifest");
+        let node = match Format::Toml.read(&text) {
+            Look::Is(node) => node,
+            other => panic!("{} did not parse: {other:?}", manifest.display()),
+        };
+        assert_eq!(
+            node.at("lints.workspace"),
+            Look::Is(&inherits),
+            "{} must set `[lints] workspace = true`, or the census's deny does not reach it",
+            manifest.display()
+        );
+    }
+}
+
+#[test]
+fn no_source_allows_the_census_away() {
+    // THE ESCAPE A `deny` CANNOT SEE (CLOUD-2904). An inner or outer
+    // `allow(clippy::disallowed_types)` or `allow(unfulfilled_lint_expectations)`
+    // silences either arm for everything under it, and clippy reports nothing
+    // because the allow is what it was told. The census's shape is `#[expect]`
+    // with a verdict (`spawn_census`'s other cases); an allow is never it.
+    static ALLOW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"#!?\[allow\([^\]]*(clippy::disallowed_types|unfulfilled_lint_expectations)",
+        )
+        .expect("the allow pattern compiles")
+    });
+    let mut hits = Vec::new();
+    for source in rust_sources() {
+        let text = fs::read_to_string(&source).expect("a rust source");
+        if ALLOW.is_match(&text) {
+            hits.push(source.display().to_string());
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "these sources allow a census lint away rather than `#[expect]`ing it: {hits:?}"
+    );
+}
