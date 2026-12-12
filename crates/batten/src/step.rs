@@ -6350,6 +6350,41 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 mod tests {
     use super::*;
 
+    /// A STAGE COMPILES WITH THE PINNED TOOLCHAIN (CLOUD-2904). The pin is
+    /// `mise.toml`'s `rust` version, which mise hands rustup as
+    /// `RUSTUP_TOOLCHAIN`; a stage launched without it gets rustup's default
+    /// instead, and `lint:clippy:base` then refused every head as "rustc 1.97.0
+    /// is not supported" while the crates require the pinned 1.100. The
+    /// release is asked exactly as a step's `["rustc", "-vV"]` tool line is,
+    /// through [`tool_said`], so the key and the case see the same compiler.
+    ///
+    /// Fails by: the suite, and so a stage, running a `rustc` whose release is
+    /// not the one `mise.toml` pins.
+    #[test]
+    fn a_stage_probes_the_pinned_rustc() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest = std::fs::read_to_string(root.join("mise.toml")).expect("mise.toml");
+        let pinned = manifest
+            .lines()
+            .find_map(|line| {
+                let rest = line.trim().strip_prefix("rust = ")?;
+                let at = rest.find("version = \"")? + "version = \"".len();
+                rest[at..].split('"').next().map(str::to_owned)
+            })
+            .expect("mise.toml pins `rust` with a version");
+        let probe = [String::from("rustc"), String::from("-vV")];
+        let (code, said) = tool_said(&root, &probe).expect("rustc -vV answers");
+        assert_eq!(code, 0, "rustc -vV exits 0: {said}");
+        let release = said
+            .lines()
+            .find_map(|line| line.strip_prefix("release: "))
+            .expect("rustc -vV names its release");
+        assert_eq!(
+            release, pinned,
+            "a stage's rustc is the pinned toolchain; an unpinned launch gets rustup's default"
+        );
+    }
+
     /// Fails by: a journaled whole-tree row traced again (the 20.5 GB trace),
     /// or a row the trace still guards — narrower inputs, or not journaled —
     /// left untraced.
