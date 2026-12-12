@@ -226,8 +226,12 @@ fn forge_text(text: &str) -> String {
             kept.push_str(line);
             kept.push('\n');
         }
-        for delimiter in ["'''", "\"\"\""] {
-            if line.matches(delimiter).count() % 2 == 1 {
+        // ONE PASS, NOT TWO SEARCHES (CLOUD-2904): `matches(..).count()` per
+        // delimiter was 22.8 M of `exec -- true`'s 36.6 M instructions, over a
+        // 23 k-line authority where 625 lines hold a triple quote at all.
+        let (single, double) = triple_quotes(line);
+        for (delimiter, count) in [("'''", single), ("\"\"\"", double)] {
+            if count % 2 == 1 {
                 open = match open {
                     Some(d) if d == delimiter => None,
                     None => Some(delimiter),
@@ -237,6 +241,32 @@ fn forge_text(text: &str) -> String {
         }
     }
     kept
+}
+
+/// How many non-overlapping `'''` and `"""` runs `line` holds, read left to
+/// right as `str::matches` counts them, in one pass over its bytes.
+fn triple_quotes(line: &str) -> (usize, usize) {
+    let bytes = line.as_bytes();
+    let (mut single, mut double) = (0, 0);
+    let mut at = 0;
+    while let Some(offset) = bytes
+        .get(at..)
+        .and_then(|rest| rest.iter().position(|b| *b == b'\'' || *b == b'"'))
+    {
+        let start = at + offset;
+        let quote = bytes[start];
+        if bytes.get(start..start + 3) == Some(&[quote, quote, quote][..]) {
+            if quote == b'\'' {
+                single += 1;
+            } else {
+                double += 1;
+            }
+            at = start + 3;
+        } else {
+            at = start + 1;
+        }
+    }
+    (single, double)
 }
 
 /// The other direction of [`parse`]: a [`Config`] back to TOML text.
@@ -4428,6 +4458,33 @@ mod tests {
         let whole: toml::Table = toml::from_str(text).expect("the whole document parses");
         let slice: toml::Table = toml::from_str(&forge_text(text)).expect("the slice parses");
         (whole.get("forge").cloned(), slice.get("forge").cloned())
+    }
+
+    /// Fails by: the one-pass counter disagreeing with `str::matches`, the
+    /// spelling it replaced, on any run length or mix of the two quotes.
+    #[test]
+    fn triple_quotes_counts_what_matches_counted() {
+        for line in [
+            "",
+            "'",
+            "''",
+            "'''",
+            "''''",
+            "'''''",
+            "''''''",
+            "a = '''x'''",
+            r#"b = """y""""#,
+            r#"'''"""'''"#,
+            r#"""''"""#,
+            "plain = \"value\"",
+            r#""'''""#,
+        ] {
+            assert_eq!(
+                triple_quotes(line),
+                (line.matches("'''").count(), line.matches("\"\"\"").count()),
+                "{line:?}"
+            );
+        }
     }
 
     /// Fails by: the slice dropping or changing any part of the real
