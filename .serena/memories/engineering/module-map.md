@@ -12,6 +12,7 @@ row here, so a new module lands with its line.
 - `lib.rs` — library entry point, declares the module tree.
 - `preset_catalog.rs` — the vendored preset manifests as data (CLOUD-2789), with the vocabulary they are written in (`RuleScope`, `RouteKind`, `Applicability`, `VendoredVerdict`, the `run`/`read`/`admit` route constructors): a leaf below the config model, which reads it for the presets a row may enable.
 - `suites.rs` (crate `batten-base`) — the per-suite cost corpus (CLOUD-352), derived from the report the bats runner already wrote.
+- `sighting.rs` — the per-context sighting store: which arm a refusal gets in one context, and the legend once per epoch, moved out of `refusal` so the value can leave for its own crate (CLOUD-2075, CLOUD-2145, CLOUD-2904).
 - `surface.rs` — house-style §11, CLOUD-27: the command tree declared once, as data (`ROOT` + `SURFACE`) — path, summary, effect, and flags (with each flag's env equivalent, so §8 precedence is inspectable data).
 - `board.rs` (crate `batten-base`) — the board's COLUMN VOCABULARY, resolved from the `[board]` table rather than held as engine constants (CLOUD-1623, non-negotiable rule 1).
 - `bot.rs` — the bot lane, retired off `mise-tasks/bot-issue.sh` (CLOUD-1295).
@@ -96,6 +97,7 @@ row here, so a new module lands with its line.
 - `since.rs` — CLOUD-2973's lap base.
 - `lap_corpus.rs` — a lap's per-stage metrics held to `bench/lap/` ratchets, and a lap worse than one checked against the real conformance fixtures (CLOUD-3123).
 - `lap_counts.rs` — a lap's ran, hit and red counts under its task pid, and its closing counts line (CLOUD-2982).
+- `lap_probe.rs` (crate `batten-facts`) — the leaf `lap_counts` and `land corpus` share: the counted fields as words, the bases mask, the published rates and the per-stage probes, below `step` so `lap_corpus` never reaches it (CLOUD-3123).
 - `receipts.rs` (under `land/`) — published receipts (CLOUD-1544): `publish` carries every proof a gate minted (verify, step, claim, spent override, the mutate state) to `refs/heads/batten/receipts/<branch>` in the private state repository, never origin, and `pull` brings them back into a fresh checkout. Its `Stores` are built at the crate root (`receipt_stores`), so it reaches neither `record` nor `step` for their store names (CLOUD-2789).
 - `lease.rs` (crate `batten-core`) — the landing lease's compare-and-swap, spoken as git smart-HTTP over `fetch.rs` (CLOUD-1274).
 - `low_water.rs` (crate `batten-base`) — the lowest free space any disk watcher in this process read since the window opened: a leaf, so `land` judges a disk-full gate without depending on `disk_watch` (CLOUD-2789).

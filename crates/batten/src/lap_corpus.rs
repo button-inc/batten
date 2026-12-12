@@ -2,7 +2,7 @@
 //! against the real conformance fixtures (CLOUD-3123).
 //!
 //! THREE PARTS, ONE DIRECTION. Each lap's stages carry probes
-//! ([`crate::lap_counts::probes`]); [`metrics`] turns them, with the rates the
+//! ([`batten_facts::lap_probe::probes`]); [`metrics`] turns them, with the rates the
 //! lap published at its start, into the row's metrics. A committed file per
 //! stage, `bench/lap/<stage>`, holds the ratchet. A metric worse than its
 //! ratchet TRIGGERS the step; the trigger never refuses a lap. A triggered lap
@@ -109,64 +109,12 @@ impl Metric {
     }
 }
 
-/// A whole-step stage's bases, as bits of one mask.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Base {
-    /// A record at this commit.
-    Commit = 1,
-    /// A record on one of the branch's own commits.
-    Branch = 2,
-    /// The branch's last record, keyed to this tree.
-    Last = 4,
-    /// A record at the merge base or its nearest ancestor.
-    MergeBase = 8,
-}
-
-impl Base {
-    /// The mask of `held`.
-    #[must_use]
-    pub fn mask(held: &[Self]) -> u64 {
-        held.iter().fold(0, |mask, base| mask | *base as u64)
-    }
-}
+/// Re-exported from [`batten_facts::lap_probe`], the leaf both this module and
+/// `step` read, so neither reaches the other (`module_closure`).
+pub use batten_facts::lap_probe::{Base, Rates};
 
 /// The probes of one stage, by field word.
 pub type Probes = BTreeMap<&'static str, u64>;
-
-/// The rates a lap published at its start, per stage.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Rates {
-    /// Microseconds per reused receipt and per run unit.
-    pub by_stage: BTreeMap<String, (Option<u64>, Option<u64>)>,
-}
-
-impl Rates {
-    /// The published spelling ([`RATES_ENV`]).
-    #[must_use]
-    pub fn line(&self) -> String {
-        let word = |rate: Option<u64>| rate.map_or_else(|| "-".to_owned(), |r| r.to_string());
-        self.by_stage
-            .iter()
-            .map(|(stage, (rho, u))| format!("{stage}={}/{}", word(*rho), word(*u)))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    /// Parse [`Rates::line`]'s spelling; a word that does not parse is skipped.
-    #[must_use]
-    pub fn parse(line: &str) -> Self {
-        let rate = |word: &str| word.parse::<u64>().ok();
-        let by_stage = line
-            .split_whitespace()
-            .filter_map(|word| {
-                let (stage, pair) = word.rsplit_once('=')?;
-                let (rho, u) = pair.split_once('/')?;
-                Some((stage.to_owned(), (rate(rho), rate(u))))
-            })
-            .collect();
-        Self { by_stage }
-    }
-}
 
 /// `a ÷ b` in thousandths; `None` where `b` is 0.
 fn ratio(a: u64, b: u64) -> Option<u64> {
@@ -181,7 +129,7 @@ pub fn metrics(
     rates: &Rates,
     change: Option<(u64, u64)>,
 ) -> BTreeMap<Metric, u64> {
-    use crate::lap_counts::Field as F;
+    use batten_facts::lap_probe::Field as F;
     let get = |field: F| probes.get(field.as_str()).copied().unwrap_or(0);
     let has = |field: F| probes.contains_key(field.as_str());
     let mut out = BTreeMap::new();
@@ -636,10 +584,15 @@ impl Lap {
     pub fn from_env(root: &Path) -> Self {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         Self {
-            probes: var(crate::step::TASK_PID)
+            probes: var(batten_facts::lap_probe::TASK_PID)
                 .zip(crate::git::found_store_git_dir(root))
                 .map_or_else(Default::default, |(pid, git_dir)| {
-                    crate::lap_counts::read_probes(&git_dir, &pid)
+                    let entries = crate::record::keyed_group_entries(
+                        &git_dir,
+                        batten_facts::lap_probe::FAMILY,
+                        pid.trim(),
+                    );
+                    batten_facts::lap_probe::probes(entries.iter().map(|(_, value)| value.as_str()))
                 }),
             rates: var(RATES_ENV).map_or_else(Rates::default, |line| Rates::parse(&line)),
             change: var(CHANGE_ENV).and_then(|text| parse_change(&text)),
