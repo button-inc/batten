@@ -21846,7 +21846,7 @@ run = [
   "--run-ignored",
   "only",
   "-E",
-  "test(=cli::the_committed_shape_rules_fire_on_every_banned_shape) | test(=cli::the_committed_config_decides_no_allowed_call) | test(/^cli::receipt_census_/)",
+  "test(=cli::the_committed_shape_rules_fire_on_every_banned_shape) | test(=cli::the_committed_config_decides_no_allowed_call) | test(/^cli::shape_census_group::/) | test(/^cli::allow_census_row::/) | test(/^cli::receipt_census_/)",
 ]
 # KEEPS `.`, as `enforce-tree` does: the census reads the whole committed config
 # and its modules, and the suite's fixtures.
