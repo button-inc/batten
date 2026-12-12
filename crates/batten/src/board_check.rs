@@ -516,18 +516,17 @@ fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String
     document.insert("tree".to_owned(), Value::Object(tree));
     let input = Value::Object(document).to_string();
     let faulted = || format!("the `{PRESET}` preset could not decide over the {family} reading");
-    let violations = match crate::policy::deny(&bundle, &input) {
-        Look::Is(found) => found,
-        Look::IsNot | Look::CouldNotLook => return Err(faulted()),
-    };
-    let strings = |rule: &str| match crate::policy::strings(&bundle, &input, rule) {
-        Look::Is(found) => Ok(found),
-        Look::IsNot | Look::CouldNotLook => Err(faulted()),
-    };
-    let mut frontier = strings(FRONTIER)?;
-    sort_ids(&mut frontier);
-    let mut notes = strings(NOTES)?;
+    // ONE EVALUATION for the violations and both string sets (CLOUD-2904):
+    // three evaluations of one input were 458M instructions of a released case.
+    let (violations, mut lists) =
+        match crate::policy::deny_and_strings(&bundle, &input, &[FRONTIER, NOTES]) {
+            Look::Is(answered) => answered,
+            Look::IsNot | Look::CouldNotLook => return Err(faulted()),
+        };
+    let mut notes = lists.pop().unwrap_or_default();
     sort_lines(&mut notes);
+    let mut frontier = lists.pop().unwrap_or_default();
+    sort_ids(&mut frontier);
     Ok(Decided {
         findings: violations
             .iter()
