@@ -1653,6 +1653,53 @@ fn a_tree_relinked_after_a_replay_inside_it_still_opens() {
     );
 }
 
+/// THE ENTRY PUSH THROUGH THE LEASE, THEN LAP 1 (CLOUD-3126): `land` provisions
+/// the tree at the local head and runs `land::publish_at_entry` in it — a
+/// raced lease push, the fetch that advances the tracking ref, the replay and
+/// the push that lands — then, in the same process, lap 1 provisions the tree
+/// again at the pushed head over its `RUNNING` marker and asks whether it is
+/// shallow. The two cases above never push or fetch, so they never reached it.
+///
+/// Fails by: lap 1's relinked tree answering "is not a git repository".
+#[test]
+fn a_tree_relinked_after_the_entry_push_still_opens() {
+    let _ = common::scratch_state_root();
+    let (bare, work) = crate::land_entry_publish::fixture("land-lap-tree-after-entry");
+    let rival = bare.clone();
+    let _counts = crate::land_entry_publish::stand_up(bare, move |get| {
+        if get == 1 {
+            crate::land_entry_publish::sibling_push(&rival, 1);
+        }
+    });
+    let local = batten::git::head_commit(&work).expect("the local head");
+    // THE EARLY TREE `land` TAKES WITH ITS LOCK (CLOUD-3105), guarded until
+    // lap 1 has provisioned its own (`the_lap_tree` drops it on return).
+    let (early, _) = batten::lap_tree::provision(&work, &local).expect("the early tree");
+    let early = batten::lap_tree::Abandon::new(early);
+    let (entry, _) = batten::lap_tree::provision(&work, &local).expect("the entry's tree");
+    let published = land::publish_at_entry(&entry.dir, "https://forge.invalid/owner/repo", "feat")
+        .expect("the entry push");
+    let land::EntryPublish::Pushed(pushed) = published else {
+        panic!("the entry push answered {published:?}");
+    };
+    let (lap, _) =
+        batten::lap_tree::provision(&work, &pushed).expect("lap 1 provisions at the pushed head");
+    let lap = batten::lap_tree::Abandon::new(lap);
+    drop(early);
+    let lap = lap.tree().clone();
+    assert_eq!(lap.dir, entry.dir, "the same tree, relinked");
+    let opened = batten::git::shallow(&lap.dir);
+    assert!(
+        matches!(opened, Ok(false)),
+        "lap 1's tree opens as a complete clone: {opened:?}"
+    );
+    assert_eq!(
+        batten::git::head_commit(&lap.dir).expect("its head reads"),
+        pushed,
+        "lap 1's tree is at the pushed head"
+    );
+}
+
 /// Fails by: a replay or a gate that writes the checkout, or a red or killed
 /// lap whose worktree the checkout still sees (CLOUD-2971).
 #[test]
