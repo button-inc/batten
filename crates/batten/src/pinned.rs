@@ -753,7 +753,7 @@ pub fn provided(root: &Path) -> PinnedFacts {
 /// The mediator's install store: `$MISE_DATA_DIR/installs`, else
 /// `$XDG_DATA_HOME/mise/installs`, else `~/.local/share/mise/installs`.
 fn installs_dir() -> PathBuf {
-    let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+    let var = |name: &str| batten_base::lap_env::host::var(name).filter(|value| !value.is_empty());
     var("MISE_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| var("XDG_DATA_HOME").map(|data| PathBuf::from(data).join(MEDIATOR)))
