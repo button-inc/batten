@@ -19511,6 +19511,8 @@ inputs = [
   "fuzz/properties.rs",
   # Rustup probes both spellings of the toolchain pin on every cargo call
   # (CLOUD-2904): the trace refused them as undeclared reads.
+  # The `[patch]` path crates every build compiles (regorus, 2a9fe1599).
+  "vendor",
   "rust-toolchain",
   "rust-toolchain.toml",
 ]
