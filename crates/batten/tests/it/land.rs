@@ -853,6 +853,69 @@ fn a_verify_that_never_advances_stops_itself() {
     }
 }
 
+/// **A gate whose progress stands still is cancelled and reclaimed, in
+/// process** (CLOUD-2904). The library half of
+/// [`a_verify_that_never_advances_stops_itself`], at a 5 ms beat the binary's
+/// whole-second `LAND_LOCK_HEARTBEAT` cannot express: `verify_raced` answers
+/// `Stalled` after two still beats, records the reclaimed group, and the
+/// wedged gate is gone.
+///
+/// Fails by: the stall arm never firing (the gate's twelve-second wedge
+/// outlives the trophy kill), the cancel not reaching the gate's group, or the
+/// record not naming the reclaim.
+#[test]
+fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
+    let repo = repo("land-verify-stalls-in-process");
+    let marker = repo.join("gate.pid");
+    let gate = script(
+        &repo,
+        "wedged.sh",
+        &format!("echo $$ > {}\nexec sleep 12\n", marker.display()),
+    );
+    let branch = branch_of(&repo);
+    let stall = batten::land::Stall {
+        git_dir: repo.join(".git"),
+        pid: 424_242,
+        beat: std::time::Duration::from_millis(5),
+        beats: 2,
+        // A token that moved once and then stands still: the shape a gate
+        // that reported its first step and wedged leaves in the registry.
+        progress: |_, _| Some(String::from("1 wedged")),
+        red: |_, _| None,
+        disk: None,
+    };
+    let verified = batten::land::verify_raced(
+        &repo,
+        &branch,
+        batten::land::Gate {
+            command: &[gate],
+            published: &[],
+            environment: &[],
+        },
+        None,
+        Some(&stall),
+        &batten::exec::Boundary::Group,
+        None,
+    )
+    .expect("the gate ran");
+    assert!(
+        matches!(verified, batten::land::Verified::Stalled { beats: 2, .. }),
+        "two still beats stall the gate: {verified:?}"
+    );
+    let record = lap_record(&repo, &branch);
+    assert!(
+        record.contains("gate-stalled 2 true"),
+        "the cancel reclaimed the gate's group: {record}"
+    );
+    let gate_pid = std::fs::read_to_string(&marker).expect("the gate started");
+    if cfg!(target_os = "linux") {
+        assert!(
+            !Path::new(&format!("/proc/{}", gate_pid.trim())).exists(),
+            "the wedged gate was cancelled, not left running"
+        );
+    }
+}
+
 /// A GATE LAND CANCELS LEAVES NOTHING IN ITS CGROUP once land returns (9 Dec).
 /// The disk floor, a stall and a red sibling all end the gate by killing its
 /// group, which never reaches a step's own group leaders: a lap stopped at its
