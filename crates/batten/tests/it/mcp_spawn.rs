@@ -199,49 +199,6 @@ fn the_servers_pid_is_this_processs_it_execs_rather_than_forks() {
 }
 
 #[test]
-fn the_record_carries_five_fields() {
-    let (dir, launcher, ledger) = bench("five-fields");
-    spawn(&dir, "serena", &launcher, &["x"]);
-    let lines = ledger_lines(&ledger);
-    assert_eq!(lines[0].len(), 5, "{lines:?}");
-    assert!(lines[0][0].parse::<u64>().is_ok(), "{lines:?}");
-    assert!(lines[0][4].parse::<u64>().is_ok(), "{lines:?}");
-}
-
-#[test]
-fn a_launch_inside_the_window_counts_the_earlier_one_as_a_sibling() {
-    // The hypothesis field. All three CLOUD-714 failures happened during a
-    // multi-server startup burst and every successful isolated replication was a
-    // lone launch, which is n=3 with no mechanism attached — so this count is
-    // what lets the NEXT occurrence decide it.
-    let (dir, launcher, ledger) = bench("sibling-inside");
-    spawn(&dir, "serena", &launcher, &["x"]);
-    spawn(&dir, "other", &launcher, &["x"]);
-    let lines = launch_lines(&ledger);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    // Counted BEFORE the append, so a launch never counts itself.
-    assert_eq!(lines[0][4], "0", "{lines:?}");
-    assert_eq!(lines[1][4], "1", "{lines:?}");
-}
-
-#[test]
-fn a_launch_outside_the_window_counts_no_sibling() {
-    let (dir, launcher, ledger) = bench("sibling-outside");
-    // An entry old enough to be outside the ten-second window, written directly:
-    // the alternative is sleeping for the window, which buys the same assertion
-    // at ten seconds a run.
-    common::write(
-        &dir.join(".git"),
-        "batten-mcp-spawns",
-        "1000000000\tancient\t1\t0.0\t0\n",
-    );
-    spawn(&dir, "serena", &launcher, &["x"]);
-    let lines = launch_lines(&ledger);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert_eq!(lines[1][4], "0", "{lines:?}");
-}
-
-#[test]
 fn stdout_carries_only_the_servers_bytes() {
     // STDOUT IS THE MCP TRANSPORT. One stray byte corrupts the JSON-RPC stream
     // and takes the server down in a way that looks exactly like the bug this

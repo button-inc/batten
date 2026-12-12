@@ -1876,6 +1876,75 @@ fn frame(text: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A scratch repository with a ledger holding `lines`, for the record's
+    /// composition in process (CLOUD-2904): no `mcp spawn`, no exec.
+    fn ledger_bench(name: &str, lines: &str) -> std::path::PathBuf {
+        let root = crate::scratch::scratch(name);
+        gix::init(&root).expect("a scratch repository");
+        if !lines.is_empty() {
+            std::fs::write(root.join(".git").join(SPAWN_LEDGER), lines).expect("seed the ledger");
+        }
+        root
+    }
+
+    /// Fails by: a record losing a field, or its time or sibling count not
+    /// being a number. (Was `mcp_spawn::the_record_carries_five_fields`.)
+    #[test]
+    fn the_record_carries_five_fields() {
+        let root = ledger_bench("mcp-record-fields", "");
+        let (ledger, line) = spawn_record(&root, "serena", 2_000_000_000, 4242).expect("a record");
+        assert!(ledger.ends_with(SPAWN_LEDGER));
+        let fields: Vec<&str> = line.trim_end().split('\t').collect();
+        assert_eq!(fields.len(), 5, "{fields:?}");
+        assert_eq!(fields[0], "2000000000");
+        assert_eq!(fields[1], "serena");
+        assert_eq!(fields[2], "4242");
+        assert!(fields[4].parse::<u64>().is_ok(), "{fields:?}");
+    }
+
+    /// Fails by: an entry inside the window not counting as a sibling, or a
+    /// launch counting itself. (Was `mcp_spawn::a_launch_inside_the_window_
+    /// counts_the_earlier_one_as_a_sibling`.)
+    #[test]
+    fn a_launch_inside_the_window_counts_the_earlier_one_as_a_sibling() {
+        let now = 2_000_000_000;
+        let root = ledger_bench("mcp-sibling-inside", "");
+        let (_, first) = spawn_record(&root, "serena", now, 1).expect("a record");
+        assert!(
+            first.trim_end().ends_with("\t0"),
+            "a launch never counts itself: {first}"
+        );
+        let ledger = root.join(".git").join(SPAWN_LEDGER);
+        std::fs::write(&ledger, &first).expect("append the first");
+        let (_, second) = spawn_record(&root, "other", now + 1, 2).expect("a record");
+        assert!(second.trim_end().ends_with("\t1"), "{second}");
+    }
+
+    /// Fails by: an entry older than the window, one stamped in the future, or
+    /// a failure record counting as a sibling. (Was `mcp_spawn::a_launch_
+    /// outside_the_window_counts_no_sibling`, plus the two filters it never
+    /// reached.)
+    #[test]
+    fn only_a_launch_inside_the_window_is_a_sibling() {
+        let now = 2_000_000_000;
+        let root = ledger_bench(
+            "mcp-sibling-outside",
+            &format!(
+                "1000000000\tancient\t1\t0.0\t0\n{}\tfuture\t2\t0.0\t0\n{}\tfailed\t3\t0.0\t0\t{EXEC_FAILED}\n",
+                now + 60,
+                now - 1
+            ),
+        );
+        let ledger = root.join(".git").join(SPAWN_LEDGER);
+        assert_eq!(siblings_within(&ledger, now), 0);
+        assert_eq!(
+            siblings_within(&root.join("absent"), now),
+            0,
+            "an unreadable ledger is zero"
+        );
+    }
+
     #[cfg(test)]
     /// A remote answering the handshake with `session` and the notification
     /// with `acknowledged`, recording the session header each call carried.
