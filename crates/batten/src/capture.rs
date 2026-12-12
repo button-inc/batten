@@ -1148,7 +1148,14 @@ pub enum LiveRead {
 #[derive(Debug)]
 pub struct Spool {
     /// The append-only data file.
-    data: std::fs::File,
+    /// `None` until the first commit: a command that writes nothing to a stream
+    /// leaves no spool, directory or watermark behind for it (CLOUD-2904).
+    data: Option<std::fs::File>,
+    /// The directory the spool lives in, created at the first commit.
+    dir: PathBuf,
+    /// Whether the first open truncates: a fresh spool does (a reused pid must
+    /// not inherit a dead run's bytes), a [`Spool::reopen`]ed one appends.
+    fresh: bool,
     /// Where the data file lives, for removal at seal.
     data_path: PathBuf,
     /// The readers' lock file, removed at seal; the writer never takes it.
@@ -1181,20 +1188,18 @@ impl Spool {
     ///
     /// Returns an error when the spool cannot be created.
     pub fn open_in(dir: &Path, stream: LiveStream, key: &str) -> Result<Self> {
+        // Lazy (CLOUD-2904): nothing touches the disk until the first commit, so
+        // a quiet stream costs no directory, file or watermark. A reader of a
+        // spool not yet written sees `LiveRead::Absent`, as it would a moment
+        // before the command started.
         let dir = dir.to_path_buf();
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("create the live capture directory {}", dir.display()))?;
         let handle = live_handle(stream, key);
         let data_path = dir.join(&handle);
-        // Truncating on open, not appending: a pid can be reused, and inheriting
-        // a dead run's bytes under a live handle would be worse than losing them.
-        let data = std::fs::File::create(&data_path) // stream: watermark-committed spool
-            .with_context(|| format!("open the spool {}", data_path.display()))?;
         let watermark_path = dir.join(format!("{handle}.watermark"));
-        crate::durable::replace_as(&watermark_path, "0\n", crate::durable::Persist::Atomic)
-            .with_context(|| format!("open the watermark {}", watermark_path.display()))?;
         Ok(Spool {
-            data,
+            data: None,
+            dir,
+            fresh: true,
             data_path,
             lock_path: dir.join(format!("{handle}.lock")),
             watermark_path,
@@ -1209,11 +1214,31 @@ impl Spool {
     /// Returns an error when the append or the publish fails. A reader holding
     /// the lock delays nothing — see the type's docs.
     pub fn commit(&mut self, bytes: &[u8]) -> Result<()> {
-        self.data
-            .write_all(bytes)
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let data = match &mut self.data {
+            Some(data) => data,
+            None => {
+                std::fs::create_dir_all(&self.dir).with_context(|| {
+                    format!("create the live capture directory {}", self.dir.display())
+                })?;
+                // Truncating a fresh spool, not appending: a pid can be reused,
+                // and inheriting a dead run's bytes under a live handle would be
+                // worse than losing them.
+                let data = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(self.fresh)
+                    .append(!self.fresh) // stream: watermark-committed spool
+                    .open(&self.data_path)
+                    .with_context(|| format!("open the spool {}", self.data_path.display()))?;
+                self.data.insert(data)
+            }
+        };
+        data.write_all(bytes)
             .with_context(|| format!("append to the spool {}", self.data_path.display()))?;
-        self.data
-            .flush()
+        data.flush()
             .with_context(|| format!("flush the spool {}", self.data_path.display()))?;
         self.written += bytes.len() as u64;
         // Unconditional: the rename is the atomicity, and a skipped publish has
@@ -1258,13 +1283,22 @@ impl Spool {
     pub fn reopen(&self) -> Result<Self> {
         // stream: the spool is a byte stream committed by its watermark, which
         // `durable::replace` publishes; the data handle itself is the stream.
-        let data = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true) // stream:
-            .open(&self.data_path)
-            .with_context(|| format!("reopen the spool {}", self.data_path.display()))?;
+        // A spool never written stays unopened here too; its first commit
+        // appends rather than truncates.
+        let data = match self.data {
+            Some(_) => Some(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true) // stream:
+                    .open(&self.data_path)
+                    .with_context(|| format!("reopen the spool {}", self.data_path.display()))?,
+            ),
+            None => None,
+        };
         Ok(Spool {
             data,
+            dir: self.dir.clone(),
+            fresh: false,
             data_path: self.data_path.clone(),
             lock_path: self.lock_path.clone(),
             watermark_path: self.watermark_path.clone(),
@@ -3936,6 +3970,27 @@ mod tests {
             LiveRead::Absent
         );
         assert_eq!(live_watermark_in(&dir, LiveStream::STDOUT, "never"), None);
+    }
+
+    /// Fails by: a spool that touches the disk before anything is written to it
+    /// — the per-run cost every quiet stream paid (CLOUD-2904).
+    #[test]
+    fn a_spool_creates_nothing_until_its_first_write() {
+        let dir = scratch_live("lazy").join("unmade");
+        let mut spool = Spool::open_in(&dir, LiveStream::STDOUT, "quiet").unwrap();
+        spool.commit(b"").unwrap();
+        let again = spool.reopen().unwrap();
+        assert!(!dir.exists(), "an unwritten spool made its directory");
+        assert!(matches!(
+            read_live_in(&dir, LiveStream::STDOUT, "quiet", 0, 16).unwrap(),
+            LiveRead::Absent
+        ));
+        drop(again);
+        spool.commit(b"hi").unwrap();
+        assert_eq!(
+            live_watermark_in(&dir, LiveStream::STDOUT, "quiet"),
+            Some(2)
+        );
     }
 
     #[test]
