@@ -1188,7 +1188,7 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
             counted(gix::discover_opts(
                 start,
                 discovery(&ceilings),
-                gix::open::Options::isolated(),
+                isolated_options(),
             ))
             .ok()
         })?;
@@ -1226,7 +1226,7 @@ fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<
     let repo = counted(gix::discover_opts(
         start,
         discovery(&ceilings),
-        gix::open::Options::isolated(),
+        isolated_options(),
     ))
     .ok()?;
     // Only the repository the key names: a `.git` made or removed between the
@@ -1277,9 +1277,21 @@ fn walked_open(start: &Path, ceilings: &[PathBuf]) -> Option<gix::Repository> {
         }
         at = at.parent()?;
     }
-    let repo = counted(gix::open_opts(&git_dir, gix::open::Options::isolated())).ok()?;
+    let repo = counted(gix::open_opts(&git_dir, isolated_options())).ok()?;
     (repo.git_dir() == git_dir).then_some(repo)
 }
+
+/// [`gix::open::Options::isolated`], with the index's trailing checksum left
+/// unverified on load (CLOUD-2904): SHA-1 over the whole index was 7.8M of an
+/// unchanged release `step check`'s 47M instructions. git verifies it on its
+/// own reads; a corrupt index read here decodes to entries that do not match
+/// the tree, which re-runs a step rather than skipping one.
+fn isolated_options() -> gix::open::Options {
+    gix::open::Options::isolated().config_overrides([INDEX_SKIP_HASH])
+}
+
+/// The open-time override [`isolated_options`] sets.
+const INDEX_SKIP_HASH: &str = "index.skipHash=true";
 
 /// Remember where the walk from `start` ended, for [`walked_open`].
 fn remember_walk(start: &Path, ceilings: &[PathBuf], repo: &gix::Repository) {
@@ -8874,6 +8886,17 @@ mod tests {
     /// untracked-cache contract). Counted in parallel walks: an unchanged
     /// tree walks 0 more times; an add, a delete and a new ignore each walk
     /// once and answer what a fresh walk would.
+    /// Fails by: a repository opened with the index's checksum verified on
+    /// every load (CLOUD-2904: 7.8M of an unchanged release `step check`'s
+    /// 47M instructions).
+    #[test]
+    fn an_opened_repository_skips_the_index_checksum() {
+        let root = crate::scratch::scratch("git-skip-hash");
+        crate::gitwrite::init_on_main(&root).expect("init");
+        let repo = open(&root).expect("open");
+        assert_eq!(repo.config_snapshot().boolean("index.skipHash"), Some(true));
+    }
+
     #[test]
     fn a_walk_memo_answers_until_a_directory_or_ignore_moves() {
         use std::sync::atomic::Ordering::Relaxed;

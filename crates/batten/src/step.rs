@@ -124,7 +124,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use sha2::Digest as _;
 
 use crate::config_model::CONFIG_FILE;
 use crate::exit::ExitCode;
@@ -561,7 +560,11 @@ fn host() -> String {
 /// 5 (#1276, 6 Dec): `main` reached 4 on its own, so the rise above no longer
 /// counted against it (`version key stale` at the same eleven ledger lines).
 /// Receipts now carry their reads (B15) and no key carries the host (C10).
-pub const SCHEME: u32 = 5;
+///
+/// 6 (CLOUD-2904): a key is BLAKE3 of its material, not SHA-256, 7.8M of an
+/// unchanged release `step check`'s 47M instructions. Every key changes, so
+/// every receipt of scheme 5 reads stale, never as another key's.
+pub const SCHEME: u32 = 6;
 
 /// The scheme every key reads: [`SCHEME`], and in a release build nothing
 /// else. A DEBUG BUILD (the test engine) adds [`SCHEME_RAISE_ENV`], so a
@@ -2427,15 +2430,9 @@ fn quoted(value: &str) -> String {
 
 /// The SHA-256 of the material, as lowercase hex.
 fn key_of(material: &str) -> String {
-    use std::fmt::Write as _;
-    let digest = sha2::Sha256::digest(material.as_bytes());
-    let mut hex = String::with_capacity(64);
-    for byte in &digest {
-        // `write!` to a `String` is infallible; discarded rather than unwrapped
-        // because the library lints forbid an unwrap here.
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+    // BLAKE3 SINCE SCHEME 6 (CLOUD-2904): SHA-256 over the material was 7.8M
+    // of an unchanged release check's 47M instructions.
+    blake3::hash(material.as_bytes()).to_hex().to_string()
 }
 
 /// Each test binary of a nextest archive by file name, with its
@@ -6752,6 +6749,17 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a key taken by another digest than BLAKE3, which scheme 6
+    /// names (CLOUD-2904): a SHA-256 key would read every receipt of this
+    /// scheme as another key's.
+    #[test]
+    fn a_key_is_the_blake3_of_its_material() {
+        assert_eq!(
+            (key_of("material"), SCHEME),
+            (blake3::hash(b"material").to_hex().to_string(), 6)
+        );
+    }
+
     /// Fails by: the `--raw` config line answered from a record kept for other
     /// bytes, so an edited authority keyed as the old one (CLOUD-2904); or an
     /// answer that is not the derivation's own.
@@ -8362,8 +8370,9 @@ mod tests {
                 key_of(&material),
                 // Moved by the `scheme` line (CLOUD-3033): first at
                 // `scheme 1`, then at each rise, now 3 (A7's address); then by
-                // the `host` line leaving the key (CLOUD-3044, C10); now 5.
-                "8e8badb33774dc568ac52404ba5ba7bbd45e0268ca08e12a0f60c784207b6646",
+                // the `host` line leaving the key (CLOUD-3044, C10); then 5;
+                // now 6, the key a BLAKE3 of its material (CLOUD-2904).
+                "2c8fb7f36f828942e4ea798b07489c5cba937ecd00cbdf38e527ce67daa99c2b",
                 "{material}"
             );
         }

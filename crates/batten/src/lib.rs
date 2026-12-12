@@ -482,7 +482,12 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // dispatch table, so no arm can be added that reads the forge and forgets.
     // Best-effort and silent: an unreadable config is the verb's finding to
     // report, with its span, not this line's.
-    if let Ok(here) = std::env::current_dir() {
+    // NO VERB, NO AUTHORITY READ (CLOUD-2904, lazy evaluation): `--version`
+    // and `--help` read no forge, and the declaration parsed the whole 583 KB
+    // authority for them, 54M of `--version`'s 60M instructions.
+    if raw.verb.is_some()
+        && let Ok(here) = std::env::current_dir()
+    {
         config::declare_for_process(&here);
     }
     // THE HOOK CALL'S OPENS ARE ONE SCOPE FROM HERE (CLOUD-2840's perf-gate):
@@ -39052,6 +39057,18 @@ mod tests {
             super::gate_copy_attested(&root, &stale, tree, &attested),
             None
         );
+    }
+
+    /// Fails by: a verb-less call (`--version`, `--help`) reading the
+    /// authority to declare a forge it never asks (CLOUD-2904, lazy
+    /// evaluation: 54M of `--version`'s 60M instructions).
+    #[test]
+    fn a_verbless_call_declares_no_forge() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let before = crate::config::DECLARES.load(Relaxed);
+        let argv = ["batten", "--version"].map(std::ffi::OsString::from);
+        let _ = super::enter(&argv, &mut Vec::new());
+        assert_eq!(crate::config::DECLARES.load(Relaxed) - before, 0);
     }
 
     #[test]
