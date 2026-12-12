@@ -2025,10 +2025,12 @@ fn red_runs(repo: &Repo) -> usize {
 fn a_failed_run_is_not_re_run_on_unchanged_inputs_and_returns_its_code() {
     let repo = Repo::new("red-kept");
     let first = red_run(&repo, "7", &[]);
-    assert_eq!(first.status.code(), Some(7), "{}", common::stderr(&first));
+    assert_eq!(first.status.code(), Some(2), "{}", common::stderr(&first));
     let again = red_run(&repo, "0", &[]);
     let err = common::stderr(&again);
-    assert_eq!(again.status.code(), Some(7), "the recorded code: {err}");
+    // The recorded 7 is the answer, folded to 2 at the verb (rule 5, CLOUD-2904);
+    // the raw code stays in the pointer line asserted below.
+    assert_eq!(again.status.code(), Some(2), "the recorded failure: {err}");
     assert_eq!(
         red_runs(&repo),
         1,
@@ -2054,7 +2056,7 @@ fn a_failed_run_is_not_re_run_on_unchanged_inputs_and_returns_its_code() {
 #[test]
 fn a_changed_input_re_runs_a_failed_step() {
     let repo = Repo::new("red-moved");
-    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(7));
+    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(2));
     repo.stage("two\n");
     let out = red_run(&repo, "0", &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
@@ -2068,7 +2070,7 @@ fn a_changed_input_re_runs_a_failed_step() {
 #[test]
 fn another_engines_red_runs_the_step_again() {
     let repo = Repo::new("red-engine");
-    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(7));
+    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(2));
     let units = batten_facts::unit_store::open(&repo.dir.join(STORE).join("units.redb"))
         .expect("open the unit store");
     let receipts: Vec<_> = units
@@ -2120,7 +2122,7 @@ fn another_engines_red_runs_the_step_again() {
 #[test]
 fn the_bypass_re_runs_a_failed_step() {
     let repo = Repo::new("red-bypass");
-    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(7));
+    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(2));
     let bypassed = red_run(&repo, "0", &[("BATTEN_STEP_RECEIPT_BYPASS", "1")]);
     assert_eq!(
         bypassed.status.code(),
@@ -2132,8 +2134,8 @@ fn the_bypass_re_runs_a_failed_step() {
     let after = red_run(&repo, "0", &[]);
     assert_eq!(
         after.status.code(),
-        Some(7),
-        "a bypassed pass records nothing"
+        Some(2),
+        "a bypassed pass records nothing: the failure, folded to 2 (rule 5)"
     );
     assert_eq!(red_runs(&repo), 2);
 }
@@ -2143,7 +2145,7 @@ fn the_bypass_re_runs_a_failed_step() {
 #[test]
 fn a_failure_receipt_never_reads_as_a_pass_to_the_key_reader() {
     let repo = Repo::new("red-shape");
-    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(7));
+    assert_eq!(red_run(&repo, "7", &[]).status.code(), Some(2));
     let receipts = repo.receipts();
     assert_eq!(receipts.len(), 1, "{receipts:?}");
     let body = receipts[0].clone();
