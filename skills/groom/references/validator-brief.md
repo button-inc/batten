@@ -21,6 +21,10 @@ rule names, what a function does today), verify it against the repository. Also
 answer: would each named test discriminate the change? Is the mechanism decided,
 or is any part deferred? Does the prescription contradict the row's own
 acceptance or test obligation? Is every number reproducible from a named command?
+Does the mechanism hold `rules/rust.md` "Governing principles"? Look for
+anything computed before it is read or twice per call, read whole instead of
+streamed, or run on threads instead of async tasks. Each violation is a false
+premise unless the row gives a measured reason the principle cannot hold.
 
 Default to asking about the acceptance. Models under-ask on underspecified
 tasks, so list every question whose answer would change what passing means:
