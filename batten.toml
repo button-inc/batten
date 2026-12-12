@@ -12069,6 +12069,12 @@ groups = [
 ]
 receipt = "verify"
 
+# EACH GENERATED PATH'S REGENERATE COMMAND (CLOUD-2904), for the paths
+# `.gitattributes` marks `merge=generated`. Run in the replayed tree, so the
+# replayed generator renders the merged inputs, before the lap verifies.
+[land.generated]
+"install.sh" = ["cargo", "run", "--quiet", "-p", "batten", "--", "release", "render"]
+
 # THE MUTATION SWEEP'S ENFORCED SET (CLOUD-2010), moved here from `mise.toml`'s
 # `MUTANT_GATES`, which stays a raise-only override and is no longer set.
 #

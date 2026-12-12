@@ -28,3 +28,9 @@
 # measured on #1132, flattening the branch onto `main` stopped on it at the
 # first commit that appended. `union` keeps both sides' lines.
 .batten/asked.jsonl merge=union
+
+# A GENERATOR'S OUTPUT IS REGENERATED, NEVER MERGED (CLOUD-2904). `install.sh`
+# is `install::render_bootstrap` over `install.lock`: a replay that conflicts
+# on it takes the replayed side, then runs the `[land.generated]` command in
+# the replayed tree and commits the result only when a byte differs.
+install.sh merge=generated
