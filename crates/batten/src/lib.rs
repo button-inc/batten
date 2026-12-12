@@ -2021,12 +2021,9 @@ fn engine_pin(
 /// own case and passes. A malformed pin is refused as every pin verb refuses it.
 fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let path = root.join(crate::config::CONFIG_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        // No config declares no pin: the unpinned case passes.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ExitCode::Success),
-        Err(error) => return Err(error.into()),
-    };
+    // An unreadable config, absent included, is an error: the guard fails
+    // closed, so no reading it cannot make reaches the compile.
+    let text = std::fs::read_to_string(&path)?;
     match engine::declared(&text).map(engine::Pin::kind) {
         None | Some(engine::PinKind::Source(_)) => Ok(ExitCode::Success),
         Some(engine::PinKind::Release(tag)) => {
