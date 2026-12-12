@@ -665,7 +665,13 @@ pub fn cancel_owned_group(repo_root: &Path) -> bool {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(cancelled_marker(&path), "");
+        // ATOMIC, NOT SYNCED, as the record it stands beside: a power loss
+        // ends every process the tombstone could reach.
+        let _ = crate::durable::replace_as(
+            cancelled_marker(&path),
+            "",
+            crate::durable::Persist::Atomic,
+        );
         return false;
     };
     let pgid = body.trim();
