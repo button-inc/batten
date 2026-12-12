@@ -22128,6 +22128,10 @@ run = [
   "MUTANT_JOB_DISK_MB=6200",
   "MUTANT_JOB_MEMORY_MB=4000",
   "MUTANT_JUDGE_MEMORY_MB=3500",
+  # THE ROW CARRIES ITS OWN RUNNER REGISTRY (CLOUD-3136): read from mise's
+  # env alone, `batten step run mutant-changed` outside mise listed no source
+  # and exited 3 where the lap would have judged. mise.toml's value, verbatim.
+  "MUTANT_RUNNERS=cargo-mutants=**/*.rs",
   "batten",
   "mutate",
   "cargo",
