@@ -2,7 +2,7 @@
 //! drives it with (`plan_complete`).
 //!
 //! The verb's own decision table moved in process, through `ClaimSite`, to
-//! `crates/batten/src/claim_cases.rs` (CLOUD-2697): every case there runs the
+//! `crates/batten/tests/it/claim_cases.rs` (CLOUD-2697): every case there runs the
 //! verb's path from argv to exit code and receipt without spawning a binary or
 //! building a repository, which kept each under the 10 ms trophy budget.
 

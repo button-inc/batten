@@ -370,7 +370,7 @@ pub fn repair(root: &Path, rows: &[Startup]) -> Vec<Outcome> {
 }
 
 /// [`repair`], each argv run through `run` (CLOUD-2904).
-pub(crate) fn repair_with(root: &Path, rows: &[Startup], run: &mut Runner<'_>) -> Vec<Outcome> {
+pub fn repair_with(root: &Path, rows: &[Startup], run: &mut Runner<'_>) -> Vec<Outcome> {
     rows.iter()
         .map(|row| {
             let first = match ran_unless_unconfigured_with(root, row, run) {

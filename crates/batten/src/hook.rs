@@ -2226,7 +2226,7 @@ pub(crate) fn user_config_path(harness: Harness, home: &Path, surface: &str) -> 
 
 /// An environment reader: the process's own in production, a fixture's in an
 /// in-process case (CLOUD-2904), since `set_var` is `unsafe`.
-pub(crate) type EnvRead = dyn Fn(&str) -> Option<std::ffi::OsString>;
+pub type EnvRead = dyn Fn(&str) -> Option<std::ffi::OsString>;
 
 /// The process environment, as an [`EnvRead`].
 pub(crate) fn process_env(key: &str) -> Option<std::ffi::OsString> {

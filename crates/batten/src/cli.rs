@@ -2744,7 +2744,8 @@ pub struct Followed(());
 
 impl Followed {
     /// Only [`crate::enter`] calls this, once it has decided the follow.
-    pub(crate) const fn decided() -> Self {
+    #[doc(hidden)]
+    pub const fn decided() -> Self {
         Self(())
     }
 }

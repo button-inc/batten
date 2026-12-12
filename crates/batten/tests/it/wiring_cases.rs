@@ -7,7 +7,7 @@
 //! without `-y` in the wrong direction, or writes the record after the repair
 //! instead of before. Those four are what this file asserts, through the verb's
 //! own path: argv parsed by the real parser, answered by
-//! [`crate::wiring_reclaim_on`] with the home and environment injected.
+//! [`batten::wiring_reclaim_on`] with the home and environment injected.
 //!
 //! **WHY A FIXTURE `$HOME` AND NOT THIS CONTAINER'S.** The verb's whole subject
 //! is a file under the caller's home directory, and this container HAS one,
@@ -21,15 +21,26 @@
 //! **THE `[[startup]]` REPAIR RUNS ITS ROW THROUGH A RUNNER SEAM.** A row's
 //! check and repair are argv the operator declared, which production spawns
 //! (`startup::ran_clean`). The cases declare `batten wiring reclaim …` and run
-//! it through [`crate::startup::repair_with`] with a runner that parses that
+//! it through [`batten::startup::repair_with`] with a runner that parses that
 //! argv and answers it in process — the row machinery (check, repair, re-check)
 //! is the production one; only the exec is replaced.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+/// Where a moved case keeps its files: `/dev/shm` when it is a directory,
+/// else the platform temp dir (as `claim::tests::scratch_base`).
+fn scratch_base() -> std::path::PathBuf {
+    let shm = std::path::Path::new("/dev/shm");
+    if shm.is_dir() {
+        shm.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 mod reclaim {
-    use crate::{ExitCode, Mode, Overrides, Reclaim, UsageError, cli, hook};
+    use batten::{ExitCode, Mode, Overrides, Reclaim, UsageError, cli, hook};
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
@@ -111,7 +122,7 @@ mod reclaim {
                         dry_run,
                         check,
                     },
-            }) => crate::wiring_reclaim_on(
+            }) => batten::wiring_reclaim_on(
                 repo,
                 Some(home),
                 env,
@@ -126,8 +137,8 @@ mod reclaim {
             ),
             Some(cli::Command::Doctor {
                 command: cli::DoctorCommand::Hooks { json },
-            }) => crate::doctor_hooks_on(
-                &crate::doctor::diagnose_hooks_in(repo, &|| Some(home.to_path_buf()), env),
+            }) => batten::doctor_hooks_on(
+                &batten::doctor::diagnose_hooks_in(repo, &|| Some(home.to_path_buf()), env),
                 json,
                 &mut out,
             ),
@@ -202,19 +213,19 @@ mod reclaim {
         /// not the door, runs the repair, so the fact must reach the task).
         fn session_start_in(&self, kind: Option<&str>) {
             let envelope = hook::decode(
-                crate::config_model::Harness::ClaudeCode,
+                batten::config_model::Harness::ClaudeCode,
                 r#"{"hook_event_name":"SessionStart"}"#,
             )
             .expect("a SessionStart envelope");
-            crate::expire_wiring_record_at(&envelope, &self.repo);
-            let rows: Vec<_> = crate::resolve::resolve(&self.repo, &Overrides::default())
+            batten::expire_wiring_record_at(&envelope, &self.repo);
+            let rows: Vec<_> = batten::loader::resolve::resolve(&self.repo, &Overrides::default())
                 .expect("the authority resolves")
                 .startup
                 .into_iter()
                 .filter(|row| row.preset.is_none())
                 .collect();
             let env = environment(kind);
-            let mut runner = |root: &Path, argv: &[String], _: crate::config_model::Decided| {
+            let mut runner = |root: &Path, argv: &[String], _: batten::config_model::Decided| {
                 let (program, rest) = argv.split_first()?;
                 (program == "batten").then(|| {
                     let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
@@ -222,7 +233,7 @@ mod reclaim {
                     ran.code == 0 && ran.out.trim().is_empty()
                 })
             };
-            let _ = crate::startup::repair_with(&self.repo, &rows, &mut runner);
+            let _ = batten::startup::repair_with(&self.repo, &rows, &mut runner);
         }
 
         fn session_start(&self) {
@@ -237,7 +248,7 @@ mod reclaim {
     }
 
     fn bench(name: &str) -> Bench {
-        let root = crate::claim::tests::scratch_base()
+        let root = super::scratch_base()
             .join(format!("batten-wiring-cases-{}", std::process::id()))
             .join(name);
         let _ = std::fs::remove_dir_all(&root);

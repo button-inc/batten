@@ -95,8 +95,6 @@ row here, so a new module lands with its line.
 - `land.rs` — the lap's REPLAY half, first consumer of `gitwrite.rs` and `lease.rs` (CLOUD-1335).
 - `lap_tree.rs` — a lap's frozen worktree (CLOUD-2971).
 - `since.rs` — CLOUD-2973's lap base.
-- `claim_cases.rs` — `batten claim check`'s decision table in process, through `ClaimSite`, ported from `tests/claim-check.bats` (CLOUD-1121, CLOUD-2697); a `#[cfg(test)]` module.
-- `wiring_cases.rs` — `batten wiring reclaim` in process against a fixture `$HOME` (CLOUD-893, CLOUD-2904); a `#[cfg(test)]` module.
 - `lap_corpus.rs` — a lap's per-stage metrics held to `bench/lap/` ratchets, and a lap worse than one checked against the real conformance fixtures (CLOUD-3123).
 - `lap_counts.rs` — a lap's ran, hit and red counts under its task pid, and its closing counts line (CLOUD-2982).
 - `lap_probe.rs` (crate `batten-facts`) — the leaf `lap_counts` and `land corpus` share: the counted fields as words, the bases mask, the published rates and the per-stage probes, below `step` so `lap_corpus` never reaches it (CLOUD-3123).
