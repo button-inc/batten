@@ -3433,6 +3433,16 @@ fn parse_cache_path(source: &str) -> Option<std::path::PathBuf> {
 
 /// The entry for the authority canonically `named`, with `extension`.
 fn entry_for(named: &str, extension: &str) -> Option<std::path::PathBuf> {
+    // A TEST'S SHARED DIRECTORY FIRST (CLOUD-2904), as the compiled-policy
+    // cache files there: an entry is a function of its key alone, and each case
+    // process has its own state root, so keyed per root every case re-parsed the
+    // whole authority — 212M of a whole-policy case's 227M Ir.
+    if let Some(shared) = crate::testing::shared_policy_cache() {
+        return Some(shared.join("config").join(format!(
+            "{}.{extension}",
+            blake3::hash(named.as_bytes()).to_hex()
+        )));
+    }
     let root = crate::cache::root_under(&crate::state::state_root().ok()?)?;
     Some(root.join("config").join(format!(
         "{}.{extension}",
@@ -6444,6 +6454,22 @@ mod tests {
     /// `untagged`/`flatten` type it actually declares — because a field the
     /// encoding drops would otherwise be a gate silently missing from every hook
     /// call answered from the cache.
+    /// A test's shared cache directory files the parse entry too (CLOUD-2904),
+    /// so a validated authority is one process's parse and every other's
+    /// decode. Fails by: the entry keyed under the process's own state root,
+    /// which each case process has to itself.
+    #[test]
+    fn a_shared_cache_directory_holds_the_parse_entry() {
+        let shared = crate::scratch::scratch("config-parse-cache-shared");
+        crate::testing::share_policy_cache(&shared);
+        let entry = parse_cache_path("batten.toml").expect("an entry path");
+        assert!(
+            entry.starts_with(shared.join("config")),
+            "the entry is filed under the shared directory: {}",
+            entry.display()
+        );
+    }
+
     #[test]
     fn one_config_survives_the_parse_cache_unchanged() {
         let text = super::committed_config_view();
