@@ -1612,7 +1612,8 @@ pub(crate) mod tests {
         assert!(rival.refusals[0].rule.starts_with("not-todo"));
     }
 
-    /// Fails by: a key matched inside a longer one (`CLOUD-1` in `CLOUD-12`).
+    /// Fails by: a key matched inside a longer one (`CLOUD-1` in `CLOUD-12`), or
+    /// after a word character, `-` and `_` included (`X-CLOUD-4`, `a_CLOUD-5`).
     #[test]
     fn a_key_is_named_only_as_a_whole_word() {
         let named = keys_named(
@@ -1620,6 +1621,11 @@ pub(crate) mod tests {
             ["CLOUD-1", "CLOUD-3", "CLOUD-12"],
         );
         assert_eq!(named, [String::from("CLOUD-3"), String::from("CLOUD-12")]);
+        let glued = keys_named(
+            "X-CLOUD-4 a_CLOUD-5 xCLOUD-6\n",
+            ["CLOUD-4", "CLOUD-5", "CLOUD-6"],
+        );
+        assert!(glued.is_empty(), "{glued:?}");
     }
 
     /// CLOUD-2697's "ONLY": a row carrying this branch's PR FIRST and a rival's
