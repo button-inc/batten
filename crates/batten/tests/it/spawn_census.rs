@@ -399,8 +399,11 @@ fn claps_command_needs_no_annotation() {
         source.contains("Command::new("),
         "surface.rs must still build the clap tree through `Command::new`"
     );
+    // NO MENTION AT ALL, which is stricter than "no annotation" and costs one
+    // search in the optimized std rather than the line scanner (CLOUD-2904's
+    // 10 ms trophy): this module has no reason to name the lint, even in prose.
     assert!(
-        census_attributes(&source).is_empty(),
+        !source.contains(LINT.trim_start_matches("clippy::")),
         "surface.rs must carry NO spawn annotation: every `Command` in it is clap's, and an \
          annotation here would mean the gate had reproduced the very defect it exists to fix"
     );
