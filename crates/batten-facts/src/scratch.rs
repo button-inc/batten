@@ -312,7 +312,10 @@ mod tests {
     ///
     /// Fails by: the reap not returning what it removed, so a disk collector
     /// reads a 17 GB reap as nothing freed.
-    #[cfg(unix)]
+    ///
+    /// `cfg!`, not `#[cfg(unix)]` (CLOUD-1148): off unix the module abstains, so
+    /// that arm reaps nothing and the dead root stands; both arms compile on
+    /// every target.
     #[test]
     fn a_dead_root_is_reaped_with_its_bytes_and_a_live_one_stands() {
         let parent =
@@ -323,7 +326,16 @@ mod tests {
         std::fs::write(dead.join("f"), b"abc").unwrap();
         let live = parent.join(std::process::id().to_string());
         std::fs::create_dir_all(&live).unwrap();
-        assert_eq!(reap_the_dead(&parent), (1, 3));
+        if cfg!(unix) {
+            assert_eq!(reap_the_dead(&parent), (1, 3));
+        } else {
+            assert_eq!(
+                reap_the_dead(&parent),
+                (0, 0),
+                "off unix the reaper abstains"
+            );
+            assert!(dead.exists(), "and the dead root stands");
+        }
         assert!(live.exists(), "this process's own root stands");
         let _ = std::fs::remove_dir_all(&parent);
     }
