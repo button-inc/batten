@@ -1421,7 +1421,10 @@ fn case_p7(case: &Case) -> Outcome {
 }
 
 fn case_p4(_case: &Case) -> Outcome {
-    scenario_p4()
+    let mut outcome = scenario_p4(false);
+    let existing = scenario_p4(true);
+    outcome.broken.extend(existing.broken);
+    outcome
 }
 
 fn case_p11(_case: &Case) -> Outcome {
@@ -5605,39 +5608,46 @@ impl Pool {
 /// within writers × SLOTS, and each wave adds at least one distinct
 /// row per writer (each recorded over a file of its own).
 #[cfg(target_os = "linux")]
-fn scenario_p4() -> Outcome {
+/// P4 over a store that does not yet exist (`existing` false) or one a single
+/// earlier publish made (`existing` true): the document's two halves, each a
+/// test of its own (CLOUD-2904), under names of its own so the two never
+/// share a host or a store.
+fn scenario_p4(existing: bool) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{
         ORIGIN_PATH, STATE_PATH, record as mint, state_repo, wired_clone,
     };
     const WRITERS: usize = 32;
-    let case = format!("p4-{}", std::process::id());
-    let origin = state_repo("scenario-p4-origin");
-    let state_git = state_repo("scenario-p4");
+    let half = if existing { "existing" } else { "new" };
+    let case = format!("p4-{half}-{}", std::process::id());
+    let origin = state_repo(&format!("scenario-p4-{half}-origin"));
+    let state_git = state_repo(&format!("scenario-p4-{half}"));
     let host = https_host(
-        "scenario-p4",
+        &format!("scenario-p4-{half}"),
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
     // THE WRITERS' SETUP AT ONCE (CLOUD-2904): each clones into, and later
     // mints in, a directory and a state of its own, so no writer's setup reads
     // another's. The concurrent publish below is the case's subject and is
     // unchanged; the 32 clones and 64 mints before it ran one after another.
-    let writers: Vec<(PathBuf, PathBuf)> = std::thread::scope(|scope| {
-        let host = &host;
-        let started: Vec<_> = (0..WRITERS)
-            .map(|n| {
-                scope.spawn(move || {
-                    let dir = wired_clone(&format!("scenario-p4-w{n}"), host);
-                    let state = common::scratch(&format!("scenario-p4-w{n}-state")).join("state");
-                    (dir, state)
-                })
-            })
-            .collect();
-        started
-            .into_iter()
-            .map(|writer| writer.join().expect("a writer's setup"))
-            .collect()
-    });
+    // ONE CLONE, COPIED (CLOUD-2904): every writer starts as the same wired
+    // clone, so the first is built and the rest are file copies of it, each in
+    // a directory and a state of its own; what each publishes is its own
+    // commit, made below.
+    let template = wired_clone(&format!("scenario-p4-{half}-w0"), &host);
+    let writers: Vec<(PathBuf, PathBuf)> = (0..WRITERS)
+        .map(|n| {
+            let dir = if n == 0 {
+                template.clone()
+            } else {
+                let dir = common::scratch(&format!("scenario-p4-{half}-w{n}")).join("one");
+                common::copy_tree(&template, &dir);
+                dir
+            };
+            let state = common::scratch(&format!("scenario-p4-{half}-w{n}-state")).join("state");
+            (dir, state)
+        })
+        .collect();
     // EVERY ROW ACROSS THE SLOTS THE STORE HOLDS, by path: listed by the
     // refs that exist, so a store with no slot yet holds none.
     let rows = |bare: &Path| -> usize {
@@ -5657,7 +5667,20 @@ fn scenario_p4() -> Outcome {
         paths.len()
     };
     let mut broken = false;
-    for wave in 0..2 {
+    // AN EXISTING STORE: one writer publishes alone first, so the measured
+    // wave meets a store with its slots already made.
+    if existing {
+        use batten::capture::StreamedChild as _;
+        let (dir, state) = &writers[0];
+        commit_file(dir, "own.txt", "the store's first receipt\n");
+        mint(dir, state, "verify");
+        let first = publish_spawned(dir, &case, (&host, state))
+            .streamed_wait()
+            .expect("reap the first publish");
+        assert!(first.status.success(), "{}", stderr(&first));
+    }
+    {
+        let wave = usize::from(existing);
         std::thread::scope(|scope| {
             for (n, (dir, state)) in writers.iter().enumerate() {
                 scope.spawn(move || {
@@ -9686,12 +9709,9 @@ fn differing(compared: &[&str], full: &Outcome, other: &Outcome) -> String {
 /// in a full, a depth-1 and a blobless clone alike.
 fn e3_partial(compared: &[&str], outcome: &mut Outcome) {
     // E3 the same way: a branch off an unlapped target commit runs both.
-    let full = unlapped_target(("-full", &[]));
-    for (label, how) in [
-        ("-depth", &["--depth", "1"][..]),
-        ("-blobless", &["--filter=blob:none"][..]),
-    ] {
-        let other = unlapped_target((label, how));
+    let (full, others) = three_ways(&|label, how| unlapped_target((&format!("-{label}"), how)));
+    for (label, other) in others {
+        let label = format!("-{label}");
         if compared
             .iter()
             .any(|name| full.counters.get(*name) != other.counters.get(*name))
@@ -9717,12 +9737,11 @@ fn d4_partial(compared: &[&str], outcome: &mut Outcome) {
         .iter()
         .find(|row| row.id == "D4")
         .expect("the D4 case");
-    let full = rebased_onto_lapped_target_as(d4, ("-e11-full", &[]));
-    for (label, how) in [
-        ("-e11-depth", &["--depth", "1"][..]),
-        ("-e11-blobless", &["--filter=blob:none"][..]),
-    ] {
-        let other = rebased_onto_lapped_target_as(d4, (label, how));
+    let (full, others) = three_ways(&|label, how| {
+        rebased_onto_lapped_target_as(d4, (&format!("-e11-{label}"), how))
+    });
+    for (label, other) in others {
+        let label = format!("-e11-{label}");
         if compared
             .iter()
             .any(|name| full.counters.get(*name) != other.counters.get(*name))
@@ -10139,7 +10158,6 @@ cases! {
     p10 => "P10", case_p10;
     p9 => "P9", case_p9;
     p7 => "P7", case_p7;
-    p4 => "P4", case_p4;
     p11 => "P11", case_p11;
     p8 => "P8", case_p8;
     a5 => "A5", case_a5;
@@ -10266,6 +10284,22 @@ cases! {
     "E11", case_e11;
     "X9", case_x9;
     "X8", case_x8;
+    "P4", case_p4;
+}
+
+/// P4's two halves, each judged as the whole case is (CLOUD-2904).
+mod case_p4 {
+    use super::{judge_run, scenario_p4};
+
+    #[test]
+    fn to_a_new_store() {
+        judge_run("P4", |_| scenario_p4(false));
+    }
+
+    #[test]
+    fn to_an_existing_store() {
+        judge_run("P4", |_| scenario_p4(true));
+    }
 }
 
 /// X8 at each stop point, judged as the whole case is (CLOUD-2904).
