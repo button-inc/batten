@@ -5711,6 +5711,33 @@ mod tests {
         );
     }
 
+    /// THE CENSUS DUMP HOLDS EACH RECORD'S LINE, RUN AFTER RUN (#1276,
+    /// 10 Dec): each census appends its lines, whole, to the file
+    /// [`CENSUS_DUMP`] names, so a drop names its component after the fact.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case ran a journaled step over a toy crate
+    /// with the dump asked for, 1.2 s; which part moved is the census's own
+    /// ([`super::judge_sealed`], the step_journal `key_*` cases).
+    ///
+    /// Fails by: a dump that replaces the last run's lines, or that drops or
+    /// glues a line.
+    #[test]
+    fn the_census_dump_appends_each_runs_lines() {
+        let dump = crate::fixture_root::fixture_root("resume-census-dump").join("census.tsv");
+        let lines = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        append_dump(
+            &dump,
+            &lines(&["moved\tread\ttests::b\tfix", "held\t-\ttests::a\tfix"]),
+        );
+        append_dump(&dump, &lines(&["held\t-\ttests::c\tfix"]));
+        assert_eq!(
+            std::fs::read_to_string(&dump).unwrap(),
+            "moved\tread\ttests::b\tfix\nheld\t-\ttests::a\tfix\nheld\t-\ttests::c\tfix\n"
+        );
+    }
+
     #[test]
     fn only_a_stage_of_the_lap_seeds_inline() {
         assert!(
