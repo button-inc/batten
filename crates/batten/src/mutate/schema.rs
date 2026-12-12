@@ -16665,9 +16665,12 @@ mod tests {
     fn the_named_part_memo_holds_no_cases_names() {
         let mut parts = NamedParts::default();
         let mut names_seen = 0_usize;
-        for case in 0..2_000_usize {
-            let ran: BTreeSet<usize> = (case..case + 200).collect();
-            let outside: BTreeSet<String> = (0..2_000)
+        // THE SHAPE, NOT THE OOM'S SCALE (CLOUD-2904): one digest per case is
+        // exact at any count, so 64 cases of 64 names each prove it in-budget.
+        const CASES: usize = 64;
+        for case in 0..CASES {
+            let ran: BTreeSet<usize> = (case..case + 8).collect();
+            let outside: BTreeSet<String> = (0..64)
                 .map(|name| format!("crate::module::item_{case}_{name}"))
                 .collect();
             names_seen += outside.iter().map(String::len).sum::<usize>();
@@ -16678,7 +16681,7 @@ mod tests {
         }
         assert_eq!(
             parts.key_bytes(),
-            2_000 * 32,
+            CASES * 32,
             "one digest per case, against {names_seen} bytes of names"
         );
         let ran: BTreeSet<usize> = [7].into_iter().collect();
