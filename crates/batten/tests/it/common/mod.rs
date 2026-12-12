@@ -172,6 +172,10 @@ pub(crate) fn share_compiled_policy() {
         && fs::create_dir_all(&shared).is_ok()
     {
         batten::testing::share_policy_cache(&shared);
+        // THE PARSE TOO (CLOUD-2904): with a shared directory set, the parse
+        // cache files there, so one process's validated authority is every
+        // other's one decode rather than its own whole parse.
+        batten::loader::config::persist_parses();
     }
 }
 
