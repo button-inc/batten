@@ -3571,8 +3571,9 @@ fn watch_arm(
     }
 }
 
-/// How often a trunk read in flight looks at the race's stop flag.
-const READ_STOP_SECS: f64 = 0.1;
+/// How often a trunk read in flight looks at the race's stop flag: the slice
+/// `pr_watch::pause_until` checks its own stop flag at.
+const READ_STOP_SECS: f64 = 1.0 / 128.0;
 
 /// `read` over `trunk`, abandoned once `stop` is set (9 Dec, crash-only).
 ///
@@ -3599,16 +3600,20 @@ fn read_until_stopped(
         .name("trunk-read".to_owned())
         .spawn(move || drop(send.send(read(&trunk, etag.as_deref()))))
         .ok()?;
+    // THE ANSWER WAKES THE WAIT (CLOUD-3126). This slept a 100 ms slice and
+    // only then looked for the answer, so a trunk read that answered in a
+    // millisecond still cost every lap up to 100 ms: a lap with nothing to do
+    // measured 107-125 ms in process. The bound is the stop flag's cadence and
+    // nothing else; the answer ends it the moment it is sent.
     loop {
-        match answer.try_recv() {
-            Ok(read) => return read,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-        }
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             return None;
         }
-        crate::pr_watch::pause_until(READ_STOP_SECS, stop);
+        match answer.recv_timeout(std::time::Duration::from_secs_f64(READ_STOP_SECS)) {
+            Ok(read) => return read,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 
