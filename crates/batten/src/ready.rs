@@ -346,9 +346,10 @@ impl Rule {
         &'s self,
         cell: &'s std::sync::OnceLock<regex_automata::meta::Regex>,
     ) -> &'s regex_automata::meta::Regex {
-        // Only a deferred rule reaches the build, and only a test makes one;
-        // `recorder`'s `a_rows_pattern_ids_are_every_one_it_can_read` resolves
-        // every committed row eagerly, so a row that will not build fails there.
+        // Only a deferred rule reaches the build. A test makes one, and so does
+        // `from_compiled` once the row has PARSED; `recorder`'s
+        // `a_rows_pattern_ids_are_every_one_it_can_read` resolves every committed
+        // row eagerly, so a parsing row that still will not build fails there.
         cell.get_or_init(|| {
             Self::build(&self.source).unwrap_or_else(|()| {
                 #[expect(
@@ -604,17 +605,30 @@ impl Grammar {
     /// a `[[mint]]` piece that asks this authority takes the matchers already in
     /// hand rather than compiling twenty-three of them a second time.
     ///
+    /// **A row is compiled when a body first reaches it** (CLOUD-2904): a mint
+    /// reading one `{authority:ready}` column reached two of the twenty-three,
+    /// and compiling all of them was 44% of that hook call. A row the table
+    /// already compiled is lent. Resolution stays loud: every id must be
+    /// declared and must PARSE here, so a missing or malformed row still
+    /// refuses at once rather than matching nothing.
+    ///
     /// # Errors
     ///
     /// [`UsageError`] naming the first id the table does not carry — the same
-    /// refusal [`Grammar::resolve`] raises, because it is the same gap.
+    /// refusal [`Grammar::resolve`] raises, because it is the same gap — or the
+    /// first whose expression does not parse.
     pub fn from_compiled(patterns: &crate::pattern::CompiledPatterns) -> Result<Self> {
         Self::assemble(&|id| {
-            patterns
-                .get(id)
-                .cloned()
-                .map(Rule::lent)
-                .ok_or_else(|| Self::undeclared(id))
+            let (expression, built) = patterns.declared(id).ok_or_else(|| Self::undeclared(id))?;
+            if let Some(regex) = built {
+                return Ok(Rule::lent(regex.clone()));
+            }
+            regex_syntax::Parser::new().parse(expression).map_err(|_| {
+                UsageError::raise(format!(
+                    "ready: the `[[pattern]]` row `{id}` does not compile as a regular expression"
+                ))
+            })?;
+            Ok(Rule::deferred(expression))
         })
     }
 
@@ -2521,6 +2535,30 @@ mod issue_key_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod lint_tests {
+    fn compiled_table(rows: &[crate::pattern::NamedPattern]) -> crate::pattern::CompiledPatterns {
+        crate::pattern::CompiledPatterns::new(
+            rows.iter().map(|row| (row.id.clone(), row.regex.clone())),
+        )
+    }
+
+    #[test]
+    fn a_grammar_from_a_compiled_table_compiles_no_row_until_a_body_reaches_it() {
+        let table = compiled_table(&super::committed_patterns());
+        super::Grammar::from_compiled(&table).expect("the committed table resolves");
+        assert_eq!(table.compiled_count(), 0);
+    }
+
+    #[test]
+    fn a_row_that_does_not_parse_is_refused_when_the_grammar_resolves() {
+        let mut rows = super::committed_patterns();
+        let opener = rows
+            .iter_mut()
+            .find(|row| row.id == "ready-opener")
+            .expect("the committed table declares the opener");
+        opener.regex = String::from("(");
+        assert!(super::Grammar::from_compiled(&compiled_table(&rows)).is_err());
+    }
+
     /// The first corpus line on which `rule` and `regex` report different match
     /// spans, or `None` when they agree everywhere.
     fn divergence<'c>(
