@@ -86,6 +86,11 @@ exclude_re = [
   # once more, which is the text the blocking wait returns too. Only wall time
   # and CPU differ, and time is never what a case asserts.
   'replace \|\| with && in await_trace',
+  # The grace loop's `now < deadline` against `<=` differs only at an `Instant`
+  # exactly equal to the deadline, where the next check escalates either way;
+  # no clock read lands on it, and time is never what a case asserts
+  # (CLOUD-2904).
+  'exec\.rs:\d+:\d+: replace < with <= in Forwarding::arm$',
   # COMPILED OUT, not equivalent: the off-Linux `fanotify` stub is
   # `#[cfg(not(target_os = "linux"))]`, and mutants run on Linux, so no case is
   # built against it; its `Group` is uninhabited, so off Linux too the mutant

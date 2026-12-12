@@ -430,6 +430,81 @@ fn reap_orphans(pgid: rustix::process::Pid) {
     let _ = pgid;
 }
 
+/// What the grace loop parks on: a self-pipe written by `SIGCHLD` and by every
+/// [`FORWARDED`] signal, so a group dying or a second signal arriving ends the
+/// wait at once, and nothing else does before the deadline (CLOUD-2904).
+///
+/// LINUX ONLY, because the loop's correctness rests on the last member's death
+/// signalling Batten, which an orphan's does only to its subreaper
+/// ([`become_subreaper`]). Elsewhere [`Wake::arm`] answers `None` and the loop
+/// polls, as it always has.
+struct Wake {
+    reader: std::os::unix::net::UnixStream,
+    ids: Vec<signal_hook::SigId>,
+}
+
+impl Wake {
+    /// The pipe a [`Wake`] reads and its write end, made before the worker
+    /// starts so the main thread can keep a write end to poke; `None` off
+    /// Linux, for the reason the type states.
+    fn pair() -> Option<(
+        std::os::unix::net::UnixStream,
+        std::os::unix::net::UnixStream,
+    )> {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().ok()?;
+        reader.set_nonblocking(true).ok()?;
+        Some((reader, writer))
+    }
+
+    /// Register `writer` for `SIGCHLD` and the forwarded signals; `None` where
+    /// it cannot be armed in full, so the caller polls rather than parks.
+    fn arm(
+        reader: std::os::unix::net::UnixStream,
+        writer: &std::os::unix::net::UnixStream,
+    ) -> Option<Self> {
+        let mut wake = Self {
+            reader,
+            ids: Vec::new(),
+        };
+        for signal in std::iter::once(signal_hook::consts::SIGCHLD).chain(FORWARDED.iter().copied())
+        {
+            let id =
+                signal_hook::low_level::pipe::register(signal, writer.try_clone().ok()?).ok()?;
+            wake.ids.push(id);
+        }
+        Some(wake)
+    }
+
+    /// Park until a registered signal arrives or `deadline` passes, then empty
+    /// the pipe so the next wait parks again.
+    fn wait(&self, deadline: std::time::Instant) {
+        use std::io::Read as _;
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let timeout = rustix::event::Timespec {
+            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(left.subsec_nanos()),
+        };
+        let mut fds = [rustix::event::PollFd::new(
+            &self.reader,
+            rustix::event::PollFlags::IN,
+        )];
+        let _ = rustix::event::poll(&mut fds, Some(&timeout));
+        let mut sink = [0_u8; 64];
+        while matches!((&self.reader).read(&mut sink), Ok(read) if read > 0) {}
+    }
+}
+
+impl Drop for Wake {
+    fn drop(&mut self) {
+        for id in self.ids.drain(..) {
+            signal_hook::low_level::unregister(id);
+        }
+    }
+}
+
 /// Send `signal` to the process group led by `pgid`, best effort.
 ///
 /// Best effort is the honest contract: the group may already be gone, which is
@@ -1523,6 +1598,11 @@ struct ForwardingThread {
     /// which the child is a group leader and Batten still holds the default
     /// dispositions.
     adoption: AdoptionGuard,
+    /// The write end of the worker's [`Wake`] pipe, poked once the main thread
+    /// has reaped the leader: that reap raises no signal, and a worker parked
+    /// on a group whose only remaining member it was would otherwise sleep
+    /// out the grace (CLOUD-2904).
+    poke: Option<std::os::unix::net::UnixStream>,
     /// This forwarder's place in [`forwarding`]'s count, released on every path:
     /// with the forwarder on an early `?` (one used to leave the count raised for
     /// the rest of the process), and in [`Forwarding::finish_reporting`] BEFORE
@@ -1757,6 +1837,10 @@ impl Forwarding {
 
         let seen = std::sync::Arc::clone(&received);
         let group = std::sync::Arc::clone(&adoption);
+        let pair = Wake::pair();
+        let poke = pair
+            .as_ref()
+            .and_then(|(_, writer)| writer.try_clone().ok());
         let worker = std::thread::spawn(move || {
             let first = {
                 let mut stream = signals.forever();
@@ -1773,6 +1857,9 @@ impl Forwarding {
             // Wait for one rather than dropping the signal on the floor, since
             // that window is precisely what arming early exists to cover.
             let pgid = group.wait().and_then(rustix::process::Pid::from_raw)?;
+            // ARMED BEFORE THE GROUP IS SIGNALLED, so a member that dies on the
+            // forwarded signal at once still wakes the loop below.
+            let wake = pair.and_then(|(reader, writer)| Wake::arm(reader, &writer));
             if let Some(sig) = rustix::process::Signal::from_named_raw(first) {
                 signal_group(pgid, sig);
             }
@@ -1783,8 +1870,12 @@ impl Forwarding {
             // forwarded INT while the `sleep` it started does not. Waiting on the
             // child there would report a clean teardown over a live orphan.
             //
-            // Polled rather than slept through, so a group that dies promptly —
-            // the common case — costs one poll interval and not the whole grace.
+            // WOKEN, NOT POLLED (CLOUD-2904): the loop parks on [`Wake`] until a
+            // child of Batten changes state or a forwarded signal arrives, so a
+            // group that dies promptly — the common case — costs its own death
+            // and not a poll interval. The last member of an owned group always
+            // signals Batten: its parent is Batten, or a member that is still
+            // alive, or — reparented — Batten as the subreaper.
             let deadline = std::time::Instant::now() + grace;
             while std::time::Instant::now() < deadline {
                 reap_orphans(pgid);
@@ -1807,13 +1898,16 @@ impl Forwarding {
                     signal_group(pgid, rustix::process::Signal::KILL);
                     return Some(Escalation::SecondSignal);
                 }
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "the interval of the poll the comment above describes: the loop exits \
-                              on `group_is_empty` and its outer bound is `GROUP_GRACE`, past which \
-                              it escalates rather than waits longer (CLOUD-1177)"
-                )]
-                std::thread::sleep(Duration::from_millis(20));
+                match &wake {
+                    Some(wake) => wake.wait(deadline),
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "the fallback when the wake pipe could not be armed: the loop exits \
+                                  on `group_is_empty` and its outer bound is `GROUP_GRACE`, past which \
+                                  it escalates rather than waits longer (CLOUD-1177)"
+                    )]
+                    None => std::thread::sleep(Duration::from_millis(20)),
+                }
             }
             signal_group(pgid, rustix::process::Signal::KILL);
             Some(Escalation::GraceExpired)
@@ -1825,6 +1919,7 @@ impl Forwarding {
                 worker,
                 received,
                 adoption: AdoptionGuard(adoption),
+                poke,
                 live: Live::count(),
             }),
         })
@@ -1885,6 +1980,11 @@ impl Forwarding {
         // Abandoned before the join: a worker still waiting for a group that
         // never came wakes on it rather than holding the join.
         drop(active.adoption);
+        // The leader is reaped by now; a worker parked on its group rechecks.
+        if let Some(poke) = &active.poke {
+            use std::io::Write as _;
+            let _ = (&*poke).write(&[0]);
+        }
         active.handle.close();
         // A worker that panicked has still recorded what it saw before it could,
         // and a panic on the way out is not worth failing a completed command for.
@@ -4576,6 +4676,16 @@ mod tests {
             !escalate_group("4194305"),
             "an empty group did not ignore a term; it is simply gone"
         );
+    }
+
+    /// Fails by: the grace loop falling back to its poll on Linux, where the
+    /// wake pipe is what lets a group that dies promptly cost its own death
+    /// rather than a poll interval; and arming it off Linux, where an orphan's
+    /// death signals no subreaper and the loop would park out the grace.
+    #[cfg(unix)]
+    #[test]
+    fn the_wake_pipe_arms_exactly_where_a_death_wakes_it() {
+        assert_eq!(Wake::pair().is_some(), cfg!(target_os = "linux"));
     }
 
     #[cfg(unix)]

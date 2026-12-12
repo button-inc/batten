@@ -1198,21 +1198,10 @@ fn a_tree_dies_whole_on_term() {
 
 /// Fails by: a second `batten exec` layer (the land chain's shape) keeping a
 /// part of the tree out of the group the outer one signals.
-#[test]
-fn a_nested_tree_dies_whole_on_hup() {
-    the_tree_dies_whole_on("HUP", true);
-}
-
-#[test]
-fn a_nested_tree_dies_whole_on_int() {
-    the_tree_dies_whole_on("INT", true);
-}
-
-#[test]
-fn a_nested_tree_dies_whole_on_quit() {
-    the_tree_dies_whole_on("QUIT", true);
-}
-
+///
+/// ONE SIGNAL, NOT FOUR (CLOUD-2904): which signal arrives is the flat cases'
+/// subject, since every one of the four takes the same `exec::FORWARDED` path;
+/// the nesting is this case's, and no part of it depends on the signal.
 #[test]
 fn a_nested_tree_dies_whole_on_term() {
     the_tree_dies_whole_on("TERM", true);
