@@ -15821,13 +15821,7 @@ pub fn dependency_index(
         let probe_from = probes_file(&file).then_some(first);
         // SELECTION MATCHES BY SPELLING, as it did before scoping: it reads the
         // whole tree, tests included, whose modules no package source says.
-        let rendered = render_in(
-            &source,
-            &[],
-            &none,
-            probe_from,
-            &FileScope::unscoped().at(&file),
-        );
+        let rendered = selection_render(&file, &source, probe_from, &none);
         let dir = package_dir_of(&file).map(str::to_owned);
         for (offset, name) in rendered.fn_names.iter().enumerate() {
             index
@@ -15843,15 +15837,24 @@ pub fn dependency_index(
         index.probes.extend(rendered.probes.iter().cloned());
         index.keyed.extend(rendered.keyed.iter().cloned());
         index.names.extend(rendered.names.iter().cloned());
-        for (name, digest) in rendered.items {
-            index.items.entry(name).or_default().insert(digest);
+        for (name, digest) in &rendered.items {
+            index
+                .items
+                .entry(name.clone())
+                .or_default()
+                .insert(digest.clone());
         }
-        for (name, mentioned) in rendered.mentions {
-            index.mentions.entry(name).or_default().extend(mentioned);
+        for (name, mentioned) in &rendered.mentions {
+            index
+                .mentions
+                .entry(name.clone())
+                .or_default()
+                .extend(mentioned.iter().cloned());
         }
         let spans: Vec<(usize, Range<usize>)> = rendered
             .fn_spans
-            .into_iter()
+            .iter()
+            .cloned()
             .enumerate()
             .map(|(offset, span)| (first + offset, span))
             .collect();
@@ -15863,6 +15866,39 @@ pub fn dependency_index(
         );
     }
     Ok(index)
+}
+
+/// `source`, the tree's file `file`, rendered for selection with no mutant and
+/// probed from `probe_from` ([`dependency_index`]).
+///
+/// ONCE PER FILE PER PROCESS (CLOUD-2904): the rendering is a function of the
+/// file's name, its bytes and where its probes start, so a census over a tree
+/// one edit apart renders the edited file alone again.
+fn selection_render(
+    file: &str,
+    source: &str,
+    probe_from: Option<usize>,
+    none: &BTreeSet<u32>,
+) -> std::sync::Arc<Rendered> {
+    type Key = (String, blake3::Hash, Option<usize>);
+    type Memo = std::collections::HashMap<Key, std::sync::Arc<Rendered>>;
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
+    let key = (file.to_owned(), blake3::hash(source.as_bytes()), probe_from);
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(held) = memo.lock().ok().and_then(|held| held.get(&key).cloned()) {
+        return held;
+    }
+    let rendered = std::sync::Arc::new(render_in(
+        source,
+        &[],
+        none,
+        probe_from,
+        &FileScope::unscoped().at(file),
+    ));
+    if let Ok(mut held) = memo.lock() {
+        held.insert(key, std::sync::Arc::clone(&rendered));
+    }
+    rendered
 }
 
 /// Record each include in `source` against its owner, and each feature gate
