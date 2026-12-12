@@ -970,6 +970,9 @@ const MAY_ANSWER_COULD_NOT_LOOK: &[&str] = &[
     // stands up here, for the reason above.
     "hk plan",
     "land corpus",
+    // `mutate cargo` answers could-not-look where no cargo-mutants glob is
+    // registered (CLOUD-3123), and this corpus registers none.
+    "mutate cargo",
     "mutate sweep",
     "lease acquire",
     "lease hold",
