@@ -1326,13 +1326,8 @@ pub fn held_census_over(
         // 12:51 would read as another version though the formula took them.
         // A record that moved under another label is counted as that version.
         let relabelled = !format.digest.is_empty() && format.digest != schema::DIGEST_VERSION;
-        let computed_index;
-        let index = if let Some(index) = index {
-            index
-        } else {
-            computed_index = schema::dependency_index(root, &format)?;
-            &computed_index
-        };
+        // THE INDEX ONLY WHERE A CENSUS IS TAKEN (CLOUD-2904): one kept for
+        // these inputs needs none, and building it was most of a warm case.
         let folds = unprobed_folds(root, resources, &format);
         let cases: std::collections::BTreeMap<(String, String), schema::Ran> = records
             .iter()
@@ -1345,21 +1340,37 @@ pub fn held_census_over(
         // AS PAIRS, NEVER A MAP KEYED BY A CASE: JSON keys are strings, so a
         // map keyed by `(name, binary)` serializes to nothing, and a key
         // that cannot be taken takes no census from the store.
-        let compute = || {
-            schema::collecting_parts(|| {
+        let compute = || -> Result<_> {
+            let computed;
+            let index = if let Some(index) = index {
+                index
+            } else {
+                computed = schema::dependency_index(root, &format)?;
+                &computed
+            };
+            Ok(schema::collecting_parts(|| {
                 schema::test_digests(root, index, &format.dirs, &cases, &keyed)
-            })
+            }))
         };
         let pairs: Vec<_> = cases.iter().collect();
         let (now, parts) = match serde_json::to_vec(&(&pairs, &keyed, &format)) {
             Ok(inputs) => {
-                let (now, parts): (Vec<_>, Vec<_>) = schema::census_kept(&inputs, || {
-                    let (now, parts) = compute();
-                    (now.into_iter().collect(), parts.into_iter().collect())
-                });
-                (now.into_iter().collect(), parts.into_iter().collect())
+                type Kept = (
+                    Vec<((String, String), Option<String>)>,
+                    Vec<((String, String), schema::Parts)>,
+                );
+                let kept: Kept = match schema::census_held(&inputs) {
+                    Some(kept) => kept,
+                    None => {
+                        let (now, parts) = compute()?;
+                        let kept: Kept = (now.into_iter().collect(), parts.into_iter().collect());
+                        schema::census_keep(&inputs, &kept);
+                        kept
+                    }
+                };
+                (kept.0.into_iter().collect(), kept.1.into_iter().collect())
             }
-            Err(_) => compute(),
+            Err(_) => compute()?,
         };
         lines.extend(census_lines(&records, &now, &parts));
         keyed_moved += judge_sealed(

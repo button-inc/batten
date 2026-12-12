@@ -16001,15 +16001,21 @@ pub fn dependency_index(
     Ok(index)
 }
 
-/// `compute`'s census of a format's records, digests and parts, kept in the
+/// A census of a format's records, digests and parts, kept in the
 /// machine-wide store under `inputs`, every input the census reads
-/// serialized: a census over a tree and format another process judged is
-/// read back whole, its parts included, so its dump names what it named.
-pub fn census_kept<T: serde::Serialize + serde::de::DeserializeOwned>(
-    inputs: &[u8],
-    compute: impl FnOnce() -> T,
-) -> T {
-    derived(shared_store(), "census", inputs, compute)
+/// serialized ([`census_keep`]): a census over a tree and format another
+/// process judged is read back whole, its parts included.
+#[must_use]
+pub fn census_held<T: serde::de::DeserializeOwned>(inputs: &[u8]) -> Option<T> {
+    shared_store()?.read("census", inputs)
+}
+
+/// Keep `census` under `inputs` for [`census_held`]. Only a census taken is
+/// kept, never a failure to take one.
+pub fn census_keep<T: serde::Serialize>(inputs: &[u8], census: &T) {
+    if let Some(store) = shared_store() {
+        store.write("census", inputs, census);
+    }
 }
 
 /// This process's handle on the machine-wide store ([`Derived::shared`]),
