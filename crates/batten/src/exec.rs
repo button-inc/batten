@@ -2040,11 +2040,7 @@ pub fn run_in_within(
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
-    let decided = Decided {
-        group: GroupDecision::observe(wants_group(settings)),
-        drain,
-        grace: GROUP_GRACE,
-    };
+    let decided = Decided::observed(settings, drain);
     let outcomes = dispatch_decided(repo_root, &bundle, settings, &[], next_run(), decided)?;
     report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
 }
@@ -3406,12 +3402,7 @@ fn dispatch(
     // AND DECLINED OUTRIGHT ABOVE ONE JOB. Batten reports `128 + the signal it
     // received`, which is one answer; owning N groups at once would make it N,
     // and a supervisor that cannot say what it tore down is not one.
-    let decision = GroupDecision::observe(wants_group(settings));
-    let decided = Decided {
-        group: decision,
-        drain: PIPE_DRAIN_TIMEOUT,
-        grace: GROUP_GRACE,
-    };
+    let decided = Decided::observed(settings, PIPE_DRAIN_TIMEOUT);
     dispatch_decided(repo_root, bundle, settings, published, run, decided)
 }
 
@@ -3427,6 +3418,19 @@ struct Decided {
     /// escalates to `SIGKILL`: [`GROUP_GRACE`] everywhere but a test that
     /// asserts the escalation itself (CLOUD-2904).
     grace: Duration,
+}
+
+impl Decided {
+    /// THE ONE OBSERVATION (CLOUD-427): [`dispatch`] and [`run_in_within`]
+    /// both settle a run here, so the group decision is asked in one place
+    /// and every later reader takes the value.
+    fn observed(settings: &ExecConfig, drain: Duration) -> Self {
+        Self {
+            group: GroupDecision::observe(wants_group(settings)),
+            drain,
+            grace: GROUP_GRACE,
+        }
+    }
 }
 
 /// The grouping decision under the lap's `boundary` (plan G3, 8 Dec).
