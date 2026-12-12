@@ -2461,10 +2461,10 @@ pub enum Fallback {
     /// The bytecode compiler refused a construct the bundle uses.
     CompileRefused,
     /// A partial set under an indexed reference (`f[k] contains v`), which the
-    /// bytecode compiler accepts and answers wrongly ([`keyed_partial_set`]).
+    /// bytecode compiler accepts and answers wrongly ([`keyed_partial_set_at`]).
     KeyedPartialSet,
     /// A rule with an `else` body, which the bytecode drops after a body that
-    /// iterates nothing ([`rule_else`]).
+    /// iterates nothing ([`rule_else_at`]).
     RuleElse,
     /// A `policy test` case whose `with` modifiers the suite program cannot
     /// desugar ([`plan_suite`]): the bytecode compiler has no `with`.
@@ -3405,12 +3405,10 @@ pub fn rule_splits(bundle: &Bundle, data: &serde_json::Value, input: &str) -> Ve
 /// miscompile it does not refuse, so batten refuses it: the bundle stays on
 /// the interpreter with [`Fallback::KeyedPartialSet`]. Also `None` where the AST
 /// will not serialise, which [`guarded_sources`] then reports.
-fn keyed_partial_set(ast: &Ast) -> Option<String> {
-    first_construct(ast, &|map| {
-        let head = map.get("Set")?;
-        head.get("refr")?.get("RefBrack")?;
-        head.get("span")?.get("line")?.as_u64()
-    })
+fn keyed_partial_set_at(map: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
+    let head = map.get("Set")?;
+    head.get("refr")?.get("RefBrack")?;
+    head.get("span")?.get("line")?.as_u64()
 }
 
 /// The first `else` following a body that can ITERATE, as `path:line`, or
@@ -3424,7 +3422,7 @@ fn keyed_partial_set(ast: &Ast) -> Option<String> {
 /// So an `else` is refused when a body before it holds a `some`, an `every`,
 /// or a bracket index by a variable — every spelling of iteration, and some
 /// that only look up, which costs the interpreter's speed and never a verdict.
-fn rule_else(ast: &Ast) -> Option<String> {
+fn rule_else_at(map: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
     fn iterates(node: &serde_json::Value) -> bool {
         match node {
             serde_json::Value::Object(map) => {
@@ -3441,16 +3439,14 @@ fn rule_else(ast: &Ast) -> Option<String> {
             _ => false,
         }
     }
-    first_construct(ast, &|map| {
-        let bodies = map.get("bodies")?.as_array()?;
-        let is_else =
-            |body: &serde_json::Value| body.get("is_else").and_then(serde_json::Value::as_bool);
-        let at = bodies.iter().position(|body| is_else(body) == Some(true))?;
-        bodies[..at]
-            .iter()
-            .any(|body| body.get("query").is_some_and(iterates))
-            .then(|| bodies[at].get("span")?.get("line")?.as_u64())?
-    })
+    let bodies = map.get("bodies")?.as_array()?;
+    let is_else =
+        |body: &serde_json::Value| body.get("is_else").and_then(serde_json::Value::as_bool);
+    let at = bodies.iter().position(|body| is_else(body) == Some(true))?;
+    bodies[..at]
+        .iter()
+        .any(|body| body.get("query").is_some_and(iterates))
+        .then(|| bodies[at].get("span")?.get("line")?.as_u64())?
 }
 
 /// The first `:=` the guard splice cannot cover, as `path:line`, or `None`
@@ -3463,7 +3459,11 @@ fn rule_else(ast: &Ast) -> Option<String> {
 /// it is refused at load ([`check_loaded`]) rather than decided differently on
 /// the hook path, and never compiled to bytecode.
 fn unguardable_assignment(ast: &Ast) -> Option<String> {
-    first_construct(ast, &|map| {
+    first_construct(ast, &unguardable_assignment_at)
+}
+
+fn unguardable_assignment_at(map: &serde_json::Map<String, serde_json::Value>) -> Option<u64> {
+    {
         let assign = map
             .get("literal")?
             .get("Expr")?
@@ -3488,7 +3488,71 @@ fn unguardable_assignment(ast: &Ast) -> Option<String> {
             return None;
         }
         map.get("span")?.get("line")?.as_u64()
-    })
+    }
+}
+
+/// The miscompile refusal a bundle earns, in the order the loads check them,
+/// from ONE walk of the AST (CLOUD-2904): the three [`first_construct`] walks
+/// were each a full pass, 22M instructions of a cold load together. Each
+/// matcher keeps its own first match in the same pre-order, so the answer is
+/// the one the three walks in turn gave.
+fn miscompile_refusal(ast: &Ast) -> Option<(Fallback, String)> {
+    type Matcher = fn(&serde_json::Map<String, serde_json::Value>) -> Option<u64>;
+    const MATCHERS: [(Fallback, Matcher); 3] = [
+        (Fallback::GuardUnavailable, unguardable_assignment_at),
+        (Fallback::KeyedPartialSet, keyed_partial_set_at),
+        (Fallback::RuleElse, rule_else_at),
+    ];
+    fn walk(node: &serde_json::Value, hits: &mut [Option<u64>; 3]) {
+        if hits.iter().all(Option::is_some) {
+            return;
+        }
+        match node {
+            serde_json::Value::Object(map) => {
+                for (hit, (_, matcher)) in hits.iter_mut().zip(MATCHERS) {
+                    if hit.is_none() {
+                        *hit = matcher(map);
+                    }
+                }
+                for value in map.values() {
+                    walk(value, hits);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, hits);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut first: [Option<String>; 3] = [None, None, None];
+    for policy in &ast.0 {
+        let Some(tree) = policy.get("ast") else {
+            continue;
+        };
+        let Some(path) = policy
+            .get("source")
+            .and_then(|source| source.get("file"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        // A matcher an earlier module already answered is not asked again.
+        let mut hits = first.each_ref().map(|done| done.as_ref().map(|_| 0));
+        walk(tree, &mut hits);
+        for (slot, hit) in first.iter_mut().zip(hits) {
+            if slot.is_none()
+                && let Some(line) = hit
+            {
+                *slot = Some(format!("{path}:{line}"));
+            }
+        }
+    }
+    MATCHERS
+        .into_iter()
+        .zip(first)
+        .find_map(|((fallback, _), at)| Some((fallback, at?)))
 }
 
 /// The first AST object `matches` answers a line for, as `path:line`.
@@ -4041,14 +4105,8 @@ impl Compiled {
         // ONE RENDER OF THE AST for the refusals and the guard (CLOUD-2830).
         let ast = bundle.ast();
         if let Some(ast) = ast {
-            if let Some(at) = unguardable_assignment(ast) {
-                return Err((Fallback::GuardUnavailable, at));
-            }
-            if let Some(at) = keyed_partial_set(ast) {
-                return Err((Fallback::KeyedPartialSet, at));
-            }
-            if let Some(at) = rule_else(ast) {
-                return Err((Fallback::RuleElse, at));
+            if let Some(refusal) = miscompile_refusal(ast) {
+                return Err(refusal);
             }
         }
         Self::compile_guarded(bundle, data, ast)
@@ -7429,14 +7487,8 @@ impl SuiteProgram {
         // ONE RENDER OF THE DESUGARED AST for the refusals and the guard
         // (CLOUD-2830).
         let ast = Ast::of(&desugared).ok_or_else(unserialisable)?;
-        if let Some(at) = unguardable_assignment(&ast) {
-            return Err((Fallback::GuardUnavailable, at));
-        }
-        if let Some(at) = keyed_partial_set(&ast) {
-            return Err((Fallback::KeyedPartialSet, at));
-        }
-        if let Some(at) = rule_else(&ast) {
-            return Err((Fallback::RuleElse, at));
+        if let Some(refusal) = miscompile_refusal(&ast) {
+            return Err(refusal);
         }
         let guarded = guarded_sources_of(&ast).ok_or_else(unserialisable)?;
         let mut compiling = new_engine();
