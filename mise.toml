@@ -540,8 +540,9 @@ CI_LOCAL_PROOF = "ci=test:cargo,mutants (0)=mutant-changed,mutants (1)=mutant-ch
 # `dist / dist`: the release job, every leg, by its exact name and no pattern a
 # new job could hide under; its check is `dist-check`, which runs the `dist` group.
 # THE GROUPS THE LAP RUNS AND NO CI JOB DOES (CLOUD-2974), read by
-# `ci-parity`'s unseen-group verdict. None: `dist-check` runs `dist`.
-LAP_ONLY_GROUPS = ""
+# `ci-parity`'s unseen-group verdict: the lap's entry and exit (CLOUD-3129),
+# which judge the local checkout and report its coverage. `dist-check` runs `dist`.
+LAP_ONLY_GROUPS = "verify-entry,verify-exit"
 CI_EXEMPT_CHECKS = "musl,windows,macos,final,action*,dist / dist"
 
 # JOBS LEAVING THE ROSTER, and only while they still run (CLOUD-2301). The

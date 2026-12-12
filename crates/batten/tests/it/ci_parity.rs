@@ -357,13 +357,7 @@ CI_REQUIRED_CHECKS = "ci,musl,final"
 CI_FANIN_CHECK = "final"
 CI_FANIN_WORKFLOW = ".github/workflows/ci.yml"
 NEXTEST_PROFILE = "default"
-
-[tasks.verify]
-run = "mise run verify:gated"
-
-[tasks."verify:gated"]
-run = "mise run lint"
-depends = ["ci", "cross-check"]
+LAP_ONLY_GROUPS = "lap"
 
 # THE TWO LANES THE APPROXIMATION RELATION IS ABOUT, here for the same reason the
 # covering pair below is: `approximated_lane` lets a lane verify CANNOT AFFORD to
@@ -422,6 +416,14 @@ const RENOVATE: &str = r#"{
 }
 "#;
 
+/// THE LAP, AS `[land] groups` RUNS IT (CLOUD-3129): one lap-only group whose
+/// rows run what the retired `verify` chain ran — `lint`, and its former
+/// `depends`, `ci` and `cross-check`.
+const LAP: &str = "[land]\ngroups = [\"lap=1\"]\n\n\
+    [[step]]\nid = \"lint\"\ngroup = \"lap\"\nrun = [\"mise\", \"run\", \"lint\"]\n\n\
+    [[step]]\nid = \"ci\"\ngroup = \"lap\"\nrun = [\"mise\", \"run\", \"ci\"]\n\n\
+    [[step]]\nid = \"cross-check\"\ngroup = \"lap\"\nrun = [\"mise\", \"run\", \"cross-check\"]\n";
+
 fn sound(name: &str) -> PathBuf {
     // A REPOSITORY WRITTEN IN PROCESS (CLOUD-2904): the row discovers the
     // fixture as a repository and reads nothing else of git, so the five-file
@@ -431,6 +433,7 @@ fn sound(name: &str) -> PathBuf {
     common::write(&root, ".github/workflows/ci.yml", WORKFLOW);
     common::write(&root, ".github/workflows/land.yml", LANDER);
     common::write(&root, "mise.toml", MANIFEST);
+    common::write(&root, "batten.toml", LAP);
     common::write(&root, "renovate.json5", RENOVATE);
     common::write(&root, "release-plz.toml", "[pr]\npr_draft = true\n");
     // THE COMPENSATION'S OWN SITE, since CLOUD-1148 retired the two shell
@@ -618,25 +621,30 @@ fn a_ci_task_verify_does_not_run_is_refused() {
 // By group, in both directions (CLOUD-2974).
 // ---------------------------------------------------------------------------
 
-/// A sound tree whose step table has one group `g`, which `verify:tiers` runs;
+/// A sound tree whose step table has one group `g`, which the lap runs;
 /// `musl` is exempt; `env` lines are added to the manifest's `[env]`, and `ci`'s
 /// `mise run lint` line becomes `ci_line`.
 fn grouped(name: &str, env: &str, ci_line: &str) -> PathBuf {
     let root = sound(name);
-    let config = std::fs::read_to_string(root.join("batten.toml")).unwrap_or_default();
     common::write(
         &root,
         "batten.toml",
-        &format!("{config}\n[[step]]\nid = \"x\"\ngroup = \"g\"\nrun = [\"true\"]\n"),
+        &format!(
+            "{}\n[[step]]\nid = \"x\"\ngroup = \"g\"\nrun = [\"true\"]\n",
+            LAP.replace("groups = [\"lap=1\"]", "groups = [\"lap=1\", \"g\"]")
+        ),
     );
+    // A case declaring its own lap-only groups replaces the fixture's line.
+    let lap_only = if env.contains("LAP_ONLY_GROUPS") {
+        ""
+    } else {
+        "LAP_ONLY_GROUPS = \"lap\"\n"
+    };
     let manifest = MANIFEST
+        .replace("LAP_ONLY_GROUPS = \"lap\"\n", lap_only)
         .replace(
             "NEXTEST_PROFILE = \"default\"\n",
             &format!("NEXTEST_PROFILE = \"default\"\nCI_EXEMPT_CHECKS = \"musl\"\n{env}"),
-        )
-        .replace(
-            "[tasks.\"verify:gated\"]\n",
-            "[tasks.\"verify:tiers\"]\nrun = \"cargo run -p batten -- step graph run g\"\n\n[tasks.\"verify:gated\"]\n",
         );
     common::write(&root, "mise.toml", &manifest);
     common::write(
@@ -687,7 +695,7 @@ fn a_lap_group_no_job_runs_is_refused() {
 fn a_declared_lap_only_group_passes() {
     let root = grouped(
         "lap-only-declared",
-        "LAP_ONLY_GROUPS = \"g\"\n",
+        "LAP_ONLY_GROUPS = \"lap,g\"\n",
         "      - run: mise run build:debug\n",
     );
     let raised = verdicts_raised(&root);
@@ -941,8 +949,11 @@ fn an_approximator_verify_never_reaches_is_still_refused() {
     let root = sound("approximation-unreached");
     common::write(
         &root,
-        "mise.toml",
-        &MANIFEST.replace(r#"depends = ["ci", "cross-check"]"#, r#"depends = ["ci"]"#),
+        "batten.toml",
+        &LAP.replace(
+            "\n[[step]]\nid = \"cross-check\"\ngroup = \"lap\"\nrun = [\"mise\", \"run\", \"cross-check\"]\n",
+            "",
+        ),
     );
     let raised = verdicts_raised(&root);
     assert!(

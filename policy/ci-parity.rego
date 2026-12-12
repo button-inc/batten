@@ -145,52 +145,23 @@ rules contains "manifest state unseen"
 # declares one, which is the regression term.
 manifest_env := input.tree.documents["mise.toml"].env
 
-# A repository with no `verify` task is answering for nothing here. The guard
+# THE LAP IS `[land] groups` SINCE CLOUD-3129. The `verify` task chain retired:
+# a lap runs `batten.toml`'s declared groups itself, so what the lap runs is
+# the `[[step]]` rows of those groups, a `NAME=N` jobs bound read as its NAME.
+land_groups := object.get(object.get(object.get(input.tree.documents, "batten.toml", {}), "land", {}), "groups", [])
+
+# A repository with no lap groups is answering for nothing here. The guard
 # matters for `hk-fix-selection`'s measured reason: an unguarded module reported
 # seven findings against a fixture carrying a copy of the config and none of its
 # subjects.
-governed if input.tree.documents["mise.toml"].tasks.verify
+governed if count(land_groups) > 0
 
-# WHAT `mise run verify` ACTUALLY RUNS, and it is TWO blocks rather than one.
-# `verify` is a dependency-free exit-code mapper since CLOUD-407 and the gate set
-# moved to `verify:gated`; a reader that follows only the first hop reports every
-# one of those tasks as CI-only. That is a false alarm rather than a missed one,
-# but it fires on every commit, which is its own defect.
-#
-# The hop is spelled out rather than chased generically, for the retired
-# program's stated reason: `verify` names its successor in exactly one place, a
-# third link would break this loudly, and an evaluator that followed `mise run`
-# calls transitively would be a second authority on the task graph mise owns.
-verify_named := concat("\n", [
-	task_run("verify"),
-	concat(" ", object.get(input.tree.documents["mise.toml"].tasks, ["verify", "depends"], [])),
-	task_run("verify:gated"),
-	concat(" ", object.get(input.tree.documents["mise.toml"].tasks, ["verify:gated", "depends"], [])),
-	# `verify:gated` is one ordered fan since CLOUD-2904, and its first member
-	# `verify:tiers` holds the `step graph run` line tiers 1 and 2 are; without
-	# this hop no group was found and every task those tiers run read CI-only.
-	task_run("verify:tiers"),
-])
+# No task text precedes the groups: the engine runs them with no task between.
+verify_named := ""
 
-# A STEP GRAPH IS WHAT THOSE BLOCKS RUN, TOO (CLOUD-2785). Tiers 1 and 2 moved
-# out of the `verify:gated` array into `[[step]]` rows that `step graph run
-# <group>` schedules, so a task those rows start is a task verify runs. One hop,
-# for the reason above: a `step graph run <group>` fragment in the text verify
-# runs names a group, and each row of that group contributes its `run` argv. A
-# row in a group no such line names contributes nothing.
-#
-# A LINE NAMES SEVERAL GROUPS SINCE CLOUD-2789 (`step graph run verify-1
-# verify-2=2 …`): every word before the first flag is a group, a `NAME=N`
-# bound read as its NAME.
 graph_groups contains group if {
-	some at in indexof_n(verify_named, "step graph run ")
-	line = split(substring(verify_named, at + count("step graph run "), -1), "\n")[0]
-	words := [trim(word, "\"") | some word in split(line, " ")]
-	some i, word in words
-	word != ""
-	not startswith(word, "-")
-	not flag_before(words, i)
-	group = split(word, "=")[0]
+	some entry in land_groups
+	group := split(entry, "=")[0]
 }
 
 # Whether a flag comes before word `i` of a `step graph run` line.
@@ -344,6 +315,8 @@ runs_a_row_verify_runs(task) if {
 table_groups contains row.group if {
 	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
 	is_string(row.group)
+	# A lap-only group is no table CI owes a job to (CLOUD-3129).
+	not row.group in lap_only_groups
 }
 
 exempt_job(name) if {
@@ -2020,6 +1993,7 @@ sound_manifest := {
 		"CI_REQUIRED_CHECKS": "ci,musl,final",
 		"CI_FANIN_CHECK": "final",
 		"CI_FANIN_WORKFLOW": ".github/workflows/ci.yml",
+		"LAP_ONLY_GROUPS": "lap",
 	},
 }
 
@@ -2071,9 +2045,24 @@ sound_renovate := {
 	"enabledManagers": ["cargo", "github-actions", "mise"],
 }
 
+# THE LAP, AS `[land] groups` RUNS IT (CLOUD-3129): one group whose rows run
+# what the retired `verify` chain ran — `lint`, `test:bats`, and its two
+# former `depends`, `ci` and `cross-check`.
+lap_row(id, run) := {"id": id, "group": "lap", "run": run}
+
+sound_lap := [
+	lap_row("lint", ["mise", "run", "lint"]),
+	lap_row("bats", ["mise", "run", "test:bats"]),
+	lap_row("ci", ["mise", "run", "ci"]),
+	lap_row("cross-check", ["mise", "run", "cross-check"]),
+]
+
+sound_config := {"land": {"groups": ["lap=1"]}, "step": sound_lap}
+
 sound_input := {"tree": {
 	"documents": {
 		"mise.toml": sound_manifest,
+		"batten.toml": sound_config,
 		".github/workflows/ci.yml": sound_workflow,
 		".github/workflows/land.yml": sound_lander,
 		"renovate.json5": sound_renovate,
@@ -2305,11 +2294,11 @@ legged_over(matrix, verify_runs, body) := out if {
 		"strategy": {"matrix": matrix},
 		"steps": [lease_first, {"run": "mise run link --", "env": {"T": "${{ matrix.target }}"}}],
 	}})})
-	gated := object.union(sound_manifest.tasks["verify:gated"], {"run": concat("\n", ["mise run lint", verify_runs])})
 	link := {"usage": "arg \"[target]\" {\n  choices \"a-darwin\" \"x-darwin\"\n}", "run": body}
-	tasks := object.union(sound_manifest.tasks, {"verify:gated": gated, "link": link})
+	tasks := object.union(sound_manifest.tasks, {"link": link})
+	config := {"land": sound_config.land, "step": array.concat(sound_lap, [lap_row("legs", split(verify_runs, " "))])}
 	base := swap(".github/workflows/ci.yml", wf)
-	docs := object.union(base.tree.documents, {"mise.toml": object.union(sound_manifest, {"tasks": tasks})})
+	docs := object.union(base.tree.documents, {"mise.toml": object.union(sound_manifest, {"tasks": tasks}), "batten.toml": config})
 	out := {"tree": object.union(object.remove(base.tree, ["documents"]), {"documents": docs})}
 }
 
@@ -2414,14 +2403,11 @@ graph_reached(group) := out if {
 		"jobs": {"ci": {"name": "ci", "runs-on": "ubuntu-latest", "steps": [lease_first, {"run": "mise run smoke"}]}},
 	}
 	base = swap(".github/workflows/ci.yml", wf)
-	manifest = base.tree.documents["mise.toml"]
-	gated := object.union(object.get(manifest.tasks, "verify:gated", {}), {"run": ["batten step graph run g"]})
-	tasks := object.union(manifest.tasks, {"verify:gated": gated})
-	config := object.union(
-		object.get(base.tree.documents, "batten.toml", {}),
-		{"step": [{"id": "gate:smoke", "group": group, "run": ["mise", "run", "smoke"]}]},
-	)
-	docs := object.union(base.tree.documents, {"mise.toml": object.union(manifest, {"tasks": tasks}), "batten.toml": config})
+	config := {
+		"land": {"groups": ["lap=1", "g"]},
+		"step": array.concat(sound_lap, [{"id": "gate:smoke", "group": group, "run": ["mise", "run", "smoke"]}]),
+	}
+	docs := object.union(base.tree.documents, {"batten.toml": config})
 	out := {"tree": object.union(object.remove(base.tree, ["documents"]), {"documents": docs})}
 }
 
@@ -2443,7 +2429,7 @@ row_handed(body) := out if {
 	docs0 := object.union(base.tree.documents, {".github/workflows/ci.yml": wf})
 	manifest := docs0["mise.toml"]
 	tasks := object.union(manifest.tasks, {"inventory": {"run": body}})
-	config := object.union(docs0["batten.toml"], {"step": [{"id": "inv", "group": "g", "run": ["batten", "sbom"]}]})
+	config := object.union(docs0["batten.toml"], {"step": array.concat(sound_lap, [{"id": "inv", "group": "g", "run": ["batten", "sbom"]}])})
 	docs := object.union(docs0, {"mise.toml": object.union(manifest, {"tasks": tasks}), "batten.toml": config})
 	out := {"tree": object.union(object.remove(base.tree, ["documents"]), {"documents": docs})}
 }
