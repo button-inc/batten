@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.225](https://github.com/button-inc/batten/compare/v0.0.224...v0.0.225) - 2026-12-12
+
+### Fixed
+
+- *(startup)* only a release pin skips the mediator check, so main's tests stand (CLOUD-3120)
+- *(startup)* the backport reads main's config helpers, and mediator fixtures run as their own engine (CLOUD-3120)
+- *(startup)* no compile without a source pin
+
+### Other
+
+- *(startup)* the mediator guard reads the pin through worktree_pin, and the row says when engine install builds (CLOUD-3120)
+
 ## [0.0.224](https://github.com/button-inc/batten/compare/v0.0.223...v0.0.224) - 2026-12-12
 
 ### Fixed
