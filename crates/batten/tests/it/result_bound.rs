@@ -67,11 +67,33 @@ fn post_tool_on(dir: &Path, harness: &str, result: &serde_json::Value) -> std::p
         "tool_input": { "file_path": "big.log" },
         "tool_response": result,
     });
-    common::run_with_stdin(
-        dir,
-        &["adjudicate", "--harness", harness],
-        &payload.to_string(),
-    )
+    in_process(dir, harness, &payload.to_string())
+}
+
+/// `batten adjudicate --harness <harness>` over `payload` in `dir`, decided in
+/// process (CLOUD-2904) and handed back as the spawned verb's `Output`, so
+/// every case below asserts exactly what it asserted over the binary.
+fn in_process(dir: &Path, harness: &str, payload: &str) -> std::process::Output {
+    use std::os::unix::process::ExitStatusExt as _;
+    let (code, out, err) = common::adjudicate_as(dir, &["--harness", harness], payload);
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(code.unwrap_or(-1) << 8),
+        stdout: out.into_bytes(),
+        stderr: err.into_bytes(),
+    }
+}
+
+/// The bytes a `response:<digest>`-style handle names, read as `capture show
+/// <handle> --raw` reads them, in process.
+fn stored(dir: &Path, handle: &str) -> String {
+    let parsed = batten::capture::Handle::parse(handle).expect("a capture handle");
+    let record = batten::capture::Capture {
+        stream: parsed.stream.as_str(),
+        bytes: 0,
+        digest: parsed.digest.clone(),
+    };
+    String::from_utf8_lossy(&batten::capture::read(dir, &record).expect("the stored leaf"))
+        .into_owned()
 }
 
 /// Lines distinct enough that one of them found in the output is the payload.
@@ -145,8 +167,14 @@ fn a_result_too_large_to_hold_reaches_the_model_as_a_pointer() {
     // CLOUD-2224. Past the spill floor the leaf is streamed to a file and never
     // held, so it reaches the model as a pointer to the stored bytes, and those
     // bytes are the whole leaf.
+    //
+    // 2,000 LINES, ~20,000 o200k tokens, already ten times the 2,000-token
+    // bound (`capture::DEFAULT_RESULT_MAX_TOKENS`) the floor is (CLOUD-2904):
+    // this case measured 11.2 s at 400,000 lines. A payload past the 1 MiB
+    // held size is spooled, which `stream_input`'s
+    // `a_payload_past_the_held_size_is_spooled_whole` asserts byte for byte.
     let dir = repo("result-bound-spilled");
-    let body = payload(400_000);
+    let body = payload(2000);
     let posted = post_tool(&dir, &read_result(&body));
     assert_eq!(posted.status.code(), Some(0), "{}", common::stderr(&posted));
     let said = String::from_utf8_lossy(&posted.stdout);
@@ -156,7 +184,7 @@ fn a_result_too_large_to_hold_reaches_the_model_as_a_pointer() {
     );
     assert!(said.contains("output point now"), "{said}");
     assert!(
-        !said.contains("payload line 399999"),
+        !said.contains("payload line 01999"),
         "no byte of the bulk reaches the model"
     );
     // THE ROUTE'S HANDLE, `response:<digest>`, not the pointer's generic hint.
@@ -167,11 +195,11 @@ fn a_result_too_large_to_hold_reaches_the_model_as_a_pointer() {
             format!("response:{digest}")
         },
     );
-    let shown = common::run(&dir, &["capture", "show", &handle, "--raw"]);
+    let shown = stored(&dir, &handle);
     assert!(
-        String::from_utf8_lossy(&shown.stdout).contains("payload line 399999 of the log"),
-        "the stored leaf is whole: {}",
-        common::stderr(&shown)
+        shown.contains("payload line 00000 of the log")
+            && shown.contains("payload line 01999 of the log"),
+        "the stored leaf is whole, first line and last"
     );
 }
 
