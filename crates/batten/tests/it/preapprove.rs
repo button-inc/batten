@@ -13,6 +13,33 @@
 //! computed under a test's `with input as`, and module-level constant sets read
 //! as undefined on the hook path. Only a run of the compiled binary over the
 //! committed `batten.toml` could see either, which is what every case here is.
+//!
+//! # Behaviours (CLOUD-2904 inventory: one line each, then the cases proving it)
+//!
+//! - in-process verb = spawned hook: `the_in_process_verb_decides_what_the_spawned_hook_decides`
+//! - bare pinned call rewritten under the pin: `a_bare_pinned_call_runs_under_the_pin_and_says_so`, `the_bypass_variable_keeps_a_pinned_call_bare`, `a_bare_call_another_row_refuses_is_not_rewritten`
+//! - background timeout pinned to the host maximum: `a_backgrounded_call_without_a_timeout_is_rewritten_to_the_maximum`, `a_raised_host_maximum_is_the_pinned_timeout`, `an_explicit_timeout_is_left_alone`, `a_backgrounded_lap_with_a_short_timeout_takes_the_maximum`, `a_backgrounded_lap_at_the_maximum_is_not_rewritten`, `a_foreground_call_is_not_rewritten`
+//! - reads granted in every mode: `a_host_read_is_preapproved_in_every_mode`, `an_unsubscribe_is_preapproved_in_every_mode`, `a_read_pipeline_is_preapproved`, `an_mcp_read_verb_is_preapproved`, `a_noun_first_mcp_read_is_preapproved`, `a_session_read_is_preapproved_in_plan_mode`
+//! - a read spoiled by a write is not granted: `a_reader_redirected_into_a_file_is_not_preapproved`, `a_writer_in_a_substitution_spoils_the_line`, `a_write_named_like_a_list_is_not_preapproved`, `an_mcp_trigger_is_not_preapproved`, `an_mcp_write_is_not_preapproved`
+//! - a grant's reason (once per window, labelled, one document): `a_grant_says_its_definition_once_per_window`, `a_preapproval_reason_labels_its_rule_and_verdict`, `a_preapproval_carries_the_calls_advice_in_one_document`
+//! - dispatch lint and mode: `a_linted_dispatch_is_granted_without_approval`, `an_unlinted_dispatch_is_refused_with_its_findings`, `a_dispatch_in_plan_mode_is_refused`
+//! - subagents and workflows by mode and host: `an_implementer_subagent_and_a_workflow_are_preapproved_in_auto`, `an_implementer_subagent_is_not_preapproved_in_default_mode`, `an_implementer_subagent_is_not_preapproved_in_plan_mode`, `a_worktree_spawn_is_refused_in_auto`, `a_declared_read_only_subagent_is_preapproved`, `a_plan_mode_guide_subagent_is_allowed`
+//! - memory writes outside plan mode: `a_memory_write_is_preapproved_outside_plan_mode`
+//! - batten verbs by declared effect: `a_batten_lifecycle_verb_is_preapproved_outside_plan_mode`, `a_destructive_batten_verb_is_not_preapproved`, `a_batten_verb_beside_a_push_is_not_preapproved`, `a_batten_mcp_read_is_preapproved_outside_plan_mode`
+//! - auto mode grants what the engine allows: `an_edit_and_a_shell_write_are_preapproved_in_auto`, `a_destructive_shell_write_is_left_to_the_host_in_auto`, `an_auto_mode_call_is_preapproved`, `an_auto_mode_grant_never_spends_a_refusal`
+//! - a refusal outranks every grant: `a_refused_call_is_never_preapproved`, `outside_plan_mode_a_write_is_not_the_presets_to_refuse`
+//! - plan mode refuses a write: `a_plan_mode_write_is_refused`, `a_plan_mode_skill_is_allowed_and_a_write_tool_is_not`, `a_plan_mode_substitute_on_a_repo_path_is_routed_not_plan_refused`
+//! - plan mode admits its own surfaces: `the_plan_file_is_writable_in_plan_mode`, `a_plan_mode_session_dispatches_its_setup`, `a_plan_mode_session_attaches_its_state_repository`, `a_plan_mode_read_notifications_is_allowed`, `a_plan_mode_batten_mcp_read_is_allowed_and_a_write_is_not`, `a_plan_mode_batten_mcp_read_beside_another_read_is_allowed`
+//! - plan mode classifies a program's reads from its writes (one per program): `a_plan_mode_printenv_is_allowed`, `a_plan_mode_ps_is_allowed`, `a_plan_mode_batten_version_is_allowed`, `a_plan_mode_git_with_global_options_is_allowed`, `a_plan_mode_git_network_read_is_allowed_and_its_writes_are_refused`, `a_plan_mode_sort_read_is_allowed_and_its_writes_are_refused`, `a_plan_mode_find_read_is_allowed_and_its_actions_are_refused`, `a_plan_mode_awk_read_is_allowed_and_its_writes_are_refused`, `a_plan_mode_sed_print_is_allowed_and_its_writes_are_refused`, `a_plan_mode_gh_read_is_allowed_and_its_writes_are_refused`, `a_plan_mode_curl_get_is_allowed_and_its_writes_are_refused`, `a_plan_mode_read_loop_is_allowed_and_a_writing_loop_is_refused`
+//! - the shell grammar's edges: `a_curl_read_is_http_only`, `a_duplicating_redirect_or_a_handed_program_is_not_a_read`, `a_curl_flag_consumed_as_a_value_is_not_also_a_flag`, `an_abbreviated_or_clustered_writing_option_is_refused`, `a_git_variable_assigned_before_the_program_is_not_a_read`, `a_quoted_operator_is_an_argument_not_a_redirect`, `a_joined_gh_api_field_is_a_write`, `an_awk_option_that_writes_or_runs_is_refused`, `a_setting_date_hostname_or_tree_output_is_refused`
+//! - dispatch of a tracker row by its groom state: `a_dispatch_of_an_unread_row_is_refused`, `a_dispatch_of_an_unready_row_is_refused`, `a_dispatch_of_an_ungroomed_row_is_refused`, `a_dispatch_of_a_row_edited_after_its_groom_is_refused`, `a_groom_of_another_key_does_not_cover_this_one`, `a_dispatch_of_a_groomed_ready_row_passes`, `a_groomed_row_promoted_then_dispatched_passes`, `a_dispatch_with_no_row_line_is_not_judged`
+//! - one build cache (a written `CARGO_TARGET_DIR`): `a_target_dir_assignment_in_a_segment_is_refused`, `a_target_dir_assignment_through_env_is_refused`, `a_message_naming_the_target_dir_is_not_refused`, `a_post_tool_echo_of_a_target_dir_is_not_refused_again`
+//!
+//! Most lines name several cases because each case pins a distinct input the
+//! decision must classify (a program, a mode, a groom state): those are one
+//! behaviour's boundary, not duplicates. The shell-grammar and plan-mode
+//! program lines decide in `batten-core`'s classifier, and owe in-crate unit
+//! cases there before their `it` cases thin to one per wiring seam.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
