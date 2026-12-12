@@ -1200,13 +1200,19 @@ fn case_v2(case: &Case) -> Outcome {
     revoked_build(case)
 }
 
-// V3: the mint-path census flags an added off-path mint, and the tree
-// holds none, so such an engine change fails the suite.
+// V3: the mint-path census flags an added off-path mint, in a library
+// source, so such an engine change fails the suite. That the tree holds
+// none is `receipt_mint_path::mints_over_the_tree`'s, run by `tree-gates`
+// (CLOUD-2904): reading every source here cost this case its 10 ms.
 fn case_v3(_case: &Case) -> Outcome {
     let mut outcome = Outcome::default();
     let added = "fn new_store() { units.put(unit_store::STEP, k, v, c); }";
     let flagged = crate::receipt_mint_path::step_writes(added) == ["new_store"];
-    if !flagged || !crate::receipt_mint_path::off_path_mints().is_empty() {
+    let judged = crate::receipt_mint_path::off_path(&[(
+        "crates/batten/src/new_store.rs".to_owned(),
+        added.to_owned(),
+    )]);
+    if !flagged || judged != ["crates/batten/src/new_store.rs: new_store"] {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
