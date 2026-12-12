@@ -1554,10 +1554,12 @@ mod tests {
             live_prs: vec![String::from("1300")],
             ..moved.clone()
         };
-        let grammar = crate::ready::Grammar::committed();
-        let judged = |row: &Issue, keys: &[&str]| {
+        let grammar = crate::ready::Grammar::inert();
+        // The keys come the way `with_own_pr` takes them: named by the branch's
+        // commit messages, so a second session reading the same log agrees.
+        let judged = |row: &Issue, log: &str| {
             let request = Request {
-                branch_keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+                branch_keys: keys_named(log, ["CLOUD-1", "CLOUD-2"]),
                 ..Request::default()
             };
             judge(
@@ -1571,14 +1573,14 @@ mod tests {
             )
         };
         assert!(
-            judged(&moved, &["CLOUD-1"]).is_err(),
+            judged(&moved, "feat: the first session's work (CLOUD-1)\n").is_err(),
             "this branch's own row reaches the readiness rule"
         );
-        let Ok(unnamed) = judged(&moved, &["CLOUD-2"]) else {
+        let Ok(unnamed) = judged(&moved, "feat: another row's work (CLOUD-2)\n") else {
             panic!("a competitor needs no body")
         };
         assert!(unnamed.refusals[0].rule.starts_with("not-todo"));
-        let Ok(rival) = judged(&rivals, &["CLOUD-1"]) else {
+        let Ok(rival) = judged(&rivals, "feat: the first session's work (CLOUD-1)\n") else {
             panic!("a competitor needs no body")
         };
         assert!(rival.refusals[0].rule.starts_with("not-todo"));
