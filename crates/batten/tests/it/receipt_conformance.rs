@@ -11209,6 +11209,10 @@ fn forget_report(state: &Path) {
 /// with no journal: how many cases it ran, by `ledger`.
 fn bare_ran(dir: &Path, ledger: &Path) -> usize {
     let bare = ledger.with_extension("bare");
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays, and test-only: the bare arm is cargo nextest run with no journal, which no common helper makes"
+    )]
     let status = std::process::Command::new("cargo")
         .current_dir(dir)
         .env("CONFORMANCE_LEDGER", &bare)
@@ -11220,7 +11224,7 @@ fn bare_ran(dir: &Path, ledger: &Path) -> usize {
             "units/Cargo.toml",
             "--no-tests=fail",
         ])
-        .output()
+        .streamed_output()
         .expect("run bare nextest");
     assert!(status.status.success(), "{}", stderr(&status));
     std::fs::read_to_string(bare).map_or(0, |text| text.lines().count())
