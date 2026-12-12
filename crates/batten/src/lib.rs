@@ -1088,7 +1088,7 @@ pub fn run(
                     None => replay::select::Selection::All,
                 };
                 writeln!(out, "{}", selection.filter())?;
-                Ok(ExitCode::SUCCESS)
+                Ok(ExitCode::Success)
             }
         },
         Some(Command::Forge { command }) => match command {
