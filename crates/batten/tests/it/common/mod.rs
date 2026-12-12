@@ -164,7 +164,7 @@ fn run_scratch() -> &'static Path {
 /// committed module — and no case that loads a policy fit the trophy. One level
 /// above the run scratch, because `reap_finished` collects every entry of that
 /// parent that is not a live run; `cargo clean` still collects it.
-fn share_compiled_policy() {
+pub(crate) fn share_compiled_policy() {
     let shared = scratch_parent()
         .parent()
         .map(|target| target.join("batten-policy-cache"));

@@ -94,6 +94,9 @@ fn row(id: &str) -> Rule {
 /// registry equality runs both ways, so a table naming an unraised token is dead
 /// vocabulary and `load` refuses it.
 fn load_fixture(root: &Path, rows: &[Rule]) -> Vec<Bundle> {
+    // THROUGH THE SHARED CACHE (CLOUD-2904): the fixture modules are content-keyed,
+    // so a second process deciding them compiles nothing.
+    common::share_compiled_policy();
     let verdicts = common::verdicts_in(root);
     policy::load(
         root,
