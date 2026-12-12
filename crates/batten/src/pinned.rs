@@ -674,6 +674,67 @@ fn composed_path(root: &Path) -> Option<String> {
 /// bare `jq` ran 1.7 against the pin's 1.8.2. A program the mediator installed
 /// is one it provides, whatever the record says; `cached` keeps its own
 /// meaning, minted or not, for `doctor`.
+/// Whether this process stands OUTSIDE the environment the pin composes at
+/// `root`: some variable the pin sets, `PATH` aside, is absent here or holds
+/// another value (CLOUD-2904).
+///
+/// THE TOOLCHAIN A STEP RUNS MUST NOT DEPEND ON HOW BATTEN WAS LAUNCHED. A pin
+/// can select a program rather than place it: the Rust toolchain is chosen by
+/// `RUSTUP_TOOLCHAIN` through rustup's proxy, which the ambient `PATH` already
+/// carries, so a `batten` started outside the pin found `cargo` and `rustc`
+/// there and ran rustup's default instead of the pinned release. The key's
+/// `rustc -vV` probe and the compile then agreed with each other and not with
+/// the pin, and a lap answered `lint:clippy:base` from a red compiled under
+/// that default. `PATH` is left out because an activated shell orders it
+/// differently from `mise env` while resolving the same programs; a pinned
+/// program the ambient `PATH` lacks is already mediated by the ladder's own
+/// rung.
+///
+/// Asked once per root per process. A pin that cannot be asked answers `false`:
+/// could-not-look never reroutes a spawn.
+#[must_use]
+pub fn outside(root: &Path) -> bool {
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, bool>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if let Some(known) = SEEN.lock().ok().and_then(|seen| seen.get(root).copied()) {
+        return known;
+    }
+    let answer = composed_env(root).is_some_and(|composed| differs_from_here(&composed));
+    if let Ok(mut seen) = SEEN.lock() {
+        seen.insert(root.to_path_buf(), answer);
+    }
+    answer
+}
+
+/// Whether any variable in `composed`, `PATH` aside, is unset or different in
+/// this process.
+fn differs_from_here(composed: &std::collections::BTreeMap<String, String>) -> bool {
+    composed
+        .iter()
+        .filter(|(name, _)| name.as_str() != "PATH")
+        .any(|(name, value)| std::env::var_os(name).as_deref() != Some(std::ffi::OsStr::new(value)))
+}
+
+/// The environment the pin composes at `root`, as `mise env --json` prints
+/// it; `None` where it cannot be asked or will not parse.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: this asks the pin itself, so it cannot go through the spawn ladder that consults this answer"
+)]
+fn composed_env(root: &Path) -> Option<std::collections::BTreeMap<String, String>> {
+    let output = std::process::Command::new(MEDIATOR)
+        .args(["env", "--json"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
 #[must_use]
 pub fn provided(root: &Path) -> PinnedFacts {
     match cached(root) {
