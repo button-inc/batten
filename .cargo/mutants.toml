@@ -5,6 +5,12 @@
 # `suite_env`: dependency units hash as `target/debug`'s do, so the build
 # reuses them from the checkout's build directory (#1276).
 profile = "test"
+# The workspace denies warnings (`[workspace.lints]`), so a mutant that leaves an
+# argument unused failed to compile and was counted "unviable" without being
+# tested: 16 of lap_env.rs's 20 unviables were this, every one caught once lints
+# were capped (CLOUD-2904). Capping lints is for the mutated build only; the
+# lint gate is clippy's, never cargo-mutants'.
+cap_lints = true
 test_tool = "nextest"
 # The suite asks git about its own tree, so each build copy carries `.git`.
 copy_vcs = true
