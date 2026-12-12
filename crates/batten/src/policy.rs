@@ -4603,25 +4603,26 @@ pub fn registry_for(
 pub fn registry_shared(
     verdicts: &[crate::config_model::DeclaredVerdict],
 ) -> Result<std::sync::Arc<[crate::config_model::DeclaredVerdict]>> {
-    static EMPTY: std::sync::LazyLock<std::sync::Arc<[crate::config_model::DeclaredVerdict]>> =
-        std::sync::LazyLock::new(|| merged(&[]).into());
+    // A config declaring no `[[verdict]]` row IS the shipped table, so it gets
+    // that table itself — no copy of it.
     if verdicts.is_empty() {
-        return Ok(EMPTY.clone());
+        return Ok(shipped_registry().1.clone());
     }
     Ok(merged(verdicts).into())
 }
 
-/// The consumer's rows a shipped one does not shadow, then the shipped rows.
-fn merged(
-    verdicts: &[crate::config_model::DeclaredVerdict],
-) -> Vec<crate::config_model::DeclaredVerdict> {
-    // THE SHIPPED HALF IS BUILT ONCE PER PROCESS (CLOUD-2904): it is a pure
-    // projection of compiled-in tables, and rebuilding it — every doc joined,
-    // every preset manifest read — was a quarter of an in-process adjudication
-    // (callgrind, 12 Dec: 14.4M of 56.9M Ir in a three-call case).
+/// The shipped half of every registry, deduplicated by id and built once per
+/// process (CLOUD-2904): a pure projection of compiled-in tables, and
+/// rebuilding it — every doc joined, every preset manifest read — was a
+/// quarter of an in-process adjudication (callgrind, 12 Dec: 14.4M of 56.9M Ir
+/// in a three-call case). Its ids, and the rows behind one shared `Arc`.
+fn shipped_registry() -> &'static (
+    BTreeSet<String>,
+    std::sync::Arc<[crate::config_model::DeclaredVerdict]>,
+) {
     static SHIPPED: std::sync::LazyLock<(
         BTreeSet<String>,
-        Vec<crate::config_model::DeclaredVerdict>,
+        std::sync::Arc<[crate::config_model::DeclaredVerdict]>,
     )> = std::sync::LazyLock::new(|| {
         let shipped = crate::config_check::verdict::vendored_rows();
         // A later shipped row of one id replaces an earlier one.
@@ -4639,7 +4640,14 @@ fn merged(
             .collect();
         (ids, rows)
     });
-    let (ids, shipped) = &*SHIPPED;
+    &SHIPPED
+}
+
+/// The consumer's rows a shipped one does not shadow, then the shipped rows.
+fn merged(
+    verdicts: &[crate::config_model::DeclaredVerdict],
+) -> Vec<crate::config_model::DeclaredVerdict> {
+    let (ids, shipped) = shipped_registry();
     // ONE PASS, NOT ONE PER SHIPPED ROW: a `retain` over the whole registry for
     // each shipped class was a quadratic 1.3M instructions on every hook call
     // (callgrind, 2026-11-16). A consumer row a shipped one shadows is dropped.
