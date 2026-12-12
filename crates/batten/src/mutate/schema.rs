@@ -8245,7 +8245,11 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     let store = base
         .parent()
         .zip(context.build.as_deref())
-        .map(|(state, build)| Derived::at(state, build).beside(shared_store()));
+        .map(|(state, build)| {
+            Derived::at(state, build)
+                .beside(shared_store())
+                .with_twin(Derived::shared(build))
+        });
     let digests = case_digests(
         &context.root,
         executed.keys(),
@@ -10038,7 +10042,7 @@ pub fn case_digests<'c>(
         let (digest, read) = derive();
         if let Some(((key, _), (keys, store))) = memo.zip(keys.as_mut().zip(depends.derived)) {
             let entry = keys.entry(digest.clone(), &read, case, depends, &mut shared);
-            store.write("case", key.as_bytes(), &entry);
+            store.write_both("case", key.as_bytes(), &entry);
         }
         digests.insert(case.clone(), digest);
     }
@@ -10340,7 +10344,7 @@ impl<'k> CaseKeys<'k> {
     ) -> (String, Option<String>) {
         let key = self.key(case, ran, depends, parsed);
         let held = store
-            .read::<CaseEntry>("case", key.as_bytes())
+            .read_or_twin::<CaseEntry>("case", key.as_bytes())
             .filter(|held| {
                 let holds = self.holds(&held.read, case, depends, shared);
                 if !holds {
@@ -10723,6 +10727,9 @@ pub struct Derived {
     /// The machine-wide store a code-only artifact falls back to
     /// ([`Derived::beside`], [`Derived::derive_code`]); none reads only this.
     shared: Option<&'static Derived>,
+    /// The machine-wide store of this one's build, which a build's artifact
+    /// falls back to and is kept in too ([`Derived::with_twin`]).
+    twin: Option<Box<Derived>>,
 }
 
 impl Derived {
@@ -10745,6 +10752,29 @@ impl Derived {
                 .join(&code.finalize().to_hex().as_str()[..16]),
             touched: std::sync::Mutex::default(),
             shared: None,
+            twin: None,
+        }
+    }
+
+    /// This store with `twin`, the machine-wide store of the same build,
+    /// behind it ([`Derived::read_or_twin`], [`Derived::write_both`]).
+    #[must_use]
+    pub fn with_twin(mut self, twin: Option<Self>) -> Self {
+        self.twin = twin.map(Box::new);
+        self
+    }
+
+    /// The artifact of `kind` for `bytes` here, else in this store's twin.
+    fn read_or_twin<T: serde::de::DeserializeOwned>(&self, kind: &str, bytes: &[u8]) -> Option<T> {
+        self.read(kind, bytes)
+            .or_else(|| self.twin.as_ref()?.read(kind, bytes))
+    }
+
+    /// Keep `artifact` here and in this store's twin.
+    fn write_both<T: serde::Serialize>(&self, kind: &str, bytes: &[u8], artifact: &T) {
+        self.write(kind, bytes, artifact);
+        if let Some(twin) = &self.twin {
+            twin.write(kind, bytes, artifact);
         }
     }
 
@@ -15130,7 +15160,9 @@ fn reached(
     let packages: BTreeSet<&str> = mutants.iter().map(|m| m.package.as_str()).collect();
     let (build, unprobed) = build_keys(root, ids.0, format)?;
     crate::mutate::progress!(out, "{}", build_line(root, ids.0, format, &build))?;
-    let derived = Derived::at(state, &build).beside(shared_store());
+    let derived = Derived::at(state, &build)
+        .beside(shared_store())
+        .with_twin(Derived::shared(&build));
     derived.drop_other_versions();
     let context = seal_context(
         (root, &dirs, schema),
