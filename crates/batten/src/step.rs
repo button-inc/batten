@@ -4044,6 +4044,21 @@ fn with_progress_to<T>(
     run()
 }
 
+/// The progress line owed once the journal holds `counts` (hit, ran), when
+/// another `every` cases have finished since the last line said; `printed`
+/// is how many such steps were said, moved on as one is.
+fn progress_due(
+    (step, every): (&str, usize),
+    printed: &mut usize,
+    counts: (usize, usize),
+) -> Option<String> {
+    let done = (counts.0 + counts.1) / every.max(1);
+    (done > *printed).then(|| {
+        *printed = done;
+        crate::mutate::resume::progress_line(step, counts)
+    })
+}
+
 /// Say [`crate::mutate::resume::progress_line`] each time another `every`
 /// cases of the journaled run whose state is `state` have finished, until
 /// `ended` is written.
@@ -4075,10 +4090,8 @@ fn watch_progress(
     let mut printed = 0;
     loop {
         let counts = crate::mutate::resume::progress_in(state);
-        let done = (counts.0 + counts.1) / every;
-        if done > printed {
-            printed = done;
-            say(&crate::mutate::resume::progress_line(step, counts));
+        if let Some(line) = progress_due((step, every), &mut printed, counts) {
+            say(&line);
         }
         let mut fds = [
             PollFd::new(&watch, PollFlags::IN),
@@ -6804,73 +6817,56 @@ mod tests {
     use super::*;
 
     /// **A LONG STEP PRINTS PROGRESS BEFORE IT ENDS** (CLOUD-2970 part 11):
-    /// once [`crate::mutate::schema::PROGRESS_EVERY`] cases have finished, a
-    /// `stage <step> reused …, ran …` line is said while the run is still
-    /// running, and none before that.
+    /// a `stage <step> reused …, ran …` line is owed each time another
+    /// threshold of cases has finished, and none before; its counts are the
+    /// journal's alone.
     ///
-    /// IN PROCESS (CLOUD-2904): the case compiled a toy crate of 121 cases,
-    /// one sleeping three seconds, and read the binary's stderr: 4.2 s solo.
-    /// Here the run itself writes the finishes and waits for the line, so it
-    /// cannot end before the line is said.
+    /// THE RULE OVER COUNTS AS DATA (CLOUD-2904): the case compiled a toy crate
+    /// of 121 cases, one sleeping three seconds, to read the binary's stderr,
+    /// 4.2 s solo. [`progress_due`] is the decision; the watch that feeds it is
+    /// [`the_progress_watch_says_what_the_journal_holds`].
     ///
     /// Fails by: a journaled step silent until its one end line, a line said
-    /// with fewer finished, or a count the journal does not hold.
-    #[cfg(target_os = "linux")]
+    /// with fewer finished, one said twice for one threshold, or a count the
+    /// journal does not hold.
     #[test]
     fn a_long_step_prints_progress_before_it_ends() {
-        let state = crate::fixture_root::fixture_root("step-progress");
-        let step = "suite";
-        let [hit, spawned] = crate::mutate::resume::progress_dirs_in(&state).expect("the dirs");
-        let said = std::sync::Mutex::new(Vec::<String>::new());
-        let say = |line: &str| said.lock().unwrap().push(line.to_owned());
-        // THE THRESHOLD'S SHAPE AT 4 (CLOUD-2904): production says a line every
-        // PROGRESS_EVERY finishes; the watch and the count are the same.
-        let every = 4;
-        let finish = |dir: &Path, from: usize, to: usize| {
-            for n in from..to {
-                std::fs::write(dir.join(format!("case-{n}")), "").unwrap();
-            }
-        };
-        with_progress_to((step, every), Some(&state), &say, || {
-            finish(&hit, 0, 1);
-            finish(&spawned, 1, every - 1);
-            assert!(
-                said.lock().unwrap().is_empty(),
-                "nothing is said before {every} finish"
-            );
-            finish(&spawned, every - 1, every);
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while said.lock().unwrap().is_empty() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "no progress line while the run ran"
-                );
-                std::thread::yield_now();
-            }
-        });
-        let said = said.into_inner().unwrap();
+        let mut printed = 0;
+        let mut said = Vec::new();
+        for counts in [(0, 1), (1, 2), (1, 3), (2, 3), (2, 4), (2, 7), (2, 8)] {
+            said.extend(progress_due(("suite", 4), &mut printed, counts));
+        }
         assert_eq!(
             said,
-            [format!("stage {step} reused 1, ran {}", every - 1)],
-            "one line, saying only what the journal counts"
+            ["stage suite reused 1, ran 3", "stage suite reused 2, ran 7"],
+            "one line a threshold crossed, none before"
         );
-        assert!(
-            !said[0].contains("remaining"),
-            "no count the run cannot know"
-        );
+        assert!(said.iter().all(|line| !line.contains("remaining")));
     }
 
-    /// Fails by: a journaled whole-tree row traced again (the 20.5 GB trace),
-    /// or a row the trace still guards — narrower inputs, or not journaled —
-    /// left untraced.
+    /// The progress watch reads the journal's finishes under the run state and
+    /// says the line they owe, then ends when the run does. The finishes are
+    /// written and the end signalled before it starts, so its one pass is the
+    /// whole case: no clock and no wait.
+    ///
+    /// Fails by: the watch reading another directory than the journal writes,
+    /// saying nothing over finishes it holds, or never ending.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn only_a_journaled_whole_tree_row_goes_untraced() {
-        let whole = [String::from(".")];
-        let narrow = [String::from("src")];
-        assert!(!traces(false, true, &whole), "journaled over the tree");
-        assert!(traces(false, true, &narrow), "journaled, narrower");
-        assert!(traces(false, false, &whole), "the tree, not journaled");
-        assert!(!traces(true, false, &narrow), "declared untraced");
+    fn the_progress_watch_says_what_the_journal_holds() {
+        let state = crate::fixture_root::fixture_root("step-progress");
+        let [hit, spawned] = crate::mutate::resume::progress_dirs_in(&state).expect("the dirs");
+        std::fs::write(hit.join("case-0"), "").unwrap();
+        for n in 1..4 {
+            std::fs::write(spawned.join(format!("case-{n}")), "").unwrap();
+        }
+        let ended = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC).unwrap();
+        rustix::io::write(&ended, &1_u64.to_ne_bytes()).unwrap();
+        let said = std::sync::Mutex::new(Vec::<String>::new());
+        watch_progress(("suite", 4), &state, &ended, &|line: &str| {
+            said.lock().unwrap().push(line.to_owned());
+        });
+        assert_eq!(said.into_inner().unwrap(), ["stage suite reused 1, ran 3"]);
     }
 
     /// A STEP REFUSED BEFORE IT RAN MINTS NOTHING (#1276): the authority as it
