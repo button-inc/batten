@@ -3024,24 +3024,32 @@ pub fn verify_raced(
     // THE STALL ARM'S FIRST READING, taken before the gate starts, so a step
     // that announces before the arm's first beat still reads as a move.
     let seed = stall.and_then(|stall| still(None, (stall.progress)(&stall.git_dir, stall.pid)));
+    // THE CALLER'S FORGE SCOPE GOES WITH EVERY ARM (CLOUD-3126): each arm is a
+    // thread of its own and sees no scope it was not handed, so a lap run in
+    // process under a fixture sent its trunk reads to the network. `None` in
+    // production, where `in_scope` runs the arm unchanged.
+    let forge = crate::rest::scope();
     let raced = std::thread::scope(|scope| {
         let gate = tx.clone();
+        let gate_forge = forge.clone();
         drop(scope.spawn(move || {
-            let answer = verify(
-                root,
-                branch,
-                command,
-                published,
-                environment,
-                boundary,
-                ceiling,
-            );
-            // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
-            // as an arm fired answers only if it got there first. Set before the
-            // send, so the arms' next flag read ends them.
-            if !stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                drop(gate.send(Raced::Gate(answer)));
-            }
+            crate::rest::in_scope(gate_forge, || {
+                let answer = verify(
+                    root,
+                    branch,
+                    command,
+                    published,
+                    environment,
+                    boundary,
+                    ceiling,
+                );
+                // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
+                // as an arm fired answers only if it got there first. Set before the
+                // send, so the arms' next flag read ends them.
+                if !stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    drop(gate.send(Raced::Gate(answer)));
+                }
+            })
         }));
 
         let arms = Arms {
@@ -3052,55 +3060,61 @@ pub fn verify_raced(
         let owner = owner.as_path();
         if let Some(stall) = stall {
             let stalls = arms.clone();
-            drop(scope.spawn(move || stall_arm(owner, stall, seed, &stalls)));
+            let stall_forge = forge.clone();
+            drop(scope.spawn(move || {
+                crate::rest::in_scope(stall_forge, || stall_arm(owner, stall, seed, &stalls));
+            }));
         }
         drop(scope.spawn(move || {
-            let elapsed = || started.elapsed();
-            let tracking = format!("refs/remotes/origin/{branch}");
-            let started_tip = lap_start_tip(root, owner, &tracking);
-            // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
-            // restarted on a push, and nothing said whether the arm had a tip
-            // to compare or returned at once.
-            record_watch(owner, branch, started_tip.as_deref(), &tracking);
-            let branch_moved = || {
-                let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
-                // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a
-                // lap verifying an unpushed head sees the tracking ref behind
-                // it, and read as "moved" it restarted 1,068 times without
-                // reaching `phase lease` (`land_lap` kill case).
-                let moved = started_tip
-                    .as_ref()
-                    .is_some_and(|was| {
-                        moved_past(
-                            was,
-                            &tip,
-                            crate::git::is_ancestor(owner, &tip, was).ok().flatten() == Some(true),
-                        )
-                    })
-                    .then_some(tip);
-                // THE MOVE IS RECORDED BEFORE THE CANCEL (8 Dec): a lap that
-                // armed and still ran on past a push said nothing about
-                // whether it saw the move or failed to stop the gate.
-                if let Some(tip) = &moved {
-                    drop(record_line(
-                        owner,
-                        branch,
-                        &format!("{LAP_RECORD} moved {tip}"),
-                    ));
-                }
-                moved
-            };
-            let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| {
-                read_until_stopped(trunk, etag, stop, &crate::main_watch::read)
-            };
-            let seam = Watcher {
-                read: &read,
-                elapsed: &elapsed,
-                pause: &crate::pr_watch::pause_until,
-                branch_moved: &branch_moved,
-                watch_branch: started_tip.is_some(),
-            };
-            watch_arm(owner, watched.as_ref(), &seam, &arms);
+            crate::rest::in_scope(forge, || {
+                let elapsed = || started.elapsed();
+                let tracking = format!("refs/remotes/origin/{branch}");
+                let started_tip = lap_start_tip(root, owner, &tracking);
+                // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
+                // restarted on a push, and nothing said whether the arm had a tip
+                // to compare or returned at once.
+                record_watch(owner, branch, started_tip.as_deref(), &tracking);
+                let branch_moved = || {
+                    let tip = crate::git::resolve_ref(owner, &tracking).ok().flatten()?;
+                    // A TIP THE LAP'S COMMIT ALREADY CONTAINS IS NO MOVE (9 Dec): a
+                    // lap verifying an unpushed head sees the tracking ref behind
+                    // it, and read as "moved" it restarted 1,068 times without
+                    // reaching `phase lease` (`land_lap` kill case).
+                    let moved = started_tip
+                        .as_ref()
+                        .is_some_and(|was| {
+                            moved_past(
+                                was,
+                                &tip,
+                                crate::git::is_ancestor(owner, &tip, was).ok().flatten()
+                                    == Some(true),
+                            )
+                        })
+                        .then_some(tip);
+                    // THE MOVE IS RECORDED BEFORE THE CANCEL (8 Dec): a lap that
+                    // armed and still ran on past a push said nothing about
+                    // whether it saw the move or failed to stop the gate.
+                    if let Some(tip) = &moved {
+                        drop(record_line(
+                            owner,
+                            branch,
+                            &format!("{LAP_RECORD} moved {tip}"),
+                        ));
+                    }
+                    moved
+                };
+                let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| {
+                    read_until_stopped(trunk, etag, stop, &crate::main_watch::read)
+                };
+                let seam = Watcher {
+                    read: &read,
+                    elapsed: &elapsed,
+                    pause: &crate::pr_watch::pause_until,
+                    branch_moved: &branch_moved,
+                    watch_branch: started_tip.is_some(),
+                };
+                watch_arm(owner, watched.as_ref(), &seam, &arms);
+            })
         }));
 
         drop(tx);
