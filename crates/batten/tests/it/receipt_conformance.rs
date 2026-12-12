@@ -8382,8 +8382,25 @@ fn case_x4(case: &Case) -> Outcome {
     let tag = format!("x4-{}", std::process::id());
     let need = UNITS.len();
     let mut runs = 0;
+    // PER LAP, NEVER OVER THE WHOLE LEDGER (X4: "no unit with a PUSHED
+    // receipt runs twice"). A lap stopped at U1 pushed exactly one more
+    // receipt, its first unit's (concurrency 1, a fixed order), yet the graph
+    // may already have started the next unit before the stop lands: that unit
+    // ran with no receipt pushed, and running it again is the recovery, not a
+    // repeat. Measured on #1276 under load: `ran f-a,f-b,f-b` with two pushes,
+    // f-a's in lap 1 and f-b's in lap 2.
+    let mut pushed: BTreeSet<String> = BTreeSet::new();
+    let mut again: Vec<String> = Vec::new();
+    let mut judge_lap = |from: usize, stopped: bool, pushed: &mut BTreeSet<String>| {
+        let lap = ran(&pool.ledger, from);
+        again.extend(lap.iter().filter(|unit| pushed.contains(*unit)).cloned());
+        if stopped && let Some(first) = lap.first() {
+            pushed.insert(first.clone());
+        }
+    };
     loop {
         runs += 1;
+        let from = ran(&pool.ledger, 0).len();
         let root = common::scratch(&format!("scenario-x4-{runs}"));
         let (report, go, count) = (root.join("report"), root.join("go"), root.join("count"));
         common::fifo(&report);
@@ -8408,19 +8425,25 @@ fn case_x4(case: &Case) -> Outcome {
                 (GO, &go_s),
             ],
         );
-        if kill_at_stop(held, &report).is_err() || runs > need + 1 {
+        let stopped = kill_at_stop(held, &report).is_ok();
+        if stopped {
+            kill_marked(&tag);
+        }
+        judge_lap(from, stopped, &mut pushed);
+        if !stopped || runs > need + 1 {
             break;
         }
-        kill_marked(&tag);
     }
+    let from = ran(&pool.ledger, 0).len();
     let after = lap_wired(&dir, &tag, (&pool.host, &state), &["land", "verify"]);
+    judge_lap(from, false, &mut pushed);
     let ran_units = ran(&pool.ledger, 0);
-    let twice: Vec<&String> = ran_units
-        .iter()
-        .filter(|unit| ran_units.iter().filter(|other| other == unit).count() > 1)
-        .collect();
-    let mut outcome = measured(&[("runs", &runs.to_string()), ("ran", &ran_units.join(","))]);
-    if runs > need + 1 || !twice.is_empty() || !after.status.success() {
+    let mut outcome = measured(&[
+        ("runs", &runs.to_string()),
+        ("ran", &ran_units.join(",")),
+        ("ran_after_push", &again.join(",")),
+    ]);
+    if runs > need + 1 || !again.is_empty() || !after.status.success() {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
