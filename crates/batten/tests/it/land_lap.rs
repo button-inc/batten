@@ -1624,6 +1624,35 @@ fn a_tree_provisioned_again_at_another_commit_still_opens() {
     );
 }
 
+/// THE ENTRY-PUSH SEQUENCE, AS TRACED (CLOUD-2904, filed as CLOUD-3126): the
+/// entry push provisions the tree at the local head and REPLAYS inside it
+/// (`land::publish_at_entry` advances and replays onto the remote's tip before
+/// pushing), then lap 1 provisions it again at the head that replay produced
+/// and the replay's first question — is the tree shallow — is asked of it.
+/// The single-reprovision case above does nothing inside the first tree, so it
+/// never reached the state every lap after an entry push failed in.
+///
+/// Fails by: the tree lap 1 relinks after an in-tree replay not opening.
+#[test]
+fn a_tree_relinked_after_a_replay_inside_it_still_opens() {
+    let (dir, tip) = lap_fixture("land-lap-tree-entry-push");
+    let (first, _) = batten::lap_tree::provision(&dir, &tip).expect("provision at the tip");
+    let replayed = land::replay_onto(&first.dir, "refs/remotes/origin/main", "work", &[])
+        .expect("replay inside the tree, as the entry push does");
+    assert!(
+        matches!(replayed, land::Replay::Replayed { .. }),
+        "{replayed:?}"
+    );
+    let pushed = batten::git::head_commit(&first.dir).expect("the replayed head");
+    let (lap, _) =
+        batten::lap_tree::provision(&dir, &pushed).expect("lap 1 provisions at the pushed head");
+    let opened = batten::git::shallow(&lap.dir);
+    assert!(
+        matches!(opened, Ok(false)),
+        "lap 1's tree opens as a complete clone: {opened:?}"
+    );
+}
+
 /// Fails by: a replay or a gate that writes the checkout, or a red or killed
 /// lap whose worktree the checkout still sees (CLOUD-2971).
 #[test]
