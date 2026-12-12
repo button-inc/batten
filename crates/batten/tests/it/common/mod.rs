@@ -5069,9 +5069,14 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
 /// is about, so it pays for those rows and not for the whole authority, while
 /// a change to a committed row still changes what the case decides.
 pub(crate) fn committed_rows(selected: &[(&str, &str, &str)]) -> String {
-    // COMPILED IN, read by no syscall: the committed file is a build input of
-    // this binary, so a case scanning it pays no read and no decode.
-    const TEXT: &str = include_str!("../../../../../batten.toml");
+    // READ ONCE PER PROCESS, NEVER COMPILED IN (CLOUD-2904): an
+    // `include_str!` made the config a build input of this binary, and a step
+    // keys the config only through a `step config` tool line (CLOUD-2960), so
+    // every step that compiles the suite refused the build's read of it.
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let text = TEXT.get_or_init(|| {
+        std::fs::read_to_string(at_root("batten.toml")).expect("the committed config reads")
+    });
     let spelled: Vec<String> = selected
         .iter()
         .map(|(_, key, value)| format!("{key} = \"{value}\""))
@@ -5102,7 +5107,7 @@ pub(crate) fn committed_rows(selected: &[(&str, &str, &str)]) -> String {
             out.push('\n');
         }
     };
-    for line in TEXT.lines() {
+    for line in text.lines() {
         if line.starts_with('[') {
             let name = line.trim_start_matches('[').trim_end_matches(']');
             let nested = table.is_some_and(|table| {
