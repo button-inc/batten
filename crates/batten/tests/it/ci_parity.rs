@@ -747,11 +747,12 @@ mod an_env_value_spelled {
         };
     }
 
+    // ONE SPELLING PER ALTERNATIVE OF `ci-discriminator-read` (CLOUD-2904):
+    // the regex is an unanchored search, so template syntax around `env.CI`
+    // (`{%if`, `==`, `{{`, a filter, `and`) is one behaviour, held by
+    // `an_env_value_that_forks_on_ci_is_refused`. Each line below pins an
+    // accessor, a quote, a space or a name branch no other line reaches.
     spellings! {
-        if_tight => "if-tight", "{% if env.CI%}ci{% else %}default{% endif %}";
-        compare => "compare", "{% if env.CI==\"true\" %}ci{% endif %}";
-        print => "print", "{{env.CI}}";
-        filter => "filter", "{{ env.CI|default(value='') }}";
         index => "index", "{{ env[\"CI\"] }}";
         index_single => "index-single", "{{ env['CI'] }}";
         get_env => "get-env", "{{ get_env(name=\"CI\", default=\"\") }}";
@@ -763,7 +764,6 @@ mod an_env_value_spelled {
         runner_os => "runner-os", "{{ env.RUNNER_OS }}";
         runner_os_get_env => "runner-os-get-env", "{{ get_env(name=\"RUNNER_OS\") }}";
         get_env_tab => "get-env-tab", "{{ get_env(name=\t\"CI\") }}";
-        and => "and", "{% if env.CI and env.HOME %}ci{% endif %}";
         github_event => "github-event", "{% if env.GITHUB_EVENT_NAME %}ci{% endif %}";
         gitlab => "gitlab", "{{ env.GITLAB_CI }}";
     }
@@ -902,17 +902,9 @@ fn toml_string(value: &str) -> String {
 // same triple. Each arm shown able to fail, and each is a declared mutation.
 // ---------------------------------------------------------------------------
 
-#[test]
-fn an_approximated_lane_is_not_refused_for_going_unnamed() {
-    // The positive direction, without which the three refusals below could all
-    // be produced by a relation that never admits anything.
-    let root = sound("approximation-admits");
-    assert!(
-        findings(&root).is_empty(),
-        "cross-check approximates test:musl, so the musl job is not a parity defect: {:?}",
-        findings(&root)
-    );
-}
+// The positive direction — `sound()` declares that cross-check approximates
+// test:musl and is clean — is `the_fixture_shape_is_clean_too`: the same tree,
+// the same assertion (CLOUD-2904).
 
 #[test]
 fn an_approximation_whose_bodies_no_longer_share_the_triple_is_refused() {
