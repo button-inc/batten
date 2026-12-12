@@ -3773,9 +3773,18 @@ pub fn check_ignore(dir: &Path, path: &str) -> Result<bool> {
     let mut builder = ignore::gitignore::GitignoreBuilder::new(&root);
     // Root-down, so a `.gitignore` nearer the path overrides a farther one:
     // `ignore`'s builder takes later additions as higher precedence.
+    //
+    // ONLY THE COMPONENTS BELOW THE ROOT (CLOUD-3129). An absolute `path` (the
+    // hook's write target always is) began with `/`, and pushing that RESET
+    // `walked` to the filesystem root, so the walk read every `.gitignore` from
+    // `/` down to the target: eleven reads and matcher additions a call where
+    // two were the tree's, and files above the repository git never applies.
+    let below = Path::new(path)
+        .strip_prefix(&root)
+        .unwrap_or(Path::new(path));
     let mut walked = root.clone();
     builder.add(walked.join(".gitignore"));
-    for component in Path::new(path).parent().into_iter().flatten() {
+    for component in below.parent().into_iter().flatten() {
         walked.push(component);
         builder.add(walked.join(".gitignore"));
     }
@@ -8361,6 +8370,25 @@ mod tests {
         );
         assert!(!check_ignore(&root, "secret.txt").expect("check"));
         assert!(check_ignore(&root, "a.log").expect("check"));
+    }
+
+    /// A `.gitignore` ABOVE the repository is not the repository's, and git
+    /// never applies it; an absolute path's walk once started at `/` and read it.
+    ///
+    /// Fails by: the walk reading the parents of the root again (CLOUD-3129).
+    #[test]
+    fn a_gitignore_above_the_repository_is_not_applied() {
+        let parent = crate::scratch::scratch("git-ignore-above-root");
+        fs::write(parent.join(".gitignore"), "*\n").expect("the outer gitignore");
+        let root = parent.join("repo");
+        fs::create_dir_all(root.join("src")).expect("the repository");
+        crate::gitwrite::init_on_main(&root).expect("init");
+        fs::write(root.join(".gitignore"), "*.log\n").expect("gitignore");
+        let absolute = root.join("src/kept.rs");
+        let target = absolute.to_str().expect("utf-8");
+        assert!(!check_ignore(&root, target).expect("check"));
+        let log = root.join("src/a.log");
+        assert!(check_ignore(&root, log.to_str().expect("utf-8")).expect("check"));
     }
 
     /// A LINKED WORKTREE'S IGNORE RULES ANSWER FOR ITS OWN FILES (10 Dec): a
