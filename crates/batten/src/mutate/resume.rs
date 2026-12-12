@@ -1326,11 +1326,9 @@ fn append_dump(dump: &Path, lines: &[String]) {
         text.push_str(line);
         text.push('\n');
     }
-    let _ = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dump)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+    // Through `durable`, as ONE write of whole lines with a torn tail dropped, so
+    // a dump cut short by a crash never glues a fragment to the next run's lines.
+    let _ = crate::durable::append_whole_lines_as(dump, &text, crate::durable::Persist::Atomic);
 }
 
 /// The resources a format's records are keyed against: the index's, plus

@@ -689,14 +689,15 @@ fn the_development_forms_stay_allowed() {
 /// whatever `--check` says.
 #[test]
 fn a_formatter_that_rewrites_is_not_its_check() {
-    let repo = common::scratch("land-stage-direct-module-alone");
+    // The suite's template repository, never a hand-rolled `git init`
+    // (`policy/fixture-forks.rego`, CLOUD-1419).
+    let repo = common::scratch_repo("land-stage-direct-module-alone");
     common::write(
         &repo,
         "land-stage-direct.rego",
         &common::policy_module("land-stage-direct.rego"),
     );
     common::write(&repo, "batten.toml", LAND_STAGE_DIRECT_ALONE);
-    common::git_in(&repo, &["init", "-q", "-b", "main", "."]);
     common::git_in(&repo, &["add", "-A"]);
     let mut command = common::batten();
     command.current_dir(&repo).args(["policy", "test"]);

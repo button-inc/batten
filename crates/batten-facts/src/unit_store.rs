@@ -1364,19 +1364,18 @@ impl Drop for Closed {
 }
 
 /// Record the file's length after a durable commit or a close (conformance
-/// X7): written to a temporary file and renamed over the sidecar, so a reader
-/// sees the old length or the new one, never a torn one. Best-effort.
+/// X7): through `durable::replace_as`, so a reader sees the old length or the
+/// new one, never a torn one. `Atomic`, not `Synced`: the sidecar is a hint a
+/// crash may lose, never a record. Best-effort.
 fn record_len(path: &Path) {
     let Ok(meta) = std::fs::metadata(path) else {
         return;
     };
-    let sidecar = length_sidecar(path);
-    let mut temporary = sidecar.as_os_str().to_owned();
-    temporary.push(format!(".{}", std::process::id()));
-    let temporary = std::path::PathBuf::from(temporary);
-    if std::fs::write(&temporary, meta.len().to_string()).is_ok() {
-        let _ = std::fs::rename(&temporary, &sidecar);
-    }
+    let _ = crate::durable::replace_as(
+        length_sidecar(path),
+        meta.len().to_string(),
+        crate::durable::Persist::Atomic,
+    );
 }
 
 #[cfg(test)]
