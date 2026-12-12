@@ -401,6 +401,31 @@ pub fn open(path: &Path) -> Result<Units, OpenError> {
     open_in(path, concurrency())
 }
 
+/// A unit store held in memory under `name` (CLOUD-2904): every method of a
+/// file-backed store, over redb's in-memory backend, so a receipt behaviour is
+/// judged in process with no file, no repository and no lap. `name` stands in
+/// for the path: it keys [`Units::store_id`], and no file is ever made at it,
+/// so no length sidecar is written either.
+///
+/// # Errors
+///
+/// [`OpenError::Other`] where the backend will not create a database.
+pub fn open_in_memory(name: &str) -> Result<Units, OpenError> {
+    let path = std::path::PathBuf::from(format!("memory:{name}"));
+    let db = Builder::new()
+        .create_with_backend(redb::backends::InMemoryBackend::new())
+        .map_err(|other| OpenError::Other(other.to_string()))?;
+    Ok(Units {
+        db,
+        path: path.clone(),
+        origin: std::sync::Mutex::new(None),
+        minter: std::sync::Mutex::new(None),
+        used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+        on_put: std::sync::Mutex::new(None),
+        _closed: Closed(path),
+    })
+}
+
 fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| OpenError::Other(e.to_string()))?;
@@ -1384,6 +1409,42 @@ fn record_len(path: &Path) {
     reason = "a fixture that cannot be written is a broken test, not a reachable path"
 )]
 mod tests {
+    /// An in-memory store holds what a file store holds (CLOUD-2904): a put
+    /// reads back, a rewrite at the key replaces it, and the row waits for
+    /// export until marked, with no file made at its name.
+    ///
+    /// Fails by: a memory store that drops a write, keeps a stale value, or
+    /// leaves a file or sidecar behind.
+    #[test]
+    fn a_memory_store_holds_what_a_file_store_holds() {
+        let units = super::open_in_memory("round-trip").expect("open in memory");
+        units
+            .put(super::STEP_AT_COMMIT, b"k", b"owed 1", "c")
+            .expect("put");
+        units
+            .put(super::STEP_AT_COMMIT, b"k", b"owed 0", "c")
+            .expect("rewrite");
+        assert_eq!(
+            units.get(super::STEP_AT_COMMIT, b"k").expect("get"),
+            Some(b"owed 0".to_vec())
+        );
+        assert_eq!(
+            units.unexported(super::STEP_AT_COMMIT).expect("scan").len(),
+            1
+        );
+        units
+            .mark_exported(super::STEP_AT_COMMIT, &[b"k"])
+            .expect("mark");
+        assert!(
+            units
+                .unexported(super::STEP_AT_COMMIT)
+                .expect("scan")
+                .is_empty()
+        );
+        assert!(!std::path::Path::new("memory:round-trip").exists());
+        assert!(!super::length_sidecar(std::path::Path::new("memory:round-trip")).exists());
+    }
+
     /// Fails by: a row rewritten while its push was in flight marked
     /// exported, or a row still as pushed left unexported.
     #[test]
