@@ -314,6 +314,18 @@ fn require_source_refuses_a_release_pin_and_names_the_install() {
     );
 }
 
+/// Fails by: a malformed pin answered as the release-pin refusal (exit 2) when
+/// every other pin verb refuses it as a usage error (exit 1).
+#[test]
+fn require_source_refuses_a_malformed_pin_as_a_usage_error() {
+    let dir = repo(
+        "engine-pin-require-source-malformed",
+        "version = 1\nengine = { release = \"v1\", source = \"ab\" }\n",
+    );
+    let output = run(&shared(), &dir, &["engine", "pin", "--require-source"]);
+    assert_eq!(output.status.code(), Some(1), "{}", text(&output));
+}
+
 /// Fails by: `--require-source` refusing the cases a tree build is right for —
 /// a source pin, or no pin at all.
 #[test]

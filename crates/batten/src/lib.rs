@@ -2031,10 +2031,11 @@ fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> 
             )?;
             Ok(ExitCode::Violation)
         }
-        Some(engine::PinKind::Malformed) => {
-            writeln!(out, "{} {}", path.display(), engine::MALFORMED_PIN)?;
-            Ok(ExitCode::Violation)
-        }
+        Some(engine::PinKind::Malformed) => Err(UsageError::raise(format!(
+            "{}: {}",
+            path.display(),
+            engine::MALFORMED_PIN
+        ))),
     }
 }
 
