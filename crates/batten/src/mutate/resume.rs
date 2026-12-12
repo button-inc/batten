@@ -3423,9 +3423,10 @@ mod tests {
             super::built_digest(state.path(), path.to_str().unwrap()).unwrap()
         };
         let before = (digest(&same), digest(&changed));
-        std::thread::sleep(std::time::Duration::from_millis(2));
         std::fs::write(&same, b"\x7fELF same code").unwrap();
         std::fs::write(&changed, b"\x7fELF new code").unwrap();
+        relinked(&same);
+        relinked(&changed);
         let after = (digest(&same), digest(&changed));
         let cached = std::fs::read_dir(state.path().join(super::DIGESTS))
             .unwrap()
@@ -3436,6 +3437,17 @@ mod tests {
             "identical kept, changed moved, one cache entry per binary"
         );
         let _ = std::fs::remove_dir_all(state.path());
+    }
+
+    /// Stamp `path` with a fixed mtime no write in a test makes, as a relink
+    /// moves it: deterministic, never a wait on the clock.
+    fn relinked(path: &std::path::Path) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
     }
 
     /// A scratch directory, by path.
@@ -3828,8 +3840,8 @@ mod tests {
         // with no time again rather than read it as fast, so an empty marker
         // here made the wrapper run the unexecutable binary.
         std::fs::write(journal.join(case_key(Key::Target(&target), &test)), "1000").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(2));
         std::fs::write(&bin, "one build").unwrap();
+        relinked(&bin);
         let mut args = vec![journal.to_string_lossy().into_owned()];
         args.extend(test.iter().cloned());
         assert_eq!(
