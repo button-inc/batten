@@ -1403,6 +1403,7 @@ mod tests {
             // `Unclassified`, off the read allowlist, because the leaf writes
             // its per-child cache under the state directory.
             "session".to_owned(),
+            "session verify".to_owned(),
             "session watch".to_owned(),
             // One task per clone (CLOUD-428), ported off
             // `mise-tasks/singleton.sh` under CLOUD-843. Both verbs are

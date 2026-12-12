@@ -2782,6 +2782,40 @@ skill until it reads Ready, then dispatch",
         }],
         patterns: &[],
     },
+    // A dispatcher's `archive_session` is refused unless the child's goal Check
+    // exited 0 at the tip of its dispatch branch (CLOUD-3140). Its own preset
+    // for `claude-code-dispatch-ready`'s reason: one class, one raiser.
+    Manifest {
+        name: "claude-code-dispatch-archive",
+        version: semver::Version::new(0, 0, 1),
+        composition: None,
+        suggested: true,
+        install: None,
+        modules: &[PresetModule {
+            scope: RuleScope::MediatedCall,
+            provider: None,
+            pointer: "<preset:claude-code-dispatch-archive>/archive-is-verified.rego",
+            embedded_source: include_str!(
+                "policy/presets/claude-code-dispatch-archive/archive-is-verified.rego"
+            ),
+        }],
+        verdicts: &[VendoredVerdict {
+            id: "archive unverified",
+            gloss: "a child session archived with no exit-0 goal-Check receipt at its branch tip",
+            class: "A dispatched child is done when the Check it was dispatched with passes at \
+the tip of its branch, not when it reports done. That goal Check is recorded once, when \
+`create_session` returns; a later `send_message` never replaces it. `archive_session` is refused \
+unless `batten session verify` recorded an exit-0 run of it at the branch's current \
+remote-tracking tip. The subject is the session id (CLOUD-3140).",
+            routes: &[run(
+                "session verify first",
+                "check out the child's branch tip, run `batten session verify <session>`, and \
+archive once it exits 0",
+            )],
+            applicability: Applicability::Advice,
+        }],
+        patterns: &[],
+    },
     // CLOUD-2939, ITS OWN PRESET: the claude-code-cloud row's id is its class
     // token, and a row id spelled as a class must be that class's sole raiser,
     // so a second verdict there refused this repository's config at load.

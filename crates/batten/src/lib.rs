@@ -93,6 +93,7 @@ pub mod design;
 pub mod disk_watch;
 pub use batten_facts::digest;
 pub use batten_facts::dispatch;
+pub use batten_facts::dispatch_goal;
 pub mod dist;
 pub use batten_base::doc;
 pub mod doctor;
@@ -5640,6 +5641,52 @@ fn run_mcp(
     )
 }
 
+/// `session verify` (CLOUD-3140): run a dispatched child's recorded goal Check
+/// at the tip of the branch it was dispatched on, and append the receipt the
+/// `archive_session` gate reads.
+///
+/// The tip is the branch's remote-tracking ref, the one the gate resolves, and
+/// the checkout must stand on it: a Check run anywhere else proves nothing
+/// about the tip. Exit 0 the Check passed and an exit-0 receipt is recorded; 2
+/// it failed (its receipt is recorded) or the checkout is not at the tip; 3 no
+/// goal or branch was recorded for the session, or no tip resolves.
+fn run_session_verify(session: &str, out: &mut dyn Write) -> Result<ExitCode> {
+    let repo = git::repo_root(Path::new("."))?;
+    let dir = dispatch_goal::dir(&crate::git::store_git_dir(&repo)?);
+    let check = dispatch_goal::check_path(&dir, session);
+    let (true, Some(branch)) = (
+        dispatch_goal::safe_session(session) && check.is_file(),
+        dispatch_goal::branch(&dir, session),
+    ) else {
+        writeln!(out, "session verify: {session} no-goal")?;
+        return Ok(ExitCode::Internal);
+    };
+    let Some(tip) = git::resolve_ref(&repo, &format!("refs/remotes/origin/{branch}"))? else {
+        writeln!(out, "session verify: {session} no-tip origin/{branch}")?;
+        return Ok(ExitCode::Internal);
+    };
+    if git::head_commit(&repo)? != tip {
+        writeln!(out, "session verify: {session} off-tip {tip}")?;
+        return Ok(ExitCode::Violation);
+    }
+    let command = vec!["bash".to_owned(), check.display().to_string()];
+    let exit = match exec::run_in(&repo, &command) {
+        Ok(ExitCode::Success) => 0,
+        Ok(code) => code as i32,
+        Err(error) => match error.downcast_ref::<crate::error::Passthrough>() {
+            Some(passthrough) => passthrough.0,
+            None => return Err(error),
+        },
+    };
+    dispatch_goal::append_receipt(&dir, session, &tip, exit)?;
+    writeln!(out, "session verify: {session} {tip} exit {exit}")?;
+    Ok(if exit == 0 {
+        ExitCode::Success
+    } else {
+        ExitCode::Violation
+    })
+}
+
 /// `session watch` (CLOUD-2826): poll the session toolbox until a child is done
 /// (exit 0), dead or never started (2), or the toolbox cannot be read (3).
 ///
@@ -5651,7 +5698,10 @@ fn run_session(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let cli::SessionCommand::Watch { server, sessions } = command;
+    let (server, sessions) = match command {
+        cli::SessionCommand::Watch { server, sessions } => (server, sessions),
+        cli::SessionCommand::Verify { session } => return run_session_verify(session, out),
+    };
     let repo = git::repo_root(Path::new("."))?;
     let resolved = resolve::resolve(Path::new("."), overrides)?;
     let config = resolved.mcp.clone().unwrap_or_default();
@@ -24178,6 +24228,7 @@ struct CallFacts {
     owner_quote: facts::Look<(usize, usize)>,
     dispatch_row: facts::Look<serde_json::Value>,
     dispatch_revision: facts::Look<serde_json::Value>,
+    dispatch_archive: facts::Look<serde_json::Value>,
     row_rulings: facts::Look<serde_json::Value>,
     pinned: facts::Look<std::collections::BTreeSet<String>>,
     red_head: facts::Look<serde_json::Value>,
@@ -24213,6 +24264,7 @@ fn call_facts(
         owner_quote: owner_quote_facts(envelope),
         dispatch_row: dispatch_row_for(envelope),
         dispatch_revision: dispatch_revision_for(envelope),
+        dispatch_archive: dispatch_archive_for(envelope),
         row_rulings: row_rulings_for(envelope),
         pinned: pinned_for(policy, envelope),
         red_head: red_head_for(policy, envelope),
@@ -24972,6 +25024,7 @@ fn dispatch_envelope(
         owner_quote: &call.owner_quote,
         dispatch_row: &call.dispatch_row,
         dispatch_revision: &call.dispatch_revision,
+        dispatch_archive: &call.dispatch_archive,
         row_rulings: &call.row_rulings,
         red_head: &call.red_head,
         pathspec_status: &call.pathspec_status,
@@ -29695,6 +29748,61 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value>
     facts::Look::Is(serde_json::json!({ "key": key, "state": state }))
 }
 
+/// Whether an `archive_session` call's session has an exit-0 goal-Check
+/// receipt at the current tip of the branch it was dispatched on (CLOUD-3140).
+///
+/// `IsNot` for any call that is not a pre-tool `archive_session`. Otherwise
+/// `{"admitted"}`: false when the session names no safe id, no branch was
+/// recorded, the branch's remote-tracking ref does not resolve, or the ledger
+/// holds no exit-0 row at that tip. A store that cannot be found is
+/// could-not-look, projected `null`, which the module refuses on.
+fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
+    if envelope.event != crate::config_model::Event::PreTool
+        || !envelope.raw_tool.starts_with("mcp__")
+        || !envelope.raw_tool.ends_with("__archive_session")
+    {
+        return facts::Look::IsNot;
+    }
+    let root = hook_authority_root();
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
+        return facts::Look::CouldNotLook;
+    };
+    let dir = dispatch_goal::dir(&git_dir);
+    let session = envelope
+        .input
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let admitted = dispatch_goal::branch(&dir, session)
+        .and_then(|branch| {
+            git::resolve_ref(root, &format!("refs/remotes/origin/{branch}"))
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|tip| dispatch_goal::archive_admitted_in(&dir, session, &tip));
+    facts::Look::Is(serde_json::json!({ "admitted": admitted }))
+}
+
+/// Record a dispatched child's goal Check when `create_session` returns its
+/// session id (CLOUD-3140). Once per session: a later `send_message` reaches
+/// no writer, and an existing goal is never replaced. A failed write records
+/// nothing and the archive gate then refuses, which is the safe side.
+fn record_dispatch_goal(envelope: &hook::Envelope) {
+    if envelope.event != crate::config_model::Event::PostTool || envelope.result.is_null() {
+        return;
+    }
+    let Ok(git_dir) = crate::git::store_git_dir(hook_authority_root()) else {
+        return;
+    };
+    let result = facts::payload_in(&envelope.result).unwrap_or_else(|| envelope.result.clone());
+    let _ = dispatch_goal::record(
+        &dispatch_goal::dir(&git_dir),
+        &envelope.raw_tool,
+        &envelope.input,
+        &result.to_string(),
+    );
+}
+
 /// Whether a session-opening call's `source_revision` names a commit this
 /// clone holds and a remote-tracking ref reaches (CLOUD-2949).
 ///
@@ -29903,6 +30011,7 @@ fn record_post_tool(
     // so it is keyed to a HOST fact rather than to a row a branch could edit.
     record_asked(envelope, harness);
     record_history_reads(envelope);
+    record_dispatch_goal(envelope);
     // CLOUD-1051's, on the same selector and after it. A mint renders a closed
     // template; a recorder may additionally run a declared program and record
     // what it decided, which is what a board write's refinement column IS.

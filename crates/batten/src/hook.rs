@@ -6573,6 +6573,9 @@ pub struct Facts<'a> {
     /// Whether a `create_session`'s `source_revision` is known here and pushed
     /// (CLOUD-2949), already projected. Anything but `Is` projects `null`.
     pub dispatch_revision: &'a crate::facts::Look<serde_json::Value>,
+    /// Whether an `archive_session`'s session has an exit-0 goal-Check receipt
+    /// at its branch tip (CLOUD-3140). Anything but `Is` projects `null`.
+    pub dispatch_archive: &'a crate::facts::Look<serde_json::Value>,
     /// The owner rulings a keyed `save_issue` keeps (CLOUD-2966), already
     /// projected. Anything but `Is` projects `null`.
     pub row_rulings: &'a crate::facts::Look<serde_json::Value>,
@@ -6710,6 +6713,7 @@ impl<'a> Facts<'a> {
             owner_quote: &crate::facts::Look::CouldNotLook,
             dispatch_row: &crate::facts::Look::CouldNotLook,
             dispatch_revision: &crate::facts::Look::CouldNotLook,
+            dispatch_archive: &crate::facts::Look::CouldNotLook,
             row_rulings: &crate::facts::Look::CouldNotLook,
             // Could-not-look, never "no red head": a caller that resolved
             // nothing has not read the branch's record.
@@ -9884,6 +9888,12 @@ fn call_document_wanting(
             // COUNTS AND A BOOLEAN, never a byte of the body (CLOUD-2966).
             crate::facts::Fact::RowRulings => Some(match facts.row_rulings {
                 crate::facts::Look::Is(rulings) => rulings.clone(),
+                crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+                    serde_json::Value::Null
+                }
+            }),
+            crate::facts::Fact::DispatchArchive => Some(match facts.dispatch_archive {
+                crate::facts::Look::Is(archive) => archive.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
                     serde_json::Value::Null
                 }
@@ -15809,6 +15819,7 @@ mod tests {
                 owner_quote: &crate::facts::Look::CouldNotLook,
                 dispatch_row: &crate::facts::Look::CouldNotLook,
                 dispatch_revision: &crate::facts::Look::CouldNotLook,
+                dispatch_archive: &crate::facts::Look::CouldNotLook,
                 row_rulings: &crate::facts::Look::CouldNotLook,
                 red_head: &crate::facts::Look::CouldNotLook,
                 pathspec_status: &crate::facts::Look::CouldNotLook,

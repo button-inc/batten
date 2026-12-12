@@ -1324,6 +1324,12 @@ pub enum SessionCommand {
         /// The sessions to watch; empty watches the unarchived children.
         sessions: Vec<String>,
     },
+    /// Run a child's recorded goal Check at its branch tip and record the
+    /// receipt the archive gate reads (CLOUD-3140).
+    Verify {
+        /// The dispatched session whose goal Check runs.
+        session: String,
+    },
 }
 
 /// Subcommands of `claim`.
@@ -3516,6 +3522,10 @@ fn session_of(matches: &ArgMatches) -> Option<SessionCommand> {
             sessions: matches
                 .get_many::<String>("session")
                 .map_or_default(|values| values.cloned().collect()),
+        }),
+        ("verify", matches) => Some(SessionCommand::Verify {
+            // Required by the surface, so clap refused an argv without it.
+            session: matches.get_one::<String>("session").cloned()?,
         }),
         _ => None,
     }

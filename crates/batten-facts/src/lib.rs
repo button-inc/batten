@@ -19,6 +19,7 @@ pub mod cache;
 pub mod coupling;
 pub mod digest;
 pub mod dispatch;
+pub mod dispatch_goal;
 pub mod durable;
 pub mod error;
 pub mod facts;

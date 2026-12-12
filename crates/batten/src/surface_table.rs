@@ -818,6 +818,21 @@ pub(crate) const SESSION_WATCH_SESSION: FlagDecl = FlagDecl {
     value: ValueDecl::StrMany,
 };
 
+/// `session verify <session>`: the dispatched session whose goal Check runs.
+pub(crate) const SESSION_VERIFY_SESSION: FlagDecl = FlagDecl {
+    id: "session",
+    long: None,
+    short: None,
+    help: "The dispatched session whose recorded goal Check runs at its branch tip",
+    env: EnvDecl::None,
+    global: false,
+    positional: true,
+    required: true,
+    hidden: false,
+    rung: Rung::None,
+    value: ValueDecl::Str,
+};
+
 /// `engine gate --lane`: a workflow whose command lines run the released binary.
 pub(crate) const ENGINE_LANE: FlagDecl = FlagDecl {
     id: "lane",
@@ -5984,6 +5999,19 @@ pub const SURFACE: &[CommandDecl] = &[
         exits: EXITS_VERDICT,
         effect: Effect::Unclassified,
         flags: &[SESSION_WATCH_SERVER, SESSION_WATCH_SESSION],
+    },
+    // CLOUD-3140: the receipt `archive_session` is gated on. `Unclassified`:
+    // it runs the goal Check, a command the dispatcher's brief declared, and
+    // appends to the dispatch ledger. 0 the Check passed at the tip, 2 it
+    // failed or the checkout is not at the tip, 3 no goal was recorded.
+    CommandDecl {
+        path: "session verify",
+        id: "session.verify",
+        about: "Run a child session's recorded goal Check at its branch tip and record the receipt",
+        data_channel: false,
+        exits: EXITS_VERDICT,
+        effect: Effect::Unclassified,
+        flags: &[SESSION_VERIFY_SESSION],
     },
     // CLOUD-3003's shim delivery: a reviewer on a host whose subagent event does
     // not carry its report pipes the JSON document here. `write`, because it

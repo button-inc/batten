@@ -173,6 +173,7 @@ mod detached_call;
 mod dev_profile;
 mod dev_tags;
 mod digest_major_agreement;
+mod dispatch_archive;
 mod dispatch_tier;
 mod dist;
 mod doctor;

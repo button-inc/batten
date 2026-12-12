@@ -841,6 +841,10 @@ pub enum Fact {
     /// could not answer (no repository, or a walk past its commit budget): a
     /// module reads that `null` as unproven and refuses.
     DispatchRevision,
+    /// Whether an `archive_session` call's session has an exit-0 goal-Check
+    /// receipt at the current tip of the branch it was dispatched on
+    /// (CLOUD-3140). `null` on every other call.
+    DispatchArchive,
     /// The owner-ruling markers a `save_issue` with an `id` keeps from the row
     /// as last read (CLOUD-2966): `{recorded, kept, patch}`, counts only, from
     /// the `issue-read` receipt's rulings field and the call's arguments. `null`
@@ -1661,6 +1665,9 @@ pub const DISPATCH_ROW: Class = Class::new(Cost::Read, Surface::Hook);
 /// remote-tracking ref, asked only of a `create_session` naming a revision
 /// (CLOUD-2949). No spawn, no network.
 pub const DISPATCH_REVISION: Class = Class::new(Cost::Read, Surface::Hook);
+/// [`Fact::DispatchArchive`] — two record reads and a ref lookup, asked only
+/// of an `archive_session` (CLOUD-3140). No spawn, no network.
+pub const DISPATCH_ARCHIVE: Class = Class::new(Cost::Read, Surface::Hook);
 /// [`Fact::RowRulings`] — one receipt read, asked only of a keyed `save_issue`
 /// (CLOUD-2966).
 pub const ROW_RULINGS: Class = Class::new(Cost::Read, Surface::Hook);
@@ -1748,6 +1755,7 @@ impl Fact {
         Fact::OwnerQuote,
         Fact::DispatchRow,
         Fact::DispatchRevision,
+        Fact::DispatchArchive,
         Fact::RowRulings,
         Fact::LandLive,
         Fact::InstallPending,
@@ -1812,6 +1820,7 @@ impl Fact {
             Fact::OwnerQuote => "owner-quote",
             Fact::DispatchRow => "dispatch-row",
             Fact::DispatchRevision => "dispatch-revision",
+            Fact::DispatchArchive => "dispatch-archive",
             Fact::RowRulings => "row-rulings",
             Fact::LandLive => "land-live",
             Fact::InstallPending => "install-pending",
@@ -1884,6 +1893,7 @@ impl Fact {
             Fact::OwnerQuote => OWNER_QUOTE,
             Fact::DispatchRow => DISPATCH_ROW,
             Fact::DispatchRevision => DISPATCH_REVISION,
+            Fact::DispatchArchive => DISPATCH_ARCHIVE,
             Fact::RowRulings => ROW_RULINGS,
             Fact::LandLive => LAND_LIVE,
             Fact::InstallPending => INSTALL_PENDING,
@@ -1986,6 +1996,7 @@ impl Fact {
             | Fact::OwnerQuote
             | Fact::DispatchRow
             | Fact::DispatchRevision
+            | Fact::DispatchArchive
             | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
@@ -2171,6 +2182,7 @@ impl Fact {
             | Fact::OwnerQuote
             | Fact::DispatchRow
             | Fact::DispatchRevision
+            | Fact::DispatchArchive
             | Fact::RowRulings
             // CLOUD-2781. Hook-only: whether a lap is live is asked of the call
             // it would refuse, and a tree walk has none.
@@ -2255,6 +2267,7 @@ impl Fact {
             | Fact::OwnerQuote
             | Fact::DispatchRow
             | Fact::DispatchRevision
+            | Fact::DispatchArchive
             | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
@@ -2360,6 +2373,7 @@ impl Fact {
             | Fact::OwnerQuote
             | Fact::DispatchRow
             | Fact::DispatchRevision
+            | Fact::DispatchArchive
             | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
@@ -2790,6 +2804,17 @@ impl Fact {
         })
     }
 
+    /// `Fact::DispatchArchive`'s fragment, out of the same match for the same reason.
+    fn dispatch_archive_schema_fragment() -> serde_json::Value {
+        serde_json::json!({
+            "type": ["object", "null"],
+            "description": "Fact::DispatchArchive (CLOUD-3140). On an `archive_session` call: `admitted`, whether the named session has an exit-0 goal-Check receipt (`batten session verify`) at the current remote-tracking tip of the branch it was dispatched on. False when no goal, branch, tip or receipt is recorded. NULL on every other call.",
+            "properties": { "admitted": { "type": "boolean" } },
+            "required": ["admitted"],
+            "additionalProperties": false
+        })
+    }
+
     /// `Fact::DispatchRevision`'s fragment, out of the same match for the same reason.
     fn dispatch_revision_schema_fragment() -> serde_json::Value {
         serde_json::json!({
@@ -2844,6 +2869,7 @@ impl Fact {
             Fact::OwnerQuote => Self::owner_quote_schema_fragment(),
             Fact::DispatchRow => Self::dispatch_row_schema_fragment(),
             Fact::DispatchRevision => Self::dispatch_revision_schema_fragment(),
+            Fact::DispatchArchive => Self::dispatch_archive_schema_fragment(),
             Fact::RowRulings => Self::row_rulings_schema_fragment(),
             Fact::DispatchBrief => Self::dispatch_brief_schema_fragment(),
             Fact::LandLive => serde_json::json!({
@@ -3030,6 +3056,7 @@ impl Fact {
             | Fact::OwnerQuote
             | Fact::DispatchRow
             | Fact::DispatchRevision
+            | Fact::DispatchArchive
             | Fact::RowRulings
             | Fact::LandLive
             | Fact::InstallPending
@@ -3259,6 +3286,7 @@ impl Fact {
             | Fact::OwnerQuote
             | Fact::DispatchRow
             | Fact::DispatchRevision
+            | Fact::DispatchArchive
             | Fact::RowRulings
             | Fact::RedHead
             | Fact::LandLive
@@ -3537,6 +3565,7 @@ impl Fact {
             | Fact::OwnerQuote
             | Fact::DispatchRow
             | Fact::DispatchRevision
+            | Fact::DispatchArchive
             | Fact::RowRulings
             | Fact::RedHead
             | Fact::LandLive
@@ -3589,6 +3618,7 @@ impl Fact {
             | Fact::OwnerQuote
             | Fact::DispatchRow
             | Fact::DispatchRevision
+            | Fact::DispatchArchive
             | Fact::RowRulings
             | Fact::GitRef
             | Fact::GitRange
