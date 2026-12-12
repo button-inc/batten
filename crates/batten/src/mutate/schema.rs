@@ -3782,7 +3782,6 @@ fn engine_runtime(at: &std::path::Path, name: &std::ffi::OsStr) -> bool {
 /// so one large untracked file cost twice its size at once, and the land's
 /// `mutate cargo` was killed at 13.6 GB of its own, twice, on two heads.
 fn same_bytes(one: &std::path::Path, other: &std::path::Path) -> bool {
-    use std::io::BufRead as _;
     let (Ok(first), Ok(second)) = (std::fs::File::open(one), std::fs::File::open(other)) else {
         return std::fs::File::open(one).is_err() && std::fs::File::open(other).is_err();
     };
@@ -3793,6 +3792,13 @@ fn same_bytes(one: &std::path::Path, other: &std::path::Path) -> bool {
     if !matches!(lengths, (Ok(left), Ok(right)) if left == right) {
         return false;
     }
+    same_stream(first, second)
+}
+
+/// Whether `first` and `second` yield the same bytes, compared a buffer at a
+/// time ([`same_bytes`]): neither is ever held whole.
+fn same_stream(first: impl std::io::Read, second: impl std::io::Read) -> bool {
+    use std::io::BufRead as _;
     let mut left = std::io::BufReader::with_capacity(1 << 16, first);
     let mut right = std::io::BufReader::with_capacity(1 << 16, second);
     loop {
@@ -8670,8 +8676,14 @@ fn content_id(path: &std::path::Path) -> Option<String> {
                 .unwrap_or_else(|| format!("b3:{}", blake3::hash(&bytes).to_hex())),
         );
     }
+    streamed_id(std::fs::File::open(path).ok()?)
+}
+
+/// The `b3:` id of the bytes `read` yields, hashed a buffer at a time
+/// ([`content_id`] past [`WHOLE_READ_BYTES`]).
+fn streamed_id(read: impl std::io::Read) -> Option<String> {
     let mut hasher = blake3::Hasher::new();
-    crate::stream::pump(std::fs::File::open(path).ok()?, &mut [&mut hasher]).ok()?;
+    crate::stream::pump(read, &mut [&mut hasher]).ok()?;
     Some(format!("b3:{}", hasher.finalize().to_hex()))
 }
 
@@ -16540,113 +16552,111 @@ mod tests {
         assert!(work.join(&runtime[1]).is_file());
     }
 
-    /// Where a bounded child of [`the_tree_walks_hold_no_file_whole`] finds
-    /// the trees it walks.
-    const BOUNDED_WALK: &str = "BATTEN_TEST_BOUNDED_WALK";
-
     /// The sweep's walks over the checkout hold no file whole (CLOUD-2253):
-    /// a child whose data segment is capped at 128 MiB syncs, digests and
-    /// names a tree holding a 512 MiB untracked file, and succeeds.
+    /// a mirror's compare ([`same_stream`]), a tree digest's file
+    /// ([`hash_file`]) and a large resource's id ([`streamed_id`]) each read a
+    /// 512 KiB stream no more than [`HELD_BOUND`] bytes at a time, and a read
+    /// that fails never compares equal.
     ///
-    /// Fails by: any walk reading a file whole, which in the capped child
-    /// cannot allocate it; `sync_dir` read the destination and the source
-    /// together, and the land's `mutate cargo` was killed at 13.6 GB of its
-    /// own, twice, the same size on two heads. Under the cap a whole read
-    /// fails rather than aborts, so the old compare read two failures as
-    /// equal and left a stale copy: the destination is one byte short, and
-    /// the case asserts it was replaced. The source is sparse.
+    /// IN PROCESS, OVER A STREAM (CLOUD-2904): the case was a child capped at
+    /// 128 MiB of data walking a 512 MiB sparse file, a second a solo. The
+    /// behaviour is the walker's, so a reader counting the largest buffer it
+    /// is asked to fill proves it without a cap or a file.
+    ///
+    /// Fails by: any walk reading a file whole (`read_to_end` asks for a
+    /// buffer the size of what is left, past the bound); `sync_dir` read the
+    /// destination and the source together, and the land's `mutate cargo` was
+    /// killed at 13.6 GB of its own. Or a failed read compared equal, which
+    /// left a stale copy in place.
     #[test]
     fn the_tree_walks_hold_no_file_whole() {
-        // ONE BODY PER SIDE, NO RETURN BEFORE AN ASSERT: the child run walks
-        // under its cap, and the case's own run plants the trees and spawns it.
-        match std::env::var_os(BOUNDED_WALK) {
-            Some(dir) => bounded_walk(&std::path::PathBuf::from(dir)),
-            None => bounded_walk_from_a_capped_child(),
-        }
-    }
-
-    /// The size of [`the_tree_walks_hold_no_file_whole`]'s large file.
-    const BOUNDED_BIG: u64 = 512 << 20;
-
-    /// The capped child of [`the_tree_walks_hold_no_file_whole`]: sync, digest
-    /// and name the trees under `dir` within its data cap.
-    fn bounded_walk(dir: &std::path::Path) {
-        const BIG: u64 = BOUNDED_BIG;
-        // THE CAP IS UNIX'S: `rustix` is a `cfg(unix)` dependency, so a
-        // Windows build runs the same walks uncapped and still asserts the
-        // stale copy is replaced.
-        #[cfg(unix)]
-        {
-            const LIMIT: u64 = 128 << 20;
-            let cap = rustix::process::Rlimit {
-                current: Some(LIMIT),
-                maximum: Some(LIMIT),
-            };
-            rustix::process::setrlimit(rustix::process::Resource::Data, cap).expect("cap");
-        }
-        let (live, work) = (dir.join("live"), dir.join("work"));
-        sync(&live, &work, &BTreeSet::new()).expect("sync");
-        assert_eq!(
-            std::fs::metadata(work.join("big.bin"))
-                .map(|m| m.len())
-                .ok(),
-            Some(BIG),
-            "the differing copy is replaced"
-        );
-        tree_digest(&live).expect("digest");
-        let ids = resource_ids(&crate::git::WorktreeRoot::at(&live).expect("tree")).expect("ids");
+        let len = 512 << 10;
+        let (left, right) = (Counted::zeros(len), Counted::zeros(len));
+        assert!(same_stream(&left, &right), "equal streams compare equal");
+        assert!(!same_stream(&Counted::zeros(len), &Counted::zeros(len - 1)));
         assert!(
-            ids.get("big.bin").is_some_and(|id| id.starts_with("b3:")),
-            "{ids:?}"
+            !same_stream(&Counted::failing(), &Counted::failing()),
+            "two failed reads are not the same bytes"
         );
-    }
-
-    /// The case's own run of [`the_tree_walks_hold_no_file_whole`]: plant a
-    /// sparse large file and a stale copy, and spawn the capped child.
-    fn bounded_walk_from_a_capped_child() {
-        const BIG: u64 = BOUNDED_BIG;
-        let dir = crate::scratch::scratch("schema-bounded-walk");
-        let (live, work) = (dir.join("live"), dir.join("work"));
-        for (tree, len) in [(&live, BIG), (&work, BIG - 1)] {
-            std::fs::create_dir_all(tree).unwrap();
-            std::fs::write(tree.join("a.txt"), "a\n").unwrap();
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(tree.join("big.bin"))
-                .unwrap()
-                .set_len(len)
-                .unwrap();
-        }
-        crate::gitwrite::init_on_main(&live).expect("a repository");
-        crate::gitwrite::commit_paths(&live, &[String::from("a.txt")], "base").expect("commit");
-        // The child is this test binary run again, through the sweep's own
-        // spawner for a test binary (`Program::Test`): no spawn of the case's
-        // own, and its data limit is capped inside it, above.
-        let image = std::env::current_exe()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        let child = crate::mutate::spawn(
-            &dir,
-            crate::mutate::Program::Test(&image),
-            &[
-                "--exact",
-                "mutate::schema::tests::the_tree_walks_hold_no_file_whole",
-                "--nocapture",
-            ]
-            .map(ToOwned::to_owned),
-            &[(BOUNDED_WALK.to_owned(), dir.to_string_lossy().into_owned())],
-            crate::mutate::runner_bound(),
+        let mut hasher = blake3::Hasher::new();
+        let digested = Counted::zeros(len);
+        hash_file(
+            &mut hasher,
+            b"big.bin",
+            Ok(&digested),
+            std::path::Path::new("big.bin"),
         )
-        .expect("run the capped child");
-        assert!(child.passed(), "{}", child.output);
-        assert!(
-            child.stdout.contains("1 passed"),
-            "the child ran the case: {}",
-            child.stdout
-        );
+        .expect("digest");
+        let named = Counted::zeros(len);
+        assert!(streamed_id(&named).is_some_and(|id| id.starts_with("b3:")));
+        for (walk, stream) in [
+            ("compare", &left),
+            ("compare", &right),
+            ("digest", &digested),
+            ("name", &named),
+        ] {
+            assert_eq!(stream.served(), len, "{walk} read the whole stream");
+            assert!(
+                stream.peak() <= HELD_BOUND,
+                "{walk} held {} bytes at once",
+                stream.peak()
+            );
+        }
+    }
+
+    /// The most bytes [`the_tree_walks_hold_no_file_whole`] lets a walk ask
+    /// for in one read.
+    const HELD_BOUND: usize = 64 << 10;
+
+    /// A stream of zeros, or one whose first read fails, that counts what it
+    /// serves and the largest buffer it is asked to fill.
+    struct Counted {
+        left: std::cell::Cell<usize>,
+        served: std::cell::Cell<usize>,
+        peak: std::cell::Cell<usize>,
+        fails: bool,
+    }
+
+    impl Counted {
+        fn zeros(len: usize) -> Self {
+            Self {
+                left: std::cell::Cell::new(len),
+                served: std::cell::Cell::new(0),
+                peak: std::cell::Cell::new(0),
+                fails: false,
+            }
+        }
+
+        fn failing() -> Self {
+            Self {
+                fails: true,
+                ..Self::zeros(0)
+            }
+        }
+
+        fn served(&self) -> usize {
+            self.served.get()
+        }
+
+        fn peak(&self) -> usize {
+            self.peak.get()
+        }
+    }
+
+    impl std::io::Read for &Counted {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.fails {
+                return Err(std::io::Error::other("unreadable"));
+            }
+            self.peak.set(self.peak.get().max(buf.len()));
+            let take = buf.len().min(self.left.get());
+            if let Some(head) = buf.get_mut(..take) {
+                head.fill(0);
+            }
+            self.left.set(self.left.get() - take);
+            self.served.set(self.served.get() + take);
+            Ok(take)
+        }
     }
 
     /// A hand-back's killer is read off cargo-mutants' log, coloured nextest
