@@ -12,20 +12,14 @@
 //! The retired body got each of those from a spawn per commit; the engine gets
 //! them in process, and a wrong one here is a claim clause deciding over nothing.
 //!
-//! # The retired body, clause by clause
+//! # Where each of the retired body's clauses is judged
 //!
-//! * `for sha in $(git rev-list --no-merges BASE..HEAD)` — the range walk:
-//!   `every_commit_in_the_range_is_judged_and_only_the_unclaimed_one_is_named`.
-//! * `claim keys --log "<%B>"` non-empty — a claim:
-//!   `a_refs_trailer_is_a_claim_and_a_bare_subject_is_not`.
-//! * the release exemption, version and changelog files only:
-//!   `a_version_and_changelog_commit_owes_no_claim`.
-//! * the bot exemption, `%ae` ending in the App noreply AND manifests only:
-//!   `an_update_bot_bump_owes_no_claim_and_a_person_touching_the_same_paths_does`.
-//! * `::error::Commit <sha8> claims no CLOUD-<n> issue: '<subject>'` — the finding,
-//!   now `<sha8> claim`, a pointer: `the_finding_is_a_pointer_and_never_the_subject`.
-//! * a config declaring no `[commit.claims]` judges subjects only, exactly as every
-//!   consumer before this did: `a_consumer_declaring_no_claims_table_is_not_asked`.
+//! The PREDICATE behind each clause is `commit.rs`'s unit cases' (release, bot,
+//! claim, pointer); this tier keeps the GATHERING, in one case
+//! (`every_commit_in_the_range_is_judged_and_only_the_unclaimed_one_is_named`):
+//! the range walk, a `Refs` trailer read as a claim, the author address and
+//! paths off git (its bot commit), and the pointer-only finding. Plus the
+//! config seam: `a_consumer_declaring_no_claims_table_is_not_asked`.
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -126,83 +120,26 @@ fn every_commit_in_the_range_is_judged_and_only_the_unclaimed_one_is_named() {
     let (mut dir, base) = fixture("claims-range", true);
     let claimed = dir.commit("src/a.rs", "feat: a\n\nRefs: CLOUD-1", None);
     let unclaimed = dir.commit("src/b.rs", "fix: b", None);
+    // THE AUTHOR AND THE PATHS COME OFF GIT: the bot row exempts this commit
+    // only when its AUTHOR address (not the fixture's committer) and its paths
+    // are both read, so a gatherer that dropped either names it.
+    let bot = dir.commit("mise.toml", "ci: bump a tool", Some(BOT));
     let (code, out) = check(&dir, &base);
     assert_eq!(code, Some(2), "{out}");
+    // Exactly one line, a pointer: never the subject (`fix: b`).
     assert_eq!(
         out,
         format!("commit name missing {} claim\n", short(&unclaimed)),
         "{out}"
     );
-    assert!(!out.contains(short(&claimed)), "{out}");
-}
-
-#[test]
-fn a_refs_trailer_is_a_claim_and_a_bare_subject_is_not() {
-    let (mut dir, base) = fixture("claims-trailer", true);
-    dir.commit("src/a.rs", "feat: a\n\nRefs: CLOUD-7", None);
-    let (code, out) = check(&dir, &base);
-    assert_eq!(code, Some(0), "a Refs trailer claims its row: {out}");
-
-    // The subject naming the key is a MENTION, and claiming is stricter than
-    // mentioning (CLOUD-338/CLOUD-378): only the message's claim grammar counts.
-    let (mut dir, base) = fixture("claims-subject-only", true);
-    let mention = dir.commit("src/a.rs", "feat: a", None);
-    let (code, out) = check(&dir, &base);
-    assert_eq!(code, Some(2), "{out}");
-    assert!(out.contains(short(&mention)), "{out}");
-}
-
-#[test]
-fn a_version_and_changelog_commit_owes_no_claim() {
-    let (mut dir, base) = fixture("claims-release", true);
-    dir.stage("CHANGELOG.md", "## 1.0.0\n");
-    dir.commit("Cargo.toml", "chore: release v1.0.0", None);
-    let (code, out) = check(&dir, &base);
-    assert_eq!(
-        code,
-        Some(0),
-        "a release commit is exempt by its file set: {out}"
+    assert!(
+        !out.contains(short(&claimed)),
+        "a Refs trailer claims: {out}"
     );
-
-    // And the exemption is the FILE SET, never the wording: the same subject over
-    // code is judged like any other commit.
-    let borrowed = dir.commit("src/c.rs", "chore: release v1.0.1", None);
-    let (code, out) = check(&dir, &base);
-    assert_eq!(code, Some(2), "{out}");
-    assert!(out.contains(short(&borrowed)), "{out}");
-}
-
-#[test]
-fn an_update_bot_bump_owes_no_claim_and_a_person_touching_the_same_paths_does() {
-    let (mut dir, base) = fixture("claims-bot", true);
-    dir.commit("mise.toml", "ci: bump a tool", Some(BOT));
-    let (code, out) = check(&dir, &base);
-    assert_eq!(code, Some(0), "the App's manifest bump is exempt: {out}");
-
-    let person = dir.commit(
-        ".github/workflows/ci.yml",
-        "ci: a workflow change",
-        Some("Someone <someone@example.com>"),
+    assert!(
+        !out.contains(short(&bot)),
+        "the App's bump is exempt: {out}"
     );
-    let (code, out) = check(&dir, &base);
-    assert_eq!(
-        code,
-        Some(2),
-        "a workflow-only diff is ordinary work: {out}"
-    );
-    assert_eq!(
-        out,
-        format!("commit name missing {} claim\n", short(&person)),
-        "{out}"
-    );
-}
-
-#[test]
-fn the_finding_is_a_pointer_and_never_the_subject() {
-    let (mut dir, base) = fixture("claims-pointer", true);
-    dir.commit("src/a.rs", "fix: SECRETLEAK in the subject", None);
-    let (_, out) = check(&dir, &base);
-    assert!(!out.contains("SECRETLEAK"), "{out}");
 }
 
 #[test]

@@ -865,10 +865,10 @@ pub struct Artifact {
 /// before CLOUD-1975. `live` is the hashes the current build graph still reads
 /// ([`live_units`]): a generation it reads is not superseded (CLOUD-2789).
 #[must_use]
-pub fn plan_superseded(
+pub fn plan_superseded<S: std::hash::BuildHasher>(
     artifacts: &[Artifact],
     identities: &BTreeMap<String, String>,
-    live: &std::collections::HashSet<String>,
+    live: &std::collections::HashSet<String, S>,
     keep: usize,
 ) -> Vec<String> {
     superseded_groups(artifacts, identities, keep)
@@ -886,8 +886,9 @@ fn superseded_groups(
     identities: &BTreeMap<String, String>,
     keep: usize,
 ) -> BTreeMap<(String, String, String), Vec<String>> {
-    let mut by_key: BTreeMap<(String, String, String), Vec<(std::time::SystemTime, &str)>> =
-        BTreeMap::new();
+    /// A group's copies: each name with the mtime that orders it.
+    type Copies<'a> = Vec<(std::time::SystemTime, &'a str)>;
+    let mut by_key: BTreeMap<(String, String, String), Copies<'_>> = BTreeMap::new();
     for artifact in artifacts {
         let name = artifact.name.as_str();
         let Some((stem, kind)) = artifact_key(name) else {
@@ -1660,7 +1661,7 @@ mod tests {
         let mut stems: Vec<String> = plan_superseded(
             &scan_deps(&deps),
             &BTreeMap::new(),
-            &std::collections::HashSet::new(),
+            &std::collections::HashSet::<String>::new(),
             1,
         )
         .into_iter()
