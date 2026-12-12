@@ -5629,6 +5629,8 @@ pub(crate) fn tree_value(
     // each, for the reason `Resolved`'s own doc states: the projection is pure,
     // the reads are the caller's, and the model keeps growing families.
     resolved: &Resolved<'_>,
+    // The tree keys the module reads (CLOUD-2904): only those facts project.
+    reads: &crate::policy::Reads,
 ) -> (serde_json::Value, Vec<(String, NotAcquired)>) {
     // Every per-path family, projected once (CLOUD-1167 split this out). The
     // extraction is not tidiness: `tree_document` reached clippy's line ceiling
@@ -5652,7 +5654,9 @@ pub(crate) fn tree_value(
     // fact — which is the pair of failures that let `input.tree.tracked` be
     // documented and never built.
     let mut tree = serde_json::Map::new();
-    for fact in crate::facts::Fact::ALL {
+    // ONLY THE KEYS THE MODULE READS (CLOUD-2904), its recorded `reads`; an
+    // `Opaque` read set projects every fact the surface resolves.
+    for fact in &tree_facts(reads) {
         // Only what this surface CAN resolve, and `resolvable_on` is the
         // predicate rather than an equality — which is the axis as
         // `facts::Surface` documents it: `Hook` is the NARROWEST surface a fact
@@ -5707,6 +5711,21 @@ pub(crate) fn tree_value(
     (document, projected.causes)
 }
 
+/// The facts a tree document projects for a module reading `reads`, in the
+/// model's order (CLOUD-2904): every one when the read set is `Opaque`.
+fn tree_facts(reads: &crate::policy::Reads) -> Vec<crate::facts::Fact> {
+    crate::facts::Fact::ALL
+        .iter()
+        .copied()
+        .filter(|fact| match reads {
+            crate::policy::Reads::Opaque => true,
+            crate::policy::Reads::Known(keys) => {
+                fact.tree_key().is_some_and(|key| keys.contains(key))
+            }
+        })
+        .collect()
+}
+
 /// [`tree_value`], serialised: the text a caller that keys or records the
 /// input needs.
 pub(crate) fn tree_document(
@@ -5715,7 +5734,14 @@ pub(crate) fn tree_document(
     tracked: &[String],
     resolved: &Resolved<'_>,
 ) -> (String, Vec<(String, NotAcquired)>) {
-    let (document, causes) = tree_value(cache, declared, tracked, resolved);
+    // EVERY FACT: a caller keying or recording the input names no reader.
+    let (document, causes) = tree_value(
+        cache,
+        declared,
+        tracked,
+        resolved,
+        &crate::policy::Reads::Opaque,
+    );
     // `to_string` on a value this function built cannot fail, and the fallback is
     // an input the evaluator will reject rather than a silent empty tree — which
     // the caller reads as could-not-look, the honest answer if it ever happened.
@@ -5992,6 +6018,7 @@ fn policy_rule(
         },
         tracked,
         &resolved,
+        &bundle.tree_reads(),
     );
     if inputs.half == Some(Half::Tree) {
         null_live_keys_in(&mut input);
