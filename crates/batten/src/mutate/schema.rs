@@ -16556,6 +16556,20 @@ mod tests {
             std::path::Path::new("big.bin"),
         )
         .expect("digest");
+        // A MISSING FILE IS MARKED, AN UNREADABLE ONE REFUSED: neither reads as
+        // an empty file's bytes.
+        let digest_of = |read: std::io::Result<&Counted>| {
+            let mut hasher = blake3::Hasher::new();
+            hash_file(&mut hasher, b"f", read, std::path::Path::new("f"))
+                .map(|()| hasher.finalize())
+        };
+        let empty = Counted::zeros(0);
+        let missing = digest_of(Err(std::io::ErrorKind::NotFound.into())).expect("missing");
+        assert_ne!(missing, digest_of(Ok(&empty)).expect("empty"));
+        assert!(
+            digest_of(Err(std::io::ErrorKind::PermissionDenied.into())).is_err(),
+            "an unreadable file is refused, not hashed"
+        );
         let named = Counted::zeros(len);
         assert!(streamed_id(&named).is_some_and(|id| id.starts_with("b3:")));
         for (walk, stream) in [
