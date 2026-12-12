@@ -2721,18 +2721,31 @@ pub fn verify(
     published.extend(crate::lap_tree::stage_env(root, branch));
     // UNDER THE LAP'S BOUNDARY (plan G3): inside a lap cgroup the gate's group
     // is owned whatever mise's marker says, so the race's cancel has a group.
-    let classified = crate::exec::classify_bounded(
-        &started,
-        command,
-        environment,
-        &VERIFY_SETTINGS,
-        &published,
-        boundary,
-    )
-    .map(|(code, found, handles)| {
-        log = handles;
-        (code, found)
-    });
+    // A LAP RUN IN PROCESS RUNS ITS OWN ENGINE'S GRAPH IN PROCESS (CLOUD-2904):
+    // the gate's argv names this engine's `step graph run`, so no second engine
+    // starts. A spawned lap, and any other gate, spawns as before.
+    let in_process = crate::lap_env::current()
+        .is_some()
+        .then(|| graph_groups(command))
+        .flatten();
+    let classified = match in_process {
+        Some(groups) => graph_in_process(&started, &groups, &published).map(|(code, bytes)| {
+            let found = crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
+            (code, found)
+        }),
+        None => crate::exec::classify_bounded(
+            &started,
+            command,
+            environment,
+            &VERIFY_SETTINGS,
+            &published,
+            boundary,
+        )
+        .map(|(code, found, handles)| {
+            log = handles;
+            (code, found)
+        }),
+    };
     let verified = match classified {
         Ok(ran) => gate_said(head, ran, environment, crate::low_water::read()),
         Err(problem) => return Err(problem.context("land: run the configured verify command")),
@@ -2765,6 +2778,44 @@ pub fn verify(
 /// a restated default is a field whose deletion changes nothing (CLOUD-2509);
 /// the assertion below pins it at compile time, so a default flipped for
 /// another caller cannot stream a gate log into the lap.
+/// The groups of a gate argv that is this engine's `step graph run <groups>`,
+/// or `None` for any other argv, or one carrying a flag.
+fn graph_groups(command: &[String]) -> Option<Vec<String>> {
+    let [engine, step, graph, run, groups @ ..] = command else {
+        return None;
+    };
+    let named = Path::new(engine)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str);
+    (named == Some("batten")
+        && (step, graph, run) == (&"step".to_owned(), &"graph".to_owned(), &"run".to_owned())
+        && !groups.is_empty()
+        && groups.iter().all(|group| !group.starts_with('-')))
+    .then(|| groups.to_vec())
+}
+
+/// `step graph run <groups>` in this process, in `root`, with `published` as
+/// its published variables (CLOUD-2904): the gate a spawned lap starts. Its
+/// lines go to this process's stderr, as a spawned gate's echo did, and are
+/// returned for the output patterns. The working directory is put back.
+fn graph_in_process(
+    root: &Path,
+    groups: &[String],
+    published: &[(String, String)],
+) -> Result<(i32, Vec<u8>)> {
+    let here = std::env::current_dir().context("land: no working directory")?;
+    crate::exec::publish(published.to_vec());
+    std::env::set_current_dir(root)
+        .with_context(|| format!("land: {} will not enter", root.display()))?;
+    let mut lines = Vec::new();
+    let ran = crate::step::run_graph(groups, None, &mut lines);
+    std::env::set_current_dir(&here)
+        .with_context(|| format!("land: {} will not re-enter", here.display()))?;
+    crate::exec::publish(Vec::new());
+    std::io::Write::write_all(&mut std::io::stderr(), &lines).context("land: echo the gate")?;
+    Ok((ran?.code(), lines))
+}
+
 const VERIFY_SETTINGS: crate::config_model::ExecConfig = crate::config_model::ExecConfig {
     manage_process_group: true,
     // EACH STAGE'S RESULT AS IT LANDS (#1276): the log stays stored and named
@@ -3031,20 +3082,29 @@ pub fn verify_raced(
     // process under a fixture sent its trunk reads to the network. `None` in
     // production, where `in_scope` runs the arm unchanged.
     let forge = crate::rest::scope();
+    // THE LAP'S SCOPED SETTINGS REACH THE GATE'S THREAD THE SAME WAY
+    // (CLOUD-2904): an in-process lap's gate reads them there.
+    let lap = crate::lap_env::current();
     let raced = std::thread::scope(|scope| {
         let gate = tx.clone();
         let gate_forge = forge.clone();
         drop(scope.spawn(move || {
             crate::rest::in_scope(gate_forge, || {
-                let answer = verify(
-                    root,
-                    branch,
-                    command,
-                    published,
-                    environment,
-                    boundary,
-                    ceiling,
-                );
+                let run = || {
+                    verify(
+                        root,
+                        branch,
+                        command,
+                        published,
+                        environment,
+                        boundary,
+                        ceiling,
+                    )
+                };
+                let answer = match lap {
+                    Some(env) => crate::lap_env::with_env(env, run),
+                    None => run(),
+                };
                 // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
                 // as an arm fired answers only if it got there first. Set before the
                 // send, so the arms' next flag read ends them.
