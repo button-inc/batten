@@ -15,8 +15,9 @@ These load when you touch Rust; they do not need to be in context otherwise.
   condition asserts its own premise before its conclusion; `tests/primitives.rs`'s
   `every_permission_drop_asserts_its_own_premise` is the gate (CLOUD-249).
   An integration case calls the library's public interface IN-PROCESS over a
-  fixture tree. Spawn the compiled binary (`crates/batten/tests/it/cli.rs`) only
-  where the subject is the process boundary itself — argv parsing, exit codes,
+  fixture tree. Spawn the compiled binary only at the process boundary, one case
+  per boundary behaviour (`crates/batten/tests/it/cli.rs`): where the subject is
+  the process boundary itself — argv parsing, exit codes,
   signal handling, stdout framing — and mark that call `// PROCESS-BOUNDARY:
 <reason>`; any other spawn is a defect `binary_spawn_ratchet` counts and
   ratchets down (CLOUD-2904).
