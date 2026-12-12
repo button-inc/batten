@@ -419,9 +419,27 @@ impl Lock {
     ///
     /// A [`UsageError`] for a file with no `tag` line or a line of neither shape.
     pub fn parse(text: &str) -> Result<Self> {
+        Self::from_lines(text.lines().map(|line| Ok(line.to_owned())))
+    }
+
+    /// Read the `install.lock` under `root` as a stream of lines.
+    ///
+    /// # Errors
+    ///
+    /// A file that will not open or read, or one [`Lock::parse`] refuses.
+    pub fn read(root: &Path) -> Result<Self> {
+        use std::io::BufRead as _;
+        let file = std::fs::File::open(root.join(LOCK_FILE))?;
+        Self::from_lines(std::io::BufReader::new(file).lines())
+    }
+
+    /// [`Lock::parse`] over a stream of lines.
+    fn from_lines(lines: impl Iterator<Item = std::io::Result<String>>) -> Result<Self> {
         let mut tag = None;
         let mut sums = Vec::new();
-        for line in text.lines().map(str::trim) {
+        for line in lines {
+            let line = line?;
+            let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
@@ -502,6 +520,43 @@ impl Lock {
 /// it, and keeps it only if it answered. The script used to guess from a
 /// `/lib/ld-musl-*` loader, which handed a gnu binary to every host with no libc
 /// or too old a glibc.
+/// `batten release render` (CLOUD-2904): `install.sh` re-rendered from the
+/// committed `install.lock`, offline, by this engine's generator; its path is
+/// printed. Exit 0, or 3 when the lock will not read or parse or the file will
+/// not write.
+///
+/// The regenerate command a replay runs: `install.sh` is never merged, so a
+/// replay conflicting on it renders it from the merged lock with the replayed
+/// generator (`[land.generated]`), and the replay commits it only when a byte
+/// differs.
+///
+/// # Errors
+///
+/// Only a failed write to `out` or `err`.
+pub fn run_render(
+    here: &Path,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> Result<crate::ExitCode> {
+    let written = crate::git::worktree_root(here).and_then(|root| {
+        let lock = Lock::read(&root)?;
+        let script = render_bootstrap(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_REPOSITORY"), &lock);
+        let path = root.join(BOOTSTRAP_FILE);
+        batten_facts::durable::replace(&path, &script)?;
+        batten_facts::durable::make_executable(&path)?;
+        Ok(())
+    });
+    if let Err(why) = written {
+        writeln!(err, "batten: release render: {why:#}")?;
+        return Ok(crate::ExitCode::Internal);
+    }
+    writeln!(out, "{BOOTSTRAP_FILE}")?;
+    Ok(crate::ExitCode::Success)
+}
+
+/// The script generated beside its lock.
+pub const BOOTSTRAP_FILE: &str = "install.sh";
+
 #[must_use]
 pub fn render_bootstrap(name: &str, repository: &str, lock: &Lock) -> String {
     let asset = bootstrap_asset(name);
