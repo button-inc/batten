@@ -2424,6 +2424,14 @@ const CENSUS: &[Verb] = &[
         stdin: Stdin::Nothing,
         disposition: Disposition::PointerOnly,
     },
+    // CLOUD-2904: the output is one nextest filterset over module names —
+    // `all()` against its own HEAD — never file content.
+    Verb {
+        path: "test select",
+        args: &["--base", "HEAD"],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
     // CLOUD-2690: with nothing on stdin there is no event, so the verb names
     // the fault and dispatches nothing; a dispatched event's output is the
     // exit-code adapter's own pointer.

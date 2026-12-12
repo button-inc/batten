@@ -865,6 +865,8 @@ normal\:"The default"
 verbose\:"Explain what is being checked"
 debug\:"Add resolution detail"
 trace\:"Add everything"))' \
+'-J[Emit byte-stable JSON instead of pointer lines]' \
+'--json[Emit byte-stable JSON instead of pointer lines]' \
 '--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
 '*--silent[Say nothing but a verdict or a usage error]' \
 '*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
@@ -10420,6 +10422,38 @@ trace\:"Add everything"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(select)
+_arguments "${_arguments_options[@]}" : \
+'--base=[The revision this checkout is diffed against]:base:_default' \
+'--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
+standard\:"The default\: a finding is a violation"
+strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
+'--config-from=[Read the committed config from a git ref (e.g. origin/<trunk>) instead of the working tree]:config_from:_default' \
+'--config-in=[Read the committed config from this directory instead of the directory being judged]:config_in:_default' \
+'--log-level=[Set the verbosity rung by name]: :((silent\:"Say nothing but a verdict or a usage error"
+quiet\:"Suppress ordinary progress; keep warnings"
+normal\:"The default"
+verbose\:"Explain what is being checked"
+debug\:"Add resolution detail"
+trace\:"Add everything"))' \
+'-J[Emit byte-stable JSON instead of pointer lines]' \
+'--json[Emit byte-stable JSON instead of pointer lines]' \
+'--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
+'*--silent[Say nothing but a verdict or a usage error]' \
+'*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*--quiet[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*-v[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--verbose[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--debug[Add resolution detail]' \
+'*--trace[Add everything]' \
+'--no-color[Never colour stderr, whatever it is attached to]' \
+'--no-input[Never prompt; treat the run as unattended]' \
+'-y[Confirm a destructive operation that would otherwise refuse]' \
+'--yes[Confirm a destructive operation that would otherwise refuse]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_batten__subcmd__test__subcmd__help_commands" \
@@ -10433,6 +10467,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:batten-test-help-command-$line[1]:"
         case $line[1] in
             (replay)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(select)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -12293,6 +12331,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:batten-help-test-command-$line[1]:"
         case $line[1] in
             (replay)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(select)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -15057,6 +15099,7 @@ _batten__subcmd__help__subcmd__task__subcmd__wake_commands() {
 _batten__subcmd__help__subcmd__test_commands() {
     local commands; commands=(
 'replay:Run each modified test'\''s base form against HEAD; a changed expectation is admitted only by a recorded answer' \
+'select:Print the nextest filter of every case the diff against a base can affect; unmappable selects all()' \
     )
     _describe -t commands 'batten help test commands' commands "$@"
 }
@@ -15064,6 +15107,11 @@ _batten__subcmd__help__subcmd__test_commands() {
 _batten__subcmd__help__subcmd__test__subcmd__replay_commands() {
     local commands; commands=()
     _describe -t commands 'batten help test replay commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__help__subcmd__test__subcmd__select_commands] )) ||
+_batten__subcmd__help__subcmd__test__subcmd__select_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten help test select commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__help__subcmd__verdict_commands] )) ||
 _batten__subcmd__help__subcmd__verdict_commands() {
@@ -17438,6 +17486,7 @@ _batten__subcmd__task__subcmd__wake_commands() {
 _batten__subcmd__test_commands() {
     local commands; commands=(
 'replay:Run each modified test'\''s base form against HEAD; a changed expectation is admitted only by a recorded answer' \
+'select:Print the nextest filter of every case the diff against a base can affect; unmappable selects all()' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'batten test commands' commands "$@"
@@ -17446,6 +17495,7 @@ _batten__subcmd__test_commands() {
 _batten__subcmd__test__subcmd__help_commands() {
     local commands; commands=(
 'replay:Run each modified test'\''s base form against HEAD; a changed expectation is admitted only by a recorded answer' \
+'select:Print the nextest filter of every case the diff against a base can affect; unmappable selects all()' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'batten test help commands' commands "$@"
@@ -17460,10 +17510,20 @@ _batten__subcmd__test__subcmd__help__subcmd__replay_commands() {
     local commands; commands=()
     _describe -t commands 'batten test help replay commands' commands "$@"
 }
+(( $+functions[_batten__subcmd__test__subcmd__help__subcmd__select_commands] )) ||
+_batten__subcmd__test__subcmd__help__subcmd__select_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten test help select commands' commands "$@"
+}
 (( $+functions[_batten__subcmd__test__subcmd__replay_commands] )) ||
 _batten__subcmd__test__subcmd__replay_commands() {
     local commands; commands=()
     _describe -t commands 'batten test replay commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__test__subcmd__select_commands] )) ||
+_batten__subcmd__test__subcmd__select_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten test select commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__verdict_commands] )) ||
 _batten__subcmd__verdict_commands() {

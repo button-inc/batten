@@ -884,6 +884,14 @@ expression: stdout_of(&output)
               "takes_value": true,
               "positional": false,
               "help": "The revision this checkout is diffed against"
+            },
+            {
+              "name": "json",
+              "short": "J",
+              "long": "json",
+              "takes_value": false,
+              "positional": false,
+              "help": "Emit byte-stable JSON instead of pointer lines"
             }
           ],
           "subcommands": []
@@ -5839,6 +5847,32 @@ expression: stdout_of(&output)
             }
           ],
           "subcommands": []
+        },
+        {
+          "path": "test select",
+          "id": "test.select",
+          "about": "Print the nextest filter of every case the diff against a base can affect; unmappable selects all()",
+          "effect": "read",
+          "data_channel": true,
+          "flags": [
+            {
+              "name": "base",
+              "short": null,
+              "long": "base",
+              "takes_value": true,
+              "positional": false,
+              "help": "The revision this checkout is diffed against"
+            },
+            {
+              "name": "json",
+              "short": "J",
+              "long": "json",
+              "takes_value": false,
+              "positional": false,
+              "help": "Emit byte-stable JSON instead of pointer lines"
+            }
+          ],
+          "subcommands": []
         }
       ]
     },
@@ -6373,6 +6407,10 @@ expression: stdout_of(&output)
     {
       "id": "task.wake",
       "path": "task wake"
+    },
+    {
+      "id": "test.select",
+      "path": "test select"
     },
     {
       "id": "verdict",
