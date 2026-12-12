@@ -8567,7 +8567,8 @@ mod tests {
     /// Fails by: the index listing admitting a symlink or a gitlink the walk
     /// skips, or dropping a dotfile the walk keeps, so a lap's rules judge
     /// another file set than the checkout's.
-    #[cfg(unix)]
+    /// The index and the walk exist everywhere, so the case does; only the
+    /// symlink arm of the fixture is unix-only.
     #[test]
     fn a_committed_index_lists_what_the_walk_selects() {
         let root = crate::scratch::scratch("git-index-files");
@@ -8577,10 +8578,14 @@ mod tests {
         fs::write(root.join(".github/ci.yml"), "x").expect("dotfile");
         fs::write(root.join("kept.txt"), "x").expect("a file");
         fs::write(root.join("noise.log"), "x").expect("an ignored file");
-        std::os::unix::fs::symlink("kept.txt", root.join("link.txt")).expect("symlink");
-        let paths: Vec<String> = [".gitignore", ".github/ci.yml", "kept.txt", "link.txt"]
+        let mut paths: Vec<String> = [".gitignore", ".github/ci.yml", "kept.txt"]
             .map(String::from)
             .to_vec();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("kept.txt", root.join("link.txt")).expect("symlink");
+            paths.push(String::from("link.txt"));
+        }
         crate::gitwrite::commit_paths(&root, &paths, "fixture").expect("commit");
         assert_eq!(
             index_files(&root).expect("the index"),
