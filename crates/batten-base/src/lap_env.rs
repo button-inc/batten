@@ -50,6 +50,10 @@ pub struct LapEnv {
 impl LapEnv {
     /// The setting `name` holds, or `None` for a name that is not one of the
     /// lap's.
+    #[expect(
+        clippy::option_option,
+        reason = "the outer `None` is a name that is not one of the lap's; the inner, a setting left unset"
+    )]
     fn get(&self, name: &str) -> Option<Option<&str>> {
         let held = match name {
             VERIFY => &self.verify,
