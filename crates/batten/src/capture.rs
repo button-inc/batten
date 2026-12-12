@@ -1191,7 +1191,7 @@ impl Spool {
         let data = std::fs::File::create(&data_path) // stream: watermark-committed spool
             .with_context(|| format!("open the spool {}", data_path.display()))?;
         let watermark_path = dir.join(format!("{handle}.watermark"));
-        crate::durable::replace(&watermark_path, "0\n")
+        crate::durable::replace_as(&watermark_path, "0\n", crate::durable::Persist::Atomic)
             .with_context(|| format!("open the watermark {}", watermark_path.display()))?;
         Ok(Spool {
             data,
@@ -1218,8 +1218,15 @@ impl Spool {
         self.written += bytes.len() as u64;
         // Unconditional: the rename is the atomicity, and a skipped publish has
         // no later one to carry it when the command goes quiet (CLOUD-2237).
-        crate::durable::replace(&self.watermark_path, format!("{}\n", self.written))
-            .with_context(|| format!("publish the watermark {}", self.watermark_path.display()))
+        // UNSYNCED (CLOUD-3126): the watermark only says how far a live reader
+        // may read, and the seal removes it; a power loss loses a progress view,
+        // never a record. Synced, it was two fsyncs per chunk of every command.
+        crate::durable::replace_as(
+            &self.watermark_path,
+            format!("{}\n", self.written),
+            crate::durable::Persist::Atomic,
+        )
+        .with_context(|| format!("publish the watermark {}", self.watermark_path.display()))
     }
 }
 
