@@ -3466,9 +3466,27 @@ pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     let root = tree.path();
     enable_shared_store();
     let resources = schema::resource_ids(tree)?;
+    seed_passes_in(&step_states(root), &resources, &|env: &str| {
+        held_census(root, &resources, env)
+    })
+}
+
+/// [`seed_passes`] over the run states `states` and the tree's content ids
+/// `resources`, each state's held cases judged by `census` under the run's
+/// environment. THE CHECKOUT AS DATA (CLOUD-2904): what is keyed is decided
+/// over the states and the store, however they were found.
+///
+/// # Errors
+///
+/// The store cannot be read or a pass cannot be written.
+pub fn seed_passes_in(
+    states: &[PathBuf],
+    resources: &std::collections::BTreeMap<String, String>,
+    census: &dyn Fn(&str) -> Result<(HeldCases, Census)>,
+) -> Result<usize> {
     let mut keyed = 0;
-    for state in step_states(root) {
-        keyed += seed_step_passes(root, &state, &resources)?;
+    for state in states {
+        keyed += seed_step_passes(state, resources, census)?;
     }
     Ok(keyed)
 }
@@ -3480,9 +3498,9 @@ pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
 ///
 /// The store cannot be read or a pass cannot be written.
 fn seed_step_passes(
-    root: &Path,
     state: &Path,
     resources: &std::collections::BTreeMap<String, String>,
+    census: &dyn Fn(&str) -> Result<(HeldCases, Census)>,
 ) -> Result<usize> {
     use std::io::Write as _;
     // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no
@@ -3497,7 +3515,7 @@ fn seed_step_passes(
         return Ok(0);
     };
     let tree = schema::tree_ids_digest(resources);
-    let (held, census) = held_census(root, resources, env.trim())?;
+    let (held, census) = census(env.trim())?;
     let keyed = key_ran_passes(state, &tree, &held)?;
     if keyed == 0 {
         let noted = held
