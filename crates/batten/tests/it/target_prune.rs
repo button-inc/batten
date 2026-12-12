@@ -525,7 +525,8 @@ fn planned(
         .iter()
         .map(|(hash, identity)| ((*hash).to_owned(), (*identity).to_owned()))
         .collect();
-    let live = live.iter().map(|hash| (*hash).to_owned()).collect();
+    let live: std::collections::HashSet<String> =
+        live.iter().map(|hash| (*hash).to_owned()).collect();
     let mut removed = batten::prune::plan_superseded(listing, &identities, &live, 2);
     removed.sort();
     removed
