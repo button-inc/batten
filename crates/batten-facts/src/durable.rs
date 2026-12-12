@@ -569,6 +569,26 @@ mod tests {
         );
     }
 
+    /// A REPLACE IS DURABLE WHEN IT RETURNS (CLOUD-2904): it syncs the file it
+    /// wrote and the directory its rename published the name in. The trophy
+    /// runs its fixtures on tmpfs, where an fsync costs nothing and proves
+    /// nothing, so this is where a replace's syncs are asserted.
+    ///
+    /// Fails by: a replace that returns before the file reaches the disk, or
+    /// whose new name can be lost to a crash.
+    #[test]
+    fn a_replace_syncs_its_file_and_its_directory() {
+        let dir = scratch("replace-syncs");
+        let before = synced::counts();
+        replace(dir.join("record"), "whole").expect("the record publishes");
+        let directories = u64::from(cfg!(unix));
+        assert_eq!(
+            synced::counts(),
+            (before.0 + 1, before.1 + directories),
+            "the file and its directory synced"
+        );
+    }
+
     /// CLOUD-2904: once a process is unsynced, a `Synced` replace asks the disk
     /// nothing, and still publishes whole. Fails by: the switch ignored (a
     /// scratch fixture paying its fsyncs), or a write lost under it. Its own

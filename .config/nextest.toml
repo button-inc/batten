@@ -63,6 +63,9 @@
 # This replaces a 10s visibility period and a 1200s runaway guard that called
 # itself "the ratchet that will become a slow-test ban" and never ratcheted.
 #MUTANT store-moved|s@^\[profile\.default\]$@[store]\ndir = "target/elsewhere"\n\n[profile.default]@|every_report_lands_where_record_suites_reads_it
+# The trophy's tmpfs `TMPDIR` is a setup script (`[scripts.setup.tmpfs]`).
+experimental = ["setup-scripts"]
+
 [profile.default]
 slow-timeout = { period = "10ms", terminate-after = 1000 }
 # EVERY RUN REPORTS EVERY FAILURE. nextest's default fail-fast stops scheduling
@@ -136,3 +139,14 @@ retries = 0
 # over its own filter: `cargo nextest run --profile trophy -E '<filter>'`.
 [profile.trophy]
 slow-timeout = { period = "10ms", terminate-after = 1 }
+
+# THE TROPHY MEASURES CODE, NEVER THE DISK (CLOUD-2904, owner ruling 12 Dec):
+# no case asserts anything of fsync, yet a durable write's fsync on ext4 put a
+# 4-call wrapper case at 17-40 ms and on tmpfs at 8-12 ms. Every fixture under
+# `$TMPDIR` lands on tmpfs here. Where fsync matters it is asserted directly.
+[[profile.trophy.scripts]]
+filter = "all()"
+setup = "tmpfs"
+
+[scripts.setup.tmpfs]
+command = ["sh", "-c", "test -d /dev/shm && echo TMPDIR=/dev/shm >> \"$NEXTEST_ENV\" || true"]
