@@ -21821,6 +21821,42 @@ tools = [
   ["rustc", "-vV"],
 ]
 
+# THE WHOLE-CONFIG CENSUS (CLOUD-2904): every banned shape refused by the row
+# that owns it, and every neighbour call left undecided, judged against the
+# whole committed config. The suite's cases resolve only their own rows, which
+# is what lets them meet the trophy's 10 ms; a conflicting row elsewhere in the
+# config is this step's to find. Its two cases are `#[ignore]`d in the suite and
+# run here; `connector_verbs::a_planted_row_trips_the_census_both_ways` is the
+# fast case showing the census logic fails on a planted row.
+[[step]]
+id = "shape-census"
+group = "ci"
+depends_on = ["tree-clean"]
+run = [
+  "env",
+  "INSTA_UPDATE=no",
+  "BATTEN_ENGINE=local",
+  "cargo",
+  "nextest",
+  "run",
+  "-p",
+  "batten",
+  "--test",
+  "it",
+  "--run-ignored",
+  "only",
+  "-E",
+  "test(=cli::the_committed_shape_rules_fire_on_every_banned_shape) | test(=cli::the_committed_config_decides_no_allowed_call)",
+]
+# KEEPS `.`, as `enforce-tree` does: the census reads the whole committed config
+# and its modules, and the suite's fixtures.
+inputs = ["."]
+tools = [
+  ["batten", "step", "config", "--raw"],
+  ["rustc", "-vV"],
+  ["cargo", "--version"],
+]
+
 # THE SAME PROJECTION FROM A CALLER THAT SUPPRESSES STEPS (CLOUD-2904). CI's `ci`
 # job hands the runner `HK_SKIP_STEPS`, and a contract that varied by caller
 # could not be committed; the plan spawn scrubs the variable (`hk::CALLER_SKIP`).

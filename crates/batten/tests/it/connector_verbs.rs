@@ -250,3 +250,65 @@ fn policy_tools_names_every_mediated_selector() {
     sorted.dedup();
     assert_eq!(names, sorted, "one sorted, deduplicated list");
 }
+
+/// A row the census never sees, planted before the committed rows: one
+/// refusing `subscribe_pr_activity` under another id, one deciding a neighbour.
+const PLANTED: &str = "[[rule]]\nid = \"review watch other\"\nkind = \"shape\"\nscope = \"mediated_call\"\nseverity = \"deny\"\ntool = \"{tool}\"\nreason = \"planted\"\n\n";
+
+/// THE CENSUS CAN FAIL, BOTH WAYS (CLOUD-2904): the fast, in-process proof for
+/// the whole-config census the `shape-census` step runs at verify
+/// (`cli::the_committed_shape_rules_fire_on_every_banned_shape` and
+/// `cli::the_committed_config_decides_no_allowed_call`). A conflicting row
+/// takes the attribution from the committed one, which the deny arm's
+/// `refusing_rule` check reads; a row deciding a neighbour refuses a call the
+/// allow arm requires to pass.
+#[test]
+fn a_planted_row_trips_the_census_both_ways() {
+    let rows: Vec<(&str, &str, &str)> = DECIDED
+        .iter()
+        .map(|(_, rule)| ("rule", "id", *rule))
+        .collect();
+    let committed = common::committed_rows(&rows);
+    let with = |tool: &str| {
+        let planted = PLANTED.replace("{tool}", tool);
+        // Planted after the header lines and before the committed rows, so it is
+        // declared first.
+        committed.replacen("\n\n", &format!("\n\n{planted}"), 1)
+    };
+    // The deny arm: the committed row no longer attributes the refusal.
+    let dir = common::rows_repo(
+        "census-planted-deny",
+        &with("subscribe_pr_activity"),
+        "main",
+        &[],
+    );
+    let refusal = common::adjudicate_output(
+        &dir,
+        &["--harness", "exit-code"],
+        &payload("mcp__Claude_Code_Remote__subscribe_pr_activity"),
+    );
+    let text = stderr(&refusal);
+    assert_ne!(
+        crate::common::refusing_rule(&text).as_deref(),
+        Some("review watch refused"),
+        "a conflicting row must move the attribution the census reads: {text}"
+    );
+    // The allow arm: a neighbour is now decided.
+    let dir = common::rows_repo(
+        "census-planted-allow",
+        &with("resubscribe_pr_activity"),
+        "main",
+        &[],
+    );
+    let decided = common::adjudicate_output(
+        &dir,
+        &["--harness", "exit-code"],
+        &payload("mcp__x__resubscribe_pr_activity"),
+    );
+    assert_eq!(
+        decided.status.code(),
+        Some(2),
+        "a row deciding a neighbour must refuse it: {}",
+        stderr(&decided)
+    );
+}

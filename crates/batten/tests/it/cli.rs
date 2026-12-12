@@ -3999,7 +3999,44 @@ fn manifest_committed_config_fixture(name: &str) -> PathBuf {
 /// The artifacts a `Manifest` case names, tracked by the fixture above.
 const MANIFEST_ARTIFACTS: &[&str] = &["one.txt", "two.txt", "three.txt", "four.txt"];
 
+/// The calls the WHOLE committed config must leave undecided (CLOUD-2904): the
+/// neighbours of every decided verb, on both sides of the selector's boundary,
+/// and ordinary verbs. A rows-only case can only show its own rows leave them
+/// alone; this is the half that says no other committed row decides them.
+const ALLOW_CENSUS: &[&str] = &[
+    "mcp__Claude_Code_Remote__unsubscribe_pr_activity",
+    "unsubscribe_pr_activity",
+    "mcp__bf7c680d-5fdc-5ef4-b4a0-abadb619bf0a__unsubscribe_pr_activity",
+    "mcp__x__resubscribe_pr_activity",
+    "mcp__x__subscribe_pr_activity_v2",
+    "mcp__x__send_later_maybe",
+    "mcp__x__create_trigger_draft",
+    "mcp__Linear__list_issues",
+    "Read",
+];
+
+/// THE WHOLE-CONFIG CENSUS'S ALLOW ARM (CLOUD-2904): nothing in the committed
+/// config refuses an [`ALLOW_CENSUS`] call. Ignored in the suite and run by the
+/// `shape-census` step at verify, because a whole-config load cannot meet the
+/// trophy's 10 ms; `connector_verbs::a_planted_row_trips_the_census_both_ways`
+/// is the fast case showing this logic fails on a planted row.
 #[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn the_committed_config_decides_no_allowed_call() {
+    let root = common::committed_repo().to_path_buf();
+    for tool in ALLOW_CENSUS {
+        let output = run_hook_in_promoted(&root, "exit-code", &claude_verb_payload(tool), false);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "no committed row may decide {tool}, got: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
 fn the_committed_shape_rules_fire_on_every_banned_shape() {
     let root = common::committed_repo().to_path_buf();
     // THE ARM IS READ OFF THE ROW, never written into the case — the same
