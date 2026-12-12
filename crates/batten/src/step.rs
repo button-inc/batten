@@ -4263,6 +4263,13 @@ fn answer_red(step: &str, key: &str, failure: &Failure, err: &mut dyn Write) -> 
     let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
     red_to_supervisor(step);
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
+    // A REPLAYED RED FOLDS AS A FRESH ONE DOES (rule 5's one table): a code
+    // outside 0/1/2/3 is `Violation`, its raw value said here and kept in the
+    // receipt. Unfolded, a step answered its recorded 7 and run afresh its 2.
+    if ExitCode::from_code(failure.code).is_none() {
+        let _ = writeln!(err, "step run {step}: the command exited {}", failure.code);
+        return Ok(ExitCode::Violation);
+    }
     Err(crate::error::Passthrough::raise(failure.code))
 }
 

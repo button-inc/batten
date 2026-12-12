@@ -4531,7 +4531,7 @@ pub(crate) fn said_at(raw: &str, root: &Path) -> Option<String> {
         grade: None,
     };
     let facts = batten::hook::Facts::none(&stop).with_reach(&reach);
-    let mut said = match batten::hook::adjudicate(committed_policy(), &envelope, &facts) {
+    let mut said = match composed(committed_policy(), &envelope, &facts) {
         Decision::Deny(refusal) => {
             format!(
                 "\"deny\"\n{}",
@@ -4563,14 +4563,39 @@ pub(crate) fn said_at(raw: &str, root: &Path) -> Option<String> {
 /// rendered as text: `deny`/`ask` and the finding line, or empty for an allow.
 /// `None` where the payload does not decode, which the boundary allows.
 pub(crate) fn decide(raw: &str) -> Option<String> {
+    decide_composed(raw)
+}
+
+/// The decision as the binary's boundary composes it with no handler
+/// (`compose` in `lib.rs`): the engine's answer whole, then a module's
+/// `preapprove` asked only on `Allow`. `adjudicate` alone never mints a grant
+/// (only the boundary does), so a case reading it saw every grant as a silent
+/// allow (CLOUD-2904).
+pub(crate) fn composed(
+    policy: &batten::hook::Policy,
+    envelope: &batten::hook::Envelope,
+    facts: &batten::hook::Facts<'_>,
+) -> batten::hook::Decision {
+    match batten::hook::adjudicate(policy, envelope, facts) {
+        batten::hook::Decision::Allow => batten::hook::policy_preapproval(policy, envelope, facts)
+            .map_or(
+                batten::hook::Decision::Allow,
+                batten::hook::Decision::Preapproved,
+            ),
+        decided => decided,
+    }
+}
+
+/// [`decide`]'s body.
+fn decide_composed(raw: &str) -> Option<String> {
     use batten::hook::Decision;
     let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
     let stop = batten::stop::StopFacts::default();
-    let decision = batten::hook::adjudicate(
-        committed_policy(),
-        &envelope,
-        &batten::hook::Facts::none(&stop),
-    );
+    let facts = batten::hook::Facts::none(&stop);
+    // AS THE BOUNDARY COMPOSES IT (`compose`, no handler): the engine's answer
+    // whole, then a module's `preapprove` asked only on `Allow`. `adjudicate`
+    // alone never mints a grant, so every granted call read as a silent allow.
+    let decision = composed(committed_policy(), &envelope, &facts);
     Some(match decision {
         Decision::Allow => String::new(),
         Decision::Deny(refusal) => format!(
@@ -4622,13 +4647,12 @@ pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(Stri
     .expect("the policy loads");
     let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
     let stop = batten::stop::StopFacts::default();
-    let (word, refusal) =
-        match batten::hook::adjudicate(&policy, &envelope, &batten::hook::Facts::none(&stop)) {
-            Decision::Allow | Decision::Repaired(_) => return None,
-            Decision::Deny(refusal) => ("deny", refusal),
-            Decision::Ask(refusal) => ("ask", refusal),
-            Decision::Preapproved(refusal) => ("allow", refusal),
-        };
+    let (word, refusal) = match composed(&policy, &envelope, &batten::hook::Facts::none(&stop)) {
+        Decision::Allow | Decision::Repaired(_) => return None,
+        Decision::Deny(refusal) => ("deny", refusal),
+        Decision::Ask(refusal) => ("ask", refusal),
+        Decision::Preapproved(refusal) => ("allow", refusal),
+    };
     Some((
         word.to_owned(),
         refusal.render_finding(batten::refusal::Arm::Full),
@@ -4662,13 +4686,12 @@ pub(crate) fn decided_with_config(config: fn() -> String, raw: &str) -> Option<(
     });
     let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
     let stop = batten::stop::StopFacts::default();
-    let (word, refusal) =
-        match batten::hook::adjudicate(policy, &envelope, &batten::hook::Facts::none(&stop)) {
-            Decision::Allow | Decision::Repaired(_) => return None,
-            Decision::Deny(refusal) => ("deny", refusal),
-            Decision::Ask(refusal) => ("ask", refusal),
-            Decision::Preapproved(refusal) => ("allow", refusal),
-        };
+    let (word, refusal) = match composed(policy, &envelope, &batten::hook::Facts::none(&stop)) {
+        Decision::Allow | Decision::Repaired(_) => return None,
+        Decision::Deny(refusal) => ("deny", refusal),
+        Decision::Ask(refusal) => ("ask", refusal),
+        Decision::Preapproved(refusal) => ("allow", refusal),
+    };
     Some((
         word.to_owned(),
         refusal.render_finding(batten::refusal::Arm::Full),
@@ -5219,7 +5242,7 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
     let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
     let stop = batten::stop::StopFacts::default();
     Some(
-        match batten::hook::adjudicate(policy, &envelope, &batten::hook::Facts::none(&stop)) {
+        match composed(policy, &envelope, &batten::hook::Facts::none(&stop)) {
             Decision::Allow | Decision::Repaired(_) => String::new(),
             Decision::Deny(refusal) => format!(
                 "\"deny\"\n{}",

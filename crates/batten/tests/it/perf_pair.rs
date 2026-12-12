@@ -684,6 +684,7 @@ fn a_measurement_times_every_path_off_its_release_build() {
         "stop",
         "wired",
         "session-start",
+        "lap-corpus-clear",
         "cargo-fmt",
         "cargo-fmt-worst",
         "taplo",
@@ -703,7 +704,8 @@ fn a_measurement_times_every_path_off_its_release_build() {
         .lines()
         .filter(|line| line.starts_with("hyperfine "))
         .collect();
-    assert_eq!(timed.len(), 15, "{argv}");
+    // 16 SINCE `lap-corpus-clear` (CLOUD-3123): `land corpus` untriggered.
+    assert_eq!(timed.len(), 16, "{argv}");
     // THE ROW THE HOOK CALLS, WITH ITS STAGED FILE (CLOUD-2974): the arm that
     // timed `batten enforce --rule …` now times `step run
     // merge-conflict-markers -- <file>`, as `hk.pkl` runs it. Quoting a
