@@ -1489,6 +1489,38 @@ fn component_counts(
     ]
 }
 
+/// Where `--record` keeps the SPDX document named like `derived` for the tree
+/// it derived (CLOUD-2907 H11): the state directory, under HEAD's tree id, and
+/// only for a clean tree, so a document is never read for bytes it was not
+/// derived from. `None` for a dirty tree or one whose state will not resolve.
+fn kept_document(root: &Path, derived: &Path) -> Option<PathBuf> {
+    if !crate::git::changed_paths(root).ok()?.is_empty() {
+        return None;
+    }
+    let tree = crate::git::tree_of(root, "HEAD").ok()?;
+    let name = derived.file_name()?;
+    Some(
+        crate::state::repo_state_dir(root)
+            .ok()?
+            .join("sbom-kept")
+            .join(tree)
+            .join(name),
+    )
+}
+
+/// Keep `--record`'s first derivation for `--conformance` to read
+/// ([`kept_document`]). Best effort: a document not kept is derived again.
+fn keep_for_conformance(root: &Path, derived: &Path) {
+    let Some(kept) = kept_document(root, derived) else {
+        return;
+    };
+    if let Some(dir) = kept.parent()
+        && std::fs::create_dir_all(dir).is_ok()
+    {
+        let _ = std::fs::copy(derived, &kept);
+    }
+}
+
 /// Derive the tree twice into scratch, reduce, and record under the declared
 /// tool row (retiring `[tasks.record-sbom]`).
 fn record_inventory(declared: &Declared, root: &Path, overrides: &Overrides) -> Result<()> {
@@ -1506,6 +1538,9 @@ fn record_inventory(declared: &Declared, root: &Path, overrides: &Overrides) -> 
         );
         let (spdx, cdx) = (PathBuf::from(spdx), PathBuf::from(cdx));
         let metadata = derive_tree(declared, root, &spdx, &cdx)?;
+        if run == "one" {
+            keep_for_conformance(root, &spdx);
+        }
         let (Some(spdx), Some(cdx)) = (read_json(&spdx), read_json(&cdx)) else {
             return unseen("the derived documents do not read back, so there is nothing to record");
         };
@@ -1570,8 +1605,16 @@ fn record_conformance(declared: &Declared, root: &Path) -> Result<()> {
         &scratch.0.join("sbom").display().to_string(),
         &declared.subject,
     );
-    let spdx = PathBuf::from(spdx);
-    derive_tree(declared, root, &spdx, Path::new(&cdx))?;
+    let derived = PathBuf::from(spdx);
+    // `--record`'s document for this clean tree, when it kept one: the same
+    // derivation, so conformance reads it rather than deriving a third time.
+    let spdx = match kept_document(root, &derived) {
+        Some(kept) if kept.is_file() => kept,
+        _ => {
+            derive_tree(declared, root, &derived, Path::new(&cdx))?;
+            derived
+        }
+    };
     let version = read_json(&spdx)
         .and_then(|document| {
             document
@@ -1666,6 +1709,43 @@ mod tests {
                 action("MIT", "(c) o"),
             ]),
             Some(2)
+        );
+    }
+
+    /// A clean tree keys `--record`'s kept document by HEAD's tree id, so
+    /// `--conformance` reads that derivation instead of a third one; once a
+    /// tracked file differs, no document is kept or read (CLOUD-2907 H11).
+    ///
+    /// Fails by: a kept document read for a dirty tree, or one keyed by
+    /// anything but the tree it was derived from.
+    #[test]
+    fn a_kept_document_is_keyed_by_the_clean_tree_and_never_read_dirty() {
+        let repo = crate::scratch::scratch("sbom-kept-document");
+        let Ok(()) = crate::gitwrite::init_on_main(&repo) else {
+            panic!("init a repository");
+        };
+        let Ok(()) = std::fs::write(repo.join("Cargo.lock"), "one\n") else {
+            panic!("write a tracked file");
+        };
+        let Ok(()) = crate::gitwrite::commit_paths(&repo, &[String::from("Cargo.lock")], "base")
+        else {
+            panic!("commit it");
+        };
+        let derived = Path::new("/scratch/sbom/subject.spdx.json");
+        let Some(kept) = kept_document(&repo, derived) else {
+            panic!("a clean tree keeps a document");
+        };
+        let Ok(tree) = crate::git::tree_of(&repo, "HEAD") else {
+            panic!("HEAD has a tree");
+        };
+        assert!(kept.ends_with(Path::new(&tree).join("subject.spdx.json")));
+        let Ok(()) = std::fs::write(repo.join("Cargo.lock"), "two\n") else {
+            panic!("edit the tracked file");
+        };
+        assert_eq!(
+            kept_document(&repo, derived),
+            None,
+            "a dirty tree keeps nothing"
         );
     }
 
