@@ -131,7 +131,12 @@ fn run_scratch() -> &'static Path {
     static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     OWN.get_or_init(|| {
         let run = &RUN.get_or_init(|| held_run(&scratch_parent())).0;
-        reap_exited(run);
+        // OFF THE CASE'S CLOCK (CLOUD-2904): the reap deletes exited siblings'
+        // fixtures, never this process's own, so the case need not wait on it.
+        // A process that exits mid-reap leaves the rest to the next one, which
+        // is the crash-only contract above.
+        let siblings = run.clone();
+        std::thread::spawn(move || reap_exited(&siblings));
         let own = run.join(format!("{PROCESS_PREFIX}{}", std::process::id()));
         fs::create_dir_all(&own).expect("create this process's scratch");
         // A FAILED CASE KEEPS ITS FIXTURES: a failure message points into
