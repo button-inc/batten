@@ -8662,6 +8662,20 @@ const TOOLCHAIN: Toolchain = Toolchain {
     routed: crate::pinned::routed,
 };
 
+/// The refusal of a pinned `program` no `PATH` entry holds (CLOUD-2904): a
+/// pointer naming the program and where the pin installs it, never a spawn
+/// through the pin's runner.
+fn pinned_off_path(program: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::NotFound,
+        format!(
+            "{program} is pinned but on no PATH entry; the pin installs it under {}: \
+             put that install's bin directory on PATH",
+            crate::pinned::install_store().display()
+        ),
+    )
+}
+
 /// [`spawn_resolving`] over the pin `toolchain` answers.
 fn spawn_resolving_pinned<T>(
     toolchain: &Toolchain,
@@ -8941,11 +8955,12 @@ fn spawn_resolving_on_image<T>(
     // launch and contributed nothing. A merge-conflict gate that silently never
     // ran, and `doctor` could say only that SOME declared program was missing.
     //
-    // REWRITTEN RATHER THAN REFUSED, which is the whole point: a config row names
-    // the tool it means, the boundary resolves how to reach it, and no author has
-    // to know that the answer is spelled through a runner. A gate refusing the
-    // direct spelling would put that knowledge back on every author and every
-    // consumer, for a problem the engine can simply solve.
+    // REFUSED WITH A POINTER, NEVER ROUTED THROUGH THE PIN'S RUNNER (CLOUD-2904,
+    // the owner's ruling: batten work is never routed through it). It was once
+    // rewritten to the runner so no author need know how to reach the tool; that
+    // spawn stat'ed the runner's whole install store per process, and a gate's
+    // program is now found on `PATH` or named missing, with where the pin keeps
+    // it, so the fix is the caller's environment and never a hidden detour.
     //
     // Could-not-look falls straight through to the ladder below. A pin that
     // cannot be read is not evidence the program is unpinned, and refusing on it
@@ -8969,20 +8984,16 @@ fn spawn_resolving_on_image<T>(
     // like contention. A gate cannot be stubbed if the boundary refuses to be
     // told what to run.
     //
-    // Nothing the rung was built for is given up. A pinned program `PATH` cannot
-    // see still reaches the mediator here; a pinned program `PATH` CAN see is
-    // found by the next rung, which is either the pin's own shim or the override
-    // the caller composed — and both are the answer that caller asked for.
+    // A pinned program `PATH` cannot see is refused here, naming it and the
+    // pin's install store; a pinned program `PATH` CAN see is found by the next
+    // rung, which is either the pin's own shim or the override the caller
+    // composed — and both are the answer that caller asked for.
     if matches!(pinned, crate::facts::Look::Is(programs) if programs.contains(program))
         && path
             .and_then(|path| lookup_on(program, path, extensions))
             .is_none()
     {
-        let (mediator, prefix) = crate::pinned::mediated(program);
-        let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
-        if let Ok(ok) = spawn(mediator, &prefix) {
-            return Ok(ok);
-        }
+        return Err(pinned_off_path(program));
     }
 
     let first = match spawn(program, &[]) {
@@ -14619,13 +14630,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>(),
         );
+        // REFUSED, NEVER ROUTED THROUGH THE PIN'S RUNNER (CLOUD-2904): rung 0
+        // stops a pinned program no `PATH` entry holds before any spawn.
         assert_eq!(
-            attempts(&provided).first().cloned(),
-            Some((
-                crate::pinned::MEDIATOR.to_owned(),
-                vec!["exec".to_owned(), "--".to_owned(), "hk".to_owned()]
-            )),
-            "the pin is rung 0, not a fallback"
+            attempts(&provided),
+            Vec::<(String, Vec<String>)>::new(),
+            "the pin is rung 0, and it refuses rather than spawning its runner"
         );
 
         assert_eq!(
@@ -14822,8 +14832,8 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
     }
 
     /// Every program `spawn_resolving_pinned` tried, under a spawn that only
-    /// the mediator answers.
-    fn attempts_under(toolchain: &Toolchain) -> (bool, Vec<String>) {
+    /// the pin's runner would answer, and the refusal it ended with, if any.
+    fn attempts_under(toolchain: &Toolchain) -> (Option<String>, Vec<String>) {
         let mut attempts = Vec::new();
         let ran =
             spawn_resolving_pinned(toolchain, Some(Path::new(".")), PIN_ONLY, |program, _| {
@@ -14834,66 +14844,65 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
                     Err(std::io::Error::from(std::io::ErrorKind::NotFound))
                 }
             });
-        (ran.is_ok(), attempts)
+        (ran.err().map(|error| error.to_string()), attempts)
     }
 
-    /// A pin record that stopped answering is repaired BEFORE the ladder, so the
-    /// pinned program reaches the mediator on the first spawn (CLOUD-1324).
+    /// A pin record that stopped answering is repaired BEFORE the ladder
+    /// (CLOUD-1324), and a pinned program no `PATH` entry holds is then REFUSED
+    /// with a pointer naming it, never spawned through the pin's runner
+    /// (CLOUD-2904: batten work is never routed through it).
     ///
-    /// Fails by: the could-not-look-with-a-root arm dropped, which leaves the
-    /// unread record standing and spawns the bare name first.
+    /// Fails by: the runner spawned for it, the refusal naming neither the
+    /// program nor the pin, or the repair dropped (the bare name spawned first).
     #[test]
-    fn an_unread_pin_is_repaired_before_the_first_spawn() {
-        let (ran, attempts) = attempts_under(&Toolchain {
+    fn an_unread_pin_is_repaired_and_its_off_path_program_refused() {
+        let (refused, attempts) = attempts_under(&Toolchain {
             cached: unread,
             repaired: pins_it,
             re_resolved: unread,
             outside: inside,
             routed: routes_none,
         });
-        assert!(ran, "{attempts:?}");
-        assert_eq!(attempts, [crate::pinned::MEDIATOR], "{attempts:?}");
+        assert!(attempts.is_empty(), "nothing is spawned: {attempts:?}");
+        let refused = refused.expect("a refusal");
+        assert!(
+            refused.contains(PIN_ONLY) && refused.contains("pinned"),
+            "{refused}"
+        );
     }
 
-    /// A pin that only the LAZY re-ask finds is spawned through the mediator
-    /// once the ladder has failed `NotFound` (CLOUD-1371).
+    /// A pin that only the LAZY re-ask finds (CLOUD-1371) turns the ladder's
+    /// `NotFound` into the pointer refusal, once the ladder has failed, and
+    /// still never spawns the pin's runner (CLOUD-2904).
     ///
-    /// Fails by: the retry taken on any error but `NotFound`, which skips the
-    /// re-ask on exactly the failure it exists for.
+    /// Fails by: the re-ask skipped (the bare `NotFound` stands, naming no
+    /// pin), or the runner spawned for the program.
     #[test]
-    fn a_pin_only_the_re_ask_finds_is_spawned_once_the_ladder_fails() {
-        let (ran, attempts) = attempts_under(&Toolchain {
+    fn a_pin_only_the_re_ask_finds_refuses_once_the_ladder_fails() {
+        let (refused, attempts) = attempts_under(&Toolchain {
             cached: unread,
             repaired: unread,
             re_resolved: pins_it,
             outside: inside,
             routed: routes_none,
         });
-        assert!(ran, "{attempts:?}");
-        assert_eq!(
-            attempts.first().map(String::as_str),
-            Some(PIN_ONLY),
-            "{attempts:?}"
-        );
-        assert_eq!(
-            attempts.last().map(String::as_str),
-            Some(crate::pinned::MEDIATOR),
-            "{attempts:?}"
-        );
+        assert_eq!(attempts, [PIN_ONLY], "the bare name only: {attempts:?}");
+        let refused = refused.expect("a refusal");
+        assert!(refused.contains("pinned"), "{refused}");
     }
 
     /// An unread pin with no re-ask that finds the program leaves the ladder's
     /// own `NotFound` standing.
     #[test]
     fn a_pin_nothing_finds_leaves_not_found_standing() {
-        let (ran, attempts) = attempts_under(&Toolchain {
+        let (refused, attempts) = attempts_under(&Toolchain {
             cached: unread,
             repaired: unread,
             re_resolved: unread,
             outside: inside,
             routed: routes_none,
         });
-        assert!(!ran, "{attempts:?}");
+        assert!(refused.is_some(), "{attempts:?}");
         assert!(
             !attempts
                 .iter()
@@ -14997,9 +15006,9 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         // 2. ANY OTHER PROGRAM resolves exactly as it does today. A rung that
         //    matched on more than the binary name fails here.
         let (_, walked) = attempts(on_path, Some(image.as_path()), "hk", None);
-        assert_eq!(
-            walked.first().map(String::as_str),
-            Some(crate::pinned::MEDIATOR),
+        // The pin's, refused off `PATH` (CLOUD-2904), so nothing is spawned.
+        assert!(
+            walked.is_empty(),
             "`hk` is still the pin's, never the image's: {walked:?}"
         );
         assert!(
@@ -15041,9 +15050,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             Some(image_name.as_str()),
             "the image is still tried first: {walked:?}"
         );
+        // Then the ladder does what it does today: a pinned program off `PATH`
+        // is refused (CLOUD-2904), so nothing past the image is spawned.
         assert_eq!(
-            walked.get(1).map(String::as_str),
-            Some(crate::pinned::MEDIATOR),
+            walked.get(1),
+            None,
             "and the ladder then picks what it would have picked today: {walked:?}"
         );
         assert_eq!(

@@ -88,7 +88,6 @@
 //! refuses where it cannot see becomes the reason work cannot proceed, and this
 //! one would refuse every program in the project.
 
-use crate::capture::Streamed as _;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -308,6 +307,13 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
             Ok(bytes) => {
                 any = true;
                 owned.push((path_bytes, Some(bytes)));
+            }
+            // A DIRECTORY IS PRESENT BY ITS PATH (CLOUD-2904): an install's
+            // version directory keys the record by being there, and one added
+            // or removed moves the path set the key hashes.
+            Err(_) if path.is_dir() => {
+                any = true;
+                owned.push((path_bytes, Some(Vec::new())));
             }
             // An absent member contributes a stable token, so a lockfile that
             // appears LATER changes the key rather than being absorbed by it.
@@ -616,50 +622,38 @@ pub fn record(root: &Path, configs: &[PathBuf], programs: &BTreeSet<String>) -> 
     crate::durable::replace(path, body).is_ok()
 }
 
-/// The files the pin reports as configuring it. Spawns.
-///
-/// Asked rather than assumed, which is the whole of this module's answer to
-/// non-negotiable rule 1: the core learns which files key the answer from the
-/// thing that reads them, so no consuming project's artifact name is written
-/// here. An empty answer is a real one — a directory the pin does not configure
-/// — and produces no key, hence no record.
+/// The paths that key the pin's record, READ, NEVER ASKED of the pin's runner
+/// (CLOUD-2904): the checkout's toolchain pin, by its bytes, and each tool
+/// version the install store holds, by its path. A changed channel, or an
+/// install added or removed, moves the key; spawning the runner to list its
+/// configuration stat'ed its whole install store. Nothing present is a real
+/// answer, and keys no record.
 #[must_use]
 pub fn configs(root: &Path) -> Vec<PathBuf> {
-    let Some(out) = mediator(root, &["config", "ls", "--json"]) else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&out) else {
-        return Vec::new();
-    };
-    parsed.as_array().map_or_default(|rows| {
-        rows.iter()
-            .filter_map(|row| row.get("path").and_then(serde_json::Value::as_str))
-            .map(PathBuf::from)
-            .collect()
-    })
+    let pin = root.join("rust-toolchain.toml");
+    let mut paths: Vec<PathBuf> = pin.is_file().then_some(pin).into_iter().collect();
+    paths.extend(installed_versions(&install_store()));
+    paths
 }
 
-/// Run the mediator and hand back its stdout, or `None` on any failure.
-///
-/// One spawn site for both questions this module asks, so the `Cost::Effect`
-/// classification has exactly one place to be true of.
-fn mediator(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this fact IS Cost::Effect — resolving it runs the mediator, which is the classification rather than an accident of it (CLOUD-1028). It is why `cached` exists and why the mediated path never reaches this function"
-    )]
-    let spawned = std::process::Command::new(MEDIATOR)
-        .args(args)
-        .current_dir(root)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .streamed_output_keeping(crate::capture::Keep {
-            stdin: false,
-            stdout: true,
-            stderr: true,
+/// Every `<tool>/<version>` directory under the install store `installs`,
+/// sorted; empty where it cannot be read.
+fn installed_versions(installs: &Path) -> Vec<PathBuf> {
+    let children = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).map_or_default(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect()
         })
-        .ok()?;
-    spawned.status.success().then_some(spawned.stdout)
+    };
+    let mut versions: Vec<PathBuf> = children(installs)
+        .iter()
+        .flat_map(|tool| children(tool))
+        .collect();
+    versions.sort();
+    versions
 }
 
 /// Whether this process stands OUTSIDE the toolchain the checkout at `root`
@@ -755,6 +749,12 @@ pub fn provided(root: &Path) -> PinnedFacts {
 /// The mediator's install store: `$MISE_DATA_DIR/installs`, else
 /// `$XDG_DATA_HOME/mise/installs`, else `~/.local/share/mise/installs`.
 fn installs_dir() -> PathBuf {
+    install_store()
+}
+
+/// The pin's install store, for a pointer naming where a pinned program lives.
+#[must_use]
+pub fn install_store() -> PathBuf {
     let var = |name: &str| batten_base::lap_env::host::var(name).filter(|value| !value.is_empty());
     var("MISE_DATA_DIR")
         .map(PathBuf::from)
@@ -1207,6 +1207,48 @@ mod tests {
         }
         assert!(!names.contains("LICENSE"), "a non-executable is no program");
         assert!(installed_programs(&root.join("absent")).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The record is keyed by what the module reads, never by asking the
+    /// pin's runner (CLOUD-2904): the checkout's toolchain pin and each tool
+    /// version in the install store, so a new channel or an install added or
+    /// removed moves the key.
+    ///
+    /// Fails by: the key's paths taken from the runner (neither the pin nor
+    /// the versions listed), a version added leaving the key where it was, or
+    /// directories alone keying nothing.
+    #[test]
+    fn the_record_is_keyed_by_the_pin_and_the_installed_versions() {
+        let root = crate::scratch::scratch("pinned-configs");
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"9.9.9\"\n",
+        )
+        .expect("pin");
+        let installs = root.join("installs");
+        std::fs::create_dir_all(installs.join("jq").join("1.7")).expect("an install");
+        assert_eq!(
+            installed_versions(&installs),
+            [installs.join("jq").join("1.7")]
+        );
+        let paths = |installs: &Path| {
+            let mut paths = vec![root.join("rust-toolchain.toml")];
+            paths.extend(installed_versions(installs));
+            paths
+        };
+        let before = key(&paths(&installs)).expect("the pin and an install key");
+        std::fs::create_dir_all(installs.join("jq").join("1.8")).expect("another install");
+        let after = key(&paths(&installs)).expect("still keyed");
+        assert_ne!(before, after, "an install added moves the key");
+        assert!(
+            key(&installed_versions(&installs)).is_some(),
+            "installs alone, with no pin file, still key a record"
+        );
+        assert!(
+            configs(&root).contains(&root.join("rust-toolchain.toml")),
+            "the checkout's pin keys the record"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
