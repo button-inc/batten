@@ -3030,6 +3030,22 @@ fn bound_vars(node: &serde_json::Value, vars: &mut BTreeSet<String>) {
     }
 }
 
+/// A shipped preset's `sources`, through the bytecode cache under `root` with
+/// no pattern data (CLOUD-2904): the board gates decide one reading per
+/// process, and compiling the tracker-hygiene preset from source each time was
+/// 209M instructions of a released case. A miss compiles exactly as
+/// [`compile`] does, so a broken module is refused the same.
+///
+/// # Errors
+///
+/// [`compile`]'s, on a miss.
+pub fn compile_shipped(root: &Path, id: &str, sources: &[(String, String)]) -> Result<Bundle> {
+    let data = serde_json::Value::Object(serde_json::Map::new());
+    let text = data.to_string();
+    let digest = *blake3::hash(text.as_bytes()).as_bytes();
+    compile_cached(root, id, sources, &data, (&text, &digest), Origin::Shipped)
+}
+
 /// [`compile`] on the hot path, through the bytecode cache (CLOUD-2236).
 ///
 /// A hit skips the parse, the compile and the smoke query: the entry was
@@ -3830,12 +3846,19 @@ fn write_cached(path: &Path, key: &str, bundle: &Bundle, compiled: &Compiled) {
 }
 
 /// The rule names any caller reads off a bundle's answer.
-const ANSWERED_RULES: [&str; 5] = [
+const ANSWERED_RULES: [&str; 7] = [
     DENY_RULE,
     VIOLATION_RULE,
     RULES_RULE,
     PREAPPROVE_RULE,
     REWRITE_RULE,
+    // THE SHIPPED BOARD GATE'S STRING SETS (CLOUD-2904): `board_check` reads
+    // them beside the violations, and without an entry point of their own a
+    // bytecode bundle could not answer them, so that bundle stayed on the
+    // interpreter and compiled from source in every process. A bundle that
+    // defines neither gets no entry for them.
+    "board_frontier",
+    "board_notes",
 ];
 
 /// Whether the bytecode compiler's `err` refused an entry point for not being
@@ -4311,18 +4334,15 @@ pub fn deny_and_strings(
     input: &str,
     rules: &[&str],
 ) -> Look<(Vec<Violation>, Vec<Vec<String>>)> {
-    let Some(engine) = bundle.evaluator.engine() else {
+    // EITHER EVALUATOR (CLOUD-2904): `answer` runs the interpreter's package
+    // query or, on bytecode, each asked rule's entry point — the string sets
+    // are answered entries ([`ANSWERED_RULES`]), so a cached program serves
+    // them without compiling.
+    let mut wanted = vec![DENY_RULE, VIOLATION_RULE];
+    wanted.extend_from_slice(rules);
+    let Some(answered) = answer(bundle, input, &wanted) else {
         return Look::CouldNotLook;
     };
-    record_execution(bundle);
-    let mut engine = engine.clone();
-    if engine.set_input_json(input).is_err() {
-        return Look::CouldNotLook;
-    }
-    let Ok(results) = engine.eval_query(PACKAGE_QUERY.to_owned(), false) else {
-        return Look::CouldNotLook;
-    };
-    let answered = Answer::of(&results);
     let mut lists = Vec::with_capacity(rules.len());
     for rule in rules {
         let Some(list) = collect_string_list(&answered, &bundle.packages, rule) else {
