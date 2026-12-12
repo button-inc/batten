@@ -3910,35 +3910,107 @@ pub(crate) fn verdicts_raised_by(
         .collect()
 }
 
+/// The openers a module raises a class after.
+const RAISES: &[&str] = &["\"verdict\": \"", "deny contains \""];
+
 fn tokens_in(text: &str) -> Vec<String> {
-    const RAISES: &[&str] = &["\"verdict\": \"", "deny contains \""];
+    let mut found = Vec::new();
+    // ONE SEARCH PER OPENER OVER THE WHOLE TEXT (CLOUD-2904): splitting each
+    // line on each opener built a fresh substring searcher per line, 10M of a
+    // 63M-instruction warm ci_parity case (callgrind, 12 Dec). A line still
+    // yields at most its FIRST occurrence of an opener, and a token still ends
+    // at the first quote on its own line ([`tokens_in_by_line`] is the oracle).
+    for opener in RAISES {
+        let mut taken_line_end = 0;
+        for (at, _) in text.match_indices(opener) {
+            if at < taken_line_end {
+                continue;
+            }
+            let line_end = text[at..]
+                .find('\n')
+                .map_or(text.len(), |offset| at + offset);
+            taken_line_end = line_end;
+            let rest = text[at + opener.len()..line_end].trim_end_matches('\r');
+            if let Some((token, _)) = rest.split_once('"')
+                && shaped(token)
+            {
+                found.push(token.to_owned());
+            }
+        }
+    }
+    found
+}
+
+/// [`tokens_in`] a line at a time: the oracle the single search is held to.
+fn tokens_in_by_line(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for line in text.lines() {
         for opener in RAISES {
             let Some(rest) = line.split_once(opener).map(|(_, rest)| rest) else {
                 continue;
             };
-            let Some((token, _)) = rest.split_once('"') else {
-                continue;
-            };
-            // THE SHAPE IS THE ARITY, NOT A PREFIX (CLOUD-1284). `V-` is gone,
-            // so what distinguishes a raised class from anything else in this
-            // position is that it is exactly three lowercase words. That is also
-            // what keeps the bound this function's doc comment claims: a `test_`
-            // rule's fixture token — `x probe probex`, `probe`, `one` — is not three words,
-            // so it is still filtered out rather than declared as dead
-            // vocabulary the load would then refuse.
-            let words: Vec<&str> = token.split(' ').collect();
-            let shaped = words.len() == 3
-                && words
-                    .iter()
-                    .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()));
-            if shaped {
+            if let Some((token, _)) = rest.split_once('"')
+                && shaped(token)
+            {
                 found.push(token.to_owned());
             }
         }
     }
     found
+}
+
+/// Whether `token` is shaped as a raised class.
+///
+/// THE SHAPE IS THE ARITY, NOT A PREFIX (CLOUD-1284). `V-` is gone, so what
+/// distinguishes a raised class from anything else in this position is that it
+/// is exactly three lowercase words. That is also what keeps the bound this
+/// module's doc comment claims: a `test_` rule's fixture token — `x probe
+/// probex`, `probe`, `one` — is not three words, so it is still filtered out
+/// rather than declared as dead vocabulary the load would then refuse.
+fn shaped(token: &str) -> bool {
+    let words: Vec<&str> = token.split(' ').collect();
+    words.len() == 3
+        && words
+            .iter()
+            .all(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()))
+}
+
+/// Fails by: the single search yielding a token the line-by-line form does
+/// not, or missing one — a second opener on a line, a token with no closing
+/// quote on its line, a CRLF line (CLOUD-2904).
+#[test]
+fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
+    let sorted = |mut tokens: Vec<String>| {
+        tokens.sort();
+        tokens
+    };
+    let mut texts: Vec<String> = [
+        "",
+        "deny contains \"a b c\" if { \"verdict\": \"d e f\" }\n",
+        "deny contains \"a b c\" and deny contains \"x y z\"\n",
+        "\"verdict\": \"a b\nc\"\n",
+        "deny contains \"a b c\"\r\n\"verdict\": \"d e f\"",
+        "deny contains \"Not Three\" \"verdict\": \"g h i\"\n",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for path in batten::git::tree_files(&at_root("policy")).expect("the committed modules") {
+        if path.ends_with(".rego") {
+            texts.push(fs::read_to_string(at_root("policy").join(&path)).unwrap());
+        }
+    }
+    assert!(texts.len() > 50, "the committed modules were read");
+    assert!(
+        texts.iter().any(|text| !tokens_in(text).is_empty()),
+        "some committed module raises a class"
+    );
+    for text in &texts {
+        assert_eq!(
+            sorted(tokens_in(text)),
+            sorted(tokens_in_by_line(text)),
+            "{text:.80}"
+        );
+    }
 }
 
 /// The text of every lint-level attribute in `source` naming `lint`, with the
