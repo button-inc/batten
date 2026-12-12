@@ -350,6 +350,13 @@ uv = "0.13.10"                    # the installer the pipx: backend runs; ntia-c
 
 [env]
 CARGO_TERM_COLOR = "always"
+# NO BACKTRACE CAPTURED INTO AN ERROR VALUE (CLOUD-2904). A session that sets
+# `RUST_BACKTRACE=1` also turns on `std::backtrace` capture for every error a
+# library builds, and regorus's interpreter builds one on each undefined lookup
+# it walks past: measured, one policy parity case ran 14.9 s with it and 9.4 s
+# without, 11% of its samples in the unwinder. A panic still prints its
+# backtrace; only error values stop paying for one nobody reads.
+RUST_LIB_BACKTRACE = "0"
 # WHICH MUTATION RUNNER OWNS WHICH SOURCE, declared once for every task that
 # reads it: the sweep, `mutate cargo`, and the census in `verify`, which refuses
 # a hand-written row in a source cargo-mutants owns (`runner-owned`). Every

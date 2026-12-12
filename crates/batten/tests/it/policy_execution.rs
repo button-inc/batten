@@ -218,13 +218,32 @@ fn verdicts(bundle: &policy::Bundle, input: &str) -> String {
 /// summed is held per bundle instead: a module that writes `with input as`
 /// yields case inputs, so a collector that stopped reading them fails on the
 /// first such row rather than only once the sum drops.
+///
+/// AND IN TWO HALVES (CLOUD-2904): the even-indexed inputs in one case, the
+/// odd-indexed in another, since one row's inputs on both evaluators ran past
+/// the kill alone; together the two halves compare every input.
 mod every_repository_policy_row_answers_alike_on_bytecode_and_the_interpreter {
-    crate::policy_rows::per_row!(super::row_answers_alike);
+    crate::policy_rows::per_row!(super::row_answers_alike_even);
+}
+
+/// The odd-indexed half of each row's inputs.
+mod every_repository_policy_row_answers_alike_over_its_odd_inputs {
+    crate::policy_rows::per_row!(super::row_answers_alike_odd);
 }
 
 /// One case per preset selection: [`preset_answers_alike`] at that slot.
 mod every_preset_selection_answers_alike_on_bytecode_and_the_interpreter {
     crate::policy_rows::per_row!(super::preset_answers_alike);
+}
+
+/// The even-indexed half of the row at `slot`.
+fn row_answers_alike_even(slot: usize) {
+    row_answers_alike(slot, 0);
+}
+
+/// The odd-indexed half of the row at `slot`.
+fn row_answers_alike_odd(slot: usize) {
+    row_answers_alike(slot, 1);
 }
 
 /// The shipped presets' selections reach the comparison, each with a slot.
@@ -280,8 +299,9 @@ fn preset_bundles(slot: usize, label: &str) -> Option<Vec<policy::Bundle>> {
     .ok()
 }
 
-/// The repository row at `slot` answers alike on both evaluators.
-fn row_answers_alike(slot: usize) {
+/// The repository row at `slot` answers alike on both evaluators, over the
+/// inputs whose index is `half` modulo 2.
+fn row_answers_alike(slot: usize, half: usize) {
     let (repo, resolved) = policy_rows::resolved();
     let Some(row) = policy_rows::rows(&resolved).get(slot).copied() else {
         return;
@@ -294,21 +314,22 @@ fn row_answers_alike(slot: usize) {
         None,
     )
     .unwrap_or_else(|err| panic!("`{}` loads: {err}", row.id));
-    answers_alike(Some(&repo), &bundles);
+    answers_alike(Some(&repo), &bundles, Some(half));
 }
 
 /// The preset selection at `slot` answers alike on both evaluators.
 fn preset_answers_alike(slot: usize) {
     if let Some(bundles) = preset_bundles(slot, "policy-execution-preset-parity") {
-        answers_alike(None, &bundles);
+        answers_alike(None, &bundles, None);
     }
 }
 
 /// Every bytecode bundle in `bundles` decides alike on bytecode and on its
-/// own interpreter over `{}`, its cases' inputs and their hollowed forms.
+/// own interpreter over `{}`, its cases' inputs and their hollowed forms:
+/// every one, or with `half`, those whose index is `half` modulo 2.
 /// Under `repo`, a module whose text writes `with input as` must yield case
 /// inputs.
-fn answers_alike(repo: Option<&std::path::Path>, bundles: &[policy::Bundle]) {
+fn answers_alike(repo: Option<&std::path::Path>, bundles: &[policy::Bundle], half: Option<usize>) {
     let mut split = Vec::new();
     for bundle in bundles {
         if !bundle.is_bytecode() {
@@ -331,9 +352,11 @@ fn answers_alike(repo: Option<&std::path::Path>, bundles: &[policy::Bundle]) {
             );
         }
         let hollowed = hollowed(&cases, &policy::input_paths(&interpreted));
-        for input in std::iter::once("{}".to_owned())
+        for (_, input) in std::iter::once("{}".to_owned())
             .chain(cases)
             .chain(hollowed)
+            .enumerate()
+            .filter(|(at, _)| half.is_none_or(|half| at % 2 == half))
         {
             let (left, right) = (verdicts(bundle, &input), verdicts(&interpreted, &input));
             if left != right {
