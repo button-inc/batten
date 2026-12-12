@@ -74,7 +74,7 @@ impl Persist {
     ///
     /// The I/O error a sync returns.
     pub fn sync(self, file: &std::fs::File) -> std::io::Result<()> {
-        match self {
+        match self.effective() {
             Persist::Synced => {
                 let answer = file.sync_all();
                 #[cfg(test)]
@@ -88,10 +88,36 @@ impl Persist {
     /// `fsync` `directory` at the `Synced` tier, best-effort, as
     /// [`sync_directory`]; nothing at `Atomic`.
     fn sync_dir(self, directory: &Path) {
-        if self == Persist::Synced {
+        if self.effective() == Persist::Synced {
             sync_directory(directory);
         }
     }
+}
+
+impl Persist {
+    /// This tier as this process writes it: [`Persist::Atomic`] for every
+    /// write once [`unsynced_in_this_process`] has run, else itself.
+    fn effective(self) -> Self {
+        if UNSYNCED.load(std::sync::atomic::Ordering::Relaxed) {
+            Persist::Atomic
+        } else {
+            self
+        }
+    }
+}
+
+/// Whether [`unsynced_in_this_process`] has run.
+static UNSYNCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Every write this process makes from now on publishes at the
+/// [`Persist::Atomic`] tier: still never torn, never waiting for the disk.
+///
+/// FOR AN IN-PROCESS TEST FIXTURE ONLY (CLOUD-2904): a scratch tree that
+/// dies with its test has no machine crash to survive, and its fsyncs were
+/// half of a 32 ms judgement the 10 ms trophy limit refused. No production
+/// path calls it, and a process cannot undo it.
+pub fn unsynced_in_this_process() {
+    UNSYNCED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Append whole lines to `path` as ONE write, then sync.
@@ -540,6 +566,26 @@ mod tests {
             synced::counts(),
             (before.0 + 1, before.1 + directories),
             "Synced syncs the file and its directory"
+        );
+    }
+
+    /// CLOUD-2904: once a process is unsynced, a `Synced` replace asks the disk
+    /// nothing, and still publishes whole. Fails by: the switch ignored (a
+    /// scratch fixture paying its fsyncs), or a write lost under it. Its own
+    /// process under nextest, since the switch cannot be undone.
+    #[test]
+    fn an_unsynced_process_publishes_without_asking_the_disk() {
+        let dir = scratch("unsynced");
+        unsynced_in_this_process();
+        let before = synced::counts();
+        replace(dir.join("record"), "whole").expect("the record publishes");
+        assert_eq!(
+            (
+                synced::counts(),
+                std::fs::read_to_string(dir.join("record")).expect("it reads")
+            ),
+            (before, String::from("whole")),
+            "published, no sync asked"
         );
     }
 

@@ -269,6 +269,9 @@ fn selected_tree_sealed(
     stamp: (&str, std::collections::BTreeMap<String, String>),
     extra: &[(&str, &str)],
 ) -> std::path::PathBuf {
+    // A SCRATCH TREE HAS NO MACHINE CRASH TO SURVIVE (CLOUD-2904): its
+    // seals publish atomically without waiting for the disk.
+    batten::durable::unsynced_in_this_process();
     let root = common::scratch(name);
     seed_selected(
         &root,
@@ -614,6 +617,7 @@ const COMPILER: &[u8] = b"rustc 1.100.1 (fixture)\nhost: x86_64-unknown-linux-gn
 /// [`COMPILER`].
 fn judged(repo: &std::path::Path, env: &str) -> batten::mutate::resume::Judged {
     use batten::mutate::resume;
+    batten::durable::unsynced_in_this_process();
     let resources = tree_ids(repo);
     resume::held_census_in(repo, &reach_beside(repo), &resources, env, || {
         Ok(resume::case_build_digest_with(&resources, COMPILER))
