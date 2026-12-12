@@ -19513,6 +19513,9 @@ inputs = [
   ".cargo",
   # The `[patch]` path crates every build compiles (regorus, 2a9fe1599).
   "vendor",
+  # Cargo reads the root ignore file when it walks the vendored path crate
+  # (CLOUD-2904): the trace refused it as an undeclared read.
+  ".gitignore",
   "fuzz/properties.rs",
   # Rustup probes both spellings of the toolchain pin on every cargo call
   # (CLOUD-2904): the trace refused them as undeclared reads.
