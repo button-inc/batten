@@ -10663,19 +10663,39 @@ struct OwnText {
 
 /// Each test of `source` by name, its own texts parsed for what they name and
 /// mention: the per-file artifact [`own_texts`] keeps in a [`Derived`] store.
+///
+/// EACH PART PARSED ONCE (CLOUD-2904): a test's text is its function, its
+/// module's helpers and the items it reaches, `\x1f`-separated
+/// ([`test_texts`]). The helpers are every test's of a module, so parsing
+/// each whole text re-parsed them once per test; each distinct part is parsed
+/// once here and a text's names and mentions are its parts' union.
 fn own_file(source: &str) -> std::collections::BTreeMap<String, Vec<OwnText>> {
+    let mut parts: std::collections::HashMap<String, (BTreeSet<String>, BTreeSet<String>)> =
+        std::collections::HashMap::new();
     test_texts(source)
         .into_iter()
         .map(|(name, texts)| {
             let owned = texts
                 .into_iter()
                 .map(|text| {
-                    let node =
-                        batten_facts::source::rust_parse(&text, ra_ap_syntax::Edition::Edition2024)
-                            .syntax_node();
+                    let mut names = BTreeSet::new();
+                    let mut mentions = BTreeSet::new();
+                    for part in text.split('\x1f') {
+                        let (part_names, part_mentions) =
+                            parts.entry(part.to_owned()).or_insert_with(|| {
+                                let node = batten_facts::source::rust_parse(
+                                    part,
+                                    ra_ap_syntax::Edition::Edition2024,
+                                )
+                                .syntax_node();
+                                (names_in(&node), mentions_in(&node, &FileScope::unscoped()))
+                            });
+                        names.extend(part_names.iter().cloned());
+                        mentions.extend(part_mentions.iter().cloned());
+                    }
                     OwnText {
-                        names: names_in(&node),
-                        mentions: mentions_in(&node, &FileScope::unscoped()),
+                        names,
+                        mentions,
                         text,
                         file: String::new(),
                     }
