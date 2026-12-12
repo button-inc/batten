@@ -7070,6 +7070,20 @@ mod tests {
         );
         assert_eq!(Suite::declared("policy:p/m.rs"), None);
         assert_eq!(
+            Suite::declared("p/test_a.py"),
+            Some(Suite::Pytest {
+                path: "p/test_a.py".to_owned()
+            })
+        );
+        assert_eq!(
+            Suite::declared("p/a_test.py"),
+            Some(Suite::Pytest {
+                path: "p/a_test.py".to_owned()
+            })
+        );
+        assert_eq!(Suite::declared("p/a.py"), None, "a py file no runner takes");
+        assert_eq!(Suite::declared("p/a.txt"), None, "a path no runner takes");
+        assert_eq!(
             Suite::declared("p/m.rego"),
             Some(Suite::Conftest {
                 path: "p/m.rego".to_owned()
@@ -7112,6 +7126,17 @@ mod tests {
         );
         let nowhere = policy_verdict(&report("test_kept", "test_held"), "test_absent", &suite);
         assert_eq!(nowhere.selected, 0, "a rule nobody defines names no case");
+        let longer = vec!["test_held_more if {".to_owned(), "test_bare".to_owned()];
+        assert_eq!(
+            policy_verdict("[]", "test_held", &longer).selected,
+            0,
+            "a longer rule's name does not define a shorter one"
+        );
+        assert_eq!(
+            policy_verdict("[]", "test_bare", &longer).selected,
+            1,
+            "a rule's name alone on its line defines it"
+        );
         let garbled = policy_verdict("not json", "test_held", &suite);
         assert_eq!((garbled.selected, garbled.ok), (0, false));
         assert_eq!(garbled.reach, Reach::of(false, true));
