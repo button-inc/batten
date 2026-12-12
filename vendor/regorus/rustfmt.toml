@@ -1,0 +1,3 @@
+# Upstream regorus 0.15.0 is edition 2021 and formatted at rustfmt defaults;
+# this keeps `cargo fmt --all` from restyling the vendored copy (CLOUD-2904).
+edition = "2021"
