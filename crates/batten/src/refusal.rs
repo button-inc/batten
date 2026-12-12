@@ -39,8 +39,6 @@
 //! `crates/batten`, constructed at every deny site, never re-typed per harness —
 //! is what this module is.
 
-use std::path::Path;
-
 #[cfg(test)]
 use crate::config_check::refusal::validate;
 use crate::config_model::Ceiling;

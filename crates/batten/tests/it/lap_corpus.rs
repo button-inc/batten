@@ -364,11 +364,14 @@ fn a_triggered_lap_passes_only_the_matched_case_ids_to_the_runner() {
     let handed = std::cell::RefCell::new(Vec::new());
     let runner = |ids: &[String]| {
         handed.borrow_mut().extend(ids.iter().cloned());
-        Some(
-            ids.iter()
-                .map(|id| format!("case {id} steps=1 keys=0 diffs=0 records=0 pushed=0 minted=0\n"))
-                .collect(),
-        )
+        Some(ids.iter().fold(String::new(), |mut lines, id| {
+            use std::fmt::Write as _;
+            let _ = writeln!(
+                lines,
+                "case {id} steps=1 keys=0 diffs=0 records=0 pushed=0 minted=0"
+            );
+            lines
+        }))
     };
     let ask = corpus::Ask {
         cases: Some("cases.toml"),

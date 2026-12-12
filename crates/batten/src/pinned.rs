@@ -727,7 +727,7 @@ fn composed_env(root: &Path) -> Option<std::collections::BTreeMap<String, String
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .streamed_output()
         .ok()?;
     if !output.status.success() {
         return None;

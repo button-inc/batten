@@ -51,7 +51,7 @@ use common::{run, stderr, stdout};
 /// compile time, so a row edited in `batten.toml` is exercised by the next run
 /// rather than by whoever remembers to update a duplicate.
 /// The committed promotion rows alone (CLOUD-2904): the `issue-read` and
-/// `groom` mints and the two save_issue rows these cases decide. The whole
+/// `groom` mints and the two `save_issue` rows these cases decide. The whole
 /// config's other rows are the `shape-census` step's.
 fn rows() -> String {
     // The `[[pattern]]` table too: the `issue-read` mint's `{authority:ready}`

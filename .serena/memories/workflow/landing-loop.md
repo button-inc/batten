@@ -372,8 +372,8 @@ Amending or letting `land` rebase invalidates the receipt the same way — so do
 the whole edit inside one green window and commit last, rather than committing
 into a window you then have to re-earn.
 
-**`refusal::first_sighting` keys its store under `$GIT_DIR`**, not the state root
-(`refusal.rs:367`, `STORE = "batten-sightings"` at `:402`, fail-open → `true`). A
+**`sighting::first_sighting` keys its store under `$GIT_DIR`**, not the state root
+(`crates/batten/src/sighting.rs`, `STORE = "batten-sightings"`, fail-open → `true`). A
 repeat renders SHORT — `hook::deny_text` returns early at `hook.rs:4832` and drops
 the `— <gloss>` clause with every remedy. For a TEST this is the trap: a fixture
 with no `.git` of its own resolves the **enclosing repository's** store, so a
