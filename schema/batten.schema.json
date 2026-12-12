@@ -3739,7 +3739,7 @@
           "maxLength": 1536
         },
         "regex": {
-          "description": "The expression itself.\n\nPARSED at load by [`validate`], so a malformed pattern is a config fault\nat exit `1` rather than an evaluation failure on the mediated path —\nhouse style §8's placement, and the same one `forbid`'s `regex` column\nalready takes. Parsed rather than COMPILED, for the measured reason\n[`validate`] states.",
+          "description": "The expression itself.\n\nVALIDATED WHERE IT IS READ and in full by [`validate_full`], which\n`batten config lint` runs over every edit of the authority (CLOUD-2904):\nload reads no expression, for the measured reason [`validate`] states.",
           "type": "string",
           "maxLength": 1536
         }
