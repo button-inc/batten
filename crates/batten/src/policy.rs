@@ -1750,6 +1750,53 @@ fn read_sources(
 /// text, and so does every load's interpreter that runs the module checks. A
 /// stripped module is never the one anything is graded against.
 fn without_test_rules(source: &str) -> String {
+    // A CR is the one byte `lines()` trims that a byte scan would keep, so a
+    // text carrying one takes the line-by-line form and answers exactly as it.
+    if source.contains('\r') {
+        return without_test_rules_by_line(source);
+    }
+    // ONE COPY PER RUN OF KEPT LINES (CLOUD-2904): a line is classified by its
+    // first byte, and the newline found by `str::find`, so the per-line cost
+    // is a branch, not a `lines()` step and a `push_str` and a `push`. Per line
+    // it was 10% of a warm `ci_parity` case (callgrind, 12 Dec), and every hot
+    // load of a module pays it.
+    let mut kept = String::with_capacity(source.len());
+    let mut dropping = false;
+    let mut run: Option<usize> = None;
+    let mut at = 0;
+    while at < source.len() {
+        let end = source[at..]
+            .find('\n')
+            .map_or(source.len(), |offset| at + offset);
+        // As below: a rule head is at column zero, and a closing delimiter
+        // there continues whatever is open.
+        if let Some(&first) = source.as_bytes().get(at)
+            && at < end
+            && !matches!(first, b' ' | b'\t' | b'}' | b']' | b')')
+        {
+            dropping = source[at..end].starts_with("test_");
+        }
+        if dropping {
+            if let Some(start) = run.take() {
+                kept.push_str(&source[start..at]);
+            }
+        } else if run.is_none() {
+            run = Some(at);
+        }
+        at = end + 1;
+    }
+    if let Some(start) = run {
+        kept.push_str(&source[start..]);
+        if !source.ends_with('\n') {
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+/// [`without_test_rules`] a line at a time: the form for a text carrying a CR,
+/// and the oracle the byte scan is held to.
+fn without_test_rules_by_line(source: &str) -> String {
     let mut kept = String::with_capacity(source.len());
     let mut dropping = false;
     for line in source.lines() {
@@ -9523,6 +9570,39 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         );
         assert_ne!(without_test_rules(text), text);
         assert!(read("policy/absent.rego", ModuleChecks::Run).is_err());
+    }
+
+    /// Fails by: the byte scan keeping or dropping a line the line-by-line form
+    /// does not — a final rule with no trailing newline, a dropped last rule, a
+    /// blank line, or a closing brace at column zero (CLOUD-2904).
+    #[test]
+    fn the_byte_scan_strips_exactly_as_the_line_by_line_form() {
+        let mut texts: Vec<String> = [
+            "",
+            "package p\n",
+            "package p\nkept := 1",
+            "package p\n\ntest_a if {\n\ttrue\n}\n",
+            "package p\n\ntest_a if {\n\ttrue\n}",
+            "package p\ntest_a if {\n}\n\nkept if {\n\ttrue\n}\ntest_b := 2\n",
+            "package p\r\ntest_a if {\r\n}\r\nkept := 1\r\n",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let policy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../policy");
+        for entry in std::fs::read_dir(&policy).expect("the committed modules") {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "rego") {
+                texts.push(std::fs::read_to_string(&path).unwrap());
+            }
+        }
+        assert!(texts.len() > 50, "the committed modules were read");
+        for text in &texts {
+            assert_eq!(
+                without_test_rules(text),
+                without_test_rules_by_line(text),
+                "{text:.80}"
+            );
+        }
     }
 
     #[test]
