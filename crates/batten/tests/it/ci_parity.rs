@@ -454,11 +454,46 @@ fn sound(name: &str) -> PathBuf {
 // The tree this row actually defends.
 // ---------------------------------------------------------------------------
 
-// THE COMMITTED WIRING IS JUDGED BY `enforce-tree`, ONCE PER `verify`
-// (CLOUD-2904). `this_repository_is_clean_today` ran this row over the whole
-// checkout from a case: 4.5 s, every run, to answer what `verify`'s
-// `batten-check` group already answers by running `batten enforce --half tree`
-// over the same tree with this row loaded as `batten.toml` declares it.
+#[test]
+fn this_repository_is_clean_today() {
+    let root = common::at_root(".")
+        .canonicalize()
+        .expect("this checkout is where the manifest says it is");
+    // The vocabulary comes from a directory holding only this module, for the
+    // reason `findings_declared_by` states; the scratch name is this case's own,
+    // because nextest runs each case in its own process and a shared name is a
+    // wipe under another process's read.
+    let only = common::scratch_repo("ci-parity-vocabulary-real-tree");
+    install_module(&only);
+    // THE CHECKED LOAD, as before CLOUD-2904's cached-program helpers: over the
+    // real tree this case also proves the committed module loads without a
+    // config fault, which the cached path does not re-derive.
+    let verdicts = common::verdicts_in(&only);
+    let patterns = common::committed_patterns();
+    let found: Vec<(String, Option<usize>)> = rules::run_static(
+        &[row()],
+        &[],
+        batten::policy::Vocabulary {
+            patterns: &patterns,
+            verdicts: &verdicts,
+            words: None,
+            recorders: &[],
+            registers: &[],
+            traversals: &[],
+            records: &[],
+        },
+        &root,
+    )
+    .expect("the read surface runs a policy row")
+    .findings
+    .into_iter()
+    .map(|finding| (finding.path, finding.line))
+    .collect();
+    assert!(
+        found.is_empty(),
+        "the committed wiring should satisfy its own row: {found:?}"
+    );
+}
 
 #[test]
 fn the_fixture_shape_is_clean_too() {
