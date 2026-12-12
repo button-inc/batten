@@ -85,6 +85,7 @@ fn main() -> Built {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("cargo sets OUT_DIR")?);
     committed_patterns(&manifest, &out)?;
     compiler_digest(&manifest, &out)?;
+    schema_digest(&manifest, &out)?;
     // THE TABLES ARE BUILT ONCE PER `OUT_DIR`, which cargo keys on this package
     // and its dependencies: the scan above reruns this script on every source
     // edit, and rebuilding a 200k-entry table each time would put seconds on
@@ -430,6 +431,26 @@ fn compiler_digest(manifest: &Path, out: &Path) -> Built {
         .collect();
     std::fs::write(
         out.join("compiler_digest.rs"),
+        format!("[{}]", bytes.join(", ")),
+    )?;
+    Ok(())
+}
+
+/// `mutate/schema.rs`'s blake3 digest as a 32-byte array literal, for
+/// `mutate::schema::Derived::at` (CLOUD-2904): the code half of every derived
+/// artifact's version. Hashing its 1 MB again in every process was 3.5M of a
+/// warm `step_journal` case's instructions (callgrind, 12 Dec).
+fn schema_digest(manifest: &Path, out: &Path) -> Built {
+    let source = manifest.join("src/mutate/schema.rs");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let digest = blake3::hash(&std::fs::read(&source)?);
+    let bytes: Vec<String> = digest
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte}"))
+        .collect();
+    std::fs::write(
+        out.join("schema_digest.rs"),
         format!("[{}]", bytes.join(", ")),
     )?;
     Ok(())
