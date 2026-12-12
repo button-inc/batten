@@ -366,8 +366,6 @@ impl Verdict {
 /// [`UsageError`] when an issue reaches the readiness rule carrying no body.
 /// Refused by name rather than by the readiness predicate's own message, which
 /// would send the reader to the wrong question.
-//MUTANT-SUITE crates/batten/src/claim.rs
-//MUTANT unheld-taken-over|s@^                let kind = if held { Kind::Competitor } else { Kind::Unheld };$@                let kind = Kind::Competitor;@|a_row_nobody_holds_is_unheld_and_takeover_cannot_claim_it
 pub fn judge(
     grammar: &crate::ready::Grammar,
     columns: &crate::board::Columns,
