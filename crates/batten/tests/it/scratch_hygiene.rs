@@ -437,13 +437,13 @@ const REAPED_LOCK: &str = "BATTEN_REAPED_LOCK";
 )]
 fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
     use batten_facts::lock_wait::{Mode, try_acquire};
+    use batten_facts::stop::{GO, REPORT, STOP};
+    use std::io::Write as _;
     // A FIFO and an unlink under a live holder are unix's: off it the case
     // abstains, and its body still compiles there (`cfg!`, CLOUD-1148).
     if !cfg!(unix) {
         return;
     }
-    use batten_facts::stop::{GO, REPORT, STOP};
-    use std::io::Write as _;
     let dir = crate::common::outside_tmp().join("reaped-wait");
     std::fs::remove_dir_all(&dir).unwrap_or_default();
     std::fs::create_dir_all(&dir).expect("the case's directory");
