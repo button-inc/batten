@@ -20525,11 +20525,18 @@ mod tests {
     /// process ran past nextest's kill. [`workspace_shard`] deals the files
     /// out by size, so the shards are near equal; the floor on switched
     /// mutants is held per shard at a sixteenth of the whole's.
-    mod every_mutant_of_the_workspace_renders_to_a_parsing_file {
+    ///
+    /// OVER THE TREE, IN `tree-gates` (CLOUD-2904): at 7.6–13.6 G instructions
+    /// a shard no 10 ms case holds it. The behaviour, a genre's wrap renders
+    /// to a parsing file, is held per genre by [`every_genre_renders_to_a_parsing_file`]
+    /// over fixtures; this sweep is the half that reads the real tree, run on
+    /// every verify by the `tree-gates` step's `over_the_tree` filter.
+    mod over_the_tree {
         macro_rules! shards {
             ($($name:ident $index:literal),*) => {
                 $(
                     #[test]
+                    #[ignore = "the whole workspace: run by the tree-gates step"]
                     fn $name() {
                         super::renders_shard($index);
                     }
@@ -20588,6 +20595,107 @@ mod tests {
         files
     }
 
+    /// `source` rendered with every mutant [`every_mutant`] lists (of `genre`
+    /// alone, when named) switched at once, on [`render_once`]: how many it
+    /// switched and the first parse error of the rendering. `None` for a
+    /// source that does not parse as written.
+    fn renders_switched(source: &str, genre: Option<&str>) -> Option<(usize, Option<String>)> {
+        let parse = batten_facts::source::rust_parse(source, ra_ap_syntax::Edition::Edition2024);
+        if !parse.errors().is_empty() {
+            return None;
+        }
+        let mutants: Vec<Listed> = every_mutant(source, &parse.tree())
+            .into_iter()
+            .filter(|mutant| genre.is_none_or(|genre| mutant.genre == genre))
+            .collect();
+        let ids: Vec<(u32, &Listed)> = (0u32..).zip(mutants.iter()).collect();
+        let rendered = render_once(
+            source,
+            &ids,
+            &BTreeSet::new(),
+            Some(0),
+            &FileScope::default(),
+        );
+        let again =
+            batten_facts::source::rust_parse(&rendered.text, ra_ap_syntax::Edition::Edition2024);
+        Some((
+            mutants.len() - rendered.classic.len(),
+            again.errors().first().map(|error| format!("{error:?}")),
+        ))
+    }
+
+    /// EACH GENRE'S WRAP RENDERS TO A PARSING FILE (CLOUD-2904): one fixture
+    /// per genre [`every_mutant`] lists, holding the shapes a wrap has broken
+    /// on (a let-chain's `&&`, an `if … {}` operand, a block-like operand at
+    /// a statement's start, a `match` as a value), every mutant of the genre
+    /// switched at once. The workspace sweep ([`over_the_tree`]) reads the
+    /// real tree in `tree-gates`.
+    ///
+    /// Fails by: any genre's wrap producing a syntax error, or switching
+    /// other than the fixture's mutants it lists.
+    mod every_genre_renders_to_a_parsing_file {
+        #[test]
+        fn binary_operator() {
+            super::genre_renders(0);
+        }
+        #[test]
+        fn unary_operator() {
+            super::genre_renders(1);
+        }
+        #[test]
+        fn fn_value() {
+            super::genre_renders(2);
+        }
+        #[test]
+        fn match_arm() {
+            super::genre_renders(3);
+        }
+        #[test]
+        fn match_arm_guard() {
+            super::genre_renders(4);
+        }
+    }
+
+    /// Genre `index`'s fixture renders, its every mutant switched, to a file
+    /// that parses ([`every_genre_renders_to_a_parsing_file`]).
+    fn genre_renders(index: usize) {
+        let fixtures: [(&str, &str, usize); 5] = [
+            (
+                "BinaryOperator",
+                "fn f(s: i64, a: bool, b: bool, y: Option<u8>) -> i64 {\n    let mut t = s + 1 - 2 * 3 / 4;\n    t += 1;\n    t -= 1;\n    let e = if s >= 0 { s } else { s - 399 } / 400;\n    let r = if a && b || s == 1 && s != 2 && s < 3 && s > 4 && s <= 5 { t } else { e }\n        + match y { Some(v) => i64::from(v), None => 0 } * 2;\n    r\n}\nfn g(y: Option<u8>, z: bool) -> bool {\n    if let Some(_) = y && z { true } else { false }\n}\n",
+                22,
+            ),
+            (
+                "UnaryOperator",
+                "fn f(a: bool, s: i64) -> i64 {\n    if !a { -s } else { -(s + 1) }\n}\nfn g(a: bool) -> bool {\n    !a && !!a\n}\n",
+                6,
+            ),
+            (
+                "FnValue",
+                "fn f(s: i64) -> i64 {\n    let t = s + 1;\n    t\n}\nfn g() -> Vec<u8> {\n    vec![1]\n}\nfn h() {\n    let _ = 1;\n}\nfn i() -> Option<u8> {\n    match 1 { 1 => Some(1), _ => None }\n}\n",
+                4,
+            ),
+            (
+                "MatchArm",
+                "fn f(y: Option<u8>) -> u8 {\n    match y {\n        Some(0) => 1,\n        Some(v) if v > 2 => { v }\n        Some(_) => 2,\n        None => 0,\n        _ => 9,\n    }\n}\n",
+                4,
+            ),
+            (
+                "MatchArmGuard",
+                "fn f(y: Option<u8>, a: bool) -> u8 {\n    match y {\n        Some(v) if v > 2 && a => v,\n        Some(v) if { v == 1 } => 1,\n        _ => 0,\n    }\n}\n",
+                2,
+            ),
+        ];
+        let (genre, source, switches) = fixtures[index];
+        let (switched, error) = renders_switched(source, Some(genre))
+            .unwrap_or_else(|| panic!("{genre}: the fixture parses"));
+        assert_eq!(error, None, "{genre}: the rendering parses");
+        assert_eq!(
+            switched, switches,
+            "{genre}: switches its fixture's mutants"
+        );
+    }
+
     /// Shard `index`'s files each render, every mutant switched at once, to a
     /// file that parses.
     fn renders_shard(index: usize) {
@@ -20607,29 +20715,12 @@ mod tests {
                             files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
                         {
                             let source = std::fs::read_to_string(path).unwrap();
-                            let parse = batten_facts::source::rust_parse(
-                                &source,
-                                ra_ap_syntax::Edition::Edition2024,
-                            );
-                            if !parse.errors().is_empty() {
+                            let Some((count, error)) = renders_switched(&source, None) else {
                                 continue;
-                            }
-                            let mutants = every_mutant(&source, &parse.tree());
-                            let ids: Vec<(u32, &Listed)> = (0u32..).zip(mutants.iter()).collect();
-                            let rendered = render_once(
-                                &source,
-                                &ids,
-                                &BTreeSet::new(),
-                                Some(0),
-                                &FileScope::default(),
-                            );
-                            switched += mutants.len() - rendered.classic.len();
-                            let again = batten_facts::source::rust_parse(
-                                &rendered.text,
-                                ra_ap_syntax::Edition::Edition2024,
-                            );
-                            if let Some(error) = again.errors().first() {
-                                broken.push(format!("{}: {error:?}", path.display()));
+                            };
+                            switched += count;
+                            if let Some(error) = error {
+                                broken.push(format!("{}: {error}", path.display()));
                             }
                         }
                         (switched, broken)
