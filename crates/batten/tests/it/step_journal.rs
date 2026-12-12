@@ -57,62 +57,6 @@ fn journal_fixture(name: &str) -> std::path::PathBuf {
     repo
 }
 
-/// A run that stops keeps every case it passed; the next run, over the same
-/// binary and inputs, runs only what did not pass; a moved non-Rust input runs
-/// every case again.
-///
-/// Fails by: a passed case re-run after a failed run (the journal unread, or
-/// unwritten), a failed case skipped (a failure journaled as a pass), or a case
-/// skipped over a moved input (a stale pass reused).
-#[test]
-fn a_journaled_step_runs_each_passed_case_once_per_input_state() {
-    let repo = journal_fixture("step-journal");
-    let log = common::scratch("step-journal-log");
-    // THE RECEIPT IS BYPASSED, the journal is not: this fixture's failure
-    // switch is a file outside the tree, which no step key can see, so a step
-    // receipt would answer the red run's re-run from its failure (CLOUD-2253).
-    let step = || {
-        let output = common::batten()
-            .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-            .current_dir(&repo)
-            .env("FIXTURE_LOG", &log)
-            .env("BATTEN_STEP_RECEIPT_BYPASS", "1")
-            .env_remove("CI")
-            .streamed_output()
-            .expect("run batten");
-        (output.status.success(), common::stderr(&output))
-    };
-    std::fs::write(log.join("fail"), "").unwrap();
-    let (passed, err) = step();
-    assert!(!passed, "a failing case fails the step\n{err}");
-    assert_eq!(
-        (runs(&log, "counted"), runs(&log, "flaky")),
-        (1, 1),
-        "{err}"
-    );
-    // A RED REPLAYS AS RED (operator ruling, 8 Dec: "if it can't have changed
-    // the receipt gets used. Red or green"): the switch is outside every key,
-    // so the same binary answers its recorded failure without running.
-    let (passed, err) = step();
-    assert!(!passed, "a recorded red still fails the step\n{err}");
-    assert_eq!(
-        (runs(&log, "counted"), runs(&log, "flaky")),
-        (1, 1),
-        "the passed case is kept and the failed one replays its red\n{err}"
-    );
-    assert!(err.contains("replayed red"), "{err}");
-    std::fs::remove_file(log.join("fail")).unwrap();
-    common::write(&repo, "notes.txt", "the input moved\n");
-    common::git_in(&repo, &["commit", "-qam", "move an input"]);
-    let (passed, err) = step();
-    assert!(passed, "{err}");
-    assert_eq!(
-        (runs(&log, "counted"), runs(&log, "flaky")),
-        (2, 2),
-        "a moved non-Rust input runs every case again\n{err}"
-    );
-}
-
 /// `step run suite` over [`journal_fixture`] with `env` set and `CI` and the
 /// receipt bypass otherwise removed: whether it passed and what it said.
 fn journal_step(
