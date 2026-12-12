@@ -1196,12 +1196,13 @@ impl Spool {
         let handle = live_handle(stream, key);
         let data_path = dir.join(&handle);
         let watermark_path = dir.join(format!("{handle}.watermark"));
+        let lock_path = dir.join(format!("{handle}.lock"));
         Ok(Spool {
             data: None,
             dir,
             fresh: true,
             data_path,
-            lock_path: dir.join(format!("{handle}.lock")),
+            lock_path,
             watermark_path,
             written: 0,
         })
