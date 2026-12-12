@@ -14,13 +14,22 @@ use std::process::Output;
 /// <name>`, and exits with `$2` (0 when absent).
 const NODE: &str = "#!/bin/sh\necho \"start $1\" >>\"$GRAPH_LOG\"\nsleep 0.3\necho \"end $1\" >>\"$GRAPH_LOG\"\nexit \"${2:-0}\"\n";
 
-/// A slow node: [`NODE`] holding long enough that a line written when another
-/// node ends is plainly read while this one still runs.
-const SLOW: &str = "#!/bin/sh\necho \"start $1\" >>\"$GRAPH_LOG\"\nsleep 3\necho \"end $1\" >>\"$GRAPH_LOG\"\nexit 0\n";
+/// A slow node: [`NODE`] holding until the case releases it, so a line written
+/// when another node ends is plainly read while this one still runs.
+///
+/// HELD ON AN EVENT, NOT A CLOCK (CLOUD-2904): it reads one line off the
+/// case's leash, which [`Graph`] writes once the case has seen what it waits
+/// for. It once slept three seconds.
+const SLOW: &str = "#!/bin/sh\necho \"start $1\" >>\"$GRAPH_LOG\"\nread _ < \"$GRAPH_LEASH\"\necho \"end $1\" >>\"$GRAPH_LOG\"\nexit 0\n";
 
 struct Graph {
     dir: PathBuf,
     log: PathBuf,
+    /// The FIFO a [`SLOW`] node reads its release from, held open read-write
+    /// for the graph's life so a node that opens it late never blocks on the
+    /// open, and a released line waits for it in the pipe.
+    leash: PathBuf,
+    held: std::fs::File,
 }
 
 impl Graph {
@@ -40,16 +49,39 @@ impl Graph {
         common::git_in(&dir, &["add", "-A"]);
         common::git_in(&dir, &["commit", "-qm", "init"]);
         let log = dir.join("graph.log");
-        Self { dir, log }
+        let leash = dir.join("leash");
+        common::fifo(&leash);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&leash)
+            .expect("hold the leash open");
+        Self {
+            dir,
+            log,
+            leash,
+            held,
+        }
+    }
+
+    /// Let a [`SLOW`] node end, now or whenever it next reads.
+    fn release(&self) {
+        use std::io::Write as _;
+        (&self.held)
+            .write_all(b"go\n")
+            .expect("release the slow node");
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        // Nothing here waits on a slow node, so it is released up front.
+        self.release();
         let mut all = vec!["step", "graph", "run"];
         all.extend_from_slice(args);
         common::batten()
             .args(&all)
             .current_dir(&self.dir)
             .env("GRAPH_LOG", &self.log)
+            .env("GRAPH_LEASH", &self.leash)
             .env_remove("CI")
             .env_remove("BATTEN_TASK_PID")
             .streamed_output()
@@ -67,6 +99,7 @@ impl Graph {
             .args(&all)
             .current_dir(&self.dir)
             .env("GRAPH_LOG", &self.log)
+            .env("GRAPH_LEASH", &self.leash)
             .env_remove("CI")
             .env_remove("BATTEN_TASK_PID")
             .stdout(std::process::Stdio::null())
@@ -78,6 +111,8 @@ impl Graph {
             let read = read.expect("read stderr");
             if seen.is_none() && read.starts_with(line) {
                 seen = Some(self.events());
+                // SEEN, SO THE SLOW NODE MAY END: the reading is taken.
+                self.release();
             }
             lines.push(read);
         }
