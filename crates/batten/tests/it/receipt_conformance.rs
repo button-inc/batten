@@ -2050,8 +2050,13 @@ fn case_x8(case: &Case) -> Outcome {
 // and half-made worktree entry left behind): the next run leaves no stale
 // worktree, lock file or held process, a clean checkout, and `manual=0`.
 fn case_x9(case: &Case) -> Outcome {
-    leftovers_cleared(case)
+    leftovers_cleared(case, &X9_KINDS)
 }
+
+/// X9's stop points, each judged in a test of its own (CLOUD-2904): each
+/// builds a fixture of its own, and `manual` sums over them, so the case
+/// holds exactly when every point's `manual` is 0.
+const X9_KINDS: [&str; 4] = ["k16", "k17", "k18", "k24"];
 
 // X10 at K20 (a second lap in the same container while the first is alive)
 // and K20b (a new commit, and a lap at it, while the old lap is alive): both
@@ -8823,8 +8828,16 @@ fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
 /// X8: a lap killed inside a retention pass, and one killed inside a slot
 /// publish; each followed by two laps that must both exit green.
 fn stopped_retention_and_publish(case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let mut outcome = stopped_retention(case);
+    let published = stopped_publish(case);
+    outcome.counters.extend(published.counters);
+    outcome.broken.extend(published.broken);
+    outcome
+}
+
+/// X8 at K14, judged in a test of its own (CLOUD-2904): three branches of
+/// groups, then a budget of one byte, killed in the retention pass.
+fn stopped_retention(case: &Case) -> Outcome {
     use batten_facts::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
     // K14: three branches of groups, then a budget of one byte.
@@ -8870,6 +8883,17 @@ fn stopped_retention_and_publish(case: &Case) -> Outcome {
         }
         outcome.counters.extend(next.counters);
     }
+    outcome
+}
+
+/// X8 at K15, judged in a test of its own (CLOUD-2904): a wired lap killed
+/// before its slot's compare-and-swap; then two swaps of one slot at once
+/// over the same host.
+fn stopped_publish(case: &Case) -> Outcome {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    use batten_facts::stop::{GO, REPORT, STOP};
+    let mut outcome = measured(&[]);
     // K15: a wired lap killed before its slot's compare-and-swap.
     let name = own(case, "-k15");
     let origin = state_repo(&format!("{name}-origin"));
@@ -9129,10 +9153,10 @@ fn leftover_kinds(dir: &Path) -> String {
 
 /// X9: each stop killed, then one run; `manual` counts the kinds whose next
 /// run did not exit green or left something behind.
-fn leftovers_cleared(case: &Case) -> Outcome {
+fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
     let mut outcome = measured(&[]);
     let mut manual = 0;
-    for kind in ["k16", "k17", "k18", "k24"] {
+    for &kind in kinds {
         let (dir, ledger) = fixture(&own(case, &format!("-{kind}")));
         let mark = format!("x9-{kind}-{}", std::process::id());
         let root = dir.parent().expect("the fixture's root").to_path_buf();
@@ -10162,13 +10186,11 @@ cases! {
     x6b => "X6b", case_x6b;
     x7 => "X7", case_x7;
     x7b => "X7b", case_x7b;
-    x8 => "X8", case_x8;
     x1 => "X1", case_x1;
     x2 => "X2", case_x2;
     x3 => "X3", case_x3;
     x4 => "X4", case_x4;
     c7 => "C7", case_c7;
-    x9 => "X9", case_x9;
     x10 => "X10", case_x10;
     x13 => "X13", case_x13;
     x15 => "X15", case_x15;
@@ -10242,6 +10264,48 @@ cases! {
     "B17", case_b17;
     @split
     "E11", case_e11;
+    "X9", case_x9;
+    "X8", case_x8;
+}
+
+/// X8 at each stop point, judged as the whole case is (CLOUD-2904).
+mod case_x8 {
+    use super::{judge_run, stopped_publish, stopped_retention};
+
+    #[test]
+    fn k14_retention() {
+        judge_run("X8", stopped_retention);
+    }
+
+    #[test]
+    fn k15_publish() {
+        judge_run("X8", stopped_publish);
+    }
+}
+
+/// X9 at each stop point, judged as the whole case is (CLOUD-2904).
+mod case_x9 {
+    use super::{X9_KINDS, judge_run, leftovers_cleared};
+
+    #[test]
+    fn k16() {
+        judge_run("X9", |case| leftovers_cleared(case, &X9_KINDS[0..1]));
+    }
+
+    #[test]
+    fn k17() {
+        judge_run("X9", |case| leftovers_cleared(case, &X9_KINDS[1..2]));
+    }
+
+    #[test]
+    fn k18() {
+        judge_run("X9", |case| leftovers_cleared(case, &X9_KINDS[2..3]));
+    }
+
+    #[test]
+    fn k24() {
+        judge_run("X9", |case| leftovers_cleared(case, &X9_KINDS[3..4]));
+    }
 }
 
 /// E11 in its parts, each judged as the whole case is (CLOUD-2904).
