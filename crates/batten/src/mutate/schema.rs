@@ -27420,6 +27420,48 @@ mod tests {
     /// Fails by: only the test's own module's items keyed, or an enclosing
     /// module's functions keyed as helpers (an edit to the code under test
     /// moves every case in the file).
+    /// Fails by: a test attribute other than `#[test]` missed, so an
+    /// `#[rstest]` or a `#[test_case(..)]` case has no own text and is never
+    /// keyed (round 4 #10; the `||` survivor of CLOUD-2904's mutant run).
+    /// Fails by: a case that read its test crate whole recorded as having no
+    /// test crate, so a kept whole read (`crate_held: true`) never matches the
+    /// one taken now and is derived again on every carry (the `crate_held`
+    /// survivor of CLOUD-2904's mutant run).
+    #[test]
+    fn a_whole_read_holds_its_crate_and_an_absent_one_does_not() {
+        let index = CrateIndex {
+            by_name: std::collections::HashMap::new(),
+            by_type: std::collections::HashMap::new(),
+            always: Vec::new(),
+            content: Vec::new(),
+            includes: Vec::new(),
+            grows: Vec::new(),
+            whole: String::from("the crate"),
+        };
+        let whole = CrateRead::whole(&index, None);
+        assert_eq!(
+            (
+                whole.crate_held,
+                whole.whole.as_deref(),
+                CrateRead::absent(None).crate_held
+            ),
+            (true, Some("the crate"), false)
+        );
+    }
+
+    #[test]
+    fn rstest_and_test_case_functions_are_tests() {
+        let texts = test_texts(
+            "mod tests {\n    #[rstest]\n    fn r() {}\n    \
+             #[test_case(1)]\n    fn c(_: u8) {}\n    fn helper() {}\n}\n",
+        );
+        assert_eq!(
+            texts.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["c", "r"],
+            "both attributed functions are tests; the helper is not"
+        );
+    }
+
     #[test]
     fn a_tests_text_carries_its_enclosing_modules_items() {
         let source = |value: &str, code: &str| {
