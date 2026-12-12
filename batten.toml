@@ -20869,6 +20869,9 @@ run = [
 ]
 # `.cargo` and `fuzz/properties.rs` for `lint:clippy`'s reason (CLOUD-2835):
 # with cargo's traces read whole, the lint refused both as undeclared reads.
+# MISE'S CONFIG DISCOVERY (CLOUD-2904): `cargo` reaches through mise's shim,
+# which reads every config location mise resolves, present or not, as the
+# `opa` row traced; the directories cover their nested spellings.
 inputs = [
   "crates",
   "Cargo.toml",
@@ -20878,6 +20881,17 @@ inputs = [
   "bench",
   ".cargo",
   "fuzz/properties.rs",
+  ".config",
+  ".mise",
+  ".mise.toml",
+  ".mise.local.toml",
+  ".miserc.toml",
+  ".rtx.toml",
+  ".rtx.local.toml",
+  ".tool-versions",
+  "mise",
+  "mise.local.toml",
+  "mise.local.lock",
 ]
 tools = [
   ["rustup", "target", "list", "--installed"],
