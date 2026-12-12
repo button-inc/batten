@@ -19871,12 +19871,39 @@ tools = [
 # the trophy's 10 ms could not hold them; the `it` suite now runs the same
 # checks (`examples/tree_gates/checks.rs`) over fixtures, and this row is the
 # half that reads the real tree. Exit 2 on any finding, one stderr line each.
+#
+# THE LINTS WRITTEN AS TESTS RUN HERE TOO (CLOUD-2904), one step for the real
+# tree and not two: each holds its predicate to a synthetic set in the suite,
+# and the same predicate over the tree is an `#[ignore]`d `*_over_the_tree`
+# case (one per predicate, each inside the default profile's kill), run after
+# the example. Their reads widen the inputs past `crates`: the committed
+# config's portability rows, and the shell corpus the version census reads.
 [[step]]
 id = "tree-gates"
 group = "suite"
-run = ["cargo", "run", "--quiet", "-p", "batten", "--example", "tree_gates"]
-inputs = ["crates", "Cargo.toml", "Cargo.lock"]
-tools = [["batten", "step", "config", "--raw"]]
+run = [
+  "sh",
+  "-c",
+  "cargo run --quiet -p batten --example tree_gates && exec env INSTA_UPDATE=no BATTEN_ENGINE=local cargo nextest run -p batten --test it --no-tests=fail --run-ignored only -E 'test(/over_the_tree$/)'",
+  "tree-gates",
+]
+inputs = [
+  "crates",
+  "Cargo.toml",
+  "Cargo.lock",
+  "batten.toml",
+  "mise.toml",
+  "mise-tasks",
+  ".github/workflows",
+  "hk.pkl",
+  "install.sh",
+  "action.yml",
+]
+tools = [
+  ["batten", "step", "config", "--raw"],
+  ["rustc", "-vV"],
+  ["cargo", "--version"],
+]
 
 # THE TRACED LANE (CLOUD-2789), UNTRACED BY DECLARATION. Its cases take the
 # traced branch only where nothing traces them, so a miss here runs bare
@@ -21863,40 +21890,6 @@ run = [
 ]
 # KEEPS `.`, as `enforce-tree` does: the census reads the whole committed config
 # and its modules, and the suite's fixtures.
-inputs = ["."]
-tools = [
-  ["batten", "step", "config", "--raw"],
-  ["rustc", "-vV"],
-  ["cargo", "--version"],
-]
-
-# THE WHOLE-TREE LINTS (CLOUD-2904): each lint written as a test holds its
-# predicate to a synthetic pair in the suite, under the trophy's 10 ms, and the
-# same predicate over every crate source is an `#[ignore]`d `*_over_the_tree`
-# case, one per predicate so each stays inside the default profile's kill, run
-# here. A source added anywhere in the tree moves this
-# step's key, since its inputs are the whole tree.
-[[step]]
-id = "tree-lints"
-group = "ci"
-depends_on = ["tree-clean"]
-run = [
-  "env",
-  "INSTA_UPDATE=no",
-  "BATTEN_ENGINE=local",
-  "cargo",
-  "nextest",
-  "run",
-  "-p",
-  "batten",
-  "--test",
-  "it",
-  "--no-tests=fail",
-  "--run-ignored",
-  "only",
-  "-E",
-  "test(/over_the_tree$/)",
-]
 inputs = ["."]
 tools = [
   ["batten", "step", "config", "--raw"],
