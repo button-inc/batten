@@ -102,6 +102,52 @@ fn an_unannotated_binary_spawn_is_counted_and_a_boundary_one_is_not() {
     assert_eq!(bare, 0, "definitions and comments are not call sites");
 }
 
+/// Sentences that once told an author to test behaviour through the binary.
+const LICENSES: &[&str] = &[
+    "Prefer adding here over unit tests",
+    "Prefer end-to-end tests over the",
+    "over the **compiled binary** is the tier",
+    "Assert it in the second tier over the compiled binary",
+    "the subject of an end-to-end test is the compiled binary",
+];
+
+fn prose_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            prose_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn no_prose_licenses_a_binary_spawn() {
+    let mut files = vec![at_root("AGENTS.md")];
+    for dir in ["rules", ".serena/memories", "skills", ".claude/skills"] {
+        prose_files(&at_root(dir), &mut files);
+    }
+    let mut hits = Vec::new();
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap();
+        for phrase in LICENSES {
+            if text.contains(phrase) {
+                hits.push(format!("{}: {phrase}", file.display()));
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "prose licenses testing behaviour through the binary; the trophy is in-process, \
+         with the binary only at a `{MARKER}` site:\n{}",
+        hits.join("\n")
+    );
+}
+
 #[test]
 fn binary_spawn_count_only_ratchets_down() {
     let committed: usize = fs::read_to_string(at_root(BASELINE))

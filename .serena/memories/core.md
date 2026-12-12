@@ -82,10 +82,12 @@ comment carries the why; the map carries only the where.
 
 ## Tests
 
-`crates/batten/tests/cli.rs` — end-to-end over the _compiled_ binary
-(`CARGO_BIN_EXE_batten`), asserting exit codes and output shape consumers
-depend on. Prefer adding here over unit tests for anything behavioral
-(`.claude/rules/rust.md`).
+`crates/batten/tests/it/` — integration cases that call the library's public
+interface IN-PROCESS over a fixture tree; that is where behaviour is tested.
+`crates/batten/tests/it/cli.rs` spawns the _compiled_ binary, and only for the
+process boundary itself (argv, exit codes, signals, stdout framing), each such
+call marked `// PROCESS-BOUNDARY: <reason>`. `binary_spawn_ratchet` counts every
+other spawn and only lets the count fall (CLOUD-2904; `rules/rust.md`).
 
 `crates/batten/tests/pointer_only.rs` — non-negotiable rule 4 given an exit code
 (CLOUD-92). A corpus in which every byte a check can read is a distinct canary,
