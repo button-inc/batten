@@ -32566,7 +32566,22 @@ fn mint_with_policy(
     // `write_records`' economy and its three-valued read: a consumer whose
     // `[[pattern]]` table cannot build a grammar has no verdict, so an
     // `{authority:…}` piece records `-` rather than a template failing whole.
-    let grammar = ready::Grammar::from_compiled(&policy.compiled_patterns()).ok();
+    //
+    // ONLY FOR A TEMPLATE THAT READS ONE (CLOUD-2904): the grammar compiles
+    // ~23 `[[pattern]]` rows — 54M of an `owner_ruling` case's 161M Ir — and
+    // only an `{authority:…}` piece reads it. A selected mint with none gets
+    // `None`, which no other piece consults.
+    let wants_grammar = declared.iter().any(|mint| {
+        crate::facts::selects_tool_name(&mint.tool, raw_tool)
+            && crate::config_check::mint::parse(&mint.body).is_ok_and(|pieces| {
+                pieces
+                    .iter()
+                    .any(|piece| matches!(piece, crate::config_check::mint::Piece::Authority(_)))
+            })
+    });
+    let grammar = wants_grammar
+        .then(|| ready::Grammar::from_compiled(&policy.compiled_patterns()).ok())
+        .flatten();
     mint_receipts(declared, raw_tool, input, result, root, grammar.as_ref());
 }
 
