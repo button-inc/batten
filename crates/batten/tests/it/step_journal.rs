@@ -287,6 +287,29 @@ fn selected_tree(name: &str) -> std::path::PathBuf {
     selected_tree_with(name, SELECTED)
 }
 
+/// [`selected_tree`] with the dependency index its seal built: one index a
+/// census, as a sweep's own census holds it (CLOUD-2904).
+fn selected_tree_indexed(
+    name: &str,
+) -> (std::path::PathBuf, batten::mutate::schema::DependencyIndex) {
+    batten::durable::unsynced_in_this_process();
+    let root = common::scratch(name);
+    let index = seed_selected(
+        &root,
+        &reach_beside(&root),
+        (
+            SELECTED,
+            (
+                batten::mutate::schema::DIGEST_VERSION,
+                batten::mutate::schema::build_flags(),
+            ),
+            &[],
+        ),
+        &|root: &std::path::Path| tree_ids(root),
+    );
+    (root, index)
+}
+
 /// [`selected_tree`] with `source` as its `src/lib.rs`.
 fn selected_tree_with(name: &str, source: &str) -> std::path::PathBuf {
     selected_tree_sealed(
@@ -342,8 +365,8 @@ fn seed_selected(
     base: &std::path::Path,
     (source, stamp, extra): (&str, Stamp<'_>, &[(&str, &str)]),
     ids: &dyn Fn(&std::path::Path) -> std::collections::BTreeMap<String, String>,
-) {
-    seed_selected_reading(repo, base, (source, stamp, extra), ids, "data.txt\n");
+) -> batten::mutate::schema::DependencyIndex {
+    seed_selected_reading(repo, base, (source, stamp, extra), ids, "data.txt\n")
 }
 
 /// [`seed_selected`] with `uses_beta` recorded reading `beta_read`: the
@@ -354,7 +377,7 @@ fn seed_selected_reading(
     (source, stamp, extra): (&str, Stamp<'_>, &[(&str, &str)]),
     ids: &dyn Fn(&std::path::Path) -> std::collections::BTreeMap<String, String>,
     beta_read: &str,
-) {
+) -> batten::mutate::schema::DependencyIndex {
     use batten::mutate::schema;
     let (digest, flags) = stamp;
     for (path, text) in extra {
@@ -431,6 +454,7 @@ fn seed_selected_reading(
         (3, 3),
         "every recorded case takes a selection digest"
     );
+    index
 }
 
 /// `step run suite -- cargo nextest run` in `repo`, each case's count under
@@ -1929,7 +1953,7 @@ fn a_laps_inline_seed_counts_under_its_own_row() {
 /// head reruns each held case to earn it; or a reach seed started to key them.
 #[test]
 fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
-    let repo = selected_tree("step-after-sweep");
+    let (repo, index) = selected_tree_indexed("step-after-sweep");
     let resources = tree_ids(&repo);
     let over = batten::mutate::schema::tree_ids_digest(&resources);
     let state = common::scratch("step-after-sweep-state");
@@ -1946,7 +1970,7 @@ fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
     let keyed = batten::after_the_sweep_in(
         (&repo, &reach_beside(&repo)),
         &[state],
-        &resources,
+        (&resources, Some(&index)),
         &|| {
             Ok(batten::mutate::resume::case_build_digest_with(
                 &resources, COMPILER,

@@ -21866,7 +21866,9 @@ pub fn after_the_sweep(root: &Path, out: &mut dyn Write) -> Result<usize> {
 
 /// [`after_the_sweep`] over the checkout as data: the run states `states`,
 /// the tree's content ids `resources`, and the reach store at `base` under
-/// `root`, each sealed record's build half taken from `build`.
+/// `root`, each sealed record's build half taken from `build`, over `index`
+/// where the tree's dependency index is already in hand (one index a census,
+/// CLOUD-2904), else built.
 ///
 /// # Errors
 ///
@@ -21874,7 +21876,10 @@ pub fn after_the_sweep(root: &Path, out: &mut dyn Write) -> Result<usize> {
 pub fn after_the_sweep_in(
     (root, base): (&Path, &Path),
     states: &[std::path::PathBuf],
-    resources: &std::collections::BTreeMap<String, String>,
+    (resources, index): (
+        &std::collections::BTreeMap<String, String>,
+        Option<&mutate::schema::DependencyIndex>,
+    ),
     build: &dyn Fn() -> Result<String>,
     out: &mut dyn Write,
 ) -> Result<usize> {
@@ -21882,7 +21887,8 @@ pub fn after_the_sweep_in(
         states,
         resources,
         &|env: &str| {
-            let judged = mutate::resume::held_census_in(root, base, resources, env, build)?;
+            let judged =
+                mutate::resume::held_census_over(root, base, resources, env, build, index)?;
             Ok((judged.held, judged.census))
         },
         out,
