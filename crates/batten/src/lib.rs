@@ -119,6 +119,7 @@ pub mod forge_event;
 pub mod forge_query;
 pub use batten_core::git;
 pub mod githook;
+pub mod input;
 pub use batten_base::graph;
 pub use batten_core::gitwrite;
 pub use batten_core::grammar;
@@ -8919,12 +8920,10 @@ fn run_claim_keys(
     // command being guarded, or the pull request body being judged. OPTIONAL — a
     // caller with nothing to add closes stdin and the branch and commit sources
     // still answer, so this must never block on an interactive terminal.
-    let body = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+    let body = if input::is_terminal() {
         String::new()
     } else {
-        let mut raw = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw).unwrap_or_default();
-        raw
+        input::read_to_string().unwrap_or_default()
     };
     for key in race::claimed_from(
         &branch,
