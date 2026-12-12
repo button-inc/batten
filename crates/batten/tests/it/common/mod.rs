@@ -2293,8 +2293,17 @@ pub(crate) fn committed_fixture_with_substitution(name: &str) -> PathBuf {
     let mut config = std::fs::read_to_string(&path).expect("read the fixture config");
     config.push_str(SUBSTITUTION_ROW);
     std::fs::write(&path, config).expect("write the fixture config");
-    git_in(&dir, &["commit", "-qam", "declare the substitution row"]);
+    recommit_all(&dir, "declare the substitution row");
     dir
+}
+
+/// Commit every file present in `dir` over `HEAD`, in process (CLOUD-2904):
+/// `git add -A` + `git commit` with no fork, by the walk [`Fixture::base_commit`]
+/// commits with.
+pub(crate) fn recommit_all(dir: &Path, message: &str) {
+    let mut paths = Vec::new();
+    worktree_files(dir, dir, &mut paths);
+    batten::gitwrite::commit_paths(dir, &paths, message).expect("commit in process");
 }
 
 /// A fixture carrying the committed `batten.toml` and policy modules, with the

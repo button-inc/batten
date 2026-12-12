@@ -292,6 +292,13 @@ fn committed_repo(name: &str) -> PathBuf {
     staged.git().base_commit().build()
 }
 
+/// The branch `HEAD` names, read in process.
+fn current_branch(repo: &Path) -> String {
+    batten::git::current_branch(repo)
+        .expect("HEAD reads")
+        .expect("HEAD names a branch")
+}
+
 fn payload(tool: &str, input: &str) -> String {
     let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
     format!("{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{encoded},\"tool_input\":{input}}}")
@@ -323,12 +330,10 @@ fn mint_search_receipt(repo: &Path, branch: &str) {
     // suite would stop exercising the `stale-main` contract while still passing.
     // Caught in review on #680; the spelling is
     // `git rev-parse --verify --quiet origin/main || echo -`.
-    let base = common::git_in(repo, &["rev-parse", "--verify", "--quiet", "origin/main"]);
-    let base = if base.trim().is_empty() {
-        "-".to_owned()
-    } else {
-        base
-    };
+    let base = batten::git::resolve_ref(repo, "refs/remotes/origin/main")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "-".to_owned());
     std::fs::write(
         store.join(format!("issue-search.{branch}")),
         format!("CLOUD-1 CLOUD-2\nbase {base}\n"),
@@ -1654,10 +1659,9 @@ fn the_body_digest_is_gits_own_and_an_absent_body_records_could_not_look() {
 
     let body = hashed.join("body.txt");
     std::fs::write(&body, "hello\n").expect("write the body git will hash");
-    let expected = common::git_in(
-        &hashed,
-        &["hash-object", body.to_str().expect("a utf-8 path")],
-    );
+    // `git hash-object` of `hello\n`, git's own and well known: an oracle the
+    // mint's digest code does not share.
+    let expected = "ce013625030ba8dba906f756967f9e9ca394464a";
     assert_eq!(
         recorded,
         expected.trim(),
@@ -1819,8 +1823,10 @@ fn a_detached_head_mints_nothing_rather_than_an_unkeyed_receipt() {
     // checkout's search under a name a later branch reads as its own, which is a
     // ratchet comparing two different subjects.
     let repo = repo("mint-search-detached");
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"]);
-    let _ = common::git_in(&repo, &["checkout", "--detach", head.trim()]);
+    let head = batten::git::resolve_ref(&repo, "HEAD")
+        .expect("HEAD reads")
+        .expect("HEAD names a commit");
+    std::fs::write(repo.join(".git/HEAD"), format!("{head}\n")).expect("detach HEAD");
 
     completed(&repo, "mcp__Linear__list_issues", SEARCH_RESULT);
 
@@ -1859,7 +1865,7 @@ fn a_search_result_mints_with_its_base_line() {
 
     completed(&repo, "mcp__Linear__list_issues", SEARCH_RESULT);
 
-    let branch = common::git_in(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let branch = current_branch(&repo);
     let minted = receipt(&repo, &format!("issue-search.{}", branch.trim()))
         .expect("the search minted its own receipt");
     assert!(
@@ -1889,7 +1895,7 @@ fn a_zero_hit_search_still_mints_and_a_read_payload_never_does() {
         "mcp__Linear__list_issues",
         r#"{"issues":[],"hasNextPage":false}"#,
     );
-    let branch = common::git_in(&zero_hits, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let branch = current_branch(&zero_hits);
     let name = format!("issue-search.{}", branch.trim());
     assert!(
         receipt(&zero_hits, &name).is_some(),

@@ -45,11 +45,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::PathBuf;
 
-use common::{StateHome as _, stdout};
+use common::stdout;
 
 fn root() -> PathBuf {
     // The committed rows plus the retired substitution row (CLOUD-2698), which
@@ -69,8 +68,7 @@ fn root() -> PathBuf {
         for script in ["tools/x.py", "x.py"] {
             std::fs::write(dir.join(script), "print('x')\n").expect("write a reviewed script");
         }
-        common::git_in(&dir, &["add", "tools/x.py", "x.py"]);
-        common::git_in(&dir, &["commit", "-qm", "review the scripts the cases run"]);
+        common::recommit_all(&dir, "review the scripts the cases run");
         dir
     })
     .clone()
@@ -115,7 +113,7 @@ fn narrow_root() -> PathBuf {
         edited.push_str("except = [\"auto-mode-is-preapproved\"]\n");
         edited.push_str(&text[preset..]);
         std::fs::write(&config, edited).expect("write the fixture config");
-        common::git_in(&dir, &["commit", "-qam", "leave the mode grant out"]);
+        common::recommit_all(&dir, "leave the mode grant out");
         dir
     })
     .clone()
@@ -1396,10 +1394,14 @@ fn a_plan_mode_session_attaches_its_state_repository() {
         "preapprove-plan-state-{}",
         std::process::id()
     ));
-    common::git_in(
-        &dir,
-        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    // `git remote add`, as the config lines it writes.
+    let config = dir.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).expect("the fixture's git config");
+    text.push_str(
+        "[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n\
+         \tfetch = +refs/heads/*:refs/remotes/origin/*\n",
     );
+    std::fs::write(&config, text).expect("add the remote");
     let git_dir = batten::git::git_dir(&dir).expect("the fixture has a git dir");
     let record = |body: String| {
         std::fs::write(git_dir.join("batten-state-repo"), body).expect("the record");
@@ -1541,29 +1543,11 @@ target = "nudge.rego"
 #[test]
 fn a_preapproval_carries_the_calls_advice_in_one_document() {
     let dir = common::scratch("preapprove-advice");
-    let home = common::scratch("preapprove-advice-home");
     common::write(&dir, "batten.toml", NUDGE_CONFIG);
     common::write(&dir, "nudge.rego", NUDGE);
     common::init_repo(&dir);
-    let mut invocation = common::batten();
-    invocation
-        .current_dir(&dir)
-        .state_home(&home)
-        .args(["adjudicate", "--harness", "claude-code"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = invocation.spawn().expect("spawn batten adjudicate");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .take()
-            .expect("the child's stdin")
-            .write_all(shell("default", "ls").as_bytes())
-            .expect("write the envelope");
-    }
-    let outcome = child.streamed_wait().expect("run batten adjudicate");
+    let outcome =
+        common::adjudicate_output(&dir, &["--harness", "claude-code"], &shell("default", "ls"));
     let documents: Vec<serde_json::Value> = stdout(&outcome)
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -2095,16 +2079,9 @@ fn a_post_tool_echo_of_a_target_dir_is_not_refused_again() {
         .config(ONE_BUILD_CACHE_ALONE)
         .git()
         .build();
-    common::git_in(&repo, &["add", "-A"]);
-    let mut command = common::batten();
-    command.current_dir(&repo).args(["policy", "test"]);
-    let tested = command.streamed_output().expect("run batten policy test");
-    assert!(
-        tested.status.success(),
-        "the module's own cases pass: {}{}",
-        stdout(&tested),
-        String::from_utf8_lossy(&tested.stderr)
-    );
+    common::recommit_all(&repo, "the module alone");
+    let tested = common::run_in(&repo, &["policy", "test"]);
+    assert_eq!(tested.code, 0, "the module's own cases pass: {tested:?}");
 }
 
 /// `one-build-cache.rego` registered alone, with its class, for a fixture that
