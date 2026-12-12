@@ -93,10 +93,9 @@ pub const IDENTITY: &str = env!("BATTEN_BUILD_IDENTITY");
 /// This binary's release identity: what a release pin is compared against.
 ///
 /// A CHECKOUT BUILD NEVER EQUALS A PUBLISHED TAG. It reports [`IDENTITY`], a
-/// `-dev` pre-release no release is ever cut at, so [`check`] refuses it under
-/// a release pin and `engine install` never installs it as the release: the
-/// pin can only be satisfied by the binary it names, or by a source pin naming
-/// this tree.
+/// `-dev` pre-release no release is ever cut at, so [`check`] judges it as the
+/// tree's own build at most ([`release_satisfied`]) and `engine install` never
+/// installs it as the release.
 #[must_use]
 pub fn release() -> String {
     format!("v{IDENTITY}")
@@ -108,33 +107,39 @@ pub fn declared_release() -> String {
     format!("v{}", crate::config::VERSION)
 }
 
-/// Whether this binary answers a release pin as its tree's own build: built
-/// inside the tree, or run with `BATTEN_ENGINE=local` (CLOUD-2903, ported by
-/// CLOUD-3120). A stamped build installed OUTSIDE its tree is never its tree's
-/// own build here: it is judged by its identity, which is not the release, so
-/// the hook follows the cached release instead of running it.
-#[must_use]
-pub fn own_build_for_release(in_tree: bool, local: bool) -> bool {
-    in_tree || local
-}
-
 /// Whether a release pin `tag` is met by a binary whose identity is `running`
 /// and whose source declares the release `declared` (CLOUD-2903, ported by
-/// CLOUD-3120): it IS the release, or it is the tree's own build and the pin
-/// names the release that tree declares. Compared as parsed versions, so no
-/// spelling difference admits anything.
+/// CLOUD-3120): it IS the release, or the pin names the release that tree
+/// declares and `own_build` says this binary is that tree's own build — built
+/// inside it, or run with `BATTEN_ENGINE=local`. Compared as parsed versions,
+/// so no spelling difference admits anything.
 ///
 /// THE OWN-BUILD ARM EXISTS BECAUSE `main` PINS A RELEASE AND EVERY TASK AND CI
 /// STEP IS A `cargo run` INSIDE THE TREE: without it every config-loading verb
-/// there would refuse. It reaches only a binary inside the tree it judges, or
-/// one told `BATTEN_ENGINE=local` — never an installed copy, which is the
-/// binary the hook and `engine install` resolve.
+/// there would refuse. It never reaches an installed copy, which is the binary
+/// the hook and `engine install` resolve: that copy is judged by its identity,
+/// so the hook follows the cached release instead of running it.
+///
+/// `own_build` is asked last and only when it decides, so the released engine
+/// on the hook path costs no filesystem call.
 #[must_use]
-pub fn release_satisfied(tag: &str, running: &str, declared: &str, own_build: bool) -> bool {
-    let (Ok(pin), Ok(running)) = (release_version(tag), release_version(running)) else {
+pub fn release_satisfied(
+    tag: &str,
+    running: &str,
+    declared: &str,
+    own_build: impl FnOnce() -> bool,
+) -> bool {
+    if tag == running {
+        return true;
+    }
+    let (Ok(pin), Ok(running), Ok(declared)) = (
+        release_version(tag),
+        release_version(running),
+        release_version(declared),
+    ) else {
         return false;
     };
-    pin == running || (own_build && release_version(declared).is_ok_and(|declared| declared == pin))
+    pin == running || (pin == declared && own_build())
 }
 
 /// The stamp file beside `binary`.
@@ -555,8 +560,11 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
     match pin.kind() {
         PinKind::Release(tag) => {
             let running = release();
-            let own_build = own_build_for_release(built_in(source), runs_local());
-            if !release_satisfied(&tag, &running, &declared_release(), own_build) {
+            let in_tree = std::cell::OnceCell::new();
+            let built_here = || *in_tree.get_or_init(|| built_in(source));
+            if !release_satisfied(&tag, &running, &declared_release(), || {
+                runs_local() || built_here()
+            }) {
                 // A RELEASE PIN IS REPAIRED BY THE RELEASE, NEVER BY A BUILD.
                 // CLOUD-2220 named `cargo build` here for a stale in-tree binary,
                 // and that build reports the tag's version without being the
@@ -566,11 +574,7 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
                 // (then spelled `engine update`, CLOUD-2287) replaced
                 // `target/release` at 0.0.215 with the published 0.0.216. In-tree, the pinned spelling, so
                 // it runs as the binary `_.path` resolves.
-                let repair = if built_in(source) {
-                    REPAIR_PINNED
-                } else {
-                    REPAIR
-                };
+                let repair = if built_here() { REPAIR_PINNED } else { REPAIR };
                 return Err(UsageError::raise(format!(
                     "{source} pins batten {tag} and this engine is {running}: install the pin \
                      with `{repair}`"
@@ -642,12 +646,7 @@ fn stale_as(text: &str, stamp: impl FnOnce() -> Option<String>, local: bool) -> 
     let satisfied = match (pin.release.as_deref(), pin.source.as_deref()) {
         // An in-tree binary never reaches the follow, so only `local` makes
         // this the tree's own build here.
-        (Some(tag), None) => release_satisfied(
-            tag,
-            &release(),
-            &declared_release(),
-            own_build_for_release(false, local),
-        ),
+        (Some(tag), None) => release_satisfied(tag, &release(), &declared_release(), || local),
         // `BATTEN_ENGINE=local` satisfies a source pin here exactly as it does
         // in [`check`]: one answer to "is this the engine", or a test run of
         // the branch would try to BUILD the pin it was told to run without.
@@ -1844,13 +1843,24 @@ mod tests {
         assert!(release_version(&release()).is_ok_and(|running| {
             release_version(&declared).is_ok_and(|declared| running > declared)
         }));
-        assert!(!release_satisfied(&declared, &release(), &declared, false));
-        assert!(release_satisfied(&declared, &release(), &declared, true));
-        assert!(!release_satisfied("v0.0.1", &release(), &declared, true));
-        assert!(release_satisfied(&release(), &release(), &declared, false));
-        assert!(!release_satisfied("not-a-tag", &release(), &declared, true));
-        assert!(own_build_for_release(true, false) && own_build_for_release(false, true));
-        assert!(!own_build_for_release(false, false));
+        assert!(!release_satisfied(&declared, &release(), &declared, || {
+            false
+        }));
+        assert!(release_satisfied(&declared, &release(), &declared, || true));
+        assert!(!release_satisfied("v0.0.1", &release(), &declared, || true));
+        assert!(release_satisfied(&release(), &release(), &declared, || {
+            false
+        }));
+        assert!(!release_satisfied(
+            "not-a-tag",
+            &release(),
+            &declared,
+            || true
+        ));
+        // The identity itself never asks whether this is the tree's own build.
+        assert!(release_satisfied(&release(), &release(), &declared, || {
+            panic!("asked")
+        }));
     }
 
     /// A binary a rebuild replaced mid-run still names the directory it was
