@@ -3724,7 +3724,7 @@ description = "Regenerate the committed shell completions from the command surfa
 # THE REDIRECT IS THE ENGINE'S NOW (CLOUD-1991): `artifacts write` writes the
 # bytes `generate completions` emits, into the directory named here, and the
 # loop over three shells that was this body is the verb's.
-run = "{{vars.batten}} artifacts write --completions completions"
+run = "cargo run -q -p batten -- artifacts write --completions completions"
 
 [tasks.hk-contract]
 description = "Regenerate the committed plan projection from the pinned gate runner (CLOUD-947)"
@@ -3764,7 +3764,7 @@ description = "Regenerate the committed man pages from the command surface"
 # `artifacts write --man` derives the pages from the same spec this body read
 # with `jq`, clears the directory's `*.1` first for the reason above, and writes
 # each page `generate man` emits under `render::page_name`'s spelling.
-run = "{{vars.batten}} artifacts write --man man"
+run = "cargo run -q -p batten -- artifacts write --man man"
 
 [tasks.schema]
 description = "Regenerate every committed JSON Schema — both config surfaces and both policy-input surfaces — from the types that define them"
@@ -3786,7 +3786,7 @@ description = "Regenerate every committed JSON Schema — both config surfaces a
 # build-time check answering about a document the engine no longer emits.
 # The four redirects are `artifacts write --schema`'s since CLOUD-1991: the same
 # four surfaces, written together into the directory named here.
-run = "{{vars.batten}} artifacts write --schema schema"
+run = "cargo run -q -p batten -- artifacts write --schema schema"
 
 [tasks.zizmor-advisories]
 description = "Currency only: is any pinned action the subject of a published advisory? Runs on a schedule, never on the landing path — it needs the network"

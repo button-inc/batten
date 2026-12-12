@@ -62,7 +62,7 @@ fn the_committed_tree_schema_is_the_one_the_fact_model_derives() {
     assert_eq!(
         committed("policy-input.schema.json"),
         generated(&derived),
-        "schema/policy-input.schema.json differs from the fact model; run `mise run schema`"
+        "schema/policy-input.schema.json differs from the fact model; run `cargo run -q -p batten -- artifacts write --schema schema`"
     );
 }
 
@@ -73,7 +73,7 @@ fn the_committed_call_schema_is_the_one_the_fact_model_derives() {
     assert_eq!(
         committed("policy-call.schema.json"),
         generated(&derived),
-        "schema/policy-call.schema.json differs from the fact model; run `mise run schema`"
+        "schema/policy-call.schema.json differs from the fact model; run `cargo run -q -p batten -- artifacts write --schema schema`"
     );
 }
 
