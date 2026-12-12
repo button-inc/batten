@@ -12076,6 +12076,64 @@ fn test_texts(source: &str) -> std::collections::BTreeMap<String, Vec<String>> {
         .collect()
 }
 
+/// One module's share of [`test_items`], computed once per module: its
+/// helpers' keyed text, names and mentions, and every enclosing module's
+/// other items as a shared module's, each with its own names and mentions.
+fn module_texts(
+    module: &SyntaxNode,
+    is_test: &dyn Fn(&ast::Fn) -> bool,
+    unscoped: &FileScope,
+) -> ModuleTexts {
+    let enclosing: Vec<SyntaxNode> = module
+        .ancestors()
+        .filter(|node| {
+            node.kind() == SyntaxKind::ITEM_LIST || node.kind() == SyntaxKind::SOURCE_FILE
+        })
+        .collect();
+    // A HELPER IS A FUNCTION OF THE TEST'S OWN MODULE: an enclosing module's
+    // functions are the code under test, keyed by what a case runs.
+    let siblings: Vec<ast::Fn> = module
+        .children()
+        .filter_map(ast::Fn::cast)
+        .filter(|sibling| !is_test(sibling))
+        .collect();
+    let helpers = siblings
+        .iter()
+        .map(|sibling| keyed_text(sibling.syntax()))
+        .collect();
+    let helper_names = siblings
+        .iter()
+        .flat_map(|sibling| names_in(sibling.syntax()))
+        .collect();
+    let helper_mentions = siblings
+        .iter()
+        .flat_map(|sibling| mentions_in(sibling.syntax(), unscoped))
+        .collect();
+    let nodes: Vec<ast::Item> = enclosing
+        .iter()
+        .flat_map(SyntaxNode::children)
+        .filter_map(ast::Item::cast)
+        .filter(|item| !matches!(item, ast::Item::Fn(_)))
+        .filter(|item| {
+            !item
+                .syntax()
+                .descendants()
+                .any(|inner| inner.text_range() == module.text_range())
+        })
+        .collect();
+    let items = nodes.iter().map(Shared::of).collect();
+    let item_marks = nodes
+        .iter()
+        .map(|item| {
+            (
+                names_in(item.syntax()),
+                mentions_in(item.syntax(), unscoped),
+            )
+        })
+        .collect();
+    (helpers, (helper_names, helper_mentions), items, item_marks)
+}
+
 /// [`test_texts`], each text with the names and mentions of the nodes it is
 /// keyed from ([`own_file`]).
 fn test_items(source: &str) -> std::collections::BTreeMap<String, Vec<OwnText>> {
@@ -12122,58 +12180,7 @@ fn test_items(source: &str) -> std::collections::BTreeMap<String, Vec<OwnText>> 
         // too.
         let (helpers, (helper_names, helper_mentions), items, item_marks) = modules
             .entry(usize::from(module.text_range().start()))
-            .or_insert_with(|| {
-                let enclosing: Vec<SyntaxNode> = module
-                    .ancestors()
-                    .filter(|node| {
-                        node.kind() == SyntaxKind::ITEM_LIST
-                            || node.kind() == SyntaxKind::SOURCE_FILE
-                    })
-                    .collect();
-                // A HELPER IS A FUNCTION OF THE TEST'S OWN MODULE: an enclosing
-                // module's functions are the code under test, keyed by what a
-                // case runs.
-                let siblings: Vec<ast::Fn> = module
-                    .children()
-                    .filter_map(ast::Fn::cast)
-                    .filter(|sibling| !is_test(sibling))
-                    .collect();
-                let helpers = siblings
-                    .iter()
-                    .map(|sibling| keyed_text(sibling.syntax()))
-                    .collect();
-                let helper_names = siblings
-                    .iter()
-                    .flat_map(|sibling| names_in(sibling.syntax()))
-                    .collect();
-                let helper_mentions = siblings
-                    .iter()
-                    .flat_map(|sibling| mentions_in(sibling.syntax(), &unscoped))
-                    .collect();
-                let nodes: Vec<ast::Item> = enclosing
-                    .iter()
-                    .flat_map(SyntaxNode::children)
-                    .filter_map(ast::Item::cast)
-                    .filter(|item| !matches!(item, ast::Item::Fn(_)))
-                    .filter(|item| {
-                        !item
-                            .syntax()
-                            .descendants()
-                            .any(|inner| inner.text_range() == module.text_range())
-                    })
-                    .collect();
-                let items = nodes.iter().map(Shared::of).collect();
-                let item_marks = nodes
-                    .iter()
-                    .map(|item| {
-                        (
-                            names_in(item.syntax()),
-                            mentions_in(item.syntax(), &unscoped),
-                        )
-                    })
-                    .collect();
-                (helpers, (helper_names, helper_mentions), items, item_marks)
-            });
+            .or_insert_with(|| module_texts(&module, &is_test, &unscoped));
         let mut names = names_in(function.syntax());
         let mut mentions = mentions_in(function.syntax(), &unscoped);
         let mut wanted = names.clone();
