@@ -441,6 +441,6 @@ test_a_config_yielding_no_inputs_is_refused if {
 	v.verdict == "config parse unread"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/glob_containment.rs
-#MUTANT uncovered-glob-unread|s@^\tnot satisfied(entry.glob)$@\tfalse@|an_unlisted_glob_is_refused_and_named
-#MUTANT prefix-subsumption-unbounded|s@^\tendswith(have, "/\*\*")$@\ttrue@|a_slashless_entry_does_not_subsume_by_prefix
+#MUTANT-SUITE policy:policy/glob-containment.rego
+#MUTANT uncovered-glob-unread|s@^\tnot satisfied(entry.glob)$@\tfalse@|test_an_unlisted_glob_is_refused
+#MUTANT prefix-subsumption-unbounded|s@^\tendswith(have, "/\*\*")$@\ttrue@|test_a_slashless_entry_does_not_subsume

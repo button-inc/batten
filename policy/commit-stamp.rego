@@ -1,7 +1,7 @@
-#MUTANT-SUITE crates/batten/tests/it/attribution.rs
-#MUTANT denied-half-admitted|s@^\tentry.denied_half != "none"$@\tfalse@|a_commit_in_a_clone_with_a_denied_identity_is_refused
-#MUTANT refused-signer-admitted|s@^\tentry.signer_refused == true$@\tfalse@|a_commit_with_signing_on_and_a_refused_signer_is_refused
-#MUTANT unplaced-commit-admitted|s@^\tinput.call\["commit-unplaced"\] == true$@\tfalse@|a_commit_whose_cd_cannot_be_placed_is_refused
+#MUTANT-SUITE policy:policy/commit-stamp.rego
+#MUTANT denied-half-admitted|s@^\tentry.denied_half != "none"$@\tfalse@|test_a_later_segment_commit_with_a_denied_half_is_refused
+#MUTANT refused-signer-admitted|s@^\tentry.signer_refused == true$@\tfalse@|test_a_later_segment_commit_with_a_denied_half_is_refused
+#MUTANT unplaced-commit-admitted|s@^\tinput.call\["commit-unplaced"\] == true$@\tfalse@|test_a_later_segment_commit_with_a_denied_half_is_refused
 #
 # CLOUD-2976. A commit made in a clone outside the checkout, or in a checkout
 # whose session setup never ran, takes the container's global git identity and

@@ -33,10 +33,10 @@
 # and only a URL whose FRAGMENT alone drifts leaves A the one arm that can fire.
 # (`policy test`, not `opa test` — regorus is the shipped evaluator and opa only
 # type-checks here, which `opa-tracks-regorus-compliance` exists to keep apart.)
-#MUTANT hk-pin-disagreement-passes|s@^\tamended.version != pin$@\tfalse@|an_amends_fragment_naming_another_version_is_refused
-#MUTANT hk-amends-unnamed-passes|s@^\tcount(amends) == 0$@\tfalse@|an_hk_pkl_naming_no_version_is_refused
-#MUTANT hk-package-disagreement-passes|s@^\tpackaged.version != pin$@\tfalse@|a_package_task_naming_another_version_is_refused
-#MUTANT hk-package-unnamed-passes|s@^\tcount(packages) == 0$@\tfalse@|a_package_task_naming_no_version_is_refused
+#MUTANT hk-pin-disagreement-passes|s@^\tamended.version != pin$@\tfalse@|test_an_amends_fragment_naming_another_version_is_refused
+#MUTANT hk-amends-unnamed-passes|s@^\tcount(amends) == 0$@\tfalse@|test_an_hk_pkl_naming_no_version_is_refused
+#MUTANT hk-package-disagreement-passes|s@^\tpackaged.version != pin$@\tfalse@|test_a_package_task_naming_another_version_is_refused
+#MUTANT hk-package-unnamed-passes|s@^\tcount(packages) == 0$@\tfalse@|test_a_package_task_naming_no_version_is_refused
 #
 # THE DEFECT THIS BRANCH MADE TWICE, DECLARED SO A MACHINE CATCHES THE THIRD.
 # Folding a half-reading set into its sibling narrows the count arm above it:
@@ -49,9 +49,9 @@
 # The merged form is spelled `union({a, b})` and NOT `a | b`, because a `|` in a
 # replacement is this directive's own field separator — the pipe spelling parsed
 # as a fourth field and the row was reported `malformed-row (4 fields, want 3)`.
-#MUTANT hk-amends-merge-narrows-arm-b|s@^\tcount(amends) == 0$@\tcount(union({amends, amend_tags})) == 0@|an_amends_fragment_floating_over_an_agreeing_tag_is_refused
-#MUTANT hk-package-merge-narrows-arm-e|s@^\tcount(packages) == 0$@\tcount(union({packages, package_tags})) == 0@|a_package_fragment_floating_over_an_agreeing_tag_is_refused
-#MUTANT hk-amends-tag-disagreement-passes|s@^\ttagged.version != pin$@\tfalse@|an_amends_tag_segment_naming_another_version_is_refused
+#MUTANT hk-amends-merge-narrows-arm-b|s@^\tcount(amends) == 0$@\tcount(union({amends, amend_tags})) == 0@|test_an_amends_fragment_naming_another_version_is_refused
+#MUTANT hk-package-merge-narrows-arm-e|s@^\tcount(packages) == 0$@\tcount(union({packages, package_tags})) == 0@|test_a_package_task_whose_fragment_floats_is_refused
+#MUTANT hk-amends-tag-disagreement-passes|s@^\ttagged.version != pin$@\tfalse@|test_an_amends_fragment_naming_another_version_is_refused
 #
 # THE OTHER DIRECTION. Every row above weakens a refusal into silence; these
 # five turn silence into a refusal, and their cases assert CLEAN, so each reddens
@@ -63,18 +63,18 @@
 # such shape is one mise cannot execute, which is a manifest defect and not this
 # module's question. Arm B rests on a zero count too and owes no such row,
 # because its surface is a file that WAS read.
-#MUTANT hk-package-stepless-run-fires|s@^\tcount(package_steps) > 0$@\ttrue@|a_package_task_with_an_empty_run_is_clean
-#MUTANT hk-package-empty-run-string-counted|s@^\tis_step(package_run)$@\tis_string(package_run)@|a_package_task_with_an_empty_run_string_is_clean
-#MUTANT hk-package-empty-step-counted|s@^\tis_step(step)$@\tis_string(step)@|a_package_task_whose_only_step_is_empty_is_clean
-#MUTANT hk-package-blank-step-counted|s@^\ttrim_space(s) != ""$@\ts != ""@|a_package_task_whose_run_is_blank_is_clean
-#MUTANT hk-package-array-blank-reinlined|s@^\tis_step(step)$@\tstep != ""@|a_package_task_whose_only_step_is_blank_is_clean
+#MUTANT hk-package-stepless-run-fires|s@^\tcount(package_steps) > 0$@\ttrue@|test_a_package_task_whose_run_is_an_empty_string_decides_nothing_here
+#MUTANT hk-package-empty-run-string-counted|s@^\tis_step(package_run)$@\tis_string(package_run)@|test_a_package_task_whose_run_is_an_empty_string_decides_nothing_here
+#MUTANT hk-package-empty-step-counted|s@^\tis_step(step)$@\tis_string(step)@|test_a_package_task_whose_only_step_is_empty_decides_nothing_here
+#MUTANT hk-package-blank-step-counted|s@^\ttrim_space(s) != ""$@\ts != ""@|test_a_package_task_whose_run_is_blank_decides_nothing_here
+#MUTANT hk-package-array-blank-reinlined|s@^\tis_step(step)$@\tstep != ""@|test_a_package_task_whose_only_step_is_blank_decides_nothing_here
 #
 # A CAPTURE IS A VERSION ONLY WHEN IT IS SEMVER (CLOUD-2906). The captures read
 # the whole field, so a pre-release agrees; the guard is what keeps a field that
 # is not a version (a leading zero, `latest`) from being compared as one.
-#MUTANT hk-capture-validity-dropped|s@^\tsemver.is_valid(match\[1\])$@\ttrue@|a_non_semver_hk_capture_names_none_through_the_engine
+#MUTANT hk-capture-validity-dropped|s@^\tsemver.is_valid(match\[1\])$@\ttrue@|test_a_non_semver_hk_capture_names_none
 #
-#MUTANT-SUITE crates/batten/tests/it/tracked_absent.rs
+#MUTANT-SUITE policy:policy/hk-pin-agreement.rego
 
 # METADATA
 # description: |

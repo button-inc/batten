@@ -13,8 +13,8 @@
 # and passes; only `unready` refuses.
 #
 # POINTER, NEVER PAYLOAD (rule 4): a refusal names the id and nothing else.
-#MUTANT-SUITE crates/batten/tests/it/filed_here.rs
-#MUTANT unrefined-row-unread|s@^\tlatest\[id\].verdict == "unready"$@\tfalse@|an_unready_create_stops_the_lap
+#MUTANT-SUITE policy:policy/filed-unrefined.rego
+#MUTANT unrefined-row-unread|s@^\tlatest\[id\].verdict == "unready"$@\tfalse@|test_an_unready_row_is_refused
 
 # METADATA
 # description: |

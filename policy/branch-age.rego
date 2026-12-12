@@ -37,13 +37,13 @@
 # all is a different state: the producer looked and the remote reported none,
 # which cannot be true of a repository with a trunk. That refusal is kept, because
 # a silent pass there is the shape where the whole gate evaporates.
-#MUTANT-SUITE crates/batten/tests/it/branch_age.rs
-#MUTANT age-unread|s@^\tentry.age > threshold$@\tfalse@|a_recorded_branch_past_the_threshold_is_reported_through_the_engines_own_projection
-#MUTANT reuse-needs-no-survivor|s@^\treused in on_remote$@\ttrue@|a_reused_name_still_on_the_remote_is_reported_and_one_already_deleted_is_not
-#MUTANT empty-remote-passes|s@^\tcount(heads) == 0$@\tfalse@|a_present_record_naming_no_branch_is_refused_rather_than_read_as_clean
-#MUTANT trunk-counted|s@^\tname != trunk$@\ttrue@|the_trunk_is_never_counted_however_old
-#MUTANT merged-window-uncapped|s@^merged_window := 200$@merged_window := 100000@|only_the_two_hundred_most_recent_merged_pull_requests_are_counted
-#MUTANT unmerged-takes-a-slot|s@^\tis_string(row.merged_at)$@\ttrue@|an_unmerged_pull_request_takes_no_slot_in_the_merged_window
+#MUTANT-SUITE policy:policy/branch-age.rego
+#MUTANT age-unread|s@^\tentry.age > threshold$@\tfalse@|test_a_branch_at_the_threshold_is_not_stale
+#MUTANT reuse-needs-no-survivor|s@^\treused in on_remote$@\ttrue@|test_a_name_heading_two_merged_pull_requests_and_still_on_the_remote_is_reused
+#MUTANT empty-remote-passes|s@^\tcount(heads) == 0$@\tfalse@|test_a_present_listing_naming_no_branch_is_refused
+#MUTANT trunk-counted|s@^\tname != trunk$@\ttrue@|test_the_trunk_is_never_counted_however_old
+#MUTANT merged-window-uncapped|s@^merged_window := 200$@merged_window := 100000@|test_a_name_heading_two_merged_pull_requests_and_still_on_the_remote_is_reused
+#MUTANT unmerged-takes-a-slot|s@^\tis_string(row.merged_at)$@\ttrue@|test_a_closed_unmerged_pull_request_is_not_a_merge
 
 # METADATA
 # description: |

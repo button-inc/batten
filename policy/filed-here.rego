@@ -57,15 +57,15 @@
 # refusal one tracked path. The recorder never wrote a title or a body, so there
 # is none here to leak, and only a path this repository tracks can reach the
 # overlap column at all.
-#MUTANT-SUITE crates/batten/tests/it/filed_here.rs
-#MUTANT closing-row-still-priced|s@^\tnot id in closes$@\ttrue@|a_row_the_pr_closes_is_exempt
-#MUTANT blocked-recorder-still-priced|s@^\tnot closes_unreadable$@\ttrue@|a_blocked_closes_recorder_withholds_the_proximity_refusal
-#MUTANT left-open-arm-unpartitioned|s@^\tcites_only(id)$@\ttrue@|a_row_recorded_after_the_base_whose_sec1_names_the_diff_still_refuses
-#MUTANT left-open-judges-an-unread-body|s@^\tbody_read$@\ttrue@|an_unread_pr_body_leaves_the_set_unjudged
-#MUTANT older-body-still-exempts|s@^\traw = measured_closes\[count(measured_closes) - 1\]$@\tsome raw in measured_closes@|a_key_dropped_from_the_latest_body_exempts_nothing
-#MUTANT unread-fetch-measured|s@^\tcolumns\[1\] != "-"$@\ttrue@|a_newest_unread_fetch_keeps_the_earlier_exemption
-#MUTANT nothing-read-as-zero|s@^\tcontains(columns\[1\], ":")$@\ttrue@|a_measured_nothing_exempts_no_row_named_zero
-#MUTANT blocked-outranks-measured|s@^\tcount(measured_closes) == 0$@\ttrue@|a_measured_body_outranks_a_blocked_fetch
+#MUTANT-SUITE policy:policy/filed-here.rego
+#MUTANT closing-row-still-priced|s@^\tnot id in closes$@\ttrue@|test_a_left_open_row_the_body_closes_is_exempt
+#MUTANT blocked-recorder-still-priced|s@^\tnot closes_unreadable$@\ttrue@|test_a_row_naming_a_path_outside_the_diff_is_not_a_proximity_refusal
+#MUTANT left-open-arm-unpartitioned|s@^\tcites_only(id)$@\ttrue@|test_an_unresolvable_base_date_still_judges_the_row
+#MUTANT left-open-judges-an-unread-body|s@^\tbody_read$@\ttrue@|test_an_unread_body_leaves_the_set_unjudged
+#MUTANT older-body-still-exempts|s@^\traw = measured_closes\[count(measured_closes) - 1\]$@\tsome raw in measured_closes@|test_a_key_dropped_from_the_latest_body_exempts_nothing
+#MUTANT unread-fetch-measured|s@^\tcolumns\[1\] != "-"$@\ttrue@|test_a_newest_unread_fetch_keeps_the_earlier_exemption
+#MUTANT nothing-read-as-zero|s@^\tcontains(columns\[1\], ":")$@\ttrue@|test_a_measured_nothing_exempts_no_row_named_zero
+#MUTANT blocked-outranks-measured|s@^\tcount(measured_closes) == 0$@\ttrue@|test_a_measured_body_outranks_a_blocked_fetch
 
 # METADATA
 # description: |

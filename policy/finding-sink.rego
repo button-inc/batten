@@ -24,12 +24,12 @@
 # Every tracker name and board column is a `[[pattern]]` row — the engine that
 # wrote the record knows none of them (non-negotiable rule 1).
 #
-#MUTANT-SUITE crates/batten/tests/it/finding_sink.rs
-#MUTANT class-split-removed|s@^	call\[1\] == "-"$@	true@|an_update_to_a_closed_row_is_not_a_home
-#MUTANT terminal-row-is-a-home|s@^	regex.match(data.batten.patterns\["finding-open-column"\], call\[2\])$@	true@|an_annotation_on_a_terminal_row_still_reports
-#MUTANT citation-never-fires|s@^	field("cited") == "true"$@	false@|a_cited_finding_with_no_durable_write_fires
-#MUTANT durable-write-unseen|s@^	regex.match(data.batten.patterns\["finding-home-durable"\], call\[0\])$@	false@|a_durable_write_clears_it_under_any_server_alias
-#MUTANT mediated-memory-credited|s@^	not regex.match(data.batten.patterns\["finding-mediated-call"\], call\[0\])$@	true@|a_filing_through_the_mediated_route_clears_it
+#MUTANT-SUITE policy:policy/finding-sink.rego
+#MUTANT class-split-removed|s@^	call\[1\] == "-"$@	true@|test_an_update_to_a_closed_row_is_not_a_home
+#MUTANT terminal-row-is-a-home|s@^	regex.match(data.batten.patterns\["finding-open-column"\], call\[2\])$@	true@|test_an_amendment_to_a_terminal_row_is_not
+#MUTANT citation-never-fires|s@^	field("cited") == "true"$@	false@|test_a_cited_turn_with_no_call_fires
+#MUTANT durable-write-unseen|s@^	regex.match(data.batten.patterns\["finding-home-durable"\], call\[0\])$@	false@|test_a_mediated_memory_write_is_not_a_home
+#MUTANT mediated-memory-credited|s@^	not regex.match(data.batten.patterns\["finding-mediated-call"\], call\[0\])$@	true@|test_a_mediated_filing_is_a_home
 
 # METADATA
 # description: |

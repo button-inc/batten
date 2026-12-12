@@ -341,6 +341,6 @@ test_a_bare_entry_beside_several_majors_is_could_not_look if {
 	v.verdict == "lock read unclear"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/digest_major_agreement.rs
-#MUTANT reads-no-resolution|s@^\tcount({resolved(c) \x7c some c in judged}) > 1$@\tfalse@|the_half_bump_is_refused
-#MUTANT transitive-crate-enrolled|s@^\tcrate in declared$@\ttrue@|a_transitive_crate_on_another_major_is_not_ours
+#MUTANT-SUITE policy:policy/digest-major-agreement.rego
+#MUTANT reads-no-resolution|s@^\tcount({resolved(c) \x7c some c in judged}) > 1$@\tfalse@|test_a_split_across_majors_is_refused
+#MUTANT transitive-crate-enrolled|s@^\tcrate in declared$@\ttrue@|test_a_transitive_crate_on_another_major_is_not_ours

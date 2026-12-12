@@ -23,13 +23,13 @@
 #
 # NO INLINE REGEX, for the `[[pattern]]` rule: every test is a string builtin.
 #
-#MUTANT-SUITE crates/batten/tests/it/durable_write.rs
-#MUTANT fs-write-unseen|s@^raw_write(line) if contains(line, "fs::write(")$@raw_write(line) if false@|a_raw_fs_write_in_production_is_refused
-#MUTANT append-unseen|s@^raw_write(line) if contains(line, ".append(true)")$@raw_write(line) if false@|a_raw_append_open_in_production_is_refused
-#MUTANT test-boundary-ignored|s@^\tnot after_test_boundary(lines, i)$@\ttrue@|a_write_inside_a_test_module_is_not_refused
-#MUTANT module-never-closes|s@^\tline == "}"$@\tfalse@|production_after_a_closed_test_module_is_refused
-#MUTANT stream-mark-ignored|s@^\tnot contains(line, "// stream:")$@\ttrue@|a_line_marked_as_a_stream_is_not_refused
-#MUTANT production-one-crate|s@^\tparts\[0\] == "crates"$@\tstartswith(path, "crates/batten/src/")@|a_raw_write_in_another_crate_is_refused
+#MUTANT-SUITE policy:policy/durable-write.rego
+#MUTANT fs-write-unseen|s@^raw_write(line) if contains(line, "fs::write(")$@raw_write(line) if false@|test_a_raw_write_above_the_test_boundary_is_refused
+#MUTANT append-unseen|s@^raw_write(line) if contains(line, ".append(true)")$@raw_write(line) if false@|test_a_raw_write_above_the_test_boundary_is_refused
+#MUTANT test-boundary-ignored|s@^\tnot after_test_boundary(lines, i)$@\ttrue@|test_a_raw_write_above_the_test_boundary_is_refused
+#MUTANT module-never-closes|s@^\tline == "}"$@\tfalse@|test_production_after_a_closed_test_module_is_still_judged
+#MUTANT stream-mark-ignored|s@^\tnot contains(line, "// stream:")$@\ttrue@|test_production_after_a_one_line_gated_item_is_refused
+#MUTANT production-one-crate|s@^\tparts\[0\] == "crates"$@\tstartswith(path, "crates/batten/src/")@|test_a_raw_write_in_another_crates_source_is_refused
 
 # METADATA
 # description: |

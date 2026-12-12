@@ -20,18 +20,18 @@
 # `[[pattern]]` rows in `batten.toml`, read here from `data.batten.patterns`.
 #
 # A REFUSAL NAMES THE TOOL OR THE SHORTENED TOKEN, never the question (rule 4).
-#MUTANT-SUITE crates/batten/tests/it/admit_ask.rs
-#MUTANT admit-label-unchecked|s@^\tnot labelled_admit(question)$@\tfalse@|an_admit_ask_without_the_exact_pair_is_refused
-#MUTANT admit-pair-unchecked|s@^\tnot paired(question)$@\tfalse@|an_admit_ask_naming_no_ledger_pair_is_refused
-#MUTANT single-answer-unchecked|s@^\tsettled(question)$@\tfalse@|a_question_with_one_useful_answer_is_refused
-#MUTANT ledger-exemption-dropped|s@^\tnot ledger_question(question)$@\ttrue@|a_ledger_question_with_a_recommendation_is_asked
-#MUTANT ledger-exemption-admitting-unchecked|s@^\tquestion in admitting$@\ttrue@|the_exemption_is_tied_to_the_admission
-#MUTANT ledger-exemption-other-unchecked|s@^\tnot recommends_other(question)$@\ttrue@|the_exemption_is_tied_to_the_admission
-#MUTANT recommendation-label-unread|s@^recommends(_, option) if marked(option.label)$@recommends(_, option) if false@|every_spelling_of_a_recommendation_is_refused
-#MUTANT recommendation-description-unread|s@^recommends(_, option) if marked(option.description)$@recommends(_, option) if false@|every_spelling_of_a_recommendation_is_refused
-#MUTANT recommendation-naming-unread|s@^recommends(question, option) if named_recommended(question, option)$@recommends(question, option) if false@|every_spelling_of_a_recommendation_is_refused
-#MUTANT recommendation-tag-unread|s@^settled(question) if regex.*$@settled(question) if false@|every_spelling_of_a_recommendation_is_refused
-#MUTANT recommendation-negation-dropped|s@^\tnot startswith(lower(found), "not")$@\ttrue@|every_spelling_of_a_recommendation_is_refused
+#MUTANT-SUITE policy:policy/admit-ask.rego
+#MUTANT admit-label-unchecked|s@^\tnot labelled_admit(question)$@\tfalse@|test_a_recommended_admit_label_without_the_pair_is_refused
+#MUTANT admit-pair-unchecked|s@^\tnot paired(question)$@\tfalse@|test_a_recommended_admit_label_without_the_pair_is_refused
+#MUTANT single-answer-unchecked|s@^\tsettled(question)$@\tfalse@|test_a_question_with_one_useful_answer_is_refused
+#MUTANT ledger-exemption-dropped|s@^\tnot ledger_question(question)$@\ttrue@|test_a_ledger_question_with_a_recommendation_is_asked
+#MUTANT ledger-exemption-admitting-unchecked|s@^\tquestion in admitting$@\ttrue@|test_a_genuine_admission_bracketed_recommended_is_asked
+#MUTANT ledger-exemption-other-unchecked|s@^\tnot recommends_other(question)$@\ttrue@|test_a_genuine_admission_bracketed_recommended_is_asked
+#MUTANT recommendation-label-unread|s@^recommends(_, option) if marked(option.label)$@recommends(_, option) if false@|test_a_bracketed_recommendation_is_refused
+#MUTANT recommendation-description-unread|s@^recommends(_, option) if marked(option.description)$@recommends(_, option) if false@|test_a_bracketed_recommendation_is_refused
+#MUTANT recommendation-naming-unread|s@^recommends(question, option) if named_recommended(question, option)$@recommends(question, option) if false@|test_a_bracketed_recommendation_is_refused
+#MUTANT recommendation-tag-unread|s@^settled(question) if regex.*$@settled(question) if false@|test_a_bracketed_recommendation_is_refused
+#MUTANT recommendation-negation-dropped|s@^\tnot startswith(lower(found), "not")$@\ttrue@|test_a_bracketed_recommendation_is_refused
 
 # METADATA
 # description: |

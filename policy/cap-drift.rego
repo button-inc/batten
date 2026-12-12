@@ -306,6 +306,6 @@ test_a_less_than_in_a_comment_is_not_a_cap if {
 	)
 }
 
-#MUTANT-SUITE crates/batten/tests/it/cap_drift.rs
-#MUTANT only-checks-cap-without-rule|s@^\tsome name in withheld$@\tsome name in capped@|the_half_lift_is_refused
-#MUTANT grouping-matcher-read-as-a-mirror|s@^\tcontains(text, "allowedVersions")$@\ttrue@|a_grouping_matcher_is_not_a_cap_mirror
+#MUTANT-SUITE policy:policy/cap-drift.rego
+#MUTANT only-checks-cap-without-rule|s@^\tsome name in withheld$@\tsome name in capped@|test_a_cap_with_no_withholding_rule_is_refused
+#MUTANT grouping-matcher-read-as-a-mirror|s@^\tcontains(text, "allowedVersions")$@\ttrue@|test_a_grouping_matcher_is_not_a_cap_mirror

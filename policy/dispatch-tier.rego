@@ -15,12 +15,12 @@
 #
 # ONLY THE CALL THAT OPENS A SESSION. `send_message` carries neither argument:
 # a session's model is fixed when it is opened.
-#MUTANT-SUITE crates/batten/tests/it/dispatch_tier.rs
-#MUTANT model-unread|s@^\tnot allowed_model$@\tfalse@|a_dispatch_on_another_model_or_none_is_refused
-#MUTANT effort-unread|s@^\tnot allowed_effort$@\tfalse@|a_dispatch_at_another_effort_or_none_is_refused
-#MUTANT every-call-judged|s@^\tendswith(input.call.tool, "__create_session")$@\ttrue@|a_call_that_opens_no_session_is_not_judged
-#MUTANT revision-unread|s@^\tnot full_commit$@\tfalse@|a_dispatch_at_a_short_or_named_revision_is_refused
-#MUTANT revision-unreached|s@^\tnot reached$@\tfalse@|a_dispatch_at_an_unknown_or_unpushed_commit_is_refused
+#MUTANT-SUITE policy:policy/dispatch-tier.rego
+#MUTANT model-unread|s@^\tnot allowed_model$@\tfalse@|test_another_model_is_refused_by_name
+#MUTANT effort-unread|s@^\tnot allowed_effort$@\tfalse@|test_an_opus_dispatch_at_low_effort_raises_nothing
+#MUTANT every-call-judged|s@^\tendswith(input.call.tool, "__create_session")$@\ttrue@|test_a_call_that_opens_no_session_raises_nothing
+#MUTANT revision-unread|s@^\tnot full_commit$@\tfalse@|test_a_short_or_named_revision_is_refused
+#MUTANT revision-unreached|s@^\tnot reached$@\tfalse@|test_an_unknown_or_unpushed_commit_is_refused
 
 # METADATA
 # description: |

@@ -1,5 +1,5 @@
-#MUTANT-SUITE crates/batten/tests/it/forge_read_first.rs
-#MUTANT forge-call-unselected|s@^\tprogram.name == "gh"$@\tfalse@|a_forge_call_is_handed_its_memory
+#MUTANT-SUITE policy:policy/forge-read-first.rego
+#MUTANT forge-call-unselected|s@^\tprogram.name == "gh"$@\tfalse@|test_a_gh_call_at_stop_is_not_selected
 # A call that reaches the code host is handed the memory documenting this host's
 # GitHub access (CLOUD-1470).
 #
