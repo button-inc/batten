@@ -408,6 +408,33 @@ fn a_bare_pinned_call_runs_under_the_pin_and_says_so() {
     );
 }
 
+/// A PINNED READ KEEPS ITS OWN GRANT AND ITS WARNINGS (5 Dec, CLOUD-2904): a
+/// bare `gh` read another row pre-approves is rewritten under the pin with
+/// that row's reason, never the pin row's, and a warn row after the pin still
+/// rides it.
+///
+/// Fails by: the grant answered with the pin row's refusal, or the other rows'
+/// warnings dropped (cargo-mutants: `rewrite_through_pin`'s `Preapproved` arm
+/// and its `Advise` comparison survived every other case).
+#[test]
+fn a_pinned_read_keeps_its_grant_and_its_warnings() {
+    let data = pinned_store("pin-rewrite-read", &["gh"]);
+    let documents = documents_with(
+        &[("MISE_DATA_DIR", &data.to_string_lossy())],
+        &shell("default", "gh pr view 1"),
+    );
+    let text = serde_json::to_string(&documents).expect("documents");
+    assert!(
+        text.contains("call read now"),
+        "the read's grant stands: {text}"
+    );
+    assert!(
+        text.contains("forge read first"),
+        "the warn row rides: {text}"
+    );
+    assert!(updated_in(documents).is_some(), "rewritten under the pin");
+}
+
 /// `BATTEN_PIN_BYPASS=1` on the call keeps it bare: no rewrite, no refusal
 /// from the pin row (CLOUD-2633).
 ///
