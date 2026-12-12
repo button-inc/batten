@@ -1362,6 +1362,15 @@ fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     (dir, tip.to_string(), trunk.to_string())
 }
 
+/// The lap fixture's base commit: the work tip's parent.
+fn base_of(dir: &std::path::Path) -> String {
+    gix::open(dir)
+        .expect("open the fixture")
+        .rev_parse_single("HEAD~1")
+        .expect("the base")
+        .to_string()
+}
+
 /// A checkout of its own at `dir`, written in process: one commit holding
 /// `a.txt` on `main`, checked out. What the hold cases need of a repository
 /// beside or inside the lap's: that it is a separate checkout.
@@ -1539,9 +1548,7 @@ fn a_lap_runs_its_gate_in_the_worktree_at_the_frozen_commit() {
     let abandon = batten::lap_tree::Abandon::new(tree);
     let at = abandon.tree().dir.clone();
     land::replay_onto(&at, "refs/remotes/origin/main", "work", &[]).expect("replay");
-    let frozen = common::git_in(&at, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let frozen = batten::git::head_commit(&at).expect("the frozen head");
     let out = dir.with_extension("gate-saw");
     let gate = vec![
         String::from("sh"),
@@ -1625,10 +1632,10 @@ fn a_write_into_the_checkout_mid_lap_reaches_no_stage_and_voids_nothing() {
 #[test]
 fn a_dirty_checkout_does_not_stop_a_lap() {
     let (dir, tip) = lap_fixture("land-lap-tree-dirty");
-    assert!(
-        !common::git_in(&dir, &["status", "--porcelain"])
-            .trim()
-            .is_empty()
+    assert_eq!(
+        std::fs::read_to_string(dir.join("tracked.txt")).expect("read"),
+        "edited, not committed\n",
+        "the premise: the checkout carries an edit"
     );
     let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("a dirty checkout provisions");
     assert_eq!(
@@ -1673,9 +1680,7 @@ fn a_receipt_minted_in_the_lap_tree_hits_in_the_checkout() {
 #[test]
 fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
     let (dir, tip) = lap_fixture("land-lap-tree-killed");
-    let base = common::git_in(&dir, &["rev-parse", "HEAD~1"])
-        .trim()
-        .to_owned();
+    let base = base_of(&dir);
     let (killed, _) = batten::lap_tree::provision(&dir, &base).expect("provision");
     // The kill: the directory is gone, the admin entry is not.
     std::fs::remove_dir_all(&killed.dir).expect("the kill");
@@ -1683,7 +1688,7 @@ fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
     let (next, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
     assert_eq!(provisioned, batten::lap_tree::Provisioned::Linked);
     assert_eq!(
-        common::git_in(&next.dir, &["rev-parse", "HEAD"]).trim(),
+        batten::git::head_commit(&next.dir).expect("its head reads"),
         tip
     );
     let marker = next.marker().expect("a marker");
@@ -1719,9 +1724,7 @@ fn the_marker_is_green_only_after_a_confirmed_retirement() {
 #[test]
 fn a_green_laps_worktree_is_reused_and_keeps_unchanged_mtimes() {
     let (dir, tip) = lap_fixture("land-lap-tree-reuse");
-    let base = common::git_in(&dir, &["rev-parse", "HEAD~1"])
-        .trim()
-        .to_owned();
+    let base = base_of(&dir);
     let (tree, _) = batten::lap_tree::provision(&dir, &base).expect("provision");
     let mtime = |tree: &batten::lap_tree::LapTree| {
         std::fs::metadata(tree.dir.join("tracked.txt"))
@@ -1765,21 +1768,12 @@ fn a_dirty_green_worktree_is_removed_and_relinked() {
     );
 }
 
-/// `batten land head-is` with the workflow's two inputs, from a scratch dir.
+/// `land head-is` with the workflow's two inputs, decided in process
+/// ([`batten::run_land_head_is`]): its exit code and the line it printed.
 fn head_is(body: &str, head: &str) -> (i32, String) {
-    let dir = common::scratch_repo("head-is");
-    let output = common::batten()
-        .args(["land", "head-is"])
-        .env("COMMENT_BODY", body)
-        .env("HEAD_SHA", head)
-        .env("PR_NUMBER", "7")
-        .current_dir(&dir)
-        .output()
-        .expect("run batten land head-is");
-    (
-        output.status.code().expect("exit code"),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-    )
+    let mut out = Vec::new();
+    let code = batten::run_land_head_is(body, head, "7", &mut out).expect("write the line");
+    (code as i32, String::from_utf8_lossy(&out).into_owned())
 }
 
 /// **A HEAD THAT MOVED AFTER GREEN IS NOT FAST-FORWARDED** (CLOUD-2970 part 12).
