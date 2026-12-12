@@ -4494,3 +4494,31 @@ fn this_repositorys_own_census_is_closed() {
     );
     assert_eq!(code, 0, "{out}{err}");
 }
+
+/// NO OWNERSHIP, NO PASS (CLOUD-3123): a step keeps only the variables its
+/// row declares, and `mutant-changed` declared no `MUTANT_RUNNERS`, so every
+/// `.rs` read as the declared runner's and a change of any size listed
+/// nothing: "no source cargo-mutants owns changed", exit 0. Fails by: that
+/// pass, where a `.rs` source did change since the base.
+#[test]
+fn a_run_with_no_cargo_mutants_glob_could_not_look() {
+    // `rusty.rs` is edited since HEAD: a `.rs` source did change.
+    let root = rust_gate_repo("no-runners-registered");
+    let answer = common::batten()
+        .args(["mutate", "cargo"])
+        .current_dir(&root)
+        .env("BATTEN_LAP_BASE", "HEAD")
+        .env_remove("MUTANT_RUNNERS")
+        .streamed_output()
+        .expect("run batten mutate cargo");
+    let (out, err) = (stdout(&answer), stderr(&answer));
+    assert!(
+        !out.contains("no source cargo-mutants owns changed"),
+        "{out}{err}"
+    );
+    assert_eq!(answer.status.code(), Some(3), "could not look: {out}{err}");
+    assert!(
+        err.contains("registers no cargo-mutants glob"),
+        "{out}{err}"
+    );
+}
