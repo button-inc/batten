@@ -672,47 +672,8 @@ fn land_names_checks_still_running_when_it_stops_red() {
     );
 }
 
-/// A checkout for the hold cases, written in process ([`quick_lap_fixture`]):
-/// the `path write held` module is judged in process ([`lap_held_call`]), so
-/// the bench registers nothing.
-fn lap_tree_bench(name: &str) -> std::path::PathBuf {
-    quick_lap_fixture(name).0
-}
-
-/// `dir`'s lap tree at its head (CLOUD-2971): the tree a live lap holds, which
-/// shares `dir`'s store and so its `land` lock. Removed when the guard drops.
-fn lap_of(dir: &std::path::Path) -> (std::path::PathBuf, batten::lap_tree::Abandon) {
-    let _ = common::scratch_state_root();
-    let tip = batten::git::head_commit(dir).expect("read HEAD");
-    let (tree, _) = batten::lap_tree::provision(dir, &tip).expect("provision the lap tree");
-    let abandon = batten::lap_tree::Abandon::new(tree);
-    (abandon.tree().dir.clone(), abandon)
-}
-
-/// A Claude Code `PreToolUse` Write of `path`, judged in `dir`; whether it was
-/// refused under `path write held`.
-fn held(dir: &std::path::Path, path: &str) -> bool {
-    held_as(dir, path, None)
-}
-
-/// [`held`], judged as a call from inside the gate of the lap whose pid is
-/// `lap`, as every process that lap's gate spawns is.
-fn held_as(dir: &std::path::Path, path: &str, lap: Option<&str>) -> bool {
-    held_on(dir, path, lap, "PreToolUse")
-}
-
-/// [`held_as`] on the hook event `event`.
-fn held_on(dir: &std::path::Path, path: &str, lap: Option<&str>, event: &str) -> bool {
-    lap_held_call(
-        dir,
-        &serde_json::json!({
-            "hook_event_name": event,
-            "tool_name": "Write",
-            "tool_input": {"file_path": path, "content": "x\n"},
-        }),
-        lap,
-    )
-}
+/// The verdict a hold refuses under.
+const HELD: &str = "path write held";
 
 /// The committed `lap-tree-held` module, loaded once as the hook path loads it.
 fn lap_hold_module() -> &'static batten::policy::Bundle {
@@ -739,22 +700,37 @@ fn lap_hold_module() -> &'static batten::policy::Bundle {
     })
 }
 
-/// The verdict a hold refuses under.
-const HELD: &str = "path write held";
+/// A Claude Code `PreToolUse` of `tool` with `input`, made from `cwd`.
+fn call(cwd: &str, tool: &str, input: serde_json::Value) -> batten::hook::Envelope {
+    batten::hook::decode_value(
+        batten::config_model::Harness::ClaudeCode,
+        &serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "cwd": cwd,
+            "tool_name": tool,
+            "tool_input": input,
+        }),
+    )
+    .expect("the payload decodes")
+}
 
-/// Whether a Claude Code `payload`, made in `dir` from inside the gate of the
-/// lap whose pid is `lap` (if any), is refused under [`HELD`]: the live-lap
-/// facts resolved as the hook resolves them ([`batten::land_live_at`]) and the
-/// committed module judging them, in process.
-fn lap_held_call(dir: &std::path::Path, payload: &serde_json::Value, lap: Option<&str>) -> bool {
-    let mut payload = payload.clone();
-    payload["cwd"] = serde_json::json!(dir.to_string_lossy());
-    let envelope = batten::hook::decode_value(batten::config_model::Harness::ClaudeCode, &payload)
-        .expect("the payload decodes");
-    let (live, held) = batten::land_live_at(&envelope, dir, lap);
+/// A Bash call of `command` from `cwd`.
+fn shell(cwd: &str, command: &str) -> batten::hook::Envelope {
+    call(cwd, "Bash", serde_json::json!({"command": command}))
+}
+
+/// Whether the committed module holds `envelope`, given the live lap's root
+/// `live` and the call's writes that land in it `held`: the module's own
+/// decision, over facts handed in, with no repository.
+fn module_holds(
+    envelope: &batten::hook::Envelope,
+    live: Option<&str>,
+    held: Option<Vec<serde_json::Value>>,
+) -> bool {
+    let live = live.map(str::to_owned);
     let stop = batten::stop::StopFacts::default();
     let facts = batten::hook::Facts::none(&stop).with_land_live(&live, &held);
-    let input = batten::hook::module_input(&envelope, &facts).expect("the document");
+    let input = batten::hook::module_input(envelope, &facts).expect("the document");
     match batten::policy::deny(lap_hold_module(), &input) {
         batten::facts::Look::Is(violations) => {
             violations.iter().any(|violation| violation.verdict == HELD)
@@ -763,203 +739,18 @@ fn lap_held_call(dir: &std::path::Path, payload: &serde_json::Value, lap: Option
     }
 }
 
-/// **A LIVE LAP HOLDS NO WRITE INTO THE CHECKOUT THAT STARTED IT** (8 Dec).
+/// **WHAT THE MODULE HOLDS, GIVEN A LIVE LAP** (CLOUD-2781, CLOUD-2832,
+/// 2026-12-05): exactly the writes the engine placed in the lap's checkout;
+/// where none could be placed, a relative write target or an index-moving `git`
+/// call; never a read, an fd duplication, a tracker or forge write, or anything
+/// at all with no lap live.
 ///
-/// The live lap is this test process itself, holding the checkout's `land`
-/// singleton with its own pid, before any lap tree exists: the start of every
-/// lap (pull, build), when nothing reads the checkout.
-///
-/// Fails by: the owner checkout held while no lap tree is running, so the
-/// agent's writes and `git` calls are refused for minutes protecting nothing.
+/// Measured on #1276 lap 6: `cat a 2>/dev/null` was refused, the raw token read
+/// as a relative target. Laps 6 and 10 were two tracker writes racing each
+/// other, not a write racing the lap.
 #[test]
-fn a_write_into_the_checkout_is_not_held_before_the_lap_tree_runs() {
-    let dir = lap_tree_bench("land-lap-tree-held");
-    let inside = dir.join("src/a.rs").to_string_lossy().into_owned();
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
-    assert!(
-        !held(&dir, &inside),
-        "a write inside the checkout is admitted while the lap starts"
-    );
-    assert!(
-        !bash_held(&dir, "git apply x.patch"),
-        "an index-moving git call in the checkout is admitted while the lap starts"
-    );
-    batten::task::singleton_release(&git_dir, "land");
-}
-
-/// **A LAP IN ITS OWN WORKTREE HOLDS THAT TREE, NEVER THE CHECKOUT THAT
-/// STARTED IT** (CLOUD-2971).
-///
-/// The lap tree shares the owner's store, so the `land` lock is read the same
-/// from both; the hold follows the tree the lap's stages read.
-///
-/// Fails by: the hold keyed on the shared lock alone, so every write and commit
-/// in the owner checkout is refused for the whole lap.
-#[test]
-fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
-    let dir = lap_tree_bench("land-lap-tree-held-own-tree");
-    let _ = common::scratch_state_root();
-    let tip = batten::git::head_commit(&dir).expect("read HEAD");
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision the lap tree");
-    let abandon = batten::lap_tree::Abandon::new(tree);
-    let lap = abandon.tree().dir.clone();
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
-    let in_checkout = dir.join("src/a.rs").to_string_lossy().into_owned();
-    let in_lap = lap.join("src/a.rs").to_string_lossy().into_owned();
-    assert!(
-        !held(&dir, &in_checkout),
-        "a write in the checkout is admitted while the lap runs in its own tree"
-    );
-    assert!(
-        !bash_held(&dir, "git commit -qm work"),
-        "a commit in the checkout is admitted while the lap runs in its own tree"
-    );
-    assert!(
-        held(&dir, &in_lap),
-        "a write into the lap's own tree is still held"
-    );
-    // ONLY BEFORE IT RUNS (CLOUD-2789): a `PostToolUse` reports a write already
-    // made, so liveness is never read for it and nothing is held.
-    assert!(
-        !held_on(&dir, &in_lap, None, "PostToolUse"),
-        "a write already made is reported, never held"
-    );
-    assert!(
-        !held_as(&dir, &in_lap, Some(&pid)),
-        "a call from inside the holder's own gate is the lap, never held by it"
-    );
-    assert!(
-        held_as(&dir, &in_lap, Some("1")),
-        "another lap's gate is held like any other caller"
-    );
-    batten::task::singleton_release(&git_dir, "land");
-    assert!(
-        !held(&dir, &in_lap),
-        "the same write is admitted once the lap has ended"
-    );
-}
-
-/// A `cd` through a variable the same command assigned literally is placed
-/// (CLOUD-3056): `S=<other> && cd $S && git commit` writes the other
-/// repository, so a lap live in this checkout does not hold it.
-///
-/// Fails by: the assignment not recorded or `$S` not expanded, so the `cd`
-/// is unplaced and the commit is judged against the lap's checkout.
-#[test]
-fn a_cd_through_a_variable_assigned_in_the_same_command_is_placed() {
-    let dir = lap_tree_bench("land-lap-cd-variable");
-    let other = common::scratch("land-lap-cd-variable-other");
-    quick_checkout(&other);
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
-    let assigned = format!("S={} && cd $S && git commit -qm work", other.display());
-    let braced = format!("S={} && cd ${{S}} && git commit -qm work", other.display());
-    let placed = (bash_held(&dir, &assigned), bash_held(&dir, &braced));
-    let unassigned = bash_held(&dir, "cd $UNSET_CLOUD_3056 && git commit -qm work");
-    batten::task::singleton_release(&git_dir, "land");
-    assert_eq!(
-        placed,
-        (false, false),
-        "a commit in the other repository is admitted"
-    );
-    assert!(
-        unassigned,
-        "a `cd` through an unassigned variable still falls back and is held"
-    );
-}
-
-/// A `cd` through a variable the command never assigned, or assigned from
-/// an expansion, still cannot be placed (CLOUD-3056), so the write is judged
-/// against the lap's checkout and held.
-///
-/// Fails by: an unknown name expanded to empty, so `cd $X` reads as `cd`
-/// into the start directory's parent or elsewhere and is placed.
-#[test]
-fn a_cd_through_an_unassigned_variable_still_falls_back() {
-    let dir = lap_tree_bench("land-lap-cd-unassigned");
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
-    let from_expansion = bash_held(&dir, "S=$(pwd)/x && cd $S && git commit -qm work");
-    let piped = bash_held(&dir, "S=/tmp | true; cd $S && git commit -qm work");
-    batten::task::singleton_release(&git_dir, "land");
-    assert!(
-        from_expansion,
-        "an assignment from a substitution places nothing"
-    );
-    assert!(piped, "an assignment that does not hand on places nothing");
-}
-
-/// A Claude Code `PreToolUse` Bash call of `command`, judged in `dir`; whether
-/// it was refused under `path write held`.
-fn bash_held(dir: &std::path::Path, command: &str) -> bool {
-    lap_held_call(
-        dir,
-        &serde_json::json!({
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Bash",
-            "tool_input": {"command": command},
-        }),
-        None,
-    )
-}
-
-/// **A SHELL READ IS NOT A WRITE BECAUSE IT REDIRECTS** (#1276): while a lap is
-/// live, a read that discards its stderr or reads its stdin from a file is
-/// admitted, and a redirect into the checkout is still held.
-///
-/// Measured on lap 6: `cat a 2>/dev/null` was refused as a write into the
-/// checkout, because the module read the raw token `2>/dev/null` as a relative
-/// target.
-#[test]
-fn a_redirecting_read_is_not_held_while_a_lap_is_live() {
-    let bench = lap_tree_bench("land-lap-redirect-read");
-    let git_dir = batten::git::git_dir(&bench).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
-    // THE LAP'S OWN TREE IS WHAT IT HOLDS (CLOUD-2971).
-    let (dir, _abandon) = lap_of(&bench);
-    assert!(
-        !bash_held(&dir, "cat src/a.rs 2>/dev/null"),
-        "a read discarding its stderr is no write"
-    );
-    assert!(
-        !bash_held(&dir, "wc -l < src/a.rs"),
-        "an input redirection is no write"
-    );
-    assert!(
-        bash_held(&dir, "echo x > out.txt"),
-        "a redirect into the checkout is held"
-    );
-    batten::task::singleton_release(&git_dir, "land");
-}
-
-/// **ONE CALL, EVERY SURFACE** (CLOUD-2789): the same board and PR-body writes
-/// made through `batten mcp call` on a shell are judged while a lap is live
-/// exactly as the raw connector tool's are: admitted, as a mediated read is.
-#[test]
-fn mediated_filing_and_body_edits_are_admitted_as_the_direct_tool_is() {
-    let dir = lap_tree_bench("land-lap-mediated-writes");
+fn the_module_holds_only_writes_into_the_live_laps_checkout() {
+    let lap = Some("/w/lap");
     let mediated = |server: &str, method: &str, arguments: &serde_json::Value| {
         format!("batten mcp call {server} {method} '{arguments}'")
     };
@@ -967,328 +758,303 @@ fn mediated_filing_and_body_edits_are_admitted_as_the_direct_tool_is() {
     let body =
         serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1, "body": "Closes CLOUD-1"});
     let read = serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1});
-    assert!(
-        !bash_held(&dir, &mediated("Linear", "save_issue", &file)),
-        "the premise: no lap, no hold"
+    let write = call(
+        "/w/lap",
+        "Write",
+        serde_json::json!({"file_path": "/w/lap/x", "content": "x"}),
     );
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
+    // PLACED: the engine's list is the answer, whatever the call spells.
     assert!(
-        !tool_held(&dir, "mcp__Linear__save_issue", &file),
-        "the direct filing is admitted while a lap runs"
-    );
-    assert!(
-        !bash_held(&dir, &mediated("Linear", "save_issue", &file)),
-        "the mediated filing is admitted as the direct one is"
-    );
-    assert!(
-        !tool_held(&dir, "mcp__github__update_pull_request", &body),
-        "the direct body edit is admitted"
-    );
-    assert!(
-        !bash_held(&dir, &mediated("github", "update_pull_request", &body)),
-        "the mediated body edit is admitted as the direct one is"
-    );
-    assert!(
-        !bash_held(&dir, &mediated("github", "pull_request_read", &read)),
-        "a mediated read is not held"
-    );
-    batten::task::singleton_release(&git_dir, "land");
-}
-
-/// **THE LAP IS JUDGED IN THE REPOSITORY THE COMMAND TARGETS, NOT THE SHELL'S
-/// CWD** (CLOUD-2789, measured on #1276): with a lap live in A, a `git -C <B>
-/// commit` run from A was refused while the same commit after `cd <B>` passed.
-/// Held in A by every spelling that targets A, from either checkout; admitted
-/// by every spelling that targets B.
-#[test]
-fn a_git_command_is_judged_by_the_repository_it_targets() {
-    let bench = lap_tree_bench("land-lap-target-a");
-    let git_dir = batten::git::git_dir(&bench).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
-    // A IS THE LAP'S OWN TREE, which is what a live lap holds (CLOUD-2971); B
-    // is a clone beside it, so the relative spellings name each by its parent.
-    let (a, _abandon) = lap_of(&bench);
-    let b = a
-        .parent()
-        .expect("a lap tree has a parent")
-        .join("land-lap-target-b");
-    let _ = std::fs::remove_dir_all(&b);
-    quick_checkout(&b);
-    let (a_dir, b_dir) = (a.to_string_lossy(), b.to_string_lossy());
-    // The chained and relative spellings name each checkout by its parent and
-    // its own name; the two benches share a parent.
-    let parent = a.parent().expect("a bench has a parent").to_string_lossy();
-    let name = |dir: &std::path::Path| {
-        dir.file_name()
-            .expect("a bench has a name")
-            .to_string_lossy()
-            .into_owned()
-    };
-    let (a_name, b_name) = (name(&a), name(&b));
-    assert_eq!(b.parent(), a.parent(), "the benches share a parent");
-    assert!(
-        bash_held(&a, "git commit -m wip"),
-        "a commit in the lap's checkout is held"
-    );
-    for command in [
-        format!("git -C {a_dir} commit -m wip"),
-        format!("cd {a_dir} && git commit -m wip"),
-        format!("git --git-dir={a_dir}/.git --work-tree={a_dir} commit -m wip"),
-        format!("git -C {parent} -C {a_name} commit -m wip"),
-        format!("git --git-dir={a_dir}/.git commit -m wip"),
-        format!("git --git-dir {a_dir}/.git commit -m wip"),
-        format!("git -C ../{a_name} commit -m wip"),
-    ] {
-        assert!(
-            bash_held(&b, &command),
-            "`{command}` from B targets A, so it is held"
-        );
-    }
-    for command in [
-        format!("git -C {b_dir} commit -m wip"),
-        format!("cd {b_dir} && git commit -m wip"),
-        format!("git --git-dir={b_dir}/.git --work-tree={b_dir} commit -m wip"),
-        format!("git -C {b_dir} add -A && git -C {b_dir} commit -m wip"),
-        format!("git -C {parent} -C {b_name} commit -m wip"),
-        format!("git --git-dir={b_dir}/.git commit -m wip"),
-        format!("git --git-dir {b_dir}/.git commit -m wip"),
-        format!("git -C ../{b_name} commit -m wip"),
-        // CLOUD-2832, measured: a head-moving `git -C` into another repository
-        // outside the lap's checkout was refused while the lap ran.
-        format!("git -C {b_dir} checkout -b scratch"),
-    ] {
-        assert!(
-            !bash_held(&a, &command),
-            "`{command}` from A targets B, so it is admitted"
-        );
-    }
-    // A CALL ACTING IN SEVERAL CHECKOUTS IS HELD IF ANY HAS A LIVE LAP: the
-    // second program acts in A, whatever the first does in B.
-    for command in [
-        format!("git -C {b_dir} add -A && git commit -m wip"),
-        format!("git -C {b_dir} add -A && git -C {a_dir} commit -m wip"),
-    ] {
-        assert!(
-            bash_held(&a, &command),
-            "`{command}` acts in A too, so it is held"
-        );
-    }
-    batten::task::singleton_release(&git_dir, "land");
-}
-
-/// **EVERY PROGRAM IS JUDGED BY THE CHECKOUT IT WRITES** (CLOUD-2789): a
-/// non-git program's own directory option, an absolute redirect target and a
-/// write tool's `file_path` each name the checkout the call writes, and the lap
-/// is judged there rather than in the shell's directory.
-///
-/// Fails by: a non-git program read as acting in the shell's directory (A's
-/// lap then holds the `git -C <B>` commit beside it); an absolute redirect or
-/// write-tool target in A, made from B, judged under B, which has no lap.
-#[test]
-fn a_non_git_write_is_judged_by_the_checkout_it_writes() {
-    let bench = lap_tree_bench("land-lap-written-a");
-    let b = lap_tree_bench("land-lap-written-b");
-    let git_dir = batten::git::git_dir(&bench).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
-    // A IS THE LAP'S OWN TREE, which is what a live lap holds (CLOUD-2971).
-    let (a, _abandon) = lap_of(&bench);
-    let (a_dir, b_dir) = (a.to_string_lossy(), b.to_string_lossy());
-    // A program's own directory option moves where it acts: run from A into B,
-    // nothing it chains with is held by A's lap.
-    for option in [
-        format!("make -C {b_dir}"),
-        format!("make --directory={b_dir}"),
-        format!("cargo build --manifest-path {b_dir}/Cargo.toml"),
-        format!("cargo --manifest-path={b_dir}/Cargo.toml build"),
-        format!("mise -C {b_dir} run build"),
-        format!("mise --cd {b_dir} run build"),
-        format!("mise --cd={b_dir} run build"),
-    ] {
-        let command = format!("{option} && git -C {b_dir} commit -m wip");
-        assert!(
-            !bash_held(&a, &command),
-            "`{command}` from A writes B, so it is admitted"
-        );
-    }
-    // THE PREMISE: the same chain into A is held.
-    assert!(
-        bash_held(
-            &b,
-            &format!("make -C {a_dir} && git -C {a_dir} commit -m wip")
+        module_holds(
+            &write,
+            lap,
+            Some(vec![serde_json::json!({"path": "/w/lap/x"})])
         ),
-        "the same chain into A is held"
-    );
-    // An absolute redirect target names the checkout it writes.
-    assert!(
-        bash_held(&b, &format!("echo x > {a_dir}/out.txt")),
-        "a redirect from B into A is held"
+        "a placed write into the lap's checkout is held"
     );
     assert!(
-        bash_held(&a, &format!("echo x > {a_dir}/out.txt")),
-        "an absolute redirect into the lap's own checkout is held"
+        module_holds(
+            &shell("/w/lap", "git commit -m wip"),
+            lap,
+            Some(vec![serde_json::json!({"git": "commit"})])
+        ),
+        "a placed head-moving git program is held"
     );
     assert!(
-        !bash_held(&a, &format!("echo x > {b_dir}/out.txt")),
-        "a redirect from A into B is admitted"
+        !module_holds(
+            &shell("/w/lap", "git status"),
+            lap,
+            Some(vec![serde_json::json!({"git": "status"})])
+        ),
+        "a placed git program that moves nothing is not"
     );
     assert!(
-        !bash_held(&a, "cat src/a.rs 2>/dev/null"),
-        "a target in no checkout is admitted"
-    );
-    // A write tool's target names the checkout it writes.
-    assert!(
-        held(&b, &format!("{a_dir}/src/new.rs")),
-        "a write from B into A is held"
+        !module_holds(&write, lap, Some(Vec::new())),
+        "a write placed in no lap's checkout is admitted"
     );
     assert!(
-        !held(&a, &format!("{b_dir}/src/new.rs")),
-        "a write from A into B is admitted"
+        !module_holds(
+            &write,
+            None,
+            Some(vec![serde_json::json!({"path": "/w/lap/x"})])
+        ),
+        "with no lap live nothing is held"
     );
-    // THE FALLBACK STAYS: a `cd` that cannot be placed judges in the judging
-    // root, so A's lap holds the commit after it.
+    // UNPLACED: the call's own paths, read for the direction that holds.
+    for (command, holds) in [
+        ("echo x > out.txt", true),
+        ("echo x > /w/lap/out.txt", true),
+        ("git apply x.patch", true),
+        ("cat src/a.rs 2>/dev/null", false),
+        ("wc -l < src/a.rs", false),
+        ("echo x > /w/other/out.txt", false),
+        ("echo x 2>&1", false),
+    ] {
+        assert_eq!(
+            module_holds(&shell("/w/lap", command), lap, None),
+            holds,
+            "unplaced `{command}`"
+        );
+    }
     assert!(
-        bash_held(&a, "cd \"$(mktemp -d)\" && git commit -m wip"),
-        "an unplaceable `cd` keeps the judging root"
+        module_holds(
+            &call(
+                "/w/lap",
+                "Write",
+                serde_json::json!({"file_path": "src/a.rs", "content": "x"})
+            ),
+            lap,
+            None
+        ),
+        "an unplaced relative write is held"
     );
-    batten::task::singleton_release(&git_dir, "land");
-}
-
-/// Whether `adjudicate` holds a host MCP call `tool` with `arguments` in `dir`.
-fn tool_held(dir: &std::path::Path, tool: &str, arguments: &serde_json::Value) -> bool {
-    lap_held_call(
-        dir,
-        &serde_json::json!({
-            "hook_event_name": "PreToolUse",
-            "tool_name": tool,
-            "tool_input": arguments,
-        }),
-        None,
-    )
-}
-
-/// **NO TRACKER OR FORGE WRITE IS HELD WHILE A LAP RUNS** (2026-12-05): filing,
-/// a body edit, an edit to a row and a comment are all admitted. Laps 6 and 10
-/// on #1276 were two tracker writes racing each other, not a write racing the
-/// lap, and `land` reads the body once, live, in its ready phase.
-#[test]
-fn no_tracker_or_forge_write_is_held_while_a_lap_is_live() {
-    let dir = lap_tree_bench("land-lap-tracker-writes");
-    let file = serde_json::json!({"title": "t", "team": "CLOUD"});
-    let body =
-        serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1, "body": "Closes CLOUD-1"});
-    assert!(
-        !tool_held(&dir, "mcp__Linear__save_issue", &file),
-        "the premise: no lap, no hold"
-    );
-    let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
-    let pid = std::process::id().to_string();
-    assert!(matches!(
-        batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
-        batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
-    ));
-    assert!(
-        !tool_held(&dir, "mcp__Linear__save_issue", &file),
-        "filing is admitted"
-    );
-    assert!(
-        !tool_held(&dir, "mcp__github__update_pull_request", &body),
-        "a body edit is admitted"
-    );
-    assert!(
-        !tool_held(
-            &dir,
+    // NO TRACKER OR FORGE WRITE, direct or mediated.
+    for (tool, arguments) in [
+        ("mcp__Linear__save_issue", &file),
+        ("mcp__github__update_pull_request", &body),
+        (
             "mcp__Linear__save_issue",
-            &serde_json::json!({"id": "CLOUD-1", "state": "Done"})
+            &serde_json::json!({"id": "CLOUD-1", "state": "Done"}),
         ),
-        "editing an existing row is not"
-    );
-    assert!(
-        !tool_held(
-            &dir,
+        (
             "mcp__Linear__save_comment",
-            &serde_json::json!({"issueId": "CLOUD-1", "body": "x"})
+            &serde_json::json!({"issueId": "CLOUD-1", "body": "x"}),
         ),
-        "a comment is not"
-    );
-    batten::task::singleton_release(&git_dir, "land");
+    ] {
+        assert!(
+            !module_holds(&call("/w/lap", tool, arguments.clone()), lap, None),
+            "`{tool}` is admitted while a lap runs"
+        );
+    }
+    for command in [
+        mediated("Linear", "save_issue", &file),
+        mediated("github", "update_pull_request", &body),
+        mediated("github", "pull_request_read", &read),
+    ] {
+        assert!(
+            !module_holds(&shell("/w/lap", &command), lap, None),
+            "`{command}` is admitted as the direct tool is"
+        );
+    }
 }
 
-/// **A LIVE LAP HOLDS EXACTLY ITS OWN CHECKOUT** (CLOUD-2832): with a lap live
-/// in A and the session's directory in A,
-/// (a) a write into another clone B is admitted — `cd B && git commit`,
-///     `git -C B cherry-pick`, an `Edit` of `B/x` — and so is the same write
-///     into a clone nested inside A's directory, which is B's checkout, not A's;
-/// (b) from B, `git -C A commit` is refused;
-/// (c) an `Edit` or a `Write` of `A/x` is refused, from A or from B.
+/// The directories `command`, run from `start`, acts in.
+fn acting(start: &str, command: &str) -> Option<Vec<std::path::PathBuf>> {
+    batten::hook::acting_dirs(&shell(start, command), std::path::Path::new(start)).map(|dirs| {
+        // `..` FOLDED BY NAME: the hook resolves it on disk, and these paths
+        // name no disk.
+        dirs.iter()
+            .map(|dir| {
+                let mut folded = std::path::PathBuf::new();
+                for part in dir.components() {
+                    if part == std::path::Component::ParentDir {
+                        folded.pop();
+                    } else {
+                        folded.push(part);
+                    }
+                }
+                folded
+            })
+            .collect()
+    })
+}
+
+/// **EVERY PROGRAM IS PLACED IN THE DIRECTORY IT ACTS IN** (CLOUD-2789,
+/// CLOUD-3056): a git directory option, a `cd` (through a variable the same
+/// command assigned literally), a non-git program's own directory option, an
+/// absolute redirect target and a write tool's target each name where the call
+/// writes, and a call acting in several places names each. Where a `cd` cannot
+/// be placed — an unassigned variable, one assigned from an expansion or not
+/// handed on, a substitution — nothing is placed, so the judging root stands.
+///
+/// Measured on #1276: with a lap live in A, `git -C <B> commit` run from A was
+/// refused while the same commit after `cd <B>` passed.
 #[test]
-fn a_live_lap_holds_exactly_its_own_checkout() {
-    let bench = lap_tree_bench("land-lap-exact-a");
-    let b = lap_tree_bench("land-lap-exact-b");
-    let git_dir = batten::git::git_dir(&bench).expect("the bench has a git dir");
-    // A IS THE LAP'S OWN TREE, which is what a live lap holds (CLOUD-2971).
-    let (a, _abandon) = lap_of(&bench);
-    let nested = a.join("nested-clone");
-    std::fs::create_dir_all(&nested).expect("a nested directory");
+fn every_call_is_placed_in_the_directory_it_acts_in() {
+    let (a, b) = (std::path::Path::new("/w/a"), std::path::Path::new("/w/b"));
+    for command in [
+        "git -C /w/b commit -m wip",
+        "cd /w/b && git commit -m wip",
+        "git --git-dir=/w/b/.git --work-tree=/w/b commit -m wip",
+        "git -C /w -C b commit -m wip",
+        "git --git-dir=/w/b/.git commit -m wip",
+        "git --git-dir /w/b/.git commit -m wip",
+        "git -C ../b commit -m wip",
+        "git -C /w/b checkout -b scratch",
+        "S=/w/b && cd $S && git commit -qm work",
+        "S=/w/b && cd ${S} && git commit -qm work",
+        "make -C /w/b && git -C /w/b commit -m wip",
+        "make --directory=/w/b",
+        "cargo build --manifest-path /w/b/Cargo.toml",
+        "cargo --manifest-path=/w/b/Cargo.toml build",
+        "mise -C /w/b run build",
+        "mise --cd /w/b run build",
+        "mise --cd=/w/b run build",
+    ] {
+        let placed = acting("/w/a", command).unwrap_or_else(|| panic!("`{command}` is placed"));
+        assert!(
+            !placed.is_empty() && placed.iter().all(|dir| dir.starts_with(b)),
+            "`{command}` from A acts in B: {placed:?}"
+        );
+    }
+    // A REDIRECT WRITES WHERE IT POINTS, whatever directory its program runs
+    // in: `write_sites` answers which writes land where.
+    let sites = batten::hook::write_sites(&shell("/w/a", "echo x > /w/b/out.txt"), a)
+        .expect("a redirect is placed");
+    assert!(
+        !sites.is_empty() && sites.iter().all(|(_, at)| at.starts_with(b)),
+        "a redirect from A into B writes B: {sites:?}"
+    );
+    let written = batten::hook::acting_dirs(
+        &call(
+            "/w/a",
+            "Write",
+            serde_json::json!({"file_path": "/w/b/src/new.rs", "content": "x"}),
+        ),
+        a,
+    )
+    .expect("a write tool is placed");
+    assert!(
+        written.iter().all(|dir| dir.starts_with(b)),
+        "a write tool acts at its target: {written:?}"
+    );
+    for command in [
+        "git -C /w/b add -A && git commit -m wip",
+        "git -C /w/b add -A && git -C /w/a commit -m wip",
+    ] {
+        let placed = acting("/w/a", command).expect("placed");
+        assert!(
+            placed.iter().any(|dir| dir.starts_with(a))
+                && placed.iter().any(|dir| dir.starts_with(b)),
+            "`{command}` acts in both: {placed:?}"
+        );
+    }
+    for command in [
+        "cd $UNSET_CLOUD_3056 && git commit -qm work",
+        "S=$(pwd)/x && cd $S && git commit -qm work",
+        "S=/tmp | true; cd $S && git commit -qm work",
+        "cd \"$(mktemp -d)\" && git commit -m wip",
+    ] {
+        assert_eq!(
+            acting("/w/a", command),
+            None,
+            "`{command}` cannot be placed"
+        );
+    }
+}
+
+/// A checkout with a lap tree beside it, both written in process: the lap tree
+/// is a linked worktree of the checkout's store whose own git directory carries
+/// a `running` marker, which is all [`batten::lap_tree::holds`] reads. Answers
+/// the checkout and the lap tree.
+fn live_lap_bench(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let _ = common::scratch_state_root();
+    let root = common::scratch(name);
+    let (owner, lap) = (root.join("owner"), root.join("lap"));
+    quick_checkout(&owner);
+    let head = batten::git::head_commit(&owner).expect("read HEAD");
+    let admin = owner.join(".git/worktrees/lap");
+    std::fs::create_dir_all(&admin).expect("the worktree's admin directory");
+    std::fs::create_dir_all(&lap).expect("the lap tree");
+    for (file, text) in [
+        ("HEAD", format!("{head}\n")),
+        ("commondir", String::from("../..\n")),
+        ("gitdir", format!("{}\n", lap.join(".git").display())),
+        (
+            batten::git::MARKER,
+            format!("running {head} {}\n", owner.display()),
+        ),
+    ] {
+        std::fs::write(admin.join(file), text).expect("an admin file");
+    }
+    std::fs::write(lap.join(".git"), format!("gitdir: {}\n", admin.display()))
+        .expect("the lap tree's link");
+    std::fs::write(lap.join("a.txt"), "a\n").expect("the lap tree's file");
+    (owner, lap)
+}
+
+/// Whether a write of `path`, made from `cwd` inside the gate of the lap whose
+/// pid is `ours` (if any), is held: the live-lap facts resolved as the hook
+/// resolves them ([`batten::land_live_at`]) and the committed module judging
+/// them.
+fn write_held(cwd: &std::path::Path, path: &std::path::Path, ours: Option<&str>) -> bool {
+    let envelope = call(
+        &cwd.to_string_lossy(),
+        "Write",
+        serde_json::json!({"file_path": path.to_string_lossy(), "content": "x"}),
+    );
+    let (live, held) = batten::land_live_at(&envelope, cwd, ours);
+    module_holds(&envelope, live.as_deref(), held)
+}
+
+/// **A LIVE LAP HOLDS ITS OWN TREE AND NOTHING ELSE** (CLOUD-2971, CLOUD-2789,
+/// CLOUD-2832): with the checkout's `land` lock held by a live pid, a write into
+/// the lap's tree is held from either checkout; a write into the checkout that
+/// started it, or into a clone nested inside the lap's directory, is not. A
+/// write already made, a call from the holder's own gate, and any call once the
+/// lock is released are never held.
+///
+/// Fails by: the hold keyed on the shared lock alone, so every write and commit
+/// in the owner checkout is refused for the whole lap.
+#[test]
+fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
+    let (owner, lap) = live_lap_bench("land-lap-held");
+    let nested = lap.join("nested-clone");
     quick_checkout(&nested);
+    let git_dir = batten::git::git_dir(&owner).expect("the checkout has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
-    let edit = |path: &std::path::Path| serde_json::json!({"file_path": path.to_string_lossy(), "old_string": "a", "new_string": "b"});
-    let write = |path: &std::path::Path| serde_json::json!({"file_path": path.to_string_lossy(), "content": "x"});
-    for clone in [&b, &nested] {
-        let dir = clone.to_string_lossy();
-        for command in [
-            format!("cd {dir} && git commit -m wip"),
-            format!("git -C {dir} cherry-pick HEAD"),
-            format!("echo x > {dir}/x"),
-        ] {
-            assert!(
-                !bash_held(&a, &command),
-                "(a) `{command}` from A writes {dir}, so it is admitted"
+    let into_lap = lap.join("x");
+    let answers = (
+        write_held(&lap, &into_lap, None),
+        write_held(&owner, &into_lap, None),
+        write_held(&lap, &owner.join("src/a.rs"), None),
+        write_held(&lap, &nested.join("x"), None),
+        write_held(&lap, &into_lap, Some(&pid)),
+        write_held(&lap, &into_lap, Some("1")),
+        {
+            let mut after = call(
+                &lap.to_string_lossy(),
+                "Write",
+                serde_json::json!({"file_path": into_lap.to_string_lossy(), "content": "x"}),
             );
-        }
-        assert!(
-            !tool_held(&a, "Edit", &edit(&clone.join("x"))),
-            "(a) an Edit of {dir}/x from A is admitted"
-        );
-        assert!(
-            !tool_held(&a, "Write", &write(&clone.join("x"))),
-            "(a) a Write of {dir}/x from A is admitted"
-        );
-    }
-    let a_dir = a.to_string_lossy();
-    assert!(
-        bash_held(&b, &format!("git -C {a_dir} commit -m wip")),
-        "(b) `git -C A commit` from B is held"
+            after.event = batten::config_model::Event::PostTool;
+            batten::land_live_at(&after, &lap, None).0.is_some()
+        },
     );
-    for from in [&a, &b] {
-        assert!(
-            tool_held(from, "Edit", &edit(&a.join("x"))),
-            "(c) an Edit of A/x from {} is held",
-            from.display()
-        );
-        assert!(
-            tool_held(from, "Write", &write(&a.join("x"))),
-            "(c) a Write of A/x from {} is held",
-            from.display()
-        );
-    }
     batten::task::singleton_release(&git_dir, "land");
+    let released = write_held(&lap, &into_lap, None);
+    assert_eq!(
+        answers,
+        (true, true, false, false, false, true, false),
+        "held: into the lap, from the lap and from the checkout; not: into the \
+         checkout, into a nested clone, from the holder's own gate; held from \
+         another lap's gate; a write already made reads no lap"
+    );
+    assert!(!released, "nothing is held once the lap has ended");
 }
 
 /// A forge read naming one pull request, `draft` or ready, at `head`.
