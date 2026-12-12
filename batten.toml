@@ -20186,6 +20186,7 @@ run = [
 # reads outside the tree; the lines key what it reads.
 inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo"]
 tools = [
+  ["batten", "step", "config", "--", "pattern"],
   ["batten", "step", "untraced"],
   ["rustc", "-vV"],
   ["cargo", "--version"],
@@ -20879,6 +20880,7 @@ inputs = [
   "fuzz/properties.rs",
 ]
 tools = [
+  ["batten", "step", "config", "--", "pattern"],
   ["batten", "step", "at-commit"],
   ["rustc", "-vV"],
   ["cargo", "--version"],

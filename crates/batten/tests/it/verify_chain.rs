@@ -444,6 +444,81 @@ fn run_of(row: &toml::Value) -> Option<Vec<String>> {
     })
 }
 
+/// Whether `row`'s run builds the `batten` crate: a cargo build verb, with
+/// no `-p`/`--package` naming another package.
+fn builds_batten(row: &toml::Value) -> bool {
+    let words: Vec<String> = run_of(row)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|word| {
+            word.split_whitespace()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let builds = words.windows(2).any(|pair| {
+        pair[0] == "cargo"
+            && ["clippy", "check", "build", "nextest", "test", "run"].contains(&pair[1].as_str())
+    });
+    let other = words
+        .windows(2)
+        .any(|pair| ["-p", "--package"].contains(&pair[0].as_str()) && pair[1] != "batten");
+    builds && !other
+}
+
+/// Whether `row` declares a config read: a `batten step config` tool line.
+fn declares_config(row: &toml::Value) -> bool {
+    row.get("tools")
+        .and_then(toml::Value::as_array)
+        .is_some_and(|tools| {
+            tools.iter().filter_map(toml::Value::as_array).any(|tool| {
+                let words: Vec<&str> = tool.iter().filter_map(toml::Value::as_str).collect();
+                words.starts_with(&["batten", "step", "config"])
+            })
+        })
+}
+
+/// A ROW THAT BUILDS `batten` DECLARES THE CONFIG READ ITS BUILD MAKES
+/// (CLOUD-2904): `crates/batten/build.rs` reads `[[pattern]]` from
+/// `batten.toml`, and the trace lint refuses a config read no `step config`
+/// line declares. Fails by: a building row without the line passing, or a row
+/// that builds another package (or nothing) held to it.
+#[test]
+fn a_row_that_builds_batten_declares_its_config_read() {
+    let row = |text: &str| -> toml::Value { toml::from_str(text).expect("a fixture row") };
+    let bare = row(r#"run = ["cargo", "clippy", "--workspace"]
+tools = [["cargo", "--version"]]"#);
+    assert!(builds_batten(&bare) && !declares_config(&bare));
+    let declared = row(r#"run = ["cargo", "clippy", "--workspace"]
+tools = [["batten", "step", "config", "--", "pattern"]]"#);
+    assert!(builds_batten(&declared) && declares_config(&declared));
+    let shell = row(r#"run = ["sh", "-c", "exec env X=1 cargo nextest run --workspace"]"#);
+    assert!(builds_batten(&shell), "a build reached through a shell");
+    let other = row(r#"run = ["cargo", "check", "-p", "batten-base"]"#);
+    assert!(
+        !builds_batten(&other),
+        "another package's build reads no `[[pattern]]`"
+    );
+    let none = row(r#"run = ["cargo", "deny", "check"]"#);
+    assert!(!builds_batten(&none), "a verb that builds nothing");
+}
+
+/// Every committed row that builds `batten` declares its config read. A sweep
+/// of the committed rows, run by `tree-gates`.
+#[test]
+#[ignore = "a sweep of the committed rows, run by the `tree-gates` step"]
+fn config_reads_over_the_tree() {
+    let missing: Vec<String> = step_rows()
+        .iter()
+        .filter(|row| builds_batten(row) && !declares_config(row))
+        .map(|row| row.get("id").map_or_else(String::new, ToString::to_string))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "rows that build `batten` with no `step config` line: {missing:?}"
+    );
+}
+
 /// EVERY KEYED ROW CARRIES ITS OWN COMMAND (CLOUD-2974 part 1). Fails by: a
 /// keyed row whose command a task spells after `step run <id> --`, or any
 /// `step run ` left in `mise.toml`.
