@@ -8245,7 +8245,7 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     let store = base
         .parent()
         .zip(context.build.as_deref())
-        .map(|(state, build)| Derived::at(state, build));
+        .map(|(state, build)| Derived::at(state, build).beside(shared_store()));
     let digests = case_digests(
         &context.root,
         executed.keys(),
@@ -10615,14 +10615,15 @@ fn parsed_file<'p>(
         .entry(file.to_owned())
         .or_insert_with(|| {
             let bytes = crate::fsio::read(root.join(file)).ok()?;
-            // THE REPOSITORY'S STORE FIRST, then the machine's (CLOUD-2904): a
-            // file's tests' own texts are this module's code's alone, so a
-            // fixture process with a fresh store reads what another derived.
-            let tests = derived(store, "own", &bytes, || {
-                derived(shared_store(), "own", &bytes, || {
-                    own_file(&String::from_utf8_lossy(&bytes))
-                })
-            });
+            // THE REPOSITORY'S STORE FIRST, then the machine's it stands beside
+            // (CLOUD-2904): a file's tests' own texts are this module's code's
+            // alone, so a fixture process with a fresh store reads what
+            // another derived.
+            let make = || own_file(&String::from_utf8_lossy(&bytes));
+            let tests = match store {
+                Some(store) => store.derive_code("own", &bytes, make),
+                None => make(),
+            };
             Some((bytes, tests))
         })
         .as_ref()
@@ -10719,6 +10720,9 @@ const VERSIONS: &str = "versions";
 pub struct Derived {
     dir: std::path::PathBuf,
     touched: std::sync::Mutex<BTreeSet<std::path::PathBuf>>,
+    /// The machine-wide store a code-only artifact falls back to
+    /// ([`Derived::beside`], [`Derived::derive_code`]); none reads only this.
+    shared: Option<&'static Derived>,
 }
 
 impl Derived {
@@ -10740,6 +10744,30 @@ impl Derived {
                 .join(DERIVED)
                 .join(&code.finalize().to_hex().as_str()[..16]),
             touched: std::sync::Mutex::default(),
+            shared: None,
+        }
+    }
+
+    /// This store with `shared` behind it for artifacts derived from this
+    /// module's code alone ([`Derived::derive_code`]).
+    #[must_use]
+    pub fn beside(mut self, shared: Option<&'static Derived>) -> Self {
+        self.shared = shared;
+        self
+    }
+
+    /// [`Derived::derive`] for an artifact of this module's code alone, no
+    /// build's: read here, else from the shared store ([`Derived::beside`]),
+    /// and kept here either way.
+    fn derive_code<T: serde::Serialize + serde::de::DeserializeOwned>(
+        &self,
+        kind: &str,
+        bytes: &[u8],
+        make: impl FnOnce() -> T,
+    ) -> T {
+        match self.shared {
+            Some(shared) => self.derive(kind, bytes, || shared.derive(kind, bytes, make)),
+            None => self.derive(kind, bytes, make),
         }
     }
 
@@ -15102,7 +15130,7 @@ fn reached(
     let packages: BTreeSet<&str> = mutants.iter().map(|m| m.package.as_str()).collect();
     let (build, unprobed) = build_keys(root, ids.0, format)?;
     crate::mutate::progress!(out, "{}", build_line(root, ids.0, format, &build))?;
-    let derived = Derived::at(state, &build);
+    let derived = Derived::at(state, &build).beside(shared_store());
     derived.drop_other_versions();
     let context = seal_context(
         (root, &dirs, schema),
@@ -15866,6 +15894,7 @@ pub fn dependency_index(
     root: &std::path::Path,
     format: &Format,
 ) -> anyhow::Result<DependencyIndex> {
+    INDEXED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut index = DependencyIndex::default();
     let none = BTreeSet::new();
     // A NEW SOURCE OF A PROBED PACKAGE IS PROBED TOO (#1276, 10 Dec): a
@@ -15946,6 +15975,11 @@ fn shared_store() -> Option<&'static Derived> {
     static SHARED: std::sync::OnceLock<Option<Derived>> = std::sync::OnceLock::new();
     SHARED.get_or_init(|| Derived::shared("code")).as_ref()
 }
+
+/// How many dependency indexes this process has built ([`dependency_index`]):
+/// what a case counts to prove a step built none, whatever the machine-wide
+/// store holds (a rendering read from it parses nothing).
+static INDEXED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// `source`, the tree's file `file`, rendered for selection with no mutant and
 /// probed from `probe_from` ([`dependency_index`]).
@@ -17488,10 +17522,10 @@ mod tests {
             "tried, with nothing to take: {line}"
         );
         assert!(sealed_cases(&base).is_empty(), "no selection stands on it");
-        let before = batten_facts::source::parses();
+        let before = INDEXED.load(std::sync::atomic::Ordering::Relaxed);
         assert_eq!(seal_tested(&base, &root, &none, &format).unwrap().0, 0);
         assert_eq!(
-            batten_facts::source::parses() - before,
+            INDEXED.load(std::sync::atomic::Ordering::Relaxed) - before,
             0,
             "not taken again: no index built"
         );
@@ -25370,28 +25404,36 @@ mod tests {
             );
             (digests, batten_facts::source::parses() - before)
         };
-        let (first, parsed) = sweep(Some(&Derived::at(&state, "build")));
+        // ITS OWN MACHINE STORE, COLD: what an earlier process left in the
+        // real one never decides a count here.
+        let shared: &'static Derived = Box::leak(Box::new(Derived::shared_in(
+            &crate::fixture_root::fixture_root("schema-derived-shared"),
+            "code",
+            SHARED_VERSIONS,
+        )));
+        let at = |build: &str| Derived::at(&state, build).beside(Some(shared));
+        let (first, parsed) = sweep(Some(&at("build")));
         assert!(parsed > 0, "a first sweep parses what it derives");
-        let (again, reparsed) = sweep(Some(&Derived::at(&state, "build")));
+        let (again, reparsed) = sweep(Some(&at("build")));
         assert_eq!(reparsed, 0, "an unchanged tree parses no file");
         assert_eq!(again, first, "a stored artifact keys as a fresh one");
         assert_eq!(sweep(None).0, first, "and as no store at all");
         write("tests/it/b.rs", "#[test]\nfn u() { fix::f(); fix::f(); }\n");
-        let (edited, parsed_edit) = sweep(Some(&Derived::at(&state, "build")));
+        let (edited, parsed_edit) = sweep(Some(&at("build")));
         assert!(
             parsed_edit > 0 && parsed_edit < parsed,
             "the edited file alone: {parsed_edit} of {parsed}"
         );
         assert_eq!(edited[&t], first[&t]);
         assert_ne!(edited[&u], first[&u]);
-        let (_, other_build) = sweep(Some(&Derived::at(&state, "another build")));
+        let (_, other_build) = sweep(Some(&at("another build")));
         // A TEST FILE'S OWN TEXTS ARE THE CODE'S, NOT THE BUILD'S
-        // ([`own_file`], [`shared_store`]): the process or the machine may
-        // already hold the two test files', so they are parsed again or not.
-        assert!(
-            other_build > 0 && other_build <= parsed && other_build + 2 >= parsed,
-            "another build derives every file afresh but its tests' own texts: \
-             {other_build} of {parsed}"
+        // ([`own_file`], [`Derived::derive_code`]): the two test files are not
+        // parsed for them again.
+        assert_eq!(
+            other_build,
+            parsed - 2,
+            "another build derives every file afresh but its tests' own texts"
         );
     }
 
