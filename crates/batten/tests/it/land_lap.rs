@@ -1537,31 +1537,7 @@ fn an_unread_merge_state_runs_no_carried_step() {
 /// with an untracked file and an unstaged edit, so a replay that wrote the
 /// checkout would show in every field [`checkout_snapshot`] takes.
 fn lap_fixture(name: &str) -> (std::path::PathBuf, String) {
-    let _ = common::scratch_state_root();
-    let dir = common::scratch(name);
-    common::init_repo(&dir);
-    std::fs::write(dir.join("tracked.txt"), "base\n").expect("write the tracked file");
-    common::git_in(&dir, &["add", "tracked.txt"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "base"]);
-    let base = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
-    std::fs::write(dir.join("trunk.txt"), "trunk\n").expect("write the trunk file");
-    common::git_in(&dir, &["add", "trunk.txt"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "trunk"]);
-    let trunk = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", &trunk]);
-    common::git_in(&dir, &["checkout", "-q", "-B", "work", &base]);
-    std::fs::write(dir.join("work.txt"), "work\n").expect("write the work file");
-    common::git_in(&dir, &["add", "work.txt"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "work"]);
-    std::fs::write(dir.join("tracked.txt"), "edited, not committed\n").expect("edit");
-    std::fs::write(dir.join("untracked.txt"), "loose\n").expect("write untracked");
-    let tip = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let (dir, tip, _) = quick_lap_fixture(name);
     (dir, tip)
 }
 
@@ -1570,11 +1546,16 @@ fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut taken = vec![
         (
             String::from("HEAD"),
-            common::git_in(dir, &["rev-parse", "HEAD"]).into_bytes(),
+            batten::git::head_commit(dir)
+                .expect("read HEAD")
+                .into_bytes(),
         ),
         (
             String::from("refs/heads/work"),
-            common::git_in(dir, &["rev-parse", "refs/heads/work"]).into_bytes(),
+            batten::git::resolve_ref(dir, "refs/heads/work")
+                .expect("read the branch")
+                .unwrap_or_default()
+                .into_bytes(),
         ),
         (
             String::from(".git/index"),
@@ -1602,9 +1583,10 @@ fn commit_files(dir: &std::path::Path, files: &[(&str, &str)], message: &str) ->
     batten::git::head_commit(dir).expect("the new head")
 }
 
-/// [`lap_fixture`]'s shape, in process: `main` at a work commit on `base`, and
-/// `origin/main` at a trunk commit on the same base. Answers the checkout, the
-/// work tip and the trunk.
+/// The lap fixture, in process (CLOUD-2904's trophy): `work` checked out at a
+/// work commit on `base`, `origin/main` at a trunk commit on the same base, a
+/// tracked file edited and an untracked one. Answers the checkout, the work tip
+/// and the trunk.
 fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     let _ = common::scratch_state_root();
     let dir = common::scratch(name);
@@ -1616,12 +1598,18 @@ fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
         "trunk",
     );
     batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &trunk).expect("origin/main");
-    batten::gitwrite::set_ref(&dir, "refs/heads/main", &base).expect("main back at base");
+    // `git checkout -B work <base>`: the branch at base, HEAD on it, and the
+    // trunk's file gone from the working tree.
+    batten::gitwrite::set_ref(&dir, "refs/heads/work", &base).expect("work at base");
+    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/work\n").expect("HEAD on work");
+    std::fs::remove_file(dir.join("trunk.txt")).expect("the trunk file leaves the tree");
     let tip = commit_files(
         &dir,
         &[("tracked.txt", "base\n"), ("work.txt", "work\n")],
         "work",
     );
+    std::fs::write(dir.join("tracked.txt"), "edited, not committed\n").expect("edit");
+    std::fs::write(dir.join("untracked.txt"), "loose\n").expect("write untracked");
     (dir, tip, trunk)
 }
 
