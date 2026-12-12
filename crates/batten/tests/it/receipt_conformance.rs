@@ -15,6 +15,25 @@
 //! fixture, and compares verdicts. Counters only the engine can know are read
 //! from one line a step prints, `step counters <name>=<n> …`, and a counter the
 //! line lacks is that counter's failure. No case sleeps.
+//!
+//! # Inventory (CLOUD-2904)
+//!
+//! Every `cases.toml` row stays judged; tests, not rows, are what consolidate.
+//! The rows group by the mechanism their lap needs, which bounds what one test
+//! can share:
+//!
+//! - **Plain lap** (about 70 rows: A0, A4–A5, A7, A9, A12, B*, C*, D*, E6–E10,
+//!   G6–G9, R1–R2, T7, V1–V2): one fixture, laps in process
+//!   ([`lap_in_process`]); rows over one fixture's history chain in one test.
+//! - **Held at a stop point** (about 25 rows: A0b, A6, A6b, A8, A10, P6–P9,
+//!   P11, T1, T6, T8, X1–X7, X10–X11, X14, R4): a lap process held on FIFOs
+//!   and killed or released. `// PROCESS-BOUNDARY`: the subject is a stopped
+//!   process; one case per stop behaviour.
+//! - **Wired** (about 40 rows: A1–A3, A3b, A11, D14, E1–E5, F1–F5, P1–P5,
+//!   P8b, P10, R3, T2–T5, X12–X13, X15): a container wired to a state host,
+//!   its store's refs read for `pushed` and `record_listings`.
+//! - **Scale and clones** (A2–A3, D3–D4, D12, F4–F5, E11): partial clones and
+//!   scaled unit sets beside a full clone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
