@@ -518,12 +518,34 @@ fn a_failed_selection_is_unread_exit_3_and_an_empty_one_is_not() {
 /// ignoring the pid (another pid's lap reads these probes), or dropping the
 /// scenario, the rates or `CHANGE_ENV`.
 #[test]
-fn the_lap_is_read_from_its_store_and_its_published_variables() {
+fn a_lap_reads_its_probes_rates_change_and_scenario_from_the_environment() {
     let root = common::scratch("corpus-from-vars");
-    common::init_repo(&root);
+    // IN PROCESS (CLOUD-3129): the store is all `from_vars` reads, so the
+    // repository is written by gix rather than a spawned `git init`.
+    common::GixRepo::init(&root);
     let git_dir = batten::git::found_store_git_dir(&root).expect("the fixture's store");
     lap_counts::write(&git_dir, "77", "t", "-", lap_counts::Field::Seen, 5);
-    lap_counts::write(&git_dir, "88", "t", "-", lap_counts::Field::Seen, 9);
+    // ONE DURABLE WRITE (CLOUD-3129): the production writer lays down pid 77's
+    // record, fsync and all; pid 88's is that record's sibling, copied with its
+    // count changed, so the case pays one fsync and stays in the trophy budget.
+    let written = walk_files(&git_dir)
+        .into_iter()
+        .find(|path| {
+            path.parent().and_then(Path::file_name) == Some(batten::tools::digest(b"77").as_ref())
+        })
+        .expect("the writer's record under its pid");
+    let sibling = written
+        .parent()
+        .and_then(Path::parent)
+        .expect("the pid's group")
+        .join(batten::tools::digest(b"88"));
+    std::fs::create_dir_all(&sibling).expect("the other pid's group");
+    let body = std::fs::read_to_string(&written).expect("the record");
+    std::fs::write(
+        sibling.join(written.file_name().expect("a record file")),
+        body.replace(" 5", " 9"),
+    )
+    .expect("the other pid's record");
     let vars = |pid: &'static str| {
         move |name: &str| -> Option<String> {
             match name {
@@ -554,7 +576,7 @@ fn the_lap_is_read_from_its_store_and_its_published_variables() {
 /// which come back; a runner that fails comes back `None`. Fails by:
 /// `spawn_runner` answering `None` for a runner that ran, or the lines lost.
 #[test]
-fn the_runner_is_started_over_the_ids_and_its_lines_come_back() {
+fn the_runner_spawns_the_declared_command() {
     // THE RUNNER IS A `sh` SCRIPT, and Windows has no `sh`.
     if cfg!(windows) {
         return;
@@ -572,10 +594,26 @@ fn the_runner_is_started_over_the_ids_and_its_lines_come_back() {
     let ids = [String::from("A"), String::from("B")];
     let said = corpus::spawn_runner(&root, &runner, &ids).expect("the runner ran");
     assert_eq!(said, "case A steps=1\ncase B steps=1\n");
-    let failing = [
-        String::from("sh"),
-        String::from("-c"),
-        String::from("exit 1"),
-    ];
+    // A RUNNER THAT CANNOT RUN, WITHOUT A SECOND SPAWN (CLOUD-3129): a program
+    // that does not exist fails as a refused exit does, and costs no process.
+    let failing = [root.join("no-such-runner").display().to_string()];
     assert_eq!(corpus::spawn_runner(&root, &failing, &ids), None);
+}
+
+/// Every file under `dir`, depth first.
+fn walk_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                walk_files(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
 }

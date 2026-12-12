@@ -14709,3 +14709,32 @@ fn a_reader_that_hangs_up_ends_the_run_without_a_diagnosis() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// THE DECLARED TREE GATE IS IN EVERY DISPATCH'S CHECK (CLOUD-3129), through
+/// the hook's own lint, in process. Under a policy declaring `[receipt]
+/// dispatch_check`, a dispatch whose Check omits it reports `ungated: check`
+/// (the `dispatch brief refused` preset's `ungated:check` subject, tested in
+/// its module); the same brief running the gate is clean. Fails by: the hook
+/// linting without the declared gate (`brief::problems`) — dispatched
+/// builders' Checks never ran `enforce-tree`, so none saw what they broke.
+#[test]
+fn a_brief_whose_check_omits_the_declared_gate_is_refused() {
+    let mut policy =
+        batten::hook::Policy::declaring_nothing(batten::config_model::Harness::ClaudeCode);
+    policy.dispatch_check = Some(String::from("tree-gate --all"));
+    let report = |check: &str| {
+        let input = serde_json::json!({
+            "session_id": "session_x",
+            "message": format!(
+                "## identifiers\nx\n\n## period\nnow\n\n## instructions\ndo it\n\n\
+                 ## read\nthe row\n\n## check\n\n```\n{check}\n```\n"
+            ),
+        });
+        batten::dispatch_brief_report(&policy, "mcp__Claude_Code_Remote__send_message", &input)
+            .expect("a session message is linted")
+    };
+    let refused = report("cargo test");
+    assert!(!refused.is_clean());
+    assert_eq!(refused.ungated, ["check"]);
+    assert!(report("tree-gate --all && cargo test").is_clean());
+}

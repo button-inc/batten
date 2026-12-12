@@ -21897,24 +21897,6 @@ tools = [
   ["cargo", "--version"],
 ]
 
-# THE SAME PROJECTION FROM A CALLER THAT SUPPRESSES STEPS (CLOUD-2904). CI's `ci`
-# job hands the runner `HK_SKIP_STEPS`, and a contract that varied by caller
-# could not be committed; the plan spawn scrubs the variable (`hk::CALLER_SKIP`).
-# This leg is the live half of the retired
-# `a_caller_suppressing_steps_does_not_drift_the_contract`; the derivation's half
-# is `hk_contract::the_committed_contract_is_what_the_runners_plans_project_to`.
-[[step]]
-id = "hk-drift-caller-skip"
-group = "ci"
-depends_on = ["tree-clean"]
-run = ["env", "HK_SKIP_STEPS=sbom-check,batten-check", "batten", "hk", "drift"]
-inputs = ["."]
-tools = [
-  ["batten", "step", "at-commit"],
-  ["batten", "step", "config", "--", "forge"],
-  ["hk", "--version"],
-  ["rustc", "-vV"],
-]
 
 # THE SUITE TIER (CLOUD-2788): `verify:gated` runs `mise run ci` through this
 # row, so a tree the suite already passed is not run again, and its pass is the

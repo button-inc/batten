@@ -2004,34 +2004,6 @@ run = "{{vars.batten}} claim race"
 description = "Effect: derive the SPDX and CycloneDX inventories of this tree, under the names the release assets carry"
 run = "{{vars.batten}} sbom"
 
-# Produce, and — as its OWN task — the one rule. The binary's inventory is
-# `batten sbom --binary`'s, its record the `supply-chain` preset's to decide
-# (`commit grade unsafe`, the row enabling it; `cargo list other` is the module's own rule).
-#
-# TWO TASKS, BECAUSE THEY SPEAK ON TWO CHANNELS. The release workflow appends
-# `sbom-binary`'s stdout to `$GITHUB_OUTPUT`, where only `sbom=`/`packages=` belong;
-# a refusal's pointer line on that same stdout would land in the output file
-# instead of the job log (and is not a KEY=VALUE line the runner accepts). The
-# retired body routed it with `>&2`; argv glue has no redirect, so the finding
-# gets a step of its own whose stdout IS the log. `sbom-binary-check` is the
-# workflow's step between the inventory and the upload, so a refusal fails the
-# job before the asset can be published.
-[tasks.sbom-binary]
-description = "Effect: inventory a built binary from its own bytes, printing the asset's `sbom=`/`packages=` pointers"
-# ONE DEFINITION, THE ROW (CLOUD-2974): this task runs `dist:lap:sbom`, the row
-# verify runs, reading DIST_HOST, DIST_BINARY and CARGO_TARGET_DIR as the lap does.
-run = "{{vars.batten}} step run dist:lap:sbom"
-
-[tasks.sbom-binary-check]
-description = "Gate: refuse a binary inventory that catalogs nothing, or crates the lockfile does not hold — over `sbom-binary`'s record"
-# `bash`, declared on this task alone: on the Windows release leg the inline
-# default is `cmd`, which splits the single-quoted rule id (CLOUD-2556). Not the
-# leg-wide setting, which puts every task's tools through MSYS's PATH rewrite
-# (rust.yml's `windows` job measured that). The class fix is CLOUD-2557.
-shell = "bash -c"
-# ONE DEFINITION, THE ROW (CLOUD-2974): the check is the `dist:lap` row verify runs.
-run = "{{vars.batten}} step run dist:lap"
-
 # CLOUD-266's measurement half: three declared forge reads, in order, because
 # each fans out over the family the one before it recorded (CLOUD-843). The
 # endpoints, windows and reductions are `[[forge.query]]` rows in `batten.toml`;

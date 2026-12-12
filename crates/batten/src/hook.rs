@@ -4187,6 +4187,9 @@ pub struct Policy {
     /// `[receipt] state_repo_optional` (CLOUD-2939): a session that cannot read
     /// the state repository proceeds unattached rather than being held.
     pub state_repo_optional: bool,
+    /// `[receipt] dispatch_check` (CLOUD-3129): the command a dispatch brief's
+    /// Check must run. `None` asks only for a runnable line.
+    pub dispatch_check: Option<String>,
     /// The ratchet rows a write can be judged against (CLOUD-2692), held apart
     /// from `shapes` because they are tree-scoped rows every `shapes` consumer
     /// would otherwise have to filter out.
@@ -4350,6 +4353,7 @@ impl Policy {
             commit: None,
             budget: None,
             state_repo_optional: false,
+            dispatch_check: None,
             ratchets: Vec::new(),
             harness,
             shapes: Vec::new(),
@@ -4510,6 +4514,7 @@ impl Policy {
             commit: resolved.commit.clone(),
             budget: resolved.budget.clone(),
             state_repo_optional: resolved.state_repo_optional,
+            dispatch_check: resolved.dispatch_check.clone(),
             ratchets: resolved
                 .rules
                 .iter()
@@ -9873,6 +9878,7 @@ fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde
                     "clean": report.is_clean(),
                     "missing": report.missing,
                     "unrunnable": report.unrunnable,
+                    "ungated": report.ungated,
                 }),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
                     serde_json::Value::Null
@@ -15601,6 +15607,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -15668,6 +15675,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -15743,6 +15751,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -16314,6 +16323,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -16485,6 +16495,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -17022,6 +17033,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -17063,6 +17075,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -17098,6 +17111,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -17141,6 +17155,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -17196,6 +17211,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -17265,6 +17281,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -17346,6 +17363,7 @@ mod tests {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             // A module fixture, so it protects nothing and has no membership
             // question for a root to change the answer to.
             root: None,
@@ -18414,6 +18432,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -18713,6 +18732,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -20292,6 +20312,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -20369,6 +20390,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),
@@ -20393,6 +20415,7 @@ deny contains "refused by themodule" if {
             ratchets: Vec::new(),
             harness: Harness::ExitCode,
             state_repo_optional: false,
+            dispatch_check: None,
             facts: Vec::new(),
             mints: Vec::new(),
             recorders: Vec::new(),

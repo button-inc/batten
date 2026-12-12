@@ -787,6 +787,10 @@ pub struct Resolved {
     /// local file.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub state_repo_optional: bool,
+    /// `[receipt] dispatch_check` (CLOUD-3129), as the authority states it. Not
+    /// layered: a local file dropping it would let a dispatch skip the gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatch_check: Option<String>,
     /// `[receipt] runner_config` (CLOUD-2789), as the authority states it. Not
     /// layered: each entry lifts the trace lint's refusal of a read, a
     /// lowering a local file may not make.
@@ -1843,6 +1847,10 @@ fn assemble(
             .receipt_raw()
             .as_ref()
             .map_or_default(|receipt| receipt.runner_config.clone()),
+        dispatch_check: repo
+            .receipt_raw()
+            .as_ref()
+            .and_then(|receipt| receipt.dispatch_check.clone()),
         bot_lane: repo.bot_lane_raw().clone(),
         census: repo.census_raw().clone(),
         judge: repo.judge_raw().clone(),
@@ -2018,6 +2026,10 @@ fn attribution(
         (
             "runner_config",
             authority_set(receipt.is_some_and(|receipt| !receipt.runner_config.is_empty())),
+        ),
+        (
+            "dispatch_check",
+            authority_set(receipt.is_some_and(|receipt| receipt.dispatch_check.is_some())),
         ),
         ("judge", authority_set(repo.judge_raw().is_some())),
         ("design", authority_set(repo.design_raw().is_some())),
@@ -2354,13 +2366,16 @@ mod tests {
     fn a_set_receipt_key_carries_a_source() {
         let dir = repo(
             "emitted-receipt-keys",
-            "version = 1\n[receipt]\nstate_repo_optional = true\nrunner_config = [\"runner.toml\"]\n",
+            "version = 1\n[receipt]\nstate_repo_optional = true\nrunner_config = [\"runner.toml\"]\ndispatch_check = \"gate\"\n",
             None,
         );
         let resolved = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
+        // CLOUD-3129: the declared dispatch gate reaches the policy as stated.
+        assert_eq!(resolved.dispatch_check.as_deref(), Some("gate"));
         let document = resolved
             .attributed()
             .expect("every emitted key is attributed");
+        assert!(document.contains_key("dispatch_check"));
         assert!(document.contains_key("runner_config"));
         assert!(document.contains_key("state_repo_optional"));
     }

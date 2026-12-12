@@ -3120,6 +3120,25 @@ fn engine_gate(
             Err(why) => Err(why),
         }
     };
+    let lanes = lanes
+        .iter()
+        .map(|lane| Ok((lane.clone(), crate::fsio::read_to_string(root.join(lane))?)))
+        .collect::<Result<Vec<_>>>()?;
+    engine_gate_judged(&config_path, &text, tag, &lanes, &runs, out)
+}
+
+/// [`engine_gate`] once the pinned binary is in hand: every finding the pin's
+/// `runs` (its answer to an argv) decides over the config `text` and each
+/// `(lane, workflow)` (CLOUD-3129: the half a case drives in process).
+#[doc(hidden)]
+pub fn engine_gate_judged(
+    config_path: &Path,
+    text: &str,
+    tag: &str,
+    lanes: &[(String, String)],
+    runs: &dyn Fn(&[&str]) -> Result<bool>,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let mut findings = 0_usize;
     // `config lint`, NOT `config show` (CLOUD-2096). An older engine LOADS a
     // config carrying a key it does not know: it drops the row, warns, and
@@ -3135,12 +3154,11 @@ fn engine_gate(
         )?;
         findings += 1;
     }
-    for lane in lanes {
-        let workflow = crate::fsio::read_to_string(root.join(lane))?;
-        for verb in engine::invoked_verbs(&workflow) {
+    for (lane, workflow) in lanes {
+        for verb in engine::invoked_verbs(workflow) {
             let mut args: Vec<&str> = verb.split(' ').collect();
             args.push("--help");
-            if !verb_exists(&runs, &args)? {
+            if !verb_exists(runs, &args)? {
                 writeln!(out, "{lane} batten {verb} not in engine pin {tag}")?;
                 findings += 1;
             }
@@ -3148,7 +3166,7 @@ fn engine_gate(
     }
     // The config's own steps and command rules call the pinned engine in every
     // lap, so a verb they name that the pin lacks is the same drift as a lane's.
-    for verb in config_verbs_missing(&text, &runs)? {
+    for verb in config_verbs_missing(text, runs)? {
         writeln!(
             out,
             "{} batten {verb} not in engine pin {tag}",
@@ -10309,6 +10327,30 @@ impl ClaimSite for Checkout<'_> {
     fn root(&self) -> &Path {
         self.repo
     }
+}
+
+/// What the real [`Checkout`] reads in `repo`, for a case to drive in process
+/// (CLOUD-3129): the branch log since `origin/main`, whether `branch` exists,
+/// the receipt store, and the claim base. `claim_cases` hands every fact in
+/// through a fake site, so without this nothing reached the reads themselves.
+#[doc(hidden)]
+#[must_use]
+pub fn claim_checkout_facts(
+    repo: &Path,
+    branch: &str,
+) -> (Option<String>, bool, Option<PathBuf>, Result<String>) {
+    let overrides = Overrides::default();
+    let site = Checkout {
+        repo,
+        authority: repo,
+        overrides: &overrides,
+    };
+    (
+        site.branch_log(),
+        site.branch_exists(branch),
+        site.receipts(),
+        site.base(),
+    )
 }
 
 /// `claim check` from the payload on: judge, report, and mint on a pull.
@@ -23774,7 +23816,7 @@ fn call_facts(
         lap_held,
         commit_stamp: commit_stamp_for(policy, envelope),
         unread_history: unread_history(envelope),
-        dispatch: dispatch_facts(envelope),
+        dispatch: dispatch_facts(policy, envelope),
         owner_quote: owner_quote_facts(envelope),
         dispatch_row: dispatch_row_for(envelope),
         dispatch_revision: dispatch_revision_for(envelope),
@@ -29170,18 +29212,35 @@ fn record_one_agent_fact(
 /// every other call pays nothing, and linted in process: no receipt is read
 /// and no file is stat'ed. The gate decides, never a human: a clean report is
 /// no finding, and the mode grant answers the call like any it allows.
-fn dispatch_facts(envelope: &hook::Envelope) -> facts::Look<brief::Report> {
+fn dispatch_facts(policy: &hook::Policy, envelope: &hook::Envelope) -> facts::Look<brief::Report> {
     if envelope.event != crate::config_model::Event::PreTool {
         return facts::Look::IsNot;
     }
-    dispatch::prompt_of(&envelope.raw_tool, &envelope.input).map_or(facts::Look::IsNot, |message| {
+    dispatch_brief_report(policy, &envelope.raw_tool, &envelope.input)
+        .map_or(facts::Look::IsNot, facts::Look::Is)
+}
+
+/// [`dispatch_facts`] past the event check: the brief lint's report on a
+/// pre-tool call to `raw_tool` with `input`, under `policy`'s declared gate,
+/// or `None` for a call that carries no session message. Lifted out so a case
+/// drives the hook's own lint in process (CLOUD-3129).
+#[doc(hidden)]
+#[must_use]
+pub fn dispatch_brief_report(
+    policy: &hook::Policy,
+    raw_tool: &str,
+    input: &serde_json::Value,
+) -> Option<brief::Report> {
+    dispatch::prompt_of(raw_tool, input).map(|message| {
         // A REPLY TO THE DISPATCHER IS A REPORT, linted for a result and its
         // proof, never padded into a dispatch to pass.
-        facts::Look::Is(if dispatch::is_reply(&envelope.raw_tool, &envelope.input) {
+        if dispatch::is_reply(raw_tool, input) {
             brief::report_problems(message)
         } else {
-            brief::problems(message)
-        })
+            // THE CONSUMER'S TREE GATE (CLOUD-3129): a dispatch whose Check
+            // never runs it is refused, so no builder lands work it never judged.
+            brief::problems_gated(message, policy.dispatch_check.as_deref())
+        }
     })
 }
 

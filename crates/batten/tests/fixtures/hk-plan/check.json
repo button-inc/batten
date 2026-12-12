@@ -10,7 +10,6 @@
         "no-armed-ripcord",
         "hook-profile-check",
         "hk-contract-check",
-        "hk-contract-caller-skip",
         "mutant-census",
         "mutant:changed",
         "rules-drift",
@@ -157,26 +156,9 @@
       "status": "included"
     },
     {
-      "fileCount": 3,
-      "name": "hk-contract-caller-skip",
-      "orderIndex": 6,
-      "parallelGroupId": "group_0",
-      "reasons": [
-        {
-          "detail": "3 files matched",
-          "kind": "filter_match"
-        },
-        {
-          "detail": "required profile(s) enabled",
-          "kind": "profile_include"
-        }
-      ],
-      "status": "included"
-    },
-    {
       "fileCount": 126,
       "name": "mutant-census",
-      "orderIndex": 7,
+      "orderIndex": 6,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -196,7 +178,7 @@
       ],
       "fileCount": 892,
       "name": "mutant:changed",
-      "orderIndex": 8,
+      "orderIndex": 7,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -213,7 +195,7 @@
     {
       "fileCount": 34,
       "name": "rules-drift",
-      "orderIndex": 9,
+      "orderIndex": 8,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -230,7 +212,7 @@
     {
       "fileCount": 6,
       "name": "hooks-wiring-check",
-      "orderIndex": 10,
+      "orderIndex": 9,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -247,7 +229,7 @@
     {
       "fileCount": 19,
       "name": "token-bench-check",
-      "orderIndex": 11,
+      "orderIndex": 10,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -264,7 +246,7 @@
     {
       "fileCount": 3,
       "name": "config-lint",
-      "orderIndex": 12,
+      "orderIndex": 11,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -281,7 +263,7 @@
     {
       "fileCount": 1,
       "name": "renovate-config-validator",
-      "orderIndex": 13,
+      "orderIndex": 12,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -298,7 +280,7 @@
     {
       "fileCount": 33,
       "name": "sbom-check",
-      "orderIndex": 14,
+      "orderIndex": 13,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -315,7 +297,7 @@
     {
       "fileCount": 6,
       "name": "install-check",
-      "orderIndex": 15,
+      "orderIndex": 14,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -332,7 +314,7 @@
     {
       "fileCount": 3,
       "name": "release-tracking-check",
-      "orderIndex": 16,
+      "orderIndex": 15,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -349,7 +331,7 @@
     {
       "fileCount": 34,
       "name": "lock-complete",
-      "orderIndex": 17,
+      "orderIndex": 16,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -366,7 +348,7 @@
     {
       "fileCount": 3,
       "name": "policy-budget",
-      "orderIndex": 18,
+      "orderIndex": 17,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -383,7 +365,7 @@
     {
       "fileCount": 9,
       "name": "macos-link-check",
-      "orderIndex": 19,
+      "orderIndex": 18,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -400,7 +382,7 @@
     {
       "fileCount": 13,
       "name": "ntia-check",
-      "orderIndex": 20,
+      "orderIndex": 19,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -417,7 +399,7 @@
     {
       "fileCount": 3,
       "name": "shfmt",
-      "orderIndex": 21,
+      "orderIndex": 20,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -433,7 +415,7 @@
       ],
       "fileCount": 3,
       "name": "shellcheck",
-      "orderIndex": 22,
+      "orderIndex": 21,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -446,7 +428,7 @@
     {
       "fileCount": 29,
       "name": "taplo",
-      "orderIndex": 23,
+      "orderIndex": 22,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -459,7 +441,7 @@
     {
       "fileCount": 3,
       "name": "taplo-schema",
-      "orderIndex": 24,
+      "orderIndex": 23,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -479,7 +461,7 @@
       ],
       "fileCount": 29,
       "name": "taplo-format",
-      "orderIndex": 25,
+      "orderIndex": 24,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -495,7 +477,7 @@
       ],
       "fileCount": 3,
       "name": "taplo-format-schema",
-      "orderIndex": 26,
+      "orderIndex": 25,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -512,7 +494,7 @@
     {
       "fileCount": 2,
       "name": "pkl",
-      "orderIndex": 27,
+      "orderIndex": 26,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -532,7 +514,7 @@
       ],
       "fileCount": 2,
       "name": "pkl-format",
-      "orderIndex": 28,
+      "orderIndex": 27,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -545,7 +527,7 @@
     {
       "fileCount": 74,
       "name": "prettier",
-      "orderIndex": 29,
+      "orderIndex": 28,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -558,7 +540,7 @@
     {
       "fileCount": 100,
       "name": "deno-fmt",
-      "orderIndex": 30,
+      "orderIndex": 29,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -575,7 +557,7 @@
     {
       "fileCount": 973,
       "name": "engine-pin",
-      "orderIndex": 31,
+      "orderIndex": 30,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -592,7 +574,7 @@
     {
       "fileCount": 187,
       "name": "rego",
-      "orderIndex": 32,
+      "orderIndex": 31,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -609,7 +591,7 @@
     {
       "fileCount": 32,
       "name": "actionlint",
-      "orderIndex": 33,
+      "orderIndex": 32,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -622,7 +604,7 @@
     {
       "fileCount": 751,
       "name": "cargo-fmt",
-      "orderIndex": 34,
+      "orderIndex": 33,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -642,7 +624,7 @@
       ],
       "fileCount": 745,
       "name": "cargo-clippy",
-      "orderIndex": 35,
+      "orderIndex": 34,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -662,7 +644,7 @@
       ],
       "fileCount": 919,
       "name": "test",
-      "orderIndex": 36,
+      "orderIndex": 35,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -679,7 +661,7 @@
     {
       "fileCount": 1572,
       "name": "signing-posture-record",
-      "orderIndex": 37,
+      "orderIndex": 36,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -701,7 +683,7 @@
       ],
       "fileCount": 1572,
       "name": "batten-check",
-      "orderIndex": 38,
+      "orderIndex": 37,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -721,7 +703,7 @@
       ],
       "fileCount": 1095,
       "name": "policy-test",
-      "orderIndex": 39,
+      "orderIndex": 38,
       "parallelGroupId": "group_0",
       "reasons": [
         {
@@ -738,7 +720,7 @@
     {
       "fileCount": 73,
       "name": "memories-check",
-      "orderIndex": 40,
+      "orderIndex": 39,
       "parallelGroupId": "group_0",
       "reasons": [
         {

@@ -136,14 +136,6 @@ local gate = new Mapping<String, Step> {
     profiles = List("slow")
     check = "\(batten) step run hk-drift"
   }
-  // The same contract from a caller that suppresses steps (CLOUD-2904): CI sets
-  // `HK_SKIP_STEPS`, and the plan spawn must scrub it. The live leg of the gate
-  // whose derivation `hk_contract` tests in process.
-  ["hk-contract-caller-skip"] {
-    glob = List("hk.pkl", "mise.toml", "contracts/hk.json")
-    profiles = List("slow")
-    check = "\(batten) step run hk-drift-caller-skip"
-  }
   ["mutant-census"] {
     // `slow` tier: it builds the engine, so a commit would pay a compile
     // (CLOUD-1397). It runs at `verify` and in CI, before merge.

@@ -247,7 +247,7 @@ jobs:
           #   cargo-dist        builds, archives and checksums the leg
           #   cargo-auditable   every leg builds through it (dist's `cargo-auditable`)
           #   zig, cargo-zigbuild   dist's linker chain for the non-host Linux legs
-          #   syft              `sbom-binary` on every leg
+          #   syft              `dist:lap:sbom` on every leg
           #   gh                the `gh release upload` steps
           #   nfpm              the Linux legs' .deb, .rpm and .apk (CLOUD-2298)
           #
@@ -387,20 +387,20 @@ jobs:
         if: matrix.build-tool != 'cross'
         id: sbom
         shell: bash
-        # THE ROW'S OWN ENV (CLOUD-2974): `sbom-binary` runs the `dist:lap:sbom`
-        # row, which reads the binary at
+        # THE ROW ITSELF (CLOUD-2974, CLOUD-3129): the `dist:lap:sbom` row, which
+        # prints only the asset's `sbom=`/`packages=` pointers, and reads the binary at
         # `${CARGO_TARGET_DIR:-target}/${DIST_HOST}/dist/${DIST_BINARY}`,
         # where `dist` built it (`dist.rs`'s `built_dir`).
         env:
           DIST_HOST: ${{ matrix.target }}
           DIST_BINARY: ${{ contains(matrix.target, 'windows') && 'batten.exe' || 'batten' }}
-        run: mise run batten -- ci step --outputs -- mise run sbom-binary
+        run: mise run batten -- ci step --outputs -- mise run batten -- step run dist:lap:sbom
       # The decision, as its own step so its finding reaches THIS log rather than
       # the `$GITHUB_OUTPUT` the step above appends to.
       - name: Refuse an inventory that catalogs nothing
         if: matrix.build-tool != 'cross'
         shell: bash
-        run: mise run sbom-binary-check
+        run: mise run batten -- step run dist:lap
       - name: Refuse to upload the SBOM into anything but a draft of this sha
         if: inputs.tag != '' && matrix.build-tool != 'cross'
         env:

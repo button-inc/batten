@@ -2808,13 +2808,14 @@ impl Fact {
     fn dispatch_brief_schema_fragment() -> serde_json::Value {
         serde_json::json!({
             "type": ["object", "null"],
-            "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing` and `unrunnable` section ids. Ids only, never a byte of the message. NULL on every call that is not such a method.",
+            "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing`, `unrunnable` and `ungated` section ids; `ungated` names a Check whose fenced commands omit the consumer's `[receipt] dispatch_check` (CLOUD-3129). Ids only, never a byte of the message. NULL on every call that is not such a method.",
             "properties": {
                 "clean": { "type": "boolean" },
                 "missing": { "type": "array", "items": { "type": "string" } },
-                "unrunnable": { "type": "array", "items": { "type": "string" } }
+                "unrunnable": { "type": "array", "items": { "type": "string" } },
+                "ungated": { "type": "array", "items": { "type": "string" } }
             },
-            "required": ["clean", "missing", "unrunnable"],
+            "required": ["clean", "missing", "unrunnable", "ungated"],
             "additionalProperties": false
         })
     }
