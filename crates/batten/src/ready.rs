@@ -452,6 +452,18 @@ impl Grammar {
         ))
     }
 
+    /// A grammar no body ever matches, for a case decided before any body is
+    /// read: one shared regex in microseconds, where [`Self::committed`]
+    /// compiles the whole table at ~30 ms a case (CLOUD-2904).
+    #[cfg(test)]
+    pub(crate) fn inert() -> Self {
+        let never = Regex::new("$^").unwrap_or_else(|err| panic!("{err}"));
+        match Self::assemble(&|_| Ok(never.clone())) {
+            Ok(grammar) => grammar,
+            Err(err) => panic!("an inert grammar needs no table: {err}"),
+        }
+    }
+
     /// Every field, from one lookup — so the two entry points above cannot drift
     /// into resolving different token sets.
     fn assemble(find: &dyn Fn(&str) -> Result<Regex>) -> Result<Self> {
