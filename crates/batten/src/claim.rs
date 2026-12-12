@@ -1582,8 +1582,12 @@ pub(crate) mod tests {
                 &test_columns(),
                 std::slice::from_ref(row),
                 &request,
-                // Never read: each case is decided before the body is.
-                Path::new("."),
+                // Never read: each case is decided before the body is. Its
+                // own root all the same, never the working directory
+                // (`git::tests::no_lib_case_hands_the_cwd_as_a_root`).
+                &crate::fixture_root::fixture_root(
+                    "a_row_this_branchs_commits_name_is_its_claim_for_every_session",
+                ),
                 None,
             )
         };
