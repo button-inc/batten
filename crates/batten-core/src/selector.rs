@@ -66,7 +66,7 @@ impl Selector {
     #[must_use]
     pub fn matches(&self, path: &str) -> bool {
         self.matcher
-            .get_or_init(|| self.glob.compile_matcher())
+            .get_or_init(|| compiled(&self.glob))
             .is_match(path)
     }
 
@@ -75,6 +75,33 @@ impl Selector {
     pub fn pattern(&self) -> &str {
         self.glob.glob()
     }
+}
+
+/// `glob`'s matcher, compiled once per process per pattern (CLOUD-2904).
+///
+/// A selector is rebuilt each time a row's sources are read, so the lazy
+/// matcher above compiled the same pattern again on every evaluation: 16
+/// compiles, 19% of a warm `ci_parity` case (callgrind, 12 Dec). A compiled
+/// matcher is a function of the pattern alone (`literal_separator` is fixed in
+/// [`Selector::new`]), and it is shared by reference count, so a hit costs a
+/// map lookup and a clone. Bounded by the distinct patterns a config declares.
+fn compiled(glob: &globset::Glob) -> globset::GlobMatcher {
+    static COMPILED: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<String, globset::GlobMatcher>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let pattern = glob.glob();
+    if let Some(matcher) = COMPILED
+        .lock()
+        .ok()
+        .and_then(|held| held.get(pattern).cloned())
+    {
+        return matcher;
+    }
+    let matcher = glob.compile_matcher();
+    if let Ok(mut held) = COMPILED.lock() {
+        held.insert(pattern.to_owned(), matcher.clone());
+    }
+    matcher
 }
 
 /// Two selectors are the same selector when they came from the same pattern.
