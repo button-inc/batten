@@ -4072,16 +4072,16 @@ mod structural_tests {
 /// a red reach the tip. Every axis here is read from the tree instead:
 ///
 /// * **A case's recorded reads.** An integration module reads the real tree
-/// through `common::at_root("<path>")`; each literal argument is a read of
-/// that path. An empty or non-literal argument, or `CARGO_MANIFEST_DIR`, is a
-/// read of the WHOLE tree, and such a module is selected by every change.
+///   through `common::at_root("<path>")`; each literal argument is a read of
+///   that path. An empty or non-literal argument, or `CARGO_MANIFEST_DIR`, is a
+///   read of the WHOLE tree, and such a module is selected by every change.
 /// * **The `use` graph.** A changed library module selects every module that
-/// reaches it transitively (the `uses` fact the layering gates read), and for
-/// each: its unit cases (`<module>::`), the integration module of that name,
-/// and every integration module naming it as `<crate>::<module>`.
+///   reaches it transitively (the `uses` fact the layering gates read), and for
+///   each: its unit cases (`<module>::`), the integration module of that name,
+///   and every integration module naming it as `<crate>::<module>`.
 /// * **Names.** `policy/<stem>.rego` selects the integration module `<stem>`
-/// (hyphens as underscores) and `policy_rows`; a snapshot selects the module
-/// its file name carries.
+///   (hyphens as underscores) and `policy_rows`; a snapshot selects the module
+///   its file name carries.
 ///
 /// # Fail closed
 ///
@@ -4267,10 +4267,7 @@ pub mod select {
         for (from, krate, to) in edges {
             let targets: Vec<String> = match to {
                 Some(module) => vec![module],
-                None => modules
-                    .get(&krate)
-                    .map(|m| m.iter().cloned().collect())
-                    .unwrap_or_default(),
+                None => modules.get(&krate).into_iter().flatten().cloned().collect(),
             };
             for module in targets {
                 reverse
