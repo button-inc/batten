@@ -2590,14 +2590,14 @@ fn working_tree_changes(dir: &Path, want: Changes) -> Result<BTreeSet<String>> {
         // a stat match on a non-racy entry is how git itself answers "is there
         // work here", and a racy one is still hashed (CLOUD-2974).
         let absolute = root.join(path);
-        if stat_unchanged(&absolute, entry, &index) {
-            continue;
-        }
         let Ok(metadata) = std::fs::symlink_metadata(&absolute) else {
             // Tracked and gone is a deletion, which is a change.
             changed.insert(path.to_owned());
             continue;
         };
+        if stat_unchanged((&absolute, &metadata), entry, &index) {
+            continue;
+        }
         let content = if metadata.is_symlink() {
             std::fs::read_link(&absolute)
                 .map(|target| target.to_string_lossy().into_owned().into_bytes())
@@ -8511,17 +8511,63 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
 /// resolution), where an edit can keep every stat field. A racy entry answers
 /// `false` here and is hashed. Hashing every file instead cost a hook-time step
 /// 88% of 3.15 G instructions, 5.5 s on this tree.
-fn stat_unchanged(absolute: &Path, entry: &gix::index::Entry, index: &gix::index::File) -> bool {
+fn stat_unchanged(
+    (absolute, metadata): (&Path, &std::fs::Metadata),
+    entry: &gix::index::Entry,
+    index: &gix::index::File,
+) -> bool {
     let options = gix::index::entry::stat::Options::default();
-    let Ok(on_disk) = gix::index::fs::Metadata::from_path_no_follow(absolute) else {
+    let Some(now) = index_stat(absolute, metadata) else {
         return false;
     };
-    let Ok(now) = gix::index::entry::Stat::from_fs(&on_disk) else {
-        return false;
-    };
-    on_disk.is_file()
+    metadata.is_file()
         && entry.stat.matches(&now, options)
         && !entry.stat.is_racy(index.timestamp(), options)
+}
+
+/// The index stat of the file at `absolute`, whose `lstat` is `metadata`:
+/// [`gix::index::entry::Stat::from_fs`]'s fields, taken from the one `lstat`
+/// [`entry_diverges`] already made rather than a second (CLOUD-2904: every
+/// tracked file was stat'ed twice, ~5,000 syscalls an unchanged check).
+#[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature with the non-unix twin, which can fail"
+)]
+fn index_stat(_absolute: &Path, metadata: &std::fs::Metadata) -> Option<gix::index::entry::Stat> {
+    use std::os::unix::fs::MetadataExt as _;
+    // gix's `Time::try_from`: a time before the epoch is the default, and the
+    // seconds keep their low 32 bits, as git's own index does.
+    let time = |secs: i64, nsecs: i64| {
+        u64::try_from(secs)
+            .ok()
+            .zip(u32::try_from(nsecs).ok())
+            .map_or_default(|(secs, nsecs)| gix::index::entry::stat::Time {
+                #[expect(clippy::cast_possible_truncation, reason = "git keeps the low 32 bits")]
+                secs: secs as u32,
+                nsecs,
+            })
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "gix and git truncate dev, ino and size to 32 bits"
+    )]
+    Some(gix::index::entry::Stat {
+        mtime: time(metadata.mtime(), metadata.mtime_nsec()),
+        ctime: time(metadata.ctime(), metadata.ctime_nsec()),
+        dev: metadata.dev() as u32,
+        ino: metadata.ino() as u32,
+        uid: metadata.uid(),
+        gid: metadata.gid(),
+        size: metadata.size() as u32,
+    })
+}
+
+/// [`index_stat`] where no `MetadataExt` carries the fields: gix's own read.
+#[cfg(not(unix))]
+fn index_stat(absolute: &Path, _metadata: &std::fs::Metadata) -> Option<gix::index::entry::Stat> {
+    let on_disk = gix::index::fs::Metadata::from_path_no_follow(absolute).ok()?;
+    gix::index::entry::Stat::from_fs(&on_disk).ok()
 }
 
 #[cfg(test)]
@@ -8611,7 +8657,7 @@ fn entry_diverges(
         if want_link {
             return true;
         }
-        if stat_unchanged(&absolute, entry, index) {
+        if stat_unchanged((&absolute, &metadata), entry, index) {
             return filemode && mode_diverges(&metadata, entry.mode == Mode::FILE_EXECUTABLE);
         }
         crate::fsio::read(&absolute)
@@ -8645,8 +8691,7 @@ fn entry_diverges(
     });
     if settled
         && metadata.is_file()
-        && let Ok(on_disk) = gix::index::fs::Metadata::from_path_no_follow(&absolute)
-        && let Ok(stat) = gix::index::entry::Stat::from_fs(&on_disk)
+        && let Some(stat) = index_stat(&absolute, &metadata)
     {
         refreshed.push((path.to_owned(), stat));
     }
@@ -8886,6 +8931,22 @@ mod tests {
     /// untracked-cache contract). Counted in parallel walks: an unchanged
     /// tree walks 0 more times; an add, a delete and a new ignore each walk
     /// once and answer what a fresh walk would.
+    /// Fails by: the index stat taken from the one `lstat` differing from
+    /// gix's own read of the same file, so a clean file reads as changed and
+    /// is hashed, or a changed one as clean (CLOUD-2904).
+    #[test]
+    fn the_index_stat_from_one_lstat_is_gixs_own() {
+        let root = crate::scratch::scratch("git-index-stat");
+        let file = root.join("f.txt");
+        fs::write(&file, "x").expect("a file");
+        let metadata = fs::symlink_metadata(&file).expect("lstat");
+        let gix = gix::index::entry::Stat::from_fs(
+            &gix::index::fs::Metadata::from_path_no_follow(&file).expect("gix lstat"),
+        )
+        .expect("gix stat");
+        assert_eq!(index_stat(&file, &metadata), Some(gix));
+    }
+
     /// Fails by: a repository opened with the index's checksum verified on
     /// every load (CLOUD-2904: 7.8M of an unchanged release `step check`'s
     /// 47M instructions).
