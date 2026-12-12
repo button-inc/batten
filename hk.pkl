@@ -1284,6 +1284,17 @@ hooks {
       ["config-loads"] {
         check = "batten config lint --unresolved"
       }
+      // THE CASES THIS PUSH CAN AFFECT (CLOUD-2904): `test select` derives the
+      // nextest filter from the diff against the pushed branch's remote ref
+      // (its merge-base with `origin/main` for a branch with none yet). It
+      // never selects nothing — an unmappable path, an empty diff or an
+      // unresolvable base is `all()` — so a hook that cannot narrow runs the
+      // whole suite. THE TREE'S ENGINE, `[vars].tree_batten`'s spelling: the
+      // verb ships in this branch, and the installed pin may predate it.
+      ["selected-cases"] {
+        check =
+          "BASE=$(git rev-parse --verify -q '@{upstream}' || git merge-base HEAD origin/main) && FILTER=$(BATTEN_ENGINE=local mise exec -- cargo run -q -p batten -- test select --base \"$BASE\") && mise exec -- cargo nextest run --workspace --no-fail-fast -E \"$FILTER\""
+      }
     }
   }
   // Read-only variant driven by `hk check --all` (via `mise run hooks`) in CI.

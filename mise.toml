@@ -1493,6 +1493,14 @@ run = [
 description = "Run named Rust tests (nextest filter expression) — never a substitute for test:cargo"
 run = "cargo nextest run --workspace --no-fail-fast"
 
+# THE PUSH'S CASES, BY HAND (CLOUD-2904): what `hk.pkl`'s `pre-push`
+# `selected-cases` step runs, against `origin/main`. The tree's engine, since the
+# verb ships in this branch and the installed pin may predate it; an unmappable
+# path or an empty diff selects `all()`, never nothing.
+[tasks."test:selected"]
+description = "Run the nextest cases `batten test select` derives from the diff against origin/main"
+run = "cargo nextest run --workspace --no-fail-fast -E \"$(BATTEN_ENGINE=local {{vars.tree_batten}} test select --base origin/main)\""
+
 [tasks."test:hook-profile"]
 description = "Gate: the hook profile the wiring declares is the one the binary reports (CLOUD-509)"
 run = "cargo nextest run -p batten --no-tests=fail --test it hook_profile::"
