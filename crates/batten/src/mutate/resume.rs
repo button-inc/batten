@@ -95,7 +95,13 @@ fn run_root(root: &Path) -> Result<PathBuf> {
 
 /// The run state of journaled `step` in the checkout at `root`.
 fn step_state(root: &Path, step: &str) -> Result<PathBuf> {
-    Ok(run_root(root)?.join(STEPS).join(step.replace('/', "_")))
+    Ok(steps_state(&run_root(root)?, step))
+}
+
+/// Journaled `step`'s run state under the run root `runs`: a directory of
+/// its own, so one step's start never clears another's (#1276, 11 Dec).
+fn steps_state(runs: &Path, step: &str) -> PathBuf {
+    runs.join(STEPS).join(step.replace('/', "_"))
 }
 
 /// Every journaled step's run state in the checkout at `root`.
@@ -3234,6 +3240,52 @@ fn with_sealed_times(
 
 /// Fails by: a held case reported at the wrapper's milliseconds rather than
 /// the duration its journal sealed (CLOUD-2904), or a case that ran rewritten.
+/// EACH JOURNALED STEP KEEPS ITS OWN RUN STATE (#1276, 11 Dec): a lap runs
+/// `test:cargo` beside `test:config-schema` and the rest, and every one wrote
+/// one shared `test-run` directory, so each start wiped the others' selection
+/// and pass notes. Two steps' states are two directories, and one step's
+/// start ([`select`]) leaves the other's passes where its seed reads them.
+///
+/// IN PROCESS (CLOUD-2904): the case ran two journaled steps over a toy
+/// crate and a seed between laps, 3.2 s solo; the start is the decision.
+///
+/// Fails by: the steps sharing one state, or a start clearing past its own,
+/// so the seed reruns cases the edit never reached.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[test]
+fn another_journaled_step_leaves_a_steps_passes_to_its_seed() {
+    let runs = crate::fixture_root::fixture_root("test-run-steps");
+    let (suite, other) = (steps_state(&runs, "suite"), steps_state(&runs, "other"));
+    assert_ne!(suite, other, "each step its own state");
+    assert_eq!(
+        steps_state(&runs, "test/cargo"),
+        steps_state(&runs, "test_cargo"),
+        "a step's slash is no directory of its own"
+    );
+    std::fs::create_dir_all(suite.join(PASS)).unwrap();
+    std::fs::write(suite.join(PASS).join("uses_alpha"), "passed").unwrap();
+    std::fs::create_dir_all(other.join(HIT)).unwrap();
+    // A feature flag builds unlike the sweep, so the start ends before any
+    // census: what it clears is the whole of what is under test.
+    let command = ["cargo", "nextest", "run", "--features", "x"].map(String::from);
+    let census = select(
+        &runs,
+        &other,
+        &std::collections::BTreeMap::new(),
+        &command,
+        &[],
+    )
+    .expect("other's start");
+    assert!(census.unswept);
+    assert!(!other.join(HIT).exists(), "a start clears its own state");
+    assert_eq!(
+        std::fs::read_to_string(suite.join(PASS).join("uses_alpha")).unwrap(),
+        "passed",
+        "and leaves the other step's passes for its seed"
+    );
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[test]
