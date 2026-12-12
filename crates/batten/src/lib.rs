@@ -9231,8 +9231,19 @@ fn pull_commits(repo: &Path, slug: &str, number: &str) -> Option<Vec<race::Commi
     )
 }
 
-fn run_claim_race(
+/// `batten claim race` in `repo`. `published` is the speculative base a `land`
+/// lap exports (`BATTEN_SPEC_BASE`, [`speculation::PUBLISHED_AS`]), read once
+/// at the dispatch and handed in, so a caller in process passes it as a value
+/// (CLOUD-3129) where the crate forbids setting the variable.
+///
+/// # Errors
+///
+/// The repository cannot be read, or the grammar the config declares cannot
+/// be resolved.
+#[doc(hidden)]
+pub fn run_claim_race(
     repo: &Path,
+    published: Option<&str>,
     mode: Mode,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -9276,7 +9287,7 @@ fn run_claim_race(
     let mine_number = me.number.clone();
     // WHICH COMMITS SPEAK FOR THIS BRANCH is [`own_log`]'s, including the one
     // state it cannot judge for itself: `Err` carries the sentence to exit on.
-    let log = match own_log(repo, &slug, me, &mine_number, &grammar) {
+    let log = match own_log(repo, published, &slug, me, &mine_number, &grammar) {
         Ok(log) => log,
         Err(blind) => return clean(out, blind),
     };
@@ -9495,6 +9506,7 @@ fn run_claim_race(
 ///   is caught by `a_blank_speculative_base_is_no_base_and_the_forge_still_answers`.
 fn own_log(
     repo: &Path,
+    published: Option<&str>,
     slug: &str,
     me: &race::Pull,
     mine_number: &str,
@@ -9506,10 +9518,14 @@ fn own_log(
     // `!is_empty()` here instead would switch the SOURCE on a value the module
     // that owns the variable treats as unset, while the RANGE fell back to the
     // trunk — one decision taken on two predicates.
-    if std::env::var(speculation::PUBLISHED_AS).is_ok_and(|base| !base.trim().is_empty()) {
+    if published.is_some_and(|base| !base.trim().is_empty()) {
         let trunk = worktree::declared_trunk(repo).ok().flatten();
         let base = trunk.as_ref().map_or("", |trunk| trunk.tracking.as_str());
-        return Ok(Some(race::authored_log(repo, base)));
+        return Ok(Some(race::authored_log_from(
+            repo,
+            base,
+            published.map(str::to_owned),
+        )));
     }
     // `Option` RATHER THAN A PARALLEL FLAG, for the vocabulary `with_logs`
     // argues: a read that failed is not a log that is empty, and `Some("")` is
@@ -9810,7 +9826,14 @@ fn run_claim(
             run_claim_merged(Path::new("."), limit.as_deref(), overrides, out, err)
         }
         ClaimCommand::Bot => run_claim_bot(Path::new("."), mode, overrides, out, err),
-        ClaimCommand::Race => run_claim_race(Path::new("."), mode, overrides, out, err),
+        ClaimCommand::Race => run_claim_race(
+            Path::new("."),
+            std::env::var(speculation::PUBLISHED_AS).ok().as_deref(),
+            mode,
+            overrides,
+            out,
+            err,
+        ),
         ClaimCommand::Carry { json } => run_claim_carry(Path::new("."), mode, json, out, err),
     }
 }

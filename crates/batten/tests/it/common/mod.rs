@@ -5503,3 +5503,61 @@ pub(crate) fn rows_repo(name: &str, config: &str, branch: &str, files: &[(&str, 
     index_head(&dir);
     dir
 }
+
+/// What an in-process verb said: its exit and both channels (CLOUD-3129), the
+/// answer a spawned binary's [`std::process::Output`] carried.
+pub(crate) struct Ran {
+    pub(crate) code: i32,
+    pub(crate) out: String,
+    pub(crate) err: String,
+}
+
+impl Ran {
+    /// A verb's `Result` and the two channels it wrote, its error mapped to the
+    /// exit the binary's boundary maps it to.
+    pub(crate) fn of(answered: anyhow::Result<batten::ExitCode>, out: &[u8], err: &[u8]) -> Self {
+        let mut err = String::from_utf8_lossy(err).into_owned();
+        let code = match answered {
+            Ok(code) => code.code(),
+            Err(failure) => {
+                err.push_str(&format!("{failure:#}\n"));
+                if failure.downcast_ref::<batten::UsageError>().is_some() {
+                    batten::exit::ExitCode::Usage.code()
+                } else {
+                    batten::exit::ExitCode::Internal.code()
+                }
+            }
+        };
+        Self {
+            code,
+            out: String::from_utf8_lossy(out).into_owned(),
+            err,
+        }
+    }
+}
+
+/// A run's exit and its two channels, from a process or from [`Ran`].
+pub(crate) trait Said {
+    fn exit(&self) -> i32;
+    fn channels(&self) -> (String, String);
+}
+
+impl Said for Output {
+    fn exit(&self) -> i32 {
+        self.status
+            .code()
+            .expect("the verb exits rather than dying")
+    }
+    fn channels(&self) -> (String, String) {
+        (stdout(self), stderr(self))
+    }
+}
+
+impl Said for Ran {
+    fn exit(&self) -> i32 {
+        self.code
+    }
+    fn channels(&self) -> (String, String) {
+        (self.out.clone(), self.err.clone())
+    }
+}

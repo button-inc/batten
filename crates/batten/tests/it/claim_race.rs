@@ -37,8 +37,18 @@
 use batten::race::{self, Keys, Pull};
 
 use crate::common::{
-    Fixture, batten, declared_patterns, git_in, run, scratch, stderr, stdout, write,
+    Fixture, GixRepo, Ran, Said, batten, declared_patterns, git_in, run, scratch, write,
 };
+
+/// The answer channel, from a spawned process or an in-process [`Ran`].
+fn stdout(output: &impl Said) -> String {
+    output.channels().0
+}
+
+/// The other channel, from a spawned process or an in-process [`Ran`].
+fn stderr(output: &impl Said) -> String {
+    output.channels().1
+}
 
 /// A [`Keys`] double, for `race.rs`'s own reason: `ready::Grammar` resolves ~18
 /// declared patterns, and a tier that had to build one would assert the
@@ -276,7 +286,7 @@ fn outside_a_checkout_there_is_nothing_to_judge() {
     let dir = crate::common::scratch_outside_tree("claim-race", "no-repo");
     let output = run(&dir, &["claim", "race"]);
     assert_ne!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "not a checkout is not a verdict: {}",
         stderr(&output)
@@ -301,7 +311,7 @@ fn a_forge_that_cannot_be_reached_is_could_not_look_and_allows() {
         .build();
     let output = run(&dir, &["claim", "race"]);
     assert!(
-        output.status.success(),
+        output.exit() == 0,
         "could-not-look allows: {}",
         stderr(&output)
     );
@@ -366,8 +376,8 @@ fn the_retired_variable_no_longer_decides_anything() {
         .streamed_output()
         .expect("run batten");
     assert_eq!(
-        (plain.status.code(), stdout(&plain)),
-        (spent.status.code(), stdout(&spent)),
+        (Some(plain.exit()), stdout(&plain)),
+        (Some(spent.exit()), stdout(&spent)),
         "the retired variable must not steer the verb: {}",
         stderr(&spent)
     );
@@ -903,25 +913,48 @@ fn answer(status: u16, body: &str) -> String {
 /// Returns the repository, its HEAD — which a listing must carry as some pull
 /// request's head SHA or [`race::identify`] finds no subject — and the forge.
 fn checkout(name: &str) -> (std::path::PathBuf, String, std::path::PathBuf) {
+    // WRITTEN IN PROCESS (CLOUD-3129): gix lays out the repository, its one
+    // commit and `origin`, where `git init`, `add`, `commit` and `remote add`
+    // were four processes a case.
     let root = scratch(name);
-    let repo = Fixture::at(root.join("repo"))
-        .config("version = 1\n")
-        .config_append(&declared_patterns())
-        .git()
-        .base_commit()
-        .build();
-    git_in(
-        &repo,
-        &[
-            "remote",
-            "add",
-            "origin",
-            &format!("https://github.com/{REPO}.git"),
-        ],
+    let repo = root.join("repo");
+    let config = format!(
+        "must_land_on = \"origin/main\"\nversion = 1\n\n{}",
+        declared_patterns()
     );
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    write(&repo, "batten.toml", &config);
+    let git = GixRepo::init(&repo);
+    let head = git.commit(None, &[("batten.toml", config.as_str())], "base policy\n");
+    git.point("refs/remotes/origin/main", head);
+    git.checkout("main", head);
+    let git_config = repo.join(".git/config");
+    let mut text = std::fs::read_to_string(&git_config).expect("the fixture's config");
+    text.push_str(&format!(
+        "[remote \"origin\"]\n\turl = https://github.com/{REPO}.git\n"
+    ));
+    std::fs::write(&git_config, text).expect("origin");
+    crate::common::index_head(&repo);
     let forge = root.join("forge");
-    (repo, head, forge)
+    (repo, head.to_string(), forge)
+}
+
+/// `git commit --allow-empty -m <message>` on the checked-out `main`, written
+/// in process: the new commit's id.
+fn commit_empty(repo: &std::path::Path, message: &str) -> String {
+    let git = GixRepo {
+        repo: gix::open(repo).expect("open the fixture"),
+    };
+    let parent = git.repo.head_id().expect("HEAD").detach();
+    let tree = git
+        .repo
+        .find_commit(parent)
+        .expect("HEAD's commit")
+        .tree_id()
+        .expect("its tree")
+        .detach();
+    let id = git.commit_tree(Some(parent), tree, message);
+    git.point("refs/heads/main", id);
+    id.to_string()
 }
 
 /// A checkout that IS pull request #7, and a forge answering the three
@@ -1102,10 +1135,8 @@ fn speculating(name: &str) -> (std::path::PathBuf, std::path::PathBuf, String) {
     // it by accident rather than by the bound under test — and one that took
     // the base at HEAD would exclude everything, which is the empty range a
     // mutant answering `Some("")` is indistinguishable from.
-    git_in(&repo, &["commit", "--allow-empty", "-m", HOLDER]);
-    let base = git_in(&repo, &["rev-parse", "HEAD"]);
-    git_in(&repo, &["commit", "--allow-empty", "-m", OURS]);
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = commit_empty(&repo, HOLDER);
+    let head = commit_empty(&repo, OURS);
     write(
         &forge,
         "routes",
@@ -1150,7 +1181,7 @@ fn speculating(name: &str) -> (std::path::PathBuf, std::path::PathBuf, String) {
 /// caller that took only the head could assert the right row carries the mark
 /// and never see a second row carrying it too — so the count is the assertion,
 /// and the caller makes it.
-fn unconfirmed_lines(output: &std::process::Output) -> Vec<String> {
+fn unconfirmed_lines(output: &impl Said) -> Vec<String> {
     stderr(output)
         .lines()
         .filter(|line| line.contains("unconfirmed"))
@@ -1159,29 +1190,34 @@ fn unconfirmed_lines(output: &std::process::Output) -> Vec<String> {
 }
 
 /// Run `batten claim race` in `repo` against `forge`.
-fn raced(repo: &std::path::Path, forge: &std::path::Path) -> std::process::Output {
-    batten()
-        .args(["claim", "race"])
-        .current_dir(repo)
-        .env("BATTEN_REST_FIXTURE", forge)
-        .streamed_output()
-        .expect("the compiled binary runs")
+fn raced(repo: &std::path::Path, forge: &std::path::Path) -> Ran {
+    race_in(repo, forge, None)
+}
+
+/// `batten claim race` in process (CLOUD-3129): the verb under the forge
+/// fixture `rest::with_fixture` scopes to this thread, as
+/// `BATTEN_REST_FIXTURE` naming `forge` would answer it, and the speculative
+/// base handed in as the dispatch hands in `BATTEN_SPEC_BASE`.
+fn race_in(repo: &std::path::Path, forge: &std::path::Path, published: Option<&str>) -> Ran {
+    std::env::set_current_dir(repo).expect("enter the fixture");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let answered = batten::rest::with_fixture(forge, || {
+        batten::run_claim_race(
+            repo,
+            published,
+            batten::Mode::default(),
+            &batten::Overrides::default(),
+            &mut out,
+            &mut err,
+        )
+    });
+    Ran::of(answered, &out, &err)
 }
 
 /// The same run inside a speculative `land` lap, which exports the base it
 /// borrowed.
-fn raced_speculating(
-    repo: &std::path::Path,
-    forge: &std::path::Path,
-    base: &str,
-) -> std::process::Output {
-    batten()
-        .args(["claim", "race"])
-        .current_dir(repo)
-        .env("BATTEN_REST_FIXTURE", forge)
-        .env("BATTEN_SPEC_BASE", base)
-        .streamed_output()
-        .expect("the compiled binary runs")
+fn raced_speculating(repo: &std::path::Path, forge: &std::path::Path, base: &str) -> Ran {
+    race_in(repo, forge, Some(base))
 }
 
 /// A speculative lap judges this branch on ITS OWN commits, not on the lease
@@ -1214,7 +1250,7 @@ fn a_speculative_lap_does_not_race_the_branch_it_borrowed_its_base_from() {
     let output = raced_speculating(&repo, &forge, &base);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "this branch's own CLOUD-3 commit still claims CLOUD-3: {} {}",
         stdout(&output),
@@ -1246,7 +1282,7 @@ fn a_speculative_lap_without_the_variable_reads_the_whole_pull_request() {
     let output = raced(&repo, &forge);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "the holder's CLOUD-2 is in #7's commit list and resolves into `mine`: {} {}",
         stdout(&output),
@@ -1279,7 +1315,7 @@ fn a_blank_speculative_base_is_no_base_and_the_forge_still_answers() {
     let output = raced_speculating(&repo, &forge, "   ");
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "a blank base leaves the forge as the source, as it does for the range: {} {}",
         stdout(&output),
@@ -1306,7 +1342,7 @@ fn a_key_closed_by_this_branch_s_commits_alone_still_races() {
     let output = raced(&repo, &forge);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "CLOUD-2 is claimed twice and the log says so: {}",
         stderr(&output)
@@ -1346,7 +1382,7 @@ fn a_self_log_that_could_not_be_read_is_not_a_clean_board() {
     let output = raced(&repo, &forge);
 
     assert!(
-        output.status.success(),
+        output.exit() == 0,
         "a forge this cannot reach is never the reason a branch fails `verify`: {}",
         stderr(&output)
     );
@@ -1390,7 +1426,7 @@ fn a_silent_body_behind_an_unreadable_self_log_judges_nothing() {
     let output = raced(&repo, &forge);
 
     assert!(
-        output.status.success(),
+        output.exit() == 0,
         "could-not-look allows, on this arm as on the others: {}",
         stderr(&output)
     );
@@ -1421,7 +1457,7 @@ fn a_race_whose_confirming_read_failed_refuses_and_says_it_is_unconfirmed() {
     let output = raced(&repo, &forge);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "a collision the cheap sources see still refuses: {} {}",
         stdout(&output),
@@ -1461,7 +1497,7 @@ fn a_mixed_listing_reports_both_races_and_marks_only_the_unconfirmed_one() {
     let output = raced(&repo, &forge);
 
     assert_eq!(
-        output.status.code(),
+        Some(output.exit()),
         Some(2),
         "a listing with any confirmed collision refuses: {} {}",
         stdout(&output),

@@ -178,9 +178,8 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
-use std::process::Output;
 
-use common::{declared_board, declared_patterns, stderr, stdout};
+use common::{declared_board, declared_patterns};
 
 /// A directory holding only the committed vocabulary, reached by `--config-in`.
 fn vocabulary(name: &str, extra: &str) -> PathBuf {
@@ -197,38 +196,7 @@ fn vocabulary(name: &str, extra: &str) -> PathBuf {
     dir
 }
 
-/// What a run said: its exit and both channels.
-pub(crate) struct Ran {
-    code: i32,
-    out: String,
-    err: String,
-}
-
-/// A run's exit and its two channels, from a process or from [`Ran`].
-pub(crate) trait Said {
-    fn exit(&self) -> i32;
-    fn channels(&self) -> (String, String);
-}
-
-impl Said for Output {
-    fn exit(&self) -> i32 {
-        self.status
-            .code()
-            .expect("the verb exits rather than dying")
-    }
-    fn channels(&self) -> (String, String) {
-        (stdout(self), stderr(self))
-    }
-}
-
-impl Said for Ran {
-    fn exit(&self) -> i32 {
-        self.code
-    }
-    fn channels(&self) -> (String, String) {
-        (self.out.clone(), self.err.clone())
-    }
-}
+pub(crate) use common::{Ran, Said};
 
 /// `batten --config-in <config> board check <args>` in `dir` with `input` as
 /// its payloads, in process (CLOUD-3129): [`batten::board_check_over`] is the
@@ -299,7 +267,6 @@ mod graph_check {
     use crate::common;
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
-    use std::process::Output;
 
     /// ONE PASSING READY BLOCK, shared by every row: a Todo row whose block fails
     /// the refinement gate is a violation, so a fixture body is never neutral.
@@ -1677,7 +1644,6 @@ mod ready_cites {
     use crate::common;
     use serde_json::json;
     use std::path::{Path, PathBuf};
-    use std::process::Output;
 
     /// A synthetic corpus: a real repository so the tracked paths answer, and
     /// nothing of this repository's own text can satisfy a citation.
@@ -2035,7 +2001,6 @@ mod spec_ref {
     use crate::common;
     use serde_json::json;
     use std::path::{Path, PathBuf};
-    use std::process::Output;
 
     /// The witness issue's real clause set: §1, §2, §3, §6, §8 and no §4, with
     /// the label that names two numbers kept verbatim.
