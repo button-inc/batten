@@ -335,3 +335,139 @@ fn expr_iterates(expr: &Expr) -> bool {
     });
     found
 }
+
+/// A `:=` statement the guard covers, as `policy`'s rendered
+/// `statement_guard` read it: its byte span, the `; v == v` checks for each
+/// variable it binds, and a bare `_` renamed to a variable the guard can test.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct GuardSite {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) checks: String,
+    pub(crate) wildcard: Option<(usize, String)>,
+}
+
+/// Every [`GuardSite`] in `module`, from every query it holds: rule bodies,
+/// heads, comprehensions and `every` alike. Their order is irrelevant: the
+/// splice sorts its edits.
+pub(crate) fn guard_sites(module: &Module) -> Vec<GuardSite> {
+    let mut sites = Vec::new();
+    each_query(module, &mut |query| {
+        sites.extend(query.stmts.iter().filter_map(statement_site));
+    });
+    sites
+}
+
+fn statement_site(stmt: &LiteralStmt) -> Option<GuardSite> {
+    let Literal::Expr { expr, .. } = &stmt.literal else {
+        return None;
+    };
+    let Expr::AssignExpr {
+        op: AssignOp::ColEq,
+        lhs,
+        ..
+    } = expr.as_ref()
+    else {
+        return None;
+    };
+    let mut vars = std::collections::BTreeSet::new();
+    bound_vars(lhs, &mut vars);
+    vars.remove("_");
+    let mut wildcard = None;
+    if vars.is_empty() {
+        let Expr::Var { span, value, .. } = lhs.as_ref() else {
+            return None;
+        };
+        if value.as_string().ok()?.as_ref() != "_" {
+            return None;
+        }
+        let at = usize::try_from(span.start).ok()?;
+        let name = format!("__batten_defined_{at}");
+        vars.insert(name.clone());
+        wildcard = Some((at, name));
+    }
+    let mut checks = String::new();
+    for var in &vars {
+        checks.push_str("; ");
+        checks.push_str(var);
+        checks.push_str(" == ");
+        checks.push_str(var);
+    }
+    Some(GuardSite {
+        start: usize::try_from(stmt.span.start).ok()?,
+        end: usize::try_from(stmt.span.end).ok()?,
+        checks,
+        wildcard,
+    })
+}
+
+/// Every query in `module`, at any depth.
+pub(crate) fn each_query<'m>(module: &'m Module, visit: &mut dyn FnMut(&'m Query)) {
+    for rule in &module.policy {
+        match rule.as_ref() {
+            Rule::Spec { head, bodies, .. } => {
+                for body in bodies {
+                    if let Some(assign) = &body.assign {
+                        expr_queries(&assign.value, visit);
+                    }
+                    query_queries(&body.query, visit);
+                }
+                match head {
+                    RuleHead::Compr { refr, assign, .. } => {
+                        if let Some(assign) = assign {
+                            expr_queries(&assign.value, visit);
+                        }
+                        expr_queries(refr, visit);
+                    }
+                    RuleHead::Set { refr, key, .. } => {
+                        if let Some(key) = key {
+                            expr_queries(key, visit);
+                        }
+                        expr_queries(refr, visit);
+                    }
+                    RuleHead::Func {
+                        refr, args, assign, ..
+                    } => {
+                        for arg in args {
+                            expr_queries(arg, visit);
+                        }
+                        if let Some(assign) = assign {
+                            expr_queries(&assign.value, visit);
+                        }
+                        expr_queries(refr, visit);
+                    }
+                }
+            }
+            Rule::Default {
+                args, refr, value, ..
+            } => {
+                for arg in args {
+                    expr_queries(arg, visit);
+                }
+                expr_queries(refr, visit);
+                expr_queries(value, visit);
+            }
+        }
+    }
+}
+
+fn query_queries<'m>(query: &'m Query, visit: &mut dyn FnMut(&'m Query)) {
+    visit(query);
+    for stmt in &query.stmts {
+        each_literal_expr(&stmt.literal, |child| match child {
+            Child::Expr(expr) => expr_queries(expr, visit),
+            Child::Query(inner) => query_queries(inner, visit),
+        });
+        for modifier in &stmt.with_mods {
+            expr_queries(&modifier.r#as, visit);
+            expr_queries(&modifier.refr, visit);
+        }
+    }
+}
+
+fn expr_queries<'m>(expr: &'m Expr, visit: &mut dyn FnMut(&'m Query)) {
+    each_child(expr, |child| match child {
+        Child::Expr(inner) => expr_queries(inner, visit),
+        Child::Query(query) => query_queries(query, visit),
+    });
+}

@@ -2854,7 +2854,7 @@ pub(crate) struct Compiled {
 /// `None` is could-not-look: the AST would not serialize, or an offset is not a
 /// boundary of its module's text. The bundle then stays interpreted.
 fn guarded_sources(engine: &regorus::Engine) -> Option<Vec<(String, String)>> {
-    guarded_sources_of(&Ast::of(engine)?)
+    guarded_sources_native(engine)
 }
 
 /// One engine's modules as `Engine::get_ast_as_json` renders them, parsed once
@@ -2899,59 +2899,84 @@ impl Ast {
     }
 }
 
+/// [`guarded_sources`] read from `engine`'s own modules, with no render
+/// ([`crate::ast_walk::guard_sites`], CLOUD-2904).
+fn guarded_sources_native(engine: &regorus::Engine) -> Option<Vec<(String, String)>> {
+    let mut engine = engine.clone();
+    let mut out = Vec::new();
+    for module in engine.get_modules() {
+        let source = &module.package.span.source;
+        let text = splice_guards(
+            source.contents().clone(),
+            crate::ast_walk::guard_sites(module),
+        )?;
+        out.push((source.file().clone(), text));
+    }
+    Some(out)
+}
+
 /// [`guarded_sources`] over an [`Ast`] already in hand.
+#[cfg(test)]
 fn guarded_sources_of(ast: &Ast) -> Option<Vec<(String, String)>> {
     let policies = &ast.0;
     let mut out = Vec::with_capacity(policies.len());
     for policy in policies {
         let source = policy.get("source")?;
         let path = source.get("file")?.as_str()?.to_owned();
-        let mut text = source.get("contents")?.as_str()?.to_owned();
+        let text = source.get("contents")?.as_str()?.to_owned();
         let mut guards = Vec::new();
         colon_assignments(policy.get("ast")?, &mut guards);
-        // Every guard as text edits `(offset, bytes replaced, text)`.
-        let mut edits: Vec<(usize, usize, String)> = Vec::new();
-        for guard in guards {
-            // A STRING LITERAL'S SPAN STOPS BEFORE ITS CLOSING DELIMITER (#1276):
-            // regorus's span of `"x"` ends before the closing quote, so a
-            // statement ending `p := "x"` ended one byte early and the guard
-            // landed INSIDE the string — `p` bound `"x; p == p"`. The
-            // interpreter never saw it; the bytecode did, and
-            // `rules-drift.rego` answered differently.
-            let end = match text.as_bytes().get(guard.end) {
-                Some(b'"' | b'`') => guard.end + 1,
-                _ => guard.end,
-            };
-            // A BRACELESS BODY (`p if x := e`) TAKES ONE EXPRESSION, so the
-            // statement and its guard are braced to stay one body.
-            let braceless = text
-                .get(..guard.start)?
-                .trim_end()
-                .strip_suffix("if")
-                .is_some_and(|head| head.ends_with(|c: char| c.is_whitespace() || c == ')'));
-            if braceless {
-                edits.push((guard.start, 0, String::from("{ ")));
-                edits.push((end, 0, format!("{} }}", guard.checks)));
-            } else {
-                edits.push((end, 0, guard.checks));
-            }
-            if let Some((at, name)) = guard.wildcard {
-                edits.push((at, 1, name));
-            }
-        }
-        // Spliced from the end, so each offset still holds when it is used; at
-        // one offset the replacement first, so an insertion there (a brace
-        // before a renamed wildcard) lands in front of it, not inside it.
-        edits.sort_by_key(|(at, replaced, _)| std::cmp::Reverse((*at, *replaced)));
-        for (at, replaced, insert) in edits {
-            if !text.is_char_boundary(at) || !text.is_char_boundary(at + replaced) {
-                return None;
-            }
-            text.replace_range(at..at + replaced, &insert);
-        }
+        let text = splice_guards(text, guards)?;
         out.push((path, text));
     }
     Some(out)
+}
+
+/// `text` with each guard spliced in: `; v == v` after its statement, braces
+/// around a braceless body, and a bare `_` renamed. `None` where an offset is
+/// not a character boundary.
+fn splice_guards(mut text: String, guards: Vec<Guard>) -> Option<String> {
+    // Every guard as text edits `(offset, bytes replaced, text)`.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for guard in guards {
+        // A STRING LITERAL'S SPAN STOPS BEFORE ITS CLOSING DELIMITER (#1276):
+        // regorus's span of `"x"` ends before the closing quote, so a
+        // statement ending `p := "x"` ended one byte early and the guard
+        // landed INSIDE the string — `p` bound `"x; p == p"`. The
+        // interpreter never saw it; the bytecode did, and
+        // `rules-drift.rego` answered differently.
+        let end = match text.as_bytes().get(guard.end) {
+            Some(b'"' | b'`') => guard.end + 1,
+            _ => guard.end,
+        };
+        // A BRACELESS BODY (`p if x := e`) TAKES ONE EXPRESSION, so the
+        // statement and its guard are braced to stay one body.
+        let braceless = text
+            .get(..guard.start)?
+            .trim_end()
+            .strip_suffix("if")
+            .is_some_and(|head| head.ends_with(|c: char| c.is_whitespace() || c == ')'));
+        if braceless {
+            edits.push((guard.start, 0, String::from("{ ")));
+            edits.push((end, 0, format!("{} }}", guard.checks)));
+        } else {
+            edits.push((end, 0, guard.checks));
+        }
+        if let Some((at, name)) = guard.wildcard {
+            edits.push((at, 1, name));
+        }
+    }
+    // Spliced from the end, so each offset still holds when it is used; at
+    // one offset the replacement first, so an insertion there (a brace
+    // before a renamed wildcard) lands in front of it, not inside it.
+    edits.sort_by_key(|(at, replaced, _)| std::cmp::Reverse((*at, *replaced)));
+    for (at, replaced, insert) in edits {
+        if !text.is_char_boundary(at) || !text.is_char_boundary(at + replaced) {
+            return None;
+        }
+        text.replace_range(at..at + replaced, &insert);
+    }
+    Some(text)
 }
 
 /// Every input a bundle's own cases hand it: the term of each
@@ -3052,6 +3077,7 @@ fn expr_text<'t>(expr: &crate::ast_node::Node, text: &'t str) -> Option<&'t str>
 
 /// Every `:=` statement under `node`: the byte offset its statement ends at,
 /// with the guard that goes there.
+#[cfg(test)]
 fn colon_assignments(node: &crate::ast_node::Node, found: &mut Vec<Guard>) {
     match node {
         crate::ast_node::Node::Object(map) => {
@@ -3075,6 +3101,7 @@ fn colon_assignments(node: &crate::ast_node::Node, found: &mut Vec<Guard>) {
 /// or a bare `_` (renamed so the guard can name it):
 /// `; v == v` per variable, at the statement's end — after any `with` modifier,
 /// which the statement's span covers.
+#[cfg(test)]
 fn statement_guard(stmt: &crate::ast_node::Node) -> Option<Guard> {
     let assign = stmt
         .get("literal")?
@@ -3123,15 +3150,7 @@ fn statement_guard(stmt: &crate::ast_node::Node) -> Option<Guard> {
 }
 
 /// One `:=` statement's guard ([`statement_guard`]).
-struct Guard {
-    /// Where the statement starts and ends, in its module's bytes.
-    start: usize,
-    end: usize,
-    /// `; v == v` for each variable it binds.
-    checks: String,
-    /// A bare `_` on the left, renamed: its offset and the name it takes.
-    wildcard: Option<(usize, String)>,
-}
+type Guard = crate::ast_walk::GuardSite;
 
 /// The variables a binding pattern names: a bare variable, or each one inside
 /// an array or object pattern.
@@ -4138,14 +4157,12 @@ impl Compiled {
         // The constructs regorus 0.15 compiles WRONGLY rather than refusing:
         // batten refuses them, so a bundle using one decides on the
         // interpreter, which answers as OPA does (#1276).
-        // ONE RENDER OF THE AST for the refusals and the guard (CLOUD-2830).
-        let ast = bundle.ast();
-        if ast.is_some()
-            && let Some(refusal) = bundle.evaluator.engine().and_then(miscompile_refusal_of)
-        {
+        // Both read from the regorus AST itself, so a compile renders nothing
+        // (CLOUD-2904).
+        if let Some(refusal) = bundle.evaluator.engine().and_then(miscompile_refusal_of) {
             return Err(refusal);
         }
-        Self::compile_guarded(bundle, data, ast)
+        Self::compile_guarded(bundle, data)
     }
 
     /// [`Self::from_bundle`] without batten's refusals of known miscompiles:
@@ -4155,15 +4172,13 @@ impl Compiled {
         bundle: &Bundle,
         data: &serde_json::Value,
     ) -> std::result::Result<Self, (Fallback, String)> {
-        Self::compile_guarded(bundle, data, bundle.ast())
+        Self::compile_guarded(bundle, data)
     }
 
-    /// The program compiled from `ast`'s guarded text, `ast` being `bundle`'s
-    /// interpreter's, or `None` where it would not serialise.
+    /// The program compiled from `bundle`'s interpreter's guarded text.
     fn compile_guarded(
         bundle: &Bundle,
         data: &serde_json::Value,
-        ast: Option<&Ast>,
     ) -> std::result::Result<Self, (Fallback, String)> {
         use regorus::languages::rego::compiler::Compiler;
         // `Debug`, not `Display`: the compiler's errors can render empty.
@@ -4174,13 +4189,13 @@ impl Compiled {
         let value = regorus::Value::from_json_str(&data.to_string()).map_err(|e| refused(&e))?;
         let mut engine = new_engine();
         engine.add_data(value.clone()).map_err(|e| refused(&e))?;
-        if bundle.evaluator.engine().is_none() {
+        let Some(interpreter) = bundle.evaluator.engine() else {
             return Err((Fallback::GuardUnavailable, String::from("no interpreter")));
-        }
-        let Some(guarded) = ast.and_then(guarded_sources_of) else {
+        };
+        let Some(guarded) = guarded_sources_native(interpreter) else {
             return Err((
                 Fallback::GuardUnavailable,
-                String::from("the AST would not serialise, or an offset is not a boundary"),
+                String::from("an offset is not a character boundary"),
             ));
         };
         for (path, text) in guarded {
@@ -7615,13 +7630,10 @@ impl SuiteProgram {
                 .add_policy(path.clone(), text.clone())
                 .map_err(|e| (Fallback::GuardedSourceRefused, format!("{path}: {e}")))?;
         }
-        // ONE RENDER OF THE DESUGARED AST for the refusals and the guard
-        // (CLOUD-2830).
-        let ast = Ast::of(&desugared).ok_or_else(unserialisable)?;
         if let Some(refusal) = miscompile_refusal_of(&desugared) {
             return Err(refusal);
         }
-        let guarded = guarded_sources_of(&ast).ok_or_else(unserialisable)?;
+        let guarded = guarded_sources_native(&desugared).ok_or_else(unserialisable)?;
         let mut compiling = new_engine();
         compiling.add_data(data.clone()).map_err(|e| refused(&e))?;
         for (path, text) in guarded {
@@ -8869,6 +8881,28 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
         );
         assert_eq!(native, rendered);
         assert_eq!(miscompile_refusal_of(&engine), miscompile_refusal(&ast));
+    }
+
+    /// Fails by: the native guard splicing a different text than the rendered
+    /// one — a query missed (a comprehension, an `every`, a head), a span read
+    /// off by one, a wildcard not renamed — for any committed module or one
+    /// carrying every guard shape.
+    #[test]
+    fn the_native_guard_splices_what_the_rendered_one_spliced() {
+        const SHAPES: &str = "package batten.shapes\nimport rego.v1\n\n\
+            p if x := input.a\n\n\
+            q if { _ := input.b; y := \"s\" }\n\n\
+            r := [z | some w in input.c; z := w]\n\n\
+            s if { every v in input.d { u := v; u } }\n\n\
+            f(a) := b if { b := a }\n";
+        let mut engine = committed_corpus();
+        engine
+            .add_policy(String::from("policy/shapes.rego"), String::from(SHAPES))
+            .expect("the crafted module parses");
+        let rendered = guarded_sources_of(&Ast::of(&engine).expect("the AST serialises"));
+        let native = guarded_sources_native(&engine);
+        assert!(rendered.is_some(), "the rendered guard spliced");
+        assert_eq!(native, rendered);
     }
 
     /// Fails by: a rule's function head folded into its facts with `&=`, so
@@ -10252,10 +10286,11 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
 
     #[test]
     fn the_compiler_digest_is_this_files_own_hash() {
-        assert_eq!(
-            compiler_digest(),
-            blake3::hash(include_bytes!("policy.rs")).as_bytes()
-        );
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(include_bytes!("policy.rs"));
+        hasher.update(include_bytes!("ast_walk.rs"));
+        hasher.update(include_bytes!("ast_node.rs"));
+        assert_eq!(compiler_digest(), hasher.finalize().as_bytes());
     }
 
     /// Fails by: the byte scan keeping or dropping a line the line-by-line form

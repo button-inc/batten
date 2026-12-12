@@ -416,14 +416,20 @@ fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
 /// root `batten.toml` for 179 rows before compiling ~5 ms of regexes. Parsed here,
 /// once per build, a case pays only the compile. A packaged crate carries no root
 /// config, so the table is empty there, as the runtime read's default was.
-/// `policy.rs`'s blake3 digest as a 32-byte array literal, for
-/// `policy::compiler_digest` (CLOUD-2904). The bytes are fixed when the crate
+/// The blake3 digest of `policy.rs`, `ast_walk.rs` and `ast_node.rs`, in that
+/// order, as a 32-byte array literal for `policy::compiler_digest` (CLOUD-2904):
+/// the guard and the refusals a load compiles under live in the second, and the
+/// rendering the rest read in the third. The bytes are fixed when the crate
 /// builds, and hashing their 470 KB again in every process was 1.2M of a warm
 /// `ci_parity` case's instructions (callgrind, 12 Dec).
 fn compiler_digest(manifest: &Path, out: &Path) -> Built {
-    let source = manifest.join("src/policy.rs");
-    println!("cargo:rerun-if-changed={}", source.display());
-    let digest = blake3::hash(&std::fs::read(&source)?);
+    let mut hasher = blake3::Hasher::new();
+    for file in ["src/policy.rs", "src/ast_walk.rs", "src/ast_node.rs"] {
+        let source = manifest.join(file);
+        println!("cargo:rerun-if-changed={}", source.display());
+        hasher.update(&std::fs::read(&source)?);
+    }
+    let digest = hasher.finalize();
     let bytes: Vec<String> = digest
         .as_bytes()
         .iter()
