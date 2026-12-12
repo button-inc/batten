@@ -1191,7 +1191,13 @@ fn within_mutant_copy(repo: &Path) -> bool {
 /// A LIVE SWEEP'S COPY IS ITS ROOT: cargo-mutants is a [`BUILD_PROGRAMS`] entry,
 /// so a running sweep's start is at or before [`live_since`] and every write to
 /// its copy is after it.
-fn mutant_copies(dir: &Path, halt: Halt<'_>) -> Vec<Unit> {
+///
+/// NEVER THE COPY THIS PROCESS RUNS FROM (CLOUD-3137): a case cargo-mutants
+/// judges runs from its copy, and `target prune` in that case reclaimed it, so
+/// every later mutant had no `Cargo.toml` and was counted unviable. A copy
+/// holding any of `own` (the process's executable and working directory,
+/// [`running_from`]) is in use, whatever its age.
+fn mutant_copies(dir: &Path, halt: Halt<'_>, own: &[PathBuf]) -> Vec<Unit> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -1205,6 +1211,10 @@ fn mutant_copies(dir: &Path, halt: Halt<'_>) -> Vec<Unit> {
                 .to_str()
                 .is_some_and(|name| name.starts_with(prefix) && name.ends_with(suffix))
         })
+        .filter(|entry| {
+            let copy = entry.path();
+            !own.iter().any(|path| path.starts_with(&copy))
+        })
         .take_while(|_| !halted(halt))
         .map(|entry| Unit {
             tree: dir.to_path_buf(),
@@ -1217,6 +1227,15 @@ fn mutant_copies(dir: &Path, halt: Halt<'_>) -> Vec<Unit> {
             kept: false,
             in_graph: false,
         })
+        .collect()
+}
+
+/// Where this process runs from: its executable and its working directory,
+/// each as found (CLOUD-3137).
+fn running_from() -> Vec<PathBuf> {
+    [std::env::current_exe().ok(), std::env::current_dir().ok()]
+        .into_iter()
+        .flatten()
         .collect()
 }
 
@@ -1694,7 +1713,7 @@ fn candidates(locks: &[(PathBuf, TreeLock)], copies: Option<&Path>, halt: Halt<'
         units.extend(units_in(tree, fingerprints, &wholes));
     }
     if let Some(dir) = copies {
-        scratch.extend(mutant_copies(dir, halt));
+        scratch.extend(mutant_copies(dir, halt, &running_from()));
     }
     units.extend(scratch);
     units
@@ -2529,6 +2548,29 @@ mod tests {
             "/tmp/cargo-mutants-notes"
         )));
         assert!(!super::within_mutant_copy(Path::new("/home/u/repo.tmp")));
+    }
+
+    /// THE COPY A PROCESS RUNS FROM IS NEVER LISTED (CLOUD-3137): a case run
+    /// from deep inside a copy (its executable or its working directory) keeps
+    /// that copy, and a sibling copy is still listed.
+    ///
+    /// Fails by: the suite under cargo-mutants reclaiming its own copy, so every
+    /// later mutant is unviable; or every copy kept once any one is in use.
+    #[test]
+    fn the_copy_this_process_runs_from_is_never_listed() {
+        let dir =
+            crate::fixture_root::fixture_root("the_copy_this_process_runs_from_is_never_listed");
+        let ours = dir.join("cargo-mutants-batten-ours.tmp");
+        let other = dir.join("cargo-mutants-batten-other.tmp");
+        for copy in [&ours, &other] {
+            std::fs::create_dir_all(copy.join("target/tmp/fixture")).unwrap();
+        }
+        let own = [ours.join("target/tmp/fixture")];
+        let listed: Vec<PathBuf> = super::mutant_copies(&dir, None, &own)
+            .into_iter()
+            .map(|unit| unit.profile)
+            .collect();
+        assert_eq!(listed, [other]);
     }
 
     /// A WINDOW NEVER OPENS AFTER THE SCAN (#1276): with no writer alive it is
