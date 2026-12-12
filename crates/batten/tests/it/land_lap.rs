@@ -1452,10 +1452,16 @@ fn lap_fixture_template() -> Option<&'static std::path::Path> {
     static TEMPLATE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     TEMPLATE
         .get_or_init(|| {
-            let published = common::target_tmp().join(LAP_FIXTURE);
+            // BESIDE THE POLICY CACHE, NOT IN THE RUN SCRATCH: `target_tmp` is
+            // this process's own directory, so a template there was rebuilt by
+            // every case, and the run reaper collects whatever else sits in
+            // the scratch parent.
+            let root = common::scratch_parent()
+                .parent()
+                .map(std::path::Path::to_path_buf)?;
+            let published = root.join(LAP_FIXTURE);
             if !common::is_template(&published.join(".git")) {
-                let staging = common::target_tmp()
-                    .join(format!("{LAP_FIXTURE}.staging-{}", std::process::id()));
+                let staging = root.join(format!("{LAP_FIXTURE}.staging-{}", std::process::id()));
                 let _ = std::fs::remove_dir_all(&staging);
                 write_lap_fixture(&staging);
                 // A LOST RACE LEAVES THE WINNER'S COPY; any other failure leaves

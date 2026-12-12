@@ -135,10 +135,14 @@ fn run_scratch() -> &'static Path {
         // fixtures, never this process's own, so the case need not wait on it.
         // A process that exits mid-reap leaves the rest to the next one, which
         // is the crash-only contract above.
-        let siblings = run.clone();
-        std::thread::spawn(move || reap_exited(&siblings));
         let own = run.join(format!("{PROCESS_PREFIX}{}", std::process::id()));
         fs::create_dir_all(&own).expect("create this process's scratch");
+        // A CASE CLEANS ITS OWN SCRATCH, AND ONLY ITS OWN (CLOUD-2904): the test
+        // thread's end removes this process's directory, unless the case
+        // failed. Sweeping exited siblings from every case was cost each case
+        // paid and none tested; a killed case's directory is the reclaim job's
+        // (`batten collect` over `target/tmp`).
+        OwnScratch::arm(&own);
         share_compiled_policy();
         // A FAILED CASE KEEPS ITS FIXTURES: a failure message points into
         // them (a step's capture, a fixture's store), and the reap below a
@@ -185,6 +189,60 @@ pub(crate) const PROCESS_PREFIX: &str = "p";
 /// The file a process's scratch carries once a case in it panicked: the
 /// directory then outlives the process, until its whole run is reaped.
 pub(crate) const FAILED_MARK: &str = ".failed";
+
+/// The marker beside a run's lock that the process sweeping finished runs for
+/// it creates: at most one sweep per run.
+pub(crate) const RUN_SWEEP: &str = ".swept";
+
+/// Whether this process is the one that sweeps finished runs for `run` under
+/// `parent`: the first to create the run's [`RUN_SWEEP`] marker. Every later
+/// process of the run, and every case after the first, answers `false`.
+pub(crate) fn claims_run_sweep(parent: &Path, run: &str) -> bool {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(parent.join(format!("{run}{RUN_SWEEP}")))
+        .is_ok()
+}
+
+/// A test thread's own scratch, removed when that thread ends (CLOUD-2904).
+///
+/// THE THREAD'S END IS THE CASE'S END: libtest runs a case on its own thread,
+/// and a thread-local's destructor runs when that thread exits, so this is the
+/// exit hook the crate cannot otherwise have without `unsafe`. Armed on the
+/// thread that first asks for scratch, which is the case's own thread in every
+/// suite here; a failed case keeps its directory for its message to point into.
+pub(crate) struct OwnScratch(Option<PathBuf>);
+
+impl OwnScratch {
+    /// Arm this thread's guard over `own`.
+    pub(crate) fn arm(own: &Path) {
+        OWN_SCRATCH.with(|guard| guard.borrow_mut().0 = Some(own.to_path_buf()));
+    }
+
+    /// Remove `own` unless the case failed in it: the teardown, apart from
+    /// the thread end that triggers it, so a case can show what it touches.
+    pub(crate) fn teardown(own: &Path) {
+        if !own.join(FAILED_MARK).exists() {
+            let _ = fs::remove_dir_all(own);
+        }
+    }
+}
+
+impl Drop for OwnScratch {
+    fn drop(&mut self) {
+        if let Some(own) = self.0.take()
+            && !std::thread::panicking()
+        {
+            Self::teardown(&own);
+        }
+    }
+}
+
+thread_local! {
+    static OWN_SCRATCH: std::cell::RefCell<OwnScratch> =
+        const { std::cell::RefCell::new(OwnScratch(None)) };
+}
 
 /// Remove every `p<pid>` entry of `run` whose process has exited. Off Linux no
 /// process table is read, so nothing is removed and the run reaper collects it.
@@ -285,7 +343,9 @@ fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
         // sibling reaping at the same moment. OFF THE CASE'S CLOCK
         // (CLOUD-2904): it deletes other, finished runs only, so the case need
         // not wait on it; a process exiting mid-reap leaves the rest to the next.
-        {
+        // ONCE PER RUN, NOT PER CASE: the first process of the run to claim the
+        // sweep reaps the finished runs; every other case skips it.
+        if claims_run_sweep(&parent, &run) {
             let parent = parent.clone();
             let run = run.clone();
             std::thread::spawn(move || reap_finished(&parent, &run));
@@ -421,9 +481,14 @@ pub(crate) fn reap_finished(parent: &Path, own: &str) {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let run = name.strip_suffix(RUN_LOCK).unwrap_or(&name);
+        // A RUN'S COMPANIONS — its lock and its sweep marker — are decided
+        // with the run, never as strays of their own.
+        let run = name
+            .strip_suffix(RUN_LOCK)
+            .or_else(|| name.strip_suffix(RUN_SWEEP))
+            .unwrap_or(&name);
         if run == own || (run != name && parent.join(run).exists()) {
-            // A lock beside a live entry is decided with that entry.
+            // A companion beside a live entry is decided with that entry.
             continue;
         }
         let lock = parent.join(format!("{run}{RUN_LOCK}"));
@@ -438,6 +503,7 @@ pub(crate) fn reap_finished(parent: &Path, own: &str) {
             let _ = fs::remove_file(&target);
         }
         if !target.exists() {
+            let _ = fs::remove_file(parent.join(format!("{run}{RUN_SWEEP}")));
             let _ = fs::remove_file(&lock);
         }
         drop(held);
