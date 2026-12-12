@@ -4227,6 +4227,496 @@ fn every_committed_shape_row_is_exercised_by_the_census() {
     );
 }
 
+/// How a receipt census case puts a receipt on disk: always the route that
+/// writes it in production, so the arm cannot pass over a store nothing mints.
+enum Plant {
+    /// `batten receipt record <check>`, a head-keyed statement.
+    Record(&'static str),
+    /// A `PostToolUse` event whose `[[mint]]` or `[[fact]]` row writes it.
+    /// An `input` of [`ANSWERED_COMMAND`] is the committed fact's own command.
+    Post {
+        tool: &'static str,
+        input: &'static str,
+        response: &'static str,
+    },
+    /// A file the declaring task writes and no `[[mint]]` row does, in that
+    /// task's own body: `{branch}`, `{base}` and `{now}` are filled in.
+    File {
+        name: &'static str,
+        body: &'static str,
+    },
+}
+
+/// One committed receipt row's census case (CLOUD-2904).
+struct ReceiptCase {
+    /// The row's id.
+    rule: &'static str,
+    /// The call the row selects.
+    call: CensusCall,
+    /// What satisfies every OTHER row deciding the same call, so the refusal
+    /// arm can only be this row's.
+    with: &'static [Plant],
+    /// The receipt this row checks.
+    own: &'static [Plant],
+}
+
+/// The `input` marker for the `review-answered` fact's command, which is read
+/// off the committed `[[fact]]` row rather than restated here.
+const ANSWERED_COMMAND: &str = "review-answered";
+
+const READY_VERIFY: Plant = Plant::Record("verify");
+const READY_LINEAR: Plant = Plant::Record("linear-check");
+const READY_ANSWERED: Plant = Plant::Post {
+    tool: "Bash",
+    input: ANSWERED_COMMAND,
+    response: r#"{"stdout":"[]","stderr":""}"#,
+};
+const READY_THREADS: Plant = Plant::Post {
+    tool: "mcp__github__pull_request_read",
+    input: r#"{"method":"get_review_comments"}"#,
+    response: r#"{"review_threads":[{"id":"t","is_resolved":true}],"pageInfo":{"hasNextPage":false}}"#,
+};
+const READY_REVIEWS: Plant = Plant::Post {
+    tool: "mcp__github__pull_request_read",
+    input: r#"{"method":"get_reviews"}"#,
+    response: r#"[{"state":"COMMENTED","user":{"login":"r0"}}]"#,
+};
+const READY_SIMPLIFY: Plant = Plant::Post {
+    tool: "Skill",
+    input: r#"{"skill":"simplify"}"#,
+    response: r#""Launching skill: simplify""#,
+};
+const READY_SECURITY: Plant = Plant::Post {
+    tool: "Skill",
+    input: r#"{"skill":"security-review"}"#,
+    response: r#""Launching skill: security-review""#,
+};
+const READY_CODE: Plant = Plant::Post {
+    tool: "Skill",
+    input: r#"{"skill":"code-review"}"#,
+    response: r#""Launching skill: code-review""#,
+};
+const ISSUE_READ: Plant = Plant::Post {
+    tool: "mcp__Linear__get_issue",
+    input: "{}",
+    response: r#"{"id":"CLOUD-1","updatedAt":"2026-08-29T04:42:01.650Z","description":"**Refinement — Ready**\n\n* **Authority boundary (§1).** The crate owns it.","status":"Todo"}"#,
+};
+const ISSUE_SEARCH: Plant = Plant::Post {
+    tool: "mcp__Linear__list_issues",
+    input: "{}",
+    response: r#"{"issues":[{"id":"CLOUD-1"}],"hasNextPage":false}"#,
+};
+const BOARD_MOVE: Plant = Plant::File {
+    name: "board-move.CLOUD-1",
+    body: "{now} CLOUD-1\n",
+};
+const CLAIM: Plant = Plant::File {
+    name: "claim.{branch}",
+    body: "CLOUD-444\nready-lint pass\nbase {base}\n",
+};
+const PUNT_MARKER: Plant = Plant::File {
+    name: "unlanded-nudged.{branch}",
+    body: "",
+};
+
+/// THE RECEIPT ARM (CLOUD-2904): one case per committed `kind = "receipt"` row.
+/// `with` holds everything the row's siblings on the same call need, so the
+/// refusal is this row's; `own` is the one thing that lifts it.
+const RECEIPT_CENSUS: &[ReceiptCase] = &[
+    ReceiptCase {
+        rule: "check read unread",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_ANSWERED,
+            READY_THREADS,
+            READY_REVIEWS,
+            READY_SIMPLIFY,
+            READY_SECURITY,
+            READY_CODE,
+        ],
+        own: &[READY_VERIFY, READY_LINEAR],
+    },
+    ReceiptCase {
+        rule: "review answer unread",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_VERIFY,
+            READY_LINEAR,
+            READY_THREADS,
+            READY_REVIEWS,
+            READY_SIMPLIFY,
+            READY_SECURITY,
+            READY_CODE,
+        ],
+        own: &[READY_ANSWERED],
+    },
+    ReceiptCase {
+        rule: "review answer partial",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_VERIFY,
+            READY_LINEAR,
+            READY_ANSWERED,
+            READY_REVIEWS,
+            READY_SIMPLIFY,
+            READY_SECURITY,
+            READY_CODE,
+        ],
+        own: &[READY_THREADS],
+    },
+    ReceiptCase {
+        rule: "review list unread",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_VERIFY,
+            READY_LINEAR,
+            READY_ANSWERED,
+            READY_THREADS,
+            READY_SIMPLIFY,
+            READY_SECURITY,
+            READY_CODE,
+        ],
+        own: &[READY_REVIEWS],
+    },
+    ReceiptCase {
+        rule: "review ask missing",
+        call: CensusCall::Command("mise exec -- gh pr ready 42"),
+        with: &[
+            READY_VERIFY,
+            READY_LINEAR,
+            READY_ANSWERED,
+            READY_THREADS,
+            READY_REVIEWS,
+        ],
+        own: &[READY_SIMPLIFY, READY_SECURITY, READY_CODE],
+    },
+    ReceiptCase {
+        rule: "branch run missing",
+        call: CensusCall::Command("git push"),
+        with: &[],
+        own: &[READY_VERIFY],
+    },
+    ReceiptCase {
+        rule: "claim read unread",
+        call: CensusCall::Call {
+            tool: "Write",
+            input: r#"{"file_path":"work.txt","content":"x"}"#,
+        },
+        with: &[],
+        own: &[CLAIM],
+    },
+    ReceiptCase {
+        rule: "turn mint ahead",
+        call: CensusCall::Call {
+            tool: "Write",
+            input: r#"{"file_path":"work.txt","content":"x"}"#,
+        },
+        with: &[CLAIM, PUNT_MARKER],
+        own: &[READY_VERIFY],
+    },
+    ReceiptCase {
+        rule: "issue list unread",
+        call: CensusCall::Call {
+            tool: "mcp__Linear__save_issue",
+            input: r#"{"title":"x","team":"T"}"#,
+        },
+        with: &[],
+        own: &[ISSUE_SEARCH],
+    },
+    ReceiptCase {
+        rule: "issue read stale",
+        call: CensusCall::Call {
+            tool: "mcp__Linear__save_issue",
+            input: r#"{"id":"CLOUD-1","title":"x"}"#,
+        },
+        with: &[],
+        own: &[ISSUE_READ],
+    },
+    ReceiptCase {
+        rule: "review judge unread",
+        call: CensusCall::Call {
+            tool: "mcp__Linear__save_issue",
+            input: r#"{"id":"CLOUD-1","state":"In Review"}"#,
+        },
+        with: &[ISSUE_READ],
+        own: &[BOARD_MOVE],
+    },
+    ReceiptCase {
+        rule: "plan grade unread",
+        call: CensusCall::Call {
+            tool: "mcp__Linear__save_issue",
+            input: r#"{"id":"CLOUD-1","state":"Todo"}"#,
+        },
+        with: &[],
+        own: &[ISSUE_READ],
+    },
+];
+
+/// The receipt census's fixture: the committed config and modules in a base
+/// commit `origin/main` points at, then one unpushed work commit on `main` —
+/// the shape every receipt key reads (a head, a branch, a delta off the base).
+fn receipt_census_fixture(name: &str) -> PathBuf {
+    let dir = Fixture::new(&format!("receipt-census-{name}"))
+        .config(&committed_config())
+        .git()
+        .build();
+    committed_policy_modules(&dir);
+    // `receipt record` digests every `[epoch] tracked` path at HEAD, so each
+    // is copied in, the list read off the committed config.
+    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
+    for tracked in batten::epoch::tracked_paths(&parsed).expect("the tracked paths") {
+        if tracked == "batten.toml" {
+            continue;
+        }
+        let to = dir.join(&tracked);
+        fs::create_dir_all(to.parent().expect("a tracked path has a parent"))
+            .expect("create the tracked path's dir");
+        fs::copy(common::at_root(&tracked), &to).expect("copy a tracked path");
+    }
+    git_in(&dir, &["add", "-A"]);
+    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    fs::write(dir.join("work.txt"), "work\n").expect("write the work file");
+    git_in(&dir, &["add", "-A"]);
+    // The work names its tracker key, as a ready branch's does, so the
+    // `review open unnamed` shape row stands aside for the receipt rows.
+    git_in(&dir, &["commit", "-q", "-m", "work (CLOUD-1)"]);
+    dir
+}
+
+/// The committed `review-answered` fact's command, read off its row.
+fn answered_command() -> String {
+    toml::from_str::<toml::Value>(&committed_config())
+        .expect("the config parses as TOML")
+        .get("fact")
+        .and_then(toml::Value::as_array)
+        .and_then(|facts| {
+            facts.iter().find(|fact| {
+                fact.get("name").and_then(toml::Value::as_str) == Some(ANSWERED_COMMAND)
+            })
+        })
+        .and_then(|fact| fact.get("command"))
+        .and_then(toml::Value::as_str)
+        .expect("the committed config declares the review-answered command")
+        .to_owned()
+}
+
+/// Put `plant` on disk in `dir`, through the route production uses.
+fn plant_receipt(dir: &Path, plant: &Plant) {
+    match plant {
+        Plant::Record(check) => {
+            let output = common::batten()
+                .args(["receipt", "record", check])
+                .current_dir(dir)
+                .streamed_output()
+                .expect("run batten receipt record");
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "record {check}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Plant::Post {
+            tool,
+            input,
+            response,
+        } => {
+            let input = if *input == ANSWERED_COMMAND {
+                serde_json::json!({ "command": answered_command() })
+            } else {
+                serde_json::from_str(input).expect("a census input is JSON")
+            };
+            let response: serde_json::Value =
+                serde_json::from_str(response).expect("a census response is JSON");
+            common::post_tool(dir, tool, &input, &response);
+        }
+        Plant::File { name, body } => {
+            let base = git_in(dir, &["rev-parse", "origin/main"]).trim().to_owned();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the clock is past the epoch")
+                .as_secs()
+                .to_string();
+            let fill = |text: &str| {
+                text.replace("{branch}", "main")
+                    .replace("{base}", &base)
+                    .replace("{now}", &now)
+            };
+            let store = dir.join(".git/batten-receipts");
+            fs::create_dir_all(&store).expect("the receipt store is creatable");
+            fs::write(store.join(fill(name)), fill(body)).expect("plant the receipt");
+        }
+    }
+}
+
+/// The payload a census call becomes.
+fn census_payload(call: &CensusCall) -> String {
+    match call {
+        CensusCall::Command(command) => claude_payload(command),
+        CensusCall::Verb(tool) => claude_verb_payload(tool),
+        CensusCall::Call { tool, input } => serde_json::json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": serde_json::from_str::<serde_json::Value>(input)
+                .expect("a census input is JSON"),
+        })
+        .to_string(),
+        CensusCall::Spawn {
+            tool,
+            prompt,
+            repeat,
+        } => claude_spawn_payload(tool, &prompt.repeat(*repeat)),
+    }
+}
+
+/// Receipt rows with no [`RECEIPT_CENSUS`] case, and cases naming no receipt
+/// row: the census is total over the kind, read off the config, never a list.
+fn receipt_census_gaps(config: &str, cases: &[ReceiptCase]) -> Vec<CensusGap> {
+    let parsed = batten::loader::config::parse(config, "batten.toml").expect("parse the config");
+    let rows: Vec<&str> = parsed
+        .rules()
+        .iter()
+        .filter(|rule| {
+            rule.kind == RuleKind::Receipt
+                && rule.scope == batten::preset_catalog::RuleScope::MediatedCall
+        })
+        .map(|rule| rule.id.as_str())
+        .collect();
+    let mut gaps: Vec<CensusGap> = rows
+        .iter()
+        .filter(|row| !cases.iter().any(|case| case.rule == **row))
+        .map(|row| CensusGap {
+            id: (*row).to_owned(),
+            class: "unexercised",
+        })
+        .collect();
+    gaps.extend(
+        cases
+            .iter()
+            .filter(|case| !rows.contains(&case.rule))
+            .map(|case| CensusGap {
+                id: case.rule.to_owned(),
+                class: "names-no-row",
+            }),
+    );
+    gaps
+}
+
+/// One committed receipt row through both arms (CLOUD-2904): it refuses its
+/// call while its receipt is missing, and stops refusing once the receipt is
+/// minted. One case per row, so each fits the default profile's budget.
+fn receipt_census(rule: &str) {
+    let case = RECEIPT_CENSUS
+        .iter()
+        .find(|case| case.rule == rule)
+        .expect("a census case names the row");
+    let parsed = batten::loader::config::parse(&committed_config(), "batten.toml").expect("parse");
+    // A `warn` row ADVISES rather than refuses, and promotion would let any
+    // other warn row on the call speak first (`forge read first` fires on every
+    // `git push`), so its arm is its own advice line appearing and going away.
+    let advises = parsed
+        .rules()
+        .iter()
+        .find(|row| row.id == case.rule)
+        .is_some_and(|row| row.severity() == batten::severity::RuleSeverity::Advise);
+    let dir = receipt_census_fixture(&case.rule.replace(' ', "-"));
+    for with in case.with {
+        plant_receipt(&dir, with);
+    }
+    let payload = census_payload(&case.call);
+    let missing = run_hook_in_promoted(&dir, "exit-code", &payload, false);
+    let said = String::from_utf8_lossy(&missing.stderr);
+    if advises {
+        assert!(
+            said.lines()
+                .any(|line| line.starts_with("batten warn ") && line.contains(case.rule)),
+            "{} must advise on {:?} while its receipt is missing, got: {said}",
+            case.rule,
+            case.call.describe()
+        );
+    } else {
+        assert_eq!(
+            missing.status.code(),
+            Some(2),
+            "{} must refuse {:?} while its receipt is missing, got: {said}",
+            case.rule,
+            case.call.describe()
+        );
+        assert_eq!(
+            common::refusing_rule(&said).as_deref(),
+            Some(case.rule),
+            "the refusal of {:?} must be {}'s, got: {said}",
+            case.call.describe(),
+            case.rule
+        );
+    }
+    for own in case.own {
+        plant_receipt(&dir, own);
+    }
+    let minted = run_hook_in_promoted(&dir, "exit-code", &payload, false);
+    let said = String::from_utf8_lossy(&minted.stderr);
+    assert!(
+        !said.contains(case.rule),
+        "{} must not refuse {:?} once its receipt is minted, got: {said}",
+        case.rule,
+        case.call.describe()
+    );
+}
+
+/// One `#[test]` per committed receipt row, each run by the `shape-census` step.
+macro_rules! receipt_census_cases {
+    ($($name:ident => $rule:literal),* $(,)?) => {
+        /// The rows the cases below run, for the totality case.
+        const RECEIPT_CENSUS_CASES: &[&str] = &[$($rule),*];
+        $(
+            #[test]
+            #[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+            fn $name() {
+                receipt_census($rule);
+            }
+        )*
+    };
+}
+
+receipt_census_cases! {
+    receipt_census_check_read_unread => "check read unread",
+    receipt_census_review_answer_unread => "review answer unread",
+    receipt_census_review_answer_partial => "review answer partial",
+    receipt_census_review_list_unread => "review list unread",
+    receipt_census_review_ask_missing => "review ask missing",
+    receipt_census_branch_run_missing => "branch run missing",
+    receipt_census_claim_read_unread => "claim read unread",
+    receipt_census_turn_mint_ahead => "turn mint ahead",
+    receipt_census_issue_list_unread => "issue list unread",
+    receipt_census_issue_read_stale => "issue read stale",
+    receipt_census_review_judge_unread => "review judge unread",
+    receipt_census_plan_grade_unread => "plan grade unread",
+}
+
+/// THE RECEIPT ARM IS TOTAL (CLOUD-2904): every committed receipt row has a
+/// [`RECEIPT_CENSUS`] case, and a case per row in the macro above — a row
+/// landing with no case fails here, read off the config, never off a list.
+#[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn receipt_census_covers_every_committed_receipt_row() {
+    let config = committed_config();
+    let gaps = receipt_census_gaps(&config, RECEIPT_CENSUS);
+    assert!(
+        gaps.is_empty(),
+        "every committed receipt row owes a census case:\n{}",
+        render_gaps(&config, &gaps)
+    );
+    let mut declared: Vec<&str> = RECEIPT_CENSUS.iter().map(|case| case.rule).collect();
+    let mut run: Vec<&str> = RECEIPT_CENSUS_CASES.to_vec();
+    declared.sort_unstable();
+    run.sort_unstable();
+    assert_eq!(
+        run, declared,
+        "each RECEIPT_CENSUS case has its own #[test]"
+    );
+}
+
 /// The three ways the census can be wrong, over a config this repository's own
 /// authority must never be.
 ///
