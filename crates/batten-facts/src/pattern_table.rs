@@ -82,6 +82,15 @@ impl CompiledPatterns {
             .as_ref()
     }
 
+    /// The expression `id` declares, without compiling it, with its compiled
+    /// form when an earlier [`Self::get`] already built one. `None` for an id
+    /// the table does not declare.
+    #[must_use]
+    pub fn declared(&self, id: &str) -> Option<(&str, Option<&regex::Regex>)> {
+        let row = self.rows.get(id)?;
+        Some((&row.expression, row.compiled.get().and_then(Option::as_ref)))
+    }
+
     /// How many rows have been compiled so far: the observable this module's
     /// whole reason for existing is about.
     #[must_use]
