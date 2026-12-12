@@ -1741,6 +1741,13 @@ impl Forwarding {
         if !decision.groups() {
             return Ok(Self { active: None });
         }
+        // AN OWNED TREE'S ORPHANS ARE BATTEN'S TO REAP (CLOUD-2904). A member
+        // whose own parent dies is reparented to the nearest subreaper, else to
+        // PID 1; under a lazy init the dead orphan stays a zombie in the group,
+        // `kill(-pgid, 0)` keeps finding it, and the forwarder waited out that
+        // init's sweep (1.8 s measured) before re-raising. As the subreaper,
+        // Batten adopts it and [`reap_orphans`] collects it on the next poll.
+        become_subreaper();
 
         let mut signals = signal_hook::iterator::Signals::new(FORWARDED)
             .context("install the signal forwarder for the wrapped command")?;
@@ -3674,15 +3681,6 @@ fn run_one(
     // dispositions — see `Forwarding::arm`. The group is published by `adopt`
     // the moment the child exists.
     let forwarding = Forwarding::arm(decision, decided.grace)?;
-    // AN OWNED TREE'S ORPHANS ARE BATTEN'S TO REAP (CLOUD-2904). A member
-    // whose own parent dies is reparented to the nearest subreaper, else to
-    // PID 1; under a lazy init the dead orphan stays a zombie in the group,
-    // `kill(-pgid, 0)` keeps finding it, and the forwarder waited out that
-    // init's sweep (1.8 s measured) before re-raising. As the subreaper, Batten
-    // adopts it and [`reap_orphans`] collects it on the next poll.
-    if decision.groups() {
-        become_subreaper();
-    }
     // A LAP'S STAGE RUNS IN THE LAP'S WORKTREE (CLOUD-2971), which the lap
     // names in the environment it hands its stages; `repo_root` stays the owner
     // checkout, which keys the capture store.

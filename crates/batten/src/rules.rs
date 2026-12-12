@@ -3077,30 +3077,38 @@ struct RunInputs<'a> {
 /// (CLOUD-2904).
 ///
 /// Read only to render a finding's remedy, so a run that finds nothing never
-/// pays for the merge: 2.1M of a 46M-Ir clean ci_parity case.
-pub(crate) enum Registry<'a> {
-    /// Exactly these rows, merged with nothing.
-    Fixed(&'a [crate::config_model::DeclaredVerdict]),
-    /// [`crate::policy::registry_merged`] over these rows, built on first read.
-    Merging(
-        &'a [crate::config_model::DeclaredVerdict],
-        std::sync::OnceLock<std::sync::Arc<[crate::config_model::DeclaredVerdict]>>,
-    ),
+/// pays for the merge: 2.1M of a 46M-Ir clean `ci_parity` case.
+pub(crate) struct Registry<'a> {
+    /// The config's declared rows.
+    declared: &'a [crate::config_model::DeclaredVerdict],
+    /// [`crate::policy::registry_merged`] over them, built on first read.
+    merged: std::sync::OnceLock<std::sync::Arc<[crate::config_model::DeclaredVerdict]>>,
 }
 
 impl<'a> Registry<'a> {
     /// The registry over a config's declared rows.
     pub(crate) fn merging(declared: &'a [crate::config_model::DeclaredVerdict]) -> Self {
-        Self::Merging(declared, std::sync::OnceLock::new())
+        Self {
+            declared,
+            merged: std::sync::OnceLock::new(),
+        }
     }
 
     /// Its rows, merged now if this is the first read.
     pub(crate) fn rows(&self) -> &[crate::config_model::DeclaredVerdict] {
-        match self {
-            Self::Fixed(rows) => rows,
-            Self::Merging(declared, merged) => {
-                merged.get_or_init(|| crate::policy::registry_merged(declared))
-            }
+        self.merged
+            .get_or_init(|| crate::policy::registry_merged(self.declared))
+    }
+}
+
+#[cfg(test)]
+impl Registry<'_> {
+    /// Exactly `rows`, merged with nothing: a unit fixture that builds no
+    /// bundle, so nothing resolves a class.
+    pub(crate) fn fixed(rows: &[crate::config_model::DeclaredVerdict]) -> Self {
+        Self {
+            declared: &[],
+            merged: std::sync::OnceLock::from(std::sync::Arc::from(rows)),
         }
     }
 }
@@ -5611,7 +5619,7 @@ fn fact_value(
 
 /// The input document a tree-scoped module is asked over, as a VALUE
 /// (CLOUD-2904): the evaluator converts it directly, where serialising it and
-/// parsing it back cost 2.1M of a 50M-Ir ci_parity case.
+/// parsing it back cost 2.1M of a 50M-Ir `ci_parity` case.
 pub(crate) fn tree_value(
     cache: &BTreeMap<(String, Wanted), Acquired>,
     declared: &Declared<'_>,
@@ -11481,6 +11489,9 @@ mod tests {
         records_blocked: BTreeMap<String, String>,
         git: crate::git::GitFacts,
         symbols: crate::facts::Look<crate::symbols::Resolved>,
+        /// No registry at all, not even the shipped one: the harness builds no
+        /// bundle, so nothing resolves a class.
+        registry: Registry<'static>,
     }
 
     impl BareFacts {
@@ -11494,6 +11505,7 @@ mod tests {
                 records_blocked: BTreeMap::new(),
                 git: crate::git::GitFacts::default(),
                 symbols: crate::facts::Look::IsNot,
+                registry: Registry::fixed(&[]),
             }
         }
 
@@ -11531,15 +11543,11 @@ mod tests {
                 // how a deny case passes for the wrong reason
                 // (`rules/policy-modules.md`), and the tier that DOES
                 // drive a module is the compiled-binary one.
-                verdicts: &NO_REGISTRY,
+                verdicts: &self.registry,
                 tables: &NO_TABLES,
             }
         }
     }
-
-    /// No registry at all, not even the shipped one: the harness above builds
-    /// no bundle, so nothing resolves a class.
-    static NO_REGISTRY: Registry<'static> = Registry::Fixed(&[]);
 
     static NO_TABLES: super::RunTables<'static> = super::RunTables {
         registers: &[],
@@ -16287,7 +16295,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         write(&dir, "pol/notes.txt", &ejected_header("0.0.0"));
         let warned = |rule: Rule| {
             let mut findings = Vec::new();
-            ejected_behind(&rule, &dir, &Registry::Fixed(&[]), &mut findings);
+            ejected_behind(&rule, &dir, &Registry::fixed(&[]), &mut findings);
             findings
                 .into_iter()
                 .map(|finding| (finding.rule, finding.path))
