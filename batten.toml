@@ -19886,7 +19886,7 @@ depends_on = ["tree-clean"]
 run = [
   "sh",
   "-c",
-  "cargo run --quiet -p batten --example tree_gates && exec env INSTA_UPDATE=no BATTEN_ENGINE=local cargo nextest run -p batten --test it --no-tests=fail --run-ignored only -E 'test(/over_the_tree($|::)/)'",
+  "cargo run --quiet -p batten --example tree_gates && exec env INSTA_UPDATE=no BATTEN_ENGINE=local cargo nextest run -p batten --lib --test it --no-tests=fail --run-ignored only -E 'test(/over_the_tree($|::)/)'",
   "tree-gates",
 ]
 inputs = [
