@@ -461,30 +461,6 @@ fn a_preset_id_colliding_with_an_in_repo_id_is_refused_at_load() {
     );
 }
 
-/// The valid name set is derived from the embedded set, never hand-maintained.
-///
-/// `surface::SURFACE`'s discipline, and the reason a preset cannot be enabled
-/// that does not exist: the loader, the schema enum and this assertion all read
-/// one list.
-#[test]
-fn every_advertised_preset_name_actually_loads() {
-    let root = scratch("names");
-    let names = batten::config_model::preset_names();
-    assert!(!names.is_empty(), "the binary ships at least one preset");
-    for name in names {
-        for row in rows_at_real_scopes("row", name) {
-            policy::load(
-                &root,
-                &[row],
-                policy::Vocabulary::EMPTY,
-                policy::ModuleChecks::Run,
-                None,
-            )
-            .unwrap_or_else(|err| panic!("the advertised preset `{name}` does not load: {err}"));
-        }
-    }
-}
-
 /// **Non-negotiable rule 1 over presets — the load-bearing case.**
 ///
 /// A preset is the most inviting place in the crate to vendor a consumer's
@@ -555,34 +531,6 @@ fn presets_are_inside_the_rule_one_glob() {
     );
 }
 
-/// Every shipped preset publishes at least one id, and declares every id it
-/// raises.
-///
-/// The load-time checks already refuse an undeclared id, so this asserts the
-/// other direction: a preset that published nothing would load clean and be
-/// unwaivable and unattributable — a vendored gate nobody could name.
-#[test]
-fn every_shipped_preset_publishes_its_ids() {
-    let root = scratch("published");
-    for name in batten::config_model::preset_names() {
-        for row in rows_at_real_scopes("row", name) {
-            let bundles = policy::load(
-                &root,
-                &[row],
-                policy::Vocabulary::EMPTY,
-                policy::ModuleChecks::Run,
-                None,
-            )
-            .expect("loads");
-            assert!(
-                !bundles[0].declared().is_empty(),
-                "the preset `{name}` publishes no rule id, so nothing it denies could \
-                 be waived or attributed"
-            );
-        }
-    }
-}
-
 /// Every vendored preset's own suite is green (CLOUD-835).
 ///
 /// **The mechanism half of the preset tests, and without it they are prose.** A
@@ -598,15 +546,22 @@ fn every_shipped_preset_publishes_its_ids() {
 /// green here.
 #[test]
 fn every_shipped_preset_passes_its_own_suite() {
+    // ONE LOAD PER PRESET PER REAL SCOPE, CARRYING FOUR CASES' ASSERTIONS
+    // (CLOUD-2904). `every_advertised_preset_name_actually_loads`,
+    // `every_preset_loads_at_the_scope_it_is_enabled_with` and
+    // `every_shipped_preset_publishes_its_ids` each loaded this same set again.
+    //
+    // The valid name set is derived from the embedded set, never hand-maintained:
+    // the loader, the schema enum and this loop read one list, so an advertised
+    // name that does not load at its own scope fails here (CLOUD-1269/1279).
+    let names = batten::config_model::preset_names();
+    assert!(!names.is_empty(), "the binary ships at least one preset");
     let root = scratch("suites");
-    for (name, row) in batten::config_model::preset_names()
-        .iter()
-        .flat_map(|name| {
-            rows_at_real_scopes("row", name)
-                .into_iter()
-                .map(move |row| (name, row))
-        })
-    {
+    for (name, row) in names.iter().flat_map(|name| {
+        rows_at_real_scopes("row", name)
+            .into_iter()
+            .map(move |row| (name, row))
+    }) {
         let bundles = policy::load(
             &root,
             &[row],
@@ -614,7 +569,16 @@ fn every_shipped_preset_passes_its_own_suite() {
             policy::ModuleChecks::Run,
             None,
         )
-        .expect("loads");
+        .unwrap_or_else(|err| {
+            panic!("the advertised preset `{name}` does not load at its own scope: {err}")
+        });
+        // A preset that published nothing would load clean and be unwaivable
+        // and unattributable — a vendored gate nobody could name.
+        assert!(
+            !bundles[0].declared().is_empty(),
+            "the preset `{name}` publishes no rule id, so nothing it denies could \
+             be waived or attributed"
+        );
         // NOT MEDIATED HERE, and the reason is this loop's own bound rather
         // than a gap (CLOUD-857). `preset_row` fabricates a `mediated_call`
         // scope for EVERY preset so one loop can load them all — but
@@ -943,33 +907,6 @@ fn the_check_verdict_preset_decides_for_a_consumer_that_is_not_this_one() {
         decided(&bundle, r#"{"tree":{"records":null}}"#).is_empty(),
         "could-not-look allows, and without the module's own guard this FAULTS"
     );
-}
-
-/// (CLOUD-1269, CLOUD-1279) Every preset loads at the scope it is enabled with,
-/// and the tree-scoped ones therefore reach the guard at all.
-///
-/// The loops above now go through [`rows_at_real_scopes`] too, so this is the arm
-/// that states the property directly rather than relying on them: a preset whose
-/// modules read a key its own surface does not emit fails to load, on either
-/// surface. Before CLOUD-1279 the mediated arm did not exist and every loop
-/// fabricated `mediated_call`, so neither half could fire.
-#[test]
-fn every_preset_loads_at_the_scope_it_is_enabled_with() {
-    for name in batten::config_model::preset_names() {
-        let root = scratch(&format!("real-scope-{name}"));
-        for row in rows_at_real_scopes("row", name) {
-            policy::load(
-                &root,
-                &[row],
-                policy::Vocabulary::EMPTY,
-                policy::ModuleChecks::Run,
-                None,
-            )
-            .unwrap_or_else(|err| {
-                panic!("the preset `{name}` does not load at its own scope: {err}")
-            });
-        }
-    }
 }
 
 /// (CLOUD-1279) A `mediated_call` module reading `input.tree.*` is refused at
