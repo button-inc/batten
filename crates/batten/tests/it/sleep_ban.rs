@@ -862,8 +862,9 @@ const BOUNDED_WAIT_SITES: [(&str, &str, usize); 7] = [
     // The forge notice's fail-open budget, `NOTICE_LOOKUP`.
     ("crates/batten/src/lib.rs", "recv_timeout", 1),
     // `read_until_stopped`: a trunk read in flight, woken by its answer and
-    // bounded only by the race's stop-flag cadence, `READ_STOP_SECS` (CLOUD-3126).
-    ("crates/batten/src/land.rs", "recv_timeout", 1),
+    // bounded only by the race's stop-flag cadence, `READ_STOP_SECS`; and
+    // `pause_on`: an arm's pause, ended by the race's bell (CLOUD-3126).
+    ("crates/batten/src/land.rs", "recv_timeout", 2),
     // `schema::polled`: the reach watcher's progress cadence, `WATCH_PAUSE`,
     // which ends at once on the suite's end (CLOUD-2994).
     ("crates/batten/src/mutate/schema.rs", "recv_timeout", 1),

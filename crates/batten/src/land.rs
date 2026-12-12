@@ -3020,6 +3020,8 @@ pub fn verify_raced(
     let (cancelled, reclaimed_rx) = std::sync::mpsc::channel();
     let stop = std::sync::atomic::AtomicBool::new(false);
     let stop = &stop;
+    let bell = Bell::default();
+    let bell = &bell;
 
     // THE STALL ARM'S FIRST READING, taken before the gate starts, so a step
     // that announces before the arm's first beat still reads as a move.
@@ -3046,7 +3048,9 @@ pub fn verify_raced(
                 // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
                 // as an arm fired answers only if it got there first. Set before the
                 // send, so the arms' next flag read ends them.
-                if !stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                let already = stop.swap(true, std::sync::atomic::Ordering::Relaxed);
+                bell.ring();
+                if !already {
                     drop(gate.send(Raced::Gate(answer)));
                 }
             })
@@ -3054,8 +3058,12 @@ pub fn verify_raced(
 
         let arms = Arms {
             raced: tx.clone(),
+
             cancelled,
+
             stop,
+
+            bell,
         };
         let owner = owner.as_path();
         if let Some(stall) = stall {
@@ -3106,10 +3114,16 @@ pub fn verify_raced(
                 let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| {
                     read_until_stopped(trunk, etag, stop, &crate::main_watch::read)
                 };
+                let rung = bell.listen();
+                let pause = |seconds: f64, stop: &std::sync::atomic::AtomicBool| {
+                    if !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        pause_on(&rung, seconds);
+                    }
+                };
                 let seam = Watcher {
                     read: &read,
                     elapsed: &elapsed,
-                    pause: &crate::pr_watch::pause_until,
+                    pause: &pause,
                     branch_moved: &branch_moved,
                     watch_branch: started_tip.is_some(),
                 };
@@ -3470,6 +3484,52 @@ struct Arms<'a> {
     cancelled: std::sync::mpsc::Sender<bool>,
     /// The flag both arms read; the gate's completion sets it.
     stop: &'a std::sync::atomic::AtomicBool,
+    /// Rung beside the flag, so an arm's pause ends the moment the race is
+    /// decided rather than at its next look at the flag.
+    bell: &'a Bell,
+}
+
+/// The race's stop, rung once: every arm's pause ends the moment it rings
+/// (CLOUD-3126).
+///
+/// THE FLAG ALONE WAS POLLED: an arm paused in `pr_watch::pause_until` looked
+/// at it every 1/128 s, and the race joins every arm, so each lap's verify paid
+/// up to 8 ms after its gate had answered — 63-67 ms a lap against 71-79 ms,
+/// measured by shortening that slice. Each arm listens on a channel of its own,
+/// and ringing drops every sender, so each `recv_timeout` returns at once. A
+/// listener that arrives after the ring is handed a channel already closed.
+#[derive(Default)]
+struct Bell(std::sync::Mutex<(bool, Vec<std::sync::mpsc::Sender<()>>)>);
+
+impl Bell {
+    /// A channel this bell's ring closes; closed already if it has rung.
+    fn listen(&self) -> std::sync::mpsc::Receiver<()> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        if let Ok(mut held) = self.0.lock()
+            && !held.0
+        {
+            held.1.push(sender);
+        }
+        receiver
+    }
+
+    /// Ring: every listener's pause ends, now and from here on.
+    fn ring(&self) {
+        if let Ok(mut held) = self.0.lock() {
+            held.0 = true;
+            held.1.clear();
+        }
+    }
+}
+
+/// Wait `seconds` on `bell`, ending at once when it rings or has rung. A
+/// non-finite or non-positive wait returns at once, as `pause_until`'s does.
+fn pause_on(bell: &std::sync::mpsc::Receiver<()>, seconds: f64) {
+    if !(seconds.is_finite() && seconds > 0.0) {
+        return;
+    }
+    // A RING IS A DISCONNECT, an answer is never sent: either way the wait ends.
+    let _ = bell.recv_timeout(std::time::Duration::from_secs_f64(seconds));
 }
 
 /// The watcher arm's read, its clock and its pause: the forge, the time since
@@ -3650,7 +3710,9 @@ fn read_until_stopped(
 /// dropping it does nothing. A receiver gone before either send lands is the
 /// race resolving without this arm, which the verdict already handles.
 fn win(root: &Path, arms: &Arms<'_>, raced: Raced) {
-    if arms.stop.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    let already = arms.stop.swap(true, std::sync::atomic::Ordering::Relaxed);
+    arms.bell.ring();
+    if already {
         return;
     }
     drop(arms.raced.send(raced));
@@ -3668,6 +3730,7 @@ fn win(root: &Path, arms: &Arms<'_>, raced: Raced) {
 /// delay, bounded by the gate through `stop`, so this arm never outlives the
 /// gate it watches.
 fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
+    let bell = arms.bell.listen();
     let mut run = seed;
     // THE RED SLOT HAS ITS OWN CADENCE (CLOUD-2253 C12). It was read once a
     // beat, so a red step stopped the gate up to a whole beat — 30 s by
@@ -3701,7 +3764,7 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
             }
         }
         tick_of_beat = next_tick(tick_of_beat, ticks);
-        crate::pr_watch::pause_until(tick.as_secs_f64(), arms.stop);
+        pause_on(&bell, tick.as_secs_f64());
     }
 }
 
@@ -5820,6 +5883,7 @@ mod forge_tests {
             raced,
             cancelled,
             stop: &stop,
+            bell: &Bell::default(),
         };
         stall_arm(&stall.git_dir, &stall, None, &arms);
         drop(arms);
@@ -5872,6 +5936,7 @@ mod forge_tests {
             raced,
             cancelled,
             stop: &stop,
+            bell: &Bell::default(),
         };
         let pair = (&trunk, String::from(BASE));
         watch_arm(
@@ -5919,6 +5984,7 @@ mod forge_tests {
             raced,
             cancelled,
             stop: &stop,
+            bell: &Bell::default(),
         };
         watch_arm(
             &crate::scratch::scratch("land-watch-branch"),
