@@ -1589,6 +1589,9 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
     {
         return Ok(files);
     }
+    if let Some(files) = walk_memo_read(root) {
+        return Ok(files);
+    }
     let root = root.to_path_buf();
     let mut walker = walker(&root);
     walker
@@ -1659,7 +1662,9 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
     // walk across the cores yields the same set; the sort below is what makes
     // it byte-stable, as it always was. The first error stops the walk.
     let found = std::sync::Mutex::new(Vec::new());
+    let directories = std::sync::Mutex::new(Vec::new());
     let failed = std::sync::Mutex::new(None);
+    let started = batten_facts::cache::now();
     walker.build_parallel().run(|| {
         Box::new(|entry| {
             let entry = match entry {
@@ -1671,6 +1676,12 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
                     return ignore::WalkState::Quit;
                 }
             };
+            if entry.file_type().is_some_and(|kind| kind.is_dir())
+                && let Ok(rel) = entry.path().strip_prefix(&root)
+                && let Ok(mut walked) = directories.lock()
+            {
+                walked.push(rel_to_slash(rel));
+            }
             // Directories, and the root itself, are not files; a symlink is
             // not followed, so it never contributes a path outside the tree.
             if entry.file_type().is_some_and(|kind| kind.is_file())
@@ -1690,7 +1701,105 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
         .map_err(|_| anyhow::anyhow!("tree walk: a walker thread panicked"))?;
     // `ignore` yields in no fixed order; §6 byte-stability is this sort.
     files.sort();
+    if let Ok(walked) = directories.into_inner() {
+        walk_memo_write(&root, &files, &walked, started);
+    }
     Ok(files)
+}
+
+/// A large walk's answer and what it depends on (CLOUD-2904): git's
+/// untracked-cache idea (`UNTR`) kept by this crate, since the walker reads no
+/// index extension and an index write clears `UNTR`. A directory's stat moves
+/// when an entry is added, removed or renamed directly in it, and an ignore
+/// file's when its rules change, so a walk whose every directory and ignore
+/// file stands would find what it found.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WalkMemo {
+    /// Each walked directory, relative, `""` the root, with its stat identity.
+    directories: Vec<(String, String)>,
+    /// Each ignore file the walk honoured, relative, with its stat identity.
+    ignores: Vec<(String, String)>,
+    /// The walk's answer.
+    files: Vec<String>,
+    /// When the walk began, as a duration since the epoch.
+    started: std::time::Duration,
+}
+
+/// The ignore files [`tree_files`]' walker honours: the default `ignore`
+/// crate's and git's, never a global or per-clone one.
+const IGNORE_FILES: [&str; 2] = [".gitignore", ".ignore"];
+
+/// Where the walk memo of `root` is kept, under its own git directory, and
+/// its key; `None` for a linked worktree, whose `.git` is a file.
+fn walk_memo_entry(root: &Path) -> Option<(PathBuf, String)> {
+    let git = root.join(NESTED_REPOSITORY_MARKER);
+    if !git.is_dir() {
+        return None;
+    }
+    let name = root.to_string_lossy();
+    let key = batten_facts::cache::content_key("walk/1", &[name.as_bytes()]);
+    Some((git.join("batten").join("walk").join(&key), key))
+}
+
+/// `path`'s stat identity, believed only when it last changed over the
+/// timestamp tick before `started`: git's racy-index rule, since an edit
+/// within the tick can keep every stat field.
+fn settled_identity(path: &Path, started: std::time::Duration) -> Option<String> {
+    let stamp = batten_facts::cache::stamp(path)?;
+    (!stamp.racily_clean(started)).then_some(stamp.fields)
+}
+
+/// The last large walk's answer for `root` where every directory and ignore
+/// file it read still stands, else `None`.
+fn walk_memo_read(root: &Path) -> Option<Vec<String>> {
+    let (entry, key) = walk_memo_entry(root)?;
+    let body = batten_facts::cache::read(&entry, &key)?;
+    let memo: WalkMemo = serde_json::from_slice(&body).ok()?;
+    let stands = |(rel, identity): &(String, String)| {
+        settled_identity(&root.join(rel), memo.started).as_deref() == Some(identity.as_str())
+    };
+    (memo.directories.iter().all(stands) && memo.ignores.iter().all(stands)).then_some(memo.files)
+}
+
+/// Keep `files`, the walk of `root` begun at `started` over `directories`,
+/// with every stat it depends on. An economy: a memo that cannot be kept, or
+/// a directory or ignore file that changed within the tick, keeps nothing.
+fn walk_memo_write(
+    root: &Path,
+    files: &[String],
+    directories: &[String],
+    started: std::time::Duration,
+) {
+    let Some((entry, key)) = walk_memo_entry(root) else {
+        return;
+    };
+    let identity = |rel: &String| {
+        settled_identity(&root.join(rel), started).map(|identity| (rel.clone(), identity))
+    };
+    let Some(directories) = directories.iter().map(identity).collect::<Option<Vec<_>>>() else {
+        return;
+    };
+    let Some(ignores) = files
+        .iter()
+        .filter(|file| {
+            IGNORE_FILES
+                .iter()
+                .any(|name| file.rsplit('/').next() == Some(*name))
+        })
+        .map(identity)
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    let memo = WalkMemo {
+        directories,
+        ignores,
+        files: files.to_vec(),
+        started,
+    };
+    if let Ok(body) = serde_json::to_vec(&memo) {
+        batten_facts::cache::write(&entry, &key, &body);
+    }
 }
 
 /// The most directories [`tree_files`] walks serially before it hands the
@@ -8757,6 +8866,55 @@ mod tests {
             index_files(&root).expect("the index"),
             tree_files(&root).expect("walk")
         );
+    }
+
+    /// Fails by: a large walk re-run when nothing it read moved, or its memo
+    /// believed after a file was added or deleted in a directory it recorded,
+    /// or after an ignore rule changed what it selects (CLOUD-2904, git's
+    /// untracked-cache contract). Counted in parallel walks: an unchanged
+    /// tree walks 0 more times; an add, a delete and a new ignore each walk
+    /// once and answer what a fresh walk would.
+    #[test]
+    fn a_walk_memo_answers_until_a_directory_or_ignore_moves() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let root = crate::scratch::scratch("git-walk-memo");
+        fs::create_dir_all(root.join(NESTED_REPOSITORY_MARKER)).expect("a git dir");
+        // Past `SERIAL_DIRECTORIES`, so the parallel walk answers.
+        for index in 0..SERIAL_DIRECTORIES + 4 {
+            let dir = root.join(format!("d{index}"));
+            fs::create_dir_all(&dir).expect("a directory");
+            fs::write(dir.join("f.txt"), "x").expect("a file");
+        }
+        // A WALL CLOCK PAST THE FIXTURE'S OWN CHANGE TICK: every directory the
+        // fixture made is settled, so the memo is kept and believed.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+        batten_facts::cache::clock::at(later, || {
+            let walks = || PARALLEL_WALKS.load(Relaxed);
+            let first = tree_files(&root).expect("walk");
+            let before = walks();
+            let again = tree_files(&root).expect("memo");
+            let unchanged = (walks() - before, again == first);
+            fs::write(root.join("d5/new.txt"), "n").expect("an add");
+            let added = tree_files(&root).expect("walk");
+            let after_add = (
+                walks() - before,
+                added.contains(&String::from("d5/new.txt")),
+            );
+            fs::remove_file(root.join("d5/new.txt")).expect("a delete");
+            let removed = tree_files(&root).expect("walk");
+            let after_delete = (walks() - before, removed == first);
+            fs::write(root.join(".gitignore"), "d6/\n").expect("an ignore");
+            let ignored = tree_files(&root).expect("walk");
+            let after_ignore = (
+                walks() - before,
+                ignored.iter().any(|path| path.starts_with("d6/")),
+            );
+            assert_eq!(
+                (unchanged, after_add, after_delete, after_ignore),
+                ((0, true), (1, true), (2, true), (3, false)),
+                "an unchanged tree walks no more; an add, a delete and an ignore each walk once"
+            );
+        });
     }
 
     /// A linked worktree's marker FILE is no tree file, as the directory form

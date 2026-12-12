@@ -45,6 +45,8 @@ toml.workspace = true
 [dev-dependencies]
 # `lease` and `main_watch` cases stand up `fetch` and `rest` fixtures.
 batten-base = { path = "../batten-base", version = "=0.0.223", features = ["seam"] }
+# The walk memo's cases pin the wall clock past a directory's creation tick.
+batten-facts = { path = "../batten-facts", version = "=0.0.223", features = ["seam"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
