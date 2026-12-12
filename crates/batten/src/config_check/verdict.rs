@@ -282,7 +282,9 @@ that signal aligned with landed-and-verified work. The facts the turn ended on s
 not, and the refusal names which. Each has its own route; the shared one is to finish \
 the thing rather than to re-declare that it is finished.",
         routes: &[
-            run("task run first", "mise run land"),
+            // THE ENGINE'S OWN VERB (CLOUD-3129): a vendored route never names
+            // a consumer's task runner (rule 1), only what batten itself runs.
+            run("task run first", "batten land lap"),
             read("config read first", "batten.toml"),
         ],
         applicability: Applicability::Advice,

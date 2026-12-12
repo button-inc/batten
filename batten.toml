@@ -14935,7 +14935,7 @@ target = "batten step run <step>, backgrounded: the same check, receipted, so th
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run land, backgrounded (run_in_background), and act on its exit"
+target = "batten land lap, backgrounded (run_in_background), and act on its exit: the whole lap, when no one step runs the gate"
 
 # #1276, CLOUD-2775: the reach records what a call runs that nothing could read.
 [[verdict]]
@@ -22694,6 +22694,58 @@ depends_on = ["tree-clean"]
 run = ["batten", "check", "--rule", "lock cover partial"]
 inputs = ["mise.lock", "mise.toml", ".github/workflows", "policy/lock-complete.rego"]
 tools = [["batten", "step", "config"]]
+
+# THE LOCK REGENERATED AND DIFFED, AS A ROW (CLOUD-3129): the `lock *` classes'
+# routes name `batten step run lock-check`, never a task runner. Was the
+# `lock-check` task's body.
+[[step]]
+id = "lock-check"
+group = "ci"
+depends_on = ["tree-clean"]
+run = [
+  "env",
+  "MISE_LOCKED_SCOPES=project",
+  "MISE_LOCKFILE=true",
+  "MISE_LOCKED=false",
+  "MISE_AQUA_GITHUB_ATTESTATIONS=false",
+  "sh",
+  "-c",
+  "mise lock && git --no-pager diff --stat --exit-code -- mise.lock",
+]
+inputs = ["mise.lock", "mise.toml"]
+tools = [["mise", "--version"]]
+
+# THE GATE RUNNER OVER EVERY FILE, AS A ROW (CLOUD-3129): the hk wiring
+# classes' routes name `batten step run hooks`. Was the `hooks` task's body.
+[[step]]
+id = "hooks"
+group = "ci"
+depends_on = ["tree-clean"]
+run = ["hk", "check", "--all"]
+inputs = ["."]
+tools = [["hk", "--version"]]
+
+# ONE PERF ARM SAMPLED (CLOUD-3129): `PROFILE_ARM=<arm> batten step run
+# profile --arg <arm>`, the `profile skip loose` route. The arm keys the
+# receipt through `--arg`. Was the `profile` task's body.
+[[step]]
+id = "profile"
+group = "diagnose"
+run = [
+  "cargo",
+  "run",
+  "--release",
+  "-q",
+  "--manifest-path",
+  "tools/batten-profile/Cargo.toml",
+  "--target-dir",
+  "target/profile-tool",
+  "--",
+  "record",
+  "${PROFILE_ARM}",
+]
+inputs = ["."]
+tools = [["rustc", "-vV"]]
 
 [[step]]
 id = "macos-link-derive"

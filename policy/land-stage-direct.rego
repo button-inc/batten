@@ -92,6 +92,45 @@ violation contains {
 } if {
 	some program in reached
 	stage(program)
+	not step_of(program)
+}
+
+# THE REFUSAL NAMES THE BATTEN VERB (CLOUD-3129, owner Admit 12 Dec): a
+# hand-run program a step receipts is refused naming that step's own
+# `batten step run <id>`, which runs the same gate and keeps its receipt, never
+# a task runner. A stage no step receipts is the lap's, `batten land lap`.
+violation contains {
+	"rule": "gate run twice",
+	"verdict": "gate run twice",
+	"subjects": [{"artifact": program.name}, {"artifact": concat(" ", ["batten step run", step_of(program)])}],
+} if {
+	some program in reached
+	stage(program)
+	step_of(program)
+}
+
+# The id of the step whose receipted argv is this program's stage: the first
+# by name where two steps receipt it, so the refusal is one deterministic line.
+step_of(program) := sort(step_ids(program))[0] if count(step_ids(program)) > 0
+
+step_ids(program) := {step.task |
+	not receipted(program)
+	not suite(program)
+	is_array(input.call["step-programs"])
+	some step in input.call["step-programs"]
+	same_stage(program, step)
+	is_string(step.task)
+}
+
+test_a_hand_run_clippy_names_its_step if {
+	some v in violation with input as {"call": {
+		"command": "cargo clippy --all-targets",
+		"segments": [],
+		"programs": [{"program": "cargo", "name": "cargo", "arguments": ["clippy", "--all-targets"], "subcommand": "clippy", "nested": null, "global-options": [], "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "cargo", "name": "cargo", "arguments": ["clippy", "--all-targets"], "subcommand": "clippy", "nested": null, "global-options": [], "via": "step run", "receipted": true, "task": "lint:clippy", "mediated": true}],
+	}}
+	v.subjects == [{"artifact": "cargo"}, {"artifact": "batten step run lint:clippy"}]
 }
 
 # THE RECEIPT COULD NOT BE READ, and a foreground call starts a task anyway.
