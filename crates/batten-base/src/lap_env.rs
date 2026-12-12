@@ -241,6 +241,47 @@ pub mod host {
 mod tests {
     use super::*;
 
+    /// EVERY SETTING ANSWERS ITS OWN NAME, AND A SCOPE IS HANDED ON WHOLE
+    /// (CLOUD-2904): each of the nine names reads its own field, `current` is
+    /// the scope itself, and `published` its pairs, none outside a scope.
+    /// Fails by: a name answered by another field or by the host, or a scope
+    /// that does not reach a thread the lap starts.
+    #[test]
+    fn each_setting_answers_its_name_and_the_scope_is_handed_on() {
+        let env = LapEnv {
+            verify: Some("v".into()),
+            workflow: Some("w".into()),
+            repo: Some("r".into()),
+            entry_gates: Some("e".into()),
+            body_gates: Some("b".into()),
+            body_source: Some("s".into()),
+            verify_receipt: Some("vr".into()),
+            beat_note: Some("bn".into()),
+            stop_note: Some("sn".into()),
+            published: vec![("K".into(), "V".into())],
+        };
+        for (name, value) in [
+            (VERIFY, "v"),
+            (WORKFLOW, "w"),
+            (REPO, "r"),
+            (ENTRY_GATES, "e"),
+            (BODY_GATES, "b"),
+            (BODY_SOURCE, "s"),
+            (VERIFY_RECEIPT, "vr"),
+            (BEAT_NOTE, "bn"),
+            (STOP_NOTE, "sn"),
+        ] {
+            assert_eq!(env.get(name), Some(Some(value)), "{name}");
+        }
+        assert_eq!(env.get("NOT_A_LAP_SETTING"), None);
+        assert_eq!(current(), None);
+        assert!(published().is_empty());
+        with_env(env.clone(), || {
+            assert_eq!(current(), Some(env.clone()));
+            assert_eq!(published(), vec![("K".to_owned(), "V".to_owned())]);
+        });
+    }
+
     /// Fails by: a scoped setting losing to the host's environment, or an
     /// unset one in the scope falling through to it, or the scope outliving
     /// its body (CLOUD-3126).
