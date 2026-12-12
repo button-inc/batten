@@ -70,6 +70,7 @@ row here, so a new module lands with its line.
 - `lint.rs` — `batten config lint` (CLOUD-87): the policy smells a _valid_ config can still carry.
 - `brief.rs` (crate `batten-base`) — the delegation-brief handoff schema (CLOUD-84), surfaced as `lint brief`.
 - `surface_table.rs` — the command surface as data (house style §11, CLOUD-2789): `SURFACE`, the declaration types and their constructors, the value parsers and the value enums they parse into; `surface` interprets it, and a config check that a row names a real command reads it without naming the command layer.
+- `token_estimate.rs` — the one token estimate every surface prices text by (CLOUD-925 §1), moved out of `budget.rs` so a refusal prices its own lines without depending on file measurement (CLOUD-2904).
 - `trust.rs` — house-style §8 config trust (CLOUD-31): names what a working tree WEAKENED against its base-ref config (`weakenings`), so a branch cannot lower its own bar unseen.
 - `trust_pin.rs` — the base-ref read beneath `trust`: `load_base`/`load` read the committed authority from a git ref, so `--config-from` loads policy out of band of the change under review, and the last-known-good pin (CLOUD-720) answers an unreachable ref only where call and pinned config both permit. Below `resolve`, which loads layer 1 through it.
 - `resolve.rs` — house-style §8 precedence resolver: `flag > env > local file > repo config > default`, declared as data in `SETTINGS`, not hard-coded per field.
@@ -79,6 +80,7 @@ row here, so a new module lands with its line.
 - `store.rs` — _which_ store belongs to this checkout (CLOUD-164); it holds nothing, and CLOUD-78 extends the contents without touching identity.
 - `pipeline.rs` — the landing composition as a DECLARED list, with a compensation per step (CLOUD-1338, PR #848's review).
 - `rest.rs` (crate `batten-base`) — the forge's REST tier, IN PROCESS, over `fetch.rs` (CLOUD-1338).
+- `lap_env.rs` (crate `batten-base`) — the environment settings a land lap reads, through one thread-scoped seam a case can set without `set_var`, as `rest.rs` scopes its fixture (CLOUD-3126).
 - `fetch.rs` (crate `batten-base`) — one HTTPS request, in process (CLOUD-745).
 - `graph.rs` (crate `batten-base`) — the bounded, call-by-need walk (CLOUD-1866).
 - `module_graph.rs` (crate `batten-base`) — the crate's own module graph read off the syntax tree, and its measures (largest component, propagation cost, impl and shim censuses), which `modules metrics` prints and `modules ratchet` holds to `modules.lock` until the `rust-quality` preset's Decoupling Level gate replaces it (CLOUD-2789, CLOUD-2821).
