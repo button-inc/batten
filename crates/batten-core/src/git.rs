@@ -8331,7 +8331,25 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
         }
     }
     refresh_stats(&repo, &refreshed);
-    for path in tree_files(&root)? {
+    // ONLY LITERAL PATHS DECLARED, ONLY THOSE PATHS READ (CLOUD-2904): a
+    // declaration naming files, not patterns, has its untracked half answered
+    // by those files alone, with no walk of the whole tree (an unchanged
+    // `step check`'s config line asked for one file and walked them all).
+    // A literal naming a DIRECTORY is a subtree, never one path: its
+    // untracked files are walked as before.
+    let candidates = if declared
+        .iter()
+        .all(|spec| literal_path(spec) && !root.join(spec.as_str()).is_dir())
+    {
+        declared
+            .iter()
+            .filter(|spec| root.join(spec.as_str()).is_file())
+            .cloned()
+            .collect()
+    } else {
+        tree_files(&root)?
+    };
+    for path in candidates {
         // `.git` in a LINKED worktree is a regular file, and it is never tree
         // content — `working_tree_changes` measured the same false entry.
         if path == ".git" || tracked.contains(&path) {
@@ -8376,6 +8394,15 @@ fn stat_unchanged(absolute: &Path, entry: &gix::index::Entry, index: &gix::index
 thread_local! {
     /// How many worktree files [`entry_diverges`] hashed on this thread.
     static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `spec` names one path and no pattern: no glob character, no `.`
+/// or empty whole-tree spelling, no `:` magic.
+fn literal_path(spec: &str) -> bool {
+    !spec.is_empty()
+        && spec != "."
+        && !spec.ends_with('/')
+        && !spec.contains(['*', '?', '[', ':', '\\'])
 }
 
 /// Write each of `refreshed`'s stats into `repo`'s index entry for its path,
@@ -9835,6 +9862,39 @@ mod tests {
     /// read (CLOUD-2904: 1,600 files an unchanged `step check`), or reported
     /// as diverged. Counted: the first read hashes it once and refreshes its
     /// stat, the second hashes nothing, and neither reports it.
+    /// Fails by: a declaration of literal paths that misses an untracked file
+    /// it names, or a literal naming a directory that misses the untracked
+    /// files under it (CLOUD-2904: the shortcut that skips the whole-tree walk
+    /// for literal paths must lose nothing the walk found).
+    #[test]
+    fn a_literal_declaration_finds_what_the_walk_finds() {
+        let dir = scratch("literal-untracked");
+        crate::gitwrite::init_on_main(&dir).expect("init");
+        fs::write(dir.join("kept.txt"), "k\n").unwrap();
+        crate::gitwrite::commit_paths(&dir, &[String::from("kept.txt")], "m\n").expect("commit");
+        fs::write(dir.join("new.txt"), "n\n").unwrap();
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub/inner.txt"), "i\n").unwrap();
+        let untracked = |spec: &str| {
+            index_facts(&dir, &[spec.to_owned()]).unwrap()[spec]
+                .untracked
+                .clone()
+        };
+        assert_eq!(
+            (
+                untracked("new.txt"),
+                untracked("sub"),
+                untracked("absent.txt")
+            ),
+            (
+                vec![String::from("new.txt")],
+                vec![String::from("sub/inner.txt")],
+                Vec::<String>::new()
+            ),
+            "a literal file, a literal directory and an absent literal"
+        );
+    }
+
     #[test]
     fn a_stale_stat_that_hashes_equal_is_hashed_once() {
         let dir = scratch("stale-stat-refresh");

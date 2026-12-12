@@ -1694,12 +1694,27 @@ static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new
 /// The one drainer thread, while it runs.
 static WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 
+/// Set by a process that only answers ([`answer_only`]): it arms no drainer.
+static ANSWER_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process answers and never publishes (CLOUD-2904): [`arm`] installs no
+/// drainer, so an unchanged `step check` pushes nothing, the leftovers of
+/// every earlier process included (52M of its instructions). Its own rows stay
+/// unexported in the local store, and the next publishing process's start
+/// pushes them as leftovers, as it does a killed process's.
+pub fn answer_only() {
+    ANSWER_ONLY.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Arm publish-on-write for the store at `root` (CLOUD-1544): the store's
 /// `put` wakes the drainer from now on, and rows a killed process left
 /// unexported are pushed at once. Inert, and arming nothing, where the state
 /// repository is unset or unusable, so an unset `BATTEN_STATE_REPO` makes no
 /// network call.
 pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>) {
+    if ANSWER_ONLY.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     // A RUNNING LAP OF THIS CHECKOUT EXPORTS FOR IT (8 Dec): a hook or hand
     // call outside the lap writes the local store only, as a step inside it
     // does. Measured: 174 pushes in a lap's first 130 s while no unit had run,
