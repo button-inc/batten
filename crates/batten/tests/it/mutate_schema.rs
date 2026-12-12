@@ -141,18 +141,7 @@ fn a_sweep_judges_every_verdict_and_a_second_reuses_the_first() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = seeded("mutate-schema-sweep");
     let file = listing("mutate-schema-listing");
-    // OFF CI (CLOUD-2850): under `CI` no stored verdict answers, and this case
-    // is about the ones that do.
-    let sweep = || {
-        let output = common::batten()
-            .args(["__mutate-schema", &file, "2"])
-            .current_dir(&repo)
-            .env_remove("CI")
-            .streamed_output()
-            .expect("run batten");
-        let said = common::stdout(&output);
-        (output.status.code(), said, common::stderr(&output))
-    };
+    let sweep = || sweep_over(&repo, &file);
     let (code, said, err) = sweep();
     assert_eq!(
         code,
@@ -195,13 +184,65 @@ fn a_sweep_judges_every_verdict_and_a_second_reuses_the_first() {
     ] {
         assert!(again.contains(line), "{line:?} in {again}\n{err}");
     }
-    // THE SOUNDNESS CASE (Ekstazi; RTS++): an edit to a function a case
-    // executes, though it is neither the mutated function nor the test, moves
-    // that case's key. `adds` calls `five`, so the two mutants it reaches are
-    // judged again; the three no case running `five` reaches are reused.
-    let edited = LIB.replace("    5\n}", "    4 + 1\n}");
-    common::write(&repo, "src/lib.rs", &edited);
-    let (code, third, err) = sweep();
+}
+
+/// One `__mutate-schema` sweep of `file`'s listing over `repo`: its exit
+/// code, stdout and stderr. OFF CI (CLOUD-2850): under `CI` no stored verdict
+/// answers, and these cases are about the ones that do.
+fn sweep_over(repo: &std::path::Path, file: &str) -> (Option<i32>, String, String) {
+    let output = common::batten()
+        .args(["__mutate-schema", file, "2"])
+        .current_dir(repo)
+        .env_remove("CI")
+        .streamed_output()
+        .expect("run batten");
+    let said = common::stdout(&output);
+    (output.status.code(), said, common::stderr(&output))
+}
+
+/// A sweep over `before`, then `change` written to the tree, then the sweep
+/// that change is judged by: its exit code, stdout and stderr. Each change
+/// below is judged against the sweep just before it, which is all any of
+/// them reads (CLOUD-2904: chained in one case, the six sweeps ran past
+/// nextest's kill).
+fn swept_across(
+    name: &str,
+    before: &str,
+    change: impl FnOnce(&std::path::Path),
+) -> (Option<i32>, String, String) {
+    let _ = common::require_bin("nextest", "cargo-nextest");
+    let repo = seeded_with(name, before);
+    let file = listing(&format!("{name}-listing"));
+    let (code, said, err) = sweep_over(&repo, &file);
+    assert_eq!(code, Some(2), "{said}\n{err}");
+    change(&repo);
+    sweep_over(&repo, &file)
+}
+
+/// `LIB` with `five`'s body respelled: an edit to a function a case runs.
+fn edited() -> String {
+    LIB.replace("    5\n}", "    4 + 1\n}")
+}
+
+/// [`edited`] grown by a function no case runs, with a doc comment, and a
+/// const no case names.
+fn grown() -> String {
+    format!(
+        "{}/// A helper no case runs.\npub fn helper(x: u8) -> u8 {{\n    x\n}}\n\
+         pub const UNNAMED: u8 = 7;\n",
+        edited()
+    )
+}
+
+/// THE SOUNDNESS CASE (Ekstazi; RTS++): an edit to a function a case
+/// executes, though it is neither the mutated function nor the test, moves
+/// that case's key. `adds` calls `five`, so the two mutants it reaches are
+/// judged again; the three no case running `five` reaches are reused.
+#[test]
+fn an_edit_to_an_executed_function_moves_the_cases_running_it() {
+    let (code, third, err) = swept_across("mutate-schema-edit", LIB, |repo| {
+        common::write(repo, "src/lib.rs", &edited());
+    });
     assert_eq!(code, Some(2), "{third}\n{err}");
     assert!(third.contains("reused 3 of 5 verdict(s)"), "{third}\n{err}");
     // ONLY `adds`, whose digest moved, is controlled again: the cases of the
@@ -222,15 +263,16 @@ fn a_sweep_judges_every_verdict_and_a_second_reuses_the_first() {
         "{third}"
     );
     assert!(third.contains(COUNTS), "{third}");
-    // THE REUSE CASE: a new function no case runs, with a doc comment, and a
-    // new const no case names move no key: a function is its own probe's, and
-    // a const keys only the cases whose functions name it.
-    let grown = format!(
-        "{edited}/// A helper no case runs.\npub fn helper(x: u8) -> u8 {{\n    x\n}}\n\
-         pub const UNNAMED: u8 = 7;\n"
-    );
-    common::write(&repo, "src/lib.rs", &grown);
-    let (code, fourth, err) = sweep();
+}
+
+/// THE REUSE CASE: a new function no case runs, with a doc comment, and a new
+/// const no case names move no key: a function is its own probe's, and a
+/// const keys only the cases whose functions name it.
+#[test]
+fn an_added_item_no_case_runs_moves_no_key() {
+    let (code, fourth, err) = swept_across("mutate-schema-grown", &edited(), |repo| {
+        common::write(repo, "src/lib.rs", &grown());
+    });
     assert_eq!(code, Some(2), "{fourth}\n{err}");
     assert!(
         fourth.contains("reach carried 3 case(s) across the change"),
@@ -241,22 +283,32 @@ fn a_sweep_judges_every_verdict_and_a_second_reuses_the_first() {
         fourth.contains("reused 5 of 5 verdict(s)"),
         "{fourth}\n{err}"
     );
-    // AND ITS SOUNDNESS HALF: what leaves the skeleton is in the item's probe,
-    // so a change to `five` outside its body still moves the cases running it.
-    let inlined = grown.replace("pub fn five()", "#[inline(never)]\npub fn five()");
-    common::write(&repo, "src/lib.rs", &inlined);
-    let (code, fifth, err) = sweep();
+}
+
+/// AND ITS SOUNDNESS HALF: what leaves the skeleton is in the item's probe, so
+/// a change to `five` outside its body still moves the cases running it.
+#[test]
+fn a_change_outside_an_executed_body_moves_the_cases_running_it() {
+    let (code, fifth, err) = swept_across("mutate-schema-inlined", &grown(), |repo| {
+        let inlined = grown().replace("pub fn five()", "#[inline(never)]\npub fn five()");
+        common::write(repo, "src/lib.rs", &inlined);
+    });
     assert_eq!(code, Some(2), "{fifth}\n{err}");
     assert!(fifth.contains("reused 3 of 5 verdict(s)"), "{fifth}\n{err}");
     assert!(
         fifth.contains("reach carried 2 case(s) across the change"),
         "{fifth}"
     );
-    // THE CASE #1276 PAID SIX HOURS FOR: a non-Rust file no case reads. A
-    // traced case keys on the files it touched, so every verdict is reused;
-    // untraced, every case keys on every non-Rust file and is judged again.
-    common::write(&repo, "notes.txt", "a note no case reads\n");
-    let (code, sixth, err) = sweep();
+}
+
+/// THE CASE #1276 PAID SIX HOURS FOR: a non-Rust file no case reads. A traced
+/// case keys on the files it touched, so every verdict is reused; untraced,
+/// every case keys on every non-Rust file and is judged again.
+#[test]
+fn a_file_no_traced_case_reads_moves_no_key() {
+    let (code, sixth, err) = swept_across("mutate-schema-notes", LIB, |repo| {
+        common::write(repo, "notes.txt", "a note no case reads\n");
+    });
     assert_eq!(code, Some(2), "{sixth}\n{err}");
     assert_eq!(
         sixth.contains("reused 5 of 5 verdict(s)"),

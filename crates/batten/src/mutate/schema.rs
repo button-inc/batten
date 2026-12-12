@@ -20445,8 +20445,52 @@ mod tests {
     ///
     /// Fails by: any genre's wrap producing a syntax error (the let-chain `&&`
     /// and the `if … {} / 400` operand of 9 Dec were two).
-    #[test]
-    fn every_mutant_of_the_workspace_renders_to_a_parsing_file() {
+    ///
+    /// SIXTEEN SHARDS, ONE CASE EACH (CLOUD-2904): the whole workspace in one
+    /// process ran past nextest's kill. [`workspace_shard`] deals the files
+    /// out by size, so the shards are near equal; the floor on switched
+    /// mutants is held per shard at a sixteenth of the whole's.
+    mod every_mutant_of_the_workspace_renders_to_a_parsing_file {
+        macro_rules! shards {
+            ($($name:ident $index:literal),*) => {
+                $(
+                    #[test]
+                    fn $name() {
+                        super::renders_shard($index);
+                    }
+                )*
+            };
+        }
+        shards!(
+            s00 0, s01 1, s02 2, s03 3, s04 4, s05 5, s06 6, s07 7,
+            s08 8, s09 9, s10 10, s11 11, s12 12, s13 13, s14 14, s15 15
+        );
+    }
+
+    /// How many shards the workspace sweep is dealt into.
+    const SHARDS: usize = 16;
+
+    /// The workspace's Rust sources in shard `index` of [`SHARDS`]: every
+    /// file, largest first (ties by path), dealt to the lightest shard so far.
+    fn workspace_shard(index: usize) -> Vec<std::path::PathBuf> {
+        let mut files = workspace_sources();
+        assert!(files.len() > 50, "the workspace's sources: {}", files.len());
+        let size = |path: &std::path::PathBuf| std::fs::metadata(path).map_or(0, |meta| meta.len());
+        files.sort_by(|left, right| size(right).cmp(&size(left)).then(left.cmp(right)));
+        let mut loads = [0u64; SHARDS];
+        let mut shard = Vec::new();
+        for path in files {
+            let lightest = (0..SHARDS).min_by_key(|at| (loads[*at], *at)).unwrap_or(0);
+            loads[lightest] += size(&path);
+            if lightest == index {
+                shard.push(path);
+            }
+        }
+        shard
+    }
+
+    /// Every `.rs` file under the workspace's crates' `src` trees.
+    fn workspace_sources() -> Vec<std::path::PathBuf> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
         let mut dirs: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("crates"))
@@ -20466,12 +20510,14 @@ mod tests {
                 }
             }
         }
-        assert!(files.len() > 50, "the workspace's sources: {}", files.len());
-        // LARGEST FIRST (CLOUD-2904): a 30,000-line file taken last ran alone
-        // while every other thread was done; taken first, it overlaps the rest.
-        files.sort_by_key(|path| {
-            std::cmp::Reverse(std::fs::metadata(path).map_or(0, |meta| meta.len()))
-        });
+        files
+    }
+
+    /// Shard `index`'s files each render, every mutant switched at once, to a
+    /// file that parses.
+    fn renders_shard(index: usize) {
+        let files = workspace_shard(index);
+        assert!(!files.is_empty(), "shard {index} holds files");
         // ONE FILE PER THREAD AT A TIME: each file is independent, and the
         // sweep is the workspace's whole source parsed twice in a debug build.
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -20529,7 +20575,10 @@ mod tests {
             broken.len(),
             &broken[..broken.len().min(5)]
         );
-        assert!(switched > 10_000, "the sweep switched {switched}");
+        assert!(
+            switched > 10_000 / SHARDS,
+            "shard {index} switched {switched}"
+        );
     }
 
     /// Every mutant cargo-mutants could list in `file`, one per site and
