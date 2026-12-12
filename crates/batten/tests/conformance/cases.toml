@@ -1101,6 +1101,8 @@ id = "N1"
 section = "Receipted nextest against bare (CLOUD-2904)"
 given = "setup: a journaled nextest step, no receipt and no record anywhere; bare `cargo nextest run` on the same fixture"
 expect = "the lap runs every case bare runs, starting no case bare would not: `excess=0`; no case pays a wrapper process: `wrapped=0`"
+owed_by = "CLOUD-2904"
+owed_for = "wrapped"
 
 [[case]]
 id = "N2"

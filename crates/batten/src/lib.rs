@@ -21931,7 +21931,10 @@ fn wake_on_pass(chunk: &[u8]) {
     // NO TRAILING SPACE IN THE MATCH (F6): nextest colours its status, so the
     // word ends in an escape (`PASS\x1b[0m [`) and ` PASS ` never matched: no
     // pass ever woke the drainer or the promoter.
-    if names_a_pass(chunk) {
+    // EVERY CHUNK IS READ for a bare case's pass (CLOUD-2904, promise 2): a
+    // pass line split across two chunks ends in one that names no pass.
+    let left = mutate::resume::pending_from_output(chunk);
+    if left > 0 || names_a_pass(chunk) {
         // THE PASS IS PROMOTED HERE, in the step's process (F6): a case's
         // wrapper reading the tree to check it stood was a read of the step's.
         mutate::resume::wake_promoter();

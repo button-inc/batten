@@ -11197,11 +11197,33 @@ fn started_under(state: &Path) -> usize {
         .map_or(0, |xml| xml.matches("<testcase ").count())
 }
 
-/// Remove the journaled run's report under `state`, so a lap that never
-/// starts nextest reads `started=0` rather than the last run's.
+/// Remove the journaled run's report and wrapper tallies under `state`, so a
+/// lap that never starts nextest reads `started=0` and `wrapped=0` rather
+/// than the last run's.
 fn forget_report(state: &Path) {
     if let Some(report) = find_file(state, "journal-junit.xml") {
         let _ = std::fs::remove_file(report);
+    }
+    clear_tallies(state);
+}
+
+/// Remove every wrapper tally directory below `dir` ([`wrapped_under`]).
+fn clear_tallies(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if !path.is_dir() {
+            continue;
+        }
+        if path
+            .file_name()
+            .is_some_and(|file| file == "spawned" || file == "replayed")
+        {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            clear_tallies(&path);
+        }
     }
 }
 
@@ -11355,11 +11377,15 @@ fn case_n2(case: &Case) -> Outcome {
     let pid = held_or_ended(command.spawn().expect("start the lap"), &report, &record);
     kill_group(pid);
     let passed = ran(&ledger, from).len();
+    let pending = tally_under(&state, "pending");
     let owed = PROMISE_UNITS - passed;
     let mut outcome = promise_lap((&dir, &ledger, &host, &state), &case.id, owed, &[]);
     outcome
         .counters
         .insert(String::from("killed_passed"), passed.to_string());
+    outcome
+        .counters
+        .insert(String::from("killed_pending"), pending.to_string());
     if outcome.counters.get("ran") != Some(&owed.to_string()) {
         outcome.broken.insert(String::from("behaviour"));
     }

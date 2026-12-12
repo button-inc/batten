@@ -377,12 +377,18 @@ pub fn journaled(
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
-    // ONLY A CASE THE LAST RUN FAILED PAYS THE WRAPPER (CLOUD-2904, promise
-    // 1): every other case runs bare and its pass is read from the report, so
-    // a fresh lap with no expectation starts no wrapper at all.
-    let skip = selected.map(|census| census.skip).unwrap_or_default();
-    let wrapped: Vec<(String, String)> = last_red.into_iter().collect();
-    wrap(root, &state, &inputs, command, (&skip, Some(&wrapped)))
+    let (skip, unwrapped) = match selected {
+        Ok(census) => (
+            census.skip,
+            census
+                .expected
+                .into_iter()
+                .filter(|case| !last_red.contains(case))
+                .collect(),
+        ),
+        Err(_) => (Vec::new(), Vec::new()),
+    };
+    wrap(root, &state, &inputs, command, (&skip, &unwrapped))
 }
 
 /// The marker a case with no binary digest is pointed at: a name no case key
@@ -783,7 +789,7 @@ pub fn wrap(
     state: &Path,
     key: &str,
     command: &[String],
-    (skip, wrapped): (CaseList<'_>, Option<CaseList<'_>>),
+    (skip, unwrapped): (CaseList<'_>, CaseList<'_>),
 ) -> Result<Vec<String>> {
     let bins = state.join(BIN);
     let journal = bins.join(key.get(..16).unwrap_or(key));
@@ -793,7 +799,7 @@ pub fn wrap(
     let wrapper = pinned_wrapper(state, &std::env::current_exe()?, &super::running_image()?)?;
     crate::durable::replace(
         &config,
-        config_text(config_root, &wrapper, &journal, (skip, wrapped))?,
+        config_text(config_root, &wrapper, &journal, (skip, unwrapped))?,
     )?;
     Ok(with_config(command, &config.to_string_lossy()))
 }
@@ -2271,6 +2277,108 @@ pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     Ok(promoted)
 }
 
+/// One nextest status line's pass, as its live output prints it: the case's
+/// binary id, its name and its duration in microseconds. `None` for any other
+/// line. Colour escapes are ignored.
+///
+/// A BARE CASE'S PASS LEAVES AS IT PASSES (CLOUD-2904, promise 2): an expected
+/// case runs with no wrapper (promise 1), and its pass was read only from the
+/// run's report, which nextest writes at the run's end. A lap killed partway
+/// never wrote one, and its rerun ran every case it had passed.
+#[must_use]
+pub fn pass_of_line(line: &str) -> Option<(String, String, u64)> {
+    let mut plain = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            for end in chars.by_ref() {
+                if end.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(ch);
+        }
+    }
+    let rest = plain.trim_start().strip_prefix("PASS")?.trim_start();
+    let rest = rest.strip_prefix('[')?;
+    let (secs, rest) = rest.split_once(']')?;
+    let secs: f64 = secs.trim().strip_suffix('s')?.trim().parse().ok()?;
+    // THE COUNTER IS PADDED: nextest prints `( 1/30)` for the first nine of
+    // thirty, so it is skipped to its `)`, never as one word (conformance N2:
+    // the first nine passes of every run were read as no pass).
+    let rest = rest.trim_start();
+    let rest = match rest.strip_prefix('(') {
+        Some(counted) => counted.split_once(')')?.1,
+        None => rest,
+    };
+    let mut words = rest.split_whitespace();
+    let (binary, name) = (words.next()?, words.next()?);
+    if words.next().is_some() {
+        return None;
+    }
+    // Saturating: a duration past u64 microseconds is no real case's.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a non-negative duration, saturating"
+    )]
+    let took = (secs * 1_000_000.0) as u64;
+    Some((binary.to_owned(), name.to_owned(), took))
+}
+
+/// Leave pending, under the run state of the journaled step this process
+/// runs, the pass of every expected case `chunk`'s nextest lines report
+/// ([`pass_of_line`]), keyed as the wrapper keys it ([`dependency_key`]).
+/// Returns how many it left. A case with no expectation leaves none.
+pub fn pending_from_output(chunk: &[u8]) -> usize {
+    let Some(state) = RUN_STATE.get() else {
+        return 0;
+    };
+    // A LINE SPLIT ACROSS TWO CHUNKS IS READ WHOLE: its head is kept until
+    // the chunk holding its end arrives. Read per chunk, 9 of 29 passes a
+    // killed lap had earned were lost (conformance N2).
+    let Ok(mut tail) = OUTPUT_TAIL.lock() else {
+        return 0;
+    };
+    tail.extend_from_slice(chunk);
+    let Some(end) = tail.iter().rposition(|byte| *byte == b'\n') else {
+        return 0;
+    };
+    let whole: Vec<u8> = tail.drain(..=end).collect();
+    pending_from_lines(state, &String::from_utf8_lossy(&whole))
+}
+
+/// The unfinished last line of the output [`pending_from_output`] has read.
+static OUTPUT_TAIL: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+/// [`pending_from_output`] over the run state `state` and `text`.
+fn pending_from_lines(state: &Path, text: &str) -> usize {
+    let mut left = 0;
+    for (binary, name, took) in text.lines().filter_map(pass_of_line) {
+        let Some(expected) =
+            crate::fsio::read_to_string(state.join(EXPECT).join(expect_name(&name, &binary)))
+                .ok()
+                .filter(|held| !held.is_empty())
+        else {
+            continue;
+        };
+        let pending = state.join(PENDING);
+        // An economy: a pending pass that cannot be written costs the next
+        // run this case, never this run its verdict.
+        if std::fs::create_dir_all(&pending).is_ok()
+            && crate::durable::replace(
+                pending.join(case_key(Key::Dep(&expected), &[])),
+                took.max(1).to_string(),
+            )
+            .is_ok()
+        {
+            left += 1;
+        }
+    }
+    left
+}
+
 /// A pass line was seen since the promoter last read the pending passes.
 static PASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The one promoter thread, while it runs.
@@ -2622,7 +2730,7 @@ pub fn config_text(
     root: &Path,
     wrapper: &Path,
     journal: &Path,
-    (skip, wrapped): (CaseList<'_>, Option<CaseList<'_>>),
+    (skip, unwrapped): (CaseList<'_>, CaseList<'_>),
 ) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = super::cover::wrapper_experimental(root)?
         .parse()
@@ -2687,11 +2795,12 @@ pub fn config_text(
     }
     let mut config = doc.to_string();
     config.push_str(&stanza);
-    // THE WRAPPER ON THE NAMED CASES ONLY (CLOUD-2904, promise 1): every
-    // other case's pass is read from the run's report, so it pays no wrapper
-    // process; with none named, no case does.
-    let wrapper_filter =
-        toml_edit::Value::from(wrapped.map_or_else(|| String::from("all()"), wrapped_filter));
+    // NO WRAPPER ON AN EXPECTED CASE (CLOUD-2904, promise 1): its pass is
+    // read from the run's report, so it pays no wrapper process.
+    let wrapper_filter = toml_edit::Value::from(
+        held_filter(&toml_edit::DocumentMut::new(), "default", unwrapped)
+            .unwrap_or_else(|| String::from("all()")),
+    );
     let wrapper = toml_edit::Value::from(wrapper.to_string_lossy().into_owned());
     let journal = toml_edit::Value::from(journal.to_string_lossy().into_owned());
     let _ = write!(
@@ -2734,24 +2843,6 @@ fn held_filter(
         .join(" | ");
     let base = existing.unwrap_or_else(|| String::from("all()"));
     Some(format!("({base}) - ({held})"))
-}
-
-/// The filter naming exactly `cases` (name, binary id); `none()` for none.
-fn wrapped_filter(cases: &[(String, String)]) -> String {
-    if cases.is_empty() {
-        return String::from("none()");
-    }
-    cases
-        .iter()
-        .map(|(name, binary)| {
-            format!(
-                "(binary_id(={}) & test(={}))",
-                filter_atom(binary),
-                filter_atom(name)
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" | ")
 }
 
 /// `text` as a nextest filterset equality argument: written in the
@@ -3909,7 +4000,7 @@ mod tests {
             &root,
             std::path::Path::new("/bin/wrapper"),
             std::path::Path::new("/tmp/journal"),
-            (&skip, Some(&[])),
+            (&skip, &[]),
         )
         .expect("a config is written");
         let parsed: toml::Table = text.parse().expect("the written config parses");
@@ -4040,25 +4131,77 @@ mod tests {
             .unwrap();
     }
 
-    /// Fails by: a case with no red started under the wrapper, so a case with
-    /// no receipt pays a wrapper process (CLOUD-2904, promise 1); or a red one
-    /// left unwrapped, so its red is never replayed. Counted: the wrapper's
-    /// filter names exactly the two red cases, and with none it names none.
+    /// Fails by: a bare case's pass left only to the run's report, so a lap
+    /// killed partway leaves none and its rerun runs every case it passed
+    /// (CLOUD-2904, promise 2); a coloured or counted line not read; a pass
+    /// left for a case with no expectation, or under another key than the
+    /// wrapper's. Counted: of four lines, the three passes are parsed, and of
+    /// those the one expected case leaves one pending pass, under its key; a
+    /// padded counter, `( 3/30)`, still reads as a pass.
     #[test]
-    fn only_a_red_case_runs_under_the_wrapper() {
-        let red = [
+    fn a_bare_pass_is_left_pending_as_its_line_prints() {
+        let dir = std::env::temp_dir().join(format!("bare-pass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::durable::unsynced_in_this_process();
+        std::fs::create_dir_all(dir.join(super::EXPECT)).unwrap();
+        std::fs::write(
+            dir.join(super::EXPECT)
+                .join(super::expect_name("u1", "units::u")),
+            "k-u1",
+        )
+        .unwrap();
+        // Of four lines, three passes: coloured and counted, bare, padded.
+        let text = concat!(
+            "        \x1b[32;1mPASS\x1b[0m [   0.004s] (1/30) \x1b[35munits::u\x1b[0m \x1b[34mu1\x1b[0m\n",
+            "        PASS [   0.002s] units::u u2\n",
+            "        PASS [   0.003s] ( 3/30) units::u u3\n",
+            "        FAIL [   0.001s] units::u u3\n",
+        );
+        let parsed: Vec<_> = text.lines().filter_map(super::pass_of_line).collect();
+        let left = super::pending_from_lines(&dir, text);
+        let key = super::case_key(super::Key::Dep("k-u1"), &[]);
+        assert_eq!(
+            (
+                parsed,
+                left,
+                std::fs::read_to_string(dir.join(super::PENDING).join(key)).ok(),
+                std::fs::read_dir(dir.join(super::PENDING)).map_or(0, Iterator::count),
+            ),
+            (
+                vec![
+                    (String::from("units::u"), String::from("u1"), 4000),
+                    (String::from("units::u"), String::from("u2"), 2000),
+                    (String::from("units::u"), String::from("u3"), 3000),
+                ],
+                1,
+                Some(String::from("4000")),
+                1,
+            ),
+            "two passes parsed; the expected one left pending under the wrapper's key"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fails by: an expected case started under the wrapper, so a case with no
+    /// receipt pays a wrapper process (CLOUD-2904, promise 1); or a case with
+    /// no expectation left unwrapped, so its pass is never kept. Counted: of a
+    /// run expecting two cases, the wrapper's filter leaves out exactly those
+    /// two, and with none expected it wraps every case.
+    #[test]
+    fn an_expected_case_runs_with_no_wrapper() {
+        let expected = [
             (String::from("a"), String::from("bin")),
             (String::from("b"), String::from("bin")),
         ];
-        let filter = super::wrapped_filter(&red);
+        let doc = toml_edit::DocumentMut::new();
+        let filter = super::held_filter(&doc, "default", &expected).unwrap();
         assert_eq!(
             (
                 filter.matches("binary_id(=bin)").count(),
-                filter.matches(" | ").count(),
-                super::wrapped_filter(&[]),
+                super::held_filter(&doc, "default", &[]),
             ),
-            (2, 1, String::from("none()")),
-            "two red cases wrapped by name; none red wraps none"
+            (2, None),
+            "two expected cases unwrapped by name; none expected wraps all"
         );
     }
 
