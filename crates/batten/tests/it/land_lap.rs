@@ -1687,6 +1687,39 @@ fn hand_lap_tree(dir: &std::path::Path, state: &str, commit: &str) -> batten::la
     tree
 }
 
+/// **A LINK REFUSES A BAD ID OR A TREE ALREADY THERE** (CLOUD-2971):
+/// `gitwrite::link_detached`'s guards, each condition alone. An id that is not
+/// one path segment (empty, holding a `/`, `.` or `..`) would write the admin
+/// entry outside `worktrees/`; an existing directory or admin entry would be
+/// written over. Each refuses before the store is opened, so no repository is
+/// needed.
+///
+/// Fails by: any one condition dropped from either guard.
+#[test]
+fn a_link_refuses_a_bad_id_or_a_tree_already_there() {
+    let root = common::scratch("land-lap-link-guards");
+    let common = root.join("common");
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let link = |dir: &std::path::Path, id: &str| {
+        batten::gitwrite::link_detached(&common, dir, commit, id).is_err()
+    };
+    for id in ["", "a/b", ".", ".."] {
+        assert!(link(&root.join("tree"), id), "the id {id:?} is refused");
+    }
+    let existing = root.join("existing");
+    std::fs::create_dir_all(&existing).expect("an existing directory");
+    assert!(link(&existing, "fresh"), "an existing directory is refused");
+    std::fs::create_dir_all(common.join("worktrees/taken")).expect("an existing admin entry");
+    assert!(
+        link(&root.join("absent"), "taken"),
+        "an existing admin entry is refused"
+    );
+    assert!(
+        !root.join("absent").exists(),
+        "a refused link writes nothing"
+    );
+}
+
 /// **A LAP TREE RELINKED OVER A RUNNING ONE OPENS** (CLOUD-3126). The entry
 /// push provisions the tree at the local head; lap 1 provisions it again at
 /// the head the push produced, finds it `RUNNING`, and removes and relinks it
