@@ -32181,7 +32181,10 @@ pub fn repo() -> u8 {{ scratch() }}
                     format_args!("mod m{k} {{ pub use super::m{}::x; }}\n", k - 1),
                 );
             }
-            source += &format!("mod c {{ pub fn f() -> u8 {{ super::m{n}::x::LIMIT }} }}\n");
+            let _ = std::fmt::Write::write_fmt(
+                &mut source,
+                format_args!("mod c {{ pub fn f() -> u8 {{ super::m{n}::x::LIMIT }} }}\n"),
+            );
             resolved_at(&source, BOUND, "LIMIT", &format!("m{n}::x")) == ["a"]
         };
         assert!(
