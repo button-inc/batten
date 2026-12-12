@@ -3550,7 +3550,9 @@ fn key_ran_passes(
             continue;
         };
         let mut lines = ran.splitn(3, '\n');
-        let (Some(over), Some(args)) = (lines.next(), lines.next()) else {
+        // The argv line is the run's, and a dependency key names its case
+        // whole ([`case_key`]), so only its presence is read.
+        let (Some(over), Some(_argv)) = (lines.next(), lines.next()) else {
             continue;
         };
         // A NOTE WITH NO TIME keys a pass of unknown duration, which is run.
@@ -3558,14 +3560,9 @@ fn key_ran_passes(
         if over != tree {
             continue;
         }
-        // `case_key` skips the binary's path, so its slot is held empty.
-        let mut test = vec![String::new()];
-        if !args.is_empty() {
-            test.extend(args.split('\x1f').map(str::to_owned));
-        }
         put_pass_took(
             state,
-            &case_key(Key::Dep(expected), &test),
+            &case_key(Key::Dep(expected), &[]),
             took.map_or_else(String::new, |took| took.to_string())
                 .as_bytes(),
         )?;
