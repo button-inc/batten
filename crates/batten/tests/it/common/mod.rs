@@ -4986,8 +4986,34 @@ pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(Stri
 /// as the boundary's own config-write probe does. Loaded once per process.
 pub(crate) fn decided_with_config(config: fn() -> String, raw: &str) -> Option<(String, String)> {
     use batten::hook::Decision;
+    let policy = policy_with_config(config);
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    let stop = batten::stop::StopFacts::default();
+    let (word, refusal) = match composed(policy, &envelope, &batten::hook::Facts::none(&stop)) {
+        Decision::Allow | Decision::Repaired(_) => return None,
+        Decision::Deny(refusal) => ("deny", refusal),
+        Decision::Ask(refusal) => ("ask", refusal),
+        Decision::Preapproved(refusal) => ("allow", refusal),
+    };
+    Some((
+        word.to_owned(),
+        refusal.render_finding(batten::refusal::Arm::Full),
+    ))
+}
+
+/// The grant a module answers a PERMISSION event with under `config`, as the
+/// granting rule's id (CLOUD-2768): `hook::permission_grant` over the policy
+/// [`decided_with_config`] loads. A permission event's grant is never in the
+/// composed decision, so a case asserting "left to the host" asks this.
+pub(crate) fn permission_granted_with_config(config: fn() -> String, raw: &str) -> Option<String> {
+    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
+    batten::hook::permission_grant(policy_with_config(config), &envelope)
+}
+
+/// The policy `config` loads over the checkout's own modules, once per process.
+fn policy_with_config(config: fn() -> String) -> &'static batten::hook::Policy {
     static POLICY: std::sync::OnceLock<batten::hook::Policy> = std::sync::OnceLock::new();
-    let policy = POLICY.get_or_init(|| {
+    POLICY.get_or_init(|| {
         // The run's shared compiled-policy cache, as [`committed_policy`].
         share_compiled_policy();
         let root = at_root(".");
@@ -5005,19 +5031,7 @@ pub(crate) fn decided_with_config(config: fn() -> String, raw: &str) -> Option<(
             &|_| true,
         )
         .expect("the policy loads")
-    });
-    let envelope = batten::hook::decode(batten::config_model::Harness::ClaudeCode, raw)?;
-    let stop = batten::stop::StopFacts::default();
-    let (word, refusal) = match composed(policy, &envelope, &batten::hook::Facts::none(&stop)) {
-        Decision::Allow | Decision::Repaired(_) => return None,
-        Decision::Deny(refusal) => ("deny", refusal),
-        Decision::Ask(refusal) => ("ask", refusal),
-        Decision::Preapproved(refusal) => ("allow", refusal),
-    };
-    Some((
-        word.to_owned(),
-        refusal.render_finding(batten::refusal::Arm::Full),
-    ))
+    })
 }
 
 /// [`committed_fixture_with_substitution`]'s config, as text.
