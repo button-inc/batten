@@ -12847,8 +12847,27 @@ fn explain_json(
 /// The config's or a module's load fault.
 pub(crate) fn policy_rule_verdict(root: &Path, module: &str, rule: &str) -> Result<Option<bool>> {
     if policy::is_library(module) {
-        let text = crate::fsio::read_to_string(&root.join(module))?;
+        let text = crate::fsio::read_to_string(root.join(module))?;
         return Ok(policy::test_library_rule(module, &text, rule));
+    }
+    // A SHIPPED PRESET IS EMBEDDED TOO: its staged directory, compiled as the
+    // one bundle it ships as, is what sees the mutant.
+    if let Some(dir) = module
+        .strip_prefix(policy::PRESET_ROOT)
+        .and_then(|rest| rest.rsplit_once('/'))
+        .map(|(preset, _)| root.join(policy::PRESET_ROOT).join(preset))
+    {
+        let mut sources = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "rego") {
+                let relative = path.strip_prefix(root)?.to_string_lossy().into_owned();
+                sources.push((relative, crate::fsio::read_to_string(&path)?));
+            }
+        }
+        sources.sort();
+        let bundle = policy::compile(module, &sources, &serde_json::json!({}))?;
+        return Ok(policy::test_rule(&bundle, "{}", module, rule));
     }
     let config = resolve::resolve(root, &Overrides::default())?;
     let bundles = policy::load(

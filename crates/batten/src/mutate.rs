@@ -3609,7 +3609,7 @@ fn run_suite(
     // `policy` path over the staged tree, never a whole-tree `policy test`
     // spawned per mutant (8.2 s each).
     if let Suite::Policy { path } = suite {
-        return policy_selection(crate::policy_rule_verdict(dir, path, want));
+        return policy_selection(&crate::policy_rule_verdict(dir, path, want));
     }
     let cargo = matches!(suite, Suite::Cargo { .. });
     // No recorded build means the one build failed: nothing to run against, and
@@ -4228,12 +4228,13 @@ fn conftest_verdict(output: &str, want: &str, suite: &[String]) -> Selection {
 
 /// A `policy:` row's verdict from its one rule, read in process (CLOUD-3136):
 /// a rule that answered is one selected case, ok when it held; a rule the
-/// module does not declare names no case; a load fault errored, never a pass.
-fn policy_selection(verdict: Result<Option<bool>>) -> Selection {
+/// module does not declare names no case; a load fault errored, never
+/// a pass.
+fn policy_selection(verdict: &Result<Option<bool>>) -> Selection {
     match verdict {
         Ok(Some(held)) => Selection {
             selected: 1,
-            ok: held,
+            ok: *held,
             reach: Reach::Reported,
         },
         Ok(None) => Selection {
@@ -7223,7 +7224,7 @@ mod tests {
             &serde_json::json!({}),
         )
         .unwrap();
-        policy_selection(Ok(crate::policy::test_rule(
+        policy_selection(&Ok(crate::policy::test_rule(
             &bundle, "{}", "p/m.rego", rule,
         )))
     }
@@ -7253,7 +7254,7 @@ mod tests {
             "package batten.library\nimport rego.v1\nreads := 4\ntest_reads if { reads == 3 }\n";
         let module = "crates/batten/src/policy/library/read-only.rego";
         assert!(crate::policy::is_library(module));
-        let caught = policy_selection(Ok(crate::policy::test_library_rule(
+        let caught = policy_selection(&Ok(crate::policy::test_library_rule(
             module,
             library,
             "test_reads",
@@ -7264,10 +7265,41 @@ mod tests {
             None
         );
         assert_eq!(SPAWNS.load(std::sync::atomic::Ordering::Relaxed), before);
-        let faulted = policy_selection(Err(anyhow::anyhow!("no config")));
+        let faulted = policy_selection(&Err(anyhow::anyhow!("no config")));
         assert_eq!(
             (faulted.selected, faulted.ok, faulted.reach),
             (0, false, Reach::Errored)
+        );
+    }
+
+    /// A PRESET ROW IS JUDGED FROM ITS STAGED DIRECTORY (CLOUD-3136): the
+    /// binary embeds the preset, so only the staged text sees the mutant.
+    ///
+    /// Fails by: the embedded preset judged in place of the staged one.
+    #[test]
+    fn a_policy_suite_judges_a_preset_row_from_its_staged_directory() {
+        let root = std::env::temp_dir().join(format!("batten-preset-suite-{}", std::process::id()));
+        let dir = root.join(crate::policy::PRESET_ROOT).join("fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("a.rego"),
+            "package batten.fixture\nimport rego.v1\nlimit := 4\ntest_limit if { limit == 3 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.rego"),
+            "package batten.fixture\nimport rego.v1\ntest_other if { limit == 4 }\n",
+        )
+        .unwrap();
+        let module = format!("{}fixture/a.rego", crate::policy::PRESET_ROOT);
+        let verdict = |rule| policy_selection(&crate::policy_rule_verdict(&root, &module, rule));
+        let caught = verdict("test_limit");
+        let sibling = verdict("test_other");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!((caught.selected, caught.ok), (1, false));
+        assert_eq!(
+            sibling.selected, 0,
+            "a sibling module's rule is not this row's"
         );
     }
 

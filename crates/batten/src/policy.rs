@@ -7781,6 +7781,9 @@ pub fn test(
     }))
 }
 
+/// Where the shipped presets' modules live, one directory per preset.
+pub const PRESET_ROOT: &str = "crates/batten/src/policy/presets/";
+
 /// Whether `module` is the engine's own library (CLOUD-2840).
 #[must_use]
 pub fn is_library(module: &str) -> bool {
