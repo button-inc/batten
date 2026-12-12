@@ -61,6 +61,15 @@ fn main() -> Built {
         // (CLOUD-3122). Packed relative relocations keep every target PIE and
         // shrink the loader's relocation pass to a bitmap walk.
         println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
+        // EVERY DEV-PROFILE TARGET LINKS NON-PIE, the lib's unit-test binary
+        // included (CLOUD-2904). RELR still makes the loader write every
+        // relative relocation, faulting in 3.8 MB of `.data.rel.ro`: a third
+        // of a trivial lib case's instructions. `PROFILE` is `release` for
+        // every profile inheriting it, `dist` included, so no shipped artifact
+        // loses PIE or its ASLR.
+        if std::env::var("PROFILE").as_deref() == Ok("debug") {
+            println!("cargo:rustc-link-arg=-no-pie");
+        }
     }
     let manifest = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").ok_or("cargo sets CARGO_MANIFEST_DIR")?,
