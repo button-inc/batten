@@ -316,7 +316,7 @@ fn tree(name: &str, release: Option<&str>, backfill: Option<&str>) -> PathBuf {
 fn pointers(root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     let patterns = patterns();
-    let scan = rules::run_static(
+    let scan = rules::run_static_over(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -329,6 +329,7 @@ fn pointers(root: &Path) -> Vec<String> {
             records: &[],
         },
         root,
+        common::on_the_cached_program(),
     )
     .expect("the read surface runs a policy row");
     // A SKIPPED row reports no findings too, so an empty list proves nothing until

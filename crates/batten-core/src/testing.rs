@@ -33,6 +33,33 @@ pub fn contain_state(data_dir: &Path) {
     let _ = CONTAINED.set(data_dir.to_path_buf());
 }
 
+/// The compiled-policy cache directory a test shares across processes
+/// ([`share_policy_cache`]).
+static SHARED_POLICY_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Read and write compiled policy programs under `dir` from now on, whatever
+/// repository or state root a load names (CLOUD-2904).
+///
+/// THE CACHE THE CASE PROCESSES SHARE. [`contain_state`] gives each case its own
+/// state root, which is right for state and wrong for this cache: an entry is a
+/// pure function of what its key names (the sources, the pattern table, the
+/// origin, the running binary's build ID), so a program one case compiled is the
+/// program every other case would compile. Keyed per state root, every case
+/// recompiled its module cold — about 300 ms for `ci-parity.rego` — and no case
+/// that loads a policy could run inside the trophy's budget. Set once per process,
+/// first value wins, and like [`contain_state`] it reads no environment variable
+/// and the binary never calls it.
+#[doc(hidden)]
+pub fn share_policy_cache(dir: &Path) {
+    let _ = SHARED_POLICY_CACHE.set(dir.to_path_buf());
+}
+
+/// The compiled-policy cache directory a test shares, if one set it.
+#[must_use]
+pub fn shared_policy_cache() -> Option<&'static Path> {
+    SHARED_POLICY_CACHE.get().map(PathBuf::as_path)
+}
+
 /// The scratch root a test fenced discovery at ([`fence_discovery`]).
 static FENCED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 

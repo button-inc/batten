@@ -1053,12 +1053,12 @@ fn a_lap_taking_the_land_singleton_ends_a_running_reach_seed() {
 /// signal, as a build step that traps them. Each says it stands through
 /// `sync` before the next starts, so the signal finds the traps installed;
 /// the whole tree says `ready` through `ready`.
-fn build_tree(dir: &Path, leash: &Note, sync: &Note, ready: &Note) -> PathBuf {
+fn build_tree(dir: &Path, life: &Path, leash: &Note, sync: &Note, ready: &Note) -> PathBuf {
     script_named(
         dir,
         "tree.sh",
         &format!(
-            "exec 3<&0\n\
+            "exec 3>{life}\n\
              read _ < {leash} &\n\
              sh -c 'read _ < {leash} & echo x > {sync}; wait' &\n\
              read _ < {sync}\n\
@@ -1066,6 +1066,7 @@ fn build_tree(dir: &Path, leash: &Note, sync: &Note, ready: &Note) -> PathBuf {
              read _ < {sync}\n\
              printf ready 1<>{ready}\n\
              wait\n",
+            life = life.display(),
             leash = leash.shown(),
             sync = sync.shown(),
             ready = ready.shown()
@@ -1073,22 +1074,35 @@ fn build_tree(dir: &Path, leash: &Note, sync: &Note, ready: &Note) -> PathBuf {
     )
 }
 
-/// Signal `batten exec` over [`build_tree`] with `name` and assert the tree
-/// dies whole: the life pipe every member holds reaches EOF, so no member,
-/// at any depth, ignoring the signal or not, outlived Batten. `nested` puts a
-/// second `batten exec` between them, as the land → step graph → step run
-/// chain does.
+/// Signal this process with `name` while the library's forwarder owns
+/// [`build_tree`], in-process, and assert the tree dies whole: the life FIFO
+/// every member holds open for writing reaches EOF, so no member, at any depth,
+/// ignoring the signal or not, outlived the call. `nested` puts a second
+/// `batten exec` between them, as the land → step graph → step run chain does.
+///
+/// IN-PROCESS, AT A ZERO GRACE (CLOUD-2904). The forwarder is driven through
+/// [`batten::exec::run_owned_received`], which answers the signal it caught
+/// instead of re-raising it, so the case outlives its own signal. The grace is
+/// zero because what only the OS can prove is that the signal is CAUGHT (a
+/// handler missing for one of the four lets its default action end the case)
+/// and that a killed group leaves no member: the stubborn child ignores every
+/// catchable signal, so it dies only by the escalation. How long production
+/// waits before escalating is `GROUP_GRACE`, which `exec`'s own unit case
+/// holds at five seconds or more; waiting it out here proved nothing more and
+/// cost each case five seconds.
 fn the_tree_dies_whole_on(name: &str, nested: bool) {
     let case = format!(
         "pgroup-tree-{name}-{}",
         if nested { "nested" } else { "flat" }
     );
-    let dir = repo(&case, true);
-    let home = scratch(&format!("{case}-home"));
+    let dir = Fixture::new(&case)
+        .config("version = 1\n\n[exec]\nmanage_process_group = true\n")
+        .build();
     let leash = leash(&dir);
     let sync = Note::at(dir.join("sync"));
     let ready = Note::at(dir.join("ready"));
-    let tree = build_tree(&dir, &leash, &sync, &ready);
+    let life = fifo(&dir.join("life"));
+    let tree = build_tree(&dir, &life, &leash, &sync, &ready);
     let child = if nested {
         script_named(
             &dir,
@@ -1098,17 +1112,65 @@ fn the_tree_dies_whole_on(name: &str, nested: bool) {
     } else {
         tree
     };
-    let (mut batten, life) = spawn_exec_held(&dir, &home, &child, &[]);
-    assert_eq!(ready.read(), "ready", "{case}: the tree stands");
-    signal(batten.id(), name);
-    let status = batten.wait().expect("batten exits");
-    assert!(
-        status.signal().is_some() || status.code().is_some(),
-        "{case}: batten ended"
+    // THE TREE'S LIFE: opening the FIFO for reading waits for the first member
+    // to open it for writing, and the read ends only when the last one closes.
+    let gone = std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut held = fs::File::open(&life).expect("open the life fifo");
+        let mut rest = Vec::new();
+        let _ = held.read_to_end(&mut rest);
+    });
+    let number = signal_number(name);
+    let signaller = std::thread::spawn(move || {
+        assert_eq!(ready.read(), "ready", "the tree stands");
+        let me = rustix::process::getpid();
+        let sent = rustix::process::Signal::from_named_raw(number).expect("a signal");
+        rustix::process::kill_process(me, sent).expect("signal this process");
+    });
+    let (_, received) = batten::exec::run_owned_received(
+        &dir,
+        &[child.to_str().expect("utf-8").to_owned()],
+        &batten::config_model::ExecConfig::DEFAULT,
+        std::time::Duration::ZERO,
+    )
+    .expect("the owned tree runs");
+    signaller.join().expect("the signal was sent");
+    assert_eq!(
+        received,
+        Some(number),
+        "{case}: the forwarder caught {name}"
     );
-    // THE TREE DIES WHOLE: a member that outlived Batten holds the pipe open
+    // THE TREE DIES WHOLE: a member that outlived the call holds the FIFO open
     // and hangs the case, which the judge's cut files as the timeout it is.
-    await_tree_gone(life);
+    gone.join().expect("the tree is gone");
+    drop(leash);
+    drop(sync);
+}
+
+/// A FIFO at `path`, made and NOT held: the tree's members are its only
+/// writers, so its reader sees EOF exactly when the last of them is gone.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays, test-only: a FIFO is made by `mkfifo`, and no door in `common` makes one"
+)]
+fn fifo(path: &Path) -> PathBuf {
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo {}", path.display());
+    path.to_path_buf()
+}
+
+/// The number `kill -<name>` sends.
+fn signal_number(name: &str) -> i32 {
+    match name {
+        "HUP" => signal_hook::consts::SIGHUP,
+        "INT" => signal_hook::consts::SIGINT,
+        "QUIT" => signal_hook::consts::SIGQUIT,
+        "TERM" => signal_hook::consts::SIGTERM,
+        other => panic!("not a forwarded signal: {other}"),
+    }
 }
 
 /// Fails by: any forwarded signal, sent to Batten alone, leaving a member of

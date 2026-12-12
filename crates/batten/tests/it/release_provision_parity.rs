@@ -121,7 +121,7 @@ fn findings(root: &Path) -> Vec<String> {
 
 fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<String> {
     let verdicts = common::verdicts_in(vocabulary_root);
-    rules::run_static(
+    rules::run_static_over(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -134,6 +134,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<String> {
             records: &[],
         },
         root,
+        common::on_the_cached_program(),
     )
     .expect("the read surface runs a policy row")
     .findings
@@ -146,37 +147,12 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<String> {
 // The tree this row actually defends.
 // ---------------------------------------------------------------------------
 
-/// Every target `release-artifacts.yml` publishes is either pinned by the
-/// `[[provision]]` table or a declared gap — over the real documents, read by
-/// the real boundary.
-///
-/// This is the case that goes red when somebody adds a release target, adds a
-/// provisioned tool, or narrows a platform table. That is the whole point of the
-/// row: the pairing gets decided on the change that makes it, rather than on a
-/// consumer's machine months later.
-#[test]
-fn this_repository_is_clean_today() {
-    let root = common::at_root(".")
-        .canonicalize()
-        .expect("this checkout is where the manifest says it is");
-    // THE VOCABULARY IS A DIRECTORY HOLDING ONLY THIS MODULE, and that is forced
-    // rather than tidy. `verdicts_in` collects the tokens the `.rego` files under
-    // a root RAISE — it never reads a config — and registry equality runs in both
-    // directions: the real checkout over-declares, because it would collect every
-    // module's tokens while only this row is loaded, and an empty directory
-    // under-declares, so this module's own token reaches nothing and the load is
-    // refused. Measured both ways while writing this case.
-    //
-    // The scratch name is this case's own: nextest runs each case in its own
-    // process, and a shared name is a wipe under another process's read.
-    let only = common::scratch_repo("release-provision-parity-vocabulary-real-tree");
-    install_module(&only);
-    let found = findings_declared_by(&root, &only);
-    assert!(
-        found.is_empty(),
-        "every published target is pinned or a declared gap: {found:?}"
-    );
-}
+// EVERY PUBLISHED TARGET IS PINNED OR A DECLARED GAP OVER THE REAL TREE, AND
+// `enforce-tree` JUDGES IT ONCE PER `verify` (CLOUD-2904). The case that ran
+// this row over the whole checkout took 6 s each run to answer what `verify`'s
+// `batten-check` group already answers: `batten enforce --half tree` loads this
+// row as `batten.toml` declares it and goes red on the change that adds a
+// release target, a provisioned tool, or narrows a platform table.
 
 // ---------------------------------------------------------------------------
 // The refusals.

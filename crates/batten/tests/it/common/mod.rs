@@ -139,6 +139,7 @@ fn run_scratch() -> &'static Path {
         std::thread::spawn(move || reap_exited(&siblings));
         let own = run.join(format!("{PROCESS_PREFIX}{}", std::process::id()));
         fs::create_dir_all(&own).expect("create this process's scratch");
+        share_compiled_policy();
         // A FAILED CASE KEEPS ITS FIXTURES: a failure message points into
         // them (a step's capture, a fixture's store), and the reap below a
         // sibling's start would take them before anyone reads it. The mark is
@@ -151,6 +152,27 @@ fn run_scratch() -> &'static Path {
         }));
         own
     })
+}
+
+/// Point this process's compiled-policy cache at the directory every case of
+/// every run shares (CLOUD-2904).
+///
+/// AN ENTRY IS A FUNCTION OF ITS KEY ALONE: the sources, the pattern table, the
+/// origin and the running binary's build ID, so a rebuild misses and nothing
+/// stale is read. Keyed per state root, as each case's own containment would
+/// have it, every case compiled its module cold — about 300 ms for the largest
+/// committed module — and no case that loads a policy fit the trophy. One level
+/// above the run scratch, because `reap_finished` collects every entry of that
+/// parent that is not a live run; `cargo clean` still collects it.
+fn share_compiled_policy() {
+    let shared = scratch_parent()
+        .parent()
+        .map(|target| target.join("batten-policy-cache"));
+    if let Some(shared) = shared
+        && fs::create_dir_all(&shared).is_ok()
+    {
+        batten::testing::share_policy_cache(&shared);
+    }
 }
 
 /// The prefix of a test process's directory inside its run's scratch.
@@ -2734,6 +2756,28 @@ pub(crate) fn scratch(name: &str) -> PathBuf {
 /// [`scratch`] as a repository of its own: the one shape a directory the binary
 /// runs in may take under [`target_tmp`] (CLOUD-2059), since one without a `.git`
 /// resolves to the checkout holding this build and [`Batten`] refuses the spawn.
+/// Run options that decide on the program the hook decides on, loaded from the
+/// compiled-policy cache the case processes share (CLOUD-2904).
+///
+/// FOR A CASE THAT ASSERTS VERDICTS: which clause of a committed module fires
+/// over which fixture. `rules::run_static` loads with `ModuleChecks::Run`,
+/// which re-derives the config-fault checks from source on every load — about
+/// a second per case for `policy/ci-parity.rego`, so no such case fits the
+/// trophy's budget — and those checks are about the CONFIG, which `verify`'s
+/// run over the real checkout makes once. The verdict program is the same on
+/// both paths: a checked load compiles the bytecode this one reads.
+#[must_use]
+pub(crate) fn on_the_cached_program() -> batten::rules::RunOptions<'static> {
+    batten::rules::RunOptions {
+        half: None,
+        keyed_bases: &[],
+        checks: batten::policy::ModuleChecks::SkipOnHotPath,
+        scope: &batten::rules::Scope::Tree,
+        surface: batten::facts::Surface::Check,
+        now: None,
+    }
+}
+
 #[must_use]
 pub(crate) fn scratch_repo(name: &str) -> PathBuf {
     Fixture::new(name).build()
@@ -3624,11 +3668,39 @@ pub(crate) fn committed_patterns() -> Vec<batten::pattern::NamedPattern> {
 
 fn parse_committed_patterns() -> Vec<batten::pattern::NamedPattern> {
     let text = std::fs::read_to_string(at_root("batten.toml")).expect("batten.toml is committed");
+    // ONLY THE `[[pattern]]` BLOCKS ARE PARSED (CLOUD-2904): each from its header
+    // to the next table header at column 0. The whole 23,000-line document was
+    // 47% of a warm policy case, every case, for 179 rows. The count assertion
+    // below holds the cut to one row per header, so a block cut short or run on
+    // fails here rather than dropping a pattern.
+    let mut blocks = String::new();
+    let mut headers = 0_usize;
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with('[') {
+            inside = line.trim_end() == "[[pattern]]";
+            headers += usize::from(inside);
+        }
+        if inside {
+            blocks.push_str(line);
+            blocks.push('\n');
+        }
+    }
     // `Table` rather than `Value`: this crate's `toml` parses a bare `Value` as a
     // single VALUE, so a whole document comes back as "unexpected content,
     // expected nothing" — measured, and it reddened every case in the tier at
     // once with a message about the config rather than about the parse.
-    let config: toml::Table = text.parse().expect("the committed config parses");
+    let config: toml::Table = blocks
+        .parse()
+        .expect("the committed [[pattern]] rows parse");
+    let declared = config
+        .get("pattern")
+        .and_then(toml::Value::as_array)
+        .map_or(0, Vec::len);
+    assert_eq!(
+        declared, headers,
+        "every `[[pattern]]` header is one parsed row; a block was cut wrong"
+    );
     let rows = config
         .get("pattern")
         .and_then(toml::Value::as_array)
