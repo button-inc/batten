@@ -1591,6 +1591,10 @@ fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     let _ = common::scratch_state_root();
     let dir = common::scratch(name);
     batten::gitwrite::init_on_main(&dir).expect("init in process");
+    let config = dir.join(".git/config");
+    let mut text = std::fs::read_to_string(&config).expect("read the config");
+    text.push_str("[user]\n\tname = lap\n\temail = lap@localhost\n");
+    std::fs::write(&config, text).expect("a committer, as a replay needs");
     let base = commit_files(&dir, &[("tracked.txt", "base\n")], "base");
     let trunk = commit_files(
         &dir,
