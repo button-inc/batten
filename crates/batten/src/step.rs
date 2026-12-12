@@ -2381,59 +2381,98 @@ fn check(
     // per key it passed under, so the lookup is by the fresh key itself, and its
     // last field still has to equal that key for a hit.
     let body = receipt_read(step, &key);
-    let stored = body.as_deref().and_then(stored_key);
     let ready = replay_ready(step, body.as_deref());
-    if stored.as_deref() == Some(key.as_str()) && ready {
-        return Answer::Hit(key);
-    }
-    // A FAILURE AT THIS KEY (CLOUD-2253), read only where `run` wrote it: a
-    // check's key carries no command, so it never meets one.
-    // ONLY THIS ENGINE'S RED (CLOUD-3050), as `answer_for` already holds for a
-    // base record: measured 8 Dec, `engine-pin-check`'s red from the `a466fdb`
-    // engine replayed through this lookup under the `2ca4ed5d` engine that
-    // passes the same command, so the fix that cleared it never ran.
-    let failed = command
-        .and(body.as_deref())
-        .filter(|body| !red_from_another_engine(body, &crate::engine::release()))
-        .and_then(|body| failure_of(body, &key));
-    if let Some((failure, false)) = failed {
-        return Answer::Red(key, failure);
-    }
-    // WHAT THE LAST TRACED PASS READ STILL HOLDS (CLOUD-2784): the tree moved
-    // only where that run never looked, so its verdict stands for this one.
-    // NEVER OVER A FAILURE AT THIS KEY (conformance A7): a flaky-suspect or
-    // conflicted key holds a failure the pass's reads say nothing about, and
-    // answering it a hit replayed the pass and never ran the unit.
-    if ready
-        && failed.is_none()
-        && let (Some(git_dir), Some(material)) = (&git_dir, &material)
+    let observed = || {
         // THE WORKTREE'S FILES, NEVER THE CHECKOUT'S (task #31): in a lap
         // `repo_root` is the operator's checkout, so a hit was judged on files
         // the lap never tests.
-        && let Ok(tree) = crate::git::WorktreeRoot::at(Path::new("."))
-        && observed_holds(git_dir, &tree, material)
-    {
-        // A READ-SET HIT NAMES ITSELF (8 Dec): it holds no receipt at `key`,
-        // and its `hit` line read exactly like a receipt's, so a lap's
-        // `lint:clippy` answering in 0.5 s on every new commit could not be
-        // told from a wrong hit without one.
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "step observed {step}: no receipt at {}; the last traced pass's reads hold",
-            &key[..key.len().min(12)]
-        );
-        return Answer::Hit(key);
+        let (Some(git_dir), Some(material)) = (&git_dir, &material) else {
+            return false;
+        };
+        crate::git::WorktreeRoot::at(Path::new("."))
+            .is_ok_and(|tree| observed_holds(git_dir, &tree, material))
+    };
+    let decided = decide(
+        &key,
+        (body.as_deref(), ready, command.is_some()),
+        &crate::engine::release(),
+        observed,
+    );
+    match decided {
+        Decided::Hit => Answer::Hit(key),
+        Decided::Red(failure) => Answer::Red(key, failure),
+        Decided::ObservedHit => {
+            // A READ-SET HIT NAMES ITSELF (8 Dec): it holds no receipt at
+            // `key`, and its `hit` line read exactly like a receipt's, so a
+            // lap's `lint:clippy` answering in 0.5 s on every new commit could
+            // not be told from a wrong hit without one.
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "step observed {step}: no receipt at {}; the last traced pass's reads hold",
+                &key[..key.len().min(12)]
+            );
+            Answer::Hit(key)
+        }
+        Decided::Suspect | Decided::Miss => {
+            // The pending key is what a later `record` must match. A store
+            // that will not take it costs the economy, never the verdict:
+            // `record` then refuses.
+            if let Some(git_dir) = &git_dir {
+                slot_write(git_dir, PENDING, step, &format!("{key}\n"));
+            }
+            if decided == Decided::Suspect {
+                Answer::Suspect(key)
+            } else {
+                Answer::Miss(key)
+            }
+        }
     }
-    let suspect = failed.is_some();
-    // The pending key is what a later `record` must match. A store that will not
-    // take it costs the economy, never the verdict: `record` then refuses.
-    if let Some(git_dir) = &git_dir {
-        slot_write(git_dir, PENDING, step, &format!("{key}\n"));
+}
+
+/// What a check decides for `key` (CLOUD-2904): the receipt decision with
+/// every read already made, so it is judged over in-memory inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Decided {
+    /// The receipt at `key` passed, and its replay is ready.
+    Hit,
+    /// No receipt at `key`, but the last traced pass's reads still hold.
+    ObservedHit,
+    /// This engine's failure at `key`, not flaky-suspect: not re-run.
+    Red(Failure),
+    /// A flaky-suspect failure at `key`: run again.
+    Suspect,
+    /// Nothing answers `key`: run.
+    Miss,
+}
+
+/// The receipt decision for `key` over `body`, the receipt read at it,
+/// whether its replay is `ready`, and whether the check `commanded` a
+/// command (a check's key carries none, so it never meets a failure).
+/// `release` is this engine's; `observed` reads whether the last traced
+/// pass's reads still hold, asked only where nothing else answers.
+///
+/// A PASS AT THIS KEY IS A HIT (CLOUD-2784). ONLY THIS ENGINE'S RED IS
+/// REPLAYED (CLOUD-3050). A FAILURE AT THIS KEY IS NEVER ANSWERED BY THE
+/// READS (conformance A7): a flaky-suspect key runs again.
+fn decide(
+    key: &str,
+    (body, ready, commanded): (Option<&str>, bool, bool),
+    release: &str,
+    observed: impl FnOnce() -> bool,
+) -> Decided {
+    if body.and_then(stored_key).as_deref() == Some(key) && ready {
+        return Decided::Hit;
     }
-    if suspect {
-        return Answer::Suspect(key);
+    let failed = body
+        .filter(|_| commanded)
+        .filter(|body| !red_from_another_engine(body, release))
+        .and_then(|body| failure_of(body, key));
+    match failed {
+        Some((failure, false)) => Decided::Red(failure),
+        Some((_, true)) => Decided::Suspect,
+        None if ready && observed() => Decided::ObservedHit,
+        None => Decided::Miss,
     }
-    Answer::Miss(key)
 }
 
 /// The failure a receipt body records for `key`, and whether it was
@@ -8543,5 +8582,125 @@ mod keyed_command_tests {
             let line = format!("cargo run -p batten -- test replay --base {other}");
             assert_eq!(key(&line, Some(lap), false).last().unwrap(), other);
         }
+    }
+}
+
+/// The receipt decision over in-memory receipts (CLOUD-2904): each branch the
+/// conformance rows' counters rest on, with no store, tree or lap.
+#[cfg(test)]
+mod decide_tests {
+    use super::{Decided, Failure, decide};
+
+    const KEY: &str = "k1";
+    const ENGINE: &str = "0.0.1";
+
+    fn pass() -> String {
+        format!("2026-01-01T00:00:00Z 5ms {KEY}\n")
+    }
+
+    fn red(flaky: bool, engine: &str) -> String {
+        let flaky = if flaky { " flaky" } else { "" };
+        format!("2026-01-01T00:00:00Z 5ms {KEY} exit 2{flaky}\nengine {engine}\n")
+    }
+
+    /// A1: a pass at the key, replay ready, is a hit without asking the reads.
+    #[test]
+    fn a_pass_at_the_key_is_a_hit() {
+        let decided = decide(KEY, (Some(&pass()), true, true), ENGINE, || {
+            panic!("a hit never asks the reads")
+        });
+        assert_eq!(decided, Decided::Hit, "A1");
+    }
+
+    /// A0b: a pass at the key whose replay is not ready runs.
+    #[test]
+    fn a_pass_not_ready_runs() {
+        assert_eq!(
+            decide(KEY, (Some(&pass()), false, true), ENGINE, || true),
+            Decided::Miss,
+            "A0b"
+        );
+    }
+
+    /// R1: this engine's red at the key is replayed, not run.
+    #[test]
+    fn this_engines_red_is_replayed() {
+        let failure = Failure {
+            code: 2,
+            log: None,
+            cases: None,
+        };
+        assert_eq!(
+            decide(KEY, (Some(&red(false, ENGINE)), true, true), ENGINE, || {
+                true
+            }),
+            Decided::Red(failure),
+            "R1"
+        );
+    }
+
+    /// CLOUD-3050: another engine's red runs again under this one.
+    #[test]
+    fn another_engines_red_runs() {
+        assert_eq!(
+            decide(
+                KEY,
+                (Some(&red(false, "9.9.9")), true, true),
+                ENGINE,
+                || false
+            ),
+            Decided::Miss,
+            "CLOUD-3050"
+        );
+    }
+
+    /// A7: a flaky-suspect red runs again, and the reads never answer it.
+    #[test]
+    fn a_flaky_red_runs_and_the_reads_never_answer_it() {
+        assert_eq!(
+            decide(KEY, (Some(&red(true, ENGINE)), true, true), ENGINE, || {
+                panic!("A7: a failure at the key never asks the reads")
+            }),
+            Decided::Suspect,
+            "A7"
+        );
+    }
+
+    /// A check carries no command, so it never meets a failure at its key.
+    #[test]
+    fn a_check_never_meets_a_failure() {
+        assert_eq!(
+            decide(
+                KEY,
+                (Some(&red(false, ENGINE)), true, false),
+                ENGINE,
+                || false
+            ),
+            Decided::Miss,
+            "check"
+        );
+    }
+
+    /// B: no receipt at a moved key and the last pass's reads hold is a hit;
+    /// reads that moved, or a replay not ready, run.
+    #[test]
+    fn held_reads_answer_a_moved_key() {
+        assert_eq!(
+            decide(KEY, (None, true, true), ENGINE, || true),
+            Decided::ObservedHit,
+            "B"
+        );
+        assert_eq!(
+            decide(KEY, (None, true, true), ENGINE, || false),
+            Decided::Miss,
+            "B2"
+        );
+        assert_eq!(
+            decide(KEY, (None, false, true), ENGINE, || panic!(
+                "a replay not ready never asks the reads"
+            )),
+            Decided::Miss,
+            "not ready"
+        );
     }
 }
