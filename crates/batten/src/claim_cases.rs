@@ -916,6 +916,148 @@ mod claim {
         assert!(receipt.contains(&format!("base {head}")), "{receipt}");
     }
 
+    /// A repository built in process, on `feature/claim` one commit past an
+    /// `origin/main`, with a session stamp and a read receipt for the refined
+    /// body: the real [`crate::Checkout`] reads it as the binary would.
+    fn checkout_repo(name: &str, branch_message: &str) -> PathBuf {
+        let dir = crate::claim::tests::scratch_base()
+            .join(format!("batten-claim-cases-{}", std::process::id()))
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
+        std::fs::write(
+            dir.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.0.125\"\n",
+        )
+        .unwrap();
+        let tracked = ["batten.toml".to_owned(), "Cargo.toml".to_owned()];
+        crate::gitwrite::commit_paths(&dir, &tracked, "chore: the trunk").unwrap();
+        let base = crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
+        crate::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &base).unwrap();
+        crate::gitwrite::set_ref(&dir, "refs/heads/feature/claim", &base).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/feature/claim\n").unwrap();
+        crate::gitwrite::commit_paths(&dir, &tracked, branch_message).unwrap();
+        let store = dir.join(".git").join("batten-receipts");
+        crate::claim::stamp_session(&store).unwrap();
+        let digest = crate::git::blob_id(&refined_body()).unwrap();
+        std::fs::write(
+            store.join("issue-read.CLOUD-1"),
+            format!("issue-read CLOUD-1 - {digest}\n"),
+        )
+        .unwrap();
+        dir
+    }
+
+    /// `claim check` over the real [`crate::Checkout`] of `dir`, the forge
+    /// answering from an empty fixture (no open pull request, no network).
+    fn check_checkout(dir: &Path, payload: &serde_json::Value, flags: &[&str]) -> Ran {
+        let forge = dir.join(".git").join("forge-fixture");
+        std::fs::create_dir_all(&forge).unwrap();
+        let overrides = crate::Overrides::default();
+        let site = crate::Checkout {
+            repo: dir,
+            authority: dir,
+            overrides: &overrides,
+        };
+        let adopt = flags.contains(&"--adopt");
+        let text = payload.to_string();
+        let request = crate::claim::Request::default();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let answered = crate::rest::with_fixture(&forge, || {
+            claim_check_on(
+                &site,
+                &GRAMMAR,
+                &columns(),
+                &request,
+                ClaimMode {
+                    adopt,
+                    adopt_from: None,
+                    json: false,
+                },
+                &|| claim_issues(&text),
+                Mode::default(),
+                &mut out,
+                &mut err,
+            )
+        });
+        let code = match answered {
+            Ok(code) => code.code(),
+            Err(failure) => {
+                err.extend_from_slice(format!("{failure:#}").as_bytes());
+                if failure.downcast_ref::<UsageError>().is_some() {
+                    ExitCode::Usage.code()
+                } else {
+                    ExitCode::Internal.code()
+                }
+            }
+        };
+        Ran {
+            code,
+            out: String::from_utf8(out).unwrap(),
+            err: String::from_utf8(err).unwrap(),
+        }
+    }
+
+    /// CLOUD-2697 over the BINARY'S OWN SITE: the real checkout reads its
+    /// branch's commits since `origin/main`, and a commit naming the row makes
+    /// a row a sibling session moved and was assigned this branch's claim — no
+    /// takeover — while a branch whose commit names another row is refused.
+    /// Fails by: `Checkout::branch_log` not reading the branch (the sibling is
+    /// refused `not-todo`), `Checkout::receipts` finding no store, or
+    /// `Checkout::base` not resolving (both mint no receipt).
+    #[test]
+    fn the_checkout_reads_its_own_commits_as_this_branchs_claim() {
+        let mut moved = issue("CLOUD-1", "In Progress");
+        moved["assignee"] = serde_json::json!("the shared tracker identity");
+
+        let rival = checkout_repo("checkout-rival", "feat: another row's work (CLOUD-2)");
+        let refused = check_checkout(&rival, &moved, &[]);
+        assert_eq!(refused.code, 2, "{}", refused.err);
+        assert!(refused.err.contains("not-todo"), "{}", refused.err);
+
+        let sibling = checkout_repo(
+            "checkout-sibling",
+            "feat: the first session's work (CLOUD-1)",
+        );
+        let pulled = check_checkout(&sibling, &moved, &[]);
+        assert_eq!(pulled.code, 0, "{}", pulled.err);
+        let receipt = std::fs::read_to_string(
+            sibling
+                .join(".git")
+                .join("batten-receipts")
+                .join("claim.feature-claim"),
+        )
+        .expect("the sibling mints a receipt in the checkout's store");
+        assert!(!receipt.contains("takeover"), "{receipt}");
+        let base = crate::git::resolve_ref(&sibling, "refs/remotes/origin/main")
+            .unwrap()
+            .unwrap();
+        assert!(receipt.contains(&format!("base {base}")), "{receipt}");
+        std::fs::remove_dir_all(&rival).unwrap();
+        std::fs::remove_dir_all(&sibling).unwrap();
+    }
+
+    /// Adoption over the real checkout: a stranded receipt whose branch still
+    /// exists is that branch's, not an orphan. Fails by:
+    /// `Checkout::branch_exists` reading every branch as gone, which adopts
+    /// another live branch's claim.
+    #[test]
+    fn the_checkout_adopts_no_receipt_whose_branch_still_exists() {
+        let dir = checkout_repo("checkout-adopt-live", "feat: work (CLOUD-1)");
+        let head = crate::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
+        crate::gitwrite::set_ref(&dir, "refs/heads/feature/live", &head).unwrap();
+        std::fs::write(
+            dir.join(".git/batten-receipts/claim.feature-live"),
+            "CLOUD-1\nready-lint pass\nclaimed-at 2026-08-01T00:00:00Z\nbase -\nbranch feature/live\n",
+        )
+        .unwrap();
+        let ran = check_checkout(&dir, &serde_json::json!({}), &["--adopt"]);
+        assert_eq!(ran.code, 1, "{}", ran.err);
+        assert!(ran.err.contains("no orphaned claim receipt"), "{}", ran.err);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The base the binary's own site records is the commit `origin/main`
     /// resolves to (CLOUD-516), read through `claim_base` over a real
     /// repository built in process; and a clone whose trunk does not resolve is
