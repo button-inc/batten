@@ -81,8 +81,7 @@ pub fn published() -> Vec<(String, String)> {
         scoped
             .borrow()
             .as_ref()
-            .map(|env| env.published.clone())
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |env| env.published.clone())
     })
 }
 
