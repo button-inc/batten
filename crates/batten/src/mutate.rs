@@ -2330,7 +2330,8 @@ fn spawn_suite(
     // THE SUITE NAMES WHO IT RUNS FOR, so a SIGKILL of this process ends it
     // too ([`watch_owner_as`]).
     spawn_command(
-        suite_command(dir, program, args, env, inherited()),
+        (dir, program, args),
+        suite_plan(env, inherited()),
         bound,
         said,
     )
@@ -2345,20 +2346,10 @@ fn inherited() -> Vec<String> {
 
 /// The command [`spawn_suite`] runs, over the `inherited` names: `env` and the
 /// suite's owner set, and every name [`suite_scrubbed`] takes removed.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the suite seam hands a built command between its stages; `scrubbed_command` is the module's one spawn site (CLOUD-1267)"
-)]
-fn suite_command(
-    dir: &Path,
-    program: Program<'_>,
-    args: &[String],
-    env: &[(String, String)],
-    inherited: Vec<String>,
-) -> std::process::Command {
+fn suite_plan(env: &[(String, String)], inherited: Vec<String>) -> EnvPlan {
     let mut env = env.to_vec();
     env.push((SUITE_OWNER.to_owned(), std::process::id().to_string()));
-    scrubbed_command(dir, program, args, &env, (suite_scrubbed, inherited))
+    env_plan(&env, (suite_scrubbed, inherited))
 }
 
 /// Which inherited variables a spawn removes, given the names it inherited
@@ -2380,7 +2371,8 @@ fn spawn_scrubbed(
     scrub: Scrub,
 ) -> Result<Ran> {
     spawn_command(
-        scrubbed_command(dir, program, args, env, (scrub, inherited())),
+        (dir, program, args),
+        env_plan(env, (scrub, inherited())),
         bound,
         said,
     )
@@ -2388,17 +2380,31 @@ fn spawn_scrubbed(
 
 /// `program` with `args` in `dir`: every name `scrub` takes of `inherited`
 /// removed, then `env` set.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the suite seam hands a built command between its stages; `scrubbed_command` is the module's one spawn site (CLOUD-1267)"
-)]
-fn scrubbed_command(
-    dir: &Path,
-    program: Program<'_>,
-    args: &[String],
-    env: &[(String, String)],
-    (scrub, inherited): (Scrub, Vec<String>),
-) -> std::process::Command {
+fn env_plan(env: &[(String, String)], (scrub, inherited): (Scrub, Vec<String>)) -> EnvPlan {
+    EnvPlan {
+        removed: scrub(inherited.into_iter(), env),
+        set: env.to_vec(),
+    }
+}
+
+/// What a spawn does to the environment it inherits ([`env_plan`]): the
+/// inherited names it removes, then the pairs it sets. Data, so a case reads
+/// it without a spawn; the one site that spawns builds its command from it.
+#[derive(Debug, PartialEq, Eq)]
+struct EnvPlan {
+    removed: Vec<String>,
+    set: Vec<(String, String)>,
+}
+
+/// Run `program` with `args` in `dir`, its environment as `plan` says,
+/// under `bound`, its output as `said` asks: the module's one spawn site.
+fn spawn_command(
+    (dir, program, args): (&Path, Program<'_>, &[String]),
+    plan: EnvPlan,
+    bound: std::time::Duration,
+    said: Said,
+) -> Result<Ran> {
+    SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let program = program.name();
     #[expect(
         clippy::disallowed_types,
@@ -2406,27 +2412,12 @@ fn scrubbed_command(
     )]
     let mut command = std::process::Command::new(program);
     command.args(args).current_dir(dir);
-    for key in scrub(inherited.into_iter(), env) {
+    for key in plan.removed {
         command.env_remove(key);
     }
-    for (key, value) in env {
+    for (key, value) in plan.set {
         command.env(key, value);
     }
-    command
-}
-
-/// Run `command` under `bound`, its output as `said` asks.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the suite seam hands a built command between its stages; `scrubbed_command` is the module's one spawn site (CLOUD-1267)"
-)]
-fn spawn_command(
-    mut command: std::process::Command,
-    bound: std::time::Duration,
-    said: Said,
-) -> Result<Ran> {
-    SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let program = command.get_program().to_string_lossy().into_owned();
     // A suite reads stdin, and the sweep's own declarations used to be on it —
     // measured on `claimed-keys`, where each invocation SWALLOWED the rows after
     // the one it was running, three declared rows reached two, and the sweep
@@ -8272,30 +8263,19 @@ mod tests {
         let inherited = [crate::step::TASK_PID, crate::lap_counts::STEP, "PATH"]
             .map(String::from)
             .to_vec();
-        let command = suite_command(
-            &crate::fixture_root::fixture_root("suite-command"),
-            Program::Cargo,
-            &[],
-            &[(String::from("A"), String::from("1"))],
-            inherited,
-        );
-        let envs: std::collections::BTreeMap<String, Option<String>> = command
-            .get_envs()
-            .map(|(key, value)| {
-                (
-                    key.to_string_lossy().into_owned(),
-                    value.map(|value| value.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        assert_eq!(envs.get(crate::step::TASK_PID), Some(&None));
-        assert_eq!(envs.get(crate::lap_counts::STEP), Some(&None));
-        assert_eq!(envs.get("A"), Some(&Some(String::from("1"))));
+        let plan = suite_plan(&[(String::from("A"), String::from("1"))], inherited);
         assert_eq!(
-            envs.get(SUITE_OWNER),
-            Some(&Some(std::process::id().to_string()))
+            plan.removed,
+            [crate::step::TASK_PID, crate::lap_counts::STEP],
+            "the counters removed, `PATH` kept"
         );
-        assert!(!envs.contains_key("PATH"), "{envs:?}");
+        assert_eq!(
+            plan.set,
+            [
+                (String::from("A"), String::from("1")),
+                (SUITE_OWNER.to_owned(), std::process::id().to_string())
+            ]
+        );
     }
 
     /// Fails by: cargo-mutants, which runs as itself, reported absent, or a

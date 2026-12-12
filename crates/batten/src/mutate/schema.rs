@@ -10964,18 +10964,16 @@ impl Derived {
     /// place, behind the digest of its text, so a reader sees all of it or a
     /// miss ([`Derived::read`]).
     fn write<T: serde::Serialize>(&self, kind: &str, bytes: &[u8], artifact: &T) {
-        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         if let Ok(json) = serde_json::to_string(artifact)
             && std::fs::create_dir_all(&self.dir).is_ok()
         {
             let path = self.path(kind, bytes);
             let text = format!("{}\n{json}", blake3::hash(json.as_bytes()).to_hex());
-            let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let tmp = path.with_extension(format!("{}-{unique}.tmp", std::process::id()));
-            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+            // ATOMIC, NEVER WAITING FOR THE DISK (CLOUD-2904): an artifact is
+            // rederivable, so a crash may lose one but never tear it, and its
+            // digest header turns a torn one into a miss besides.
+            if crate::durable::replace_as(&path, text, crate::durable::Persist::Atomic).is_ok() {
                 self.touch(path);
-            } else {
-                let _ = std::fs::remove_file(&tmp);
             }
         }
     }

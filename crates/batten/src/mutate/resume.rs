@@ -3804,7 +3804,12 @@ fn dependency_key(state: &Path, program: &str, test: &[String]) -> Option<String
 /// exit, never a signal or a timeout).
 fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
     let ran = super::spawn_command(
-        case_command(&std::env::current_dir()?, program, rest, super::inherited()),
+        (
+            &std::env::current_dir()?,
+            super::Program::Test(program),
+            rest,
+        ),
+        case_plan(super::inherited()),
         super::runner_bound(),
         super::Said::Streamed,
     )?;
@@ -3815,25 +3820,10 @@ fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
     })
 }
 
-/// The command [`spawn_case`] runs in `dir`, over the `inherited` names:
+/// What [`spawn_case`] does to the environment, over the `inherited` names:
 /// every name [`super::case_scrubbed`] takes removed, as no case is a stage.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: builds the case's command for the one spawn site, `super::scrubbed_command` (CLOUD-1267)"
-)]
-fn case_command(
-    dir: &Path,
-    program: &str,
-    rest: &[String],
-    inherited: Vec<String>,
-) -> std::process::Command {
-    super::scrubbed_command(
-        dir,
-        super::Program::Test(program),
-        rest,
-        &[],
-        (super::case_scrubbed, inherited),
-    )
+fn case_plan(inherited: Vec<String>) -> super::EnvPlan {
+    super::env_plan(&[], (super::case_scrubbed, inherited))
 }
 
 /// What a case's pass is keyed on besides its argv.
@@ -5652,23 +5642,13 @@ mod tests {
         let inherited = [crate::step::TASK_PID, crate::lap_counts::STEP, "PATH"]
             .map(String::from)
             .to_vec();
-        let command = case_command(
-            &crate::fixture_root::fixture_root("case-command"),
-            "case",
-            &[],
-            inherited,
-        );
-        let removed: Vec<String> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            .collect();
+        let plan = case_plan(inherited);
         assert_eq!(
-            removed,
-            [crate::lap_counts::STEP, crate::step::TASK_PID],
+            plan.removed,
+            [crate::step::TASK_PID, crate::lap_counts::STEP],
             "the counters removed, `PATH` kept"
         );
-        assert_eq!(command.get_envs().count(), 2, "nothing set");
+        assert!(plan.set.is_empty(), "nothing set");
     }
 
     /// An ELF object of `text` as its code, `debug` as its debug info and
