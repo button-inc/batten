@@ -32,4 +32,13 @@ of them inside the regorus VM.
    the definitions list is borrowed too. It is a pure copy elision with no
    behaviour to turn red, so its proof is upstream's own suite (408 green) and
    the count. Callgrind: 1,094.4M → 919.1M instructions (−16.0%).
-3. **No `VmError` is built for an undefined lookup.** _Pending._
+3. **A `VmError` is built only when a lookup fails.** The cost was not undefined
+   lookups failing: every `.ok_or(VmError::..)` in `src/rvm/vm` built its error,
+   `String` fields included, on every successful lookup and then dropped it
+   (78M instructions, 8.5%, in `drop_glue::<VmError>`). All 42 are now
+   `ok_or_else(|| VmError::..)`. Case:
+   `rvm::vm::rules::batten_tests::no_vm_error_is_built_ahead_of_a_failed_lookup`,
+   a scan of `src/rvm/vm` that fails over the eager form. Callgrind: 919.1M →
+   832.2M instructions (−9.5%).
+
+All three: 1,393.7M → 832.2M instructions (−40.3%).
