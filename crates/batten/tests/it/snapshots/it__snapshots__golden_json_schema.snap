@@ -2098,6 +2098,48 @@ expression: stdout_of(&output)
       "flags": [],
       "subcommands": [
         {
+          "path": "land corpus",
+          "id": "land.corpus",
+          "about": "Hold this lap's metrics to their ratchets, and check a lap worse than one against the real fixtures",
+          "effect": "unclassified",
+          "data_channel": false,
+          "flags": [
+            {
+              "name": "against",
+              "short": null,
+              "long": "against",
+              "takes_value": true,
+              "positional": false,
+              "help": "The trunk reference whose ratchets this tree may not loosen or drop"
+            },
+            {
+              "name": "cases",
+              "short": null,
+              "long": "cases",
+              "takes_value": true,
+              "positional": false,
+              "help": "The consumer's conformance cases file, read only when the lap is triggered"
+            },
+            {
+              "name": "runner",
+              "short": null,
+              "long": null,
+              "takes_value": true,
+              "positional": true,
+              "help": "The consumer's fixture runner, after `--`; it is handed the matched case ids"
+            },
+            {
+              "name": "write",
+              "short": null,
+              "long": "write",
+              "takes_value": false,
+              "positional": false,
+              "help": "Write this lap's metrics to bench/lap, tightening each ratchet, never loosening one"
+            }
+          ],
+          "subcommands": []
+        },
+        {
           "path": "land fast-forward",
           "id": "land.fast-forward",
           "about": "Ask this head's pull request to fast-forward, and read the answer that request got",
