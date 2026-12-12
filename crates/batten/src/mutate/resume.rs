@@ -4552,21 +4552,12 @@ mod tests {
         if cfg!(target_os = "linux") {
             assert_eq!(image, Path::new("/proc/self/exe"));
         }
-        // THE SAME FILE, BY DEVICE AND INODE (CLOUD-2904): reading the test
-        // binary's bytes twice to compare them was 624 ms of a release run.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            let (image, exe) = (
-                std::fs::metadata(&image)?,
-                std::fs::metadata(std::env::current_exe()?)?,
-            );
-            assert_eq!((image.dev(), image.ino()), (exe.dev(), exe.ino()));
-        }
-        #[cfg(not(unix))]
+        // THE SAME FILE, BY ITS CANONICAL PATH (CLOUD-2904): reading the test
+        // binary's bytes twice to compare them was 624 ms of a release run,
+        // and a path both resolve to compiles and holds on every target.
         assert_eq!(
-            std::fs::read(&image)?,
-            std::fs::read(std::env::current_exe()?)?
+            std::fs::canonicalize(&image)?,
+            std::fs::canonicalize(std::env::current_exe()?)?
         );
         Ok(())
     }
