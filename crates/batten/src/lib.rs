@@ -32118,6 +32118,7 @@ pub mod hook_work {
     }
 
     /// [`History`] and [`Tree`] over the checkout at `root`.
+    #[derive(Debug)]
     pub struct Checkout<'a>(pub &'a std::path::Path);
 
     impl History for Checkout<'_> {
