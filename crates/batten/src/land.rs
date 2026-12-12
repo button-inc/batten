@@ -3511,6 +3511,11 @@ pub struct Stall {
     pub pid: u32,
     /// The pause between readings: the lease's beat.
     pub beat: std::time::Duration,
+    /// How often the red slot is read, on its own cadence rather than the
+    /// beat's (CLOUD-2253 C12): [`RED_EVERY`] in production. A field, so a case
+    /// drives the cadence as data rather than waiting out a real second
+    /// (CLOUD-2904).
+    pub red_every: std::time::Duration,
     /// How many beats with no advance stall the gate.
     pub beats: u32,
     /// The task's progress as one comparable token, or `None` where there is
@@ -3818,7 +3823,7 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
     // default — after it was filed. It is a file read, so it is read every
     // `RED_EVERY`, and the stall's progress keeps the beat: one progress
     // reading per `ticks` red readings.
-    let tick = stall.beat.min(RED_EVERY);
+    let tick = stall.beat.min(stall.red_every);
     let ticks = ticks_per_beat(stall.beat, tick);
     let mut tick_of_beat = 0_u32;
     while !arms.stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -3869,8 +3874,9 @@ fn disk_refusal(free: u64, floor: u64) -> Refusal {
 }
 
 /// The red slot's cadence: a file read, so cheap enough to ask each second
-/// (CLOUD-2253 C12).
-const RED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+/// (CLOUD-2253 C12). What [`Stall::red_every`] is unless a caller says
+/// otherwise.
+pub const RED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The tick after `at` in a beat of `ticks`, wrapping to `0` where the next
 /// beat starts: the stall's progress is read on tick `0` alone, so once a beat
@@ -5949,6 +5955,7 @@ mod forge_tests {
             git_dir: crate::scratch::scratch("land-disk-floor"),
             pid: 0,
             beat: std::time::Duration::from_secs(30),
+            red_every: RED_EVERY,
             beats: 0,
             progress: |_, _| None,
             red: |_, _| None,
