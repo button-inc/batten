@@ -3999,3 +3999,40 @@ fn a_row_without_replays_writes_no_replay_line() {
         "{receipts:?}"
     );
 }
+
+/// THE PINNED TOOLCHAIN SATISFIES THE CRATES' DECLARED `rust-version`
+/// (CLOUD-2904), consumer #1's own check: the core names no consumer file
+/// (rule 1). The pin is `mise.toml`'s `rust` version, which mise hands
+/// rustup as `RUSTUP_TOOLCHAIN`, and a step outside the pin is reached
+/// through it by the spawn ladder (`rules`' outside rung, its own case). A
+/// pin below the crates' `rust-version` is the refusal `lint:clippy:base`
+/// met as "rustc 1.97.0 is not supported". Read in process, from the
+/// manifest text and Cargo's own `CARGO_PKG_RUST_VERSION`: the one real
+/// `rustc -vV` stays in the step's receipt key, which already asks it.
+///
+/// Fails by: a pin below the declared `rust-version` (shown red with the
+/// pin planted at 1.99.0), or a manifest whose `rust` row names no version.
+#[test]
+fn a_stage_probes_the_pinned_rustc() {
+    let manifest = std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml");
+    let pinned = manifest
+        .lines()
+        .find_map(|line| {
+            let rest = line.trim().strip_prefix("rust = ")?;
+            let at = rest.find("version = \"")? + "version = \"".len();
+            rest[at..].split('"').next().map(str::to_owned)
+        })
+        .expect("mise.toml pins `rust` with a version");
+    let release = |text: &str| -> Vec<u32> {
+        text.split('.')
+            .map(|part| part.parse().expect("a numeric release part"))
+            .collect()
+    };
+    let declared = release(env!("CARGO_PKG_RUST_VERSION"));
+    let pinned_parts = release(&pinned);
+    assert!(
+        pinned_parts >= declared,
+        "the pin {pinned} satisfies the declared rust-version {}",
+        env!("CARGO_PKG_RUST_VERSION")
+    );
+}

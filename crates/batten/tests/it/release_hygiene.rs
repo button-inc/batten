@@ -41,6 +41,11 @@ fn row() -> Rule {
 /// The one bundle the row compiles, with the EMPTY vocabulary.
 fn loaded(name: &str) -> policy::Bundle {
     let root = scratch(&format!("release-hygiene-{name}"));
+    // ITS OWN REPOSITORY: a bare directory's discovery fell through to this
+    // checkout's, which the discovery guard refuses (CLOUD-2904).
+    if !root.join(".git").exists() {
+        common::init_repo(&root);
+    }
     let mut bundles = policy::load(
         &root,
         &[row()],
