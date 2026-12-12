@@ -1710,20 +1710,29 @@ fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
     if !(fact.diverged.is_empty() && fact.untracked.is_empty()) || fact.entries.is_empty() {
         return None;
     }
-    let text = std::fs::read_to_string(root.join(CONFIG_FILE)).ok()?;
+    let read = || std::fs::read_to_string(root.join(CONFIG_FILE)).ok();
     match ask {
-        ConfigAsk::Parts(parts) => config_digest(&text, parts),
-        ConfigAsk::Raw => config_raw_said(root, &text),
+        ConfigAsk::Parts(parts) => config_digest(&read()?, parts),
+        // THE BLOB ID NAMES THE BYTES (CLOUD-2904): the file agrees with its
+        // index entry, checked above, so the entry's id is its content key,
+        // and a hit reads and hashes none of its bytes (13M of the release
+        // check's 51M instructions were BLAKE3 over them).
+        ConfigAsk::Raw => config_raw_said(root, &fact.entries.first()?.oid, read),
     }
 }
 
-/// The `step config --raw` line's answer over `text`, the committed config,
-/// kept under its bytes' content key (CLOUD-2904, promise 3): the view is a
-/// pure function of the bytes, and re-deriving it re-parsed the whole
-/// authority on every check, 231M of an unchanged `step check`'s 803M
-/// instructions. A changed byte is another key, so a stale answer never serves.
-fn config_raw_said(root: &Path, text: &str) -> Option<String> {
-    let key = batten_facts::cache::content_key("config-raw/1", &[text.as_bytes()]);
+/// The `step config --raw` line's answer for the committed config whose blob
+/// id is `oid`, kept under it (CLOUD-2904, promise 3): the view is a pure
+/// function of the bytes, and re-deriving it re-parsed the whole authority on
+/// every check, 231M of an unchanged `step check`'s 803M instructions. Another
+/// blob is another key, so a stale answer never serves; the text is read only
+/// on a miss.
+fn config_raw_said(
+    root: &Path,
+    oid: &str,
+    read: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    let key = batten_facts::cache::content_key("config-raw/2", &[oid.as_bytes()]);
     let entry = crate::state::repo_state_dir(root)
         .ok()
         .map(|dir| dir.join("config-raw").join("authority"));
@@ -1733,7 +1742,8 @@ fn config_raw_said(root: &Path, text: &str) -> Option<String> {
     {
         return Some(String::from_utf8_lossy(&said).into_owned());
     }
-    let said = crate::config::config_raw(text).map(|raw| format!("config raw {}", key_of(&raw)))?;
+    let said =
+        crate::config::config_raw(&read()?).map(|raw| format!("config raw {}", key_of(&raw)))?;
     // An economy: an answer that cannot be kept is derived again next check.
     if let Some(entry) = &entry {
         batten_facts::cache::write(entry, &key, said.as_bytes());
@@ -6753,16 +6763,18 @@ mod tests {
         let derived = |text: &str| {
             crate::config::config_raw(text).map(|raw| format!("config raw {}", key_of(&raw)))
         };
-        let first = config_raw_said(&root, one);
+        // Each text under its own blob id; a hit reads no bytes at all.
+        let first = config_raw_said(&root, "blob-one", || Some(one.to_owned()));
+        let kept = config_raw_said(&root, "blob-one", || None);
         assert_eq!(
             (
                 first == derived(one),
-                config_raw_said(&root, one) == first,
-                config_raw_said(&root, two) == derived(two),
+                kept == first,
+                config_raw_said(&root, "blob-two", || Some(two.to_owned())) == derived(two),
                 derived(one) != derived(two),
             ),
             (true, true, true, true),
-            "each answer is its bytes' derivation, kept or not"
+            "each answer is its blob's derivation; a kept one is served unread"
         );
     }
 
