@@ -3245,6 +3245,70 @@ fn with_sealed_times(
 
 /// Fails by: a held case reported at the wrapper's milliseconds rather than
 /// the duration its journal sealed (CLOUD-2904), or a case that ran rewritten.
+/// THE LAP'S OWN SWEEP KEYS THE NEXT HEAD'S SELECTION (CLOUD-2789, CLOUD-2842):
+/// after a sweep seals reach over a tree, every held case whose last run
+/// passed it over that same tree takes a pass, keyed as the run itself keys
+/// it, so the next head selects it at once; a note over another tree keys
+/// nothing.
+///
+/// IN PROCESS (CLOUD-2904): the case ran a suite, a lap's sweep and a second
+/// suite over a toy crate, 2.8 s solo; the keying over the run's notes is the
+/// decision ([`key_ran_passes`]).
+///
+/// Fails by: the sweep sealing reach but keying none of the passes the suite
+/// left, so the next head reruns each held case to earn it; or a pass keyed
+/// from a run over another tree.
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[test]
+fn a_laps_own_sweep_keys_the_next_heads_selection() {
+    let state = crate::fixture_root::fixture_root("test-run-key-ran");
+    std::fs::create_dir_all(state.join(RAN)).unwrap();
+    let note = |name: &str, over: &str| {
+        std::fs::write(
+            state.join(RAN).join(expect_name(name, "fix")),
+            format!("{over}\n--exact\x1f{name}\n1500000"),
+        )
+        .unwrap();
+    };
+    note("tests::uses_alpha", "tree-now");
+    note("tests::uses_beta", "tree-before");
+    let held = [
+        (
+            (String::from("tests::uses_alpha"), String::from("fix")),
+            String::from("alpha-dep"),
+        ),
+        (
+            (String::from("tests::uses_beta"), String::from("fix")),
+            String::from("beta-dep"),
+        ),
+        (
+            (String::from("tests::unrecorded"), String::from("fix")),
+            String::from("none-dep"),
+        ),
+    ]
+    .into();
+    assert_eq!(
+        key_ran_passes(&state, "tree-now", &held).expect("keyed"),
+        1,
+        "the one case run over this tree"
+    );
+    let key = |name: &str, expected: &str| {
+        case_key(
+            Key::Dep(expected),
+            &[String::new(), String::from("--exact"), name.to_owned()],
+        )
+    };
+    assert!(
+        has_pass(&state, &key("tests::uses_alpha", "alpha-dep")),
+        "keyed as the run keys it"
+    );
+    assert!(
+        !has_pass(&state, &key("tests::uses_beta", "beta-dep")),
+        "a run over another tree keys nothing"
+    );
+}
+
 /// EACH JOURNALED STEP KEEPS ITS OWN RUN STATE (#1276, 11 Dec): a lap runs
 /// `test:cargo` beside `test:config-schema` and the rest, and every one wrote
 /// one shared `test-run` directory, so each start wiped the others' selection
