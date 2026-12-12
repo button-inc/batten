@@ -218,10 +218,9 @@ pub fn run(
     let mut unjudged = false;
     if ask.cites {
         let cites = Cites::resolve(declared)?;
-        match cites
-            .read(&set, declared)
-            .and_then(|reading| decide(CITES, &reading.lines).map(|decided| (reading, decided)))
-        {
+        match cites.read(&set, declared).and_then(|reading| {
+            decide(declared.root, CITES, &reading.lines).map(|decided| (reading, decided))
+        }) {
             Ok((reading, decided)) => match render_cites(&reading, &decided, out, err)? {
                 Some(proven) => refused |= proven,
                 None => unjudged = true,
@@ -234,10 +233,9 @@ pub fn run(
     }
     if ask.refs {
         let refs = Refs::resolve(declared)?;
-        match refs
-            .read(&set, declared)
-            .and_then(|reading| decide(REFS, &reading.lines).map(|decided| (reading, decided)))
-        {
+        match refs.read(&set, declared).and_then(|reading| {
+            decide(declared.root, REFS, &reading.lines).map(|decided| (reading, decided))
+        }) {
             Ok((reading, decided)) => match render_refs(&reading, &decided, out, err)? {
                 Some((proven, gaps)) => {
                     refused |= proven;
@@ -484,7 +482,11 @@ fn speaks_over(source: &str, family: &str) -> bool {
 ///
 /// `Err` is could-not-look: the preset is missing from the build, will not
 /// compile, or faulted over the reading.
-fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String> {
+fn decide(
+    root: &std::path::Path,
+    family: &str,
+    lines: &[String],
+) -> std::result::Result<Decided, String> {
     let manifest = crate::preset_catalog::MANIFESTS
         .iter()
         .find(|manifest| manifest.name == PRESET)
@@ -504,9 +506,10 @@ fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String
         .filter(|(_, source)| speaks_over(source, family))
         .cloned()
         .collect();
-    let empty = Value::Object(serde_json::Map::new());
-    let bundle = crate::policy::compile(PRESET, &narrowed, &empty)
-        .or_else(|_| crate::policy::compile(PRESET, &all, &empty))
+    // Through the content-keyed bytecode cache (CLOUD-2904): a second process
+    // deciding the same family loads the compiled program instead of compiling.
+    let bundle = crate::policy::compile_shipped(root, PRESET, &narrowed)
+        .or_else(|_| crate::policy::compile_shipped(root, PRESET, &all))
         .map_err(|_| format!("the `{PRESET}` preset does not compile"))?;
     let mut records = serde_json::Map::new();
     records.insert(family.to_owned(), Value::from(lines.to_vec()));
@@ -1025,7 +1028,7 @@ pub fn graph_findings(set: &[Value], declared: &Declared<'_>) -> Result<Vec<Stri
                     .to_owned(),
             )
         })?;
-    let decided = decide(GRAPH, &reading.lines)
+    let decided = decide(declared.root, GRAPH, &reading.lines)
         .map_err(|why| UsageError::raise(format!("board check: {why}")))?;
     if let Some(class) = decided.unknown(&[GRAPH_REPORT, GRAPH_GAP]) {
         return Err(UsageError::raise(format!(
@@ -1054,7 +1057,7 @@ fn graph(
         )?;
         return Ok(ExitCode::Internal);
     };
-    let decided = match decide(GRAPH, &reading.lines) {
+    let decided = match decide(declared.root, GRAPH, &reading.lines) {
         Ok(decided) => decided,
         Err(why) => {
             writeln!(err, "::error:: board check: {why}")?;
@@ -1641,6 +1644,33 @@ mod tests {
     use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    /// A SECOND DECISION COMPILES NOTHING (CLOUD-2904): the preset, frontier and
+    /// notes entry points included, is read back from the content-keyed cache.
+    /// Fails by: `decide` compiling the preset itself, bypassing the cache.
+    #[test]
+    fn a_second_decision_is_served_from_the_cache() {
+        let dir = crate::scratch::scratch("board-decide-cache");
+        crate::testing::contain_state(&dir.join("state"));
+        let root = dir.join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        super::decide(&root, super::GRAPH, &[]).unwrap();
+        let before = crate::policy::engines_constructed();
+        super::decide(&root, super::GRAPH, &[]).unwrap();
+        assert_eq!(
+            crate::policy::engines_constructed(),
+            before,
+            "a warm decision compiles nothing"
+        );
+        assert!(
+            crate::policy::execution_census()
+                .iter()
+                .any(|(id, how, _)| id == super::PRESET
+                    && *how == crate::policy::Execution::Bytecode { cached: true }),
+            "{:?}",
+            crate::policy::execution_census()
+        );
+    }
 
     /// `read_claims` asks only the key's emptiness because the span is this
     /// expression, and it never matches empty. Fails by: an edit that lets it.
