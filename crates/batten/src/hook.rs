@@ -25605,6 +25605,51 @@ deny contains "refused by themodule" if {
         );
     }
 
+    /// An event-keyed shape row matches a call raising its event and no other,
+    /// and a non-shape row keyed on the same event is not a shape match
+    /// (CLOUD-2904: the event block's kind test, which no gh row reached).
+    ///
+    /// Fails by: the kind test inverted, which drops the shape row and admits
+    /// the receipt row.
+    #[test]
+    fn an_event_keyed_shape_row_matches_only_its_event() {
+        let keyed = serde_json::from_value::<Rule>(serde_json::json!({
+            "id": "ready keyed", "kind": "shape", "severity": "deny",
+            "scope": "mediated_call", "on": "pull-request-ready",
+            "reason": "ready through the lander",
+        }))
+        .expect("an event-keyed shape row");
+        let receipt = serde_json::from_value::<Rule>(serde_json::json!({
+            "id": "ready receipt", "kind": "receipt", "severity": "deny",
+            "scope": "mediated_call", "on": "pull-request-ready",
+            "check": "verify", "reason": "verify first",
+        }))
+        .expect("an event-keyed receipt row");
+        let policy = ceiling_policy(vec![keyed, receipt]);
+        let matched: Vec<&str> = matching_shape_rows(&policy, &envelope("gh pr ready 7"))
+            .iter()
+            .map(|rule| rule.id.as_str())
+            .collect();
+        assert_eq!(matched, ["ready keyed"]);
+        assert!(matching_shape_rows(&policy, &envelope("gh pr view 7")).is_empty());
+    }
+
+    /// A `word` condition admits a line only when its argv carries the word.
+    ///
+    /// Fails by: the condition's test inverted, which matches the line without
+    /// the word and drops the one with it.
+    #[test]
+    fn a_word_condition_admits_only_a_line_carrying_the_word() {
+        let mut row = shape("echo secret", "echo", None);
+        row.word = Some(String::from("secret"));
+        let policy = ceiling_policy(vec![row]);
+        assert_eq!(
+            matching_shape_rows(&policy, &envelope("echo secret")).len(),
+            1
+        );
+        assert!(matching_shape_rows(&policy, &envelope("echo public")).is_empty());
+    }
+
     /// Fails by: Claude Code's session-owner variable unnamed or misnamed, or
     /// one claimed for a host never surveyed.
     #[test]
