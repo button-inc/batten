@@ -23615,60 +23615,65 @@ mod tests {
         );
     }
 
-    /// CLOUD-2927: a renamed `use` of a module goes on in that module, and a
-    /// chain of `use`s past the resolution depth is unknown, keyed on every
-    /// definition it sees rather than resolved to a guess.
+    /// CLOUD-2927: a renamed `use` of a module goes on in that module.
     ///
     /// Fails by: an alias read as a module of its own name (`alias::LIMIT`
     /// looked up in `a::alias`, which holds nothing, so an edit to
-    /// `a::inner::LIMIT` reuses a stale verdict); or a chain past the depth
-    /// resolved (a mutant missed at 82e566618: `depth - 1` in
-    /// [`Resolver::module_of`], so an edit to `z::S` leaves `deep` stale).
+    /// `a::inner::LIMIT` reuses a stale verdict).
     #[test]
-    fn a_renamed_module_goes_on_in_its_module_and_a_deep_chain_is_unknown() {
-        let (aliased, deep) = (case("f"), case("g"));
-        let cases: BTreeSet<Case> = [aliased.clone(), deep.clone()].into();
-        let executed = [(aliased.clone(), [0].into()), (deep.clone(), [1].into())].into();
-        let mut chain = String::from(
-            "mod m19 { pub mod inner { pub struct S; } pub use self::inner as next; }\n",
+    fn a_renamed_module_goes_on_in_its_module() {
+        let source = "mod a { pub mod inner { pub const LIMIT: u8 = 1; } }\n\
+                      mod b { pub const LIMIT: u8 = 2; }\n\
+                      mod c { use super::a::inner as alias; pub fn f() -> u8 { alias::LIMIT } }\n";
+        assert_eq!(
+            resolved_at(source, RESOLVE_DEPTH, "LIMIT", "alias"),
+            ["a::inner"],
+            "alias is a::inner, whose LIMIT f names, and not b's"
         );
-        chain.extend((0..19).rev().map(|hop| {
-            format!(
-                "mod m{hop} {{ pub use super::m{}::next as next; }}\n",
-                hop + 1
-            )
-        }));
-        let base = format!(
-            "mod a {{ pub mod inner {{ pub const LIMIT: u8 = 1; }} }}\n\
-             mod b {{ pub const LIMIT: u8 = 2; }}\n\
-             mod z {{ pub struct S; }}\n{chain}\
-             mod c {{ use super::a::inner as alias; pub fn f() -> u8 {{ alias::LIMIT }} \
-             pub fn g(s: super::m0::next::S) -> u8 {{ 0 }} }}\n"
+    }
+
+    /// CLOUD-2927: a chain of renamed `use`s of a module past the resolution
+    /// bound is unknown, keyed on every definition it sees rather than
+    /// resolved to a guess.
+    ///
+    /// THE BOUND'S SHAPE ON THE RESOLVER (CLOUD-2904): twenty hops through the
+    /// digest pipeline took 44 ms; at a bound of 2, the chain's own module
+    /// resolves to the one `S` at its end and one hop more sees every `S`.
+    ///
+    /// Fails by: a chain past the bound resolved (a mutant missed at
+    /// 82e566618: `depth - 1` in [`Resolver::module_of`], so an edit to `z::S`
+    /// leaves the case stale).
+    #[test]
+    fn a_deep_chain_of_renamed_modules_is_unknown() {
+        const BOUND: usize = 2;
+        let resolved = |hops: usize| {
+            let mut source = format!(
+                "mod z {{ pub struct S; }}\n\
+                 mod m{hops} {{ pub mod inner {{ pub struct S; }} pub use self::inner as next; }}\n"
+            );
+            for hop in (0..hops).rev() {
+                let _ = std::fmt::Write::write_fmt(
+                    &mut source,
+                    format_args!(
+                        "mod m{hop} {{ pub use super::m{}::next as next; }}\n",
+                        hop + 1
+                    ),
+                );
+            }
+            source += "mod c { pub fn g(s: super::m0::next::S) -> u8 { 0 } }\n";
+            let mut homes = resolved_at(&source, BOUND, "S", "m0::next");
+            homes.sort();
+            homes
+        };
+        assert_eq!(
+            resolved(BOUND - 2),
+            [format!("m{}::inner", BOUND - 2)],
+            "within the bound, the one S at the chain's end"
         );
-        let held = source_digests(&cases, &executed, &base);
-        let own = source_digests(
-            &cases,
-            &executed,
-            &base.replace("LIMIT: u8 = 1", "LIMIT: u8 = 3"),
-        );
-        assert_ne!(
-            own[&aliased], held[&aliased],
-            "alias is a::inner, whose LIMIT f names"
-        );
-        let other = source_digests(
-            &cases,
-            &executed,
-            &base.replace("LIMIT: u8 = 2", "LIMIT: u8 = 4"),
-        );
-        assert_eq!(other[&aliased], held[&aliased], "and not b's");
-        let unrelated = source_digests(
-            &cases,
-            &executed,
-            &base.replace("mod z { pub struct S; }", "mod z { pub struct S(u8); }"),
-        );
-        assert_ne!(
-            unrelated[&deep], held[&deep],
-            "twenty hops of `use` is past the depth: every S is keyed"
+        let past = resolved(BOUND - 1);
+        assert!(
+            past.contains(&String::from("z")),
+            "past the bound every S is keyed: {past:?}"
         );
     }
 
@@ -32177,66 +32182,7 @@ pub fn repo() -> u8 {{ scratch() }}
                 );
             }
             source += &format!("mod c {{ pub fn f() -> u8 {{ super::m{n}::x::LIMIT }} }}\n");
-            let rendered = render(&source, &[], &BTreeSet::new(), Some(0));
-            let mut items: std::collections::BTreeMap<String, BTreeSet<String>> =
-                std::collections::BTreeMap::new();
-            for (name, digest) in &rendered.items {
-                items
-                    .entry(name.clone())
-                    .or_default()
-                    .insert(digest.clone());
-            }
-            let mut mentions: std::collections::BTreeMap<String, BTreeSet<String>> =
-                std::collections::BTreeMap::new();
-            for (name, mentioned) in &rendered.mentions {
-                mentions
-                    .entry(name.clone())
-                    .or_default()
-                    .extend(mentioned.iter().cloned());
-            }
-            let definitions: Vec<&str> = items
-                .keys()
-                .chain(mentions.keys())
-                .map(String::as_str)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            let mut by_base: std::collections::HashMap<&str, Vec<usize>> =
-                std::collections::HashMap::new();
-            for (id, key) in definitions.iter().enumerate() {
-                by_base.entry(key_base(key)).or_default().push(id);
-            }
-            let (globs, crates, macros) =
-                (globs_of(&mentions), crates_of(&items), macros_of(&items));
-            let index = Resolver::new(
-                &by_base,
-                &definitions,
-                &items,
-                &mentions,
-                (&globs, &crates, &macros),
-            )
-            .with_bound(BOUND);
-            let tail = format!("m{n}::x");
-            let a_limit: Vec<&str> = definitions
-                .iter()
-                .copied()
-                .filter(|key| {
-                    key_base(key) == "LIMIT" && home_of(key).is_some_and(|(_, home)| home == "a")
-                })
-                .collect();
-            rendered
-                .names
-                .iter()
-                .flatten()
-                .filter(|mention| key_base(mention) == "LIMIT" && mention.ends_with(&tail))
-                .any(|mention| {
-                    let found: Vec<&str> = resolve(mention, &index)
-                        .0
-                        .into_iter()
-                        .map(|id| definitions[id])
-                        .collect();
-                    found == a_limit
-                })
+            resolved_at(&source, BOUND, "LIMIT", &format!("m{n}::x")) == ["a"]
         };
         assert!(
             names_a_limit(BOUND - 2),
@@ -32246,6 +32192,62 @@ pub fn repo() -> u8 {{ scratch() }}
             !names_a_limit(BOUND - 1),
             "three are past the bound, as 15 are at RESOLVE_DEPTH"
         );
+    }
+
+    /// The homes of what the probed function's mention of `base`, written
+    /// through a path ending `tail`, resolves to in `source`, on a resolver
+    /// built from the source's own items and mentions and unknown past
+    /// `bound` ([`Resolver::with_bound`]).
+    fn resolved_at(source: &str, bound: usize, base: &str, tail: &str) -> Vec<String> {
+        let rendered = render(source, &[], &BTreeSet::new(), Some(0));
+        let mut items: std::collections::BTreeMap<String, BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        for (name, digest) in &rendered.items {
+            items
+                .entry(name.clone())
+                .or_default()
+                .insert(digest.clone());
+        }
+        let mut mentions: std::collections::BTreeMap<String, BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        for (name, mentioned) in &rendered.mentions {
+            mentions
+                .entry(name.clone())
+                .or_default()
+                .extend(mentioned.iter().cloned());
+        }
+        let definitions: Vec<&str> = items
+            .keys()
+            .chain(mentions.keys())
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut by_base: std::collections::HashMap<&str, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (id, key) in definitions.iter().enumerate() {
+            by_base.entry(key_base(key)).or_default().push(id);
+        }
+        let (globs, crates, macros) = (globs_of(&mentions), crates_of(&items), macros_of(&items));
+        let index = Resolver::new(
+            &by_base,
+            &definitions,
+            &items,
+            &mentions,
+            (&globs, &crates, &macros),
+        )
+        .with_bound(bound);
+        let mention = rendered
+            .names
+            .iter()
+            .flatten()
+            .find(|mention| key_base(mention) == base && mention.ends_with(tail))
+            .unwrap_or_else(|| panic!("a mention of {base} through {tail}"));
+        resolve(mention, &index)
+            .0
+            .into_iter()
+            .filter_map(|id| home_of(definitions[id]).map(|(_, home)| home.to_owned()))
+            .collect()
     }
 
     /// A cycle of `use`s is followed to the bound and ends, naming no
