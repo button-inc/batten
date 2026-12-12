@@ -5428,10 +5428,20 @@ pub(crate) fn spawn_env() -> batten_base::lap_env::host::HostEnv {
 /// [`adjudicate_in`] as the [`Output`] a spawned `adjudicate` returns, so a
 /// case's assertions over status and stderr read unchanged.
 pub(crate) fn adjudicate_output(dir: &Path, flags: &[&str], payload: &str) -> Output {
+    #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
     let (code, out, err) = adjudicate_as(dir, flags, payload);
+    // A unix wait status carries the exit code in its second byte; a Windows
+    // one is the code itself.
+    let raw = code.unwrap_or(3);
+    #[cfg(unix)]
+    let raw = raw << 8;
+    #[cfg(windows)]
+    let raw = u32::try_from(raw).unwrap_or(3);
     Output {
-        status: std::process::ExitStatus::from_raw(code.unwrap_or(3) << 8),
+        status: std::process::ExitStatus::from_raw(raw),
         stdout: out.into_bytes(),
         stderr: err.into_bytes(),
     }
