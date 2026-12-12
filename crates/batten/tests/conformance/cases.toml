@@ -1095,3 +1095,27 @@ id = "P11"
 section = "Concurrency cases"
 given = "setup: each unit's receipt is pushed before the next unit ends; a lap is killed after unit `j`; fresh container"
 expect = "`ran = n − j` exactly"
+
+[[case]]
+id = "N1"
+section = "Receipted nextest against bare (CLOUD-2904)"
+given = "setup: a journaled nextest step, no receipt and no record anywhere; bare `cargo nextest run` on the same fixture"
+expect = "the lap runs every case bare runs, starting no case bare would not: `excess=0`; no case pays a wrapper process: `wrapped=0`"
+
+[[case]]
+id = "N2"
+section = "Receipted nextest against bare (CLOUD-2904)"
+given = "setup: a seeded base, every unit's input changed, the lap killed with the last case by name open; the same command again"
+expect = "every case the killed lap passed is filtered out, never started: the rerun starts exactly what bare filtered to the cases with no receipt starts, `excess=0`"
+
+[[case]]
+id = "N3"
+section = "Receipted nextest against bare (CLOUD-2904)"
+given = "setup: a seeded base, then a completed lap; the same command again with nothing changed"
+expect = "the whole run is skipped: `started=0`, `wrapped=0`, `ran=0`"
+
+[[case]]
+id = "N4"
+section = "Receipted nextest against bare (CLOUD-2904)"
+given = "setup: a seeded base; a second commit changes one unit's input file"
+expect = "only that unit runs: `ran=1`, `started=1`, `excess=0`; every other case is held, never started"

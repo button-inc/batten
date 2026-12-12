@@ -62,8 +62,11 @@ const ENGINE_COUNTERS: [&str; 10] = [
 ];
 
 /// The counters the harness measures itself.
-const HARNESS_COUNTERS: [&str; 7] = [
+const HARNESS_COUNTERS: [&str; 10] = [
     "ran",
+    "started",
+    "wrapped",
+    "excess",
     "compiles",
     "rpc",
     "bytes_read",
@@ -1024,8 +1027,8 @@ fn every_case_table_row_is_one_row_owed_for_what_it_asserts() {
     assert_eq!(ids.len(), cases.case.len(), "a case id is duplicated");
     assert_eq!(
         cases.case.len(),
-        148,
-        "the document's case tables hold 148 rows (B22 added, CLOUD-3123)"
+        152,
+        "the document's case tables hold 152 rows (N1-N4 added, CLOUD-2904)"
     );
     let invariants: Vec<&str> = cases.invariant.iter().map(|row| row.id.as_str()).collect();
     assert_eq!(
@@ -10551,6 +10554,10 @@ cases! {
     a6 => "A6", case_a6;
     a6b => "A6b", case_a6b;
     p8b => "P8b", case_p8b;
+    n1 => "N1", case_n1;
+    n2 => "N2", case_n2;
+    n3 => "N3", case_n3;
+    n4 => "N4", case_n4;
     p6 => "P6", case_p6;
     p1 => "P1", case_p1;
     p1b => "P1b", case_p1b;
@@ -11147,4 +11154,264 @@ fn a_pull_fetches_every_moved_slot_in_one_request() {
         advertised <= 3,
         "{advertised} advertisements: one per ref, never per slot"
     );
+}
+
+// --- the four promises against bare nextest (CLOUD-2904) -------------------
+
+/// The units each promise case's journaled step holds: enough that a wrapper
+/// per case or a started held case shows as a count, few enough to build cold.
+const PROMISE_UNITS: usize = 30;
+
+/// Entries under every directory named `name` below `dir`: a run state's
+/// tally of wrapper processes (`spawned`, `replayed`), cleared by each run.
+fn tally_under(dir: &Path, name: &str) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            if path.file_name().is_some_and(|file| file == name) {
+                std::fs::read_dir(&path).map_or(0, Iterator::count)
+            } else {
+                tally_under(&path, name)
+            }
+        })
+        .sum()
+}
+
+/// The wrapper processes the last run under `state` started: each case it
+/// ran (`spawned`) or answered from a pass (`replayed`).
+fn wrapped_under(state: &Path) -> usize {
+    tally_under(state, "spawned") + tally_under(state, "replayed")
+}
+
+/// The cases nextest started in the last journaled run under `state`: its
+/// `JUnit` report's testcases. A run that never started leaves none, as the
+/// report is removed before each measured lap.
+fn started_under(state: &Path) -> usize {
+    find_file(state, "junit.xml")
+        .and_then(|report| std::fs::read_to_string(report).ok())
+        .map_or(0, |xml| xml.matches("<testcase ").count())
+}
+
+/// Remove the journaled run's report under `state`, so a lap that never
+/// starts nextest reads `started=0` rather than the last run's.
+fn forget_report(state: &Path) {
+    if let Some(report) = find_file(state, "junit.xml") {
+        let _ = std::fs::remove_file(report);
+    }
+}
+
+/// Bare `cargo nextest run` over the fixture at `dir`, as the step runs it
+/// with no journal: how many cases it ran, by `ledger`.
+fn bare_ran(dir: &Path, ledger: &Path) -> usize {
+    let bare = ledger.with_extension("bare");
+    let status = std::process::Command::new("cargo")
+        .current_dir(dir)
+        .env("CONFORMANCE_LEDGER", &bare)
+        .env("CARGO_TARGET_DIR", dir.with_file_name("units-target"))
+        .args([
+            "nextest",
+            "run",
+            "--manifest-path",
+            "units/Cargo.toml",
+            "--no-tests=fail",
+        ])
+        .output()
+        .expect("run bare nextest");
+    assert!(status.status.success(), "{}", stderr(&status));
+    std::fs::read_to_string(bare).map_or(0, |text| text.lines().count())
+}
+
+/// A wired journaled fixture of [`PROMISE_UNITS`] units for `case`: its
+/// clone, ledger, host and state.
+fn promise_fixture(
+    case: &Case,
+) -> (
+    PathBuf,
+    PathBuf,
+    crate::common::state_host::Host,
+    PathBuf,
+    PathBuf,
+) {
+    use crate::common::state_host::https_host;
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let name = own(case, "");
+    let state_git = state_repo(&name);
+    let host = https_host(
+        &name,
+        vec![
+            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
+            (STATE_PATH, state_git.clone()),
+        ],
+    );
+    let dir = wired_clone(&name, &host);
+    let ledger = dir.with_file_name(format!("ledger-{}", case.id));
+    journaled_into(&dir, &ledger, PROMISE_UNITS);
+    let state = common::scratch(&format!("{name}-state")).join("state");
+    (dir, ledger, host, state, state_git)
+}
+
+/// One measured `land verify` over the promise fixture: `ran` from the
+/// ledger, `started` and `wrapped` from the run state, and `excess`, the
+/// cases started beyond `owed`, what bare nextest filtered to the cases with
+/// no receipt would start.
+fn promise_lap(
+    (dir, ledger, host, state): (&Path, &Path, &crate::common::state_host::Host, &Path),
+    id: &str,
+    owed: usize,
+    envs: &[(&str, &str)],
+) -> Outcome {
+    forget_report(state);
+    let from = ran(ledger, 0).len();
+    let mut vars = vec![(batten::mutate::resume::SEED_ENV, "1")];
+    vars.extend_from_slice(envs);
+    let out = lap_wired_env(dir, id, (host, state), &["land", "verify"], &vars);
+    let started = started_under(state);
+    let mut outcome = measured(&[]);
+    for (name, value) in [
+        ("ran", ran(ledger, from).len()),
+        ("started", started),
+        ("wrapped", wrapped_under(state)),
+        ("excess", started.saturating_sub(owed)),
+        ("owed", owed),
+    ] {
+        outcome.counters.insert(name.to_owned(), value.to_string());
+    }
+    if !out.status.success() {
+        outcome.broken.insert(String::from("lap"));
+        outcome
+            .counters
+            .insert(String::from("lap_stderr"), stderr(&out));
+    }
+    outcome
+}
+
+/// N1, promise 1: a fresh lap with zero receipts against bare nextest on the
+/// same fixture: it runs what bare runs and starts no wrapper.
+fn case_n1(case: &Case) -> Outcome {
+    let (dir, ledger, host, state, _) = promise_fixture(case);
+    let bare = bare_ran(&dir, &ledger);
+    let mut outcome = promise_lap((&dir, &ledger, &host, &state), &case.id, bare, &[]);
+    outcome
+        .counters
+        .insert(String::from("bare_ran"), bare.to_string());
+    if outcome.counters.get("ran") != Some(&bare.to_string()) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// N2, promise 2: a lap over a seeded base with every unit's file changed is
+/// killed with the last unit by name held open; the same container laps
+/// again. Every case the killed lap passed is held: never started, so the
+/// rerun starts what bare filtered to the unreceipted cases starts.
+#[cfg(target_os = "linux")]
+fn case_n2(case: &Case) -> Outcome {
+    use std::os::unix::process::CommandExt as _;
+    let (dir, ledger, host, state, _) = promise_fixture(case);
+    seeded_base(&dir, &case.id, (&host, &state));
+    for unit in 0..PROMISE_UNITS {
+        common::write(
+            &dir,
+            &format!("units/u/{unit}.txt"),
+            &format!("{unit} again\n"),
+        );
+    }
+    common::git_in(&dir, &["add", "-A"]);
+    common::git_in(&dir, &["commit", "-qm", "every unit's file"]);
+    // `u9` IS LAST BY NAME of `u0` … `u29`, run serially.
+    let last = "9";
+    let fifos = common::scratch(&format!("{}-fifos", own(case, "")));
+    let (report, go) = (fifos.join("report"), fifos.join("go"));
+    common::fifo(&report);
+    common::fifo(&go);
+    let (report_at, go_at) = (report.display().to_string(), go.display().to_string());
+    let record = fifos.join("lap.stderr");
+    let from = ran(&ledger, 0).len();
+    let mut command = lap_wired_command(
+        &dir,
+        &case.id,
+        (&host, &state),
+        &["land", "verify"],
+        &[
+            (batten::mutate::resume::SEED_ENV, "1"),
+            ("NEXTEST_TEST_THREADS", "1"),
+            ("CONFORMANCE_HOLD_UNIT", last),
+            ("CONFORMANCE_REPORT", &report_at),
+            ("CONFORMANCE_GO", &go_at),
+        ],
+    );
+    command
+        .process_group(0)
+        .stderr(std::fs::File::create(&record).expect("create the lap record"));
+    let pid = held_or_ended(command.spawn().expect("start the lap"), &report, &record);
+    kill_group(pid);
+    let passed = ran(&ledger, from).len();
+    let owed = PROMISE_UNITS - passed;
+    let mut outcome = promise_lap((&dir, &ledger, &host, &state), &case.id, owed, &[]);
+    outcome
+        .counters
+        .insert(String::from("killed_passed"), passed.to_string());
+    if outcome.counters.get("ran") != Some(&owed.to_string()) {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// [`case_n2`] off its platform: its subject is a killed unix process group.
+#[cfg(not(target_os = "linux"))]
+fn case_n2(_: &Case) -> Outcome {
+    unreachable!("case_n2 holds a linux process boundary")
+}
+
+/// N3, promise 3: a completed lap rerun with nothing changed skips the whole
+/// run: no case started, no wrapper.
+#[cfg(target_os = "linux")]
+fn case_n3(case: &Case) -> Outcome {
+    let (dir, ledger, host, state, _) = promise_fixture(case);
+    seeded_base(&dir, &case.id, (&host, &state));
+    let first = promise_lap((&dir, &ledger, &host, &state), &case.id, 0, &[]);
+    let mut outcome = promise_lap((&dir, &ledger, &host, &state), &case.id, 0, &[]);
+    outcome.counters.insert(
+        String::from("first_started"),
+        first.counters.get("started").cloned().unwrap_or_default(),
+    );
+    outcome
+}
+
+/// N4, promise 4: a second commit changing one unit's file reruns that unit
+/// alone: every case that cannot have changed is held, never started.
+#[cfg(target_os = "linux")]
+fn case_n4(case: &Case) -> Outcome {
+    let (dir, ledger, host, state, _) = promise_fixture(case);
+    seeded_base(&dir, &case.id, (&host, &state));
+    commit_file(&dir, "units/u/0.txt", "changed\n");
+    let mut outcome = promise_lap((&dir, &ledger, &host, &state), &case.id, 1, &[]);
+    let units = ran(
+        &ledger,
+        ran(&ledger, 0).len() - outcome.counters["ran"].parse::<usize>().unwrap_or(0),
+    );
+    outcome
+        .counters
+        .insert(String::from("units"), units.join(","));
+    if units != ["u0"] {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// [`case_n3`] off linux, where its seeded base is not built.
+#[cfg(not(target_os = "linux"))]
+fn case_n3(_: &Case) -> Outcome {
+    unreachable!("case_n3 needs a seeded base, built on linux")
+}
+
+/// [`case_n4`] off linux, where its seeded base is not built.
+#[cfg(not(target_os = "linux"))]
+fn case_n4(_: &Case) -> Outcome {
+    unreachable!("case_n4 needs a seeded base, built on linux")
 }
