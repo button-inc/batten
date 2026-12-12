@@ -660,7 +660,8 @@ fn an_owned_child_leads_its_own_group_and_carries_the_marker() {
     // The two halves of grouping, asserted together because either alone is a
     // regression: a group with no marker means a nested mise groups again and
     // Batten's killpg reaches mise rather than the leaves.
-    let dir = repo("pgroup-topology", true);
+    // LEAN (CLOUD-2904): in process, ownership forced, so only a root.
+    let dir = Fixture::lean("pgroup-topology").build();
     let (child, note) = reporting_child(&dir);
     let (code, _, _) = batten::exec::run_owned_received(
         &dir,
@@ -932,7 +933,8 @@ fn a_surviving_grandchild_cannot_hang_exec() {
 /// the drain's notices come back as data rather than off the binary's stderr.
 #[test]
 fn an_owned_tree_ends_with_its_child_on_a_clean_exit() {
-    let dir = repo("pgroup-clean-exit", true);
+    // LEAN (CLOUD-2904): in process, ownership forced, so only a root.
+    let dir = Fixture::lean("pgroup-clean-exit").build();
     // The grandchild blocks on the case's leash, not a clock, and holds the
     // tree's FIFO, whose EOF is the event this case waits on (CLOUD-2789).
     let note = Note::at(dir.join("holder.pid"));
@@ -1124,7 +1126,9 @@ fn the_tree_dies_whole_on(name: &str, nested: bool) {
         "pgroup-tree-{name}-{}",
         if nested { "nested" } else { "flat" }
     );
-    let dir = Fixture::new(&case)
+    // LEAN (CLOUD-2904): the forwarder runs in this process and needs only a
+    // repository root, so no template copy; the config is the nested layer's.
+    let dir = Fixture::lean(&case)
         .config("version = 1\n\n[exec]\nmanage_process_group = true\n")
         .build();
     let leash = leash(&dir);
