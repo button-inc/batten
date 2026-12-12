@@ -15938,9 +15938,11 @@ pub fn dependency_index(
 /// `source`, the tree's file `file`, rendered for selection with no mutant and
 /// probed from `probe_from` ([`dependency_index`]).
 ///
-/// ONCE PER FILE PER PROCESS (CLOUD-2904): the rendering is a function of the
-/// file's name, its bytes and where its probes start, so a census over a tree
-/// one edit apart renders the edited file alone again.
+/// ONCE PER FILE PER PROCESS, AND ONCE PER MACHINE (CLOUD-2904): the
+/// rendering is a function of the file's name, its bytes and where its probes
+/// start, so a census over a tree one edit apart renders the edited file
+/// alone again, and a process that never rendered it reads the shared store
+/// ([`Derived::shared`]).
 fn selection_render(
     file: &str,
     source: &str,
@@ -15955,12 +15957,25 @@ fn selection_render(
     if let Some(held) = memo.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return held;
     }
-    let rendered = std::sync::Arc::new(render_in(
-        source,
-        &[],
-        none,
-        probe_from,
-        &FileScope::unscoped().at(file),
+    // ONCE PER MACHINE, ACROSS PROCESSES (CLOUD-2904): a rendering is a
+    // function of this module's code and its key alone, so the shared store
+    // answers a process that never rendered the file.
+    static SHARED: std::sync::OnceLock<Option<Derived>> = std::sync::OnceLock::new();
+    let mut bytes = format!("{file}\x1f{probe_from:?}\x1f").into_bytes();
+    bytes.extend_from_slice(source.as_bytes());
+    let rendered = std::sync::Arc::new(derived(
+        SHARED.get_or_init(|| Derived::shared("selection")).as_ref(),
+        "select",
+        &bytes,
+        || {
+            render_in(
+                source,
+                &[],
+                none,
+                probe_from,
+                &FileScope::unscoped().at(file),
+            )
+        },
     ));
     if let Ok(mut held) = memo.lock() {
         held.insert(key, std::sync::Arc::clone(&rendered));
