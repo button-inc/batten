@@ -8452,7 +8452,6 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
         .iter()
         .map(|spec| (spec.clone(), IndexFact::default()))
         .collect();
-    let mut tracked: BTreeSet<String> = BTreeSet::new();
     let mut refreshed = Vec::new();
     // ONLY LITERAL PATHS DECLARED, ONLY THEIR ENTRIES VISITED (CLOUD-2904): a
     // declaration naming files reads each file's entries by a binary search,
@@ -8476,16 +8475,17 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
         let Ok(path) = std::str::from_utf8(entry.path(&index)) else {
             continue;
         };
-        tracked.insert(path.to_owned());
+        // Nothing selected it, so nothing is hashed or held: the declaration
+        // bounds the content reads, and only the index listing itself is
+        // whole-tree (CLOUD-2904: an unselected entry allocated nothing,
+        // where every one of ~5k paths had been copied and collected).
+        if !declared.iter().any(|spec| pathspec_matches(spec, path)) {
+            continue;
+        }
         let selecting: Vec<&String> = declared
             .iter()
             .filter(|spec| pathspec_matches(spec, path))
             .collect();
-        // Nothing selected it, so nothing is hashed: the declaration bounds the
-        // content reads, and only the index listing itself is whole-tree.
-        if selecting.is_empty() {
-            continue;
-        }
         let row = IndexEntry {
             path: path.to_owned(),
             mode: format!("{:06o}", entry.mode.bits()),
@@ -8523,7 +8523,10 @@ pub fn index_facts(dir: &Path, declared: &[String]) -> Result<BTreeMap<String, I
     for path in candidates {
         // `.git` in a LINKED worktree is a regular file, and it is never tree
         // content — `working_tree_changes` measured the same false entry.
-        if path == ".git" || tracked.contains(&path) {
+        // TRACKED IS THE INDEX'S OWN ANSWER, by its sorted lookup over every
+        // stage (a conflict has no stage 0): a set of every entry's path was
+        // built on each read to ask it.
+        if path == ".git" || index.entry_range(path.as_bytes().into()).is_some() {
             continue;
         }
         for spec in declared {
