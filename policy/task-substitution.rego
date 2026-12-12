@@ -309,6 +309,6 @@ test_a_mediated_call_is_not_a_substitution_for_its_own_task if {
 	}
 }
 
-#MUTANT-SUITE crates/batten/tests/it/task_receipt.rs
+#MUTANT-SUITE policy:policy/task-substitution.rego
 #MUTANT-OWNER CLOUD-845|the tier this module names drives `input.facts.tasks` and never installs the module, so no case in it can turn red under a mutation of the predicate
-#MUTANT substitution-unread|s@^\tsome task in substituted$@\tsome task in []@|a_bare_tool_call_is_refused
+#MUTANT substitution-unread|s@^\tsome task in substituted$@\tsome task in []@|test_a_bare_tool_call_is_refused

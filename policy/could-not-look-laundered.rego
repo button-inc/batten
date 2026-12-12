@@ -71,10 +71,10 @@
 # `mcp-allow-check.sh:226-231` both keep the status and branch on it — so this
 # names an idiom the repository has, rather than inventing one.
 #
-#MUTANT-SUITE crates/batten/tests/it/could_not_look_laundered.rs
-#MUTANT swallowed-resolver-unread|s@^\tregex.match(data.batten.patterns\["swallowed-resolver-call"\], line)$@\tfalse@|an_added_swallowing_call_is_refused
-#MUTANT laundered-delta-unbounded|s@^\tsome line in added_lines(path)$@\tsome line in input.tree.lines[path]@|an_existing_swallowing_call_is_grandfathered
-#MUTANT probe-exclusion-dropped|s@^\tnot regex.match(data.batten.patterns\["resolver-existence-probe"\], line)$@\ttrue@|an_existence_probe_is_not_refused
+#MUTANT-SUITE policy:policy/could-not-look-laundered.rego
+#MUTANT swallowed-resolver-unread|s@^\tregex.match(data.batten.patterns\["swallowed-resolver-call"\], line)$@\tfalse@|test_an_added_swallowing_call_is_refused
+#MUTANT laundered-delta-unbounded|s@^\tsome line in added_lines(path)$@\tsome line in input.tree.lines[path]@|test_an_existing_swallowing_call_is_grandfathered
+#MUTANT probe-exclusion-dropped|s@^\tnot regex.match(data.batten.patterns\["resolver-existence-probe"\], line)$@\ttrue@|test_an_existence_probe_is_not_refused
 
 # METADATA
 # description: |

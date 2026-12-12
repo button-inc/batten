@@ -43,7 +43,7 @@
 # every test here is a string builtin over a trimmed line, which is the spelling
 # `ci-cache-declared.rego` already uses for the same reason.
 #
-#MUTANT-SUITE crates/batten/tests/it/cfg_gated_test.rs
+#MUTANT-SUITE policy:policy/cfg-gated-test.rego
 # `[12]` RATHER THAN `1`, AND THE FIRST SPELLING SURVIVED. Naming only
 # `start + 1` neuters the two-hop body and the three-hop body's FIRST conjunct;
 # its second, `attribute_or_doc(lines[start + 2])`, still reads the blank line in
@@ -52,10 +52,10 @@
 # cannot observe the change is a defect in the DECLARATION — `test-targets.rego`
 # records the same lesson for `extension-may-widen` — so the expression has to
 # reach every conjunct of the predicate it claims to neuter.
-#MUTANT block-may-span-code|s@^\tattribute_or_doc(lines\[start + [12]\])$@\ttrue@|a_cfg_far_from_the_test_with_code_between_is_not_a_gated_test
-#MUTANT reach-may-be-empty|s@^reach := \[1, 2, 3\]$@reach := []@|a_branch_that_adds_a_platform_gated_test_is_refused
-#MUTANT direction-may-invert|s@\tafter > base@\tafter < base@|a_branch_that_adds_a_platform_gated_test_is_refused
-#MUTANT base-may-read-as-empty|s@\tbase = gated_tests(base_lines_of(path))@\tbase = 0@|a_pre_existing_platform_gated_test_survives_an_edit
+#MUTANT block-may-span-code|s@^\tattribute_or_doc(lines\[start + [12]\])$@\ttrue@|test_a_cfg_far_from_the_test_with_code_between_is_not_a_gated_test
+#MUTANT reach-may-be-empty|s@^reach := \[1, 2, 3\]$@reach := []@|test_a_branch_that_adds_a_platform_gated_test_is_refused
+#MUTANT direction-may-invert|s@\tafter > base@\tafter < base@|test_a_branch_that_adds_a_platform_gated_test_is_refused
+#MUTANT base-may-read-as-empty|s@\tbase = gated_tests(base_lines_of(path))@\tbase = 0@|test_a_pre_existing_platform_gated_test_survives_an_edit
 package batten
 
 import rego.v1

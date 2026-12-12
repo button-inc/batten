@@ -324,7 +324,7 @@ test_the_permission_named_in_a_comment_does_not_satisfy_it if {
 	v.verdict == "lane grant missing"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/publish_credential.rs
-#MUTANT registry-token-passes|s@^\tsome hit in workflow_line$@\tfalse@|a_registry_token_in_any_workflow_is_refused
-#MUTANT absent-publish-key-read-as-false|s@^\tcount(declared_publish) == 0$@\tfalse@|an_absent_publish_key_reads_as_publishing
-#MUTANT publishing-without-oidc-passes|s@^\tnot carries_oidc$@\tfalse@|publishing_on_without_oidc_is_refused
+#MUTANT-SUITE policy:policy/publish-credential.rego
+#MUTANT registry-token-passes|s@^\tsome hit in workflow_line$@\tfalse@|test_a_registry_token_in_any_workflow_is_refused
+#MUTANT absent-publish-key-read-as-false|s@^\tcount(declared_publish) == 0$@\tfalse@|test_an_absent_publish_key_reads_as_publishing
+#MUTANT publishing-without-oidc-passes|s@^\tnot carries_oidc$@\tfalse@|test_publishing_on_without_oidc_is_refused

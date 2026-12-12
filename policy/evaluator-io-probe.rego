@@ -31,9 +31,9 @@
 # output. That log carries module bodies and paths, and the record never holds a
 # byte of it.
 #
-#MUTANT-SUITE crates/batten/tests/it/evaluator_io_probe.rs
-#MUTANT io-probe-not-inverted|s@^\t"probe passed" in lines$@\tfalse@|a_probe_build_in_which_the_test_passes_is_the_finding_not_a_pass
-#MUTANT io-probe-trusts-the-exit-code|s@^\t"probe unread" in lines$@\tfalse@|a_probe_build_that_failed_to_compile_is_could_not_look_not_the_pass
+#MUTANT-SUITE policy:policy/evaluator-io-probe.rego
+#MUTANT io-probe-not-inverted|s@^\t"probe passed" in lines$@\tfalse@|test_a_probe_build_in_which_the_test_passes_is_the_finding_not_a_pass
+#MUTANT io-probe-trusts-the-exit-code|s@^\t"probe unread" in lines$@\tfalse@|test_a_probe_build_that_failed_to_compile_is_could_not_look_not_the_pass
 
 # METADATA
 # description: |

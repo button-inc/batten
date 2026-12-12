@@ -1,8 +1,8 @@
-#MUTANT-SUITE crates/batten/tests/it/spawn_ceilings.rs
-#MUTANT isolation-unread|s@^\tinput.call.arguments.isolation == "worktree"$@\tfalse@|a_worktree_spawn_is_refused
-#MUTANT tool-unread|s@^\tinput.call.tool == "EnterWorktree"$@\tfalse@|the_worktree_tool_is_refused
-#MUTANT host-unread|s@^\tinput.call.host == "disposable"$@\ttrue@|a_worktree_on_a_machine_is_allowed
-#MUTANT add-unread|s@^\tprogram.arguments\[at + 1\] == "add"$@\tfalse@|a_shell_worktree_add_is_refused
+#MUTANT-SUITE policy:policy/agent-spawn.rego
+#MUTANT isolation-unread|s@^\tinput.call.arguments.isolation == "worktree"$@\tfalse@|test_a_worktree_spawn_is_refused
+#MUTANT tool-unread|s@^\tinput.call.tool == "EnterWorktree"$@\tfalse@|test_the_worktree_tool_is_refused
+#MUTANT host-unread|s@^\tinput.call.host == "disposable"$@\ttrue@|test_a_worktree_on_a_machine_is_allowed
+#MUTANT add-unread|s@^\tprogram.arguments\[at + 1\] == "add"$@\tfalse@|test_a_shell_worktree_add_is_refused
 # No worktrees in a disposable container; worktrees on a developer's machine
 # (CLOUD-1717, narrowed by CLOUD-2026, made host-aware by CLOUD-2709).
 #

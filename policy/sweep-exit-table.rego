@@ -39,13 +39,13 @@
 # top-level binding of `input.tree.documents["mise.toml"]` silences the module,
 # because this manifest declares a task named `deny`.
 #
-#MUTANT-SUITE crates/batten/tests/it/sweep_exit_table.rs
-#MUTANT engine-one-admitted|s@^\trefuses_exit(row, 1)$@\tfalse@|an_engine_task_naming_both_exits_is_refused
-#MUTANT engine-two-unrequired|s@^\tnot refuses_exit(row, 2)$@\tfalse@|an_engine_verb_whose_refusal_is_unclassified_is_refused
-#MUTANT corpus-two-admitted|s@^\trefuses_exit(row, 2)$@\tfalse@|a_shell_task_naming_both_exits_is_refused
-#MUTANT corpus-one-unrequired|s@^\tnot refuses_exit(row, 1)$@\tfalse@|a_shell_task_whose_refusal_is_unclassified_is_refused
-#MUTANT task-body-unread|s@^\tbody = input.tree.documents\["mise.toml"\].tasks\[task\]$@\tbody = {}@|an_engine_task_read_through_the_corpus_table_is_refused
-#MUTANT corpus-arm-unread|s@^\tnot regex.match(data.batten.patterns\["engine-invocation"\], line)$@\tfalse@|a_task_mixing_shell_and_engine_lines_is_the_corpus_table
+#MUTANT-SUITE policy:policy/sweep-exit-table.rego
+#MUTANT engine-one-admitted|s@^\trefuses_exit(row, 1)$@\tfalse@|test_an_engine_task_naming_both_exits_is_refused
+#MUTANT engine-two-unrequired|s@^\tnot refuses_exit(row, 2)$@\tfalse@|test_an_engine_verb_whose_refusal_is_unclassified_is_refused
+#MUTANT corpus-two-admitted|s@^\trefuses_exit(row, 2)$@\tfalse@|test_a_shell_task_naming_both_exits_is_refused
+#MUTANT corpus-one-unrequired|s@^\tnot refuses_exit(row, 1)$@\tfalse@|test_a_shell_task_whose_refusal_is_unclassified_is_refused
+#MUTANT task-body-unread|s@^\tbody = input.tree.documents\["mise.toml"\].tasks\[task\]$@\tbody = {}@|test_an_engine_task_read_through_the_corpus_table_is_refused
+#MUTANT corpus-arm-unread|s@^\tnot regex.match(data.batten.patterns\["engine-invocation"\], line)$@\tfalse@|test_a_task_mixing_shell_and_engine_lines_is_the_corpus_table
 
 # METADATA
 # description: |

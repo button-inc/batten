@@ -1,8 +1,8 @@
-#MUTANT-SUITE crates/batten/tests/it/hook_skip_local.rs
-#MUTANT skip-assignment-unread|s@^\tsome word in segment.words$@\tsome word in []@|a_local_step_skip_is_refused
-#MUTANT skip-pattern-unread|s@^\tregex.match(data.batten.patterns\["hook-step-skip-assignment"\], word)$@\tfalse@|the_retired_carve_is_refused_like_any_other
-#MUTANT plumbing-commit-unread|s@^plumbing_commit(words) if git_subcommand(words) == "commit-tree"$@plumbing_commit(words) if false@|a_plumbing_commit_is_refused
-#MUTANT branch-ref-unread|s@^\tgit_subcommand(words) == "update-ref"$@\tfalse@|a_branch_ref_written_by_hand_is_refused
+#MUTANT-SUITE policy:policy/hook-skip-local.rego
+#MUTANT skip-assignment-unread|s@^\tsome word in segment.words$@\tsome word in []@|test_a_local_step_skip_is_refused
+#MUTANT skip-pattern-unread|s@^\tregex.match(data.batten.patterns\["hook-step-skip-assignment"\], word)$@\tfalse@|test_the_retired_carve_is_refused_like_any_other
+#MUTANT plumbing-commit-unread|s@^plumbing_commit(words) if git_subcommand(words) == "commit-tree"$@plumbing_commit(words) if false@|test_a_plumbing_commit_is_refused
+#MUTANT branch-ref-unread|s@^\tgit_subcommand(words) == "update-ref"$@\tfalse@|test_a_branch_ref_written_by_hand_is_refused
 # Switching a gate off for a local commit is a decision, not a flag (CLOUD-1340).
 #
 # MEASURED ON THE BRANCH THAT FILED IT, and the incident is the whole reason this

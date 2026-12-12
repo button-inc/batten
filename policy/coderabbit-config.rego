@@ -341,7 +341,7 @@ test_a_commented_key_does_not_answer_for_the_real_one if {
 	v.verdict == "config carry empty"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/coderabbit_config.rs
-#MUTANT flipped-key-passes|s@^\tkey_at(name).value != "true"$@\tfalse@|the_changes_workflow_flipped_off_is_refused
-#MUTANT absent-key-passes|s@^\tnot key_at(name)$@\tfalse@|an_absent_required_key_is_refused
-#MUTANT empty-file-is-a-pass|s@^\tnot any_key_declared$@\tfalse@|a_comment_only_file_is_a_failure_not_a_vacuous_pass
+#MUTANT-SUITE policy:policy/coderabbit-config.rego
+#MUTANT flipped-key-passes|s@^\tkey_at(name).value != "true"$@\tfalse@|test_the_changes_workflow_flipped_off_is_refused
+#MUTANT absent-key-passes|s@^\tnot key_at(name)$@\tfalse@|test_an_absent_required_key_is_refused
+#MUTANT empty-file-is-a-pass|s@^\tnot any_key_declared$@\tfalse@|test_a_comment_only_file_is_a_failure_not_a_vacuous_pass

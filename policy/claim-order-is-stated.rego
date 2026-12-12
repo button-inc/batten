@@ -33,9 +33,9 @@
 # the reason lives in the rules file that loads at the trigger — which means BOTH
 # arms are needed, since either half alone is a reader who learns only half the
 # trap.
-#MUTANT-SUITE crates/batten/tests/it/claim_order.rs
-#MUTANT order-may-go-unstated|s@^	not index_states_the_order$@	false@|an_index_that_does_not_state_the_order_is_refused
-#MUTANT reason-may-go-unwritten|s@^	not rules_carry_both_directions$@	false@|a_rules_file_missing_a_failure_direction_is_refused
+#MUTANT-SUITE policy:policy/claim-order-is-stated.rego
+#MUTANT order-may-go-unstated|s@^	not index_states_the_order$@	false@|test_an_index_that_does_not_state_the_order_is_refused
+#MUTANT reason-may-go-unwritten|s@^	not rules_carry_both_directions$@	false@|test_a_rules_file_missing_a_failure_direction_is_refused
 
 # METADATA
 # description: |

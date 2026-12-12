@@ -23,9 +23,9 @@
 # rather than widening it, and says so rather than letting a reader infer a
 # stricter gate than there is.
 #
-#MUTANT docs-tree-admitted|s@^\tcount(docs.entries) > 0$@\tfalse@|a_tracked_docs_file_is_refused
+#MUTANT docs-tree-admitted|s@^\tcount(docs.entries) > 0$@\tfalse@|test_a_tracked_docs_file_is_refused
 #
-#MUTANT-SUITE crates/batten/tests/it/tracked_absent.rs
+#MUTANT-SUITE policy:policy/docs-tree-absent.rego
 
 # METADATA
 # description: |

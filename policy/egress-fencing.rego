@@ -53,14 +53,14 @@
 # every release head over a fence nothing provisions. The `[env]` half stays: it
 # is what applies wherever a real token exists.
 #
-#MUTANT dropped-fence-passes|s@not env\[key\]@false@|a_deleted_fence_is_refused
-#MUTANT narrowed-fence-passes|s@not regex.match(data.batten.patterns\["egress-resolver-host"\], value)@false@|a_fence_that_no_longer_names_the_resolver_host_is_refused
+#MUTANT dropped-fence-passes|s@not env\[key\]@false@|test_a_deleted_fence_is_refused
+#MUTANT narrowed-fence-passes|s@not regex.match(data.batten.patterns\["egress-resolver-host"\], value)@false@|test_a_fence_that_no_longer_names_the_resolver_host_is_refused
 # NO `#MUTANT` ROW FOR THE COULD-NOT-LOOK CLAUSE, for the reason
 # `mise-pin-agreement.rego` measured and records: a declared mutation over a
 # clause the engine cannot make fire is reported as a survivor and the runner is
 # right to report it. The clause stays because it is correct.
 #
-#MUTANT-SUITE crates/batten/tests/it/egress_fencing.rs
+#MUTANT-SUITE policy:policy/egress-fencing.rego
 
 # METADATA
 # description: |

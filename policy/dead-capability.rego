@@ -49,11 +49,11 @@
 # a `[[pattern]]` row is a static string. Every test here is a string builtin,
 # the spelling `cfg-gated-test.rego` uses for the same reason.
 #
-#MUTANT-SUITE crates/batten/tests/it/dead_capability.rs
-#MUTANT declaration-arm-dropped|s@^\tnot declared_unreached(verb)$@\ttrue@|a_branch_that_adds_a_verb_with_a_declaration_is_clean
-#MUTANT ratchet-may-read-untouched|s@^\tSURFACE in touched$@\ttrue@|a_pre_existing_unreached_verb_survives_an_unrelated_edit
-#MUTANT base-may-read-as-empty|s@\tnot base_verbs\[verb\]$@\ttrue@|a_pre_existing_unreached_verb_survives_an_edit_to_the_surface
-#MUTANT reach-may-read-as-absent|s@^\tnot reached(verb)$@\ttrue@|a_branch_that_adds_a_wired_verb_is_clean
+#MUTANT-SUITE policy:policy/dead-capability.rego
+#MUTANT declaration-arm-dropped|s@^\tnot declared_unreached(verb)$@\ttrue@|test_a_branch_that_adds_a_verb_with_a_declaration_is_clean
+#MUTANT ratchet-may-read-untouched|s@^\tSURFACE in touched$@\ttrue@|test_a_pre_existing_unreached_verb_survives_an_unrelated_edit
+#MUTANT base-may-read-as-empty|s@\tnot base_verbs\[verb\]$@\ttrue@|test_a_pre_existing_unreached_verb_survives_an_edit_to_the_surface
+#MUTANT reach-may-read-as-absent|s@^\tnot reached(verb)$@\ttrue@|test_a_branch_that_adds_a_wired_verb_is_clean
 # METADATA
 # description: |
 #   The schema binding, which `every-package-binds-input` refuses a package for
