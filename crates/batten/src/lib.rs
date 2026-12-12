@@ -59,6 +59,9 @@ pub use batten_base::ci;
 pub mod ci_signal;
 pub mod ci_step;
 pub mod claim;
+// `claim check`'s cases, in process through `ClaimSite` (CLOUD-2697).
+#[cfg(test)]
+mod claim_cases;
 pub mod cli;
 pub use batten_base::clock;
 pub use batten_base::codemod;
@@ -10100,7 +10103,7 @@ fn with_own_pr(
         request.branch_keys = claim::keys_named(&messages, keys());
     }
     if asks_forge(&request, issues, ready)
-        && let Some(branch) = site.branch()
+        && let Some(branch) = site.branch().ok().flatten()
         && let (fast_forward::Lookup::Found(number), body) = site.pull_request(&branch)
     {
         request.own_pr = Some(number);
@@ -10167,38 +10170,78 @@ fn run_claim_check(
         overrides,
         authority,
     } = *ask;
-    let receipts = crate::git::store_git_dir(repo)
-        .ok()
-        .map(|dir| dir.join(RECEIPT_DIR));
-    if adopt {
-        let from = adopt_from;
-        // No payload is read: adoption re-keys a claim that was already checked
-        // when it was minted, and asking for stdin here would invite a caller to
-        // re-assert a verdict this verb is not re-taking.
-        return run_claim_adopt(repo, receipts.as_deref(), from, mode, out);
-    }
-
-    let issues = claim_payloads(repo, issue)?;
     let site = Checkout {
         repo,
         authority,
         overrides,
     };
+    claim_check_on(
+        &site,
+        grammar,
+        columns,
+        request,
+        ClaimMode {
+            adopt,
+            adopt_from,
+            json,
+        },
+        &|| claim_payloads(repo, issue),
+        mode,
+        out,
+        err,
+    )
+}
+
+/// How a `claim check` invocation asked to be answered.
+#[derive(Clone, Copy)]
+struct ClaimMode<'a> {
+    adopt: bool,
+    adopt_from: Option<&'a str>,
+    json: bool,
+}
+
+/// `claim check` over a [`ClaimSite`]: adopt a stranded receipt, or judge the
+/// payloads `payloads` reads. The binary and the in-process cases both run this.
+#[allow(clippy::too_many_arguments)]
+fn claim_check_on(
+    site: &dyn ClaimSite,
+    grammar: &ready::Grammar,
+    columns: &board::Columns,
+    request: &claim::Request,
+    how: ClaimMode<'_>,
+    payloads: &dyn Fn() -> Result<Vec<claim::Issue>>,
+    mode: Mode,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    if how.adopt {
+        // No payload is read: adoption re-keys a claim that was already checked
+        // when it was minted, and asking for stdin here would invite a caller to
+        // re-assert a verdict this verb is not re-taking.
+        return run_claim_adopt(site, how.adopt_from, mode, out);
+    }
+    let issues = payloads()?;
     claim_check_judged(
-        &site, grammar, columns, &issues, request, json, mode, out, err,
+        site, grammar, columns, &issues, request, how.json, mode, out, err,
     )
 }
 
 /// What `claim check` reads from where it runs, behind one seam (CLOUD-2697).
 ///
-/// The verb's decision is a function of these five facts and the payload; the
-/// seam lets a case hand them in, in process, rather than build a repository and
+/// The verb's decision is a function of these facts and the payload; the seam
+/// lets a case hand them in, in process, rather than build a repository and
 /// spawn the binary to state them.
 trait ClaimSite {
     /// The branch's own commit messages since the trunk.
     fn branch_log(&self) -> Option<String>;
-    /// The checked-out branch.
-    fn branch(&self) -> Option<String>;
+    /// The checked-out branch: `None` on a detached HEAD.
+    ///
+    /// # Errors
+    ///
+    /// The repository could not be read.
+    fn branch(&self) -> Result<Option<String>>;
+    /// Whether `refs/heads/<name>` exists.
+    fn branch_exists(&self, name: &str) -> bool;
     /// This branch's open pull request and its body.
     fn pull_request(&self, branch: &str) -> (fast_forward::Lookup, Option<String>);
     /// The receipt store.
@@ -10220,8 +10263,14 @@ impl ClaimSite for Checkout<'_> {
     fn branch_log(&self) -> Option<String> {
         git::log_messages(self.repo, "origin/main").ok().flatten()
     }
-    fn branch(&self) -> Option<String> {
-        git::current_branch(self.repo).ok().flatten()
+    fn branch(&self) -> Result<Option<String>> {
+        git::current_branch(self.repo)
+    }
+    fn branch_exists(&self, name: &str) -> bool {
+        git::resolve_ref(self.repo, &format!("refs/heads/{name}"))
+            .ok()
+            .flatten()
+            .is_some()
     }
     fn pull_request(&self, branch: &str) -> (fast_forward::Lookup, Option<String>) {
         fast_forward::look_up_pull_request_with_body(&repo_or_placeholder(self.repo), branch)
@@ -10296,7 +10345,7 @@ fn claim_check_judged(
     // rather than a record of an attempt. Outside a checkout the verdict still
     // stands and only the side effect is skipped: a caller inspecting the board
     // from anywhere still deserves the answer.
-    if let (Some(receipts), Some(branch)) = (receipts.as_deref(), site.branch()) {
+    if let (Some(receipts), Some(branch)) = (receipts.as_deref(), site.branch().ok().flatten()) {
         let base = site.base()?;
         claim::mint(
             receipts,
@@ -10455,31 +10504,25 @@ fn run_claim_carry(
 
 /// Re-key a stranded claim receipt onto this branch.
 fn run_claim_adopt(
-    repo: &Path,
-    receipts: Option<&Path>,
+    site: &dyn ClaimSite,
     from: Option<&str>,
     mode: Mode,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let Some(receipts) = receipts else {
+    let Some(receipts) = site.receipts() else {
         return Err(UsageError::raise(
             "claim check: --adopt needs a git checkout".to_owned(),
         ));
     };
-    let Some(branch) = git::current_branch(repo)? else {
+    let Some(branch) = site.branch()? else {
         return Err(UsageError::raise(
             "claim check: --adopt needs a branch; HEAD is detached, and a detached HEAD has no \
              name to key a claim on"
                 .to_owned(),
         ));
     };
-    let lives = |name: &str| {
-        git::resolve_ref(repo, &format!("refs/heads/{name}"))
-            .ok()
-            .flatten()
-            .is_some()
-    };
-    let orphan = claim::adopt(receipts, &branch, from, &lives)?;
+    let lives = |name: &str| site.branch_exists(name);
+    let orphan = claim::adopt(&receipts, &branch, from, &lives)?;
     output::message(
         mode,
         Verbosity::Normal,
@@ -10498,7 +10541,7 @@ fn run_claim_adopt(
 /// Accepts either a JSON array or a single object, so a caller can pipe what the
 /// tracker returned without reshaping it.
 fn claim_payloads(repo: &Path, issue: Option<&str>) -> Result<Vec<claim::Issue>> {
-    let value = if let Some(key) = issue {
+    let text = if let Some(key) = issue {
         let tools = [READ_TOOL.to_owned(), WRITE_TOOL.to_owned()];
         let selector = capture::Selector {
             tools: &tools,
@@ -10511,18 +10554,23 @@ fn claim_payloads(repo: &Path, issue: Option<&str>) -> Result<Vec<claim::Issue>>
             )));
         };
         let bytes = capture::read(repo, &found.capture)?;
-        let text = String::from_utf8(bytes).map_err(|_| {
+        String::from_utf8(bytes).map_err(|_| {
             UsageError::raise(format!(
                 "claim check: the stored response for {key} is not UTF-8"
             ))
-        })?;
-        serde_json::from_str::<serde_json::Value>(&text)
+        })?
     } else {
         let mut body = String::new();
         std::io::stdin().read_to_string(&mut body)?;
-        serde_json::from_str::<serde_json::Value>(&body)
-    }
-    .map_err(|_| {
+        body
+    };
+    claim_issues(&text)
+}
+
+/// The `get_issue` payloads `claim check` judges, from their JSON text: one
+/// object or an array of them.
+fn claim_issues(text: &str) -> Result<Vec<claim::Issue>> {
+    let value = serde_json::from_str::<serde_json::Value>(text).map_err(|_| {
         UsageError::raise(
             "the input is not a set of get_issue payloads (need id and status per issue)"
                 .to_owned(),
@@ -40985,107 +41033,6 @@ mod tests {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         assert!(same_repository(Some(here), &here.join("src")));
         assert!(!same_repository(None, here));
-    }
-
-    /// CLOUD-2697, the owner's ruling of 2026-12-11: two sessions on one branch
-    /// are one claimant. A row the first session moved and was assigned is
-    /// pulled by the second WITHOUT `--takeover` once the branch's commits name
-    /// it, and a branch whose commits name another row is still refused. Fails
-    /// by: the branch log never reaching `branch_keys` in [`with_own_pr`], where
-    /// the sibling is refused `not-todo` — the refusal that forced `--takeover`.
-    #[test]
-    fn a_second_session_on_the_branch_claims_a_row_the_first_moved_without_takeover() {
-        struct Site {
-            log: &'static str,
-            store: PathBuf,
-        }
-        impl ClaimSite for Site {
-            fn branch_log(&self) -> Option<String> {
-                Some(self.log.to_owned())
-            }
-            fn branch(&self) -> Option<String> {
-                Some("feature/claim".to_owned())
-            }
-            fn pull_request(&self, _: &str) -> (fast_forward::Lookup, Option<String>) {
-                (fast_forward::Lookup::None, None)
-            }
-            fn receipts(&self) -> Option<PathBuf> {
-                Some(self.store.clone())
-            }
-            fn base(&self) -> Result<String> {
-                Ok("0".repeat(40))
-            }
-            // The receipt store's own directory: not a checkout, so nothing is
-            // recorded into the repository running the suite.
-            fn root(&self) -> &Path {
-                &self.store
-            }
-        }
-        let store = crate::claim::tests::scratch_base()
-            .join(format!("batten-claim-sibling-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&store);
-        claim::stamp_session(&store).unwrap();
-        // §6 reads the workspace version the bump is judged against.
-        std::fs::write(
-            store.join("Cargo.toml"),
-            "[workspace.package]\nversion = \"0.0.125\"\n",
-        )
-        .unwrap();
-        // A body the committed grammar reads as Ready, with the read receipt the
-        // tracker read mints, so only the competitor rules are left to decide.
-        let body = "**Refinement — Ready (a summary)**\n\n\
-                    * **Source of truth (§1).** One authoritative artifact.\n\
-                    * **Commit / bump (§6).** `ci` → **no bump**.\n";
-        let digest = git::blob_id(body).unwrap();
-        std::fs::write(
-            store.join("issue-read.CLOUD-1"),
-            format!("issue-read CLOUD-1 - {digest}\n"),
-        )
-        .unwrap();
-        let moved = claim::Issue {
-            id: "CLOUD-1".to_owned(),
-            status: "In Progress".to_owned(),
-            assigned: true,
-            live_prs: Vec::new(),
-            description: Some(body.to_owned()),
-            created_at: None,
-        };
-        let columns = board::Columns {
-            ready: Some("Todo".to_owned()),
-            in_progress: Some("In Progress".to_owned()),
-            review: Some("In Review".to_owned()),
-            started: vec!["In Progress".to_owned(), "In Review".to_owned()],
-        };
-        let grammar = ready::Grammar::committed();
-        let check = |log: &'static str| {
-            let site = Site {
-                log,
-                store: store.clone(),
-            };
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = claim_check_judged(
-                &site,
-                &grammar,
-                &columns,
-                std::slice::from_ref(&moved),
-                &claim::Request::default(),
-                false,
-                Mode::default(),
-                &mut out,
-                &mut err,
-            )
-            .unwrap();
-            (code, String::from_utf8(err).unwrap())
-        };
-        let (code, said) = check("feat: another row's work (CLOUD-2)\n");
-        assert_eq!(code, ExitCode::Violation, "{said}");
-        assert!(said.contains("not-todo"), "{said}");
-        let (code, said) = check("feat: the first session's work (CLOUD-1)\n");
-        assert_eq!(code, ExitCode::Success, "{said}");
-        let receipt =
-            std::fs::read_to_string(store.join(claim::receipt_name("feature/claim"))).unwrap();
-        assert!(!receipt.contains("takeover"), "{receipt}");
-        std::fs::remove_dir_all(&store).unwrap();
     }
 
     /// Fails by: the forge asked when the request already names its PR, or

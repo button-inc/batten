@@ -791,13 +791,19 @@ const SCOPE_SUFFIX: &str = r"[(][^)]*[)]";
 
 /// The fixed expressions, compiled once per process rather than on every
 /// `lint` call (CLOUD-2697): `POINTER`'s `\w` alone cost each call ~2 ms.
-static SCOPE_SUFFIX_RE: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| compiled(SCOPE_SUFFIX));
-static BREAKING_FOOTER_RE: std::sync::LazyLock<Regex> =
-    std::sync::LazyLock::new(|| compiled(BREAKING_FOOTER));
+static SCOPE_SUFFIX_RE: std::sync::LazyLock<Rule> =
+    std::sync::LazyLock::new(|| fixed(SCOPE_SUFFIX));
+static BREAKING_FOOTER_RE: std::sync::LazyLock<Rule> =
+    std::sync::LazyLock::new(|| fixed(BREAKING_FOOTER));
 static CLAIMS_FENCE_RE: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| compiled(CLAIMS_FENCE));
-static POINTER_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| compiled(POINTER));
+static POINTER_RE: std::sync::LazyLock<Rule> = std::sync::LazyLock::new(|| fixed(POINTER));
+
+/// A fixed expression on the grammar's engine (CLOUD-3122): `POINTER`'s Unicode
+/// `\w` cost a full `Regex` build more than the rest of `lint` together.
+fn fixed(pattern: &str) -> Rule {
+    Rule::owned(pattern).unwrap_or_else(|()| Rule::lent(compiled(pattern)))
+}
 
 fn compiled(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|_| {
