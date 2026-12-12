@@ -21655,7 +21655,7 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
         })),
         out,
     )?;
-    key_the_laps_passes(root, out)?;
+    after_the_sweep(root, out)?;
     let code = recorded(pass.as_ref(), mutate::schema::exit_of(swept.code));
     if whole_range && base.is_some() && matches!(code, ExitCode::Success) {
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
@@ -21842,16 +21842,25 @@ fn mutate_store(root: &Path) -> Result<PathBuf> {
 ///
 /// Whatever the mutants' verdict: a sealed record is a pass of the case, never
 /// of the mutant. An economy; a key that cannot be written reruns.
-fn key_the_laps_passes(root: &Path, out: &mut dyn Write) -> Result<()> {
-    if let Ok(keyed) =
-        git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(&tree))
-    {
-        writeln!(
-            out,
-            "mutate cargo: keyed {keyed} journaled pass(es) for the next head"
-        )?;
-    }
-    Ok(())
+///
+/// What a sweep does once its verdicts are in, and the one call
+/// [`run_mutate_cargo`] makes after [`mutate::schema::sweep`] (CLOUD-2904):
+/// key the lap's passes, never start a reach seed. Answers how many it keyed,
+/// none where the tree cannot be read.
+///
+/// # Errors
+///
+/// `out` cannot be written.
+pub fn after_the_sweep(root: &Path, out: &mut dyn Write) -> Result<usize> {
+    let Ok(keyed) = git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(&tree))
+    else {
+        return Ok(0);
+    };
+    writeln!(
+        out,
+        "mutate cargo: keyed {keyed} journaled pass(es) for the next head"
+    )?;
+    Ok(keyed)
 }
 
 /// `batten mutate sweep`: the declared runner over the narrowed set, or the one

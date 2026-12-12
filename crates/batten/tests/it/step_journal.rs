@@ -1940,6 +1940,50 @@ fn a_laps_inline_seed_counts_under_its_own_row() {
     );
 }
 
+/// After a sweep, the lap's passes are keyed for the next head and no reach
+/// seed starts ([`batten::after_the_sweep`]): each held case whose last run
+/// passed over this tree takes a pass, the store being the sweep's own.
+///
+/// IN PROCESS (CLOUD-2904): the sweep's tail over the sealed fixture and a
+/// suite run's notes as data, against a suite, a sweep and a suite again over
+/// a toy crate.
+///
+/// Fails by: the sweep keying none of the passes the suite left, so the next
+/// head reruns each held case to earn it; or a reach seed started to key them.
+#[test]
+fn after_the_sweep_keys_the_laps_passes_and_starts_no_seed() {
+    let repo = selected_repo_sealed(
+        "step-after-sweep",
+        SELECTED,
+        (
+            batten::mutate::schema::DIGEST_VERSION,
+            batten::mutate::schema::build_flags(),
+        ),
+        &[],
+    );
+    let tree = batten::git::WorktreeRoot::at(&repo).expect("the fixture's tree");
+    let over = batten::mutate::schema::tree_ids_digest(
+        &batten::mutate::schema::resource_ids(&tree).expect("the content ids"),
+    );
+    let state = batten::mutate::resume::run_state(&repo, "suite").expect("the run state");
+    common::write(&state, "env", "the run's environment");
+    for case in ["uses_alpha", "uses_beta", "uses_gamma"] {
+        let name = format!("tests::{case}");
+        common::write(
+            &state.join("ran"),
+            &batten::mutate::resume::expect_name(&name, "fix"),
+            &format!("{over}\n--exact\x1f{name}\n1500000"),
+        );
+    }
+    let mut out = Vec::new();
+    let keyed = batten::after_the_sweep(&repo, &mut out).expect("the sweep's tail");
+    assert_eq!(keyed, 3, "{}", String::from_utf8_lossy(&out));
+    assert!(
+        !singleton(&repo, "reach-seed").exists(),
+        "no seed ran: the lap's sweep is the producer"
+    );
+}
+
 /// THE LAP'S OWN MUTANT STEP IS THE ONE PRODUCER (CLOUD-2789): a suite run at
 /// one head, then that lap's sweep over the same tree, and the next head's run
 /// holds every case the edit cannot reach, with no reach seed ever run. A lap
