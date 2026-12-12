@@ -5711,3 +5711,9 @@ pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
     let answered = batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err);
     Ran::of(answered, &out, &err)
 }
+
+/// [`run_in`] with `stdin` piped to the verb, as [`run_with_stdin`] pipes it:
+/// the verb reads it through `batten::input`, scoped to this thread.
+pub(crate) fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: &str) -> Ran {
+    batten::input::with_stdin(stdin, || run_in(dir, args))
+}
