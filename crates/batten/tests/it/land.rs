@@ -808,57 +808,20 @@ fn land_verify_beating(
     (output.status.code().expect("exit code"), stdout(&output))
 }
 
-/// **A verify that stops advancing stops itself** (CLOUD-2369). The gate here
-/// reports one step at once — within the second its task was registered, which
-/// only the phase name tells apart — and then wedges, so its task stands still;
-/// after two still beats the gate is cancelled and the verify answers exit 3,
-/// never a verdict about the tree, with the stall on the lap record.
-///
-/// The wedge is twelve seconds, not ten minutes: inside the mutation judge's
-/// twenty-second floor, so a stall arm that never fires ends as the gate's own
-/// exit 0, which this case refuses, rather than as a hang (CLOUD-2789).
-#[test]
-fn a_verify_that_never_advances_stops_itself() {
-    let repo = repo("land-verify-stalls");
-    let marker = repo.join("gate.pid");
-    let gate = script(
-        &repo,
-        "wedged.sh",
-        &format!(
-            "\"$BATTEN_BIN\" task phase 424242 wedged\necho $$ > {}\nexec sleep 12\n",
-            marker.display()
-        ),
-    );
-    let (code, out) = land_verify_supervised(&repo, &gate, "424242", "2");
-    assert_eq!(code, 3, "a stall is could-not-finish, not a verdict: {out}");
-    assert!(out.contains("verify stalled"), "the stop says why: {out}");
-    let record = lap_record(&repo, &branch_of(&repo));
-    assert!(
-        record.contains("verify stalled "),
-        "the stall reaches the lap record"
-    );
-    // RECLAIMED, NOT OUTLIVED: before the cancel resolved the root `exec` keyed
-    // the gate's group note under, it read another directory, reclaimed nothing,
-    // and this case passed only once the wedged `sleep` ran out on its own.
-    assert!(
-        record.contains("gate-stalled 2 true"),
-        "the cancel reclaimed the gate's group: {record}"
-    );
-    let gate_pid = std::fs::read_to_string(&marker).expect("the gate started");
-    if cfg!(target_os = "linux") {
-        assert!(
-            !Path::new(&format!("/proc/{}", gate_pid.trim())).exists(),
-            "the wedged gate was cancelled, not left running"
-        );
-    }
-}
-
 /// **A gate whose progress stands still is cancelled and reclaimed, in
-/// process** (CLOUD-2904). The library half of
-/// [`a_verify_that_never_advances_stops_itself`], at a 5 ms beat the binary's
+/// process** (CLOUD-2369, CLOUD-2904), at a 5 ms beat the binary's
 /// whole-second `LAND_LOCK_HEARTBEAT` cannot express: `verify_raced` answers
 /// `Stalled` after two still beats, records the reclaimed group, and the
 /// wedged gate is gone.
+///
+/// It replaces the binary case `a_verify_that_never_advances_stops_itself`,
+/// which waited out two one-second beats. Its other assertions live in
+/// `batten`'s own unit cases:
+/// - exit 3 and the "verify stalled" line: `tests::a_stalled_gate_answers_exit_three_and_says_so`;
+/// - the registered task's phase read as progress: `tests::a_phase_push_moves_the_stalls_progress`.
+///
+/// The lap record's `verify stalled <sha>` line is asserted here: `verify_raced`
+/// writes it beside `gate-stalled`.
 ///
 /// Fails by: the stall arm never firing (the gate's twelve-second wedge
 /// outlives the trophy kill), the cancel not reaching the gate's group, or the
@@ -913,6 +876,10 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
         "two still beats stall the gate: {verified:?}"
     );
     let record = lap_record(&repo, &branch);
+    assert!(
+        record.contains("verify stalled "),
+        "the stall reaches the lap record: {record}"
+    );
     assert!(
         record.contains("gate-stalled 2 true"),
         "the cancel reclaimed the gate's group: {record}"
