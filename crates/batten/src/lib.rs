@@ -31876,9 +31876,7 @@ fn closed_by_branch(
                 saved.as_ref(),
                 work,
             )?;
-            if saved.as_ref() != Some(&closed) {
-                hook_work::store(cache.as_deref(), "closed-rows", &inputs, &closed);
-            }
+            hook_work::store(cache.as_deref(), "closed-rows", &inputs, &closed);
             Some(closed.rows)
         })
         .unwrap_or_default()
@@ -31929,17 +31927,13 @@ fn filed_scan(root: &Path, config: &resolve::Resolved, work: &mut hook_work::Wor
         saved.as_ref().map(|s| &s.0),
         work,
     );
-    let (scope, kept) = match (&delta, &saved) {
-        (Some((Some(changed), _)), Some((_, flagged))) => (
-            rules::Scope::Changed(changed.clone()),
-            flagged
-                .iter()
-                .filter(|path| !changed.contains(*path))
-                .cloned()
-                .collect::<Vec<String>>(),
-        ),
-        _ => (rules::Scope::Tree, Vec::new()),
-    };
+    let (scope, kept) = hook_work::narrowed(
+        delta.as_ref().and_then(|(changed, _)| changed.as_ref()),
+        saved.as_ref().map(|(_, flagged)| flagged.as_slice()),
+    )
+    .map_or((rules::Scope::Tree, Vec::new()), |(changed, kept)| {
+        (rules::Scope::Changed(changed), kept)
+    });
     FiledScan {
         scope,
         kept,
@@ -32254,7 +32248,6 @@ pub mod hook_work {
         let head = tree.head()?;
         let dirty = tree.dirty()?;
         let changed = match saved {
-            Some(saved) if saved.head == head => Some(BTreeSet::new()),
             Some(saved) if tree.descends(&saved.head, &head) => {
                 tree.changed_between(&saved.head, &head)
             }
@@ -32269,6 +32262,22 @@ pub mod hook_work {
             changed
         });
         Some((changed, Cursor { head, dirty }))
+    }
+
+    /// The paths a scan reads and the earlier findings it keeps: `None` (the
+    /// whole tree, nothing kept) without both a delta and saved findings.
+    #[must_use]
+    pub fn narrowed(
+        changed: Option<&BTreeSet<String>>,
+        flagged: Option<&[String]>,
+    ) -> Option<(BTreeSet<String>, Vec<String>)> {
+        let (changed, flagged) = (changed?, flagged?);
+        let kept = flagged
+            .iter()
+            .filter(|path| !changed.contains(*path))
+            .cloned()
+            .collect();
+        Some((changed.clone(), kept))
     }
 
     /// [`History`] and [`Tree`] over the checkout at `root`.
@@ -32588,21 +32597,85 @@ pub mod hook_work {
         }
 
         #[test]
+        fn filed_here_narrowed_keeps_only_unread_findings() {
+            let changed = BTreeSet::from(["a".to_owned()]);
+            let flagged = ["a".to_owned(), "b".to_owned()];
+            assert_eq!(
+                narrowed(Some(&changed), Some(&flagged)),
+                Some((changed.clone(), vec!["b".to_owned()]))
+            );
+            assert_eq!(narrowed(None, Some(&flagged)), None);
+            assert_eq!(narrowed(Some(&changed), None), None);
+        }
+
+        #[test]
+        fn hook_work_checkout_reads_the_repository() {
+            let root = crate::fixture_root::fixture_root("hook_work_checkout_reads_the_repository");
+            let write = |name: &str| std::fs::write(root.join(name), name).is_ok();
+            assert!(write("a"));
+            let commit = |paths: &[&str], message: &str| {
+                let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+                crate::gitwrite::commit_paths(&root, &paths, message).is_ok()
+            };
+            assert!(commit(&["a"], "one\n\nCloses CLOUD-1"));
+            let checkout = Checkout(&root);
+            let first = History::head(&checkout).unwrap_or_default();
+            assert!(write("b"));
+            assert!(commit(&["a", "b"], "two\n\nCloses CLOUD-2"));
+            let second = History::head(&checkout).unwrap_or_default();
+            assert_ne!(first, second);
+            assert!(checkout.descends(&first, &second));
+            assert!(!checkout.descends(&second, &first));
+            let messages = checkout.messages(&second, &[&first]).unwrap_or_default();
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].starts_with("two"));
+            assert_eq!(
+                checkout.changed_between(&first, &second),
+                Some(BTreeSet::from(["b".to_owned()]))
+            );
+            assert!(write("c"));
+            assert!(checkout.dirty().is_some_and(|dirty| dirty.contains("c")));
+        }
+
+        #[test]
+        fn hook_work_cache_round_trips_by_inputs() {
+            let root = crate::fixture_root::fixture_root("hook_work_cache_round_trips_by_inputs");
+            let cache = crate::cache::root_under(&root);
+            let value = Closed {
+                base: "b".to_owned(),
+                head: "h".to_owned(),
+                rows: BTreeSet::from(["CLOUD-1".to_owned()]),
+            };
+            store(cache.as_deref(), "t", &[b"one"], &value);
+            assert_eq!(
+                load::<Closed>(cache.as_deref(), "t", &[b"one"]),
+                Some(value)
+            );
+            assert_eq!(load::<Closed>(cache.as_deref(), "t", &[b"two"]), None);
+            assert_eq!(load::<Closed>(cache.as_deref(), "u", &[b"one"]), None);
+        }
+
+        #[test]
         fn hook_work_add_sums_every_field() {
             let mut work = Work {
+                commits: 10,
+                transcript_bytes: 20,
+                modules_compiled: 30,
+                paths_scanned: 40,
+            };
+            work.add(Work {
                 commits: 1,
                 transcript_bytes: 2,
                 modules_compiled: 3,
                 paths_scanned: 4,
-            };
-            work.add(work);
+            });
             assert_eq!(
                 work,
                 Work {
-                    commits: 2,
-                    transcript_bytes: 4,
-                    modules_compiled: 6,
-                    paths_scanned: 8,
+                    commits: 11,
+                    transcript_bytes: 22,
+                    modules_compiled: 33,
+                    paths_scanned: 44,
                 }
             );
         }
