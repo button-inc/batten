@@ -31781,6 +31781,50 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
     // wrapper's `None` is the honest answer for a caller that has no clock; this
     // one is a boundary and does. Latent here only because no `[[rule.minted]]`
     // row is declared today.
+    // READ AS A DELTA (CLOUD-3141): only the paths changed since the last
+    // scan's cursor, the earlier findings kept for every path not re-read. A
+    // cursor the head does not descend from, or a different record, scans the
+    // whole tree once.
+    let cache = crate::state::state_root()
+        .ok()
+        .and_then(|state| crate::cache::root_under(&state));
+    let label = root.to_string_lossy();
+    let records = {
+        // THE RECORDS THE ROW READS, by content: a new board write or closing
+        // read changes a finding without changing a path.
+        let mut hasher = blake3::Hasher::new();
+        let git_dir = crate::git::found_store_git_dir(root);
+        let branch = git::current_branch(root).ok().flatten();
+        if let (Some(git_dir), Some(branch)) = (git_dir, branch) {
+            let claim = claim::claimed_token(&git_dir.join("batten-receipts"), &branch);
+            for name in [BOARD_RECORD, "pr-closes", "closing-key"] {
+                let at = recorder::record_path(&git_dir, name, &branch, claim.as_deref());
+                hasher.update(
+                    crate::fsio::read_to_string(at)
+                        .unwrap_or_default()
+                        .as_bytes(),
+                );
+                hasher.update(b"\0");
+            }
+        }
+        hasher.update(format!("{:?}", config.records).as_bytes());
+        hasher.finalize()
+    };
+    let scan_inputs: [&[u8]; 2] = [label.as_bytes(), records.as_bytes()];
+    let saved: Option<(hook_work::Cursor, Vec<String>)> =
+        hook_work::load(cache.as_deref(), "filed-scan", &scan_inputs);
+    let delta = hook_work::changed_since(&hook_work::Checkout(root), saved.as_ref().map(|s| &s.0));
+    let (scope, kept) = match (&delta, &saved) {
+        (Some((Some(changed), _)), Some((_, flagged))) => (
+            rules::Scope::Changed(changed.clone()),
+            flagged
+                .iter()
+                .filter(|path| !changed.contains(*path))
+                .cloned()
+                .collect::<Vec<String>>(),
+        ),
+        _ => (rules::Scope::Tree, Vec::new()),
+    };
     let scan = rules::run_static_over(
         &selected,
         &config.provisions,
@@ -31794,7 +31838,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
             // registry equality refused the scan over that, so this rung was
             // silent even when it found its row.
             checks: policy::ModuleChecks::RunOverSelection, // one row, never the authority
-            scope: &rules::Scope::Tree,
+            scope: &scope,
             // A TREE walk, so the read surface — the same answer the sibling
             // site upstream gives, and for its reason: this is what `check`
             // does rather than the mediated boundary.
@@ -31808,9 +31852,18 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         .iter()
         .filter(|finding| finding.rule == FILED_OVER_OWN_DIFF)
         .map(|finding| finding.path.clone())
+        .chain(kept)
         .collect::<std::collections::BTreeSet<String>>()
         .into_iter()
         .collect();
+    if let Some((_, cursor)) = delta {
+        hook_work::store(
+            cache.as_deref(),
+            "filed-scan",
+            &scan_inputs,
+            &(cursor, &flagged),
+        );
+    }
     let git_dir = crate::git::found_store_git_dir(root)?;
     let branch = git::current_branch(root).ok()??;
     // EVERY ROW THIS ATTEMPT FILED — the checklist's whole question. The same
@@ -31838,6 +31891,8 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
     // checklist asked every Stop for an answer the branch had already given,
     // and only rows still open to the question belong on it. A log that cannot
     // be read closes nothing, the could-not-look direction.
+    // READ AS A DELTA (CLOUD-3141): the set is cached by head and extended
+    // by only the commits since, never re-read from trunk on every Stop.
     let closed_here: std::collections::BTreeSet<String> =
         ready::Grammar::from_compiled(&crate::pattern::compiled(&config.patterns))
             .ok()
@@ -31845,9 +31900,29 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
                 worktree::declared_trunk(root)
                     .ok()
                     .flatten()
-                    .and_then(|trunk| git::log_messages(root, &trunk.tracking).ok().flatten()),
+                    .and_then(|trunk| git::rev_ids(root, &[&trunk.tracking]).ok())
+                    .and_then(|ids| ids.into_iter().next().flatten()),
             )
-            .map_or_default(|(grammar, log)| race::closes(&log, &grammar).into_iter().collect());
+            .and_then(|(grammar, base)| {
+                let cache = crate::state::state_root()
+                    .ok()
+                    .and_then(|state| crate::cache::root_under(&state));
+                let label = root.to_string_lossy();
+                let inputs: [&[u8]; 2] = [label.as_bytes(), branch.as_bytes()];
+                let saved: Option<hook_work::Closed> =
+                    hook_work::load(cache.as_deref(), "closed-rows", &inputs);
+                let closed = hook_work::closed_rows(
+                    &hook_work::Checkout(root),
+                    &base,
+                    &grammar,
+                    saved.as_ref(),
+                )?;
+                if saved.as_ref() != Some(&closed) {
+                    hook_work::store(cache.as_deref(), "closed-rows", &inputs, &closed);
+                }
+                Some(closed.rows)
+            })
+            .unwrap_or_default();
     let filed = filed
         .into_iter()
         .filter(|id| !row_closed(root, id) && !closed_here.contains(id))
@@ -31884,6 +31959,476 @@ fn row_closed(authority: &Path, key: &str) -> bool {
                 .map(|kind| matches!(kind, "canceled" | "duplicate" | "completed"))
         })
         .unwrap_or(false)
+}
+
+/// Counted, incremental work for a hook adjudication (CLOUD-3141).
+///
+/// A Stop on a 3,449-commit branch ran past four minutes in
+/// [`filed_here_rows`]: on every call it compiled every policy module, scanned
+/// the whole tree, and ran [`race::closes`] over every commit message since
+/// trunk. The pattern here is [`transcript::tally_appended`]'s (CLOUD-2315): a
+/// cursor records how far the last call got, the next reads only what came
+/// after it, and a cursor the current head does not descend from is never
+/// trusted — the work is recomputed once, from nothing.
+pub mod hook_work {
+    use std::cell::Cell;
+    use std::collections::BTreeSet;
+
+    use serde::{Deserialize, Serialize};
+
+    use crate::race;
+
+    /// What one adjudication read: the four costs that once grew with the branch.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct Work {
+        /// Commit messages read from history.
+        pub commits: usize,
+        /// Transcript bytes read.
+        pub transcript_bytes: usize,
+        /// Policy modules compiled from source rather than read from the cache.
+        pub modules_compiled: usize,
+        /// Paths a scan was handed to read.
+        pub paths_scanned: usize,
+    }
+
+    thread_local! {
+        static WORK: Cell<Work> = const {
+            Cell::new(Work { commits: 0, transcript_bytes: 0, modules_compiled: 0, paths_scanned: 0 })
+        };
+    }
+
+    /// Add to this thread's running count.
+    pub fn record(add: impl FnOnce(&mut Work)) {
+        WORK.with(|cell| {
+            let mut work = cell.get();
+            add(&mut work);
+            cell.set(work);
+        });
+    }
+
+    /// This thread's count since the last `take`, which starts it again at zero.
+    #[must_use]
+    pub fn take() -> Work {
+        WORK.with(|cell| cell.replace(Work::default()))
+    }
+
+    /// A history the closed-row set is read from: git in production
+    /// ([`Checkout`]), a list in the cases.
+    pub trait History {
+        /// The current head commit, or `None` for could-not-look.
+        fn head(&self) -> Option<String>;
+        /// Whether `ancestor` is reachable from `head`.
+        fn descends(&self, ancestor: &str, head: &str) -> bool;
+        /// The messages reachable from `head` and from none of `hidden`.
+        fn messages(&self, head: &str, hidden: &[&str]) -> Option<Vec<String>>;
+    }
+
+    /// The cursor: the rows closed by every commit from `base` to `head`.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Closed {
+        /// The trunk the walk stops at.
+        pub base: String,
+        /// The head the set was computed for.
+        pub head: String,
+        /// The keys those commits close.
+        pub rows: BTreeSet<String>,
+    }
+
+    /// The rows closed by the commits from `base` to the head: `saved` itself at
+    /// the same head, extended by the new commits where the head descends from
+    /// it, and recomputed once where it does not. `None` is could-not-look.
+    ///
+    /// **The same answer as the whole log**: [`race::closes`] reads one closing
+    /// keyword at a time, so a joined log closes the union of what each message
+    /// closes. `closed_rows_incremental_equals_the_whole_log` holds that.
+    pub fn closed_rows(
+        history: &dyn History,
+        base: &str,
+        keys: &dyn race::Keys,
+        saved: Option<&Closed>,
+    ) -> Option<Closed> {
+        let head = history.head()?;
+        let usable = saved.filter(|saved| saved.base == base);
+        if let Some(saved) = usable
+            && saved.head == head
+        {
+            return Some(saved.clone());
+        }
+        let (mut rows, hidden) = match usable {
+            Some(saved) if history.descends(&saved.head, &head) => {
+                (saved.rows.clone(), vec![base, saved.head.as_str()])
+            }
+            _ => (BTreeSet::new(), vec![base]),
+        };
+        let messages = history.messages(&head, &hidden)?;
+        record(|work| work.commits += messages.len());
+        for message in &messages {
+            rows.extend(race::closes(message, keys));
+        }
+        Some(Closed {
+            base: base.to_owned(),
+            head,
+            rows,
+        })
+    }
+
+    /// A tree whose changed paths a scan is narrowed to.
+    pub trait Tree: History {
+        /// The paths whose content differs between two commits.
+        fn changed_between(&self, from: &str, to: &str) -> Option<BTreeSet<String>>;
+        /// The paths the working tree holds differently from the head.
+        fn dirty(&self) -> Option<BTreeSet<String>>;
+    }
+
+    /// The scan cursor: the head the last scan read at, and what was dirty then.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Cursor {
+        /// The head the last scan read at.
+        pub head: String,
+        /// The working-tree changes it read.
+        pub dirty: BTreeSet<String>,
+    }
+
+    /// What the next scan must read — `Some(paths)` changed since `saved`, or
+    /// `None` for the whole tree (no cursor, or one the head does not descend
+    /// from) — and the new cursor. A path dirty at the cursor and clean now is
+    /// read again, because its content went back to the head's.
+    #[must_use]
+    pub fn changed_since(
+        tree: &dyn Tree,
+        saved: Option<&Cursor>,
+    ) -> Option<(Option<BTreeSet<String>>, Cursor)> {
+        let head = tree.head()?;
+        let dirty = tree.dirty()?;
+        let changed = match saved {
+            Some(saved) if saved.head == head => Some(BTreeSet::new()),
+            Some(saved) if tree.descends(&saved.head, &head) => {
+                tree.changed_between(&saved.head, &head)
+            }
+            _ => None,
+        }
+        .map(|mut changed| {
+            changed.extend(dirty.iter().cloned());
+            if let Some(saved) = saved {
+                changed.extend(saved.dirty.iter().cloned());
+            }
+            changed
+        });
+        Some((changed, Cursor { head, dirty }))
+    }
+
+    /// [`History`] and [`Tree`] over the checkout at `root`.
+    pub struct Checkout<'a>(pub &'a std::path::Path);
+
+    impl History for Checkout<'_> {
+        fn head(&self) -> Option<String> {
+            crate::git::head_commit(self.0).ok()
+        }
+
+        fn descends(&self, ancestor: &str, head: &str) -> bool {
+            crate::git::is_ancestor(self.0, ancestor, head)
+                .ok()
+                .flatten()
+                .unwrap_or(false)
+        }
+
+        fn messages(&self, head: &str, hidden: &[&str]) -> Option<Vec<String>> {
+            crate::git::messages_hiding(self.0, head, hidden)
+                .ok()
+                .flatten()
+        }
+    }
+
+    impl Tree for Checkout<'_> {
+        fn changed_between(&self, from: &str, to: &str) -> Option<BTreeSet<String>> {
+            crate::git::paths_changed_between(self.0, from, to).ok()
+        }
+
+        fn dirty(&self) -> Option<BTreeSet<String>> {
+            crate::git::changed_paths(self.0).ok()
+        }
+    }
+
+    /// The value of cache entry `name`, keyed by `inputs`, under `cache`.
+    #[must_use]
+    pub fn load<T: serde::de::DeserializeOwned>(
+        cache: Option<&std::path::Path>,
+        name: &str,
+        inputs: &[&[u8]],
+    ) -> Option<T> {
+        let (at, key) = entry(cache?, name, inputs);
+        serde_json::from_slice(&crate::cache::read(&at, &key)?).ok()
+    }
+
+    /// Write `value` where [`load`] reads it. Best-effort: a cache that cannot
+    /// be kept costs the next call a recompute, never an answer.
+    pub fn store<T: Serialize>(
+        cache: Option<&std::path::Path>,
+        name: &str,
+        inputs: &[&[u8]],
+        value: &T,
+    ) {
+        let Some(cache) = cache else { return };
+        let (at, key) = entry(cache, name, inputs);
+        if let Ok(body) = serde_json::to_vec(value) {
+            crate::cache::write(&at, &key, &body);
+        }
+    }
+
+    fn entry(
+        cache: &std::path::Path,
+        name: &str,
+        inputs: &[&[u8]],
+    ) -> (std::path::PathBuf, String) {
+        let key = crate::cache::key(FORMAT, inputs);
+        let at = cache
+            .join("hook-work")
+            .join(name)
+            .join(blake3::hash(key.as_bytes()).to_hex().as_str());
+        (at, key)
+    }
+
+    const FORMAT: &str = "hook-work-1";
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::collections::BTreeMap;
+
+        /// A history: each commit names its parent, its message and its path.
+        #[derive(Default)]
+        struct Log {
+            parent: BTreeMap<String, Option<String>>,
+            message: BTreeMap<String, String>,
+            changed: BTreeMap<String, BTreeSet<String>>,
+            head: String,
+            dirty: BTreeSet<String>,
+        }
+
+        impl Log {
+            fn commit(&mut self, id: &str, parent: Option<&str>, message: &str, path: &str) {
+                self.parent.insert(id.to_owned(), parent.map(str::to_owned));
+                self.message.insert(id.to_owned(), message.to_owned());
+                self.changed
+                    .insert(id.to_owned(), BTreeSet::from([path.to_owned()]));
+                self.head = id.to_owned();
+            }
+
+            fn chain(&self, from: &str) -> Vec<String> {
+                let mut out = Vec::new();
+                let mut at = Some(from.to_owned());
+                while let Some(id) = at {
+                    at = self.parent.get(&id).cloned().flatten();
+                    out.push(id);
+                }
+                out
+            }
+
+            /// A branch of `n` commits off `trunk`, every third closing a key.
+            fn branch(n: usize) -> Log {
+                let mut log = Log::default();
+                log.commit("trunk", None, "root", "README");
+                let mut parent = "trunk".to_owned();
+                for at in 0..n {
+                    let id = format!("c{at}");
+                    let message = if at % 3 == 0 {
+                        format!("work\n\nCloses CLOUD-{at}")
+                    } else {
+                        format!("work {at}\n\nRefs: CLOUD-{at}")
+                    };
+                    log.commit(&id, Some(&parent), &message, &format!("src/{at}.rs"));
+                    parent = id;
+                }
+                log
+            }
+        }
+
+        impl History for Log {
+            fn head(&self) -> Option<String> {
+                Some(self.head.clone())
+            }
+
+            fn descends(&self, ancestor: &str, head: &str) -> bool {
+                self.chain(head).iter().any(|id| id == ancestor)
+            }
+
+            fn messages(&self, head: &str, hidden: &[&str]) -> Option<Vec<String>> {
+                let hide: BTreeSet<String> = hidden.iter().flat_map(|h| self.chain(h)).collect();
+                Some(
+                    self.chain(head)
+                        .into_iter()
+                        .filter(|id| !hide.contains(id))
+                        .map(|id| self.message[&id].clone())
+                        .collect(),
+                )
+            }
+        }
+
+        impl Tree for Log {
+            fn changed_between(&self, from: &str, to: &str) -> Option<BTreeSet<String>> {
+                let hide: BTreeSet<String> = self.chain(from).into_iter().collect();
+                Some(
+                    self.chain(to)
+                        .into_iter()
+                        .filter(|id| !hide.contains(id))
+                        .flat_map(|id| self.changed[&id].clone())
+                        .collect(),
+                )
+            }
+
+            fn dirty(&self) -> Option<BTreeSet<String>> {
+                Some(self.dirty.clone())
+            }
+        }
+
+        /// A [`race::Keys`] double: a close is `Closes`/`Fixes` before a key.
+        struct Keys;
+
+        impl race::Keys for Keys {
+            fn named(&self, text: &str) -> Vec<String> {
+                text.split_whitespace()
+                    .filter(|word| word.starts_with("CLOUD-"))
+                    .map(str::to_owned)
+                    .collect()
+            }
+
+            fn closed(&self, text: &str) -> Vec<String> {
+                let words: Vec<&str> = text.split_whitespace().collect();
+                words
+                    .windows(2)
+                    .filter(|pair| matches!(pair[0], "Closes" | "Fixes"))
+                    .map(|pair| pair[1].to_owned())
+                    .collect()
+            }
+        }
+
+        fn whole(log: &Log) -> BTreeSet<String> {
+            let joined: String = History::messages(log, &log.head, &["trunk"])
+                .unwrap_or_default()
+                .into_iter()
+                .map(|message| message + "\n")
+                .collect();
+            race::closes(&joined, &Keys).into_iter().collect()
+        }
+
+        /// The events this repository configures a hook for.
+        const EVENTS: [crate::config_model::Event; 6] = [
+            crate::config_model::Event::Stop,
+            crate::config_model::Event::SubagentStop,
+            crate::config_model::Event::PreToolUse,
+            crate::config_model::Event::PostToolUse,
+            crate::config_model::Event::UserPromptSubmit,
+            crate::config_model::Event::SessionStart,
+        ];
+
+        /// One warm adjudication after one new commit and one edit, counted.
+        fn warm_step(n: usize) -> Work {
+            let mut log = Log::branch(n);
+            let closed = closed_rows(&log, "trunk", &Keys, None);
+            let cursor = changed_since(&log, None).map(|(_, cursor)| cursor);
+            let head = log.head.clone();
+            log.commit(
+                "next",
+                Some(&head),
+                "more\n\nCloses CLOUD-9999",
+                "src/next.rs",
+            );
+            log.dirty.insert("src/edit.rs".to_owned());
+            let _ = take();
+            let closed = closed_rows(&log, "trunk", &Keys, closed.as_ref());
+            assert!(closed.is_some_and(|closed| closed.rows.contains("CLOUD-9999")));
+            if let Some((Some(changed), _)) = changed_since(&log, cursor.as_ref()) {
+                record(|work| work.paths_scanned += changed.len());
+            }
+            take()
+        }
+
+        #[test]
+        fn hook_work_is_equal_at_n_and_ten_n_for_every_event() {
+            for event in EVENTS {
+                let small = warm_step(4);
+                assert_eq!(small, warm_step(40), "{event:?}");
+                assert_eq!((small.commits, small.paths_scanned), (1, 2), "{event:?}");
+            }
+        }
+
+        #[test]
+        fn closed_rows_incremental_equals_the_whole_log() {
+            let mut log = Log::branch(3);
+            let mut closed = closed_rows(&log, "trunk", &Keys, None);
+            for at in 3..12 {
+                let head = log.head.clone();
+                let message = format!("step\n\nFixes CLOUD-{}", at * 7);
+                log.commit(&format!("c{at}"), Some(&head), &message, "src/x.rs");
+                closed = closed_rows(&log, "trunk", &Keys, closed.as_ref());
+            }
+            let rows = closed.map(|closed| closed.rows).unwrap_or_default();
+            assert_eq!(rows, whole(&log));
+            assert_eq!(rows.len(), 10);
+        }
+
+        #[test]
+        fn closed_rows_recompute_once_on_a_non_descendant_head() {
+            let mut log = Log::branch(6);
+            let saved = closed_rows(&log, "trunk", &Keys, None);
+            // A rewritten branch: the head no longer descends from the saved one.
+            log.commit("r0", Some("trunk"), "redo\n\nCloses CLOUD-500", "src/r.rs");
+            let _ = take();
+            let warm = closed_rows(&log, "trunk", &Keys, saved.as_ref());
+            assert_eq!(take().commits, 1);
+            assert_eq!(warm, closed_rows(&log, "trunk", &Keys, None));
+            assert_eq!(warm.as_ref().map(|w| w.rows.clone()), Some(whole(&log)));
+            // Once recomputed, the same head reads nothing.
+            let _ = take();
+            assert_eq!(closed_rows(&log, "trunk", &Keys, warm.as_ref()), warm);
+            assert_eq!(take().commits, 0);
+        }
+
+        #[test]
+        fn closed_rows_recompute_on_a_new_base() {
+            let log = Log::branch(3);
+            let saved = Closed {
+                base: "other".to_owned(),
+                head: log.head.clone(),
+                rows: BTreeSet::from(["CLOUD-1".to_owned()]),
+            };
+            let got = closed_rows(&log, "trunk", &Keys, Some(&saved));
+            assert_eq!(got.map(|got| got.rows), Some(whole(&log)));
+        }
+
+        #[test]
+        fn filed_here_cursor_reads_only_changed_paths() {
+            let mut log = Log::branch(5);
+            assert_eq!(changed_since(&log, None).map(|(c, _)| c), Some(None));
+            log.dirty.insert("a".to_owned());
+            let cursor = changed_since(&log, None).map(|(_, cursor)| cursor);
+            log.dirty.clear();
+            // Same head: only what was or is dirty.
+            let (same, cursor) = changed_since(&log, cursor.as_ref()).unwrap_or_default();
+            assert_eq!(same, Some(BTreeSet::from(["a".to_owned()])));
+            assert!(cursor.dirty.is_empty());
+            // A descendant head: only what its commits changed.
+            let head = log.head.clone();
+            log.commit("d", Some(&head), "x", "b");
+            let (ahead, cursor) = changed_since(&log, Some(&cursor)).unwrap_or_default();
+            assert_eq!(ahead, Some(BTreeSet::from(["b".to_owned()])));
+            // A rewritten head is the whole tree.
+            log.commit("r", Some("trunk"), "x", "c");
+            assert_eq!(
+                changed_since(&log, Some(&cursor)).map(|(c, _)| c),
+                Some(None)
+            );
+        }
+
+        #[test]
+        fn hook_work_take_resets() {
+            record(|work| work.modules_compiled += 2);
+            record(|work| work.transcript_bytes += 3);
+            let got = take();
+            assert_eq!((got.modules_compiled, got.transcript_bytes), (2, 3));
+            assert_eq!(take(), Work::default());
+        }
+    }
 }
 
 /// The predicate the filed-here rungs select their row by, and whose findings rung 3 uses.

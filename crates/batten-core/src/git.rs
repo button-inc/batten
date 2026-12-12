@@ -2839,6 +2839,39 @@ pub fn log_messages(dir: &Path, base: &str) -> Result<Option<String>> {
     Ok(Some(messages))
 }
 
+/// The message of every commit reachable from `head` and from none of
+/// `hidden`, one entry per commit (CLOUD-3141): the delta a cached closed-row
+/// set is extended by. `None` is could-not-look, as for [`log_messages`].
+///
+/// # Errors
+///
+/// Never in practice: every failure here is could-not-look.
+pub fn messages_hiding(dir: &Path, head: &str, hidden: &[&str]) -> Result<Option<Vec<String>>> {
+    let Ok(repo) = open(dir) else {
+        return Ok(None);
+    };
+    let Ok(head_id) = repo.rev_parse_single(head) else {
+        return Ok(None);
+    };
+    let mut hide = Vec::with_capacity(hidden.len());
+    for rev in hidden {
+        let Ok(id) = repo.rev_parse_single(*rev) else {
+            return Ok(None);
+        };
+        hide.push(id.detach());
+    }
+    let Ok(walk) = repo.rev_walk([head_id.detach()]).with_hidden(hide).all() else {
+        return Ok(None);
+    };
+    let mut messages = Vec::new();
+    for info in walk.flatten() {
+        if let Ok(commit) = repo.find_commit(info.id) {
+            messages.push(commit.message_raw_sloppy().to_string());
+        }
+    }
+    Ok(Some(messages))
+}
+
 /// One commit's `(author name, author email, committer name, committer email)`.
 pub type Identities = (String, String, String, String);
 

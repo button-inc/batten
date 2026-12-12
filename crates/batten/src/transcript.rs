@@ -805,6 +805,7 @@ fn tally_under(
         .ok()?;
     let mut tail = Vec::new();
     file.read_to_end(&mut tail).ok()?;
+    crate::hook_work::record(|work| work.transcript_bytes += tail.len());
     // The partial line is what follows the last newline, measured as a piece
     // rather than found as an index: the newline then stays with the complete
     // half without a `+ 1` nothing could tell from `* 1`.

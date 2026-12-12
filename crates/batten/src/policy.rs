@@ -2058,6 +2058,7 @@ pub fn compile(
     // given and the one authority for the table remains `Config`.
     data: &serde_json::Value,
 ) -> Result<Bundle> {
+    crate::hook_work::record(|work| work.modules_compiled += sources.len());
     let (mut engine, modules, packages) = prepared(sources, data)?;
     let pointer = sources
         .first()
