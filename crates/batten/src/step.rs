@@ -3981,33 +3981,57 @@ type MissPlan<'run> = (
 /// `run` with [`watch_progress`] alive beside it where `root` names a
 /// journaled run; `run` alone elsewhere.
 fn with_progress<T>(step: &str, root: Option<&Path>, run: impl FnOnce() -> T) -> T {
+    let state = root.and_then(|root| crate::mutate::resume::run_state(root, step));
+    with_progress_to(
+        (step, crate::mutate::schema::PROGRESS_EVERY),
+        state.as_deref(),
+        &|line: &str| {
+            let _ = writeln!(std::io::stderr(), "{line}");
+        },
+        run,
+    )
+}
+
+/// [`with_progress`] with each progress line handed to `say`. THE LINE AS
+/// DATA (CLOUD-2904): what is printed, and when, is decided over the
+/// journal's finishes, wherever the line goes.
+fn with_progress_to<T>(
+    (step, every): (&str, usize),
+    state: Option<&Path>,
+    say: &(dyn Fn(&str) + Sync),
+    run: impl FnOnce() -> T,
+) -> T {
     #[cfg(target_os = "linux")]
-    if let Some(root) = root
+    if let Some(state) = state
         && let Ok(ended) = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC)
     {
         return std::thread::scope(|scope| {
-            scope.spawn(|| watch_progress(step, root, &ended));
+            scope.spawn(|| watch_progress((step, every), state, &ended, say));
             let ran = run();
             let _ = rustix::io::write(&ended, &1_u64.to_ne_bytes());
             ran
         });
     }
-    let _ = (step, root);
+    let _ = (step, every, state, say);
     run()
 }
 
-/// Print [`crate::mutate::resume::progress_line`] each time another
-/// [`crate::mutate::schema::PROGRESS_EVERY`] cases of `root`'s journaled run
-/// have finished, until `ended` is written.
+/// Say [`crate::mutate::resume::progress_line`] each time another `every`
+/// cases of the journaled run whose state is `state` have finished, until
+/// `ended` is written.
 ///
 /// WOKEN BY THE FINISHES THEMSELVES, never a clock (CLOUD-1177): an inotify
 /// watch on the journal's two directories, and the stop's eventfd.
 #[cfg(target_os = "linux")]
-fn watch_progress(step: &str, root: &Path, ended: &std::os::fd::OwnedFd) {
+fn watch_progress(
+    (step, every): (&str, usize),
+    state: &Path,
+    ended: &std::os::fd::OwnedFd,
+    say: &(dyn Fn(&str) + Sync),
+) {
     use rustix::event::{PollFd, PollFlags};
     use rustix::fs::inotify;
-    let every = crate::mutate::schema::PROGRESS_EVERY;
-    let Some(dirs) = crate::mutate::resume::progress_dirs(root, step) else {
+    let Some(dirs) = crate::mutate::resume::progress_dirs_in(state) else {
         return;
     };
     let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
@@ -4022,13 +4046,11 @@ fn watch_progress(step: &str, root: &Path, ended: &std::os::fd::OwnedFd) {
     let mut events = [0_u8; 4096];
     let mut printed = 0;
     loop {
-        if let Some(counts) = crate::mutate::resume::progress(root, step) {
-            let done = (counts.0 + counts.1) / every;
-            if done > printed {
-                printed = done;
-                let line = crate::mutate::resume::progress_line(step, counts);
-                let _ = writeln!(std::io::stderr(), "{line}");
-            }
+        let counts = crate::mutate::resume::progress_in(state);
+        let done = (counts.0 + counts.1) / every;
+        if done > printed {
+            printed = done;
+            say(&crate::mutate::resume::progress_line(step, counts));
         }
         let mut fds = [
             PollFd::new(&watch, PollFlags::IN),
@@ -6712,6 +6734,63 @@ mod tests {
     }
 
     use super::*;
+
+    /// **A LONG STEP PRINTS PROGRESS BEFORE IT ENDS** (CLOUD-2970 part 11):
+    /// once [`crate::mutate::schema::PROGRESS_EVERY`] cases have finished, a
+    /// `stage <step> reused …, ran …` line is said while the run is still
+    /// running, and none before that.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case compiled a toy crate of 121 cases,
+    /// one sleeping three seconds, and read the binary's stderr: 4.2 s solo.
+    /// Here the run itself writes the finishes and waits for the line, so it
+    /// cannot end before the line is said.
+    ///
+    /// Fails by: a journaled step silent until its one end line, a line said
+    /// with fewer finished, or a count the journal does not hold.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_long_step_prints_progress_before_it_ends() {
+        let state = crate::fixture_root::fixture_root("step-progress");
+        let step = "suite";
+        let [hit, spawned] = crate::mutate::resume::progress_dirs_in(&state).expect("the dirs");
+        let said = std::sync::Mutex::new(Vec::<String>::new());
+        let say = |line: &str| said.lock().unwrap().push(line.to_owned());
+        // THE THRESHOLD'S SHAPE AT 4 (CLOUD-2904): production says a line every
+        // PROGRESS_EVERY finishes; the watch and the count are the same.
+        let every = 4;
+        let finish = |dir: &Path, from: usize, to: usize| {
+            for n in from..to {
+                std::fs::write(dir.join(format!("case-{n}")), "").unwrap();
+            }
+        };
+        with_progress_to((step, every), Some(&state), &say, || {
+            finish(&hit, 0, 1);
+            finish(&spawned, 1, every - 1);
+            assert!(
+                said.lock().unwrap().is_empty(),
+                "nothing is said before {every} finish"
+            );
+            finish(&spawned, every - 1, every);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while said.lock().unwrap().is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no progress line while the run ran"
+                );
+                std::thread::yield_now();
+            }
+        });
+        let said = said.into_inner().unwrap();
+        assert_eq!(
+            said,
+            [format!("stage {step} reused 1, ran {}", every - 1)],
+            "one line, saying only what the journal counts"
+        );
+        assert!(
+            !said[0].contains("remaining"),
+            "no count the run cannot know"
+        );
+    }
 
     /// Fails by: a journaled whole-tree row traced again (the 20.5 GB trace),
     /// or a row the trace still guards — narrower inputs, or not journaled —

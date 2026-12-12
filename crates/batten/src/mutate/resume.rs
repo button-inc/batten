@@ -456,17 +456,34 @@ fn archived_inputs(
 /// cannot be named.
 #[must_use]
 pub fn progress(root: &Path, step: &str) -> Option<(usize, usize)> {
-    let state = step_state(root, step).ok()?;
+    Some(progress_in(&step_state(root, step).ok()?))
+}
+
+/// [`progress`] over the run state `state` itself.
+#[must_use]
+pub fn progress_in(state: &Path) -> (usize, usize) {
     let count =
         |name: &str| std::fs::read_dir(state.join(name)).map_or(0, std::iter::Iterator::count);
-    Some((count(HIT), count(SPAWNED)))
+    (count(HIT), count(SPAWNED))
+}
+
+/// The run state journaled `step` keeps in the checkout at `root`, where
+/// one can be named.
+#[must_use]
+pub fn run_state(root: &Path, step: &str) -> Option<PathBuf> {
+    step_state(root, step).ok()
 }
 
 /// The two directories a case's finish is written into, created so a watch
 /// can be put on each before the first case finishes.
 #[must_use]
 pub fn progress_dirs(root: &Path, step: &str) -> Option<[std::path::PathBuf; 2]> {
-    let state = step_state(root, step).ok()?;
+    progress_dirs_in(&step_state(root, step).ok()?)
+}
+
+/// [`progress_dirs`] under the run state `state` itself.
+#[must_use]
+pub fn progress_dirs_in(state: &Path) -> Option<[std::path::PathBuf; 2]> {
     let dirs = [state.join(HIT), state.join(SPAWNED)];
     dirs.iter()
         .all(|dir| std::fs::create_dir_all(dir).is_ok())
