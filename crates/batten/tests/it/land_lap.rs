@@ -672,32 +672,18 @@ fn land_names_checks_still_running_when_it_stops_red() {
     );
 }
 
-/// A bench registering ONLY `path write held`, from its committed bytes, so no
-/// other row's refusal can stand in for this one's.
+/// A checkout for the hold cases, written in process ([`quick_lap_fixture`]):
+/// the `path write held` module is judged in process ([`lap_held_call`]), so
+/// the bench registers nothing.
 fn lap_tree_bench(name: &str) -> std::path::PathBuf {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let module = std::fs::read_to_string(root.join("policy/lap-tree-held.rego"))
-        .expect("the module is readable");
-    common::Fixture::new(name)
-        .config(
-            "version = 1\n\n\
-             [[rule]]\nid = \"path write held\"\nkind = \"policy\"\n\
-             scope = \"mediated_call\"\nmodule = \"policy/lap-tree-held.rego\"\n\
-             severity = \"deny\"\n",
-        )
-        .file("policy/lap-tree-held.rego", &module)
-        .git()
-        .base_commit()
-        .build()
+    quick_lap_fixture(name).0
 }
 
 /// `dir`'s lap tree at its head (CLOUD-2971): the tree a live lap holds, which
 /// shares `dir`'s store and so its `land` lock. Removed when the guard drops.
 fn lap_of(dir: &std::path::Path) -> (std::path::PathBuf, batten::lap_tree::Abandon) {
     let _ = common::scratch_state_root();
-    let tip = common::git_in(dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let tip = batten::git::head_commit(dir).expect("read HEAD");
     let (tree, _) = batten::lap_tree::provision(dir, &tip).expect("provision the lap tree");
     let abandon = batten::lap_tree::Abandon::new(tree);
     (abandon.tree().dir.clone(), abandon)
@@ -818,9 +804,7 @@ fn a_write_into_the_checkout_is_not_held_before_the_lap_tree_runs() {
 fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
     let dir = lap_tree_bench("land-lap-tree-held-own-tree");
     let _ = common::scratch_state_root();
-    let tip = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let tip = batten::git::head_commit(&dir).expect("read HEAD");
     let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision the lap tree");
     let abandon = batten::lap_tree::Abandon::new(tree);
     let lap = abandon.tree().dir.clone();
@@ -874,11 +858,8 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
 #[test]
 fn a_cd_through_a_variable_assigned_in_the_same_command_is_placed() {
     let dir = lap_tree_bench("land-lap-cd-variable");
-    let other = common::Fixture::new("land-lap-cd-variable-other")
-        .file("a.txt", "a\n")
-        .git()
-        .base_commit()
-        .build();
+    let other = common::scratch("land-lap-cd-variable-other");
+    quick_checkout(&other);
     let git_dir = batten::git::git_dir(&dir).expect("the bench has a git dir");
     let pid = std::process::id().to_string();
     assert!(matches!(
@@ -1036,21 +1017,12 @@ fn a_git_command_is_judged_by_the_repository_it_targets() {
     // A IS THE LAP'S OWN TREE, which is what a live lap holds (CLOUD-2971); B
     // is a clone beside it, so the relative spellings name each by its parent.
     let (a, _abandon) = lap_of(&bench);
-    let other = lap_tree_bench("land-lap-target-b");
     let b = a
         .parent()
         .expect("a lap tree has a parent")
         .join("land-lap-target-b");
     let _ = std::fs::remove_dir_all(&b);
-    common::git_in(
-        a.parent().expect("a lap tree has a parent"),
-        &[
-            "clone",
-            "-q",
-            &other.to_string_lossy(),
-            &b.to_string_lossy(),
-        ],
-    );
+    quick_checkout(&b);
     let (a_dir, b_dir) = (a.to_string_lossy(), b.to_string_lossy());
     // The chained and relative spellings name each checkout by its parent and
     // its own name; the two benches share a parent.
@@ -1270,8 +1242,7 @@ fn a_live_lap_holds_exactly_its_own_checkout() {
     let (a, _abandon) = lap_of(&bench);
     let nested = a.join("nested-clone");
     std::fs::create_dir_all(&nested).expect("a nested directory");
-    common::init_repo(&nested);
-    common::git_in(&nested, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    quick_checkout(&nested);
     let pid = std::process::id().to_string();
     assert!(matches!(
         batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
@@ -1623,6 +1594,37 @@ fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     std::fs::write(dir.join("tracked.txt"), "edited, not committed\n").expect("edit");
     std::fs::write(dir.join("untracked.txt"), "loose\n").expect("write untracked");
     (dir, tip.to_string(), trunk.to_string())
+}
+
+/// A checkout of its own at `dir`, written in process: one commit holding
+/// `a.txt` on `main`, checked out. What the hold cases need of a repository
+/// beside or inside the lap's: that it is a separate checkout.
+fn quick_checkout(dir: &std::path::Path) {
+    let git = dir.join(".git");
+    for sub in ["objects", "refs/heads"] {
+        std::fs::create_dir_all(git.join(sub)).expect("the git directory");
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD on main");
+    std::fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n",
+    )
+    .expect("the config");
+    let repo = gix::open(dir).expect("open the checkout");
+    let blob = repo.write_blob("a\n").expect("a blob").detach();
+    let tree = repo
+        .write_object(gix::objs::Tree {
+            entries: vec![gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: "a.txt".into(),
+                oid: blob,
+            }],
+        })
+        .expect("a tree")
+        .detach();
+    repo.commit("refs/heads/main", "base", tree, Vec::<gix::ObjectId>::new())
+        .expect("a commit");
+    std::fs::write(dir.join("a.txt"), "a\n").expect("the file");
 }
 
 /// A LAP TREE PROVISIONED TWICE IN ONE PROCESS STILL OPENS (CLOUD-2904, filed
