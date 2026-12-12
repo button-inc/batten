@@ -130,16 +130,8 @@ struct Note {
 
 impl Note {
     /// Make the FIFO at `path` and hold it.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, test-only: a FIFO is made by `mkfifo`, and no door in `common` makes one"
-    )]
     fn at(path: PathBuf) -> Self {
-        let made = Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .expect("run mkfifo");
-        assert!(made.success(), "mkfifo {}", path.display());
+        common::fifo(&path);
         let file = fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -1181,16 +1173,8 @@ fn the_tree_dies_whole_on(name: &str, nested: bool) {
 
 /// A FIFO at `path`, made and NOT held: the tree's members are its only
 /// writers, so its reader sees EOF exactly when the last of them is gone.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, test-only: a FIFO is made by `mkfifo`, and no door in `common` makes one"
-)]
 fn fifo(path: &Path) -> PathBuf {
-    let made = Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .expect("run mkfifo");
-    assert!(made.success(), "mkfifo {}", path.display());
+    common::fifo(path);
     path.to_path_buf()
 }
 
