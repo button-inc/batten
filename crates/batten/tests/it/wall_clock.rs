@@ -38,15 +38,33 @@ fn census(source: &str) -> ClockCensus {
 
 #[test]
 fn no_assertion_in_the_crate_reads_the_clock() {
-    let root = common::at_root("crates/batten");
-    let sources = common::rust_sources();
+    // THE TALLY OVER A SYNTHETIC PAIR, THE TREE IN `tree-lints` (CLOUD-2904): a
+    // clean file whose clock bounds a poll is judged, counted and admitted; a
+    // file asserting on the clock is named by its path. The same tally over
+    // every crate source, with its anti-vacuity floors, is
+    // `clock_over_the_tree`'s.
+    let clean = "fn case() { let deadline = Instant::now(); while Instant::now() < deadline \
+                 { poll(); } assert!(done()); }"
+        .to_owned();
+    let (judged, clocked, offenders) = tally(&[("clean.rs".to_owned(), clean)]);
+    assert!(
+        judged >= 1 && clocked >= 1,
+        "judged {judged}, clocked {clocked}"
+    );
+    assert!(offenders.is_empty(), "{offenders:?}");
+    let clocky = "fn case() { let s = start(); assert!(s.elapsed() < LIMIT); }".to_owned();
+    let (_, _, offenders) = tally(&[("clocky.rs".to_owned(), clocky)]);
+    assert_eq!(offenders, ["clocky.rs: case asserts on the clock"]);
+}
+
+/// Assertions judged, clock locals bound, and every offender, across `sources`
+/// (`(shown, text)`).
+fn tally(sources: &[(String, String)]) -> (usize, usize, Vec<String>) {
     let (mut judged, mut clocked, mut offenders) = (0, 0, Vec::new());
-    for path in &sources {
-        let source = std::fs::read_to_string(path).expect("read a crate source");
-        let found = clock_census(&syn::parse_file(&source).expect("every crate source parses"));
+    for (relative, source) in sources {
+        let found = clock_census(&syn::parse_file(source).expect("every crate source parses"));
         judged += found.judged;
         clocked += found.clocked;
-        let relative = path.strip_prefix(&root).unwrap_or(path).display();
         offenders.extend(
             found
                 .refused
@@ -60,6 +78,26 @@ fn no_assertion_in_the_crate_reads_the_clock() {
                 .map(|function| format!("{relative}: {function} holds an unparsed assertion")),
         );
     }
+    (judged, clocked, offenders)
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn clock_over_the_tree() {
+    let root = common::at_root("crates/batten");
+    let sources: Vec<(String, String)> = common::rust_sources()
+        .iter()
+        .map(|path| {
+            let source = std::fs::read_to_string(path).expect("read a crate source");
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            (relative, source)
+        })
+        .collect();
+    let (judged, clocked, offenders) = tally(&sources);
 
     // ANTI-VACUITY, on both halves the verdict rests on. Assertions are counted
     // in the tens of thousands; a census that stopped matching the macro sees

@@ -245,23 +245,39 @@ fn in_one(source: &str) -> Vec<(String, Site)> {
 
 #[test]
 fn no_two_cases_can_reach_one_session_id() {
-    let root = common::at_root("crates");
-    let sources = common::test_sources();
+    // THE TALLY OVER A SYNTHETIC SET, THE TREE IN `tree-lints` (CLOUD-2904): two
+    // files whose cases each send their own id are counted and admitted; the
+    // same id sent from two files is refused by both names; this file's own
+    // fixtures are never read. Every crate's `tests/` is
+    // `sessions_over_the_tree`'s.
+    let send = |case: &str, id: &str| {
+        format!(
+            "#[test] fn {case}() {{ json!({{\"hook_event_name\": \"Stop\", \"session_id\": \"{id}\"}}); }}\n"
+        )
+    };
+    let a = ("a.rs".to_owned(), send("first", "s-1"));
+    let b = ("b.rs".to_owned(), send("second", "s-2"));
+    let own = ("x/session_ids.rs".to_owned(), send("third", "s-1"));
+    let (keys, offenders) = tally(&[a.clone(), b, own]);
+    assert_eq!(keys, 2, "this file's own fixtures are not read");
+    assert!(offenders.is_empty(), "{offenders:?}");
+    let c = ("c.rs".to_owned(), send("second", "s-1"));
+    let (_, offenders) = tally(&[a, c]);
+    assert_eq!(offenders, ["cases a.rs::first,c.rs::second share s-1"]);
+}
 
+/// Payload keys seen, and every refusal, across `sources` (`(shown, text)`),
+/// skipping this file's own fixtures.
+fn tally(sources: &[(String, String)]) -> (usize, Vec<String>) {
     let mut sites = Vec::new();
     let mut keys = 0;
-    for path in &sources {
+    for (relative, source) in sources {
         // ITS OWN FIXTURES are payloads held in strings, by design.
-        if path.ends_with("session_ids.rs") {
+        if relative.ends_with("session_ids.rs") {
             continue;
         }
-        let source = std::fs::read_to_string(path).expect("read a test source");
-        let relative = path
-            .strip_prefix(&root)
-            .unwrap_or(path)
-            .display()
-            .to_string();
-        let scanned = scan(&source);
+        let relative = relative.clone();
+        let scanned = scan(source);
         keys += scanned.keys;
         sites.extend(
             scanned
@@ -270,6 +286,26 @@ fn no_two_cases_can_reach_one_session_id() {
                 .map(|site| (relative.clone(), site)),
         );
     }
+    (keys, refusals(&sites))
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn sessions_over_the_tree() {
+    let root = common::at_root("crates");
+    let sources: Vec<(String, String)> = common::test_sources()
+        .iter()
+        .map(|path| {
+            let source = std::fs::read_to_string(path).expect("read a test source");
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            (relative, source)
+        })
+        .collect();
+    let (keys, offenders) = tally(&sources);
 
     // ANTI-VACUITY: a scan that stopped seeing the key finds nothing and
     // passes. Counted over every payload KEY, literal or not, because the fix
@@ -280,7 +316,6 @@ fn no_two_cases_can_reach_one_session_id() {
          scan is not reading the suite it guards",
         sources.len()
     );
-    let offenders = refusals(&sites);
     assert!(
         offenders.is_empty(),
         "a session id reachable by more than one case:\n{}",

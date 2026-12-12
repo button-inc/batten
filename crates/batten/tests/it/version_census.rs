@@ -359,16 +359,74 @@ fn shell_corpus() -> Vec<String> {
 
 #[test]
 fn no_hand_rolled_version_reading_outside_the_parser() {
+    // THE CENSUS OVER A SYNTHETIC CORPUS, THE TREE IN `tree-lints` (CLOUD-2904):
+    // a hand-rolled reader in a Rust file and a needle in a shell file are each
+    // named; the parser's own file is not judged; a recorded remainder is
+    // admitted where it stands and named stale where it is gone. Every member's
+    // files and the shell corpus are `versions_over_the_tree`'s.
+    let reader = "fn f(t: &str) { let _ = t.trim_start_matches('v'); }\n".to_owned();
+    let needle = needles().remove(0);
+    let known: &[(&str, &str, &str)] = &[("kept.rs", "v-trimmed", "why")];
+    let rust = [
+        (PARSER.to_owned(), reader.clone()),
+        ("kept.rs".to_owned(), reader.clone()),
+    ];
+    let shell = [("ok.sh".to_owned(), "echo ok\n".to_owned())];
+    assert_eq!(census(&rust, &shell, known), (Vec::new(), Vec::new()));
+    let rust = [("stray.rs".to_owned(), reader)];
+    let shell = [("bad.sh".to_owned(), format!("x {needle}\n"))];
+    let (found, stale) = census(&rust, &shell, known);
+    assert_eq!(
+        found,
+        [
+            "stray.rs:1 v-trimmed".to_owned(),
+            format!("bad.sh: {needle}")
+        ]
+    );
+    assert_eq!(stale, ["kept.rs"]);
+}
+
+/// Every hand-rolled reader across `rust` and `shell` (`(path, text)`) that
+/// `known` does not record, and every `known` path nothing was seen at.
+fn census(
+    rust: &[(String, String)],
+    shell: &[(String, String)],
+    known: &[(&'static str, &str, &str)],
+) -> (Vec<String>, Vec<&'static str>) {
     let mut found = Vec::new();
-    let mut known_seen = vec![false; KNOWN.len()];
-    let mut note = |file: &str, shape: &str, at: String| match KNOWN
+    let mut known_seen = vec![false; known.len()];
+    let mut note = |file: &str, shape: &str, at: String| match known
         .iter()
         .position(|(path, known, _)| *path == file && *known == shape)
     {
         Some(index) => known_seen[index] = true,
         None => found.push(format!("{file}:{at} {shape}")),
     };
+    for (file, source) in rust {
+        if file == PARSER {
+            continue;
+        }
+        for (shape, line) in rust_hits(source) {
+            note(file, shape.name(), line.to_string());
+        }
+    }
+    for (file, text) in shell {
+        for needle in shell_hits(&shell_code(text)) {
+            note(file, &needle, String::new());
+        }
+    }
+    let stale = known
+        .iter()
+        .zip(&known_seen)
+        .filter(|(_, seen)| !**seen)
+        .map(|((path, _, _), _)| *path)
+        .collect();
+    (found, stale)
+}
 
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn versions_over_the_tree() {
     let rust = rust_corpus();
     // ANTI-VACUITY: the corpus is the whole workspace, build scripts included.
     assert!(
@@ -380,35 +438,27 @@ fn no_hand_rolled_version_reading_outside_the_parser() {
         rust.iter().any(|file| file.ends_with("/build.rs")),
         "the census reads no build script: {rust:?}"
     );
-    for file in &rust {
-        if file == PARSER {
-            continue;
-        }
-        let source = std::fs::read_to_string(common::at_root(file)).unwrap();
-        for (shape, line) in rust_hits(&source) {
-            note(file, shape.name(), line.to_string());
-        }
-    }
-    for file in &shell_corpus() {
-        let Ok(text) = std::fs::read_to_string(common::at_root(file)) else {
-            continue;
-        };
-        for needle in shell_hits(&shell_code(&text)) {
-            note(file, &needle, String::new());
-        }
-    }
+    let rust: Vec<(String, String)> = rust
+        .into_iter()
+        .map(|file| {
+            let source = std::fs::read_to_string(common::at_root(&file)).unwrap();
+            (file, source)
+        })
+        .collect();
+    let shell: Vec<(String, String)> = shell_corpus()
+        .into_iter()
+        .filter_map(|file| {
+            let text = std::fs::read_to_string(common::at_root(&file)).ok()?;
+            Some((file, text))
+        })
+        .collect();
+    let (found, stale) = census(&rust, &shell, KNOWN);
     assert!(
         found.is_empty(),
         "{} hand-rolled version reader(s); parse through `batten_base::version` \
          instead: {found:#?}",
         found.len()
     );
-    let stale: Vec<&str> = KNOWN
-        .iter()
-        .zip(&known_seen)
-        .filter(|(_, seen)| !**seen)
-        .map(|((path, _, _), _)| *path)
-        .collect();
     assert!(
         stale.is_empty(),
         "a KNOWN remainder is gone, so its entry goes too: {stale:?}"
