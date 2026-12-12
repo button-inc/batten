@@ -23,7 +23,7 @@ const BRANCH: &str = "feat";
     clippy::disallowed_types,
     reason = "stays, and test-only: the stand-in IS git's own server half over a local bare repository, which is what makes the CAS under test git's rather than a mock's"
 )]
-pub(crate) fn git_with(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
+fn git_with(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
@@ -70,14 +70,14 @@ fn answer(bare: &Path, url: &str, input: &[u8]) -> Vec<u8> {
 
 /// The receive-pack advertisement GETs and POSTs the stand-in served.
 #[derive(Default)]
-pub(crate) struct Counts {
+struct Counts {
     gets: Cell<u32>,
     posts: Cell<u32>,
 }
 
 /// Stand `bare` up as this thread's remote. `rival` is called at each
 /// receive-pack advertisement GET, with its 1-based index, before it answers.
-pub(crate) fn stand_up(bare: PathBuf, rival: impl Fn(u32) + 'static) -> Rc<Counts> {
+fn stand_up(bare: PathBuf, rival: impl Fn(u32) + 'static) -> Rc<Counts> {
     let counts = Rc::new(Counts::default());
     let seen = Rc::clone(&counts);
     batten::fetch::stand_in(Box::new(move |calls| {
@@ -102,7 +102,7 @@ pub(crate) fn stand_up(bare: PathBuf, rival: impl Fn(u32) + 'static) -> Rc<Count
 }
 
 /// A bare remote with `feat` at C0, and a clone on `feat` with C1 on C0.
-pub(crate) fn fixture(case: &str) -> (PathBuf, PathBuf) {
+fn fixture(case: &str) -> (PathBuf, PathBuf) {
     let dir = scratch(case);
     let bare = dir.join("remote.git");
     let work = dir.join("work");
@@ -128,7 +128,7 @@ pub(crate) fn fixture(case: &str) -> (PathBuf, PathBuf) {
 }
 
 /// Land a sibling commit on the bare remote's `feat`, touching its own file.
-pub(crate) fn sibling_push(bare: &Path, n: u32) {
+fn sibling_push(bare: &Path, n: u32) {
     let tip = String::from_utf8(git_with(bare, &["rev-parse", "refs/heads/feat"], b""))
         .unwrap()
         .trim()
