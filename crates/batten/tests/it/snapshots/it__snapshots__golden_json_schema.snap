@@ -1,5 +1,6 @@
 ---
 source: crates/batten/tests/it/snapshots.rs
+assertion_line: 142
 expression: stdout_of(&output)
 ---
 {
@@ -2941,7 +2942,16 @@ expression: stdout_of(&output)
           "about": "Apply every declared mutation to its source and report the ones its declared suite did not catch",
           "effect": "write",
           "data_channel": false,
-          "flags": [],
+          "flags": [
+            {
+              "name": "gate",
+              "short": null,
+              "long": "gate",
+              "takes_value": true,
+              "positional": false,
+              "help": "Sweep only these gates of the enforced set (repeatable)"
+            }
+          ],
           "subcommands": []
         }
       ]

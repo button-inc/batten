@@ -757,7 +757,7 @@ pub fn run(
         Some(Command::Override { command }) => run_override(command, &overrides, out, err),
         Some(Command::Semver { command }) => run_semver(command, mode, out, err),
         Some(Command::Perf { command }) => run_perf(command, &overrides, out, err),
-        Some(Command::Mutate { command }) => run_mutate(command, out, err),
+        Some(Command::Mutate { command, gates }) => run_mutate(command, &gates, out, err),
         // The landing lease (CLOUD-1274). Every arm reaches the network, which
         // is why nothing on the `check` or `hook` surface may reach this module —
         // `policy/module-layering.rego` forbids both edges over the resolved use
@@ -21235,6 +21235,7 @@ fn mutate_table(
 /// reported as "every mutation caught".
 fn run_mutate(
     command: cli::MutateCommand,
+    gates: &[String],
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -21255,7 +21256,9 @@ fn run_mutate(
         Err(code) => return Ok(code),
     };
     let table = declared.as_ref();
-    let names = match mutate::enforced_set(root, table) {
+    let names = match mutate::enforced_set(root, table)
+        .and_then(|names| mutate::selected_gates(names, gates))
+    {
         Ok(names) => names,
         Err(reason) => {
             writeln!(err, "::error:: mutate: {reason:#}")?;

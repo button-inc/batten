@@ -2926,6 +2926,7 @@ trace\:"Add everything"))' \
         case $line[1] in
             (sweep)
 _arguments "${_arguments_options[@]}" : \
+'*--gate=[Sweep only these gates of the enforced set (repeatable)]:gate:_default' \
 '--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
 standard\:"The default\: a finding is a violation"
 strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \

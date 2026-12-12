@@ -377,6 +377,8 @@ pub enum Command {
     Mutate {
         /// The chosen sub-verb.
         command: MutateCommand,
+        /// `sweep --gate`: the gates this run judges, empty for the whole set.
+        gates: Vec<String>,
     },
     /// The landing lease (CLOUD-1274), ported off `mise-tasks/land-lock.sh`.
     ///
@@ -4280,7 +4282,13 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
         "commit" => commit_of(matches).map(|command| Command::Commit { command }),
         "semver" => semver_of(matches).map(|command| Command::Semver { command }),
         "perf" => perf_of(matches).map(|command| Command::Perf { command }),
-        "mutate" => mutate_of(matches).map(|command| Command::Mutate { command }),
+        "mutate" => mutate_of(matches).map(|command| Command::Mutate {
+            command,
+            gates: matches
+                .subcommand_matches("sweep")
+                .and_then(|sweep| sweep.get_many::<String>("gate"))
+                .map_or_default(|gates| gates.cloned().collect()),
+        }),
         "ready" => ready_of(matches).map(|command| Command::Ready { command }),
         "landed" => landed_of(matches).map(|command| Command::Landed { command }),
         "hk" => hk_of(matches).map(|command| Command::Hk { command }),
