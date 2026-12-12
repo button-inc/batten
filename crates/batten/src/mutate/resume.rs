@@ -377,18 +377,12 @@ pub fn journaled(
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
-    let (skip, unwrapped) = match selected {
-        Ok(census) => (
-            census.skip,
-            census
-                .expected
-                .into_iter()
-                .filter(|case| !last_red.contains(case))
-                .collect(),
-        ),
-        Err(_) => (Vec::new(), Vec::new()),
-    };
-    wrap(root, &state, &inputs, command, (&skip, &unwrapped))
+    // ONLY A CASE THE LAST RUN FAILED PAYS THE WRAPPER (CLOUD-2904, promise
+    // 1): every other case runs bare and its pass is read from the report, so
+    // a fresh lap with no expectation starts no wrapper at all.
+    let skip = selected.map(|census| census.skip).unwrap_or_default();
+    let wrapped: Vec<(String, String)> = last_red.into_iter().collect();
+    wrap(root, &state, &inputs, command, (&skip, Some(&wrapped)))
 }
 
 /// The marker a case with no binary digest is pointed at: a name no case key
@@ -789,7 +783,7 @@ pub fn wrap(
     state: &Path,
     key: &str,
     command: &[String],
-    (skip, unwrapped): (CaseList<'_>, CaseList<'_>),
+    (skip, wrapped): (CaseList<'_>, Option<CaseList<'_>>),
 ) -> Result<Vec<String>> {
     let bins = state.join(BIN);
     let journal = bins.join(key.get(..16).unwrap_or(key));
@@ -799,7 +793,7 @@ pub fn wrap(
     let wrapper = pinned_wrapper(state, &std::env::current_exe()?, &super::running_image()?)?;
     crate::durable::replace(
         &config,
-        config_text(config_root, &wrapper, &journal, (skip, unwrapped))?,
+        config_text(config_root, &wrapper, &journal, (skip, wrapped))?,
     )?;
     Ok(with_config(command, &config.to_string_lossy()))
 }
@@ -2628,7 +2622,7 @@ pub fn config_text(
     root: &Path,
     wrapper: &Path,
     journal: &Path,
-    (skip, unwrapped): (CaseList<'_>, CaseList<'_>),
+    (skip, wrapped): (CaseList<'_>, Option<CaseList<'_>>),
 ) -> Result<String> {
     let mut doc: toml_edit::DocumentMut = super::cover::wrapper_experimental(root)?
         .parse()
@@ -2693,12 +2687,11 @@ pub fn config_text(
     }
     let mut config = doc.to_string();
     config.push_str(&stanza);
-    // NO WRAPPER ON AN EXPECTED CASE (CLOUD-2904, promise 1): its pass is
-    // read from the run's report, so it pays no wrapper process.
-    let wrapper_filter = toml_edit::Value::from(
-        held_filter(&toml_edit::DocumentMut::new(), "default", unwrapped)
-            .unwrap_or_else(|| String::from("all()")),
-    );
+    // THE WRAPPER ON THE NAMED CASES ONLY (CLOUD-2904, promise 1): every
+    // other case's pass is read from the run's report, so it pays no wrapper
+    // process; with none named, no case does.
+    let wrapper_filter =
+        toml_edit::Value::from(wrapped.map_or_else(|| String::from("all()"), wrapped_filter));
     let wrapper = toml_edit::Value::from(wrapper.to_string_lossy().into_owned());
     let journal = toml_edit::Value::from(journal.to_string_lossy().into_owned());
     let _ = write!(
@@ -2741,6 +2734,24 @@ fn held_filter(
         .join(" | ");
     let base = existing.unwrap_or_else(|| String::from("all()"));
     Some(format!("({base}) - ({held})"))
+}
+
+/// The filter naming exactly `cases` (name, binary id); `none()` for none.
+fn wrapped_filter(cases: &[(String, String)]) -> String {
+    if cases.is_empty() {
+        return String::from("none()");
+    }
+    cases
+        .iter()
+        .map(|(name, binary)| {
+            format!(
+                "(binary_id(={}) & test(={}))",
+                filter_atom(binary),
+                filter_atom(name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// `text` as a nextest filterset equality argument: written in the
@@ -3898,7 +3909,7 @@ mod tests {
             &root,
             std::path::Path::new("/bin/wrapper"),
             std::path::Path::new("/tmp/journal"),
-            (&skip, &[]),
+            (&skip, Some(&[])),
         )
         .expect("a config is written");
         let parsed: toml::Table = text.parse().expect("the written config parses");
@@ -4029,26 +4040,25 @@ mod tests {
             .unwrap();
     }
 
-    /// Fails by: an expected case started under the wrapper, so a case with no
-    /// receipt pays a wrapper process (CLOUD-2904, promise 1); or a case with
-    /// no expectation left unwrapped, so its pass is never kept. Counted: of a
-    /// run expecting two cases, the wrapper's filter leaves out exactly those
-    /// two, and with none expected it wraps every case.
+    /// Fails by: a case with no red started under the wrapper, so a case with
+    /// no receipt pays a wrapper process (CLOUD-2904, promise 1); or a red one
+    /// left unwrapped, so its red is never replayed. Counted: the wrapper's
+    /// filter names exactly the two red cases, and with none it names none.
     #[test]
-    fn an_expected_case_runs_with_no_wrapper() {
-        let expected = [
+    fn only_a_red_case_runs_under_the_wrapper() {
+        let red = [
             (String::from("a"), String::from("bin")),
             (String::from("b"), String::from("bin")),
         ];
-        let doc = toml_edit::DocumentMut::new();
-        let filter = super::held_filter(&doc, "default", &expected).unwrap();
+        let filter = super::wrapped_filter(&red);
         assert_eq!(
             (
                 filter.matches("binary_id(=bin)").count(),
-                super::held_filter(&doc, "default", &[]),
+                filter.matches(" | ").count(),
+                super::wrapped_filter(&[]),
             ),
-            (2, None),
-            "two expected cases unwrapped by name; none expected wraps all"
+            (2, 1, String::from("none()")),
+            "two red cases wrapped by name; none red wraps none"
         );
     }
 

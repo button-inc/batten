@@ -11192,7 +11192,7 @@ fn wrapped_under(state: &Path) -> usize {
 /// `JUnit` report's testcases. A run that never started leaves none, as the
 /// report is removed before each measured lap.
 fn started_under(state: &Path) -> usize {
-    find_file(state, "junit.xml")
+    find_file(state, "journal-junit.xml")
         .and_then(|report| std::fs::read_to_string(report).ok())
         .map_or(0, |xml| xml.matches("<testcase ").count())
 }
@@ -11200,7 +11200,7 @@ fn started_under(state: &Path) -> usize {
 /// Remove the journaled run's report under `state`, so a lap that never
 /// starts nextest reads `started=0` rather than the last run's.
 fn forget_report(state: &Path) {
-    if let Some(report) = find_file(state, "junit.xml") {
+    if let Some(report) = find_file(state, "journal-junit.xml") {
         let _ = std::fs::remove_file(report);
     }
 }
