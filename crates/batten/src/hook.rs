@@ -11705,6 +11705,36 @@ fn spawn_calls(language: Language, text: &str) -> Vec<(usize, Call)> {
     calls
 }
 
+/// The end of a literal in `bytes` opened at `from` by `open`, honouring
+/// backslashes and a bracket delimiter's nesting: the index past its close,
+/// or the end of the text for one never closed.
+fn literal_end(bytes: &[u8], from: usize, open: u8) -> usize {
+    let close = match open {
+        b'(' => b')',
+        b'[' => b']',
+        b'{' => b'}',
+        b'<' => b'>',
+        other => other,
+    };
+    let mut depth = 0_usize;
+    let mut i = from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            c if c == open && open != close => depth += 1,
+            c if c == close => {
+                if depth == 0 {
+                    return i + 1;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
 /// A Perl or Ruby program's spawn calls, in one left-to-right pass.
 ///
 /// `system`, `exec` and `spawn`, backticks, Perl's `qx(…)` and Ruby's `%x(…)`
@@ -11719,34 +11749,7 @@ fn script_lexed(text: &str, perl: bool) -> Vec<(usize, Call)> {
     let bytes = text.as_bytes();
     let mut calls = Vec::new();
     let mut at = 0;
-    // The end of a literal opened at `from` by `open`, honouring backslashes
-    // and a bracket delimiter's nesting.
-    let close_of = |from: usize, open: u8| -> usize {
-        let close = match open {
-            b'(' => b')',
-            b'[' => b']',
-            b'{' => b'}',
-            b'<' => b'>',
-            other => other,
-        };
-        let mut depth = 0_usize;
-        let mut i = from;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\\' => i += 1,
-                c if c == open && open != close => depth += 1,
-                c if c == close => {
-                    if depth == 0 {
-                        return i + 1;
-                    }
-                    depth -= 1;
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        bytes.len()
-    };
+    let close_of = |from: usize, open: u8| literal_end(bytes, from, open);
     let word_before = |i: usize| {
         i > 0
             && (bytes[i - 1].is_ascii_alphanumeric()

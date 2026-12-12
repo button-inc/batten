@@ -385,8 +385,11 @@ pub fn layout(
 
 /// Record `n` for one (step, shard, field) under task `pid`, whole.
 pub fn write(git_dir: &Path, pid: &str, step: &str, shard: &str, field: Field, n: u64) {
-    let (path, body) = layout(git_dir, pid, step, shard, field, n);
-    let _ = crate::record::store(&path, &body);
+    // THE BODY IS [`layout`]'S, so the shape a case lays down is the one this
+    // stores; `keyed_group_write` keys it at the path `layout` names.
+    let (_, body) = layout(git_dir, pid, step, shard, field, n);
+    let key = entry(step, shard, field);
+    let _ = crate::record::keyed_group_write(git_dir, FAMILY, pid.trim(), &key, &body);
 }
 
 /// Record `n` for one field to the supervising lap, if a lap supervises this
