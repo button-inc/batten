@@ -1081,13 +1081,21 @@ pub fn run(
                 let root = git::worktree_root(Path::new("."))?;
                 run_test_replay(&root, &base, json, structural, out)
             }
-            cli::TestCommand::Select { base } => {
+            cli::TestCommand::Select { base, json } => {
                 let root = git::worktree_root(Path::new("."))?;
                 let selection = match replay::select::changed(&root, &base)? {
                     Some(paths) => replay::select::select(&root, &paths),
                     None => replay::select::Selection::All,
                 };
-                writeln!(out, "{}", selection.filter())?;
+                if json {
+                    writeln!(
+                        out,
+                        "{}",
+                        serde_json::json!({ "filter": selection.filter() })
+                    )?;
+                } else {
+                    writeln!(out, "{}", selection.filter())?;
+                }
                 Ok(ExitCode::Success)
             }
         },
