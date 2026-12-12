@@ -2983,13 +2983,29 @@ pub(crate) fn feature_clone(dir: &Path, origin: &Path, name: &str, shallow: bool
 /// fixture in the run then copies, so a per-fixture defect becomes a per-run one.
 /// The other three are the same class reached by different keys — an inherited
 /// index file, object directory or namespace would be shared the same way.
+/// `git`'s absolute path, resolved from `PATH` once per process (CLOUD-2904):
+/// a bare `git` makes `execve` try every `PATH` entry before the one holding
+/// it, 13 failed calls per spawn on the cloud image. Falls back to the bare
+/// name when no entry holds a `git` file, so a spawn still names the miss.
+pub(crate) fn git_exe() -> &'static Path {
+    static GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    GIT.get_or_init(|| {
+        std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths)
+            .map(|dir| dir.join("git"))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or_else(|| PathBuf::from("git"))
+    })
+}
+
 #[must_use]
 #[expect(
     clippy::disallowed_types,
     reason = "stays, and test-only: fixtures are built by the reference implementation on purpose, so `git.rs`'s own backend is never asserted against itself"
 )]
 pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
+    let mut command = Command::new(git_exe());
     command
         .arg("-C")
         .arg(dir)
