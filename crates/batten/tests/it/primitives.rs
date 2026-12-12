@@ -1832,10 +1832,32 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     let copied = common::scratch("template/copied");
     common::init_repo(&copied);
 
+    // THE FILES GIT NEVER NEEDS MAY BE ABSENT (67c0711a6): the template is now
+    // written in process as the layout `git init` and the two config calls
+    // leave, minus the hook samples, `description` and `info/exclude`, which
+    // git runs and reads only when present. Named here, so any OTHER path the
+    // copy lacks, an empty directory above all, still fails.
+    let optional = |relative: &str| {
+        relative == "description"
+            || relative == "info/exclude"
+            || (relative.starts_with("hooks/") && relative.ends_with(".sample"))
+            || relative == "hooks"
+    };
     let mut expected = entries(&forked.join(".git"));
     let mut found = entries(&copied.join(".git"));
     expected.sort();
     found.sort();
+    let forked_entries = expected.len();
+    let dropped: Vec<&(String, &str)> = expected
+        .iter()
+        .filter(|entry| !found.contains(entry))
+        .collect();
+    assert!(
+        dropped.iter().all(|(relative, _)| optional(relative)),
+        "the copy lacks a path git needs: {dropped:?}"
+    );
+    expected
+        .retain(|(relative, _)| !optional(relative) || found.iter().any(|(r, _)| r == relative));
     assert_eq!(
         found, expected,
         "the copy has to be path-for-path what the fork writes, directories \
@@ -1843,10 +1865,16 @@ fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     );
     // ANTI-VACUITY: both sides being empty would satisfy the equality above.
     assert!(
-        expected.len() > 10,
-        "a fresh `git init` writes the default template; {} entries means this \
-         case is comparing the wrong thing",
-        expected.len()
+        forked_entries > 10,
+        "a fresh `git init` writes the default template; {forked_entries} entries \
+         means this case is comparing the wrong thing"
+    );
+    // And the copy is no near-empty directory: HEAD, config and the object and
+    // ref directories git needs are all there.
+    assert!(
+        found.len() >= 10,
+        "the copy holds only {} entries",
+        found.len()
     );
 
     for (relative, kind) in &found {
