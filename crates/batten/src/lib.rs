@@ -14785,7 +14785,11 @@ fn run_land_lap(
             return Ok(code);
         }
         reconcile_at_entry(root, branch, out)?;
-        match publish_at_landing_entry(root, url, branch, out, err)? {
+        let early = run
+            .provisioned
+            .as_ref()
+            .map(|(at, abandon)| (at.as_str(), abandon.tree().dir.as_path()));
+        match publish_at_landing_entry(root, url, branch, early, out, err)? {
             Err(code) => return Ok(code),
             Ok(pushed) => run.start = pushed,
         }
@@ -15002,6 +15006,7 @@ fn publish_at_landing_entry(
     root: &Path,
     url: &str,
     branch: &str,
+    early: Option<(&str, &Path)>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<std::result::Result<Option<String>, ExitCode>> {
@@ -15028,10 +15033,19 @@ fn publish_at_landing_entry(
         EntryPush::Skip(reason) => writeln!(out, "land: entry push skipped — {reason}")?,
         // FROM THE LAP'S WORKTREE (CLOUD-2971): a raced push replays, and a
         // replay in the checkout would rewrite the agent's branch and files.
+        // THE EARLY TREE, WHERE IT IS AT THE HEAD TO PUBLISH (CLOUD-3126): the
+        // landing provisioned it at this commit as it took its lock, so a second
+        // provision here only removed and relinked it — a whole checkout, and
+        // the sequence CLOUD-3126's lost tree came from. Anywhere else, provision.
         EntryPush::Push => match land::publish_at_entry(
-            &lap_tree::provision(root, local.as_deref().unwrap_or("HEAD"))?
-                .0
-                .dir,
+            &match early {
+                Some((at, dir)) if local.as_deref() == Some(at) => dir.to_path_buf(),
+                _ => {
+                    lap_tree::provision(root, local.as_deref().unwrap_or("HEAD"))?
+                        .0
+                        .dir
+                }
+            },
             url,
             branch,
         )? {
