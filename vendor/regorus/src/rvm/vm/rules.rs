@@ -811,7 +811,7 @@ impl RegoVM {
             match rule_type {
                 RuleType::PartialSet => {
                     let register_count = parent_registers.len();
-                    let slot = parent_registers.get_mut(dest_idx).ok_or(
+                    let slot = parent_registers.get_mut(dest_idx).ok_or_else(||
                         VmError::RegisterIndexOutOfBounds {
                             index: dest_reg,
                             pc: self.pc,
@@ -822,7 +822,7 @@ impl RegoVM {
                 }
                 RuleType::PartialObject => {
                     let register_count = parent_registers.len();
-                    let slot = parent_registers.get_mut(dest_idx).ok_or(
+                    let slot = parent_registers.get_mut(dest_idx).ok_or_else(||
                         VmError::RegisterIndexOutOfBounds {
                             index: dest_reg,
                             pc: self.pc,
@@ -840,7 +840,7 @@ impl RegoVM {
                             .cloned()
                         {
                             let register_count = parent_registers.len();
-                            let slot = parent_registers.get_mut(dest_idx).ok_or(
+                            let slot = parent_registers.get_mut(dest_idx).ok_or_else(||
                                 VmError::RegisterIndexOutOfBounds {
                                     index: dest_reg,
                                     pc: self.pc,
@@ -955,7 +955,7 @@ impl RegoVM {
 
 #[cfg(test)]
 mod batten_tests {
-    use alloc::string::{String, ToString as _};
+    use alloc::string::String;
     use alloc::vec::Vec;
 
     // BATTEN-CHANGES.md 3: an error the VM may return is built only when it is
@@ -968,14 +968,16 @@ mod batten_tests {
             .expect("the vm source directory reads")
             .map(|entry| entry.expect("an entry").path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-            .flat_map(|path| {
-                let text = std::fs::read_to_string(&path).expect("a source reads");
-                let name = path.display().to_string();
-                text.lines()
-                    .enumerate()
-                    .filter(|(_, line)| line.contains(concat!(".ok_or(", "VmError::")))
-                    .map(|(n, _)| alloc::format!("{name}:{}", n + 1))
-                    .collect::<Vec<_>>()
+            .filter_map(|path| {
+                // Whitespace is dropped first: rustfmt splits a long call so the
+                // error starts on the line after `.ok_or(`.
+                let text: String = std::fs::read_to_string(&path)
+                    .expect("a source reads")
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                let count = text.matches(concat!(".ok_or(", "VmError::")).count();
+                (count > 0).then(|| alloc::format!("{} x{count}", path.display()))
             })
             .collect();
         assert!(eager.is_empty(), "eager VmError at {eager:?}");

@@ -146,7 +146,7 @@ impl RegoVM {
                                 })?;
                                 self.execute_call_rule_common(temp_reg, rule_index_u16, None)?;
                                 let register_count = self.registers.len();
-                                let result = self.registers.pop().ok_or(
+                                let result = self.registers.pop().ok_or_else(||
                                     VmError::RegisterIndexOutOfBounds {
                                         index: temp_reg,
                                         pc: self.pc,
