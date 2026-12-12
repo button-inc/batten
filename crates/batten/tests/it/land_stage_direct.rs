@@ -195,7 +195,9 @@ fn refused(command: &str, background: bool) -> (bool, String) {
     let facts = batten::hook::Facts::none(&stop)
         .with_task_bodies(&judge.bodies)
         .with_reach(&reach);
-    let input = batten::hook::module_input(&envelope, &facts).expect("the document");
+    // ONLY THE KEYS THIS MODULE READS (CLOUD-2904), as the hook builds it.
+    let input =
+        batten::hook::module_input_for(&envelope, &facts, [&judge.bundle]).expect("the document");
     let raised = match batten::policy::deny(&judge.bundle, &input) {
         batten::facts::Look::Is(violations) => violations
             .iter()
