@@ -1571,18 +1571,6 @@ fn checkout_snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     taken
 }
 
-/// Write `files` under `dir` and commit exactly them on `HEAD`, in process,
-/// answering the new commit: the relink cases' fixture spawns no git, so each
-/// stays inside the trophy's 10 ms (CLOUD-3126).
-fn commit_files(dir: &std::path::Path, files: &[(&str, &str)], message: &str) -> String {
-    for (path, text) in files {
-        std::fs::write(dir.join(path), text).expect("write a fixture file");
-    }
-    let paths: Vec<String> = files.iter().map(|(path, _)| (*path).to_owned()).collect();
-    batten::gitwrite::commit_paths(dir, &paths, message).expect("commit in process");
-    batten::git::head_commit(dir).expect("the new head")
-}
-
 /// The lap fixture, in process (CLOUD-2904's trophy): `work` checked out at a
 /// work commit on `base`, `origin/main` at a trunk commit on the same base, a
 /// tracked file edited and an untracked one. Answers the checkout, the work tip
@@ -1590,31 +1578,58 @@ fn commit_files(dir: &std::path::Path, files: &[(&str, &str)], message: &str) ->
 fn quick_lap_fixture(name: &str) -> (std::path::PathBuf, String, String) {
     let _ = common::scratch_state_root();
     let dir = common::scratch(name);
-    batten::gitwrite::init_on_main(&dir).expect("init in process");
-    let config = dir.join(".git/config");
-    let mut text = std::fs::read_to_string(&config).expect("read the config");
-    text.push_str("[user]\n\tname = lap\n\temail = lap@localhost\n");
-    std::fs::write(&config, text).expect("a committer, as a replay needs");
-    let base = commit_files(&dir, &[("tracked.txt", "base\n")], "base");
-    let trunk = commit_files(
-        &dir,
-        &[("tracked.txt", "base\n"), ("trunk.txt", "trunk\n")],
-        "trunk",
-    );
-    batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &trunk).expect("origin/main");
-    // `git checkout -B work <base>`: the branch at base, HEAD on it, and the
-    // trunk's file gone from the working tree.
-    batten::gitwrite::set_ref(&dir, "refs/heads/work", &base).expect("work at base");
-    std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/work\n").expect("HEAD on work");
-    std::fs::remove_file(dir.join("trunk.txt")).expect("the trunk file leaves the tree");
-    let tip = commit_files(
-        &dir,
-        &[("tracked.txt", "base\n"), ("work.txt", "work\n")],
-        "work",
-    );
+    // A HAND-WRITTEN `.git` AND ONE HANDLE: `gix::init` and a reopen per commit
+    // were 6 of a case's 8 ms (CLOUD-2904's trophy).
+    let git = dir.join(".git");
+    for sub in ["objects", "refs/heads", "refs/remotes/origin"] {
+        std::fs::create_dir_all(git.join(sub)).expect("the git directory");
+    }
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/work\n").expect("HEAD on work");
+    std::fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\
+         [user]\n\tname = lap\n\temail = lap@localhost\n",
+    )
+    .expect("the config, with a committer as a replay needs");
+    let repo = gix::open(&dir).expect("open the fixture");
+    let blob = |text: &str| repo.write_blob(text).expect("a blob").detach();
+    let tree = |files: &[(&str, gix::ObjectId)]| {
+        let entries = files
+            .iter()
+            .map(|(path, id)| gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(),
+                filename: (*path).into(),
+                oid: *id,
+            })
+            .collect();
+        repo.write_object(gix::objs::Tree { entries })
+            .expect("a tree")
+            .detach()
+    };
+    let commit =
+        |reference: &str, message: &str, at: gix::ObjectId, parents: Vec<gix::ObjectId>| {
+            repo.commit(reference, message, at, parents)
+                .expect("a commit")
+                .detach()
+        };
+    let tracked = blob("base\n");
+    let base_tree = tree(&[("tracked.txt", tracked)]);
+    let base = commit("refs/heads/work", "base", base_tree, Vec::new());
+    let trunk_tree = tree(&[("tracked.txt", tracked), ("trunk.txt", blob("trunk\n"))]);
+    let trunk = commit("refs/remotes/origin/main", "trunk", trunk_tree, vec![base]);
+    let work_tree = tree(&[("tracked.txt", tracked), ("work.txt", blob("work\n"))]);
+    let tip = commit("refs/heads/work", "work", work_tree, vec![base]);
+    repo.index_from_tree(&work_tree)
+        .expect("the index")
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
+        .expect("write the index");
+    std::fs::write(dir.join("work.txt"), "work\n").expect("the work file");
     std::fs::write(dir.join("tracked.txt"), "edited, not committed\n").expect("edit");
     std::fs::write(dir.join("untracked.txt"), "loose\n").expect("write untracked");
-    (dir, tip, trunk)
+    (dir, tip.to_string(), trunk.to_string())
 }
 
 /// A LAP TREE PROVISIONED TWICE IN ONE PROCESS STILL OPENS (CLOUD-2904, filed
