@@ -25677,6 +25677,44 @@ deny contains "refused by themodule" if {
         assert!(matching_shape_rows(&policy, &envelope("echo public")).is_empty());
     }
 
+    /// A lazy document builds no costly key its reader leaves unread, and
+    /// projects no fact it leaves unread (CLOUD-2904).
+    ///
+    /// Fails by: `CallWants::reads` or `CallWants::facts` answering for every
+    /// key, which decides the same and pays the full build on every call —
+    /// the cost this laziness exists to remove.
+    #[test]
+    fn a_lazy_document_builds_only_what_its_reader_reads() {
+        let bundle = crate::policy::compile(
+            "row",
+            &[(
+                String::from("policy/a.rego"),
+                String::from(
+                    "package batten.a\n\
+                     deny contains \"d\" if { input.call.operation == \"write\" }\n",
+                ),
+            )],
+            &crate::pattern::data_document(&[]),
+        )
+        .expect("the module compiles");
+        let stop = crate::stop::StopFacts::default();
+        let lazy = module_input_for(&envelope("mise run land"), &Facts::none(&stop), [&bundle])
+            .expect("the lazy document");
+        let document: Value = serde_json::from_str(&lazy).expect("a document");
+        let call = &document["call"];
+        for key in ["programs", "task-programs", "step-programs"] {
+            assert!(
+                call.get(key).is_none(),
+                "an unread `{key}` was built: {call}"
+            );
+        }
+        assert_eq!(document["facts"], serde_json::json!({}), "no fact is read");
+        assert!(
+            call.get("operation").is_some(),
+            "a cheap key is always built"
+        );
+    }
+
     /// Fails by: Claude Code's session-owner variable unnamed or misnamed, or
     /// one claimed for a host never surveyed.
     #[test]
