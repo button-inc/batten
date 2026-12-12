@@ -960,6 +960,28 @@ pub fn store_in_as(
     // the fix — the loop is bounded, because a directory that refuses every name
     // is a storage failure rather than a collision. Caught in review; the
     // predecessor used `File::create`, which truncated the stale file instead.
+    //
+    // AN IDENTICAL RECORD IS NOT REWRITTEN (CLOUD-2904): the truncation hazard
+    // above is a record whose bytes DIFFER from its digest's promise, and one
+    // read compares them. Equal bytes are synced in place at the caller's tier
+    // (an unwritten file has no dirty pages, so this costs nothing) — every run
+    // of a quiet command stores the same empty record, and the staging file,
+    // its write and its rename were a fixed cost of each.
+    if let Ok(existing) = std::fs::File::open(&path)
+        && existing
+            .metadata()
+            .is_ok_and(|meta| meta.len() == bytes.len() as u64)
+        && std::fs::read(&path).is_ok_and(|have| have == bytes)
+    {
+        persist
+            .sync(&existing)
+            .with_context(|| format!("sync the capture {}", path.display()))?;
+        return Ok(Capture {
+            stream: stream.as_str(),
+            bytes: bytes.len() as u64,
+            digest,
+        });
+    }
     let (mut file, staging) = open_staging(&dir, &format!("{}-{digest}", stream.as_str()))?;
     file.write_all(bytes)
         .with_context(|| format!("write the capture {}", staging.display()))?;
@@ -3970,6 +3992,32 @@ mod tests {
             LiveRead::Absent
         );
         assert_eq!(live_watermark_in(&dir, LiveStream::STDOUT, "never"), None);
+    }
+
+    /// Fails by: an identical record rewritten through staging and rename on
+    /// every store — the fixed per-run cost of a quiet stream (CLOUD-2904).
+    #[cfg(unix)]
+    #[test]
+    fn an_identical_record_is_not_rewritten() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = scratch_live("same-record");
+        let first = store_in(&dir, Stream::Stdout, b"").unwrap();
+        let path = dir.join(format!("stdout-{}", first.digest));
+        let inode = std::fs::metadata(&path).unwrap().ino();
+        let again = store_in(&dir, Stream::Stdout, b"").unwrap();
+        assert_eq!(again.digest, first.digest);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().ino(),
+            inode,
+            "the record was rewritten"
+        );
+        std::fs::write(&path, b"torn").unwrap();
+        store_in(&dir, Stream::Stdout, b"").unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"",
+            "a differing record is repaired"
+        );
     }
 
     /// Fails by: a spool that touches the disk before anything is written to it
