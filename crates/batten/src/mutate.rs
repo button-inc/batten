@@ -3294,7 +3294,32 @@ impl Overlay {
     /// where any of the three variables is unset or blank.
     #[must_use]
     pub fn declared(root: &Path) -> Option<Self> {
-        Self::declared_by(root, overlay_var)
+        Self::declared_with(
+            root,
+            overlay_var,
+            declared_mutate().and_then(|table| table.presets.as_deref()),
+        )
+    }
+
+    /// [`Overlay::declared_by`], with `presets` standing in for an unset
+    /// `MUTANT_PRESETS`: the committed `[mutate].presets`, as [`presets_dir`]
+    /// reads it. Without it a route that declared only the overlay's variable
+    /// and features (the `mutant-sweep` row) had no overlay, so every preset
+    /// row was mutated in place and rebuilt the crate: ~55 s a row.
+    fn declared_with(
+        root: &Path,
+        var: impl Fn(&str) -> Option<String>,
+        presets: Option<&str>,
+    ) -> Option<Self> {
+        Self::declared_by(root, |name| {
+            var(name).or_else(|| {
+                if name == "MUTANT_PRESETS" {
+                    presets.map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+        })
     }
 
     /// [`Overlay::declared`] over the variables `var` answers: each trimmed of
@@ -8350,6 +8375,36 @@ mod tests {
         );
         assert_eq!(features, ["--features", "preset-overlay"]);
         assert!(with_overlay_vars(&[], || overlay_features(root)).is_empty());
+    }
+
+    /// THE COMMITTED PRESETS KEY DECLARES THE OVERLAY'S ROOT: a route setting
+    /// only the overlay's variable and features gets the overlay from
+    /// `[mutate].presets`, and without either there is none. Fails by: the
+    /// fallback dropped, which mutated every preset row in place (~55 s a row).
+    #[test]
+    fn the_committed_presets_key_declares_the_overlay_root() {
+        let root = Path::new("/r");
+        let wired = |name: &str| match name {
+            "MUTANT_OVERLAY_ENV" => Some(String::from("BATTEN_PRESET_OVERLAY")),
+            "MUTANT_OVERLAY_FEATURES" => Some(String::from("preset-overlay")),
+            _ => None,
+        };
+        assert_eq!(
+            Overlay::declared_with(root, wired, Some("crates/x/presets"))
+                .map(|overlay| overlay.root),
+            Some(String::from("crates/x/presets"))
+        );
+        assert_eq!(Overlay::declared_with(root, wired, None), None);
+        let env = |name: &str| {
+            (name == "MUTANT_PRESETS")
+                .then(|| String::from("crates/env/presets"))
+                .or_else(|| wired(name))
+        };
+        assert_eq!(
+            Overlay::declared_with(root, env, Some("crates/x/presets")).map(|overlay| overlay.root),
+            Some(String::from("crates/env/presets")),
+            "the environment outranks the committed key"
+        );
     }
 
     /// Fails by: an inherited profile kept that the staged tree does not
