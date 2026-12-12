@@ -44,6 +44,12 @@ env:
   # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
   # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
   BATTEN_BIN: cargo run --quiet -p batten --
+  # AND IT RUNS AS ITSELF (CLOUD-3129): a leg builds the tree it ships, so its
+  # engine never follows the pin to a release that may publish no archive for
+  # this host. A dev pin carried only the Linux x86_64 archives, and every other
+  # leg died installing it, so no dev build could publish and the pin could
+  # never move.
+  BATTEN_ENGINE: local
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
 
