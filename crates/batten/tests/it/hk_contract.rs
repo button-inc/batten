@@ -668,7 +668,7 @@ fn the_committed_artifact_reads_back_as_this_builds_shape() {
     assert_eq!(
         text,
         contract.render().expect("the artifact renders"),
-        "the committed bytes are the ones this build emits; run `mise run hk-contract`"
+        "the committed bytes are the ones this build emits; run `batten hk contract`"
     );
 }
 
@@ -905,7 +905,7 @@ fn the_committed_contract_is_the_one_the_binary_derives() {
     let drifts = hk::compare(&committed, &derived);
     assert!(
         drifts.is_empty(),
-        "the committed contract is not what the plans project to — regenerate with `mise run hk-contract`: {:?}",
+        "the committed contract is not what the plans project to — regenerate with `batten hk contract`: {:?}",
         drifts.iter().map(hk::Drift::render).collect::<Vec<_>>()
     );
     assert_eq!(
