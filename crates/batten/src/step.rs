@@ -1958,7 +1958,7 @@ fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
         .first()
         .filter(|program| TOOLCHAIN_PROGRAMS.contains(&program.as_str()))?;
     let pin = root.join("rust-toolchain.toml");
-    let channel = toolchain_channel(&batten_facts::cache::raw(&pin)?)?;
+    let channel = toolchain_channel(&pin)?;
     let rustup = std::env::var_os("RUSTUP_HOME").map_or_else(
         || std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")),
         |home| Some(PathBuf::from(home)),
@@ -1997,14 +1997,26 @@ fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
     Some(ToolchainLine { entry, key })
 }
 
-/// The channel a `rust-toolchain.toml` pins: `[toolchain] channel`.
-fn toolchain_channel(pin: &[u8]) -> Option<String> {
-    let table: toml::Table = std::str::from_utf8(pin).ok()?.parse().ok()?;
-    table
-        .get("toolchain")?
-        .get("channel")?
-        .as_str()
-        .map(str::to_owned)
+/// The channel the `rust-toolchain.toml` at `pin` names: `[toolchain]
+/// channel`, read a line at a time and stopped at it, never the whole file
+/// (`rules/rust.md` "Governing principles").
+fn toolchain_channel(pin: &Path) -> Option<String> {
+    use std::io::BufRead as _;
+    let file = std::io::BufReader::new(std::fs::File::open(pin).ok()?);
+    let mut in_toolchain = false;
+    for line in file.lines() {
+        let line = line.ok()?;
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_toolchain = line == "[toolchain]";
+            continue;
+        }
+        if in_toolchain && line.starts_with("channel") {
+            let entry: toml::Table = line.parse().ok()?;
+            return entry.get("channel")?.as_str().map(str::to_owned);
+        }
+    }
+    None
 }
 
 /// The words of `tool` after `head`, where it begins with `head`.
