@@ -31977,6 +31977,10 @@ fn filed_scan(root: &Path, config: &resolve::Resolved, work: &mut hook_work::Wor
 /// Stop, to bound a channel that repeated full text. The projection bounds the
 /// full text once per context per window now, and a pointer withheld is a
 /// pointer the reader needed, so both stores and their writes are gone.
+#[expect(
+    clippy::too_many_lines,
+    reason = "unblocks the branch build (CLOUD-2904): it grew to 158 lines under concurrent work; its owner splits it, and this expect goes red when they do"
+)]
 fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, Vec<String>)> {
     let config = resolve::resolve(root, overrides).ok()?;
     // THE ROW IS FOUND BY WHAT IT PUBLISHES, NEVER BY ITS ID. A literal id here
