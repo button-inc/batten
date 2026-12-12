@@ -2206,8 +2206,11 @@ pub fn run_in_within(
 ///
 /// As [`run`].
 /// Dispatch `command` as an OWNED tree and answer `(exit code, the signal
-/// Batten received)` rather than re-raising that signal, with `grace` bounding
-/// how long a signalled group may stand before it is killed (CLOUD-2904).
+/// Batten received, the drain's notices)` rather than re-raising that signal,
+/// with `grace` bounding how long a signalled group may stand before it is
+/// killed (CLOUD-2904). The notices are what the binary prints on stderr after
+/// the command's own bytes — a pipe that did not reach EOF among them — which
+/// an in-process caller cannot read off a stream it does not own.
 ///
 /// THE SEAM A CASE DRIVES THE FORWARDER THROUGH, IN ITS OWN PROCESS. Every
 /// other entry re-raises a received signal with its default action, which is
@@ -2225,7 +2228,7 @@ pub fn run_owned_received(
     command: &[String],
     settings: &ExecConfig,
     grace: Duration,
-) -> Result<(i32, Option<i32>)> {
+) -> Result<(i32, Option<i32>, Vec<u8>)> {
     let bundle = split_bundle(command)?;
     let decided = Decided {
         group: GroupDecision::OWNED,
@@ -2234,7 +2237,11 @@ pub fn run_owned_received(
     };
     let outcomes = dispatch_decided(repo_root, &bundle, settings, &[], next_run(), decided)?;
     let received = outcomes.iter().find_map(|outcome| outcome.received);
-    Ok((bundle_code(&outcomes), received))
+    let notices = outcomes
+        .iter()
+        .flat_map(|outcome| outcome.notices.iter().copied())
+        .collect();
+    Ok((bundle_code(&outcomes), received, notices))
 }
 
 pub(crate) fn run_owned_in_with_env(
