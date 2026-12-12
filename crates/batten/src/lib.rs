@@ -31889,7 +31889,24 @@ fn closed_by_branch(
 struct FiledScan {
     scope: rules::Scope,
     kept: Vec<String>,
-    save: Box<dyn FnOnce(&[String])>,
+    cache: Option<std::path::PathBuf>,
+    inputs: [Vec<u8>; 2],
+    cursor: Option<hook_work::Cursor>,
+}
+
+impl FiledScan {
+    /// Save the next cursor beside the findings it read, best-effort.
+    fn save(self, flagged: &[String]) {
+        if let Some(cursor) = self.cursor {
+            let keyed: [&[u8]; 2] = [&self.inputs[0], &self.inputs[1]];
+            hook_work::store(
+                self.cache.as_deref(),
+                "filed-scan",
+                &keyed,
+                &(cursor, flagged),
+            );
+        }
+    }
 }
 
 /// Only the paths changed since the last scan's cursor (CLOUD-3141), the
@@ -31923,15 +31940,13 @@ fn filed_scan(root: &Path, config: &resolve::Resolved, work: &mut hook_work::Wor
         ),
         _ => (rules::Scope::Tree, Vec::new()),
     };
-    let cursor = delta.map(|(_, cursor)| cursor);
-    let owned = inputs(&label);
-    let save = Box::new(move |flagged: &[String]| {
-        if let Some(cursor) = cursor {
-            let keyed: [&[u8]; 2] = [&owned[0], &owned[1]];
-            hook_work::store(cache.as_deref(), "filed-scan", &keyed, &(cursor, flagged));
-        }
-    });
-    FiledScan { scope, kept, save }
+    FiledScan {
+        scope,
+        kept,
+        cache,
+        inputs: inputs(&label),
+        cursor: delta.map(|(_, cursor)| cursor),
+    }
 }
 
 /// What the `filed-here` row says about this branch: the flagged paths, then
@@ -32008,7 +32023,9 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
     // one is a boundary and does. Latent here only because no `[[rule.minted]]`
     // row is declared today.
     let mut work = hook_work::Work::default();
-    let FiledScan { scope, kept, save } = filed_scan(root, &config, &mut work);
+    let mut filed = filed_scan(root, &config, &mut work);
+    let scope = std::mem::replace(&mut filed.scope, rules::Scope::Tree);
+    let kept = std::mem::take(&mut filed.kept);
     let scan = rules::run_static_over(
         &selected,
         &config.provisions,
@@ -32040,7 +32057,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         .collect::<std::collections::BTreeSet<String>>()
         .into_iter()
         .collect();
-    save(&flagged);
+    filed.save(&flagged);
     let git_dir = crate::git::found_store_git_dir(root)?;
     let branch = git::current_branch(root).ok()??;
     // EVERY ROW THIS ATTEMPT FILED — the checklist's whole question. The same
