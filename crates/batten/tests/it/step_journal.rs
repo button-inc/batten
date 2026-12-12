@@ -457,19 +457,6 @@ fn seed_selected_reading(
     index
 }
 
-/// `step run suite -- cargo nextest run` in `repo`, each case's count under
-/// `log`: whether it passed and what it said.
-fn selected_step(repo: &std::path::Path, log: &std::path::Path) -> (bool, String) {
-    let output = common::batten()
-        .args(["step", "run", "suite", "--", "cargo", "nextest", "run"])
-        .current_dir(repo)
-        .env("FIXTURE_LOG", log)
-        .env_remove("CI")
-        .streamed_output()
-        .expect("run batten");
-    (output.status.success(), common::stderr(&output))
-}
-
 /// Each case's run count under `log`, in the fixture's order.
 fn counts(log: &std::path::Path) -> [usize; 4] {
     ["uses_alpha", "uses_beta", "uses_gamma", "unrecorded"].map(|name| runs(log, name))
@@ -1370,30 +1357,6 @@ fn the_named_whole_tree_case_reruns_on_any_byte() {
     );
     assert_eq!(kept.len(), 2, "{kept:?}");
     assert_unrecorded_unheld(&after);
-}
-
-/// A case with no traced record (one that attached its own tracer, which
-/// the recorder writes as untraced) keys on the whole tree (CLOUD-2784,
-/// kind 2): any byte reruns it, and an unmoved tree does not.
-///
-/// Fails by: the untraced case held over a byte (a stale pass on a case
-/// whose reads are unknown), or rerun on an unmoved tree.
-#[test]
-fn a_case_that_reaches_a_tracer_reruns_on_any_byte() {
-    let _ = common::require_bin("nextest", "cargo-nextest");
-    let repo = selected_repo("step-select-anybyte");
-    let log = common::scratch("step-select-anybyte-log");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    let (passed, err) = selected_step(&repo, &log);
-    assert!(passed, "{err}");
-    assert_eq!(runs(&log, "unrecorded"), 1, "an unmoved tree: {err}");
-    for (n, name) in ["a.txt", "deep/b.md"].into_iter().enumerate() {
-        common::write(&repo, name, "any byte\n");
-        let (passed, err) = selected_step(&repo, &log);
-        assert!(passed, "{err}");
-        assert_eq!(runs(&log, "unrecorded"), n + 2, "{name}: {err}");
-    }
 }
 
 /// An edit to a workspace package the sweep never probed reruns every
