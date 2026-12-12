@@ -1619,25 +1619,6 @@ fn answer(err: &str) -> Option<&str> {
         .find(|word| matches!(*word, "hit" | "red" | "miss" | "suspect"))
 }
 
-/// The integration test of [`two_binary_fixture`]: a second test binary, one
-/// case, whose code reads the constant `OTHER`.
-const OTHER: &str = "const OTHER: u32 = 1;\n\
-    #[test]\nfn other() {\n\
-    use std::io::Write as _;\n\
-    let dir = std::path::PathBuf::from(std::env::var(\"FIXTURE_LOG\").unwrap());\n\
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(\"other\")).unwrap();\n\
-    writeln!(file, \"ran\").unwrap();\n\
-    assert!(std::hint::black_box(OTHER) > 0);\n}\n";
-
-/// [`journal_fixture`] with a second test binary, `tests/other.rs` ([`OTHER`]).
-fn two_binary_fixture(name: &str) -> std::path::PathBuf {
-    let repo = journal_fixture(name);
-    common::write(&repo, "tests/other.rs", OTHER);
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "a second binary"]);
-    repo
-}
-
 /// The archive a journaled run of `repo` builds (CLOUD-2995).
 fn suite_archive(repo: &std::path::Path) -> std::path::PathBuf {
     // ONE DIRECTORY PER COMMAND, so the archive is the one under any.
@@ -1666,35 +1647,6 @@ fn an_unsharded_run_runs_the_archived_binaries() {
         "the unsharded run archived the suite first\n{err}"
     );
     assert_eq!(runs(&log, "counted"), 1, "{err}");
-}
-
-/// Fails by: a case target without its binary's digest (the changed binary's
-/// cases held on a stale pass), or a Rust edit moving every binary's journal
-/// (the unchanged binary's cases rerun).
-#[test]
-fn only_the_changed_binarys_cases_rerun() {
-    let repo = two_binary_fixture("step-archive-changed");
-    let log = common::scratch("step-archive-changed-log");
-    let (passed, err) = journal_step(&repo, &log, ("BATTEN_TEST_UNUSED", "1"));
-    assert!(passed, "{err}");
-    assert_eq!(
-        (runs(&log, "counted"), runs(&log, "other")),
-        (1, 1),
-        "{err}"
-    );
-    common::write(
-        &repo,
-        "tests/other.rs",
-        &OTHER.replace("const OTHER: u32 = 1;", "const OTHER: u32 = 2;"),
-    );
-    common::git_in(&repo, &["commit", "-qam", "change the other binary"]);
-    let (passed, err) = journal_step(&repo, &log, ("BATTEN_TEST_UNUSED", "1"));
-    assert!(passed, "{err}");
-    assert_eq!(
-        (runs(&log, "counted"), runs(&log, "other")),
-        (1, 2),
-        "only the changed binary's case reruns\n{err}"
-    );
 }
 
 /// A case that waits for `counted` to have run, says so through the FIFO at

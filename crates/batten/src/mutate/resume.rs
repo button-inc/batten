@@ -465,7 +465,20 @@ fn archived_inputs(
 ) -> Result<String> {
     let non_rust = schema::resource_digest(root)?;
     let build = build_digest(root, resources).context("the compiler cannot be asked")?;
-    let rustless: std::collections::BTreeMap<String, String> = resources
+    Ok(run_key(
+        &non_rust,
+        &rustless(resources),
+        &build,
+        &run_variables(root),
+    ))
+}
+
+/// `resources` without its Rust files: what an archived run's journal is
+/// keyed on, each binary's digest standing for its code ([`case_target`]).
+fn rustless(
+    resources: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    resources
         .iter()
         .filter(|(path, _)| {
             Path::new(path)
@@ -473,8 +486,7 @@ fn archived_inputs(
                 .is_none_or(|extension| extension != "rs")
         })
         .map(|(path, id)| (path.clone(), id.clone()))
-        .collect();
-    Ok(run_key(&non_rust, &rustless, &build, &run_variables(root)))
+        .collect()
 }
 
 /// A journaled run's progress as its own directories hold it (CLOUD-2970 part
@@ -4693,6 +4705,33 @@ mod tests {
         ] {
             assert_ne!(held, moved);
         }
+    }
+
+    /// ONE BINARY'S EDIT MOVES NO OTHER BINARY'S JOURNAL (CLOUD-2995): a run's
+    /// journal is keyed without its Rust files, so an edit to `tests/other.rs`
+    /// reruns only the cases of the binary whose digest moved
+    /// ([`a_case_target_carries_its_binarys_digest`]), while a non-Rust file
+    /// still moves it.
+    ///
+    /// IN PROCESS (CLOUD-2904): the case built two binaries of a toy crate,
+    /// edited one and ran the journaled step again, 1.7 s.
+    ///
+    /// Fails by: a Rust edit moving the journal, so every binary's cases
+    /// rerun; or a non-Rust edit leaving it, so a pass of an old fixture holds.
+    #[test]
+    fn a_rust_edit_moves_no_archived_runs_journal() {
+        let key = |other: &str, notes: &str| {
+            let ids: std::collections::BTreeMap<String, String> = [
+                ("tests/other.rs", other),
+                ("tests/counted.rs", "1"),
+                ("notes.txt", notes),
+            ]
+            .map(|(path, id)| (path.to_owned(), id.to_owned()))
+            .into();
+            run_key("n", &rustless(&ids), "b", "f")
+        };
+        assert_eq!(key("1", "1"), key("2", "1"), "an edit to one binary");
+        assert_ne!(key("1", "1"), key("1", "2"), "a non-Rust edit");
     }
 
     /// Fails by: a pass promoted after the tree moved under its run (a pass of
