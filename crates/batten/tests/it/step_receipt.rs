@@ -821,32 +821,7 @@ fn failing_fixture(name: &str, input: &str) -> PathBuf {
         std::fs::set_permissions(dir.join("bin/fail"), std::fs::Permissions::from_mode(0o755))
             .expect("chmod");
     }
-    index_head(&dir);
     dir
-}
-
-/// The index `git` would hold after checking `HEAD` out, written by gix: a
-/// step keys only a clean tree, and a gix-written commit leaves no index.
-fn index_head(dir: &Path) {
-    let repo = gix::open(dir).expect("open the fixture");
-    let tree = repo
-        .head_commit()
-        .expect("a head commit")
-        .tree_id()
-        .expect("its tree")
-        .detach();
-    let state = gix::index::State::from_tree(
-        &tree,
-        &repo.objects,
-        gix::validate::path::component::Options::default(),
-    )
-    .expect("an index from the tree");
-    let mut file = gix::index::File::from_state(state, repo.index_path());
-    file.write(
-        gix::index::write::Options::default(),
-        gix_fs::SharedPermissions::default(),
-    )
-    .expect("write the index");
 }
 
 /// Move the fixture to a new input state: a commit holding `input`, `HEAD` on it.
@@ -863,7 +838,7 @@ fn restage(dir: &Path, input: &str) {
     ]);
     let next = repo.commit_tree(Some(parent), root, "restage\n");
     repo.checkout("main", next);
-    index_head(dir);
+    common::index_head(dir);
 }
 
 /// `step run mystep -- env STUB_CODE=<code> bin/fail`, in process in `dir`:

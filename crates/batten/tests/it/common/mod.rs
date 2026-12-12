@@ -5071,6 +5071,7 @@ pub(crate) fn policy_repo_with(
     repo.point("refs/heads/main", init);
     repo.point("refs/remotes/origin/main", init);
     repo.checkout(branch, init);
+    index_head(&dir);
     dir
 }
 
@@ -5461,6 +5462,24 @@ fn line_index(text: &str) -> LineIndex {
     LineIndex::over(bytes, text).expect("a fresh index describes its text")
 }
 
+/// The index `git` would hold after checking `HEAD` out, written by gix: a
+/// gix-written commit leaves none, so `git` reads every file as untracked and a
+/// step reads the tree as dirty (CLOUD-2904).
+pub(crate) fn index_head(dir: &Path) {
+    let repo = gix::open(dir).expect("open the fixture");
+    let tree = repo
+        .head_commit()
+        .expect("a head commit")
+        .tree_id()
+        .expect("its tree")
+        .detach();
+    let state = gix::index::State::from_tree(&tree, &repo.objects, Default::default())
+        .expect("an index from the tree");
+    let mut file = gix::index::File::from_state(state, repo.index_path());
+    file.write(Default::default(), Default::default())
+        .expect("write the index");
+}
+
 /// A gix-written repository holding `config` and `files` alone, HEAD on
 /// `branch`, `origin/main` pinned at its one commit (CLOUD-2904): the fixture
 /// for a case resolving only [`committed_rows`].
@@ -5481,5 +5500,6 @@ pub(crate) fn rows_repo(name: &str, config: &str, branch: &str, files: &[(&str, 
     repo.point("refs/heads/main", init);
     repo.point("refs/remotes/origin/main", init);
     repo.checkout(branch, init);
+    index_head(&dir);
     dir
 }
