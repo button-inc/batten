@@ -14,9 +14,12 @@ These load when you touch Rust; they do not need to be in context otherwise.
   a precondition that was never created. A test that still depends on such a
   condition asserts its own premise before its conclusion; `tests/primitives.rs`'s
   `every_permission_drop_asserts_its_own_premise` is the gate (CLOUD-249).
-  Prefer end-to-end tests over the
-  compiled binary (`crates/batten/tests/it/cli.rs`) for anything a consumer depends
-  on — exit codes, output shape, flag handling.
+  An integration case calls the library's public interface IN-PROCESS over a
+  fixture tree. Spawn the compiled binary (`crates/batten/tests/it/cli.rs`) only
+  where the subject is the process boundary itself — argv parsing, exit codes,
+  signal handling, stdout framing — and mark that call `// PROCESS-BOUNDARY:
+<reason>`; any other spawn is a defect `binary_spawn_ratchet` counts and
+  ratchets down (CLOUD-2904).
 - **A platform split inside a case is `cfg!`, never `#[cfg]` over it**, and
   `cfg-gated-test` is the gate rather than this bullet. An attribute deletes the
   case on every other target, so `cross-check` type-checks only the arm the local
