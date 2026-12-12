@@ -17,9 +17,9 @@ use batten::facts::Look;
 use batten::policy;
 
 /// A mediated row registering `module`.
-fn row(module: &str) -> Rule {
+fn row(id: &str, module: &str) -> Rule {
     serde_json::from_value(serde_json::json!({
-        "id": "policy-cached",
+        "id": id,
         "kind": "policy",
         "scope": "mediated_call",
         "module": module,
@@ -86,7 +86,15 @@ fn load(root: &std::path::Path, checks: policy::ModuleChecks) -> policy::Bundle 
         verdicts,
         ..policy::Vocabulary::EMPTY
     };
-    policy::load(root, &[row("cached.rego")], vocabulary, checks, None)
+    // A ROW ID OF THE CASE'S OWN (CLOUD-2904): the shared cache holds one
+    // entry per row id, so cases loading one id at once overwrote each
+    // other's entry between a compile and its re-read.
+    let id = format!(
+        "policy-cached-{}",
+        root.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    );
+    policy::load(root, &[row(&id, "cached.rego")], vocabulary, checks, None)
         .expect("the fixture loads")
         .remove(0)
 }
