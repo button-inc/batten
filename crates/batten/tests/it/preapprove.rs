@@ -684,12 +684,8 @@ fn dispatch_root() -> PathBuf {
 
 /// Every document the hook put on stdout in [`dispatch_root`], parsed.
 fn dispatch_documents(payload: &str) -> Vec<serde_json::Value> {
-    let outcome = common::stdin_run(
-        &mut common::batten(),
-        &dispatch_root(),
-        &["adjudicate", "--harness", "claude-code"],
-        payload,
-    );
+    let outcome =
+        common::adjudicate_output(&dispatch_root(), &["--harness", "claude-code"], payload);
     parsed(&outcome)
 }
 
@@ -1268,12 +1264,8 @@ fn a_plan_mode_session_dispatches_its_setup() {
         std::process::id()
     ));
     let ask = |payload: serde_json::Value| -> (String, String) {
-        let outcome = common::stdin_run(
-            &mut common::batten(),
-            &dir,
-            &["adjudicate", "--harness", "claude-code"],
-            &payload.to_string(),
-        );
+        let outcome =
+            common::adjudicate_output(&dir, &["--harness", "claude-code"], &payload.to_string());
         parsed(&outcome)
             .iter()
             .find_map(|document| {
@@ -1962,10 +1954,9 @@ fn a_groomed_row_promoted_then_dispatched_passes() {
 #[test]
 fn a_dispatch_with_no_row_line_is_not_judged() {
     let dir = dispatch_ready_root("no-row");
-    let outcome = common::stdin_run(
-        &mut common::batten(),
+    let outcome = common::adjudicate_output(
         &dir,
-        &["adjudicate", "--harness", "claude-code"],
+        &["--harness", "claude-code"],
         &dispatch_at("PreToolUse", "default", &linted_brief("no-row-c2965")),
     );
     let text = format!("{:?}", parsed(&outcome));
@@ -2026,12 +2017,7 @@ fn a_post_tool_echo_of_a_target_dir_is_not_refused_again() {
         "tool_response": {"stdout": "", "stderr": ""},
     })
     .to_string();
-    let outcome = common::stdin_run(
-        &mut common::batten(),
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        &payload,
-    );
+    let outcome = common::adjudicate_output(&root(), &["--harness", "claude-code"], &payload);
     assert!(
         !format!(
             "{}{}",
