@@ -118,7 +118,7 @@ fn validated(text: &str) -> Result<&str> {
 /// the directory is the producer's to make — which is also why an unwritable store
 /// is an internal error here rather than a usage one: the caller named a row
 /// correctly and the filesystem refused.
-fn store(path: &Path, body: &str) -> Result<()> {
+pub(crate) fn store(path: &Path, body: &str) -> Result<()> {
     let directory = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(directory)
         .with_context(|| format!("create the record store {}", directory.display()))?;
@@ -2535,7 +2535,7 @@ fn keyed_group_dir(git_dir: &Path, family: &str, group: &str) -> PathBuf {
 }
 
 /// The record path for one (family, group, key) triple.
-fn keyed_group_path(git_dir: &Path, family: &str, group: &str, key: &str) -> PathBuf {
+pub(crate) fn keyed_group_path(git_dir: &Path, family: &str, group: &str, key: &str) -> PathBuf {
     keyed_group_dir(git_dir, family, group).join(crate::tools::digest(key.as_bytes()))
 }
 

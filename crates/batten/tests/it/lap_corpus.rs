@@ -524,28 +524,14 @@ fn a_lap_reads_its_probes_rates_change_and_scenario_from_the_environment() {
     // repository is written by gix rather than a spawned `git init`.
     common::GixRepo::init(&root);
     let git_dir = batten::git::found_store_git_dir(&root).expect("the fixture's store");
-    lap_counts::write(&git_dir, "77", "t", "-", lap_counts::Field::Seen, 5);
-    // ONE DURABLE WRITE (CLOUD-3129): the production writer lays down pid 77's
-    // record, fsync and all; pid 88's is that record's sibling, copied with its
-    // count changed, so the case pays one fsync and stays in the trophy budget.
-    let written = walk_files(&git_dir)
-        .into_iter()
-        .find(|path| {
-            path.parent().and_then(Path::file_name) == Some(batten::tools::digest(b"77").as_ref())
-        })
-        .expect("the writer's record under its pid");
-    let sibling = written
-        .parent()
-        .and_then(Path::parent)
-        .expect("the pid's group")
-        .join(batten::tools::digest(b"88"));
-    std::fs::create_dir_all(&sibling).expect("the other pid's group");
-    let body = std::fs::read_to_string(&written).expect("the record");
-    std::fs::write(
-        sibling.join(written.file_name().expect("a record file")),
-        body.replace(" 5", " 9"),
-    )
-    .expect("the other pid's record");
+    // THE WRITER'S LAYOUT, NO FSYNC (CLOUD-3129): `lap_counts::layout` is the
+    // path and body `write` stores, so the records `from_vars` reads are the
+    // production shape; `durable`'s own cases cover the fsync this skips.
+    for (pid, n) in [("77", 5), ("88", 9)] {
+        let (path, body) = lap_counts::layout(&git_dir, pid, "t", "-", lap_counts::Field::Seen, n);
+        std::fs::create_dir_all(path.parent().expect("a group")).expect("the pid's group");
+        std::fs::write(path, body).expect("the record");
+    }
     let vars = |pid: &'static str| {
         move |name: &str| -> Option<String> {
             match name {
@@ -581,39 +567,35 @@ fn the_runner_spawns_the_declared_command() {
     if cfg!(windows) {
         return;
     }
-    // OUTSIDE THE TREE: a runner needs no repository, and a scratch under
-    // `target/` would discover this checkout's.
-    let root = common::scratch_outside_tree("corpus", "spawn");
-    let script = root.join("runner.sh");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\nfor id in \"$@\"; do echo \"case $id steps=1\" >> \"$BATTEN_CORPUS_OUT\"; done\n",
-    )
-    .expect("the runner");
-    let runner = [String::from("sh"), script.display().to_string()];
+    // THE SMALLEST CHILD (CLOUD-3129): the spawn is what this case is about,
+    // so it is one inline `sh -c`, no script file, run from the temp directory
+    // (a runner needs no repository).
+    let root = std::env::temp_dir();
+    // By absolute path, so no toolchain pin is consulted to resolve it: the
+    // spawn is the subject, not the pin's PATH lookup.
+    let runner = [
+        String::from("/bin/sh"),
+        String::from("-c"),
+        String::from("for id; do echo \"case $id steps=1\"; done >> \"$BATTEN_CORPUS_OUT\""),
+        String::from("runner"),
+    ];
     let ids = [String::from("A"), String::from("B")];
     let said = corpus::spawn_runner(&root, &runner, &ids).expect("the runner ran");
     assert_eq!(said, "case A steps=1\ncase B steps=1\n");
-    // A RUNNER THAT CANNOT RUN, WITHOUT A SECOND SPAWN (CLOUD-3129): a program
-    // that does not exist fails as a refused exit does, and costs no process.
-    let failing = [root.join("no-such-runner").display().to_string()];
-    assert_eq!(corpus::spawn_runner(&root, &failing, &ids), None);
 }
 
-/// Every file under `dir`, depth first.
-fn walk_files(dir: &Path) -> Vec<std::path::PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .flat_map(|entry| {
-            let path = entry.path();
-            if path.is_dir() {
-                walk_files(&path)
-            } else {
-                vec![path]
-            }
-        })
-        .collect()
+/// A RUNNER THAT FAILED SAID NOTHING (CLOUD-3123, CLOUD-3129): `spawn_runner`'s
+/// decision over a run's exit, judged without starting a process (a missing
+/// program re-asks the toolchain pin, a second process). Fails by: a failed or
+/// refused runner's file read as what it said.
+#[test]
+fn a_runner_that_failed_says_nothing() {
+    let file = common::scratch("corpus-said").join("cases");
+    std::fs::write(&file, "case A steps=1\n").expect("the runner's lines");
+    assert_eq!(
+        corpus::said(&Ok(batten::ExitCode::Success), &file).as_deref(),
+        Some("case A steps=1\n")
+    );
+    assert_eq!(corpus::said(&Ok(batten::ExitCode::Violation), &file), None);
+    assert_eq!(corpus::said(&Err(anyhow::anyhow!("not run")), &file), None);
 }

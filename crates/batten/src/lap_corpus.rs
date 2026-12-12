@@ -711,8 +711,17 @@ pub fn spawn_runner(root: &Path, runner: &[String], ids: &[String]) -> Option<St
             (CASES_ENV.to_owned(), ids.join(" ")),
         ],
     );
+    said(&ran, &file)
+}
+
+/// What a runner that ran as `ran` said: its lines from `file` when it
+/// succeeded, else `None` (CLOUD-3129: the decision apart from the spawn, so a
+/// case judges a failed runner without starting one).
+#[doc(hidden)]
+#[must_use]
+pub fn said(ran: &anyhow::Result<crate::ExitCode>, file: &Path) -> Option<String> {
     matches!(ran, Ok(crate::ExitCode::Success))
-        .then(|| crate::fsio::read_to_string(&file).unwrap_or_default())
+        .then(|| crate::fsio::read_to_string(file).unwrap_or_default())
 }
 
 /// A triggered lap's verdict: unread inputs first, then the fixtures.

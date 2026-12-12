@@ -14766,12 +14766,30 @@ fn task_runner_remedies(config: &str) -> Vec<String> {
 /// how `gate run twice` sent batten users to mise.
 #[test]
 fn no_refusal_names_a_task_runner() {
-    // The predicate itself, over a synthetic pair: a remedy is caught, an argv
-    // is not.
+    // The predicate over a fixture table: every remedy key that names a task
+    // runner is caught, an argv and a comment are not, and a batten verb passes.
+    let fixture = "target = \"mise run land\"\n\
+                   reason = \"Run `mise run ci-wait` first.\"\n\
+                   mutation = \"see `mise run config-lint`\"\n\
+                   gloss = \"a lap; `batten land lap` runs it\"\n\
+                   run = [\"mise\", \"run\", \"x\"]\n\
+                   # target = \"mise run land\"\n";
     assert_eq!(
-        task_runner_remedies("target = \"mise run land\"\nrun = [\"mise\", \"run\", \"x\"]\n"),
-        ["target = \"mise run land\""]
+        task_runner_remedies(fixture),
+        [
+            "target = \"mise run land\"",
+            "reason = \"Run `mise run ci-wait` first.\"",
+            "mutation = \"see `mise run config-lint`\"",
+        ]
     );
+}
+
+/// [`no_refusal_names_a_task_runner`]'s predicate over this repository's own
+/// `batten.toml`, run by the `tree-gates` step: the real tree is the gate
+/// step's job, not the fast suite's (CLOUD-3129, H12).
+#[test]
+#[ignore = "reads the whole committed config; the tree-gates step runs it"]
+fn no_refusal_names_a_task_runner_over_the_tree() {
     let committed = fs::read_to_string(common::at_root("batten.toml")).expect("the authority");
     let named = task_runner_remedies(&committed);
     assert!(named.is_empty(), "{named:#?}");

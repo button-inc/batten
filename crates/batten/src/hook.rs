@@ -11686,19 +11686,23 @@ fn spawn_calls(language: Language, text: &str) -> Vec<(usize, Call)> {
     }
     // Backticks run a shell in Perl and Ruby; in JavaScript they are a template
     // string, which only a named call above can hand to a shell.
-    if matches!(language, Language::Perl | Language::Ruby) {
-        let mut rest = text.char_indices().peekable();
-        while let Some((at, c)) = rest.next() {
-            if c == '`' {
-                let body: String = rest
-                    .by_ref()
-                    .map(|(_, c)| c)
-                    .take_while(|c| *c != '`')
-                    .collect();
-                calls.push((at, Call::Backtick(body)));
-            }
-        }
-    }
+    //
+    // DATA IS NOT A CALL (CLOUD-3129): a backtick, `system` or `qx(` written
+    // inside a string literal, a comment, or a Perl quote-like operator
+    // (`s///`, `m//`, `qr`, `tr`, `y`, `q`, `qq`, `qw`) is text the program
+    // holds, never a command it runs. Read as calls, a substitution script
+    // whose replacement text named `mise run land` was refused as running it.
+    let inert = if matches!(language, Language::Perl | Language::Ruby) {
+        let (inert, backticks) = perl_lexed(text, language == Language::Perl);
+        calls.extend(
+            backticks
+                .into_iter()
+                .map(|(at, body)| (at, Call::Backtick(body))),
+        );
+        inert
+    } else {
+        Vec::new()
+    };
     if matches!(language, Language::Perl | Language::Ruby) {
         let quoted = if language == Language::Perl {
             r"\bqx\(([^)]*)\)"
@@ -11713,8 +11717,111 @@ fn spawn_calls(language: Language, text: &str) -> Vec<(usize, Call)> {
             }
         }
     }
+    calls.retain(|(at, _)| !inert.iter().any(|span| span.contains(at)));
     calls.sort_by_key(|(at, _)| *at);
     calls
+}
+
+/// A Perl or Ruby program's inert spans — string literals, comments, and (in
+/// Perl) the quote-like operators — and its backtick commands outside them, in
+/// one left-to-right pass so a quote inside a backtick body, or a backtick
+/// inside a string, cannot desynchronise the other.
+fn perl_lexed(text: &str, perl: bool) -> (Vec<std::ops::Range<usize>>, Vec<(usize, String)>) {
+    let bytes = text.as_bytes();
+    let mut inert = Vec::new();
+    let mut backticks = Vec::new();
+    let mut at = 0;
+    // The end of a literal opened at `from` by `open`, honouring backslashes
+    // and a bracket delimiter's nesting.
+    let close_of = |from: usize, open: u8| -> usize {
+        let close = match open {
+            b'(' => b')',
+            b'[' => b']',
+            b'{' => b'}',
+            b'<' => b'>',
+            other => other,
+        };
+        let mut depth = 0_usize;
+        let mut i = from;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 1,
+                c if c == open && open != close => depth += 1,
+                c if c == close => {
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        bytes.len()
+    };
+    let word_before = |i: usize| {
+        i > 0
+            && (bytes[i - 1].is_ascii_alphanumeric()
+                || matches!(bytes[i - 1], b'_' | b'$' | b'@' | b'%'))
+    };
+    while at < bytes.len() {
+        match bytes[at] {
+            b'#' if !word_before(at) || at == 0 => {
+                let end = text[at..].find('\n').map_or(bytes.len(), |n| at + n);
+                inert.push(at..end);
+                at = end;
+            }
+            quote @ (b'\'' | b'"') => {
+                let end = close_of(at + 1, quote);
+                inert.push(at..end);
+                at = end;
+            }
+            b'`' => {
+                let end = text[at + 1..].find('`').map_or(bytes.len(), |n| at + 1 + n);
+                backticks.push((at, text[at + 1..end].to_owned()));
+                at = (end + 1).min(bytes.len());
+            }
+            c if perl && c.is_ascii_alphabetic() && !word_before(at) => {
+                let word_end = text[at..]
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .map_or(bytes.len(), |n| at + n);
+                let word = &text[at..word_end];
+                let parts = match word {
+                    "s" | "tr" | "y" => 2,
+                    "m" | "qr" | "q" | "qq" | "qw" => 1,
+                    _ => 0,
+                };
+                let delimiter = bytes.get(word_end).copied().filter(|d| {
+                    d.is_ascii_punctuation() && !matches!(d, b'=' | b',' | b';' | b')' | b'_')
+                });
+                match (parts, delimiter) {
+                    (0, _) | (_, None) => at = word_end,
+                    (parts, Some(open)) => {
+                        let mut end = close_of(word_end + 1, open);
+                        if parts == 2 {
+                            // `s{a}{b}` opens a second bracket; `s/a/b/` reuses
+                            // the delimiter it already closed on.
+                            let bracket = matches!(open, b'(' | b'[' | b'{' | b'<');
+                            if bracket {
+                                let next = text[end..]
+                                    .find(|c: char| !c.is_whitespace())
+                                    .map_or(bytes.len(), |n| end + n);
+                                end = bytes
+                                    .get(next)
+                                    .map_or(bytes.len(), |second| close_of(next + 1, *second));
+                            } else {
+                                end = close_of(end, open);
+                            }
+                        }
+                        inert.push(at..end);
+                        at = end;
+                    }
+                }
+            }
+            _ => at += 1,
+        }
+    }
+    (inert, backticks)
 }
 
 /// The arguments of the call whose argument list opens at `open`: up to the
@@ -17578,6 +17685,50 @@ mod tests {
                 .iter()
                 .any(|entry| entry["opaque"] == true && entry["trusted"] == false),
             "an inline program's computed spawn is opaque and never trusted: {opaque:?}"
+        );
+    }
+
+    /// DATA IS NOT A CALL (CLOUD-3129): a command named inside a Perl
+    /// substitution's text, a string literal, or a `sed` script is something
+    /// the program holds, never runs. Fails by: the backtick scan reading
+    /// `` `mise run land` `` inside `s///` as a shell call, which refused a
+    /// remedy sweep as `gate run twice`.
+    #[test]
+    fn shell_reach_reads_no_command_in_a_programs_text() {
+        let pl = "s/`mise run land`/`batten land lap`/g;\n\
+                  s{`mise run x`}{`y`}g;\n\
+                  my $note = 'system(\"mise run land\")';\n\
+                  print \"`mise run land`\";\n";
+        assert_eq!(spawns_in(Language::Perl, pl, "s.pl", false), Vec::new());
+        for line in [
+            "perl -pe 's/`mise run land`/`batten land lap`/g' batten.toml",
+            "sed -e 's/mise run land/batten land lap/' batten.toml",
+        ] {
+            let reached = program_reach(line);
+            assert!(
+                !reached.iter().any(|entry| entry["name"] == "mise"),
+                "{line}: {reached:?}"
+            );
+        }
+    }
+
+    /// The other half: a real call beside that text is still reached, so the
+    /// gate it feeds still refuses it. Fails by: the text rule masking a call
+    /// written outside any literal.
+    #[test]
+    fn shell_reach_still_reads_a_real_call_beside_the_text() {
+        let pl = "s/`a`/`b`/;\nsystem('mise run land');\nmy $out = `mise run ci`;\n";
+        assert_eq!(
+            spawns_in(Language::Perl, pl, "s.pl", false),
+            vec![
+                Spawned::Shell("mise run land".into()),
+                Spawned::Shell("mise run ci".into()),
+            ]
+        );
+        let reached = program_reach("perl -pe 's/`a`/`b`/' f && mise run land");
+        assert!(
+            reached.iter().any(|entry| entry["name"] == "mise"),
+            "{reached:?}"
         );
     }
 
