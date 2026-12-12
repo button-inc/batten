@@ -31819,6 +31819,71 @@ fn already_marked(seen: Option<&Path>, key: &str) -> bool {
     })
 }
 
+/// The digest of the records the filed-here row reads, by content: a new
+/// board write or closing read changes a finding without changing a path.
+fn filed_records_digest(root: &Path, config: &resolve::Resolved) -> blake3::Hash {
+    // THE RECORDS THE ROW READS, by content: a new board write or closing
+    // read changes a finding without changing a path.
+    let mut hasher = blake3::Hasher::new();
+    let git_dir = crate::git::found_store_git_dir(root);
+    let branch = git::current_branch(root).ok().flatten();
+    if let (Some(git_dir), Some(branch)) = (git_dir, branch) {
+        let claim = claim::claimed_token(&git_dir.join("batten-receipts"), &branch);
+        for name in [BOARD_RECORD, "pr-closes", "closing-key"] {
+            let at = recorder::record_path(&git_dir, name, &branch, claim.as_deref());
+            hasher.update(
+                crate::fsio::read_to_string(at)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            );
+            hasher.update(b"\0");
+        }
+    }
+    hasher.update(format!("{:?}", config.records).as_bytes());
+    hasher.finalize()
+}
+
+/// The rows this branch's own commits close, read as a delta (CLOUD-3141).
+fn closed_by_branch(
+    root: &Path,
+    config: &resolve::Resolved,
+    branch: &str,
+    work: &mut hook_work::Work,
+) -> std::collections::BTreeSet<String> {
+    // READ AS A DELTA (CLOUD-3141): the set is cached by head and extended
+    // by only the commits since, never re-read from trunk on every Stop.
+    ready::Grammar::from_compiled(&crate::pattern::compiled(&config.patterns))
+        .ok()
+        .zip(
+            worktree::declared_trunk(root)
+                .ok()
+                .flatten()
+                .and_then(|trunk| git::rev_ids(root, &[&trunk.tracking]).ok())
+                .and_then(|ids| ids.into_iter().next().flatten()),
+        )
+        .and_then(|(grammar, base)| {
+            let cache = crate::state::state_root()
+                .ok()
+                .and_then(|state| crate::cache::root_under(&state));
+            let label = root.to_string_lossy();
+            let inputs: [&[u8]; 2] = [label.as_bytes(), branch.as_bytes()];
+            let saved: Option<hook_work::Closed> =
+                hook_work::load(cache.as_deref(), "closed-rows", &inputs);
+            let closed = hook_work::closed_rows(
+                &hook_work::Checkout(root),
+                &base,
+                &grammar,
+                saved.as_ref(),
+                work,
+            )?;
+            if saved.as_ref() != Some(&closed) {
+                hook_work::store(cache.as_deref(), "closed-rows", &inputs, &closed);
+            }
+            Some(closed.rows)
+        })
+        .unwrap_or_default()
+}
+
 /// What the `filed-here` row says about this branch: the flagged paths, then
 /// every filed id.
 ///
@@ -31900,27 +31965,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         .ok()
         .and_then(|state| crate::cache::root_under(&state));
     let label = root.to_string_lossy();
-    let records = {
-        // THE RECORDS THE ROW READS, by content: a new board write or closing
-        // read changes a finding without changing a path.
-        let mut hasher = blake3::Hasher::new();
-        let git_dir = crate::git::found_store_git_dir(root);
-        let branch = git::current_branch(root).ok().flatten();
-        if let (Some(git_dir), Some(branch)) = (git_dir, branch) {
-            let claim = claim::claimed_token(&git_dir.join("batten-receipts"), &branch);
-            for name in [BOARD_RECORD, "pr-closes", "closing-key"] {
-                let at = recorder::record_path(&git_dir, name, &branch, claim.as_deref());
-                hasher.update(
-                    crate::fsio::read_to_string(at)
-                        .unwrap_or_default()
-                        .as_bytes(),
-                );
-                hasher.update(b"\0");
-            }
-        }
-        hasher.update(format!("{:?}", config.records).as_bytes());
-        hasher.finalize()
-    };
+    let records = filed_records_digest(root, &config);
     let scan_inputs: [&[u8]; 2] = [label.as_bytes(), records.as_bytes()];
     let saved: Option<(hook_work::Cursor, Vec<String>)> =
         hook_work::load(cache.as_deref(), "filed-scan", &scan_inputs);
@@ -32007,39 +32052,7 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
     // checklist asked every Stop for an answer the branch had already given,
     // and only rows still open to the question belong on it. A log that cannot
     // be read closes nothing, the could-not-look direction.
-    // READ AS A DELTA (CLOUD-3141): the set is cached by head and extended
-    // by only the commits since, never re-read from trunk on every Stop.
-    let closed_here: std::collections::BTreeSet<String> =
-        ready::Grammar::from_compiled(&crate::pattern::compiled(&config.patterns))
-            .ok()
-            .zip(
-                worktree::declared_trunk(root)
-                    .ok()
-                    .flatten()
-                    .and_then(|trunk| git::rev_ids(root, &[&trunk.tracking]).ok())
-                    .and_then(|ids| ids.into_iter().next().flatten()),
-            )
-            .and_then(|(grammar, base)| {
-                let cache = crate::state::state_root()
-                    .ok()
-                    .and_then(|state| crate::cache::root_under(&state));
-                let label = root.to_string_lossy();
-                let inputs: [&[u8]; 2] = [label.as_bytes(), branch.as_bytes()];
-                let saved: Option<hook_work::Closed> =
-                    hook_work::load(cache.as_deref(), "closed-rows", &inputs);
-                let closed = hook_work::closed_rows(
-                    &hook_work::Checkout(root),
-                    &base,
-                    &grammar,
-                    saved.as_ref(),
-                    &mut work,
-                )?;
-                if saved.as_ref() != Some(&closed) {
-                    hook_work::store(cache.as_deref(), "closed-rows", &inputs, &closed);
-                }
-                Some(closed.rows)
-            })
-            .unwrap_or_default();
+    let closed_here = closed_by_branch(root, &config, &branch, &mut work);
     let filed = filed
         .into_iter()
         .filter(|id| !row_closed(root, id) && !closed_here.contains(id))
@@ -32471,7 +32484,7 @@ pub mod hook_work {
                 log.commit(&format!("c{at}"), Some(&head), &message, "src/x.rs");
                 closed = closed_rows(&log, "trunk", &Keys, closed.as_ref(), &mut work);
             }
-            let rows = closed.map(|closed| closed.rows).unwrap_or_default();
+            let rows = closed.map_or_else(BTreeSet::new, |closed| closed.rows);
             assert_eq!(rows, whole(&log));
             assert_eq!(rows.len(), 10);
             assert_eq!(work.commits, 12);
