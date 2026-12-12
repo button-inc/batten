@@ -57,8 +57,7 @@
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::path::PathBuf;
 
 const PR: &str = r#"[{"url":"https://github.com/o/r/pull/1"}]"#;
 
@@ -68,15 +67,49 @@ const ROW: &str = "issue state other";
 /// The predicate id the module's refusals carry, which `check` prints last.
 const RULE: &str = "issue ship other";
 
-fn git(repo: &Path, args: &[&str]) -> String {
-    common::git_in(repo, args)
-}
-
-fn commit(repo: &Path, subject: &str, body: &str) {
-    git(
-        repo,
-        &["commit", "-q", "--allow-empty", "-m", subject, "-m", body],
-    );
+/// A history written in process with gix: `v0.0.1` naming CLOUD-1, `v0.0.2`
+/// adding CLOUD-2 and CLOUD-3, then `more` commits each carrying its
+/// lightweight tags. No git process, so the case pays for no spawn.
+fn tagged(name: &str, more: &[(&str, &[&str])]) -> PathBuf {
+    let dir = common::scratch(&format!("released-{name}"));
+    let repo = gix::init(&dir).expect("init");
+    let who = gix::actor::Signature {
+        name: "Fixture".into(),
+        email: "fixture@example.invalid".into(),
+        time: gix::date::Time::new(1_700_000_000, 0),
+    };
+    let tree = repo.empty_tree().id;
+    let mut parent: Option<gix::ObjectId> = None;
+    let base: [(&str, &[&str]); 3] = [
+        ("feat: the first thing\n\nRefs: CLOUD-1\n", &["v0.0.1"]),
+        ("feat: the second thing\n\nRefs: CLOUD-2\n", &[]),
+        ("fix: the third thing\n\nRefs: CLOUD-3\n", &["v0.0.2"]),
+    ];
+    for (message, tags) in base.iter().chain(more) {
+        let id = repo
+            .write_object(&gix::objs::Commit {
+                tree,
+                parents: parent.iter().copied().collect(),
+                author: who.clone(),
+                committer: who.clone(),
+                encoding: None,
+                message: (*message).into(),
+                extra_headers: Vec::new(),
+            })
+            .expect("commit")
+            .detach();
+        parent = Some(id);
+        for tag in *tags {
+            repo.reference(
+                format!("refs/tags/{tag}"),
+                id,
+                gix::refs::transaction::PreviousValue::Any,
+                "fixture",
+            )
+            .expect("ref");
+        }
+    }
+    dir
 }
 
 /// An authority enabling the preset under [`ROW`], declaring the `released`
@@ -87,33 +120,6 @@ fn authority(board: &str) -> String {
          scope = \"tree\"\npreset = \"tracker-hygiene\"\nseverity = \"deny\"\n\n\
          [[record]]\nrecord = \"released\"\nwriter = \"mise run released\"\n\n{board}\n{}",
         common::declared_patterns()
-    )
-}
-
-/// A fixture clone judged against the committed `[board]` table, with the two tags every case reads.
-fn repo(name: &str) -> PathBuf {
-    let board = common::declared_board();
-    let repo = common::scratch(&format!("released-{name}"));
-    common::write(&repo, "batten.toml", &authority(&board));
-    common::init_repo(&repo);
-    git(&repo, &["config", "user.email", "t@example.com"]);
-    git(&repo, &["config", "user.name", "t"]);
-    git(&repo, &["config", "commit.gpgsign", "false"]);
-    git(&repo, &["config", "tag.gpgsign", "false"]);
-    git(&repo, &["add", "batten.toml"]);
-    commit(&repo, "feat: the first thing", "Refs: CLOUD-1");
-    git(&repo, &["tag", "v0.0.1"]);
-    commit(&repo, "feat: the second thing", "Refs: CLOUD-2");
-    commit(&repo, "fix: the third thing", "Refs: CLOUD-3");
-    git(&repo, &["tag", "v0.0.2"]);
-    repo
-}
-
-fn said(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
     )
 }
 
@@ -145,18 +151,6 @@ fn with_commit(id: &str, sha: &str, description: &str) -> String {
 /// The record line a shipped, piped row carries.
 fn row(id: &str, column: &str, hold: &str) -> String {
     format!("issue\t{id}\t{column}\t{hold}\n")
-}
-
-/// Whether `check` printed exactly this refusal: the row's id, then the rule.
-/// Which kind it is — held or refused, and the board gate's rule — is the
-/// record's `issue` and `refusal` lines, echoed above it.
-fn refusal(text: &str, pointer: &str) -> bool {
-    // The pointer, then any subject the module carried after it (CLOUD-2213).
-    let line = format!("batten deny {RULE} at {pointer}");
-    let carried = format!("{line} ");
-    text.lines()
-        .map(str::trim)
-        .any(|said| said == line || said.starts_with(&carried))
 }
 
 #[test]
@@ -510,19 +504,18 @@ fn a_board_check_that_did_not_run_is_could_not_look() {
 /// torn rather than judged as though it were the whole release.
 #[test]
 fn a_released_record_without_its_census_is_torn() {
-    let dir = repo("torn");
-    let written = common::run_with_stdin(
-        &dir,
-        &["record", "named", "released"],
-        "issue\tCLOUD-2\treview\tfree\n",
-    );
-    assert!(written.status.success(), "{}", said(&written));
-    let decided = common::run(&dir, &["check", "--rule", ROW]);
-    let text = said(&decided);
-    assert_eq!(decided.status.code(), Some(2), "{text}");
+    let found =
+        batten::released::refusals("issue\tCLOUD-2\treview\tfree\n").expect("the preset decides");
+    let pointers: Vec<String> = found
+        .iter()
+        .filter(|violation| violation.rule.as_deref() == Some(RULE))
+        .map(|violation| batten::verdict::render_subjects(&violation.subjects))
+        .collect();
     assert!(
-        refusal(&text, "0"),
-        "the census count is the pointer: {text}"
+        pointers
+            .iter()
+            .any(|pointer| pointer == "0" || pointer.starts_with("0 ")),
+        "the census count is the pointer: {pointers:?}"
     );
 }
 
@@ -573,21 +566,21 @@ fn the_committed_task_records_then_checks_the_one_row() {
 /// consumer task written against that shape must not start exiting 1.
 #[test]
 fn the_tag_and_hold_call_shape_still_records() {
-    let dir = repo("old-shape");
-    let output = common::run(
+    let dir = tagged("old-shape", &[]);
+    let declared = declared();
+    let inputs: std::collections::BTreeMap<String, String> = [
+        ("tag".to_owned(), "v0.0.2".to_owned()),
+        ("hold".to_owned(), "released-hold-marker".to_owned()),
+    ]
+    .into();
+    let text = batten::released::reading(
+        &inputs,
+        declared.config.board().as_ref(),
+        declared.config.patterns(),
         &dir,
-        &[
-            "record",
-            "derive",
-            "released",
-            "--input",
-            "tag=v0.0.2",
-            "--input",
-            "hold=released-hold-marker",
-        ],
-    );
-    let text = said(&output);
-    assert_eq!(output.status.code(), Some(0), "{text}");
+        "",
+    )
+    .expect("the old call shape records");
     assert!(text.contains("range\tv0.0.1..v0.0.2\n"), "{text}");
 }
 
@@ -597,31 +590,38 @@ fn the_tag_and_hold_call_shape_still_records() {
 /// a release is exit 2.
 #[test]
 fn release_previous_names_the_nearest_ancestor_release_only() {
-    let dir = repo("previous");
-    commit(&dir, "feat: a candidate", "Refs: CLOUD-4");
-    git(&dir, &["tag", "v0.0.3-rc.1"]);
-    commit(&dir, "feat: a dev build", "Refs: CLOUD-5");
-    git(&dir, &["tag", "dev/v0.0.3-dev.pr1.20261124050057"]);
-    git(&dir, &["tag", "v0.0.3-dev.pr1.20261124050057"]);
-    commit(&dir, "fix: the release", "Refs: CLOUD-6");
-    git(&dir, &["tag", "v0.0.3"]);
+    let dir = tagged(
+        "previous",
+        &[
+            ("feat: a candidate\n\nRefs: CLOUD-4\n", &["v0.0.3-rc.1"][..]),
+            (
+                "feat: a dev build\n\nRefs: CLOUD-5\n",
+                &[
+                    "dev/v0.0.3-dev.pr1.20261124050057",
+                    "v0.0.3-dev.pr1.20261124050057",
+                ][..],
+            ),
+            ("fix: the release\n\nRefs: CLOUD-6\n", &["v0.0.3"][..]),
+        ],
+    );
     let previous = |tag: &str| {
-        let output = common::run(
-            &dir,
-            &["release", "previous", "--tag", tag, "--pattern", "v[0-9]*"],
-        );
-        (output.status.code(), said(&output))
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = batten::release::run_previous(&dir, tag, "v[0-9]*", &mut out, &mut err)
+            .expect("the streams take a write");
+        (code, String::from_utf8_lossy(&out).into_owned())
     };
     let (code, text) = previous("v0.0.3");
-    assert_eq!((code, text.as_str()), (Some(0), "v0.0.2\n"), "{text}");
-    let (code, text) = previous("v0.0.1");
-    assert_eq!((code, text.as_str()), (Some(0), "\n"), "{text}");
-    let (code, text) = previous("v0.0.3-rc.1");
     assert_eq!(
-        code,
-        Some(batten::exit::ExitCode::Violation.code()),
-        "{text}"
+        (code, text.as_str()),
+        (batten::exit::ExitCode::Success, "v0.0.2\n")
     );
+    let (code, text) = previous("v0.0.1");
+    assert_eq!(
+        (code, text.as_str()),
+        (batten::exit::ExitCode::Success, "\n")
+    );
+    let (code, _) = previous("v0.0.3-rc.1");
+    assert_eq!(code, batten::exit::ExitCode::Violation);
 }
 
 // ---------------------------------------------------------------------------
