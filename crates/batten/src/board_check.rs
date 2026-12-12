@@ -462,6 +462,18 @@ pub fn record_refusals(family: &str, record: &str) -> Result<Vec<crate::policy::
     }
 }
 
+/// Whether a preset module can raise over an input holding only `family`'s
+/// record: it names that family, or names no `records` family at all (and so
+/// reads through another module's package).
+fn speaks_over(source: &str, family: &str) -> bool {
+    let dotted = format!("records.{family}");
+    let bracketed = format!("records[\"{family}\"]");
+    if source.contains(&dotted) || source.contains(&bracketed) {
+        return true;
+    }
+    !(source.contains("records.") || source.contains("records[\""))
+}
+
 /// Hand one reading to the preset and read back what it decided.
 ///
 /// The preset is compiled from this build's own manifest, so the decision a
@@ -477,7 +489,17 @@ fn decide(family: &str, lines: &[String]) -> std::result::Result<Decided, String
         .iter()
         .find(|manifest| manifest.name == PRESET)
         .ok_or_else(|| format!("this build ships no `{PRESET}` preset to decide with"))?;
-    let sources = manifest.modules_at(crate::preset_catalog::RuleScope::Tree);
+    // ONLY THE MODULES THAT CAN SPEAK OVER THIS FAMILY (CLOUD-2904): a module
+    // whose every `records` reference names another family reads nothing in an
+    // input holding this one alone, so evaluating it decided nothing — and the
+    // whole preset over one graph reading was 2.7B instructions of a 2.9B case
+    // (callgrind, 12 Dec). A module naming no family reads through another's
+    // package, so it is kept.
+    let sources: Vec<(String, String)> = manifest
+        .modules_at(crate::preset_catalog::RuleScope::Tree)
+        .into_iter()
+        .filter(|(_, source)| speaks_over(source, family))
+        .collect();
     let bundle = crate::policy::compile(PRESET, &sources, &Value::Object(serde_json::Map::new()))
         .map_err(|_| format!("the `{PRESET}` preset does not compile"))?;
     let mut records = serde_json::Map::new();
