@@ -31827,6 +31827,9 @@ fn filed_here_rows(overrides: &Overrides, root: &Path) -> Option<(Vec<String>, V
         ),
         _ => (rules::Scope::Tree, Vec::new()),
     };
+    if let rules::Scope::Changed(changed) = &scope {
+        hook_work::record(|work| work.paths_scanned += changed.len());
+    }
     let scan = rules::run_static_over(
         &selected,
         &config.provisions,

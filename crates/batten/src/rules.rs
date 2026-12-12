@@ -2384,7 +2384,6 @@ fn run(
     // the caller's change-set, and narrowing them would change what a scanned
     // file's verdict says instead of which files are scanned.
     let scoped = scope.apply(&files);
-    crate::hook_work::record(|work| work.paths_scanned += scoped.len());
     // Resolved ONCE for the whole run, before any rule is evaluated (CLOUD-773).
     // That is the entire point: the shell layer this replaces re-derives because
     // a producer's value cannot cross the boundary, so it pays the extraction
