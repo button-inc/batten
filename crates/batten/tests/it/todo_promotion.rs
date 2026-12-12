@@ -50,13 +50,31 @@ use common::{run, stderr, stdout};
 /// would pass over a config that says something else. `include_str!` reads it at
 /// compile time, so a row edited in `batten.toml` is exercised by the next run
 /// rather than by whoever remembers to update a duplicate.
+/// The committed promotion rows alone (CLOUD-2904): the `issue-read` and
+/// `groom` mints and the two save_issue rows these cases decide. The whole
+/// config's other rows are the `shape-census` step's.
+fn rows() -> String {
+    // The `[[pattern]]` table too: the `issue-read` mint's `{authority:ready}`
+    // field is the Ready grammar's verdict, and the grammar is those rows.
+    format!(
+        "{}{}",
+        common::committed_rows(&[
+            ("mint", "name", "issue-read"),
+            ("mint", "name", "groom"),
+            ("rule", "id", "plan grade unread"),
+            ("rule", "id", "plan file loose"),
+        ]),
+        common::declared_patterns()
+    )
+}
+
 fn repo(name: &str) -> PathBuf {
-    repo_with(name, &common::committed_config())
+    repo_with(name, &rows())
 }
 
 /// [`repo`] over `config` rather than the committed authority alone.
 fn repo_with(name: &str, config: &str) -> PathBuf {
-    common::policy_repo_over(name, config, "main")
+    common::rows_repo(name, config, "main", &[])
 }
 
 /// A body whose Ready block opens and then says nothing checkable.
@@ -354,7 +372,7 @@ reason = "Run the `groom` skill with the row's key as its argument, then retry t
 "#;
 
 fn groomed_repo(name: &str) -> PathBuf {
-    repo_with(name, &format!("{}{GROOM_ROWS}", common::committed_config()))
+    repo_with(name, &format!("{}{GROOM_ROWS}", rows()))
 }
 
 /// The `groom` skill dispatched over `args`, answered as the live host answers.
