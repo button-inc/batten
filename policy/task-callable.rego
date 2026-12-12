@@ -60,11 +60,11 @@
 # reads. `defined` below is a set of STRINGS for that reason, and it is why this
 # module can bind one at all.
 #
-#MUTANT-SUITE crates/batten/tests/it/task_callable.rs
-#MUTANT dangling-caller-passes|s@\tnot defined\[task\]@\tfalse@|a_workflow_step_naming_an_undefined_task_is_refused
-#MUTANT manifest-callers-unread|s@^\tsome key in {"depends", "depends_post"}$@\tsome key in set()@|a_depends_entry_naming_a_retired_file_task_is_refused
-#MUTANT hk-callers-unread|s@^\tcontains(line, "= \\"mise run ")$@\tfalse@|an_hk_step_naming_an_undefined_task_is_refused
-#MUTANT nested-task-unreachable|s@\tname := replace(rel, "/", ":")@\tname := rel@|a_task_backed_by_a_nested_program_resolves
+#MUTANT-SUITE policy:policy/task-callable.rego
+#MUTANT dangling-caller-passes|s@\tnot defined\[task\]@\tfalse@|test_a_workflow_step_naming_an_undefined_task_is_refused
+#MUTANT manifest-callers-unread|s@^\tsome key in {"depends", "depends_post"}$@\tsome key in set()@|test_a_manifest_caller_naming_an_undefined_task_is_refused
+#MUTANT hk-callers-unread|s@^\tcontains(line, "= \\"mise run ")$@\tfalse@|test_an_hk_step_naming_an_undefined_task_is_refused
+#MUTANT nested-task-unreachable|s@\tname := replace(rel, "/", ":")@\tname := rel@|test_a_task_backed_by_a_nested_program_resolves
 
 # METADATA
 # description: |

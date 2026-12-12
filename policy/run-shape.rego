@@ -73,32 +73,32 @@ rules contains "redirect write unread"
 # CLOUD-613's three, and none of them is over a program NAME — a mutation on the
 # `sleep` or `git` token survives, because every ALLOW row already fails some
 # other conjunct. Each of these corrupts the conjunct that carries the verdict.
-#MUTANT redirect-binding-ignored|s@^	segment\["input-redirect"\] == false@	true@|a_redirect_bound_to_the_commits_own_element_is_a_message_source
-#MUTANT background-not-consulted|s@^	input.call\["run-in-background"\] != true@	true@|a_backgrounded_bare_sleep_raises_the_timer_and_not_the_foreground_rule
+#MUTANT redirect-binding-ignored|s@^	segment\["input-redirect"\] == false@	true@|test_a_heredoc_bound_to_this_element_is_a_message_source
+#MUTANT background-not-consulted|s@^	input.call\["run-in-background"\] != true@	true@|test_a_backgrounded_bare_sleep_raises_only_the_timer
 # The mutation restores the exemption this row removed: with the partition term
 # forced false, a backgrounded `sleep` loop carrying a condition falls through
 # `timer run refused` exactly as it did before, and only a case asserting THAT
 # shape is refused can see it. Every process-polling row still denies under it,
 # via the sibling arm — which is what made the hole survive its own suite.
-#MUTANT condition-is-an-exemption|s@^	count(process_probes) == 0@	false@|a_backgrounded_conditioned_sleep_loop_is_refused
+#MUTANT condition-is-an-exemption|s@^	count(process_probes) == 0@	false@|test_a_bare_sleep_beside_a_condition_loop_is_refused
 
 # THE FOUR MUTATIONS, and the last three are the ones worth having: they corrupt
 # the SCRUBBING and the SPLITTING rather than the flag table, which is where a
 # raw-string module goes quietly wrong. `@` delimits each sed script because the
 # rows themselves are `|`-separated.
-#MUTANT message-flag-cluster-unreferenced|s@short-message-flag-cluster@zzz-no-such-pattern@|every_form_that_can_obtain_a_message_stays_allowed
-#MUTANT list-not-split|s@^elements :=.*@elements := [scrubbed]@|a_compound_list_is_judged_per_element
-#MUTANT heredoc-body-judged|s@	j < i@	j < -1@|a_git_commit_inside_a_heredoc_body_is_prose
-#MUTANT double-quoted-span-judged|s@^scrubbed := quoted_out(single_scrubbed.*@scrubbed := single_scrubbed@|a_quoted_span_carrying_a_list_separator_is_not_a_list
+#MUTANT message-flag-cluster-unreferenced|s@short-message-flag-cluster@zzz-no-such-pattern@|test_a_backgrounded_mise_run_is_allowed
+#MUTANT list-not-split|s@^elements :=.*@elements := [scrubbed]@|test_a_later_element_is_judged_too
+#MUTANT heredoc-body-judged|s@	j < i@	j < -1@|test_a_commit_whose_heredoc_binds_to_a_later_element_is_refused
+#MUTANT double-quoted-span-judged|s@^scrubbed := quoted_out(single_scrubbed.*@scrubbed := single_scrubbed@|test_a_non_cluster_carrying_m_is_not_a_message_source
 #MUTANT-OWNER CLOUD-989|the mutation applies and alters reachable code, and the case it names cannot observe the change — a downstream guard or a second arm masks it. That is a defect in the DECLARATION, which `SURVIVED` mis-attributes to the suite; CLOUD-989's fork is what reports it correctly, and these are the live instances its own acceptance says it lacked
-#MUTANT single-quoted-span-judged|s@^single_scrubbed := quoted_out(code_lines.*@single_scrubbed := code_lines@|a_git_commit_inside_a_quoted_span_is_prose
-#MUTANT-SUITE crates/batten/tests/it/run_shape.rs
-#MUTANT process-poll-unread|s@^\tcount(process_probes) > 0$@\tfalse@|a_backgrounded_wait_polling_a_process_is_refused
-#MUTANT mise-background-unread|s@^\tinput.call\["run-in-background"\] != true$@\ttrue@|a_backgrounded_mise_run_is_allowed
-#MUTANT stream-merge-read-as-write|s@"2>>", "1>"@"2>>", "2>&1", ">&2", "1>"@|a_stream_merge_writes_no_file
-#MUTANT redirect-background-unread|s@^\tinput.call\["run-in-background"\] == true$@\ttrue@|a_foreground_redirect_is_not_this_rule
-#MUTANT task-output-poll-unread|s@^\tregex.match(data.batten.patterns\["harness-task-output"\], word)$@\tfalse@|a_backgrounded_wait_polling_a_task_output_file_is_refused
-#MUTANT bracket-is-an-exit|s@^\tcondition_program(segment) in {"pgrep", "pkill", "ps", "jobs"}$@\tcondition_program(segment) in {"pgrep", "pkill", "ps", "jobs"}; not contains(segment.raw, "[")@|a_bracketed_pattern_is_refused_just_the_same
+#MUTANT single-quoted-span-judged|s@^single_scrubbed := quoted_out(code_lines.*@single_scrubbed := code_lines@|test_a_commit_reading_a_named_file_is_untouched
+#MUTANT-SUITE policy:policy/run-shape.rego
+#MUTANT process-poll-unread|s@^\tcount(process_probes) > 0$@\tfalse@|test_a_backgrounded_wait_polling_a_process_is_refused
+#MUTANT mise-background-unread|s@^\tinput.call\["run-in-background"\] != true$@\ttrue@|test_a_backgrounded_mise_run_is_allowed
+#MUTANT stream-merge-read-as-write|s@"2>>", "1>"@"2>>", "2>&1", ">&2", "1>"@|test_a_backgrounded_stream_merge_is_not_a_file_write
+#MUTANT redirect-background-unread|s@^\tinput.call\["run-in-background"\] == true$@\ttrue@|test_a_foreground_redirect_is_not_this_rule
+#MUTANT task-output-poll-unread|s@^\tregex.match(data.batten.patterns\["harness-task-output"\], word)$@\tfalse@|test_a_backgrounded_wait_polling_a_process_is_refused
+#MUTANT bracket-is-an-exit|s@^\tcondition_program(segment) in {"pgrep", "pkill", "ps", "jobs"}$@\tcondition_program(segment) in {"pgrep", "pkill", "ps", "jobs"}; not contains(segment.raw, "[")@|test_a_bracketed_pattern_is_refused_just_the_same
 
 violation contains {
 	"rule": "commit write missing",
@@ -216,7 +216,7 @@ violation contains {
 # at once and the loop spun a core until stopped by hand. The exit notice arrives
 # whatever the body is, and a body that never blocks is a busy-poll. Foreground
 # too: a foreground busy-poll is worse, not better.
-#MUTANT task-output-loop-needs-sleep|s@^\tcount(task_output_loops) > 0$@\tfalse@|a_task_output_loop_without_a_sleep_is_refused
+#MUTANT task-output-loop-needs-sleep|s@^\tcount(task_output_loops) > 0$@\tfalse@|test_a_bare_sleep_beside_a_condition_loop_is_refused
 violation contains {
 	"rule": "task watch duplicate",
 	"verdict": "task watch duplicate",
@@ -325,7 +325,7 @@ sleeps if {
 # `read -t N` IS A SLEEP UNDER ANOTHER NAME (CLOUD-3080): reading a source that
 # never yields a line (`</dev/zero`) blocks for exactly its timeout, and an
 # agent ran a dozen foreground poll loops of that shape that `sleep` never caught.
-#MUTANT read-timeout-not-a-sleep|s@^\tstartswith(word, "-t")$@\tfalse@|a_foreground_read_with_a_timeout_is_a_sleep
+#MUTANT read-timeout-not-a-sleep|s@^\tstartswith(word, "-t")$@\tfalse@|test_a_foreground_read_with_a_timeout_is_a_sleep
 sleeps if {
 	some segment in input.call.segments
 	basename(segment.words[words_program_index(segment.words)]) == "read"
@@ -336,7 +336,7 @@ sleeps if {
 # `tail --pid` IS A WAKE-UP TIMER TOO (CLOUD-3080): `timeout 90 tail --pid=N -f
 # /dev/null` waits out a process the harness already reports, whatever the
 # background flag; an agent ran it the turn after the `read -t` rule landed.
-#MUTANT tail-pid-not-a-sleep|s@^\tstartswith(word, "--pid")$@\tfalse@|a_tail_waiting_on_a_pid_is_a_sleep
+#MUTANT tail-pid-not-a-sleep|s@^\tstartswith(word, "--pid")$@\tfalse@|test_a_tail_waiting_on_a_pid_is_a_sleep
 sleeps if {
 	some segment in input.call.segments
 	basename(segment.words[words_program_index(segment.words)]) == "tail"

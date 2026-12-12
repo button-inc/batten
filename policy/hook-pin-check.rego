@@ -365,7 +365,7 @@ test_a_by_path_hook_calling_nothing_pinned_is_clean if {
 	})
 }
 
-#MUTANT-SUITE crates/batten/tests/it/hook_pin_check.rs
-#MUTANT invocation-shape-unread|s@^\tnot contains(value, "mise run")$@\ttrue@|a_runner_registration_is_not_judged
-#MUTANT pinned-call-unread|s@^\tcalls(stripped(line), tool)$@\tfalse@|a_by_path_hook_shelling_out_to_a_pinned_tool_is_refused
-#MUTANT empty-pin-table-unpriced|s@^\tcount(pinned) == 0$@\tfalse@|a_manifest_pinning_nothing_is_not_clean
+#MUTANT-SUITE policy:policy/hook-pin-check.rego
+#MUTANT invocation-shape-unread|s@^\tnot contains(value, "mise run")$@\ttrue@|test_a_runner_registration_is_not_this_gates_business
+#MUTANT pinned-call-unread|s@^\tcalls(stripped(line), tool)$@\tfalse@|test_a_by_path_hook_calling_a_pinned_tool_is_refused
+#MUTANT empty-pin-table-unpriced|s@^\tcount(pinned) == 0$@\tfalse@|test_a_manifest_pinning_nothing_is_could_not_look

@@ -23,8 +23,8 @@
 #
 # A REFUSAL AT `Stop` IS ADVICE, as for the hedge: `Stop` carries no verdict, so a
 # `deny` here reaches the nudge channel and never refuses a turn.
-#MUTANT-SUITE crates/batten/tests/it/stop_posture.rs
-#MUTANT deferral-unread|s@^\toffers > 0$@\tfalse@|a_decision_offered_back_reaches_the_host_advisory_channel
+#MUTANT-SUITE policy:policy/turn-ask.rego
+#MUTANT deferral-unread|s@^\toffers > 0$@\tfalse@|test_a_decision_already_made_is_not_a_punt
 
 # METADATA
 # description: |
@@ -49,7 +49,7 @@ message := text if {
 elided := "ELIDED"
 
 # Fenced blocks before code spans: a fence contains backticks.
-#MUTANT ask-scrub-off-a-stop|s@^\tmessage != ""$@\ttrue@|off_a_stop_nothing_is_scrubbed
+#MUTANT ask-scrub-off-a-stop|s@^\tmessage != ""$@\ttrue@|test_off_a_stop_nothing_is_scrubbed
 scrubbed := s4 if {
 	# Nothing to scrub off a Stop: `stop-posture.rego`'s guard, for its measured
 	# reason (CLOUD-2341).

@@ -123,7 +123,7 @@ test_a_shallow_clone_does_not_fault if {
 	count(violation) == 0 with input as {"tree": {"git-history": null}}
 }
 
-#MUTANT-SUITE crates/batten/tests/it/history_facts.rs
-#MUTANT malformed-tag-unread|s@^\tcount(malformed) > 0$@\tfalse@|a_non_semver_tag_is_refused_through_the_engine
-#MUTANT semver-validity-dropped|s@^\tsemver.is_valid(trim_prefix(tag, "v"))$@\ttrue@|a_non_semver_tag_is_refused_through_the_engine
-#MUTANT semver-swapped-for-core-regex|s@^\tsemver.is_valid(trim_prefix(tag, "v"))$@\tregex.match(`^v[0-9]+[.][0-9]+[.][0-9]+$`, tag)@|a_pre_release_tag_is_well_minted_through_the_engine
+#MUTANT-SUITE policy:policy/release-tag-shape.rego
+#MUTANT malformed-tag-unread|s@^\tcount(malformed) > 0$@\tfalse@|test_a_non_semver_tag_is_refused
+#MUTANT semver-validity-dropped|s@^\tsemver.is_valid(trim_prefix(tag, "v"))$@\ttrue@|test_a_non_semver_tag_is_refused
+#MUTANT semver-swapped-for-core-regex|s@^\tsemver.is_valid(trim_prefix(tag, "v"))$@\tregex.match(`^v[0-9]+[.][0-9]+[.][0-9]+$`, tag)@|test_a_valid_pre_release_tag_is_clean

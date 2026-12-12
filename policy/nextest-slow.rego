@@ -56,17 +56,17 @@
 # silently green over a bound nobody is enforcing. So the absent, the
 # unterminated and the unreadable are ONE class — every one of them means no ban
 # is in force that this gate can vouch for.
-#MUTANT-SUITE crates/batten/tests/it/nextest_slow.rs
-#MUTANT unterminated-override-admitted|s@^\tsome i in slow_timeout_at$@\tsome i in slow_timeout_at; contains(lines[i], "terminate-after")@|an_unterminated_override_citing_no_row_is_refused
-#MUTANT ceiling-may-rise|s@^\tkill > ceiling_ms$@\tfalse@|a_period_above_the_ceiling_is_refused
-#MUTANT flag-may-rise|s@^\tperiod > flag_ceiling_ms$@\tfalse@|a_flag_period_above_10ms_is_refused
-#MUTANT flag-count-unread|s@^\ttrim_space(line) != ""$@\tfalse@|a_period_below_the_ceiling_is_clean
-#MUTANT declaration-unread|s@^lines := input.tree.lines\[config\]$@lines := []@|the_committed_config_declares_a_terminating_slow_timeout
-#MUTANT override-reason-unread|s@^\tnot filed(i)$@\ttrue@|an_override_that_cites_a_row_is_clean
-#MUTANT multiplier-ignored|s@^\tkill := period \* multiplier$@\tkill := period@|a_small_period_with_a_large_multiplier_is_refused
-#MUTANT retry-admitted|s@^\tretry_key(key_of(line))$@\tfalse@|a_retry_declaration_is_refused
-#MUTANT scheduling-override-unread|s@^\tkey_of(line) in scheduling_keys$@\tfalse@|an_override_citing_no_row_is_refused
-#MUTANT citation-window-widened|s@^\t\tstartswith(trim_space(lines\[k\]), "#")$@\t\ttrue@|a_citation_in_an_earlier_section_does_not_file_an_override
+#MUTANT-SUITE policy:policy/nextest-slow.rego
+#MUTANT unterminated-override-admitted|s@^\tsome i in slow_timeout_at$@\tsome i in slow_timeout_at; contains(lines[i], "terminate-after")@|test_a_threads_required_override_citing_no_row_is_refused
+#MUTANT ceiling-may-rise|s@^\tkill > ceiling_ms$@\tfalse@|test_a_flag_period_above_10ms_is_refused
+#MUTANT flag-may-rise|s@^\tperiod > flag_ceiling_ms$@\tfalse@|test_a_flag_period_above_10ms_is_refused
+#MUTANT flag-count-unread|s@^\ttrim_space(line) != ""$@\tfalse@|test_a_kill_threshold_below_the_ceiling_is_clean
+#MUTANT declaration-unread|s@^lines := input.tree.lines\[config\]$@lines := []@|test_an_absent_config_is_refused
+#MUTANT override-reason-unread|s@^\tnot filed(i)$@\ttrue@|test_an_override_that_cites_a_row_is_clean
+#MUTANT multiplier-ignored|s@^\tkill := period \* multiplier$@\tkill := period@|test_a_small_period_with_a_large_multiplier_is_refused
+#MUTANT retry-admitted|s@^\tretry_key(key_of(line))$@\tfalse@|test_a_retry_declaration_is_refused
+#MUTANT scheduling-override-unread|s@^\tkey_of(line) in scheduling_keys$@\tfalse@|test_an_override_citing_no_row_is_refused
+#MUTANT citation-window-widened|s@^\t\tstartswith(trim_space(lines\[k\]), "#")$@\t\ttrue@|test_a_citation_in_an_earlier_section_does_not_file_an_override
 #
 # The first, second and fourth rows named `test_` rules of this module, which
 # `mutate` cannot run: a Rust suite is a libtest filter, so each named no case

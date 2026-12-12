@@ -31,11 +31,11 @@
 # recorded and raised here, as a finding, never a pass. A record missing a
 # reading is torn, and torn is `manifest check unread` too.
 #
-#MUTANT-SUITE crates/batten/tests/it/ntia.rs
-#MUTANT nonconformant-sbom-passes|s@^\tentry.exit != "0"$@\tfalse@|a_nonconformant_document_fails
-#MUTANT precondition-ignores-the-spec|s@^\tspec(version) != "spdx3"$@\tfalse@|an_spdx3_only_standard_over_an_spdx2_document_is_unread
-#MUTANT precondition-guesses-an-absent-spec|s@^\tversion == ""$@\tfalse@|a_document_declaring_no_spdx_version_is_unread
-#MUTANT torn-record-passes|s@^\tnot complete$@\tfalse@|a_record_missing_a_reading_is_torn
+#MUTANT-SUITE policy:policy/ntia.rego
+#MUTANT nonconformant-sbom-passes|s@^\tentry.exit != "0"$@\tfalse@|test_a_conforming_document_is_clean
+#MUTANT precondition-ignores-the-spec|s@^\tspec(version) != "spdx3"$@\tfalse@|test_an_spdx3_only_standard_over_spdx2_is_unread
+#MUTANT precondition-guesses-an-absent-spec|s@^\tversion == ""$@\tfalse@|test_an_absent_spdx_version_is_unread
+#MUTANT torn-record-passes|s@^\tnot complete$@\tfalse@|test_a_record_with_no_standard_is_torn
 
 # METADATA
 # description: |

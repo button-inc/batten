@@ -1,36 +1,36 @@
-#MUTANT-SUITE crates/batten/tests/it/tool_install_locked.rs
-#MUTANT lockfile-setting-unread|s@^\tmanifest.settings.lockfile == true$@\ttrue@|an_unread_lockfile_is_reported
-#MUTANT locked-setting-unread|s@^\tmanifest.settings.locked == true$@\ttrue@|a_lockfile_without_locked_mode_is_reported
-#MUTANT parsed-overlay-unread|s@^\tnot truthy_value(value)$@\tfalse@|an_overlay_turning_the_lock_off_is_reported
-#MUTANT globbed-overlay-unread|s@^\tnot input.tree.staged\[path\]$@\tfalse@|a_globbed_overlay_turning_the_lock_off_is_reported
-#MUTANT env-switch-unread|s@^\tline_off(logical(lines, index, text))$@\tfalse@|a_task_env_turning_the_lock_off_is_reported
-#MUTANT writer-widened|s@^\twriter_table(table_of(lines, index))$@\ttrue@|a_task_env_turning_the_lock_off_is_reported
-#MUTANT guard-read-as-switch|s@^\tnot exempt(path, text)$@\ttrue@|a_comment_or_pure_read_is_untouched
-#MUTANT comment-format-ignored|s@^\tslash_comment_file(path)$@\ttrue@|a_shell_assignment_named_like_prose_is_read
-#MUTANT expansion-unread|s@^env_switched_off(text) if expansion_off(text)$@@|a_defaulting_expansion_is_a_switch
-#MUTANT parsed-unread|s@^\tleaf_switched_off(pair\[0\], pair\[1\])$@\tfalse@|every_shell_assignment_spelling_is_read
-#MUTANT parsed-writer-widened|s@^\tnot parsed_writer(path, pair\[0\])$@\ttrue@|the_declared_writer_may_turn_it_off
-#MUTANT env-file-unread|s@^\tnot input.tree.lines\[resolved(path, name)\]$@\tfalse@|an_env_file_is_read_or_refused
-#MUTANT truthy-unread|s@^\tnot truthy(value)$@\ttrue@|a_truthy_assignment_is_untouched
-#MUTANT scopes-widening-unread|s@^\tscopes_widened(logical(lines, index, text))$@\tfalse@|a_widened_lock_scope_is_reported
-#MUTANT directive-read-as-comment|s@^\tnot directive(text)$@\ttrue@|every_route_an_env_reaches_is_read
-#MUTANT header-unread|s@^\tregex.match(data.batten.patterns\["toml-table-header"\], text)$@\tfalse@|the_declared_writer_may_turn_it_off
-#MUTANT writer-any-task|s@^\tkeys\[1\] == "lock-check"$@\ttrue@|a_colon_or_indented_table_is_its_own_table
-#MUTANT append-read-as-on|s@^assigns_off(separator, _) if separator == "+="$@assigns_off(separator, _) if false@|every_shell_assignment_spelling_is_read
-#MUTANT comparison-read-as-switch|s@^\tnot separator in {"==", "+="}$@\ttrue@|a_true_prefix_or_comparison_is_untouched
-#MUTANT continuation-unjoined|s@^\tsome part in array.slice(lines, index, index + span(lines, index))$@\tsome part in [text]@|every_shell_assignment_spelling_is_read
-#MUTANT string-continuation-unjoined|s@replace(value, "\\\\\\n", "")@value@|every_shell_assignment_spelling_is_read
-#MUTANT indirect-unread|s@^line_off(text) if indirect_off(text)$@@|every_shell_assignment_spelling_is_read
-#MUTANT settings-unread|s@^line_off(text) if settings_off(text)$@@|the_lock_turned_off_without_its_name_is_reported
-#MUTANT config-env-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-config-env"\], text)$@@|the_lock_turned_off_without_its_name_is_reported
-#MUTANT action-config-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-action-config"\], text)$@@|the_lock_turned_off_without_its_name_is_reported
-#MUTANT config-write-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-config-write"\], text)$@@|the_lock_turned_off_without_its_name_is_reported
-#MUTANT lock-writer-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-lock-writer"\], text)$@@|a_second_lock_writer_is_reported
-#MUTANT escaped-name-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-name-escaped"\], text)$@@|every_key_spelling_is_read
-#MUTANT candidate-narrowed|s@^candidate(text) if contains(lower(text), "mise")$@@|a_task_env_turning_the_lock_off_is_reported
-#MUTANT env-array-unread|s@^\tis_number(keys\[count(keys) - 1\])$@\tfalse@|an_env_file_resolves_against_the_config_root
-#MUTANT config-root-unread|s@^\t\tunder(config_dir(path), suffix)$@\t\tfalse@|an_env_file_resolves_against_the_config_root
-#MUTANT deep-tools-unread|s@^\tcount(node.tools) > 0$@\tfalse@|a_root_without_tools_still_needs_the_lock
+#MUTANT-SUITE policy:policy/tool-install-locked.rego
+#MUTANT lockfile-setting-unread|s@^\tmanifest.settings.lockfile == true$@\ttrue@|test_a_colon_or_indented_table_is_its_own_table
+#MUTANT locked-setting-unread|s@^\tmanifest.settings.locked == true$@\ttrue@|test_the_locked_settings_are_clean
+#MUTANT parsed-overlay-unread|s@^\tnot truthy_value(value)$@\tfalse@|test_a_globbed_overlay_is_parsed
+#MUTANT globbed-overlay-unread|s@^\tnot input.tree.staged\[path\]$@\tfalse@|test_a_globbed_overlay_is_parsed
+#MUTANT env-switch-unread|s@^\tline_off(logical(lines, index, text))$@\tfalse@|test_an_env_file_is_read_or_refused
+#MUTANT writer-widened|s@^\twriter_table(table_of(lines, index))$@\ttrue@|test_an_env_file_is_read_or_refused
+#MUTANT guard-read-as-switch|s@^\tnot exempt(path, text)$@\ttrue@|test_a_comment_or_pure_read_is_untouched
+#MUTANT comment-format-ignored|s@^\tslash_comment_file(path)$@\ttrue@|test_a_shebang_or_shell_assignment_is_read
+#MUTANT expansion-unread|s@^env_switched_off(text) if expansion_off(text)$@@|test_a_defaulting_expansion_is_a_switch
+#MUTANT parsed-unread|s@^\tleaf_switched_off(pair\[0\], pair\[1\])$@\tfalse@|test_a_shebang_or_shell_assignment_is_read
+#MUTANT parsed-writer-widened|s@^\tnot parsed_writer(path, pair\[0\])$@\ttrue@|test_a_writer_header_inside_a_string_hides_nothing
+#MUTANT env-file-unread|s@^\tnot input.tree.lines\[resolved(path, name)\]$@\tfalse@|test_an_env_file_is_read_or_refused
+#MUTANT truthy-unread|s@^\tnot truthy(value)$@\ttrue@|test_a_comment_or_pure_read_is_untouched
+#MUTANT scopes-widening-unread|s@^\tscopes_widened(logical(lines, index, text))$@\tfalse@|test_only_the_project_scope_is_not_a_switch
+#MUTANT directive-read-as-comment|s@^\tnot directive(text)$@\ttrue@|test_every_new_route_is_read
+#MUTANT header-unread|s@^\tregex.match(data.batten.patterns\["toml-table-header"\], text)$@\tfalse@|test_a_writer_header_inside_a_string_hides_nothing
+#MUTANT writer-any-task|s@^\tkeys\[1\] == "lock-check"$@\ttrue@|test_a_colon_or_indented_table_is_its_own_table
+#MUTANT append-read-as-on|s@^assigns_off(separator, _) if separator == "+="$@assigns_off(separator, _) if false@|test_a_shebang_or_shell_assignment_is_read
+#MUTANT comparison-read-as-switch|s@^\tnot separator in {"==", "+="}$@\ttrue@|test_a_comment_or_pure_read_is_untouched
+#MUTANT continuation-unjoined|s@^\tsome part in array.slice(lines, index, index + span(lines, index))$@\tsome part in [text]@|test_a_shebang_or_shell_assignment_is_read
+#MUTANT string-continuation-unjoined|s@replace(value, "\\\\\\n", "")@value@|test_a_shebang_or_shell_assignment_is_read
+#MUTANT indirect-unread|s@^line_off(text) if indirect_off(text)$@@|test_a_shebang_or_shell_assignment_is_read
+#MUTANT settings-unread|s@^line_off(text) if settings_off(text)$@@|test_a_suffixed_name_or_dollar_assignment_is_a_switch
+#MUTANT config-env-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-config-env"\], text)$@@|test_a_suffixed_name_or_dollar_assignment_is_a_switch
+#MUTANT action-config-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-action-config"\], text)$@@|test_a_suffixed_name_or_dollar_assignment_is_a_switch
+#MUTANT config-write-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-config-write"\], text)$@@|test_a_suffixed_name_or_dollar_assignment_is_a_switch
+#MUTANT lock-writer-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-lock-writer"\], text)$@@|test_a_writer_header_inside_a_string_hides_nothing
+#MUTANT escaped-name-unread|s@^unnamed_off(text) if regex.match(data.batten.patterns\["mise-name-escaped"\], text)$@@|test_a_parsed_overlay_is_read_in_any_spelling
+#MUTANT candidate-narrowed|s@^candidate(text) if contains(lower(text), "mise")$@@|test_an_env_file_is_read_or_refused
+#MUTANT env-array-unread|s@^\tis_number(keys\[count(keys) - 1\])$@\tfalse@|test_an_env_file_is_read_or_refused
+#MUTANT config-root-unread|s@^\t\tunder(config_dir(path), suffix)$@\t\tfalse@|test_an_env_file_is_read_or_refused
+#MUTANT deep-tools-unread|s@^\tcount(node.tools) > 0$@\tfalse@|test_a_colon_or_indented_table_is_its_own_table
 
 # METADATA
 # description: |

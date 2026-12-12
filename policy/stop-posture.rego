@@ -42,8 +42,8 @@
 # silent while the same sentence with `noting` fired. `calling out` stays OUT:
 # unwitnessed, and admitting it would be the unmeasured-literal invention
 # CLOUD-323 and CLOUD-326 forbid.
-#MUTANT-SUITE crates/batten/tests/it/stop_posture.rs
-#MUTANT hedge-unread|s@^\thits > 0$@\tfalse@|a_hedged_final_message_reaches_the_host_advisory_channel
+#MUTANT-SUITE policy:policy/stop-posture.rego
+#MUTANT hedge-unread|s@^\thits > 0$@\tfalse@|test_a_clean_final_message_says_nothing
 
 # METADATA
 # description: |
@@ -96,7 +96,7 @@ elided := "ELIDED"
 # THE SCRUB, in the shell's order, which is load-bearing: fenced blocks before
 # code spans, because a fence contains backticks and stripping the spans first
 # would leave the fence's own delimiters behind to pair with prose.
-#MUTANT scrub-off-a-stop|s@^\tmessage != ""$@\ttrue@|off_a_stop_nothing_is_scrubbed
+#MUTANT scrub-off-a-stop|s@^\tmessage != ""$@\ttrue@|test_off_a_stop_nothing_is_scrubbed
 scrubbed := s4 if {
 	# NOTHING TO SCRUB OFF A STOP (CLOUD-2341). Every other event projects an
 	# empty message, and evaluating the scrub over it still compiled each pattern

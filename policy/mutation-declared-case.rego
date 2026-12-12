@@ -38,9 +38,9 @@
 # POINTER-ONLY (non-negotiable rule 4). The finding carries the declaring file
 # and the suite path, never the case body and never the mutation's `sed`
 # program -- which is the one field here that is arbitrary text.
-#MUTANT-SUITE crates/batten/tests/it/mutation_declared_case.rs
-#MUTANT unresolved-case-unread|s@^\tnot resolves(entry)$@\tfalse@|a_declaration_naming_a_case_its_suite_lacks_is_refused
-#MUTANT every-declaration-reported|s@^\tnot resolves(entry)$@\ttrue@|a_declaration_whose_case_its_suite_has_is_silent
+#MUTANT-SUITE policy:policy/mutation-declared-case.rego
+#MUTANT unresolved-case-unread|s@^\tnot resolves(entry)$@\tfalse@|test_a_declaration_naming_a_case_the_suite_lacks_is_refused
+#MUTANT every-declaration-reported|s@^\tnot resolves(entry)$@\ttrue@|test_a_declaration_whose_suite_carries_its_case_is_silent
 
 # METADATA
 # description: |
@@ -167,8 +167,8 @@ resolves(entry) if {
 # a preset under `crates/batten/src/policy/presets/` is loaded another way.
 # Without the prefix a preset row naming its own `test_` rule would read as
 # resolved here and as `names-no-case` in the sweep (code review of CLOUD-2341).
-#MUTANT own-case-unread|s@^\tstartswith(line, sprintf("test_%v ", \[entry.case\]))$@\tfalse@|a_declaration_naming_its_own_modules_case_is_silent
-#MUTANT own-case-unregistered|s@^\tstartswith(entry.path, "policy/")$@\ttrue@|a_presets_own_case_is_still_judged_by_its_suite
+#MUTANT own-case-unread|s@^\tstartswith(line, sprintf("test_%v ", \[entry.case\]))$@\tfalse@|test_a_declaration_naming_a_case_the_suite_lacks_is_refused
+#MUTANT own-case-unregistered|s@^\tstartswith(entry.path, "policy/")$@\ttrue@|test_a_bats_suite_is_matched_on_its_own_spelling
 resolves(entry) if {
 	startswith(entry.path, "policy/")
 	endswith(entry.path, ".rego")

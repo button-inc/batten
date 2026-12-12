@@ -1,15 +1,15 @@
-#MUTANT-SUITE crates/batten/tests/it/land_stage_direct.rs
-#MUTANT enforce-unread|s@^\tprogram.subcommand == "enforce"$@\tfalse@|every_spelling_of_enforce_is_refused
-#MUTANT task-reach-unread|s@^\tis_array(input.call\["task-programs"\])$@\tfalse@|every_spelling_of_a_stage_task_is_refused
-#MUTANT background-unread|s@^backgrounded if input.call\["run-in-background"\] == true$@backgrounded if false@|a_backgrounded_land_is_allowed
-#MUTANT filter-unread|s@^\tnot filtered(program)$@\ttrue@|the_development_forms_stay_allowed
-#MUTANT suite-unread|s@^\tsuite(program)$@\tfalse@|an_unfiltered_suite_is_refused
-#MUTANT step-set-unread|s@^\tsome step in input.call\["step-programs"\]$@\tsome step in []@|a_receipted_steps_program_run_outside_it_is_refused
-#MUTANT receipt-unexempt|s@^\tnot receipted(program)$@\ttrue@|the_development_forms_stay_allowed
-#MUTANT selection-unread|s@^\tselected(program) == selected(step)$@\ttrue@|the_development_forms_stay_allowed
-#MUTANT partition-unread|s@^\tword == "--partition"$@\tfalse@|a_partitioned_run_is_selection_not_the_stage
-#MUTANT fix-reads-as-check|s@^\tnot rewrites_what_it_checks(program, step)$@\ttrue@|a_formatter_that_rewrites_is_not_its_check
-#MUTANT joined-partition-unread|s@^\tstartswith(word, "--partition=")$@\tfalse@|a_partitioned_run_is_selection_not_the_stage
+#MUTANT-SUITE policy:policy/land-stage-direct.rego
+#MUTANT enforce-unread|s@^\tprogram.subcommand == "enforce"$@\tfalse@|test_enforce_through_cargo_run_is_refused
+#MUTANT task-reach-unread|s@^\tis_array(input.call\["task-programs"\])$@\tfalse@|test_a_stage_reached_through_a_task_is_refused
+#MUTANT background-unread|s@^backgrounded if input.call\["run-in-background"\] == true$@backgrounded if false@|test_a_backgrounded_lap_is_allowed
+#MUTANT filter-unread|s@^\tnot filtered(program)$@\ttrue@|test_a_backgrounded_lap_is_allowed
+#MUTANT suite-unread|s@^\tsuite(program)$@\tfalse@|test_an_unfiltered_suite_is_refused
+#MUTANT step-set-unread|s@^\tsome step in input.call\["step-programs"\]$@\tsome step in []@|test_a_steps_program_outside_its_step_is_refused
+#MUTANT receipt-unexempt|s@^\tnot receipted(program)$@\ttrue@|test_a_backgrounded_lap_is_allowed
+#MUTANT selection-unread|s@^\tselected(program) == selected(step)$@\ttrue@|test_a_backgrounded_lap_is_allowed
+#MUTANT partition-unread|s@^\tword == "--partition"$@\tfalse@|test_a_batten_stage_help_request_is_allowed
+#MUTANT fix-reads-as-check|s@^\tnot rewrites_what_it_checks(program, step)$@\ttrue@|test_a_formatter_that_rewrites_is_not_its_check
+#MUTANT joined-partition-unread|s@^\tstartswith(word, "--partition=")$@\tfalse@|test_a_batten_stage_help_request_is_allowed
 # A land or verify stage, rerun by hand outside the lap that owns it.
 #
 # MEASURED 2026-11-15, and the incident is the whole reason this exists: an agent

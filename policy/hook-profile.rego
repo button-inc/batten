@@ -164,8 +164,8 @@ violation contains {
 	count(flagged) == 0
 }
 
-#MUTANT-SUITE crates/batten/tests/it/hook_profile.rs
-#MUTANT tier-unread|s@^\tnot name in selected$@\tfalse@|a_slow_step_the_check_plan_does_not_select_is_refused
+#MUTANT-SUITE policy:policy/hook-profile.rego
+#MUTANT tier-unread|s@^\tnot name in selected$@\tfalse@|test_a_slow_step_missing_from_check_is_refused
 
 # --- the load-time tier ------------------------------------------------------
 #

@@ -156,5 +156,5 @@ test_a_path_outside_a_crate_source_is_not_a_module if {
 	count(violation) == 0 with input as tree({"docs/severity.rs", "crates/demo/tests/severity.rs"}, mapped)
 }
 
-#MUTANT-SUITE crates/batten/tests/it/module_map.rs
-#MUTANT module-map-row-unread|s@not named(basename(path))@true@|the_repositorys_own_map_is_complete
+#MUTANT-SUITE policy:policy/module-map.rego
+#MUTANT module-map-row-unread|s@not named(basename(path))@true@|test_a_module_with_a_map_row_is_clean

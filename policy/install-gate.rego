@@ -1,15 +1,15 @@
-#MUTANT-SUITE crates/batten/tests/it/install_gate.rs
-#MUTANT install-gate-open|s@^\tsetup.state != "ok"$@\tfalse@|a_pending_program_is_held_while_the_setup_task_runs
-#MUTANT dispatch-gate-open|s@^\tsetup.state == "undispatched"$@\tfalse@|a_call_before_the_dispatch_is_held_and_a_read_is_not
-#MUTANT inline-dispatch-open|s@^\tnot dispatching$@\tfalse@|an_inline_dispatch_is_held_in_every_state
-#MUTANT host-dispatch-unread|s@^\tsetup.background == false$@\tfalse@|a_host_without_a_background_facility_dispatches_inline
-#MUTANT neutral-read-unread|s@^\tinput.call.operation == "execute"$@\tfalse@|a_host_neutral_read_is_admitted_before_the_dispatch
-#MUTANT pending-read-open|s@^\t\tnot pending_name(program.program)$@\t\ttrue@|a_reader_the_install_may_own_is_held_before_the_dispatch
-#MUTANT notification-read-held|s@^reads if input.call.tool == "ReadNotifications"$@reads if false@|a_held_session_reads_its_instructions_in_every_state
-#MUTANT mcp-read-held|s@^\tinput.call.operation == "mcp"$@\tfalse@|a_held_session_reads_its_instructions_in_every_state
-#MUTANT remedy-cycle|s@^\tnot dispatch_call$@\ttrue@|every_remedy_the_gate_prints_is_admitted_in_its_state
-#MUTANT mcp-read-unjudged|s@^\tdata.batten.library.read_only(input.call)$@\ttrue@|a_held_session_reads_its_instructions_in_every_state
-#MUTANT attach-held|s@^\tnot attaches$@\ttrue@|a_held_session_attaches_a_repository_before_the_dispatch
+#MUTANT-SUITE policy:policy/install-gate.rego
+#MUTANT install-gate-open|s@^\tsetup.state != "ok"$@\tfalse@|test_a_pending_program_is_held_while_the_task_runs
+#MUTANT dispatch-gate-open|s@^\tsetup.state == "undispatched"$@\tfalse@|test_before_the_dispatch_a_mutating_call_is_held_with_the_dispatch
+#MUTANT inline-dispatch-open|s@^\tnot dispatching$@\tfalse@|test_an_inline_dispatch_is_held_in_every_state
+#MUTANT host-dispatch-unread|s@^\tsetup.background == false$@\tfalse@|test_a_host_without_a_background_facility_dispatches_inline
+#MUTANT neutral-read-unread|s@^\tinput.call.operation == "execute"$@\tfalse@|test_before_the_dispatch_a_read_is_admitted
+#MUTANT pending-read-open|s@^\t\tnot pending_name(program.program)$@\t\ttrue@|test_before_the_dispatch_a_pending_reader_is_held
+#MUTANT notification-read-held|s@^reads if input.call.tool == "ReadNotifications"$@reads if false@|test_an_inline_dispatch_is_held_in_every_state
+#MUTANT mcp-read-held|s@^\tinput.call.operation == "mcp"$@\tfalse@|test_an_inline_dispatch_is_held_in_every_state
+#MUTANT remedy-cycle|s@^\tnot dispatch_call$@\ttrue@|test_an_inline_dispatch_is_held_in_every_state
+#MUTANT mcp-read-unjudged|s@^\tdata.batten.library.read_only(input.call)$@\ttrue@|test_an_inline_dispatch_is_held_in_every_state
+#MUTANT attach-held|s@^\tnot attaches$@\ttrue@|test_before_the_dispatch_a_mutating_call_is_held_with_the_dispatch
 #
 # CLOUD-2840, the owner's design (2026-11-25): "implement install as a 10/100ms
 # hook just like every other hook with instructions to agent on how to install as

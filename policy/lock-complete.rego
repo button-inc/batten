@@ -1,9 +1,9 @@
-#MUTANT-SUITE crates/batten/tests/it/lock_complete.rs
-#MUTANT residue-unread|s@not platform in known_platforms@false@|a_platform_key_mise_does_not_emit_is_reported
-#MUTANT required-platform-unread|s@count(names) > 0@false@|a_required_platform_missing_entirely_is_reported
+#MUTANT-SUITE policy:policy/lock-complete.rego
+#MUTANT residue-unread|s@not platform in known_platforms@false@|test_a_platform_key_mise_does_not_emit_is_a_finding
+#MUTANT required-platform-unread|s@count(names) > 0@false@|test_a_required_platform_missing_entirely_is_a_finding
 # CLOUD-2881: locked mode is what makes the read safe, so ignoring it refuses the
 # repository's own settings.
-#MUTANT locked-mode-ignored|s@^\tnot locked_on$@\ttrue@|a_locked_lockfile_permits_no_write
+#MUTANT locked-mode-ignored|s@^\tnot locked_on$@\ttrue@|test_a_locked_lockfile_permits_no_write
 # THE CASE HAS TO BE DECIDED OPPOSITELY BY THE TWO SPELLINGS (CLOUD-1444). This
 # row turns the component-boundary test into a plain prefix test, and it used to
 # name `a_pin_its_entry_does_not_name_is_reported` — a case pinning `2.0.0`
@@ -15,7 +15,7 @@
 # The case below is the module's own example made runnable: `1.97.1` locked
 # against pin `1.9`. Under the boundary test `1.9.` is not a prefix and the pin
 # is reported; under a plain prefix test it is silently satisfied.
-#MUTANT stale-pin-prefix-not-boundary|s@sprintf("%s.", \[pin\])@pin@|a_pin_the_lock_extends_only_across_a_boundary_is_reported
+#MUTANT stale-pin-prefix-not-boundary|s@sprintf("%s.", \[pin\])@pin@|test_a_partial_pin_the_lock_extends_is_not
 #
 # CLOUD-611's row, and it re-creates the exact blind spot the change removed: an
 # exemption on the PRESENCE question keyed on the backend, which is the url
@@ -23,7 +23,7 @@
 # mutation re-exempts one prefix rather than calling `locks_nothing`, so it
 # reddens only the exempt-backend case and leaves the `aqua:` one green — which
 # is what makes it discriminate the axis rather than the predicate.
-#MUTANT tool-presence-exempted|s@^\tnot lock_tools\[name\]$@\tnot lock_tools[name]; not startswith(name, "pipx:")@|a_declared_tool_on_an_exempt_backend_with_no_lock_entry_is_reported
+#MUTANT tool-presence-exempted|s@^\tnot lock_tools\[name\]$@\tnot lock_tools[name]; not startswith(name, "pipx:")@|test_a_declared_tool_with_no_lock_entry_is_a_finding
 #
 # THE PREDECESSOR'S ROW, CARRIED RATHER THAN RETIRED.
 # `policy/lock-entry-complete.rego` declared this mutation against
@@ -32,8 +32,8 @@
 # used to hold it. Its suite is the one it always named: the case lives there
 # because the ENGINE property it turns on (a declared `staged` path reaching a
 # registered row at all) is `staged_facts.rs`' own subject.
-#MUTANT-SUITE crates/batten/tests/it/staged_facts.rs
-#MUTANT partial-entry-unread|s@^\tnot block.url$@\tfalse@|the_committed_lock_rule_refuses_a_partial_entry_over_the_binary
+#MUTANT-SUITE policy:policy/lock-complete.rego
+#MUTANT partial-entry-unread|s@^\tnot block.url$@\tfalse@|test_a_declared_tool_with_no_lock_entry_is_a_finding
 
 # METADATA
 # description: |

@@ -56,10 +56,10 @@
 # gated-model verdict non-negotiable rule 3 forbids. `crates/batten/tests/it/landing_roster.rs`
 # is the tier that drives the engine over the real committed file; the adapter's
 # own behaviour is `tests/checks-green.bats`'s and is not restated here.
-#MUTANT-SUITE crates/batten/tests/it/landing_roster.rs
-#MUTANT guard-unread|s@^\tsome line in input.tree.lines\[landing_workflow\]$@\tsome line in []@|the_committed_landing_workflow_is_guarded
-#MUTANT guard-matches-anything|s@^\tcontains(line, "mise run checks-green")$@\ttrue@|a_landing_workflow_that_does_not_consult_the_roster_is_refused
-#MUTANT comment-counts-as-invocation|s@^\tnot startswith(trim_space(line), "#")$@\ttrue@|a_comment_naming_the_roster_check_does_not_satisfy_the_guard
+#MUTANT-SUITE policy:policy/landing-roster-guarded.rego
+#MUTANT guard-unread|s@^\tsome line in input.tree.lines\[landing_workflow\]$@\tsome line in []@|test_a_landing_workflow_that_consults_the_roster_is_clean
+#MUTANT guard-matches-anything|s@^\tcontains(line, "mise run checks-green")$@\ttrue@|test_a_landing_workflow_that_does_not_is_refused
+#MUTANT comment-counts-as-invocation|s@^\tnot startswith(trim_space(line), "#")$@\ttrue@|test_a_comment_naming_the_roster_check_does_not_satisfy_the_guard
 #
 # THE FIRST MUTATION EMPTIES THE LINE WALK rather than negating `contains`.
 # Negating the match would make `guarded` hold over any file at all, so the

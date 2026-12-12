@@ -37,11 +37,11 @@
 # `kept` agrees with its rows. A trunk window that read no commit measured
 # nothing and is torn too, never quiet.
 #
-#MUTANT-SUITE crates/batten/tests/it/release_due.rs
-#MUTANT busy-main-is-due|s@^\tnot due$@\tfalse@|a_busy_main_inside_the_max_wait_holds
-#MUTANT max-wait-ignored|s@^due if kept("release-due-latest") == 0$@due if false@|the_max_wait_interrupts_a_main_that_never_goes_quiet
-#MUTANT quiet-ignored|s@^\tkept("release-due-activity") == 0$@\tfalse@|main_quiet_past_the_window_is_due
-#MUTANT torn-record-passes|s@^\tcount(whole) != count(families)$@\tfalse@|a_release_due_window_that_is_absent_or_torn_is_partial
+#MUTANT-SUITE policy:policy/release-due.rego
+#MUTANT busy-main-is-due|s@^\tnot due$@\tfalse@|test_busy_inside_the_max_wait_holds
+#MUTANT max-wait-ignored|s@^due if kept("release-due-latest") == 0$@due if false@|test_a_release_older_than_the_max_wait_is_due_on_a_busy_trunk
+#MUTANT quiet-ignored|s@^\tkept("release-due-activity") == 0$@\tfalse@|test_quiet_past_the_window_is_due
+#MUTANT torn-record-passes|s@^\tcount(whole) != count(families)$@\tfalse@|test_a_trunk_window_that_read_no_commit_is_partial
 
 # METADATA
 # description: |

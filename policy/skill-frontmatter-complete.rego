@@ -155,5 +155,5 @@ test_a_skill_that_could_not_be_read_is_refused if {
 	v.verdict == "prompt read unread"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/frontmatter_gates.rs
-#MUTANT blank-field-admitted|s@\tnot stated(document\[field\])$@\tfalse@|a_skill_missing_a_declared_field_is_refused
+#MUTANT-SUITE policy:policy/skill-frontmatter-complete.rego
+#MUTANT blank-field-admitted|s@\tnot stated(document\[field\])$@\tfalse@|test_a_skill_missing_its_description_is_refused

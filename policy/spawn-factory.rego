@@ -28,11 +28,11 @@
 #
 # NO INLINE REGEX, for the `[[pattern]]` rule: every test is a string builtin.
 #
-#MUTANT-SUITE crates/batten/tests/it/spawn_factory.rs
-#MUTANT qualified-unseen|s@^returns_command(line, _) if contains(line, "-> std::process::Command")$@returns_command(line, _) if false@|a_factory_returning_the_qualified_command_is_refused
-#MUTANT imported-unseen|s@^\tcontains(line, "-> Command")$@\tfalse@|a_factory_returning_the_imported_command_is_refused
-#MUTANT allowlist-widened|s@^\tnot allowed(path, owner(lines, i))$@\ttrue@|a_named_factory_is_not_refused
-#MUTANT clap-conflated|s@^\timports_std_command(lines)$@\ttrue@|a_clap_command_builder_is_not_a_spawn
+#MUTANT-SUITE policy:policy/spawn-factory.rego
+#MUTANT qualified-unseen|s@^returns_command(line, _) if contains(line, "-> std::process::Command")$@returns_command(line, _) if false@|test_an_unnamed_hk_factory_is_refused
+#MUTANT imported-unseen|s@^\tcontains(line, "-> Command")$@\tfalse@|test_an_unnamed_hk_factory_is_refused
+#MUTANT allowlist-widened|s@^\tnot allowed(path, owner(lines, i))$@\ttrue@|test_an_unnamed_hk_factory_is_refused
+#MUTANT clap-conflated|s@^\timports_std_command(lines)$@\ttrue@|test_clap_is_not_a_spawn
 
 # METADATA
 # description: |

@@ -60,18 +60,18 @@
 # cannot exist for work nobody has built. Measured on CLOUD-1336, filed and
 # groomed in one session and unlandable either way: refined, this refused;
 # un-refined, `filed-unrefined` did.
-#MUTANT-SUITE crates/batten/tests/it/obligations_bound.rs
-#MUTANT unbound-file-unread|s@^\tnot obligation_row.file in input.tree.tracked$@\tfalse@|an_obligation_naming_no_tracked_file_is_refused
-#MUTANT undeclared-slug-unread|s@^\tnot declares_slug(obligation_row)$@\tfalse@|an_obligation_whose_slug_no_row_declares_is_refused
-#MUTANT superseded-line-judged|s@^\trow\.stamp == latest\[row\.id\]$@\ttrue@|a_superseded_obligation_is_not_judged
-#MUTANT runner-ownership-unchecked|s@^\tregex.match(glob_pattern(trim_space(path_glob)), entry.file)$@\ttrue@|a_runner_token_on_a_file_it_does_not_own_is_refused
-#MUTANT unlanded-row-judged|s@^\tobligation_row\.id in closes$@\ttrue@|an_obligation_from_a_row_the_pr_does_not_close_is_not_judged
-#MUTANT newest-line-ignored|s@^\traw = closes_lines\[count(closes_lines) - 1\]$@\tsome raw in closes_lines@|a_key_dropped_from_the_latest_body_is_not_judged
-#MUTANT unread-fetch-measured|s@^\tcolumns\[1\] != "-"$@\ttrue@|a_newest_unread_fetch_keeps_the_earlier_reading
-#MUTANT nothing-read-as-zero|s@^\tcontains(columns\[1\], ":")$@\ttrue@|a_measured_nothing_closes_no_row_named_zero
-#MUTANT row-read-anywhere|s@^\tstartswith(line, concat("", \[opener, "MUTANT ", entry.slug, "."\]))$@\tcontains(line, entry.slug)@|a_slug_mentioned_in_prose_is_unbound
-#MUTANT case-unchecked|s@^\tcase_resolves(entry.file, i, fields\[2\])$@\ttrue@|a_row_whose_case_its_suite_lacks_is_unbound
-#MUTANT enrollment-unchecked|s@^\tenrolled(entry.file)$@\ttrue@|a_row_in_a_file_no_gate_enrolls_is_unbound
+#MUTANT-SUITE policy:policy/obligations-bound.rego
+#MUTANT unbound-file-unread|s@^\tnot obligation_row.file in input.tree.tracked$@\tfalse@|test_an_obligation_naming_no_tracked_file_is_refused
+#MUTANT undeclared-slug-unread|s@^\tnot declares_slug(obligation_row)$@\tfalse@|test_an_obligation_whose_slug_no_row_declares_is_refused
+#MUTANT superseded-line-judged|s@^\trow\.stamp == latest\[row\.id\]$@\ttrue@|test_a_superseded_obligation_is_not_judged
+#MUTANT runner-ownership-unchecked|s@^\tregex.match(glob_pattern(trim_space(path_glob)), entry.file)$@\ttrue@|test_an_obligation_naming_no_tracked_file_is_refused
+#MUTANT unlanded-row-judged|s@^\tobligation_row\.id in closes$@\ttrue@|test_an_obligation_from_a_row_the_pr_does_not_close_is_not_judged
+#MUTANT newest-line-ignored|s@^\traw = closes_lines\[count(closes_lines) - 1\]$@\tsome raw in closes_lines@|test_a_key_dropped_from_the_latest_body_is_not_judged
+#MUTANT unread-fetch-measured|s@^\tcolumns\[1\] != "-"$@\ttrue@|test_a_newest_unread_fetch_keeps_the_earlier_reading
+#MUTANT nothing-read-as-zero|s@^\tcontains(columns\[1\], ":")$@\ttrue@|test_a_latest_body_closing_nothing_judges_no_row
+#MUTANT row-read-anywhere|s@^\tstartswith(line, concat("", \[opener, "MUTANT ", entry.slug, "."\]))$@\tcontains(line, entry.slug)@|test_a_slug_in_prose_is_unbound
+#MUTANT case-unchecked|s@^\tcase_resolves(entry.file, i, fields\[2\])$@\ttrue@|test_a_row_whose_case_its_suite_lacks_is_unbound
+#MUTANT enrollment-unchecked|s@^\tenrolled(entry.file)$@\ttrue@|test_a_row_in_a_file_no_gate_enrolls_is_unbound
 
 # METADATA
 # description: |

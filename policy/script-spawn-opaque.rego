@@ -18,8 +18,8 @@
 # ship<N>.sh`, a file it wrote itself, and every gate judged `sh <path>`.
 #
 # A REFUSAL NAMES THE INTERPRETER AND THE SOURCE, never the text (rule 4).
-#MUTANT-SUITE crates/batten/tests/it/script_spawn_opaque.rs
-#MUTANT opaque-trusted-inverted|s@^\tnot entry.trusted == true$@\tentry.trusted == true@|opaque_reach_from_an_untracked_script_is_refused_and_a_tracked_one_runs
+#MUTANT-SUITE policy:policy/script-spawn-opaque.rego
+#MUTANT opaque-trusted-inverted|s@^\tnot entry.trusted == true$@\tentry.trusted == true@|test_an_untracked_scripts_opaque_spawn_is_refused
 
 # METADATA
 # description: |

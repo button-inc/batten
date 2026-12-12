@@ -1,7 +1,7 @@
-#MUTANT-SUITE crates/batten/tests/it/owner_ruling.rs
-#MUTANT ruling-drop-unchecked|s@^\tinput.facts\["row-rulings"\].kept < input.facts\["row-rulings"\].recorded$@\tfalse@|an_edit_that_drops_a_marker_is_denied
-#MUTANT ruling-patch-unchecked|s@^\tinput.facts\["row-rulings"\].patch == true$@\tfalse@|a_patch_to_a_row_with_a_marker_is_denied
-#MUTANT ruling-kept-unguarded|s@^\tis_number(rulings.kept)$@\ttrue@|an_uncounted_kept_raises_nothing_on_either_evaluator
+#MUTANT-SUITE policy:policy/owner-ruling.rego
+#MUTANT ruling-drop-unchecked|s@^\tinput.facts\["row-rulings"\].kept < input.facts\["row-rulings"\].recorded$@\tfalse@|test_a_dropped_marker_is_denied
+#MUTANT ruling-patch-unchecked|s@^\tinput.facts\["row-rulings"\].patch == true$@\tfalse@|test_a_patch_to_a_row_with_a_marker_is_denied
+#MUTANT ruling-kept-unguarded|s@^\tis_number(rulings.kept)$@\ttrue@|test_an_uncounted_kept_raises_nothing
 # A row edit that removes or alters a recorded owner ruling is denied, and only
 # the owner admits it (CLOUD-2966).
 #

@@ -587,5 +587,5 @@ test_a_source_that_could_not_be_read_is_reported if {
 	v.verdict == "tool read broken"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/sbom_inventory.rs
-#MUTANT package-drift-unread|s@^\tcount_of(format) != declared$@\tfalse@|a_drifted_cargo_count_is_refused_over_the_real_lockfile
+#MUTANT-SUITE policy:policy/sbom-inventory.rego
+#MUTANT package-drift-unread|s@^\tcount_of(format) != declared$@\tfalse@|test_a_cargo_count_that_disagrees_with_the_lockfile_is_refused

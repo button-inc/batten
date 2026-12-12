@@ -174,6 +174,6 @@ test_a_table_with_no_rows_is_a_failure_not_a_vacuous_pass if {
 	count(violation) == 1 with input as table(["# Contributing", "", "no table here"])
 }
 
-#MUTANT-SUITE crates/batten/tests/it/license_table.rs
-#MUTANT license-vacuous-table-passes|s@count(row) == 0@false@|a_table_with_no_rows_is_a_failure_not_a_vacuous_pass
-#MUTANT license-closed-set-unread|s@not compat in resolved_verdict@false@|a_verdict_outside_the_closed_set_fails_over_the_binary
+#MUTANT-SUITE policy:policy/license-table.rego
+#MUTANT license-vacuous-table-passes|s@count(row) == 0@false@|test_a_table_with_no_rows_is_a_failure_not_a_vacuous_pass
+#MUTANT license-closed-set-unread|s@not compat in resolved_verdict@false@|test_a_verdict_outside_the_closed_set_fails

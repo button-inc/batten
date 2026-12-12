@@ -1,6 +1,6 @@
-#MUTANT-SUITE crates/batten/tests/it/forced_push.rs
-#MUTANT bare-lease-unread|s@^\tword == "--force-with-lease"$@\tfalse@|a_bare_leased_push_is_refused
-#MUTANT program-anchor-unread|s@^\tprogram.name == "git"$@\ttrue@|a_grammar_token_does_not_make_another_tool_gits
+#MUTANT-SUITE policy:policy/leased-push.rego
+#MUTANT bare-lease-unread|s@^\tword == "--force-with-lease"$@\tfalse@|test_a_bare_lease_in_a_compound_command_is_refused
+#MUTANT program-anchor-unread|s@^\tprogram.name == "git"$@\ttrue@|test_a_grammar_token_does_not_hide_the_program
 # A bare `--force-with-lease` trusts whatever the last fetch happened to see.
 #
 # MEASURED 2026-09-02, and the incident is the whole reason this exists: two

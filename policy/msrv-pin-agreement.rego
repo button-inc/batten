@@ -369,7 +369,7 @@ test_an_absent_floor_is_refused if {
 	v.verdict == "version declare missing"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/msrv_pin_agreement.rs
-#MUTANT floor-not-compared|s@^\tline_of(floor) != line_of(pin)$@\tfalse@|a_floor_behind_the_pin_is_refused_and_both_are_named
-#MUTANT constraint-read-but-not-compared|s@^\tline_of(constraint) != line_of(pin)$@\tfalse@|a_bot_constraint_naming_another_compiler_is_refused
-#MUTANT compares-major-only|s@:= concat(".", \[parts\[0\], parts\[1\]\])@:= parts[0]@|a_floor_behind_the_pin_is_refused_and_both_are_named
+#MUTANT-SUITE policy:policy/msrv-pin-agreement.rego
+#MUTANT floor-not-compared|s@^\tline_of(floor) != line_of(pin)$@\tfalse@|test_a_floor_behind_the_pin_is_refused
+#MUTANT constraint-read-but-not-compared|s@^\tline_of(constraint) != line_of(pin)$@\tfalse@|test_a_bot_constraint_naming_another_compiler_is_refused
+#MUTANT compares-major-only|s@:= concat(".", \[parts\[0\], parts\[1\]\])@:= parts[0]@|test_a_floor_behind_the_pin_is_refused

@@ -1,5 +1,5 @@
-#MUTANT-SUITE crates/batten/tests/it/owner_quote.rs
-#MUTANT quote-count-unread|s@^\tinput.facts\["owner-quote"\].unfound > 0$@\tfalse@|a_send_message_with_an_unfound_marker_is_refused
+#MUTANT-SUITE policy:policy/owner-quote.rego
+#MUTANT quote-count-unread|s@^\tinput.facts\["owner-quote"\].unfound > 0$@\tfalse@|test_an_unfound_quote_is_refused
 #
 # CLOUD-2968. Words attributed to the owner can be written into a message to
 # another session, or into a tracker row, without the owner having said them:

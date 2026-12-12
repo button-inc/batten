@@ -53,9 +53,9 @@
 # COULD-NOT-LOOK IS A FINDING, not silence: either workflow absent from the read is
 # `release wire unread`, never a pass earned on the strength of the other one.
 #
-#MUTANT-SUITE crates/batten/tests/it/release_tracking.rs
-#MUTANT unpinned-sha-passes|s@^\tnot regex.match(data.batten.patterns\["action-sha-pin"\], call.ref)$@\tfalse@|a_sha_pin_without_its_version_comment_is_a_violation
-#MUTANT refresh-order-ignored|s@^\ti < first$@\ttrue@|a_tag_refresh_after_the_first_invocation_is_a_violation
+#MUTANT-SUITE policy:policy/release-tracking.rego
+#MUTANT unpinned-sha-passes|s@^\tnot regex.match(data.batten.patterns\["action-sha-pin"\], call.ref)$@\tfalse@|test_a_pinned_invocation_is_not_unpinned
+#MUTANT refresh-order-ignored|s@^\ti < first$@\ttrue@|test_a_pinned_invocation_is_not_unpinned
 
 # METADATA
 # description: |

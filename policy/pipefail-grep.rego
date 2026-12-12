@@ -216,6 +216,6 @@ test_a_comment_describing_the_hazard_is_not_the_hazard if {
 	count(violation) == 0 with input as scan(["# never write producer | grep -q thing"])
 }
 
-#MUTANT-SUITE crates/batten/tests/it/pipefail_grep.rs
-#MUTANT pipefail-cluster-unread|s@letter in {"q", "l"}@false@|a_flag_cluster_is_judged_by_its_letters_over_the_binary
-#MUTANT pipefail-scope-unread|s@enables_pipefail(path)$@true@|a_file_that_does_not_enable_pipefail_is_out_of_scope
+#MUTANT-SUITE policy:policy/pipefail-grep.rego
+#MUTANT pipefail-cluster-unread|s@letter in {"q", "l"}@false@|test_a_flag_cluster_is_judged_by_its_letters
+#MUTANT pipefail-scope-unread|s@enables_pipefail(path)$@true@|test_a_file_that_does_not_enable_pipefail_is_out_of_scope

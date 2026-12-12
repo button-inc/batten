@@ -35,9 +35,9 @@
 # that owes the missing tier, changing no exit code. Spelling one as the other is
 # the laundering the runner exists to refuse, and it was written on this branch.
 #
-#MUTANT-SUITE crates/batten/tests/it/hk_plan.rs
+#MUTANT-SUITE policy:policy/hk-plan-required.rego
 #MUTANT-OWNER CLOUD-845|the tier this module names drives `input.tree.plan` and never installs the module, so no case in it can turn red under a mutation of the predicate
-#MUTANT plan-unacquired-silenced|s@^\tnot acquired\[id\]$@\tfalse@|the_boundary_acquires_a_plan_the_module_can_read
+#MUTANT plan-unacquired-silenced|s@^\tnot acquired\[id\]$@\tfalse@|test_a_declared_plan_that_could_not_be_acquired_is_refused
 
 # METADATA
 # description: |

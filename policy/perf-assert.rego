@@ -48,7 +48,7 @@
 # measured figures: those are a snapshot of one machine at one commit and are
 # expected to be stale between `perf` runs, so gating them would fail the repo for
 # the passage of time.
-#MUTANT-SUITE crates/batten/tests/it/perf_assert.rs
+#MUTANT-SUITE policy:policy/perf-assert.rego
 # A `[` IS A BRACKET EXPRESSION UNTIL IT IS ESCAPED (CLOUD-1445). Both rows below
 # read `budgets[id]` as `budgets` followed by one character from {i,d}, which
 # occurs nowhere in this file — so `sed` matched nothing, the staged copy came out
@@ -59,16 +59,16 @@
 # bracket, it applies, and it was the only one of the three the sweep did not
 # report — which is what identifies the cause as the escaping rather than the
 # predicate.
-#MUTANT over-budget-passes|s@to_number(measured) > budgets\[id\]@false@|an_over_budget_path_is_refused
-#MUTANT readme-budget-disagreement-passes|s@published\[id\] != budgets\[id\]@false@|a_readme_publishing_a_different_budget_is_refused
-#MUTANT absent-budgeted-path-passes|s@not id in object.keys(judged)@false@|a_budgeted_path_absent_from_a_present_record_is_refused
-#MUTANT unmeasured-commit-step-passes|s@not id in object.keys(published_p95)@false@|a_commit_step_readme_publishes_unmeasured_is_refused
-#MUTANT target-read-from-p95|s@measured := judged\[p50_key(id)\]@measured := judged[id]@|a_p95_over_its_budget_is_the_budget_finding_alone
-#MUTANT missing-p50-reads-clean|s@not p50_key(id) in object.keys(judged)@false@|a_targeted_path_with_no_p50_is_refused
-#MUTANT over-target-passes|s@to_number(measured) > target$@false@|a_p50_over_its_target_is_the_target_finding_alone
-#MUTANT-SUITE crates/batten/tests/it/hook_latency.rs
-#MUTANT stop-budget-unenforced|s@"stop": 100,@@|a_stop_over_its_budget_is_refused
-#MUTANT session-start-budget-unenforced|s@"session-start": 100,@@|a_session_start_over_its_budget_is_refused
+#MUTANT over-budget-passes|s@to_number(measured) > budgets\[id\]@false@|test_an_over_budget_path_is_refused
+#MUTANT readme-budget-disagreement-passes|s@published\[id\] != budgets\[id\]@false@|test_a_readme_publishing_a_different_budget_is_refused
+#MUTANT absent-budgeted-path-passes|s@not id in object.keys(judged)@false@|test_a_budgeted_path_absent_from_a_present_record_is_refused
+#MUTANT unmeasured-commit-step-passes|s@not id in object.keys(published_p95)@false@|test_a_commit_step_readme_publishes_unmeasured_is_refused
+#MUTANT target-read-from-p95|s@measured := judged\[p50_key(id)\]@measured := judged[id]@|test_a_p95_over_its_budget_is_the_budget_finding_alone
+#MUTANT missing-p50-reads-clean|s@not p50_key(id) in object.keys(judged)@false@|test_a_targeted_path_with_no_p50_is_refused
+#MUTANT over-target-passes|s@to_number(measured) > target$@false@|test_a_p50_over_its_target_is_the_target_finding_alone
+#MUTANT-SUITE policy:policy/perf-assert.rego
+#MUTANT stop-budget-unenforced|s@"stop": 100,@@|test_an_over_budget_path_is_refused
+#MUTANT session-start-budget-unenforced|s@"session-start": 100,@@|test_an_over_budget_path_is_refused
 
 # METADATA
 # description: |

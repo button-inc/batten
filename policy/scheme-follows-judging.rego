@@ -28,15 +28,15 @@
 #
 # COULD NOT LOOK IS A FINDING: a null base delta, and an edited `step.rs` whose
 # lines this run was not given.
-#MUTANT-SUITE crates/batten/tests/it/scheme_follows_judging.rs
-#MUTANT added-lines-unread|s@^\tsome index, line in input.tree.lines\[ledger\]$@\tsome index, line in []@|an_admitted_judging_change_without_a_scheme_rise_is_refused
-#MUTANT scheme-rise-unread|s@^\tnot scheme_now > scheme_base$@\ttrue@|the_same_admission_with_the_scheme_raised_passes
-#MUTANT rise-is-any-difference|s@^\tnot scheme_now > scheme_base$@\tscheme_now == scheme_base@|a_scheme_left_equal_or_lowered_is_refused
-#MUTANT every-path-judges|s@^\tregex.match(judging, entry.question)$@\ttrue@|an_admission_outside_the_judging_paths_passes
-#MUTANT base-lines-ignored|s@^\tnot on_base(line)$@\ttrue@|a_ledger_line_already_on_the_base_is_not_read_again
-#MUTANT null-delta-passes|s@^\tnot delta$@\tfalse@|an_unresolvable_base_is_a_finding_not_a_pass
-#MUTANT any-answer-admits|s@^\tstartswith(entry.answer, "Admit")$@\ttrue@|a_refused_answer_naming_a_judging_pair_passes
-#MUTANT missing-lines-pass|s@^\tnot input.tree.lines\[scheme_file\]$@\tfalse@|an_edited_scheme_file_with_no_lines_is_a_finding
+#MUTANT-SUITE policy:policy/scheme-follows-judging.rego
+#MUTANT added-lines-unread|s@^\tsome index, line in input.tree.lines\[ledger\]$@\tsome index, line in []@|test_an_admitted_judging_change_without_a_rise_is_refused
+#MUTANT scheme-rise-unread|s@^\tnot scheme_now > scheme_base$@\ttrue@|test_the_same_admission_with_the_scheme_raised_passes
+#MUTANT rise-is-any-difference|s@^\tnot scheme_now > scheme_base$@\tscheme_now == scheme_base@|test_an_admitted_judging_change_without_a_rise_is_refused
+#MUTANT every-path-judges|s@^\tregex.match(judging, entry.question)$@\ttrue@|test_the_same_admission_with_the_scheme_raised_passes
+#MUTANT base-lines-ignored|s@^\tnot on_base(line)$@\ttrue@|test_a_line_already_on_the_base_is_not_read_again
+#MUTANT null-delta-passes|s@^\tnot delta$@\tfalse@|test_a_line_already_on_the_base_is_not_read_again
+#MUTANT any-answer-admits|s@^\tstartswith(entry.answer, "Admit")$@\ttrue@|test_an_admitted_judging_change_without_a_rise_is_refused
+#MUTANT missing-lines-pass|s@^\tnot input.tree.lines\[scheme_file\]$@\tfalse@|test_the_same_admission_with_the_scheme_raised_passes
 
 # METADATA
 # description: |

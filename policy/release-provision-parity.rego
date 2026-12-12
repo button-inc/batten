@@ -5,8 +5,8 @@
 # surfaces and only one of them gated, and what the runtime already does right.
 # Not restated here — the row is the durable home, and a copy in this file drifts
 # from it.
-#MUTANT-SUITE crates/batten/tests/it/release_provision_parity.rs
-#MUTANT gap-may-go-undeclared|s@not declared_gap\[key\]@false@|an_undeclared_platform_gap_is_refused
+#MUTANT-SUITE policy:policy/release-provision-parity.rego
+#MUTANT gap-may-go-undeclared|s@not declared_gap\[key\]@false@|test_an_uncovered_undeclared_target_is_refused
 # THE ARCHITECTURE MUST BE THE ONE THE CASE PINS (CLOUD-1444). This row deleted
 # the `aarch64` musl mapping while `a_musl_triple_maps_to_the_same_platform_key_as_gnu`
 # pins `x86_64-unknown-linux-musl`, so the mutation removed a row that case never
@@ -14,9 +14,9 @@
 # suite that was never given anything to see. The suite's own comment states the
 # intent correctly ("deleting the musl row from the map"); only the triple was
 # wrong, which is why this is a one-token repair and not a new case.
-#MUTANT musl-may-not-map|s@"x86_64-unknown-linux-musl": "linux-x86_64",@@|a_musl_triple_maps_to_the_same_platform_key_as_gnu
-#MUTANT unverified-may-pass|s@\tnot verified\[target\]@\tfalse@|a_published_target_no_rung_reaches_is_refused
-#MUTANT verify-gap-may-be-silent|s@\tnot verify_gap\[target\]@\ttrue@|a_declared_verify_gap_is_silent
+#MUTANT musl-may-not-map|s@"x86_64-unknown-linux-musl": "linux-x86_64",@@|test_a_musl_target_is_covered_by_its_gnu_key
+#MUTANT unverified-may-pass|s@\tnot verified\[target\]@\tfalse@|test_a_published_target_no_rung_reaches_is_refused
+#MUTANT verify-gap-may-be-silent|s@\tnot verify_gap\[target\]@\ttrue@|test_a_declared_verify_gap_is_silent
 
 # METADATA
 # description: |

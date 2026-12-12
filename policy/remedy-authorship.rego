@@ -53,12 +53,12 @@
 # facts: did the line go where it would be read, and does exactly one program
 # author it.
 #
-#MUTANT remedy-prefix-unchecked|s@not startswith(emitted(line), "::error::")@false@|an_unprefixed_remedy_line_in_a_stderr_block_is_a_finding
-#MUTANT remedy-judges-the-source-line|s@text := trim_left(trim_space(substring(trimmed, count(verb), -1)), "\\"'")@text := trimmed@|the_same_block_fully_prefixed_is_clean_and_was_evaluated
-#MUTANT remedy-block-unbounded|s@^\t\tcloses_to_stderr(path, j, i)$@\t\ttrue@|a_block_that_does_not_redirect_to_stderr_is_not_judged
-#MUTANT bypass-author-unchecked|s@not implements_bypass(name, var)@false@|a_caller_naming_a_bypass_it_does_not_implement_is_a_finding
+#MUTANT remedy-prefix-unchecked|s@not startswith(emitted(line), "::error::")@false@|test_an_unprefixed_stderr_line_is_refused
+#MUTANT remedy-judges-the-source-line|s@text := trim_left(trim_space(substring(trimmed, count(verb), -1)), "\\"'")@text := trimmed@|test_a_fully_prefixed_block_passes
+#MUTANT remedy-block-unbounded|s@^\t\tcloses_to_stderr(path, j, i)$@\t\ttrue@|test_a_block_not_redirected_to_stderr_is_not_judged
+#MUTANT bypass-author-unchecked|s@not implements_bypass(name, var)@false@|test_a_caller_naming_a_bypass_it_does_not_read_is_refused
 #MUTANT-OWNER CLOUD-989|the mutation applies and alters reachable code, and the case it names cannot observe the change — a downstream guard or a second arm masks it. That is a defect in the DECLARATION, which `SURVIVED` mis-attributes to the suite; CLOUD-989's fork is what reports it correctly, and these are the live instances its own acceptance says it lacked
-#MUTANT bypass-implementer-ignored|s@some l in task_program_lines(name)@some l in []@|the_task_whose_program_reads_the_bypass_may_name_it
+#MUTANT bypass-implementer-ignored|s@some l in task_program_lines(name)@some l in []@|test_the_task_that_implements_a_bypass_may_name_it
 #
 # The rows above declare what each predicate must not survive; what CANNOT run
 # them is the mutation runner, for a reason that is a named gap rather than a
@@ -69,7 +69,7 @@
 # CLOUD-931 and runs the load-time tier below; that tier is `with input as`
 # cases, which fabricate their own input and are exactly what a mutation runner
 # should not be pointed at.
-#MUTANT-SUITE crates/batten/tests/it/remedy_authorship.rs
+#MUTANT-SUITE policy:policy/remedy-authorship.rego
 
 # METADATA
 # description: |
