@@ -4237,6 +4237,31 @@ pub fn deny_why(bundle: &Bundle, input: &str) -> Result<Vec<Violation>, String> 
     denials(bundle, answer(bundle, input, &[DENY_RULE, VIOLATION_RULE]))
 }
 
+/// [`deny_why`] over an input already held as a value (CLOUD-2904).
+///
+/// A compiled bundle with no [`Answers`] scope open converts the value
+/// directly, which is what [`answer`] does after parsing the text; every other
+/// path — the interpreted engine, and the scope keyed by input text — takes
+/// the text, so it answers exactly as [`deny_why`] does.
+///
+/// # Errors
+///
+/// As [`deny_why`].
+pub fn deny_why_value(bundle: &Bundle, input: serde_json::Value) -> Result<Vec<Violation>, String> {
+    let rules = [DENY_RULE, VIOLATION_RULE];
+    if let Evaluator::Compiled(compiled, _) = &bundle.evaluator
+        && !Answers::open()
+    {
+        record_execution(bundle);
+        return denials(
+            bundle,
+            compiled.answer(&regorus::Value::from(input), &rules),
+        );
+    }
+    let text = serde_json::to_string(&input).unwrap_or_else(|_| String::from("{"));
+    deny_why(bundle, &text)
+}
+
 /// The violations an answer carries, or why it could not look: it carries none
 /// readable, or names an id the bundle never declared.
 fn denials(bundle: &Bundle, answered: Option<Answer>) -> Result<Vec<Violation>, String> {
@@ -9590,6 +9615,25 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     /// Fails by: the build-time digest naming other bytes than this file's, so
     /// an edit to the compiler half would leave a cached program keyed as
     /// current (CLOUD-2904).
+    #[test]
+    fn a_held_document_converts_as_its_text_parses() {
+        // Fails by: `deny_why_value` handing the module a different input than
+        // `deny_why` over the same document's text — a number widened, an
+        // escape lost, a null dropped.
+        let document = serde_json::json!({
+            "tree": {
+                "n": [0, -1, 9_007_199_254_740_993_u64, -9_007_199_254_740_993_i64, 1.5, 1e300],
+                "s": ["", "é\u{1F600}\"\\\n", "\u{0}"],
+                "b": [true, false],
+                "z": null,
+                "o": { "": {}, "a": [[]] },
+            }
+        });
+        let text = serde_json::to_string(&document).expect("a json value serialises");
+        let parsed = regorus::Value::from_json_str(&text).expect("its own text parses");
+        assert_eq!(regorus::Value::from(document), parsed);
+    }
+
     #[test]
     fn the_compiler_digest_is_this_files_own_hash() {
         assert_eq!(

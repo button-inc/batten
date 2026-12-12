@@ -2301,6 +2301,12 @@ pub fn null_live_keys(document: &str) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(document) else {
         return document.to_owned();
     };
+    null_live_keys_in(&mut value);
+    serde_json::to_string(&value).unwrap_or_else(|_| document.to_owned())
+}
+
+/// [`null_live_keys`] over a document already held as a value.
+fn null_live_keys_in(value: &mut serde_json::Value) {
     if let Some(tree) = value
         .get_mut("tree")
         .and_then(serde_json::Value::as_object_mut)
@@ -2317,7 +2323,6 @@ pub fn null_live_keys(document: &str) -> String {
             }
         }
     }
-    serde_json::to_string(&value).unwrap_or_else(|_| document.to_owned())
 }
 
 /// How many threads evaluate a surface's due rules: one on the hook, which
@@ -5571,7 +5576,10 @@ fn fact_value(
     })
 }
 
-pub(crate) fn tree_document(
+/// The input document a tree-scoped module is asked over, as a VALUE
+/// (CLOUD-2904): the evaluator converts it directly, where serialising it and
+/// parsing it back cost 2.1M of a 50M-Ir ci_parity case.
+pub(crate) fn tree_value(
     cache: &BTreeMap<(String, Wanted), Acquired>,
     declared: &Declared<'_>,
     tracked: &[String],
@@ -5580,7 +5588,7 @@ pub(crate) fn tree_document(
     // each, for the reason `Resolved`'s own doc states: the projection is pure,
     // the reads are the caller's, and the model keeps growing families.
     resolved: &Resolved<'_>,
-) -> (String, Vec<(String, NotAcquired)>) {
+) -> (serde_json::Value, Vec<(String, NotAcquired)>) {
     // Every per-path family, projected once (CLOUD-1167 split this out). The
     // extraction is not tidiness: `tree_document` reached clippy's line ceiling
     // the first time a family landed after the git one, and the fact model has
@@ -5655,12 +5663,24 @@ pub(crate) fn tree_document(
         .collect();
     tree.insert(String::from("missing"), serde_json::Value::Object(missing));
     let document = serde_json::json!({ "tree": serde_json::Value::Object(tree) });
+    (document, projected.causes)
+}
+
+/// [`tree_value`], serialised: the text a caller that keys or records the
+/// input needs.
+pub(crate) fn tree_document(
+    cache: &BTreeMap<(String, Wanted), Acquired>,
+    declared: &Declared<'_>,
+    tracked: &[String],
+    resolved: &Resolved<'_>,
+) -> (String, Vec<(String, NotAcquired)>) {
+    let (document, causes) = tree_value(cache, declared, tracked, resolved);
     // `to_string` on a value this function built cannot fail, and the fallback is
     // an input the evaluator will reject rather than a silent empty tree — which
     // the caller reads as could-not-look, the honest answer if it ever happened.
     (
         serde_json::to_string(&document).unwrap_or_else(|_| String::from("{")),
-        projected.causes,
+        causes,
     )
 }
 
@@ -5921,7 +5941,7 @@ fn policy_rule(
             ..reach
         });
     }
-    let (input, not_acquired) = tree_document(
+    let (mut input, not_acquired) = tree_value(
         documents,
         &Declared {
             documents: &declared,
@@ -5937,11 +5957,9 @@ fn policy_rule(
         tracked,
         &resolved,
     );
-    let input = if inputs.half == Some(Half::Tree) {
-        null_live_keys(&input)
-    } else {
-        input
-    };
+    if inputs.half == Some(Half::Tree) {
+        null_live_keys_in(&mut input);
+    }
     // A MODULE THAT COULD NOT LOOK IS A GATE THAT DID NOT DECIDE, AND THAT IS AN
     // ERROR, NEVER A SKIP (CLOUD-2789). It returned `RuleSkipped`, which folds to
     // no exit code and prints nothing, so a module faulting on every input — an
@@ -5951,7 +5969,7 @@ fn policy_rule(
     // reason, prints `errored <rule> — internal — <reason>` and exits 3. The one
     // deliberate abstention, a module with no clause for an input it was not
     // handed, stays a skip below, after the module has been asked.
-    let violations = match crate::policy::deny_why(bundle, &input) {
+    let violations = match crate::policy::deny_why_value(bundle, input) {
         Ok(violations) => violations,
         Err(why) => anyhow::bail!("could not look: {why}"),
     };
