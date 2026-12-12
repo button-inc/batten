@@ -231,10 +231,13 @@ pub fn record_key(root: &Path) -> Result<String> {
 fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisioned)> {
     let tree = of(owner)?;
     gitwrite::prune_worktrees(&tree.common, &tree.id)?;
-    let reusable = tree.marker().is_some_and(|marker| marker.state == GREEN)
-        && tree.dir.join(".git").is_file()
-        && crate::git::uncommitted(&tree.dir).is_ok_and(|dirty| dirty == 0);
-    let provisioned = if reusable {
+    let marker = tree.marker();
+    let linked = tree.dir.join(".git").is_file();
+    // Asked only of a green linked tree: the dirty read is the costly one.
+    let dirty = (marker.as_ref().is_some_and(|marker| marker.state == GREEN) && linked)
+        .then(|| crate::git::uncommitted(&tree.dir).ok())
+        .flatten();
+    let provisioned = if reusable(marker.as_ref(), linked, dirty) {
         gitwrite::move_detached(&tree.common, &tree.id, commit)?;
         Provisioned::Reused
     } else {
@@ -262,6 +265,25 @@ fn provision_detached(owner: &Path, commit: &str) -> Result<(LapTree, Provisione
     let at = crate::git::head_commit(&tree.dir)?;
     tree.mark(RUNNING, &at)?;
     Ok((tree, provisioned))
+}
+
+/// Whether a lap tree is reused as it stands rather than removed and relinked
+/// (CLOUD-2971): its marker is [`GREEN`], it is a linked worktree (`.git` a
+/// file), and it holds no uncommitted change (`dirty`, `None` where it could
+/// not be read). Anything else is relinked, so a lap never judges a tree no
+/// commit holds.
+#[must_use]
+pub fn reusable(marker: Option<&Marker>, linked: bool, dirty: Option<usize>) -> bool {
+    marker.is_some_and(|marker| marker.state == GREEN) && linked && dirty == Some(0)
+}
+
+/// Whether a dropped lap guard removes its tree (CLOUD-2904, CLOUD-3126): only
+/// when the lap did not go green and the tree's marker still names the commit
+/// this guard provisioned (`at`). A tree another lap re-provisioned at the same
+/// path carries that lap's commit, and is not this guard's to remove.
+#[must_use]
+pub fn abandons(green: bool, marked: Option<&str>, at: Option<&str>) -> bool {
+    !green && marked == at
 }
 
 /// Where a lap tree's `target/` waits while the tree is removed and relinked:
@@ -477,8 +499,8 @@ impl Drop for Abandon {
         // the entry's early tree, not taken by a lap at another commit, dropped
         // after that lap linked its own tree at the same path, and removed it,
         // so `land replay` opened a directory that was no longer a repository.
-        let still_ours = self.tree.marker().map(|marker| marker.commit) == self.at;
-        if !self.green.get() && still_ours {
+        let marked = self.tree.marker().map(|marker| marker.commit);
+        if abandons(self.green.get(), marked.as_deref(), self.at.as_deref()) {
             let _ = self.tree.remove();
         }
     }
