@@ -6078,6 +6078,26 @@ pub(crate) fn rows_repo(name: &str, config: &str, branch: &str, files: &[(&str, 
     for (path, body) in &all {
         write(&dir, path, body);
     }
+    // ONE BUILD PER CONTENT (CLOUD-2904): the `.git` these bytes and this branch
+    // produce is built once and kept beside the scratch parent; a later case
+    // over the same content links its objects and copies the rest. Measured,
+    // building it was 12.1M of a 37.9M-instruction `board_receipts` case
+    // (callgrind, 12 Dec), 9.1M of it deflating and hashing the config blob.
+    let mut key = blake3::Hasher::new();
+    key.update(branch.as_bytes());
+    for (path, body) in &all {
+        key.update(&(path.len() as u64).to_le_bytes());
+        key.update(path.as_bytes());
+        key.update(&(body.len() as u64).to_le_bytes());
+        key.update(body.as_bytes());
+    }
+    let home = scratch_parent();
+    let home = home.parent().unwrap_or(&home).join("fixture-git");
+    let kept = home.join(key.finalize().to_hex().as_str());
+    if kept.is_dir() && link_git(&kept, &dir.join(".git")).is_ok() {
+        return dir;
+    }
+    let _ = fs::remove_dir_all(dir.join(".git"));
     let repo = GixRepo::init(&dir);
     let root = repo.nested(&all);
     let init = repo.commit_tree(None, root, "base policy\n");
@@ -6085,7 +6105,39 @@ pub(crate) fn rows_repo(name: &str, config: &str, branch: &str, files: &[(&str, 
     repo.point("refs/remotes/origin/main", init);
     repo.checkout(branch, init);
     index_head(&dir);
+    // KEPT BY RENAME, so a concurrent case sees no `.git` or a whole one.
+    let partial = home.join(format!("partial.{}.{name}", std::process::id()));
+    if fs::create_dir_all(&home).is_ok()
+        && link_git(&dir.join(".git"), &partial).is_ok()
+        && fs::rename(&partial, &kept).is_err()
+    {
+        let _ = fs::remove_dir_all(&partial);
+    }
     dir
+}
+
+/// `from` copied to `to`, a git directory: every file under `objects/` HARD
+/// LINKED, since a loose object is immutable, and every other file COPIED,
+/// since a case may rewrite `config`, a ref or the index in place, and a
+/// shared inode would carry that write into every later fixture.
+fn link_git(from: &Path, to: &Path) -> std::io::Result<()> {
+    fn walk(from: &Path, to: &Path, linked: bool) -> std::io::Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let source = entry.path();
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                walk(&source, &target, linked || entry.file_name() == "objects")?;
+            } else if linked {
+                fs::hard_link(&source, &target)?;
+            } else {
+                fs::copy(&source, &target)?;
+            }
+        }
+        Ok(())
+    }
+    walk(from, to, false)
 }
 
 /// What an in-process verb said: its exit and both channels (CLOUD-3129), the
