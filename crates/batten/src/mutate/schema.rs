@@ -10793,62 +10793,7 @@ fn derived<T: serde::Serialize + serde::de::DeserializeOwned>(
 ) -> T {
     match store {
         Some(store) => store.derive(kind, bytes, make),
-        None => memoized(kind, bytes, make),
-    }
-}
-
-thread_local! {
-    /// [`memoized`]'s artifacts, by kind and the BLAKE3 of the bytes they were
-    /// derived from, JSON as a [`Derived`] store keeps them.
-    static MEMO: std::cell::RefCell<std::collections::HashMap<(String, [u8; 32]), String>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
-/// The artifact of `kind` for `bytes`, derived once per thread (CLOUD-2904):
-/// with no [`Derived`] store, a seal and the judgement after it parsed every
-/// test of the same file again. Keyed on the bytes' content and the kind, so a
-/// changed file or another derivation misses; an artifact that will not encode
-/// is derived each time.
-fn memoized<T: serde::Serialize + serde::de::DeserializeOwned>(
-    kind: &str,
-    bytes: &[u8],
-    make: impl FnOnce() -> T,
-) -> T {
-    let key = (kind.to_owned(), *blake3::hash(bytes).as_bytes());
-    if let Some(held) = MEMO
-        .with(|memo| memo.borrow().get(&key).cloned())
-        .and_then(|text| serde_json::from_str(&text).ok())
-    {
-        return held;
-    }
-    let artifact = make();
-    if let Ok(text) = serde_json::to_string(&artifact) {
-        MEMO.with(|memo| memo.borrow_mut().insert(key, text));
-    }
-    artifact
-}
-
-#[cfg(test)]
-mod memo_tests {
-    /// Fails by: a memo hit on changed bytes or another kind (a stale parse
-    /// keyed a case), or a repeat of the same bytes and kind derived again
-    /// (CLOUD-2904): counted, of four asks, three derive.
-    #[test]
-    fn the_memo_holds_only_the_same_bytes_and_kind() {
-        let made = std::cell::Cell::new(0);
-        let ask = |kind: &str, bytes: &[u8]| {
-            super::memoized(kind, bytes, || {
-                made.set(made.get() + 1);
-                bytes.len()
-            })
-        };
-        let answers = [
-            ask("memo-test", b"fn a() {}"),
-            ask("memo-test", b"fn a() {}"),
-            ask("memo-test", b"fn a() { 1 }"),
-            ask("memo-other", b"fn a() {}"),
-        ];
-        assert_eq!((answers, made.get()), ([9, 9, 12, 9], 3));
+        None => make(),
     }
 }
 
