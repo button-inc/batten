@@ -27,6 +27,7 @@ claude-code-dispatch-ready 0.0.1 3d92c95abc672cdcaf3a438db31bf6016f421793da6a476
 claude-code-dispatch-ready 0.0.2 c9a04468a416187c4955f6b4234c12e316c1764a3be13614be7ee56f3cf98756
 claude-code-dispatch-ready 0.0.3 e6e0bad5e78078163dfef9655d27ca253ebd3f9aad830c42ec7fce2fd65c16ed
 claude-code-dispatch 0.0.2 c3e5708654576b292dc38c96dddbdfbf130179b472fa48cd4ffbc9a0499ebdce
+claude-code-dispatch 0.1.0 c4aba326ed7cbbe68f2b91a32bd7c3dd4acb09ba23bc05fd357825f042464ff1
 claude-code-state 0.0.1 5852f1d7a76dd93f915616339c1264875f61c1a577c3b1c4e4fdcab052597df9
 claude-code-plan 0.0.1 ff3f9452f4c7ee3c03657ba8b1b837dac34b1795f4c1fc3f32b6fae79a305404
 commit-hygiene 0.0.2 8adaf9bcd8225951344e9f48d233bb6d23196e7e77bef373f63a15494b1d09b2

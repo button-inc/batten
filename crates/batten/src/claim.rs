@@ -1188,8 +1188,17 @@ pub(crate) mod tests {
             ..Request::default()
         };
         let judged_on = |columns: &crate::board::Columns, row: Issue| {
-            judge(&grammar, columns, &[row], &takeover, Path::new("."), None)
-                .expect("a non-ready row needs no body")
+            judge(
+                &grammar,
+                columns,
+                &[row],
+                &takeover,
+                &crate::fixture_root::fixture_root(
+                    "a_row_nobody_holds_is_unheld_and_takeover_cannot_claim_it",
+                ),
+                None,
+            )
+            .expect("a non-ready row needs no body")
         };
         let judged = |row: Issue| judged_on(&test_columns(), row);
         let backlog = judged(issue("CLOUD-1", "Backlog"));
