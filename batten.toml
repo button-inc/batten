@@ -189,7 +189,7 @@ mutation = "change it in a pull request — these files are CI's definition of g
 
 [[redirect]]
 glob = "batten.toml"
-mutation = "change it in a pull request — this file is the policy authority every gate reads, and `mise run config-lint` is what checks the edit before it lands"
+mutation = "change it in a pull request — this file is the policy authority every gate reads, and `batten step run <step>` with step config-lint is what checks the edit before it lands"
 
 [[redirect]]
 glob = ".batten/asked.jsonl"
@@ -513,7 +513,7 @@ severity = "deny"
 pattern = "gh pr merge"
 reason = """
 `gh pr merge` (like the merge button) rewrites commits under new SHAs, \
-discarding the exact objects CI tested. Use `mise run land`, which comments \
+discarding the exact objects CI tested. Use `batten land lap`, which comments \
 /fast-forward so main advances to this branch's already-passed commits."""
 
 # The one row with a second condition. Only a comment carrying the landing
@@ -528,7 +528,7 @@ scope = "mediated_call"
 severity = "deny"
 pattern = "gh pr comment"
 contains = "fast-forward"
-reason = "A hand /fast-forward comment only starts the merge. Run `mise run land` (backgrounded): it comments, then waits until the PR is merged or the fast-forward bot refuses."
+reason = "A hand /fast-forward comment only starts the merge. Run `batten land lap` (backgrounded): it comments, then waits until the PR is merged or the fast-forward bot refuses."
 
 [[rule]]
 id = "check watch loose"
@@ -536,7 +536,7 @@ kind = "shape"
 scope = "mediated_call"
 severity = "deny"
 pattern = "gh pr checks"
-reason = "Run `mise run ci-wait` (backgrounded): it waits until every check on HEAD is terminal, prints the conclusions, and exits non-zero unless all are green. `gh pr view`, `gh api` and `gh run view` are not blocked."
+reason = "Run `batten pr watch --sha HEAD` (backgrounded): it waits until every check on HEAD is terminal, prints the conclusions, and exits non-zero unless all are green. `gh pr view`, `gh api` and `gh run view` are not blocked."
 
 # TWO CLONES CAN WRITE ONE BRANCH AND NOTHING REFUSED IT, measured 2026-09-02 on
 # `claude/cloud-1295-retire-bot-issue`: a sibling session pushed onto this
@@ -669,7 +669,7 @@ scope = "mediated_call"
 severity = "deny"
 pattern = "gh run watch"
 reason = """
-Hand-watching CI is the ad-hoc shape `mise run ci-wait` replaces. Background \
+Hand-watching CI is the ad-hoc shape `batten pr watch --sha HEAD` replaces. Background \
 it rather than holding a foreground poll open."""
 
 # CLOUD-1461. `land` drives the whole loop, and AGENTS.md puts that above the
@@ -795,7 +795,7 @@ severity = "deny"
 pattern = "git rebase"
 contains = "origin/main"
 unless_contains = "--onto"
-reason = "Background `mise run land`; it rebases, verifies, pushes and waits. On a conflict, merge each path, then `batten land replay <ref> --resolve <path>` (`<path>=<file>` per commit); the replay is STATELESS, so no `--continue`."
+reason = "Background `batten land lap`; it rebases, verifies, pushes and waits. On a conflict, merge each path, then `batten land replay <ref> --resolve <path>` (`<path>=<file>` per commit); the replay is STATELESS, so no `--continue`."
 
 # `issue-guard`'s naming half, as config (CLOUD-446).
 #
@@ -865,7 +865,7 @@ requires_key = '(?i)\bCLOUD-[0-9]+\b'
 base = "origin/main"
 reason = """
 Readying publishes the work and starts CI. Name the issue in the branch or in a \
-commit on it before readying — or use `mise run land`, which readies after its \
+commit on it before readying — or use `batten land lap`, which readies after its \
 own push. A PR that names no issue cannot move the board when it merges."""
 
 # `ready-guard`, as config (CLOUD-312, over CLOUD-203's receipt store).
@@ -894,7 +894,7 @@ severity = "deny"
 pattern = "gh pr ready"
 checks = ["verify", "linear-check"]
 key = "head"
-reason = "Run `mise run land` (backgrounded): each lap runs `verify` and `linear-check`, reusing a `verify` receipt already on this head, and readies the head itself. Readying is what starts CI, so it waits for a green head."
+reason = "Run `batten land lap` (backgrounded): each lap runs `verify` and `linear-check`, reusing a `verify` receipt already on this head, and readies the head itself. Readying is what starts CI, so it waits for a green head."
 
 # CLOUD-2707, half one: A PUSHED HEAD NO `verify` EVER SAW. Measured on PR #1276:
 # 42 row commits pushed over hours, each checked with clippy and its own tests
@@ -913,7 +913,7 @@ severity = "warn"
 pattern = "git push"
 checks = ["verify"]
 key = "head"
-reason = "This head has no `verify` receipt. Run `mise run land` (backgrounded) after the push: each lap runs `verify`, so a finding is named at this row and not at the bundle's end."
+reason = "This head has no `verify` receipt. Run `batten land lap` (backgrounded) after the push: each lap runs `verify`, so a finding is named at this row and not at the bundle's end."
 
 # CLOUD-859. The read-the-review gate, and this repository's FIRST `[[fact]]`
 # row — the agent-sourced channel has had no consumer since CLOUD-776 landed it.
@@ -1258,7 +1258,7 @@ trigger = "write"
 # always meant to agree with, has accepted the alternatives all along.
 checks_any = ["claim", "bot", "carry"]
 key = "branch"
-reason = "Read it with `batten mcp call Linear get_issue`, then `batten capture find CLOUD-N --tool get_issue --raw | mise run claim-check` (or `batten capture show <handle> --raw`): bytes the tracker returned, never re-type one."
+reason = "Read it with `batten mcp call Linear get_issue`, then `batten capture find CLOUD-N --tool get_issue --raw | batten claim check` (or `batten capture show <handle> --raw`): bytes the tracker returned, never re-type one."
 
 # CLOUD-1390's refusing half — the punt receipt.
 #
@@ -1342,7 +1342,7 @@ while_marker = "unlanded-nudged"
 while_unpushed = true
 checks = ["verify"]
 key = "head"
-reason = "The last turn ended with work unlanded, and this head exists only in this container. Push it, which lifts this once `HEAD` is on a remote ref, or run `mise run land` (backgrounded), which clears the marker."
+reason = "The last turn ended with work unlanded, and this head exists only in this container. Push it, which lifts this once `HEAD` is on a remote ref, or run `batten land lap` (backgrounded), which clears the marker."
 
 # The two read-shaped receipts, minted from the result that earned them
 # (CLOUD-1024). Both rows below DEMAND one of these; these two rows are what
@@ -3960,7 +3960,7 @@ kind = "shape"
 scope = "mediated_call"
 severity = "deny"
 tool = "subscribe_pr_activity"
-reason = "No webhook babysitting. To land, run `mise run land` (backgrounded): it stops only for a conflict, a failed `verify` or red CI. To watch forge events, run `batten forge poll --every N` as a `[[startup]]` row."
+reason = "No webhook babysitting. To land, run `batten land lap` (backgrounded): it stops only for a conflict, a failed `verify` or red CI. To watch forge events, run `batten forge poll --every N` as a `[[startup]]` row."
 
 # ONE PR ALL OF IT, AS A MECHANISM RATHER THAN A SENTENCE (CLOUD-1891).
 #
@@ -4008,7 +4008,7 @@ scope = "mediated_call"
 severity = "deny"
 tool = "create_pull_request"
 while_marker = "pr-open"
-reason = "This branch already has an unlanded pull request; the rule is one PR for all of it. Put the new commits on that PR's branch, or land it with `mise run land`. Landing or closing it unmerged sweeps this marker."
+reason = "This branch already has an unlanded pull request; the rule is one PR for all of it. Put the new commits on that PR's branch, or land it with `batten land lap`. Landing or closing it unmerged sweeps this marker."
 
 [[rule]]
 id = "timer mint refused"
@@ -4025,7 +4025,7 @@ scope = "mediated_call"
 severity = "deny"
 tool = "create_trigger"
 reason = """
-No Routines or timers to babysit a PR (AGENTS.md). `mise run land` drives the whole \
+No Routines or timers to babysit a PR (AGENTS.md). `batten land lap` drives the whole \
 landing loop with no timeout and no cap, and a Routine firing beside it is a second \
 clock nothing reads. Background the task and act on its exit."""
 
@@ -7213,7 +7213,7 @@ do not fit a literal to the single transcript it was derived from.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run transcript-corpus-record"
+target = "batten record derive transcript-corpus"
 
 [[verdict]]
 id = "manifest carry unsafe"
@@ -7266,7 +7266,7 @@ the count stays zero, the workspace member set or the platform filter is wrong.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run macos-link-record"
+target = "batten step run macos-link-derive"
 
 # The contract half of the config deprecation grammar (CLOUD-360). A key that
 # leaves the published schema with no window breaks every consumer still carrying
@@ -8641,7 +8641,7 @@ severity = "deny"
 pattern = "gh api"
 contains = "markPullRequestReadyForReview"
 reason = """
-Ready through `mise run land` (or `gh pr ready`), not a hand-written GraphQL \
+Ready through `batten land lap` (or `gh pr ready`), not a hand-written GraphQL \
 mutation: those are the routes the review and verify receipts are checked on, \
 and this one would buy the CI matrix with neither."""
 
@@ -10081,7 +10081,7 @@ glob = "hk.pkl"
 check = "batten step run hk-drift"
 severity = "deny"
 scope = "tree"
-no_fix_reason = "class 3 (review disposition): regenerate the projection with `mise run hk-contract` and read the diff: which of an added, removed, reordered or regrouped step is intended is a decision, and a gate that applied it would be absorbing the change nobody reviewed"
+no_fix_reason = "class 3 (review disposition): regenerate the projection with `batten hk contract` and read the diff: which of an added, removed, reordered or regrouped step is intended is a decision, and a gate that applied it would be absorbing the change nobody reviewed"
 [[rule]]
 id = "gate select wrong"
 no_fix_reason = "class 1 (a fix verb over config_edit): config_edit writes the TOML, but no verb exposes it as a command a row's `fix` can name, and the value to write is the judgement the finding asks for"
@@ -13861,7 +13861,7 @@ target = "rules/toolchain.md"
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run land"
+target = "batten land lap"
 [[verdict]]
 id = "task run loose"
 gloss = "this call is a weaker spelling of a task the project already defines"
@@ -13891,7 +13891,7 @@ The tooling silently strips one trailing `.md`, so `foo.md.md` lists as `foo.md`
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run memories-check"
+target = "batten step run memories-check"
 [[verdict]]
 id = "memory name unseen"
 gloss = "a memory name carries a character no reference can spell"
@@ -13931,7 +13931,7 @@ The capture store answered for this row's declared key and the payload carries n
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run claim-check"
+target = "batten claim check"
 [[verdict]]
 id = "step declare missing"
 gloss = "a step declaring the slow profile is not selected by the `check` hook"
@@ -14209,7 +14209,7 @@ A key outside the set mise emits was written by an install on somebody's machine
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run lock-check"
+target = "batten step run lock-check"
 
 [[verdict]]
 id = "lock reach missing"
@@ -14221,7 +14221,7 @@ Scoped to the REQUIRED platforms deliberately: mise emits a provenance-only stub
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run lock-check"
+target = "batten step run lock-check"
 
 [[verdict]]
 id = "tool pin missing"
@@ -14233,7 +14233,7 @@ Whether locking nothing is fine depends on the BACKEND, never on the absence: np
 [[verdict.route]]
 id = "config read first"
 kind = "command"
-target = "mise run lock-check"
+target = "batten step run lock-check"
 
 [[verdict]]
 id = "tool declare missing"
@@ -14245,7 +14245,7 @@ A different sentence from `tool pin missing` and a different remedy: that one sa
 [[verdict.route]]
 id = "config read first"
 kind = "command"
-target = "mise run lock-check"
+target = "batten step run lock-check"
 
 [[verdict]]
 id = "tool pin absent"
@@ -14257,7 +14257,7 @@ The omission every other class here is blind to, because each of them judges an 
 [[verdict.route]]
 id = "config read first"
 kind = "command"
-target = "mise run lock-check"
+target = "batten step run lock-check"
 
 [[verdict]]
 id = "pin read stale"
@@ -14269,7 +14269,7 @@ class = """
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run lock-check"
+target = "batten step run lock-check"
 
 [[verdict]]
 id = "lock write unsafe"
@@ -14329,7 +14329,7 @@ Could-not-look, and it is conditioned on there being a subject rather than fired
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run lock-check"
+target = "batten step run lock-check"
 
 [[verdict]]
 id = "lock write partial"
@@ -14341,7 +14341,7 @@ A platform entry with a checksum and no url is the partial shape a regenerate-an
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run lock-complete"
+target = "batten step run lock-complete"
 
 [[verdict.route]]
 id = "rule read first"
@@ -14784,7 +14784,7 @@ enforced, and this class fires when it stops asking.
 [[verdict.route]]
 id = "patch run first"
 kind = "command"
-target = "restore the step running `mise run checks-green` against the PR head, before the fast-forward action"
+target = "restore the step running `batten pr watch --sha <head>` against the PR head, before the fast-forward action"
 
 [[verdict.route]]
 id = "source read first"
@@ -15174,19 +15174,19 @@ severity = "warn"
 
 [[verdict]]
 id = "program measure first"
-gloss = "a profiler is run by hand; `mise run profile` and the profiling skill carry the recipe"
+gloss = "a profiler is run by hand; `batten step run <step>` with step profile, and the profiling skill, carry the recipe"
 class = """
 Measured on #1276: one session profiled `stop` four times and lost a run each \
 time to a step the recipe already knew — the stripped binary, a payload only \
 the first iteration read, a sysctl left to restore by hand, a 700-line stack \
-dump. `mise run profile -- <arm>` does every step and answers in ranked rows; \
+dump. `PROFILE_ARM=<arm> batten step run profile --arg <arm>` does every step and answers in ranked rows; \
 the skill carries the loop around it.
 """
 
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run profile -- <arm>, backgrounded (noop, check, hook, passthrough, posttool, stop)"
+target = "PROFILE_ARM=<arm> batten step run profile --arg <arm>, backgrounded (noop, check, hook, passthrough, posttool, stop)"
 
 [[verdict.route]]
 id = "prompt read first"
@@ -15314,7 +15314,7 @@ CLOUD-369, which merged by fast-forward with an acceptance bullet that did not \
 describe the code. The reason it is structural rather than inattention: tests \
 written FROM an implementation can only confirm it, and are incapable of \
 catching an obligation that was dropped, because a missing behaviour has no \
-code to write a test against. This rule and `mise run mutant` are one \
+code to write a test against. This rule and `batten step graph run <group>` with group mutant are one \
 obligation in two halves -- this asks whether something is bound to the \
 promise, the sweep asks whether it discriminates, and a case that cannot fail \
 is not coverage.
@@ -15328,7 +15328,7 @@ target = "write the case the obligation names, in the file it names"
 [[verdict.route]]
 id = "task run other"
 kind = "command"
-target = "mise run mutant"
+target = "batten step graph run mutant"
 
 [[verdict.route]]
 id = "task run last"
@@ -15345,7 +15345,7 @@ precondition = "the obligation is discharged by a successor this change declares
 id = "marker name undefined"
 gloss = "a declared marker names a case its declared suite does not carry"
 class = """
-`mise run mutant` already reports this as `names-no-case`, and that sweep runs \
+`batten step graph run <group>` with group mutant already reports this as `names-no-case`, and that sweep runs \
 only on a schedule -- not in `verify`, not in the `hk` gate, not on any pull \
 request. So a declaration could name a case that never existed and every check a \
 contributor runs stayed green. Measured 2026-09-02: the nightly had been red \
@@ -15365,7 +15365,7 @@ target = "correct the case name in the `#MUTANT` row, or write the case the row 
 [[verdict.route]]
 id = "task run other"
 kind = "command"
-target = "mise run mutant"
+target = "batten step graph run mutant"
 
 [[verdict]]
 id = "plan declare held"
@@ -15790,7 +15790,7 @@ which this rule reads as silence.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run evaluator-closure-record"
+target = "batten record derive evaluator-closure"
 
 [[verdict]]
 id = "task run unknown"
@@ -15927,7 +15927,7 @@ it cannot avoid.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run checks-green"
+target = "batten pr watch --sha <head>"
 
 [[verdict]]
 id = "branch watch missing"
@@ -15962,7 +15962,7 @@ judged (CLOUD-2974).
 [[verdict.route]]
 id = "job table first"
 kind = "command"
-target = "mise run land, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
+target = "batten land lap, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
 
 [[verdict]]
 id = "step run unseen"
@@ -15976,7 +15976,7 @@ exit can only be decided where the lap runs (CLOUD-2974).
 [[verdict.route]]
 id = "step run first"
 kind = "command"
-target = "mise run land, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
+target = "batten land lap, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
 
 [[verdict]]
 id = "task run missing"
@@ -15994,7 +15994,7 @@ are absent.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run land, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
+target = "batten land lap, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
 
 [[verdict]]
 id = "task admit stale"
@@ -16426,7 +16426,7 @@ produces over a file it never opened.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run hooks"
+target = "batten step run hooks"
 
 # --- the formatters-only subset (CLOUD-681) ----------------------------------
 
@@ -16448,7 +16448,7 @@ target = "mise.toml"
 
 [[verdict]]
 id = "task select missing"
-gloss = "a `fmt:*` task exists that no hk step routes, so `mise run fmt` cannot reach it"
+gloss = "a `fmt:*` task exists that no hk step routes, so `hk fix --all` cannot reach it"
 class = """
 The silent half, and the second defect this row was written on. `deno-fmt` \
 carried a check and no fixer while `fmt`'s description named `deno fmt` among \
@@ -16479,7 +16479,7 @@ vacuous pass this engine exists to keep inexpressible.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run hooks"
+target = "batten step run hooks"
 
 [[verdict]]
 id = "shell retire missing"
@@ -16784,7 +16784,7 @@ the max wait passes. A maintainer commenting /fast-forward lands it now.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run release-due"
+target = "batten check --rule 'release grade early'"
 
 [[verdict]]
 id = "release measure partial"
@@ -16798,7 +16798,7 @@ torn, and a trunk window that read no commit at all measured nothing.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run release-due"
+target = "batten check --rule 'release grade early'"
 
 # CLOUD-618's readings, ported off `release-tracking-check.sh` under CLOUD-1717.
 # The second subject names which shape; the module's header says what each means.
@@ -16842,7 +16842,7 @@ tag; uploads are `--clobber` idempotent.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run release-assets-record"
+target = "batten record release"
 
 # `release pin broken` MOVED into the `release-hygiene` preset's manifest under
 # CLOUD-843, with the decision it names: a vendored class and a consumer row may
@@ -16861,7 +16861,7 @@ and a gate over an unknown list must not report a complete release.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run release-assets-record"
+target = "batten record release"
 
 # CLOUD-518's readings, ported off `pr-unsubscribed.sh` under CLOUD-1717.
 [[verdict]]
@@ -16869,15 +16869,15 @@ id = "event watch held"
 gloss = "this session carries no receipt that it dropped the PR's webhook subscription"
 class = """
 The harness arms a subscription on every PR this repo opens, and AGENTS.md \
-forbids babysitting one. `mise run pr-unsubscribed drop <pr>` makes the call; \
+forbids babysitting one. `batten pr unsubscribed drop <pr>` makes the call; \
 where it cannot, call `unsubscribe_pr_activity` and pipe its answer to \
-`mise run pr-unsubscribed record <pr>`.
+`batten pr unsubscribed record <pr>`.
 """
 
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run pr-unsubscribed drop"
+target = "batten pr unsubscribed drop"
 
 [[verdict]]
 id = "event read partial"
@@ -16887,7 +16887,7 @@ class = "A record missing a reading decides over part of the answer."
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run pr-unsubscribed check"
+target = "batten pr unsubscribed check"
 
 # CLOUD-252/475/775's reading, retired off `[tasks.finding-sink-check]` under
 # CLOUD-843. The class carries #1052's remedy: a row's column is known only from
@@ -16959,7 +16959,7 @@ refuses. Re-run the producer and read what it reports.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run branch-age-record"
+target = "batten record query branch-heads"
 
 # CLOUD-613, CLOUD-482. The waste here is the SESSION rather than a verdict or a
 # gate, which is why it is a class of its own rather than a row on either above.
@@ -16987,7 +16987,7 @@ target = "pass run_in_background on the long command itself, and act on its exit
 [[verdict.route]]
 id = "task run other"
 kind = "command"
-target = "mise run alive, backgrounded"
+target = "batten task alive, backgrounded"
 
 [[verdict.route]]
 id = "check watch other"
@@ -17022,7 +17022,7 @@ target = "pass run_in_background on the long command itself, and act on its exit
 [[verdict.route]]
 id = "task run other"
 kind = "command"
-target = "mise run alive, backgrounded"
+target = "batten task alive, backgrounded"
 
 [[verdict.route]]
 id = "check watch other"
@@ -17070,7 +17070,7 @@ target = "delete the loop and end the turn — the backgrounded task wakes you o
 [[verdict.route]]
 id = "task watch other"
 kind = "command"
-target = "mise run alive, backgrounded"
+target = "batten task alive, backgrounded"
 
 [[verdict.route]]
 id = "check watch other"
@@ -17098,7 +17098,7 @@ target = "re-issue the same command with run_in_background on the tool call"
 [[verdict.route]]
 id = "task run other"
 kind = "command"
-target = "mise run alive, backgrounded"
+target = "batten task alive, backgrounded"
 
 # CLOUD-1722's other half, and it is `verdict-not-discarded` in a new spelling:
 # there a pipe hands the exit status to the pager, here a redirect hands the
@@ -17127,7 +17127,7 @@ about itself, and reporting silence there is CLOUD-251's vacuous pass.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run lint:deno"
+target = "batten step run lint:deno"
 
 [[verdict]]
 id = "lane guard missing"
@@ -17272,7 +17272,7 @@ same output.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run config-lint"
+target = "batten step run config-lint"
 
 [[verdict]]
 id = "layer reach refused"
@@ -17805,7 +17805,7 @@ rather than collapsed into the clean answer.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run lint:toml"
+target = "batten step run taplo"
 
 [[verdict]]
 id = "workspace table absent"
@@ -17833,7 +17833,7 @@ did not parse contributes neither, which is could-not-look rather than agreement
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run lint:toml"
+target = "batten step run taplo"
 
 [[verdict]]
 id = "version pin ahead"
@@ -17946,7 +17946,7 @@ own conduct.
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run land, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
+target = "batten land lap, backgrounded (run_in_background) — its lap runs verify and keeps the verdict"
 
 [[verdict.route]]
 id = "task run other"
@@ -18802,7 +18802,7 @@ Predicate 1 one shape up: a restated VALUE against a restated CLOSED COUNT. CLOU
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run rules-drift"
+target = "batten step run rules-drift"
 
 [[verdict]]
 id = "input name missing"
@@ -18826,7 +18826,7 @@ The could-not-look arm, and it is conditioned on there being a claim to judge ra
 [[verdict.route]]
 id = "task run first"
 kind = "command"
-target = "mise run rules-drift"
+target = "batten step run rules-drift"
 
 # --- what this container must be, and how it repairs itself (CLOUD-1324) ------
 #

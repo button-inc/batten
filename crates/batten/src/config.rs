@@ -1509,10 +1509,20 @@ fn collect_text_leaves(
 /// and this is the block with a rationale of its own rather than one more
 /// `under(...)` call in the list.
 fn validate_remedy_tables(config: &Config) -> Result<()> {
+    // THE STEP TABLE'S NAMES TOO (CLOUD-3129): a remedy naming
+    // `batten step run <id>` or `batten step graph run <group>` names a declared
+    // step or group, and resolving only rule ids refused every one of them —
+    // which is how refusals kept pointing at a task runner instead.
     let rule_ids: Vec<String> = config
         .rules_raw()
         .iter()
         .map(|rule| rule.id.clone())
+        .chain(
+            config
+                .steps()
+                .iter()
+                .flat_map(|step| std::iter::once(step.id.clone()).chain(step.group.clone())),
+        )
         .collect();
     let remedies = config
         .redirects_raw()
@@ -4730,6 +4740,23 @@ mod tests {
         let text = "version = 1\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"*\"\n\
                     pattern = \"x\"\nseverity = \"deny\"\n";
         assert_eq!(parse(text, "test").unwrap().rules_raw()[0].id, "no-todo");
+    }
+
+    /// A remedy naming a declared step or step group resolves (CLOUD-3129), and
+    /// one naming neither still does not. Fails by: the resolver reading only
+    /// the rule table, which refused every `batten step run <id>` remedy.
+    #[test]
+    fn a_remedy_naming_a_declared_step_or_group_resolves() {
+        let config = |remedy: &str| -> Config {
+            toml::from_str(&format!(
+                "version = 1\n[[step]]\nid = \"lint\"\ngroup = \"ci\"\nrun = [\"true\"]\n\
+                 [[redirect]]\nglob = \"x/**\"\nmutation = \"run {remedy}\"\n"
+            ))
+            .unwrap()
+        };
+        assert!(validate_remedy_tables(&config("`batten step run lint`")).is_ok());
+        assert!(validate_remedy_tables(&config("`batten step graph run ci`")).is_ok());
+        assert!(validate_remedy_tables(&config("`batten step run nonesuch`")).is_err());
     }
 
     #[test]
