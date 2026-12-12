@@ -4786,6 +4786,70 @@ pub(crate) fn committed_config() -> String {
     batten::step::config_view(&text).expect("this repository's batten.toml parses")
 }
 
+/// The `[land]` table and the one row a fixture's lap runs, for `command`
+/// word-split into the row's argv (CLOUD-3129): what `$LAND_VERIFY` named
+/// before the lap became its declared groups. Empty for an empty command,
+/// which is a lap with nothing to verify.
+#[allow(dead_code, reason = "not every test binary declares a lap")]
+pub(crate) fn land_gate_toml(command: &str) -> String {
+    let argv: Vec<&str> = command.split_whitespace().collect();
+    if argv.is_empty() {
+        return String::new();
+    }
+    let run = argv
+        .iter()
+        .map(|word| format!("{word:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "\n[land]\ngroups = [\"lap-gate\"]\n\n\
+         [[step]]\nid = \"lap-gate\"\ngroup = \"lap-gate\"\nrun = [{run}]\n"
+    )
+}
+
+/// [`land_gate_toml`] appended to `repo`'s `batten.toml` and committed, so the
+/// fixture's lap runs `command` as its one declared row.
+#[allow(dead_code, reason = "not every test binary declares a lap")]
+pub(crate) fn declare_land_gate(repo: &Path, command: &str) {
+    const GROUPS: &str = "groups = [\"lap-gate\"]";
+    const ROW: &str = "\n# lap-gate row\n";
+    let argv: Vec<&str> = command.split_whitespace().collect();
+    if argv.is_empty() {
+        return;
+    }
+    let path = repo.join("batten.toml");
+    let config = std::fs::read_to_string(&path).unwrap_or_else(|_| String::from("version = 1\n"));
+    // ONE DECLARATION, REPLACED: an earlier gate's row and groups line go, so
+    // a second call never writes a second table.
+    let base = config.split(ROW).next().unwrap_or(&config);
+    let base: String = base
+        .lines()
+        .filter(|line| *line != GROUPS)
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    // A FIXTURE'S OWN `[land]` TABLE is kept, the groups line added to it.
+    let base = if base.lines().any(|line| line == "[land]") {
+        base.replacen("[land]\n", &format!("[land]\n{GROUPS}\n"), 1)
+    } else {
+        format!("{base}\n[land]\n{GROUPS}\n")
+    };
+    let run = argv
+        .iter()
+        .map(|word| format!("{word:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let declared =
+        format!("{base}{ROW}[[step]]\nid = \"lap-gate\"\ngroup = \"lap-gate\"\nrun = [{run}]\n");
+    // COMMITTED ONLY WHEN IT CHANGED, so a repeat call keeps HEAD, and with it
+    // any receipt keyed to HEAD.
+    if declared == config {
+        return;
+    }
+    std::fs::write(&path, declared).expect("write the lap's config");
+    git_in(repo, &["add", "batten.toml"]);
+    git_in(repo, &["commit", "-qm", "declare the lap's gate"]);
+}
+
 /// Every row the lap runs, as `(id, run argv)` (CLOUD-3129): the rows of each
 /// group `[land] groups` names, a `NAME=N` jobs bound read as its NAME. What
 /// the retired `verify` task chain was, read off the config the lap reads.

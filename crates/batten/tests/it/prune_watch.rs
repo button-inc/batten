@@ -2578,12 +2578,12 @@ fn a_lap_whose_volume_cannot_be_freed_stops_before_the_gate() {
     // its tag is the trace that it started.
     let dir = hooked("land-step-exhausted", true);
     let marker = dir.join(".git/refs/tags/gate-ran");
+    common::declare_land_gate(&dir, "git tag gate-ran");
     let verify = |free: &str| {
         common::batten()
             .current_dir(&dir)
             .env("TMPDIR", own_temp(&dir))
             .args(["land", "verify"])
-            .env("LAND_VERIFY", "git tag gate-ran")
             .env("TARGET_PRUNE_FREE_MB", free)
             .streamed_output()
             .expect("the binary runs")
@@ -2615,6 +2615,7 @@ fn a_lap_below_the_floor_waits_for_its_own_background_build() {
     use std::io::BufRead as _;
     let dir = hooked("land-waits-for-singleton", true);
     let marker = dir.join(".git/refs/tags/gate-ran");
+    common::declare_land_gate(&dir, "git tag gate-ran");
     let build_lock = dir.join("target/debug/.cargo-lock");
     let lock = std::fs::File::create(&build_lock).unwrap();
     lock.try_lock()
@@ -2625,7 +2626,6 @@ fn a_lap_below_the_floor_waits_for_its_own_background_build() {
             .current_dir(&dir)
             .env("TMPDIR", own_temp(&dir))
             .args(["land", "verify"])
-            .env("LAND_VERIFY", "git tag gate-ran")
             // The first pass reads 5 twice; the pass after the wait reads 500.
             .env("TARGET_PRUNE_FREE_MB", "5,5,5,500")
             .stdin(std::process::Stdio::null())

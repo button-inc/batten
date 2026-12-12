@@ -18099,7 +18099,7 @@ fn run_land_verify_gate(
     if command.is_empty() {
         writeln!(
             err,
-            "::error:: land verify: neither $LAND_VERIFY nor [land] verify names a command, and this engine does not know what verifying means in this repository"
+            "::error:: land verify: no [land] groups are declared (nor $LAND_VERIFY set), and this engine does not know what verifying means in this repository"
         )?;
         return Ok((ExitCode::Usage, false));
     }

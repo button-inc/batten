@@ -142,9 +142,13 @@ fn batten_on_path(command: &mut common::Batten) {
     command.env("PATH", joined);
 }
 
-/// `batten land verify` with `$LAND_VERIFY` set to `gate`, `$LAND_VERIFY_RECEIPT`
-/// unset (N1), and no forge to reach.
+/// `batten land verify` with `gate` declared as the fixture's `[land] groups`
+/// row (none declared for `None`), `$LAND_VERIFY_RECEIPT` unset (N1), and no
+/// forge to reach.
 fn verify(dir: &Path, gate: Option<&str>) -> Output {
+    if let Some(gate) = gate {
+        common::declare_land_gate(dir, gate);
+    }
     let mut command = common::batten();
     batten_on_path(&mut command);
     command
@@ -154,10 +158,6 @@ fn verify(dir: &Path, gate: Option<&str>) -> Output {
         .env_remove("GH_REPO")
         .env_remove("CI")
         .current_dir(dir);
-    match gate {
-        Some(gate) => command.env("LAND_VERIFY", gate),
-        None => command.env_remove("LAND_VERIFY"),
-    };
     command.streamed_output().expect("run batten land verify")
 }
 
@@ -561,12 +561,11 @@ fn a_lap_killed_at_each_stage_stays_within_its_ceiling() {
         let leak = common::scratch(&format!("lap-scenarios-killed-{stage}-fifo")).join("leak");
         let _ = std::fs::remove_file(&leak);
         common::fifo(&leak);
-        let gate = lap_gate();
+        common::declare_land_gate(&dir, &lap_gate());
         let mut first = common::batten();
         batten_on_path(&mut first);
         first
             .args(["land", "verify"])
-            .env("LAND_VERIFY", &gate)
             .env("LAP_K_STAGE", stage)
             .env("LAP_K_FIFO", &leak)
             .env_remove("LAND_VERIFY_RECEIPT")
@@ -713,11 +712,11 @@ fn land_said(leak: &Path) -> std::path::PathBuf {
 fn spawn_land_lap_shell(dir: &Path, leak: &Path) -> std::process::Child {
     let url = dir.display().to_string();
     common::git_in(dir, &["remote", "add", "origin", &url]);
+    common::declare_land_gate(dir, &lap_gate());
     let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
     let mut shell = std::process::Command::new("sh");
     shell
         .args(["-c", &script])
-        .env("LAND_VERIFY", lap_gate())
         .env("LAND_WORKFLOW", "fast-forward.yml")
         .env_remove("LAND_ENTRY_GATES")
         .env("LAP_K_STAGE", "fmt")
@@ -976,11 +975,11 @@ fn killed_in_or_after_each_step() {
                 use std::os::unix::fs::PermissionsExt as _;
                 std::fs::set_permissions(&gate, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
+            common::declare_land_gate(&dir, &gate.display().to_string());
             let mut first = common::batten();
             batten_on_path(&mut first);
             first
                 .args(["land", "verify"])
-                .env("LAND_VERIFY", &gate)
                 .env("LAP_K_FIFO", &fifo)
                 .env("LAP_K_IN", if after { "" } else { stage })
                 .env("LAP_K_AFTER", if after && !terminal { stage } else { "-" })

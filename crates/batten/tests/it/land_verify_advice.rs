@@ -83,10 +83,10 @@ fn repo(name: &str, declare_classifier: bool) -> std::path::PathBuf {
 
 /// Run `batten land verify` in `dir` with the gate configured.
 fn verify(dir: &std::path::Path, gate: &str) -> (i32, String) {
+    common::declare_land_gate(dir, gate);
     let output = common::batten()
         .arg("land")
         .arg("verify")
-        .env("LAND_VERIFY", gate)
         .current_dir(dir)
         .streamed_output()
         .expect("the compiled binary runs");
