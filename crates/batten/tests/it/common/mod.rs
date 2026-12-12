@@ -4532,7 +4532,25 @@ pub(crate) fn committed_config() -> String {
 pub(crate) fn committed_steps() -> Vec<toml::Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
     let text = std::fs::read_to_string(&path).expect("this repository's batten.toml is readable");
-    let table: toml::Value = toml::from_str(&text).expect("this repository's batten.toml parses");
+    // ONLY THE STEP BLOCKS ARE PARSED (CLOUD-3129): the whole file is over the
+    // trophy budget on its own. A table header sits at column 0, so a block runs
+    // from `[[step]]` (or a `[step.…]` / `[[step.…]]` subtable) to the next
+    // header that is neither; an array element or a string never starts a line
+    // with `[` unindented.
+    let mut steps = String::with_capacity(text.len() / 4);
+    let mut inside = false;
+    for line in text.lines() {
+        if line.starts_with('[') {
+            inside = line.starts_with("[[step]]")
+                || line.starts_with("[step.")
+                || line.starts_with("[[step.");
+        }
+        if inside {
+            steps.push_str(line);
+            steps.push('\n');
+        }
+    }
+    let table: toml::Value = toml::from_str(&steps).expect("this repository's step rows parse");
     table
         .get("step")
         .and_then(toml::Value::as_array)
