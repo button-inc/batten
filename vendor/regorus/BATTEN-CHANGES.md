@@ -12,6 +12,8 @@ every change below (`cargo test --manifest-path vendor/regorus/Cargo.toml --lib
 
 - `Cargo.toml`: the `[[example]]`, `[[test]]` and `[[bench]]` target sections
   are removed, because their source directories are not vendored.
+- `Cargo.toml`: an empty `[workspace]` table, so the crate is its own workspace
+  root inside batten's tree and its suite runs from its own manifest.
 
 ## Evaluation-cost changes
 

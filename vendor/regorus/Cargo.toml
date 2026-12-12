@@ -362,3 +362,8 @@ check-cfg = ["cfg(verus_keep_ghost)"]
 lto = true
 codegen-units = 1
 debug = 2
+
+# Its own workspace root (CLOUD-2904): batten's workspace neither lists nor
+# lints it, and `cargo test --manifest-path vendor/regorus/Cargo.toml` runs
+# upstream's suite against the changes in BATTEN-CHANGES.md.
+[workspace]
