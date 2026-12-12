@@ -1097,17 +1097,24 @@ fn the_reclaim_itself_stays_dependency_free_and_the_surfaces_are_not_empty() {
 }
 
 /// EVERY TASK SPELLS BATTEN AS `{{vars.batten}}` (step 22), so the one place that
-/// says how batten runs is `[vars]`: `cargo run` by default, and the lap's own
-/// engine when `land` hands its gate `BATTEN_BIN`. A literal `cargo run -p
+/// says how batten runs is `[vars]`: the pinned engine by default, the lap's own
+/// engine when `land` hands its gate `BATTEN_BIN`, and the tree's own build for
+/// the artifact generators (`tree_batten`). A literal `cargo run -p
 /// batten` in a body is a step that rebuild-checks the engine on every lap
 /// whatever the lap hands it.
 #[test]
 fn every_task_reaches_batten_through_its_var() {
     let manifest = std::fs::read_to_string(common::at_root("mise.toml")).expect("mise.toml");
+    let mut table = "";
     let literal: Vec<String> = manifest
         .lines()
         .enumerate()
-        .filter(|(_, line)| !line.trim_start().starts_with('#') && !line.starts_with("batten = "))
+        .filter(|(_, line)| {
+            if line.starts_with('[') {
+                table = line.trim();
+            }
+            table != "[vars]" && !line.trim_start().starts_with('#')
+        })
         .filter(|(_, line)| {
             [
                 "cargo run --quiet -p batten",

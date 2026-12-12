@@ -886,6 +886,10 @@ no_proxy = "{% set ours = get_env(name='GITHUB_PERSONAL_ACCESS_TOKEN', default=g
 # dev-prerelease run 47238130870), so each workflow's `env` sets `BATTEN_BIN` to
 # that build; the manifest never reads `$CI` (`manifest state unseen`, CLOUD-2588).
 batten = "{{ get_env(name='BATTEN_BIN', default='batten') }}"
+# THE GENERATORS DERIVE FROM THIS TREE: completions, man and the schema are this
+# tree's own types, so they run its build, never the pinned engine, which is
+# frozen and wrote stale schemas twice (ed93639c6).
+tree_batten = "cargo run -q -p batten --"
 # The `[tools]` pins `tools-current` excuses from "at latest" (CLOUD-2980), one
 # line each: name, held version, reason, the row that lifts it.
 # hk: held at 1.56.1; 2.0.0 breaks hk.pkl, hk.rs's plan parser and the hk contracts; CLOUD-3009.
@@ -3724,7 +3728,7 @@ description = "Regenerate the committed shell completions from the command surfa
 # THE REDIRECT IS THE ENGINE'S NOW (CLOUD-1991): `artifacts write` writes the
 # bytes `generate completions` emits, into the directory named here, and the
 # loop over three shells that was this body is the verb's.
-run = "cargo run -q -p batten -- artifacts write --completions completions"
+run = "{{vars.tree_batten}} artifacts write --completions completions"
 
 [tasks.hk-contract]
 description = "Regenerate the committed plan projection from the pinned gate runner (CLOUD-947)"
@@ -3764,7 +3768,7 @@ description = "Regenerate the committed man pages from the command surface"
 # `artifacts write --man` derives the pages from the same spec this body read
 # with `jq`, clears the directory's `*.1` first for the reason above, and writes
 # each page `generate man` emits under `render::page_name`'s spelling.
-run = "cargo run -q -p batten -- artifacts write --man man"
+run = "{{vars.tree_batten}} artifacts write --man man"
 
 [tasks.schema]
 description = "Regenerate every committed JSON Schema — both config surfaces and both policy-input surfaces — from the types that define them"
@@ -3786,7 +3790,7 @@ description = "Regenerate every committed JSON Schema — both config surfaces a
 # build-time check answering about a document the engine no longer emits.
 # The four redirects are `artifacts write --schema`'s since CLOUD-1991: the same
 # four surfaces, written together into the directory named here.
-run = "cargo run -q -p batten -- artifacts write --schema schema"
+run = "{{vars.tree_batten}} artifacts write --schema schema"
 
 [tasks.zizmor-advisories]
 description = "Currency only: is any pinned action the subject of a published advisory? Runs on a schedule, never on the landing path — it needs the network"
