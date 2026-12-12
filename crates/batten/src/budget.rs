@@ -69,7 +69,7 @@ use crate::git::tree_files;
 use crate::identity::{self, FindingKind, StoredIdentity};
 use crate::selector::glob_match;
 use crate::severity::RuleSeverity;
-use crate::token_estimate::{estimate_tokens, estimate_tokens_over};
+use crate::token_estimate::estimate_tokens;
 
 /// One measured file. Pointer-only: a path and its counts, never a byte of the
 /// content that produced them (non-negotiable rule 4).
@@ -983,9 +983,9 @@ mod tests {
     /// Fails by: the byte divisor replaced, or the estimate a constant.
     #[test]
     fn a_byte_count_estimates_by_the_same_divisor() {
-        assert_eq!(estimate_tokens_over(0), 0);
-        assert_eq!(estimate_tokens_over(9), 2);
-        assert_eq!(estimate_tokens_over(12), 3);
+        assert_eq!(crate::token_estimate::estimate_tokens_over(0), 0);
+        assert_eq!(crate::token_estimate::estimate_tokens_over(9), 2);
+        assert_eq!(crate::token_estimate::estimate_tokens_over(12), 3);
     }
 
     /// Both loops sum into the totals, and every embedded format is read.
