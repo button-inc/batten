@@ -156,9 +156,11 @@ target = "policy/memories.rego"
     for (path, body) in files {
         write(&dir, path, body);
     }
-    git_in(&dir, &["init", "--initial-branch=main"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-m", "fixture"]);
+    // IN PROCESS (CLOUD-2904): gix initialises and commits what three `git`
+    // processes did, which were most of a case's time on the release build.
+    let mut paths = Vec::new();
+    common::worktree_files(&dir, &dir, &mut paths);
+    batten::gitwrite::commit_paths(&dir, &paths, "fixture").expect("commit the fixture");
     dir
 }
 

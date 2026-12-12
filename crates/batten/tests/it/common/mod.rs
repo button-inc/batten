@@ -3654,7 +3654,7 @@ pub(crate) fn pin_origin_main(dir: &Path) {
 
 /// Every file under `dir` outside `.git`, relative to `top`, as `add -A` would
 /// stage it.
-fn worktree_files(top: &Path, dir: &Path, out: &mut Vec<String>) {
+pub(crate) fn worktree_files(top: &Path, dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
