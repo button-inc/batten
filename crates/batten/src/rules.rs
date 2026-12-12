@@ -2525,7 +2525,9 @@ fn run(
     // `registry_for` is the one authority on it, and a vendored class replaces a
     // consumer row of the same token, so resolving a module's token against
     // anything narrower would answer for half the classes a module may raise.
-    let registry = crate::policy::registry_for(vocabulary.verdicts)?;
+    // SHARED, never copied (CLOUD-2904): the run only reads it, and the owned
+    // copy plus its drop were 1.2M Ir of a 50M ci_parity case.
+    let registry = crate::policy::registry_shared(vocabulary.verdicts)?;
     let tables = RunTables::new(vocabulary, root, &files)?;
 
     let inputs = RunInputs {
