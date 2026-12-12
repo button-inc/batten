@@ -57,6 +57,10 @@ fn main() -> Built {
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
     {
         println!("cargo:rustc-link-arg-tests=-no-pie");
+        // `-tests` never reaches the LIB's unit-test binary, which stayed PIE
+        // (CLOUD-3122). Packed relative relocations keep every target PIE and
+        // shrink the loader's relocation pass to a bitmap walk.
+        println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
     }
     let manifest = PathBuf::from(
         std::env::var_os("CARGO_MANIFEST_DIR").ok_or("cargo sets CARGO_MANIFEST_DIR")?,

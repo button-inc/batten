@@ -171,11 +171,18 @@ yaml-rust2.workspace = true
 # CLOUD-2224: the hook reads its stdin streaming; see the workspace manifest.
 struson.workspace = true
 # CLOUD-2224: the o200k pre-tokenizer, a DFA `build.rs` serializes; searched only.
+# CLOUD-3122: `meta` for the Ready grammar's rules, built without the literal
+# prefilter (already compiled into the binary by `regex`).
 regex-automata = { version = "0.4", default-features = false, features = [
   "std",
   "dfa-search",
+  "meta",
+  "nfa-pikevm",
+  "nfa-backtrack",
+  "hybrid",
   "syntax",
   "unicode",
+  "perf-inline",
 ] }
 
 # Process-group ownership for `batten exec` (CLOUD-427). Unix-only rather than
