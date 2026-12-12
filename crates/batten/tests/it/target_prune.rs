@@ -368,36 +368,6 @@ fn the_followed_build_is_never_collected() {
     );
 }
 
-/// THE VERB IS ONE COLLECTION, and the spec's own case. Two live units of known
-/// size, free space one MiB short of `max_free_mb`: the older unit goes, the
-/// line is `disk-collected …`, and the exit is 0 — no floor, no basis, no
-/// escalation field. A mutant that returns before collecting leaves the older
-/// unit standing.
-#[test]
-fn target_prune_collects_to_max_free_without_a_floor() {
-    let repo = repo("target-prune-collects");
-    let profile = repo.join("target/debug");
-    live(&profile, "stale", "aaaaaaaaaaaaaaaa", 7200, 2 << 20);
-    live(&profile, "fresh", "bbbbbbbbbbbbbbbb", 7000, 1 << 20);
-
-    let free = (MAX_FREE_MB - 1).to_string();
-    let output = prune(&repo, &free, &["-y"]);
-    let said = said(&output);
-    assert_eq!(output.status.code(), 0, "{said}");
-    assert!(
-        !profile.join("deps/stale-aaaaaaaaaaaaaaaa").exists(),
-        "the least recently used unit goes: {said}"
-    );
-    assert!(
-        profile.join("deps/fresh-bbbbbbbbbbbbbbbb").exists(),
-        "one MiB was asked for and the first unit freed two: {said}"
-    );
-    assert_eq!(collected_units(&said), Some(1), "{said}");
-    for retired in ["floor", "basis", "escalat"] {
-        assert!(!said.contains(retired), "no `{retired}` field: {said}");
-    }
-}
-
 /// THE BAND IS IN MEBIBYTES AND THE NEED IN BYTES: one MiB short of
 /// `max_free_mb` takes the two oldest of three 600 KiB units, since one frees
 /// too little, and leaves the third.
@@ -425,6 +395,104 @@ fn a_mebibyte_short_takes_units_until_a_mebibyte_is_freed() {
         profile.join("deps/newest-cccccccccccccccc").exists(),
         "two units free the MiB: {said}"
     );
+    // THE VERB IS ONE COLLECTION, and the spec's own line: `disk-collected …`,
+    // exit 0, and no floor, basis or escalation field.
+    assert_eq!(collected_units(&said), Some(2), "{said}");
+    for retired in ["floor", "basis", "escalat"] {
+        assert!(!said.contains(retired), "no `{retired}` field: {said}");
+    }
+}
+
+// --- the collect plan, in memory (CLOUD-2904) ---------------------------------
+
+/// A listed unit under `target/<profile>`, last used `age_seconds` before the
+/// fixed 2001 instant, cold, unkept and read by a run (an executable).
+fn unit_in(profile: &str, name: &str, age_seconds: u64) -> batten::collect::Unit {
+    let profile = PathBuf::from("target").join(profile);
+    batten::collect::Unit {
+        tree: PathBuf::from("target"),
+        fingerprint: profile.join(".fingerprint").join(name),
+        artifacts: vec![profile.join("deps").join(name)],
+        profile,
+        last_use: aged(age_seconds),
+        whole: false,
+        fixture: false,
+        in_graph: false,
+        read: true,
+        kept: false,
+    }
+}
+
+/// The plan's attempts as `(unit index, verdict)`, in the order a pass makes them.
+fn attempts(attempts: &[batten::collect::Attempt]) -> Vec<(usize, batten::collect::Verdict)> {
+    attempts
+        .iter()
+        .map(|attempt| (attempt.unit, attempt.verdict))
+        .collect()
+}
+
+/// A PROFILE IS RANKED BY ITS NEWEST UNIT BEFORE ITS UNITS BY THEIRS: a
+/// profile being built goes after every unit of an idle one, however old its
+/// own stable dependencies look.
+#[test]
+fn an_idle_profile_is_collected_before_a_built_one() {
+    let units = [
+        unit_in("debug", "stable-dep", 9000),
+        unit_in("debug", "just-built", 100),
+        unit_in("idle", "old", 5000),
+    ];
+    let plan = batten::collect::plan_collect(&units, None, None, false, &[]);
+    let take = batten::collect::Verdict::Take;
+    assert_eq!(
+        attempts(&plan.first),
+        [(2, take), (0, take), (1, take)],
+        "the idle profile first, then the built one oldest first"
+    );
+}
+
+/// What a pass passes over, and why: the build graph, a warm unit a run reads
+/// with no lock, and a root the caller keeps. A warm unit no run reads is
+/// cargo's own, rooted by the lock, so it is taken.
+#[test]
+fn the_graph_a_warm_executable_and_a_kept_root_are_passed_over() {
+    use batten::collect::Verdict::{Graph, Kept, Take, Warm};
+    let mut graph = unit_in("debug", "graph", 9000);
+    graph.in_graph = true;
+    let warm = unit_in("debug", "warm", 10);
+    let mut library = unit_in("debug", "library", 10);
+    library.read = false;
+    let mut kept = unit_in("debug", "kept", 8000);
+    kept.kept = true;
+    let units = [graph, warm, library, kept];
+    // The window opens before the warm units' last use.
+    let plan = batten::collect::plan_collect(&units, Some(aged(60)), None, false, &[]);
+    assert_eq!(
+        attempts(&plan.first),
+        [(0, Graph), (3, Kept), (1, Warm), (2, Take)]
+    );
+    assert!(
+        plan.below_min.is_empty(),
+        "above the minimum, the graph stays"
+    );
+}
+
+/// BELOW THE MINIMUM THE GRAPH IS RECONSIDERED: a cold graph unit goes, this
+/// pass's own warm one stays, and another worktree's warm one yields.
+#[test]
+fn below_the_minimum_a_cold_or_foreign_graph_unit_goes() {
+    let mut cold = unit_in("debug", "cold", 9000);
+    cold.in_graph = true;
+    let mut own_warm = unit_in("debug", "own-warm", 10);
+    own_warm.in_graph = true;
+    let mut foreign_warm = unit_in("debug", "foreign-warm", 10);
+    foreign_warm.in_graph = true;
+    foreign_warm.tree = PathBuf::from("other/target");
+    foreign_warm.read = false;
+    let units = [cold, own_warm, foreign_warm];
+    let foreign = [PathBuf::from("other/target")];
+    let plan = batten::collect::plan_collect(&units, Some(aged(60)), None, true, &foreign);
+    let take = batten::collect::Verdict::Take;
+    assert_eq!(attempts(&plan.below_min), [(0, take), (2, take)]);
 }
 
 /// A `[prune]` declaring no band collects at the default one (CLOUD-2197): with
