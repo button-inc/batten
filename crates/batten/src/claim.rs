@@ -1144,8 +1144,8 @@ pub(crate) mod tests {
         let refined = "**Refinement — Ready (a summary)**\n\
                        * **Source of truth (§1).** One artifact.\n\
                        * **Commit / bump (§6).** `ci` → **no bump**.\n";
-        assert!(is_ready(&grammar, &issue, refined, root).unwrap());
-        assert!(!is_ready(&grammar, &issue, "no block", root).unwrap());
+        assert!(is_ready(grammar, &issue, refined, root).unwrap());
+        assert!(!is_ready(grammar, &issue, "no block", root).unwrap());
     }
 
     /// This repository's own ready-queue column, as `batten.toml` declares it.
@@ -1189,7 +1189,7 @@ pub(crate) mod tests {
         };
         let judged_on = |columns: &crate::board::Columns, row: Issue| {
             judge(
-                &grammar,
+                grammar,
                 columns,
                 &[row],
                 &takeover,
@@ -1503,7 +1503,7 @@ pub(crate) mod tests {
         let issues = [issue("CLOUD-1", "In Progress")];
         let grammar = crate::ready::Grammar::committed();
         let Ok(verdict) = judge(
-            &grammar,
+            grammar,
             &test_columns(),
             &issues,
             &Request::default(),
@@ -1533,7 +1533,7 @@ pub(crate) mod tests {
                 ..Request::default()
             };
             judge(
-                &grammar,
+                grammar,
                 &test_columns(),
                 std::slice::from_ref(&held),
                 &request,
@@ -1585,7 +1585,7 @@ pub(crate) mod tests {
                 ..Request::default()
             };
             judge(
-                &grammar,
+                grammar,
                 &test_columns(),
                 std::slice::from_ref(row),
                 &request,
@@ -1648,7 +1648,7 @@ pub(crate) mod tests {
         };
         let grammar = crate::ready::Grammar::committed();
         let Ok(verdict) = judge(
-            &grammar,
+            grammar,
             &test_columns(),
             std::slice::from_ref(&parsed),
             &request,
@@ -1672,7 +1672,7 @@ pub(crate) mod tests {
         let issues = [issue("CLOUD-1", "Todo")];
         let grammar = crate::ready::Grammar::committed();
         let answer = judge(
-            &grammar,
+            grammar,
             &test_columns(),
             &issues,
             &Request::default(),
@@ -1706,7 +1706,7 @@ pub(crate) mod tests {
         let mut todo = issue("CLOUD-1", "Todo");
         todo.description = Some(String::from("A body with no Ready block at all."));
         let verdict = judge(
-            &crate::ready::Grammar::committed(),
+            crate::ready::Grammar::committed(),
             &test_columns(),
             &[todo],
             &Request::default(),

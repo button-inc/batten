@@ -887,7 +887,7 @@ mod tests {
                 0,
                 &|_| None,
                 &|_, _| None,
-                Some(&grammar),
+                Some(grammar),
                 root
             )
             .as_deref(),
@@ -906,7 +906,7 @@ mod tests {
                 0,
                 &|_| None,
                 &|_, _| None,
-                Some(&grammar),
+                Some(grammar),
                 root
             )
             .as_deref(),

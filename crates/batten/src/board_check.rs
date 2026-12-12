@@ -1877,7 +1877,7 @@ mod tests {
             if !relations {
                 value.as_object_mut().map(|o| o.remove("relations"));
             }
-            readiness(&grammar, &value, root).0
+            readiness(grammar, &value, root).0
         };
         let deferral = "\nThe rest is deferred to CLOUD-2.\n";
         let verdict = judge(REFINED, false);
@@ -1914,7 +1914,7 @@ mod tests {
         let value = row("CLOUD-1", "", "CLOUD-2 is here.");
         let rows = vec![Row::read(&value).expect("a row")];
         let mut lines = Vec::new();
-        read_claims(&rows, &grammar, &vocabulary(&patterns), &mut lines);
+        read_claims(&rows, grammar, &vocabulary(&patterns), &mut lines);
         assert!(
             !lines.iter().any(|line| line.starts_with("claim")),
             "{lines:?}"
@@ -1929,7 +1929,7 @@ mod tests {
         let declared = Declared {
             board: Some(&board),
             patterns: &patterns,
-            grammar: &grammar,
+            grammar,
             root: Path::new(ROOT),
         };
         let mut unassigned = row("CLOUD-1", "In Progress", REFINED);
@@ -1951,7 +1951,7 @@ mod tests {
         let declared = Declared {
             board: Some(&board),
             patterns: &patterns,
-            grammar: &grammar,
+            grammar,
             root: Path::new(ROOT),
         };
         let mut done = row("CLOUD-1", "Done", REFINED);

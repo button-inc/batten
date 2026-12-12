@@ -2661,7 +2661,7 @@ mod lint_tests {
     fn the_body_cites_its_keys_before_any_verdict() {
         let grammar = Grammar::committed();
         let report = linted(
-            &grammar,
+            grammar,
             &format!("see {}", key(5)),
             None,
             &crate::fixture_root::fixture_root("the_body_cites_its_keys_before_any_verdict"),
@@ -2678,17 +2678,17 @@ mod lint_tests {
         let grammar = Grammar::committed();
         let root =
             &crate::fixture_root::fixture_root("a_finding_points_at_its_line_in_the_description");
-        let report = linted(&grammar, &format!("intro\n\n{OPENER}\n"), None, root);
+        let report = linted(grammar, &format!("intro\n\n{OPENER}\n"), None, root);
         assert_eq!(rules(&report), ["3:ready-block-without-clauses"]);
         let report = linted(
-            &grammar,
+            grammar,
             &format!("intro\n{OPENER}\n{SOURCE}\nOpen questions blocking Ready: one.\n"),
             None,
             root,
         );
         assert_eq!(rules(&report), ["4:open-questions-block-ready"]);
         let report = linted(
-            &grammar,
+            grammar,
             &format!("**Definition of Ready**\n{SOURCE}\n"),
             None,
             root,
@@ -2708,12 +2708,12 @@ mod lint_tests {
             "the_clause_floor_spares_a_parent_and_a_block_with_a_clause",
         );
         assert_eq!(
-            rules(&linted(&grammar, &format!("{OPENER}\n"), None, root)),
+            rules(&linted(grammar, &format!("{OPENER}\n"), None, root)),
             ["1:ready-block-without-clauses"]
         );
         assert!(
             rules(&linted(
-                &grammar,
+                grammar,
                 &format!("{OPENER}\n{SOURCE}\n"),
                 None,
                 root
@@ -2722,7 +2722,7 @@ mod lint_tests {
         );
         assert!(
             rules(&linted(
-                &grammar,
+                grammar,
                 "## Refinement gate\nsee the document\n",
                 None,
                 root
@@ -2763,7 +2763,7 @@ mod lint_tests {
         let grammar = Grammar::committed();
         let root = versioned("ready-bump-one", "1.2.0");
         let clean = |bump: &str| {
-            let (found, _) = bump_rules(&grammar, &root, bump);
+            let (found, _) = bump_rules(grammar, &root, bump);
             assert!(found.is_empty(), "{bump}: {found:?}");
         };
         clean("`feat` → minor");
@@ -2771,18 +2771,18 @@ mod lint_tests {
         clean("`feat!` → major");
         clean("`ci` → no bump");
         clean("`fix` — the arrow table decides");
-        let (found, emitted) = bump_rules(&grammar, &root, "`feat` → patch");
+        let (found, emitted) = bump_rules(grammar, &root, "`feat` → patch");
         assert_eq!(found, ["3:bump-disagrees-with-type (feat implies minor)"]);
         assert_eq!(emitted.as_deref(), Some("patch"));
-        let (found, _) = bump_rules(&grammar, &root, "`fix` → minor");
+        let (found, _) = bump_rules(grammar, &root, "`fix` → minor");
         assert_eq!(found, ["3:bump-disagrees-with-type (fix implies patch)"]);
-        let (found, emitted) = bump_rules(&grammar, &root, "**none**");
+        let (found, emitted) = bump_rules(grammar, &root, "**none**");
         assert!(found.is_empty(), "{found:?}");
         assert_eq!(emitted.as_deref(), Some("none"));
-        let (found, emitted) = bump_rules(&grammar, &root, "nothing said");
+        let (found, emitted) = bump_rules(grammar, &root, "nothing said");
         assert_eq!(found, ["3:commit-type-missing"]);
         assert_eq!(emitted.as_deref(), Some("-"));
-        let (found, _) = bump_rules(&grammar, &root, "minor, and the type is `feat`");
+        let (found, _) = bump_rules(grammar, &root, "minor, and the type is `feat`");
         assert_eq!(found, ["3:commit-type-missing"]);
     }
 
@@ -2790,9 +2790,9 @@ mod lint_tests {
     fn below_one_tenth_a_releasing_type_collapses_to_a_patch() {
         let grammar = Grammar::committed();
         let root = versioned("ready-bump-zero", "0.0.5");
-        let (found, _) = bump_rules(&grammar, &root, "`feat` → patch");
+        let (found, _) = bump_rules(grammar, &root, "`feat` → patch");
         assert!(found.is_empty(), "{found:?}");
-        let (found, _) = bump_rules(&grammar, &root, "`ci` → no bump");
+        let (found, _) = bump_rules(grammar, &root, "`ci` → no bump");
         assert!(found.is_empty(), "{found:?}");
     }
 
@@ -2803,12 +2803,12 @@ mod lint_tests {
         let rule = "3:unqualified-break-claim (say which surface: `consumer` or `library` — `mise \
                     run semver` decides the library half)";
         assert_eq!(
-            bump_rules(&grammar, &root, "`fix` → patch, not breaking").0,
+            bump_rules(grammar, &root, "`fix` → patch, not breaking").0,
             [rule]
         );
         assert!(
             bump_rules(
-                &grammar,
+                grammar,
                 &root,
                 "`fix` → patch, not breaking for the consumer"
             )
@@ -2824,7 +2824,7 @@ mod lint_tests {
             &crate::fixture_root::fixture_root("a_deny_gate_owes_its_replay_and_nothing_else_does");
         let gate = "* **Gate (§3).** `mise-tasks/thing-check.sh`, severity = deny.";
         let found = rules(&linted(
-            &grammar,
+            grammar,
             &format!("{OPENER}\n{SOURCE}\n{gate}\n"),
             None,
             root,
@@ -2832,13 +2832,13 @@ mod lint_tests {
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].starts_with("3:deny-without-replay"), "{found:?}");
         let uncounted = format!("{OPENER}\n{SOURCE}\n{gate}\nA replay is planned.\n");
-        assert_eq!(rules(&linted(&grammar, &uncounted, None, root)).len(), 1);
+        assert_eq!(rules(&linted(grammar, &uncounted, None, root)).len(), 1);
         let replayed = format!("{OPENER}\n{SOURCE}\n{gate}\nReplay: 40 commits, fired 2 times.\n");
-        assert!(rules(&linted(&grammar, &replayed, None, root)).is_empty());
+        assert!(rules(&linted(grammar, &replayed, None, root)).is_empty());
         let warn = "* **Gate (§3).** `mise-tasks/thing-check.sh`, severity = warn.";
         assert!(
             rules(&linted(
-                &grammar,
+                grammar,
                 &format!("{OPENER}\n{SOURCE}\n{warn}\n"),
                 None,
                 root
@@ -2848,7 +2848,7 @@ mod lint_tests {
         let deny = "* **Severity (§3).** **deny**.";
         assert!(
             rules(&linted(
-                &grammar,
+                grammar,
                 &format!("{OPENER}\n{SOURCE}\n{deny}\n"),
                 None,
                 root
@@ -2893,13 +2893,13 @@ mod lint_tests {
     fn a_complete_object_passes_and_derives_its_bump() {
         let grammar = Grammar::committed();
         let root = versioned("ready-claims-complete", "1.2.0");
-        let report = claimed(&grammar, &root, |_| {});
+        let report = claimed(grammar, &root, |_| {});
         assert!(rules(&report).is_empty(), "{:?}", rules(&report));
         assert_eq!(emitted(&report, "dialect"), Some("json"));
         assert_eq!(emitted(&report, "bump"), Some("patch"));
         assert_eq!(emitted(&report, "obligations"), Some("a.rs:slug"));
         let unparseable = linted(
-            &grammar,
+            grammar,
             &format!("{OPENER}\n{SOURCE}\n```json\n{{nope\n```\n"),
             None,
             &root,
@@ -2912,7 +2912,7 @@ mod lint_tests {
         let grammar = Grammar::committed();
         let root = versioned("ready-claims-required", "1.2.0");
         let missing =
-            |edit: fn(&mut serde_json::Map<String, Value>)| rules(&claimed(&grammar, &root, edit));
+            |edit: fn(&mut serde_json::Map<String, Value>)| rules(&claimed(grammar, &root, edit));
         assert_eq!(
             missing(|o| {
                 o.insert("source_of_truth".into(), json!(" "));
@@ -3020,7 +3020,7 @@ mod lint_tests {
     fn a_gate_names_its_task_and_exits_inside_the_contract() {
         let grammar = Grammar::committed();
         let root = versioned("ready-claimed-gate", "1.2.0");
-        let found = rules(&claimed(&grammar, &root, |o| {
+        let found = rules(&claimed(grammar, &root, |o| {
             o.insert("gate".into(), json!({"exits": [7]}));
         }));
         assert_eq!(
@@ -3033,7 +3033,7 @@ mod lint_tests {
     fn a_claimed_type_derives_its_bump_from_the_arrow_table() {
         let grammar = Grammar::committed();
         let derived = |root: &Path, commit_type: &str| {
-            let report = claimed(&grammar, root, |o| {
+            let report = claimed(grammar, root, |o| {
                 o.insert("commit_type".into(), json!(commit_type));
             });
             (rules(&report), emitted(&report, "bump").map(str::to_owned))
@@ -3061,17 +3061,17 @@ mod lint_tests {
         let mut object = complete();
         object.insert("blockers".into(), json!([key(2)]));
         let body = claims(&Value::Object(object));
-        let unread = linted(&grammar, &body, None, &root);
+        let unread = linted(grammar, &body, None, &root);
         assert_eq!((unread.unjudgeable, unread.unjudged_line), (1, 1));
         assert_eq!(emitted(&unread, "cites-blockers"), Some(&*key(2)));
-        let unlinked = linted(&grammar, &body, Some(json!({})), &root);
+        let unlinked = linted(grammar, &body, Some(json!({})), &root);
         assert_eq!(
             rules(&unlinked),
             [format!("1:blocker-cited-without-relation ({})", key(2))]
         );
         assert_eq!(unlinked.unjudgeable, 0);
         let linked = linted(
-            &grammar,
+            grammar,
             &body,
             Some(json!({"blockedBy": [{"id": key(2)}]})),
             &root,
@@ -3084,7 +3084,7 @@ mod lint_tests {
         let grammar = Grammar::committed();
         let root = versioned("ready-claimed-tests", "1.2.0");
         let tests = |entry: Value| {
-            rules(&claimed(&grammar, &root, |o| {
+            rules(&claimed(grammar, &root, |o| {
                 o.insert("tests".into(), json!([entry]));
             }))
         };
@@ -3109,15 +3109,15 @@ mod lint_tests {
             key(2),
             key(1)
         );
-        let unread = linted(&grammar, &body, None, root);
+        let unread = linted(grammar, &body, None, root);
         assert_eq!((unread.unjudgeable, unread.unjudged_line), (1, 3));
-        let unlinked = linted(&grammar, &body, Some(json!({})), root);
+        let unlinked = linted(grammar, &body, Some(json!({})), root);
         assert_eq!(
             rules(&unlinked),
             [format!("3:deferral-cited-without-relation ({})", key(2))]
         );
         let linked = linted(
-            &grammar,
+            grammar,
             &body,
             Some(json!({"relatedTo": [{"id": key(2)}]})),
             root,
@@ -3139,31 +3139,25 @@ mod lint_tests {
             value
         };
         let ready = value(&format!("{OPENER}\n{SOURCE}\n"), Some(json!({})));
-        let (status, out) = adjudicate(&grammar, &ready, root).expect("judged");
+        let (status, out) = adjudicate(grammar, &ready, root).expect("judged");
         assert_eq!(status, 0);
         assert_eq!(out, "cites-body \ndialect prose\ncites-blockers \n");
-        assert_eq!(verdict_token(&grammar, &ready, root), Some("ready"));
+        assert_eq!(verdict_token(grammar, &ready, root), Some("ready"));
         let unready = value("no block", None);
-        assert_eq!(
-            adjudicate(&grammar, &unready, root).map(|(s, _)| s),
-            Some(1)
-        );
-        assert_eq!(verdict_token(&grammar, &unready, root), Some("unready"));
+        assert_eq!(adjudicate(grammar, &unready, root).map(|(s, _)| s), Some(1));
+        assert_eq!(verdict_token(grammar, &unready, root), Some("unready"));
         let partial = value(
             &format!("{OPENER}\n{SOURCE}\nDeferred to {}.\n", key(2)),
             None,
         );
-        assert_eq!(
-            adjudicate(&grammar, &partial, root).map(|(s, _)| s),
-            Some(2)
-        );
-        assert_eq!(verdict_token(&grammar, &partial, root), None);
+        assert_eq!(adjudicate(grammar, &partial, root).map(|(s, _)| s), Some(2));
+        assert_eq!(verdict_token(grammar, &partial, root), None);
         // CLOUD-3078: the same unrefined body, closed, is settled.
         let mut closed = unready.clone();
         closed["statusType"] = json!("duplicate");
-        assert_eq!(verdict_token(&grammar, &closed, root), Some("closed"));
+        assert_eq!(verdict_token(grammar, &closed, root), Some("closed"));
         closed["statusType"] = json!("backlog");
-        assert_eq!(verdict_token(&grammar, &closed, root), Some("unready"));
+        assert_eq!(verdict_token(grammar, &closed, root), Some("unready"));
     }
 
     #[test]
