@@ -277,13 +277,13 @@ enum Answer {
 
 /// What a failure receipt recorded: the child's code and its pointers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Failure {
+pub(crate) struct Failure {
     /// The code the failed run exited with.
-    code: i32,
+    pub(crate) code: i32,
     /// The stored streams' capture handles, space-separated.
-    log: Option<String>,
+    pub(crate) log: Option<String>,
     /// The failing cases and the command that confirms a fix, as said.
-    cases: Option<String>,
+    pub(crate) cases: Option<String>,
 }
 
 impl Answer {
@@ -2695,7 +2695,7 @@ fn decide(
 /// flaky-suspect: a first line `<stamp> <n>ms <key> exit <code>[ flaky]`, then
 /// optional `log <handles>` and `cases <said>` lines. `None` for a pass, or for
 /// anything malformed, which every caller treats as "run".
-fn failure_of(body: &str, key: &str) -> Option<(Failure, bool)> {
+pub(crate) fn failure_of(body: &str, key: &str) -> Option<(Failure, bool)> {
     let mut lines = body.lines();
     let first: Vec<&str> = lines.next()?.split_whitespace().collect();
     let at = first.iter().position(|field| *field == key)?;
@@ -2909,7 +2909,7 @@ fn replayed(body: &str) -> Option<String> {
 
 /// A pass's receipt line made a failure's: the code after the key, so the key
 /// is no longer the line's last field, then the pointers.
-fn failure_body(pass: &str, failure: &Failure, flaky: bool) -> String {
+pub(crate) fn failure_body(pass: &str, failure: &Failure, flaky: bool) -> String {
     use std::fmt::Write as _;
     let mut body = format!(
         "{} exit {}{}\n",
@@ -4810,7 +4810,7 @@ pub(crate) fn clear_red(git_dir: &Path, pid: u32) {
 
 /// A failure's pointer lines: the code and the stored log's handles, then the
 /// cases and the focused command. Pointers only, never the log (rule 4).
-fn say_failure(step: &str, failure: &Failure, err: &mut dyn Write) {
+pub(crate) fn say_failure(step: &str, failure: &Failure, err: &mut dyn Write) {
     let _ = match &failure.log {
         Some(log) => writeln!(
             err,
@@ -4839,7 +4839,11 @@ fn logged(report: &[u8]) -> Option<String> {
 /// A journaled run's failing cases and the command that confirms a fix: the
 /// step's own argv before any `--`, filtered to exactly those cases.
 fn failed_cases_said(root: &Path, command: &[String]) -> Option<String> {
-    let failed = crate::mutate::resume::failed(root)?;
+    cases_said(&crate::mutate::resume::failed(root)?, command)
+}
+
+/// [`failed_cases_said`] over the `failed` cases, each `(name, binary)`.
+pub(crate) fn cases_said(failed: &[(String, String)], command: &[String]) -> Option<String> {
     if failed.is_empty() {
         return None;
     }
