@@ -96,12 +96,8 @@ fn narrow_root() -> PathBuf {
 
 /// [`verdict`] in [`narrow_root`].
 fn narrow_verdict(payload: &str) -> Option<(String, String)> {
-    let outcome = common::stdin_run(
-        &mut common::batten(),
-        &narrow_root(),
-        &["adjudicate", "--harness", "claude-code"],
-        payload,
-    );
+    // In process (CLOUD-2904): the verb over the narrowed fixture, no spawn.
+    let outcome = common::adjudicate_output(&narrow_root(), &["--harness", "claude-code"], payload);
     parsed(&outcome).iter().find_map(|document| {
         let inner = document.get("hookSpecificOutput")?;
         Some((
@@ -1820,10 +1816,9 @@ fn read_row(dir: &std::path::Path, key: &str, description: &str, status: &str) {
 /// The verdict on a dispatch whose message names `key` on its `row:` line.
 fn dispatch_of_row(dir: &std::path::Path, key: &str) -> (String, String) {
     let message = format!("row: {key}\n\n{}", linted_brief("row-c2965"));
-    let outcome = common::stdin_run(
-        &mut common::batten(),
+    let outcome = common::adjudicate_output(
         dir,
-        &["adjudicate", "--harness", "claude-code"],
+        &["--harness", "claude-code"],
         &dispatch_at("PreToolUse", "default", &message),
     );
     parsed(&outcome)
