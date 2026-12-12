@@ -104,7 +104,7 @@ fn steps(name: &str) -> Vec<String> {
 /// The committed `[land]` table, parsed from its own block only: the whole
 /// config is over the trophy budget.
 fn land() -> toml::Value {
-    let text = std::fs::read_to_string(common::at_root("batten.toml")).expect("the config");
+    let text = common::committed_config_text();
     let mut first = true;
     let block: String = text
         .lines()
