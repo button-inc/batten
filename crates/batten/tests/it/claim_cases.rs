@@ -172,6 +172,9 @@ mod claim {
         base: String,
         live: Vec<String>,
         checkout: bool,
+        /// The grammar the readiness rule judges with: [`MINIMAL`] unless a
+        /// case is the committed grammar's end-to-end proof.
+        grammar: &'static batten::ready::Grammar,
     }
 
     impl ClaimSite for Clone {
@@ -217,6 +220,7 @@ mod claim {
                 base: "0123456789abcdef0123456789abcdef01234567".to_owned(),
                 live: Vec::new(),
                 checkout: true,
+                grammar: &MINIMAL,
             }
         }
 
@@ -314,7 +318,7 @@ mod claim {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let answered = claim_check_on(
                 self,
-                &GRAMMAR,
+                self.grammar,
                 &columns(),
                 &request,
                 ClaimMode {
@@ -357,10 +361,49 @@ mod claim {
     }
 
     /// The committed grammar, once per process: each row builds on first use,
-    /// and a case judging several payloads pays for it once.
+    /// and a case judging several payloads pays for it once. One case judges
+    /// with it end to end ([`a_todo_issue_with_nobody_on_it_is_pullable_and_the_message_says_to_claim_it`]);
+    /// the readiness rule's own cases in `ready` cover the rows themselves.
     static GRAMMAR: std::sync::LazyLock<batten::ready::Grammar> = std::sync::LazyLock::new(|| {
         batten::ready::Grammar::resolve_lazily(&crate::common::committed_patterns())
             .expect("the grammar")
+    });
+
+    /// EVERY OTHER PULL CASE JUDGES WITH THIS (CLOUD-3122): the committed
+    /// table's ids, each a plain expression that reads these cases' three bodies
+    /// as the committed row does. A case's process compiled the committed rows a
+    /// body reaches on its first lint, which put the pull cases at the 10 ms
+    /// edge; these compile in microseconds. The pull DECISION is these cases'
+    /// subject, never the grammar's spelling.
+    static MINIMAL: std::sync::LazyLock<batten::ready::Grammar> = std::sync::LazyLock::new(|| {
+        let rows = [
+            ("ready-opener", r"^\*\*Refinement"),
+            ("ready-parent-opener", r"^## Refinement gate"),
+            ("ready-legacy-opener", r"^\*\*Definition of Ready"),
+            ("clause-label", r"^\* \*\*[^*]*\(§[0-9]+\)"),
+            ("ready-open-questions", r"open questions blocking ready"),
+            ("ready-legacy-clause-notation", r"\(clause [0-9]+\)"),
+            ("ready-bump-label", r"Commit / bump \(§6\)"),
+            ("ready-commit-type", r"`(ci|feat|fix)`"),
+            ("ready-bump-token", r"major|minor|patch|no bump"),
+            ("ready-break-denial", r"non-breaking"),
+            ("ready-break-qualified", r"non-breaking for"),
+            ("ready-gate-intro", r"\[\[rule\]\]"),
+            ("ready-gate-intro-line", r"\[\[rule\]\]"),
+            ("ready-deny-severity", r"severity = .deny"),
+            ("ready-replay-named", r"replay"),
+            ("ready-replay-count", r"would-fire"),
+            ("ready-defer-verb", r"deferred to"),
+            ("ready-issue-key", r"CLOUD-[0-9]+"),
+            ("ready-closing-verb", r"(closes|fixes):?$"),
+            ("ready-closing-negation", r"not$"),
+            ("ready-issue-mention-markup", r"</?issue>"),
+        ]
+        .map(|(id, regex)| batten::pattern::NamedPattern {
+            id: id.to_owned(),
+            regex: regex.to_owned(),
+        });
+        batten::ready::Grammar::resolve_lazily(&rows).expect("the minimal grammar")
     });
 
     /// The committed board's columns.
@@ -440,7 +483,10 @@ mod claim {
         // automation fires on the PR event, which is the END of the work, so a
         // reader who takes silence for "it will be claimed for me" has read it
         // wrong.
-        let (clone, payload) = ready_to_pull("pullable");
+        // THE ONE CASE ON THE COMMITTED GRAMMAR, end to end (CLOUD-3122): every
+        // other pull case judges with [`MINIMAL`].
+        let (mut clone, payload) = ready_to_pull("pullable");
+        clone.grammar = &GRAMMAR;
         let ran = clone.check(&payload, &[]);
         assert_eq!(ran.code, 0, "{}", ran.err);
         assert!(ran.out.contains("pullable"), "{}", ran.out);
@@ -1036,7 +1082,7 @@ mod claim {
         let answered = batten::rest::with_fixture(&forge, || {
             claim_check_on(
                 &site,
-                &GRAMMAR,
+                &MINIMAL,
                 &columns(),
                 &request,
                 ClaimMode {
