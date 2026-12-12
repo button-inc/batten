@@ -10504,14 +10504,15 @@ mod tests {
     /// that kills the direct child alone (the member lives on), or a timed-out
     /// run reported as `names-no-case`, or as a
     /// verdict, rather than as the could-not-look `suite-timed-out`.
-    #[cfg(unix)]
     #[test]
     #[expect(
         clippy::disallowed_types,
         reason = "stays: the case leads the suite's group and joins its member by pid before the bound arms, which only commands built here can do; both run `sleep`, nothing a consumer declares"
     )]
     fn a_bound_ends_the_suites_whole_group_and_names_the_clock() {
-        use std::os::unix::process::CommandExt as _;
+        if !cfg!(unix) {
+            return;
+        }
         // DETERMINISTIC, NO SHELL, NO RETRY. The test leads the suite's group
         // itself, as `spawn_command` does, and joins its member before the
         // bound starts: `spawn` returns only after `exec`, so the group exists,
@@ -10523,10 +10524,15 @@ mod tests {
             .stdin(std::process::Stdio::null())
             .spawn()
             .expect("sleep runs");
-        let mut member = std::process::Command::new("sleep")
+        let mut member = std::process::Command::new("sleep");
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(
+            &mut member,
+            i32::try_from(leader.id()).expect("a pid"),
+        );
+        let mut member = member
             .arg("30")
             .stdin(std::process::Stdio::null())
-            .process_group(i32::try_from(leader.id()).expect("a pid"))
             .spawn()
             .expect("the member joins the suite's group");
         let (status, timed_out) =
