@@ -3411,6 +3411,28 @@ pub(crate) fn pin_origin_main(dir: &Path) {
     fs::write(remote.join("main"), format!("{sha}\n")).expect("write the base ref");
 }
 
+/// Every file under `dir` outside `.git`, relative to `top`, as `add -A` would
+/// stage it.
+fn worktree_files(top: &Path, dir: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == ".git") {
+            continue;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            worktree_files(top, &path, out);
+        } else if let Ok(relative) = path.strip_prefix(top) {
+            out.push(relative.to_string_lossy().into_owned());
+        }
+    }
+}
+
 /// A scratch repository: a wiped directory, optionally a git repository,
 /// carrying a `batten.toml` and any extra files.
 ///
@@ -3571,8 +3593,12 @@ impl Fixture {
             fs::write(&config, format!("must_land_on = \"origin/main\"\n{text}"))
                 .expect("declare the pinned base as the trunk");
         }
-        git_in(&self.dir, &["add", "-A"]);
-        git_in(&self.dir, &["commit", "-q", "-m", "base policy"]);
+        // IN PROCESS (CLOUD-2904): one gix handle writes the blobs, trees,
+        // commit and index that `add -A` + `commit` forked two processes for.
+        let mut paths = Vec::new();
+        worktree_files(&self.dir, &self.dir, &mut paths);
+        batten::gitwrite::commit_paths(&self.dir, &paths, "base policy")
+            .expect("commit the base in process");
         pin_origin_main(&self.dir);
         self
     }
