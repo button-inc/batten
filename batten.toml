@@ -4354,6 +4354,25 @@ no_fix_reason = "class 3 (a person's choice of side): resolve the conflict by ha
 # POINTER-ONLY IMPROVES HERE. The task printed grep's whole `path:line:content`
 # hit, carrying the offending line into the finding; a `forbid` finding is
 # `path:line` and a rule id (non-negotiable rule 4).
+# THE SPAWN CENSUS ALLOWED AWAY (CLOUD-2904). An inner or outer
+# `allow(clippy::disallowed_types)` or `allow(unfulfilled_lint_expectations)`
+# silences either census arm for everything under it, and clippy reports nothing,
+# because the allow is what it was told. The census's shape is `#[expect]` with a
+# verdict (`spawn_census.rs`). Moved here from a whole-tree nextest case, which
+# read every source in the workspace inside a 10 ms case budget.
+[[rule]]
+id = "spawn guard silent"
+kind = "forbid"
+# Sources only: a test's fixture strings spell the attribute as data, across
+# lines no line regex can tell from code (codemod.rs, spawn_widening.rs).
+glob = "crates/*/src/**/*.rs"
+regex = '#!?\[allow\([^\]]*(clippy::disallowed_types|unfulfilled_lint_expectations)'
+# A fixture's source text inside a string literal is data, not an attribute.
+exclude = '"[^"]*#!?\[allow'
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design change): annotate the spawn with `#[expect(clippy::disallowed_types, reason = \"stays: ...\")]` or `GOES`, never an allow (crates/batten/tests/it/spawn_census.rs)"
+
 [[rule]]
 id = "prose point other"
 kind = "forbid"

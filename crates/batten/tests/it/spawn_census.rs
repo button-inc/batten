@@ -441,29 +441,3 @@ fn every_member_crate_inherits_the_workspace_lints() {
         );
     }
 }
-
-#[test]
-fn no_source_allows_the_census_away() {
-    // THE ESCAPE A `deny` CANNOT SEE (CLOUD-2904). An inner or outer
-    // `allow(clippy::disallowed_types)` or `allow(unfulfilled_lint_expectations)`
-    // silences either arm for everything under it, and clippy reports nothing
-    // because the allow is what it was told. The census's shape is `#[expect]`
-    // with a verdict (`spawn_census`'s other cases); an allow is never it.
-    static ALLOW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"#!?\[allow\([^\]]*(clippy::disallowed_types|unfulfilled_lint_expectations)",
-        )
-        .expect("the allow pattern compiles")
-    });
-    let mut hits = Vec::new();
-    for source in rust_sources() {
-        let text = fs::read_to_string(&source).expect("a rust source");
-        if ALLOW.is_match(&text) {
-            hits.push(source.display().to_string());
-        }
-    }
-    assert!(
-        hits.is_empty(),
-        "these sources allow a census lint away rather than `#[expect]`ing it: {hits:?}"
-    );
-}
