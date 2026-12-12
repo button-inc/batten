@@ -10661,49 +10661,26 @@ struct OwnText {
     file: String,
 }
 
-/// Each test of `source` by name, its own texts parsed for what they name and
+/// Each test of `source` by name, its own texts with what they name and
 /// mention: the per-file artifact [`own_texts`] keeps in a [`Derived`] store.
 ///
-/// EACH PART PARSED ONCE (CLOUD-2904): a test's text is its function, its
-/// module's helpers and the items it reaches, `\x1f`-separated
-/// ([`test_texts`]). The helpers are every test's of a module, so parsing
-/// each whole text re-parsed them once per test; each distinct part is parsed
-/// once here and a text's names and mentions are its parts' union.
+/// ONE PARSE PER FILE, ONCE PER PROCESS (CLOUD-2904): each text's names and
+/// mentions are read off the nodes [`test_items`] keys it from, never a
+/// re-parse of the keyed text, and a source met again is not walked again.
 fn own_file(source: &str) -> std::collections::BTreeMap<String, Vec<OwnText>> {
-    let mut parts: std::collections::HashMap<String, (BTreeSet<String>, BTreeSet<String>)> =
-        std::collections::HashMap::new();
-    test_texts(source)
-        .into_iter()
-        .map(|(name, texts)| {
-            let owned = texts
-                .into_iter()
-                .map(|text| {
-                    let mut names = BTreeSet::new();
-                    let mut mentions = BTreeSet::new();
-                    for part in text.split('\x1f') {
-                        let (part_names, part_mentions) =
-                            parts.entry(part.to_owned()).or_insert_with(|| {
-                                let node = batten_facts::source::rust_parse(
-                                    part,
-                                    ra_ap_syntax::Edition::Edition2024,
-                                )
-                                .syntax_node();
-                                (names_in(&node), mentions_in(&node, &FileScope::unscoped()))
-                            });
-                        names.extend(part_names.iter().cloned());
-                        mentions.extend(part_mentions.iter().cloned());
-                    }
-                    OwnText {
-                        names,
-                        mentions,
-                        text,
-                        file: String::new(),
-                    }
-                })
-                .collect();
-            (name, owned)
-        })
-        .collect()
+    type Memo =
+        std::collections::HashMap<blake3::Hash, std::collections::BTreeMap<String, Vec<OwnText>>>;
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<Memo>> = std::sync::OnceLock::new();
+    let key = blake3::hash(source.as_bytes());
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(held) = memo.lock().ok().and_then(|held| held.get(&key).cloned()) {
+        return held;
+    }
+    let owned = test_items(source);
+    if let Ok(mut held) = memo.lock() {
+        held.insert(key, owned.clone());
+    }
+    owned
 }
 
 /// The schema store's directory of per-file artifacts ([`Derived`]).
@@ -11695,7 +11672,11 @@ fn common_reached(common: &str, texts: &[String]) -> String {
 /// The digest of `items` taken from `wanted`, transitively ([`common_reached`]).
 #[cfg(test)]
 fn reached_digest(items: &[Shared], wanted: BTreeSet<String>) -> String {
-    texts_digest(&reached_items(items, wanted))
+    let taken: Vec<&Shared> = reached_indices(items, wanted)
+        .into_iter()
+        .filter_map(|at| items.get(at))
+        .collect();
+    texts_digest(&taken)
 }
 
 /// The digest of `taken`'s keyed texts, in order.
@@ -11708,24 +11689,8 @@ fn texts_digest(taken: &[&Shared]) -> String {
     hasher.finalize().to_hex().to_string()
 }
 
-/// The keyed texts of `items` taken from `wanted`, transitively, in order.
-fn reached_texts(items: &[Shared], wanted: BTreeSet<String>) -> Vec<&str> {
-    reached_items(items, wanted)
-        .into_iter()
-        .map(|item| item.text.as_str())
-        .collect()
-}
-
-/// The items of `items` taken from `wanted`, transitively, in order.
-fn reached_items(items: &[Shared], wanted: BTreeSet<String>) -> Vec<&Shared> {
-    reached_indices(items, wanted)
-        .into_iter()
-        .map(|at| &items[at])
-        .collect()
-}
-
 /// The positions in `items` of those taken from `wanted`, transitively, in
-/// order ([`reached_items`]).
+/// order.
 fn reached_indices(items: &[Shared], mut wanted: BTreeSet<String>) -> Vec<usize> {
     let mut wanted_types: BTreeSet<String> = BTreeSet::new();
     let mut taken = vec![false; items.len()];
@@ -12089,6 +12054,15 @@ impl Shared {
     }
 }
 
+/// A test module's helpers' keyed text, their names and mentions, and its
+/// other items each with its names and mentions ([`test_items`]).
+type ModuleTexts = (
+    String,
+    (BTreeSet<String>, BTreeSet<String>),
+    Vec<Shared>,
+    Vec<(BTreeSet<String>, BTreeSet<String>)>,
+);
+
 /// Every `#[test]` function in `source` by name: its own keyed text, then the
 /// keyed text of the non-test functions of the module it sits in, which are
 /// its helpers ([`keyed_text`]: a comment or a blank line moves no key), then
@@ -12096,6 +12070,15 @@ impl Shared {
 /// as a shared module's are ([`reached_digest`]): an edited `const` or `impl`
 /// beside a test moved no key (CLOUD-2904).
 fn test_texts(source: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+    test_items(source)
+        .into_iter()
+        .map(|(name, owned)| (name, owned.into_iter().map(|own| own.text).collect()))
+        .collect()
+}
+
+/// [`test_texts`], each text with the names and mentions of the nodes it is
+/// keyed from ([`own_file`]).
+fn test_items(source: &str) -> std::collections::BTreeMap<String, Vec<OwnText>> {
     use ast::{HasAttrs as _, HasName as _};
     // A TEST ATTRIBUTE BY ITS PATH'S LAST SEGMENT (round 4 #10): `test`,
     // `tokio::test`, `rstest`, `test_case`; never `cfg(test)` or
@@ -12112,11 +12095,12 @@ fn test_texts(source: &str) -> std::collections::BTreeMap<String, Vec<String>> {
         })
     };
     let parse = batten_facts::source::rust_parse(source, ra_ap_syntax::Edition::Edition2024);
-    let mut texts: std::collections::BTreeMap<String, Vec<String>> =
+    let mut texts: std::collections::BTreeMap<String, Vec<OwnText>> =
         std::collections::BTreeMap::new();
-    // Per module, once: its helpers' keyed text, the names they mention, and
-    // its other items as a shared module's.
-    let mut modules: std::collections::HashMap<usize, (String, BTreeSet<String>, Vec<Shared>)> =
+    let unscoped = FileScope::unscoped();
+    // Per module, once: its helpers' keyed text, names and mentions, and its
+    // other items as a shared module's, each with its own mentions.
+    let mut modules: std::collections::HashMap<usize, ModuleTexts> =
         std::collections::HashMap::new();
     for function in parse
         .tree()
@@ -12136,7 +12120,7 @@ fn test_texts(source: &str) -> std::collections::BTreeMap<String, Vec<String>> {
         // EVERY ENCLOSING MODULE'S ITEMS, NOT ONLY ITS OWN (CLOUD-2904): a
         // test in `mod tests` names the file's top-level consts and statics
         // too.
-        let (helpers, helper_names, items) = modules
+        let (helpers, (helper_names, helper_mentions), items, item_marks) = modules
             .entry(usize::from(module.text_range().start()))
             .or_insert_with(|| {
                 let enclosing: Vec<SyntaxNode> = module
@@ -12162,7 +12146,11 @@ fn test_texts(source: &str) -> std::collections::BTreeMap<String, Vec<String>> {
                     .iter()
                     .flat_map(|sibling| names_in(sibling.syntax()))
                     .collect();
-                let items = enclosing
+                let helper_mentions = siblings
+                    .iter()
+                    .flat_map(|sibling| mentions_in(sibling.syntax(), &unscoped))
+                    .collect();
+                let nodes: Vec<ast::Item> = enclosing
                     .iter()
                     .flat_map(SyntaxNode::children)
                     .filter_map(ast::Item::cast)
@@ -12173,22 +12161,49 @@ fn test_texts(source: &str) -> std::collections::BTreeMap<String, Vec<String>> {
                             .descendants()
                             .any(|inner| inner.text_range() == module.text_range())
                     })
-                    .map(|item| Shared::of(&item))
                     .collect();
-                (helpers, helper_names, items)
+                let items = nodes.iter().map(Shared::of).collect();
+                let item_marks = nodes
+                    .iter()
+                    .map(|item| {
+                        (
+                            names_in(item.syntax()),
+                            mentions_in(item.syntax(), &unscoped),
+                        )
+                    })
+                    .collect();
+                (helpers, (helper_names, helper_mentions), items, item_marks)
             });
-        let mut wanted = names_in(function.syntax());
+        let mut names = names_in(function.syntax());
+        let mut mentions = mentions_in(function.syntax(), &unscoped);
+        let mut wanted = names.clone();
         wanted.extend(helper_names.iter().cloned());
+        names.extend(helper_names.iter().cloned());
+        mentions.extend(helper_mentions.iter().cloned());
         // THE REACHED ITEMS' TEXT, NOT A DIGEST OF IT: what they name reaches a
         // shared module as the test's own words do (CLOUD-2904).
-        let reached = reached_texts(items, wanted).concat();
+        let mut reached = String::new();
+        for at in reached_indices(items, wanted) {
+            if let (Some(item), Some((item_names, item_mentions))) =
+                (items.get(at), item_marks.get(at))
+            {
+                reached.push_str(&item.text);
+                names.extend(item_names.iter().cloned());
+                mentions.extend(item_mentions.iter().cloned());
+            }
+        }
         texts
             .entry(name.text().to_string())
             .or_default()
-            .push(format!(
-                "{}\x1f{helpers}\x1f{reached}",
-                keyed_text(function.syntax())
-            ));
+            .push(OwnText {
+                text: format!(
+                    "{}\x1f{helpers}\x1f{reached}",
+                    keyed_text(function.syntax())
+                ),
+                names,
+                mentions,
+                file: String::new(),
+            });
     }
     texts
 }
@@ -25239,9 +25254,12 @@ mod tests {
         assert_eq!(edited[&t], first[&t]);
         assert_ne!(edited[&u], first[&u]);
         let (_, other_build) = sweep(Some(&Derived::at(&state, "another build")));
+        // A TEST FILE'S OWN TEXTS ARE THE PROCESS'S, NOT THE BUILD'S
+        // ([`own_file`]): the two test files are not parsed for them again.
         assert_eq!(
-            other_build, parsed,
-            "another build derives every file afresh"
+            other_build,
+            parsed - 2,
+            "another build derives every file afresh but its tests' own texts"
         );
     }
 
