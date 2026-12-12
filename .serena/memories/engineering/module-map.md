@@ -62,6 +62,7 @@ row here, so a new module lands with its line.
 - `contract.rs` — the contract-drift predicate (CLOUD-461, CLOUD-525): hash the `[contract] tracked` surface, compare against this session's snapshot, and report the change-set once on the advisory channel.
 - `defects.rs` — the in-tree append-only defect ledger (CLOUD-52): `[defects]`, one `deny_unknown_fields` `Record`, `defects add [-n]` / `defects query`, and the built-in gate `check` runs.
 - `deferral.rs` (crate `batten-base`) — a deferred decision's REVERSAL CONDITION as data (CLOUD-759): `[[deferral]]` carries the owning `issue`, the `fact` the condition compares, the value it `reaches`, and a `reason` the gate does not compare.
+- `pattern_table.rs` (crate `batten-facts`) — the `[[pattern]]` table as a run reads it: each expression compiled on the first lookup of its id, never before (CLOUD-2904).
 - `source.rs` (crate `batten-facts`) — the ONE call site of each Rust parser (CLOUD-1008): `syn::parse_file` until its consumers move, and the lossless `rust_parse` / `rust_tree` on `ra_ap_syntax` (could-not-look on any parse error).
 - `units.rs` (crate `batten-facts`) — the `units` fact's Rust arm (CLOUD-1008 D4, as amended): one node per function, comment, doc comment and string, each `{kind, position, line, counts}` off the one lossless tree; numbers only, no judgement.
 - `rego_units.rs` — the `units` fact's Rego arm: function and `:=`-binding nodes read off the regorus AST, so a preset can refuse a partial helper bound with `:=` (CLOUD-2777).
@@ -93,6 +94,7 @@ row here, so a new module lands with its line.
 - `land.rs` — the lap's REPLAY half, first consumer of `gitwrite.rs` and `lease.rs` (CLOUD-1335).
 - `lap_tree.rs` — a lap's frozen worktree (CLOUD-2971).
 - `since.rs` — CLOUD-2973's lap base.
+- `lap_corpus.rs` — a lap's per-stage metrics held to `bench/lap/` ratchets, and a lap worse than one checked against the real conformance fixtures (CLOUD-3123).
 - `lap_counts.rs` — a lap's ran, hit and red counts under its task pid, and its closing counts line (CLOUD-2982).
 - `receipts.rs` (under `land/`) — published receipts (CLOUD-1544): `publish` carries every proof a gate minted (verify, step, claim, spent override, the mutate state) to `refs/heads/batten/receipts/<branch>` in the private state repository, never origin, and `pull` brings them back into a fresh checkout. Its `Stores` are built at the crate root (`receipt_stores`), so it reaches neither `record` nor `step` for their store names (CLOUD-2789).
 - `lease.rs` (crate `batten-core`) — the landing lease's compare-and-swap, spoken as git smart-HTTP over `fetch.rs` (CLOUD-1274).
