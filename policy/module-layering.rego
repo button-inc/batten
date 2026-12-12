@@ -1005,6 +1005,15 @@ declared_modules := {
 	# `batten-codemods`: `fix` reaches nothing in its crate, only `std` and
 	# `rustfix`, so it is a LEAF.
 	"fix",
+	# THE MODULES CLOUD-2904's FLEET ADDED (12 Dec), each placed by its own
+	# header. `batten-facts`: `pattern_table` (the committed pattern rows as a
+	# table), `lap_probe` (a lap's measured probe). `batten-base`: `lap_env`
+	# (a thread-scoped host-environment seam). `batten`: `token_estimate`,
+	# `step_state`, `sighting`, `lap_corpus`, `input` (a thread-scoped stdin
+	# seam), `artifact`. `input` and `lap_env` are thread-scoped seams
+	# CLOUD-3135 removes; being placed here excuses neither.
+	"pattern_table", "lap_probe", "lap_env",
+	"token_estimate", "step_state", "sighting", "lap_corpus", "input", "artifact",
 }
 
 # THE FORBIDDEN EDGES, each traceable to prose already in the tree.
