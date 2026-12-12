@@ -160,12 +160,39 @@ fn parsed(outcome: &std::process::Output) -> Vec<serde_json::Value> {
 /// asked on an allow (CLOUD-2904). A case about the fixture repository's own
 /// files reads [`verdict_spawned`] instead.
 fn verdict(payload: &str) -> Option<(String, String)> {
-    common::decided(payload)
+    if IN_PROCESS.get() {
+        common::decided(payload)
+    } else {
+        verdict_spawned(payload)
+    }
+}
+
+thread_local! {
+    /// Whether the running case reads [`common::decided`] (see [`InProcess`]).
+    static IN_PROCESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Held by a case whose calls the committed rows decide without the fixture's
+/// own files, session window or boundary rewrite: its verdicts are read in
+/// process. Every other case keeps the spawned hook over [`root`], which
+/// carries those (CLOUD-2904).
+struct InProcess(());
+
+impl InProcess {
+    fn on() -> Self {
+        IN_PROCESS.set(true);
+        Self(())
+    }
+}
+
+impl Drop for InProcess {
+    fn drop(&mut self) {
+        IN_PROCESS.set(false);
+    }
 }
 
 /// The one verdict document the spawned hook printed over [`root`], or `None`
 /// when it said nothing verdict-shaped.
-#[expect(dead_code, reason = "kept for a case about the fixture's own files")]
 fn verdict_spawned(payload: &str) -> Option<(String, String)> {
     documents(payload).iter().find_map(|document| {
         let inner = document.get("hookSpecificOutput")?;
@@ -530,6 +557,7 @@ fn a_preapproval_reason_labels_its_rule_and_verdict() {
 /// drop, with the host in plan mode and the session halted on it.
 #[test]
 fn an_unsubscribe_is_preapproved_in_every_mode() {
+    let _in_process = InProcess::on();
     let drop = serde_json::json!({ "owner": "o", "repo": "r", "pullNumber": 1 });
     for mode in ["default", "plan", "auto", "acceptEdits"] {
         for tool in [
@@ -803,6 +831,7 @@ fn a_worktree_spawn_is_refused_in_auto() {
 /// mode, where the measured prompt came from; the delete stays with the host.
 #[test]
 fn a_memory_write_is_preapproved_outside_plan_mode() {
+    let _in_process = InProcess::on();
     let edit =
         serde_json::json!({ "memory_name": "x", "needle": "a", "repl": "b", "mode": "literal" });
     for tool in [
@@ -820,6 +849,7 @@ fn a_memory_write_is_preapproved_outside_plan_mode() {
 /// mode refused the first two as writes.
 #[test]
 fn a_noun_first_mcp_read_is_preapproved() {
+    let _in_process = InProcess::on();
     for tool in [
         "mcp__github__actions_list",
         "mcp__github__actions_get",
@@ -839,6 +869,7 @@ fn a_noun_first_mcp_read_is_preapproved() {
 /// for the methods measured: GitHub's own server ends a write in it.
 #[test]
 fn a_write_named_like_a_list_is_not_preapproved() {
+    let _in_process = InProcess::on();
     for tool in [
         "mcp__github__mark_all_notifications_read",
         "mcp__x__create_list",
@@ -1859,6 +1890,7 @@ fn a_groom_of_another_key_does_not_cover_this_one() {
 
 #[test]
 fn a_dispatch_of_a_groomed_ready_row_passes() {
+    let _in_process = InProcess::on();
     let dir = dispatch_ready_root("ready");
     read_row(&dir, "CLOUD-1", READY_DESCRIPTION, "Todo");
     common::dispatch_skill_with(&dir, "groom", Some("CLOUD-1"));
