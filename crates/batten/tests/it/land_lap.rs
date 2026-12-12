@@ -701,6 +701,10 @@ fn lap_hold_module() -> &'static batten::policy::Bundle {
 }
 
 /// A Claude Code `PreToolUse` of `tool` with `input`, made from `cwd`.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "every caller builds the input inline with `json!`"
+)]
 fn call(cwd: &str, tool: &str, input: serde_json::Value) -> batten::hook::Envelope {
     batten::hook::decode_value(
         batten::config_model::Harness::ClaudeCode,
@@ -722,6 +726,10 @@ fn shell(cwd: &str, command: &str) -> batten::hook::Envelope {
 /// Whether the committed module holds `envelope`, given the live lap's root
 /// `live` and the call's writes that land in it `held`: the module's own
 /// decision, over facts handed in, with no repository.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "every caller builds the held list inline"
+)]
 fn module_holds(
     envelope: &batten::hook::Envelope,
     live: Option<&str>,
@@ -749,6 +757,10 @@ fn module_holds(
 /// as a relative target. Laps 6 and 10 were two tracker writes racing each
 /// other, not a write racing the lap.
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table of call shapes against one decider"
+)]
 fn the_module_holds_only_writes_into_the_live_laps_checkout() {
     let lap = Some("/w/lap");
     let mediated = |server: &str, method: &str, arguments: &serde_json::Value| {
