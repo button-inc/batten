@@ -334,10 +334,23 @@ pub fn evaluate(root: &Path, rows: &[Startup]) -> Vec<Outcome> {
 /// The row's check, or the [`ENVIRONMENT_UNCONFIGURED`] outcome when the row
 /// installs an environment nothing configures — decided before anything runs.
 fn ran_unless_unconfigured(root: &Path, row: &Startup) -> Result<Option<bool>, Outcome> {
+    ran_unless_unconfigured_with(root, row, &mut ran_clean)
+}
+
+/// How a row's argv is run: [`ran_clean`] in production, a case's in-process
+/// dispatch in a test (CLOUD-2904).
+pub(crate) type Runner<'a> = dyn FnMut(&Path, &[String], Decided) -> Option<bool> + 'a;
+
+/// [`ran_unless_unconfigured`] through `run`.
+fn ran_unless_unconfigured_with(
+    root: &Path,
+    row: &Startup,
+    run: &mut Runner<'_>,
+) -> Result<Option<bool>, Outcome> {
     if unconfigured(root, row) {
         return Err(Outcome::failed(&row.id, ENVIRONMENT_UNCONFIGURED));
     }
-    Ok(ran_clean(root, &row.check, row.decided_by))
+    Ok(run(root, &row.check, row.decided_by))
 }
 
 /// Decide every row, repairing the ones that fail and declare a repair.
@@ -353,9 +366,14 @@ fn ran_unless_unconfigured(root: &Path, row: &Startup) -> Result<Option<bool>, O
 /// of the direction every other fact in this tree fails in.
 #[must_use]
 pub fn repair(root: &Path, rows: &[Startup]) -> Vec<Outcome> {
+    repair_with(root, rows, &mut ran_clean)
+}
+
+/// [`repair`], each argv run through `run` (CLOUD-2904).
+pub(crate) fn repair_with(root: &Path, rows: &[Startup], run: &mut Runner<'_>) -> Vec<Outcome> {
     rows.iter()
         .map(|row| {
-            let first = match ran_unless_unconfigured(root, row) {
+            let first = match ran_unless_unconfigured_with(root, row, run) {
                 Ok(first) => first,
                 Err(unconfigured) => return unconfigured,
             };
@@ -377,7 +395,7 @@ pub fn repair(root: &Path, rows: &[Startup]) -> Vec<Outcome> {
             // reports rather than gates, and only the check has to gate; a repair
             // that legitimately narrates what it installed would otherwise be
             // read as having failed for having spoken.
-            if ran_clean(root, fix, Decided::ExitStatus).is_none() {
+            if run(root, fix, Decided::ExitStatus).is_none() {
                 return Outcome::failed(&row.id, REPAIR_UNRUNNABLE);
             }
             // THE REPAIR'S OWN EXIT CODE IS DELIBERATELY NOT THE ANSWER. A repair
@@ -385,7 +403,7 @@ pub fn repair(root: &Path, rows: &[Startup]) -> Vec<Outcome> {
             // rule exists to catch, and one that exits non-zero having fixed the
             // thing anyway is not a failure worth reporting. The check decides,
             // both times.
-            if ran_clean(root, &row.check, row.decided_by) == Some(true) {
+            if run(root, &row.check, row.decided_by) == Some(true) {
                 Outcome::repaired(&row.id)
             } else {
                 Outcome::failed(&row.id, REPAIR_FAILED)

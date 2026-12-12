@@ -553,7 +553,6 @@ mod version_census;
 mod walker;
 mod wall_clock;
 mod wiring_disarm;
-mod wiring_reclaim;
 mod wiring_register;
 mod word_filters;
 mod workflow_shell_census;

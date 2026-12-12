@@ -286,6 +286,9 @@ pub use batten_facts::uses;
 pub mod verdict;
 pub mod waiver;
 pub mod wiring;
+// `wiring reclaim`'s cases, in process over an injected home (CLOUD-2904).
+#[cfg(test)]
+mod wiring_cases;
 pub mod worktree;
 
 use std::io::{Read, Write};
@@ -10880,6 +10883,52 @@ fn run_wiring_reclaim(
 ) -> Result<ExitCode> {
     use etcetera::BaseStrategy as _;
 
+    let home = etcetera::choose_base_strategy()
+        .ok()
+        .map(|strategy| strategy.home_dir().to_path_buf());
+    wiring_reclaim_on(
+        hook_authority_root(),
+        home.as_deref(),
+        &hook::process_env,
+        Reclaim {
+            yes,
+            dry_run,
+            check,
+        },
+        mode,
+        overrides,
+        err,
+    )
+}
+
+/// `wiring reclaim`'s three flags.
+#[derive(Debug, Clone, Copy)]
+struct Reclaim {
+    yes: bool,
+    dry_run: bool,
+    check: bool,
+}
+
+/// [`run_wiring_reclaim`] over an injected repository, home and environment:
+/// the seam its in-process cases drive (CLOUD-2904).
+#[allow(
+    clippy::too_many_lines,
+    reason = "the verb's body moved here whole from `run_wiring_reclaim`, which now only resolves the three injected facts; splitting the two passes would separate the posture labels they share"
+)]
+fn wiring_reclaim_on(
+    repo: &Path,
+    home: Option<&Path>,
+    env: &hook::EnvRead,
+    flags: Reclaim,
+    mode: Mode,
+    overrides: &Overrides,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let Reclaim {
+        yes,
+        dry_run,
+        check,
+    } = flags;
     // `--check` IS `--dry-run` plus an exit code, and reusing the computation is
     // what stops the two answers from being able to disagree. A separate walk
     // would be a second authority over "is a repair owed" — the class this
@@ -10901,7 +10950,6 @@ fn run_wiring_reclaim(
     // merged surface against `dir.join(surface)` through `same_file`, which
     // canonicalizes both sides, so a relative `.` and an absolute root resolve
     // identically there.
-    let repo = hook_authority_root();
     if !dry_run && !yes {
         // §4's refusal, unconditional for `capture prune`'s reason: the same
         // section says a policy engine that blocks a loop waiting for a Y/N is a
@@ -10915,12 +10963,12 @@ fn run_wiring_reclaim(
     // No resolvable home is COULD NOT LOOK, and it is a usage error rather than a
     // silent zero: a repair that reports "removed 0" having looked nowhere is the
     // false green this whole capability is built to refuse.
-    let strategy = etcetera::choose_base_strategy().map_err(|_| {
+    let home = home.ok_or_else(|| {
         UsageError::raise(
             "wiring reclaim: no home directory resolves, so there are no merged surfaces to read",
         )
     })?;
-    let done = wiring::reclaim(repo, strategy.home_dir(), dry_run)?;
+    let done = wiring::reclaim_in(repo, home, dry_run, env)?;
     let verb = if dry_run || !done.authoritative {
         "would remove"
     } else {
@@ -11002,10 +11050,10 @@ fn run_wiring_reclaim(
     // Measured while writing this: with the error swallowed, a `path` outside
     // `$HOME` — the one thing the validator exists to refuse — produced
     // `removed 0 … across 0 surfaces read` and exit 0.
-    let declared = resolve::resolve(hook_authority_root(), overrides)?
+    let declared = resolve::resolve(repo, overrides)?
         .wiring
         .unwrap_or_default();
-    let disarmed = wiring::disarm(strategy.home_dir(), &declared.disarm, dry_run)?;
+    let disarmed = wiring::disarm_in(home, &declared.disarm, dry_run, env)?;
     if !declared.disarm.is_empty() {
         // The registration pass's own label rule, and it has to be this one: the
         // posture gate can downgrade this pass to a dry run on its own, so a
@@ -26993,10 +27041,15 @@ fn adopt_engine_key(root: &Path, overrides: &Overrides) -> Result<Option<String>
 /// object; a record that outlives its session costs one extra red run of the
 /// consumer's gate, which names the remedy anyway.
 fn expire_wiring_record(envelope: &hook::Envelope) {
+    expire_wiring_record_at(envelope, hook_session_home());
+}
+
+/// [`expire_wiring_record`] over an injected session home (CLOUD-2904).
+fn expire_wiring_record_at(envelope: &hook::Envelope, home: &Path) {
     if envelope.event != crate::config_model::Event::SessionStart {
         return;
     }
-    let _ = wiring::clear_at_load(hook_session_home());
+    let _ = wiring::clear_at_load(home);
 }
 
 /// Close this context's sighting epoch at a `SessionStart` that loses the window
@@ -37778,7 +37831,16 @@ fn print_labelled(err: &mut dyn Write, findings: &[refusal::Refusal]) -> Result<
 /// `ok` line rather than nothing, so a silent run and a healthy one are
 /// distinguishable.
 fn run_doctor_hooks(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let report = doctor::diagnose_hooks(Path::new("."));
+    doctor_hooks_on(&doctor::diagnose_hooks(Path::new(".")), json, out)
+}
+
+/// [`run_doctor_hooks`] over a report already diagnosed: the seam its
+/// in-process cases drive with [`doctor::diagnose_hooks_in`] (CLOUD-2904).
+fn doctor_hooks_on(
+    report: &doctor::WiringReport,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     if json {
         writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
     } else {

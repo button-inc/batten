@@ -339,6 +339,20 @@ impl Reclaimed {
 /// `surfaces_read` and left alone, because a file this verb cannot parse is one
 /// it must not rewrite.
 pub fn reclaim(dir: &Path, home: &Path, dry_run: bool) -> Result<Reclaimed> {
+    reclaim_in(dir, home, dry_run, &hook::process_env)
+}
+
+/// [`reclaim`] over an injected environment (CLOUD-2904).
+///
+/// # Errors
+///
+/// As [`reclaim`].
+pub(crate) fn reclaim_in(
+    dir: &Path,
+    home: &Path,
+    dry_run: bool,
+    env: &hook::EnvRead,
+) -> Result<Reclaimed> {
     // WHOSE `$HOME` IS THIS (CLOUD-1383). The census below is right about WHAT is
     // a sibling on either kind of machine; what it cannot know is whether removing
     // one is welcome. In a disposable container `$HOME` is provisioned fresh and
@@ -358,7 +372,7 @@ pub fn reclaim(dir: &Path, home: &Path, dry_run: bool) -> Result<Reclaimed> {
     // surface, still counts every sibling, and still reports them — it simply
     // does not write, which is what `--check` already means here.
     let mut out = Reclaimed {
-        authoritative: hook::disposable_here(Some(home)),
+        authoritative: hook::disposable_here_in(Some(home), env),
         ..Reclaimed::default()
     };
     let dry_run = dry_run || !out.authoritative;
@@ -371,7 +385,7 @@ pub fn reclaim(dir: &Path, home: &Path, dry_run: bool) -> Result<Reclaimed> {
             .wiring()
             .map_or(hook::WiringFile::Whole(""), |w| w.file);
         for surface in harness.merge_surfaces() {
-            let path = hook::user_config_path(*harness, home, surface);
+            let path = hook::user_config_path_in(*harness, home, surface, env);
             // The committed surface is not this verb's subject; see the module
             // header. Not counted as read either — it was never a merged one.
             if same_file(&path, &dir.join(surface)) {
@@ -1023,12 +1037,26 @@ fn shim(marker: &str) -> String {
 /// alone, reported [`DisarmState::Foreign`] — the same direction [`reclaim`]
 /// takes on a surface it cannot parse.
 pub fn disarm(home: &Path, declared: &[Disarm], dry_run: bool) -> Result<Disarmed> {
+    disarm_in(home, declared, dry_run, &hook::process_env)
+}
+
+/// [`disarm`] over an injected environment (CLOUD-2904).
+///
+/// # Errors
+///
+/// As [`disarm`].
+pub(crate) fn disarm_in(
+    home: &Path,
+    declared: &[Disarm],
+    dry_run: bool,
+    env: &hook::EnvRead,
+) -> Result<Disarmed> {
     // The posture gate is [`reclaim`]'s, and sharing it is the point: a machine
     // whose home directory is somebody's own must not have its scripts rewritten
     // either, and two verbs in one module disagreeing about whose disk this is
     // would be the negotiation CLOUD-1383 deleted.
     let mut out = Disarmed {
-        authoritative: hook::disposable_here(Some(home)),
+        authoritative: hook::disposable_here_in(Some(home), env),
         ..Disarmed::default()
     };
     let dry_run = dry_run || !out.authoritative;

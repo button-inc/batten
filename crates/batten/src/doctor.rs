@@ -2287,14 +2287,34 @@ const FILE_UNREADABLE: &str = "hook-wiring-file-unreadable";
 /// whether a command mentions batten at all, and whether it actually reaches the
 /// engine is decided below, where a wrong answer is a finding rather than a
 /// silence.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one harness's diagnosis reads as one sequence: locate the file, judge               batten's entries per derived event, then the rest of the surface. Splitting               it would thread `findings`, `registrations` and `siblings` through helpers               that exist only to satisfy a line count, and each of the three phases is               already commented as its own step."
-)]
+#[cfg(test)]
 fn diagnose_harness(
     dir: &Path,
     harness: crate::config_model::Harness,
     exclusive: bool,
+) -> Option<HarnessWiring> {
+    diagnose_harness_in(dir, harness, exclusive, &process_home, &hook::process_env)
+}
+
+/// The home directory as the process resolves it.
+fn process_home() -> Option<std::path::PathBuf> {
+    use etcetera::BaseStrategy as _;
+    etcetera::choose_base_strategy()
+        .ok()
+        .map(|strategy| strategy.home_dir().to_path_buf())
+}
+
+/// [`diagnose_harness`] over an injected home and environment (CLOUD-2904).
+#[allow(
+    clippy::too_many_lines,
+    reason = "one harness's diagnosis reads as one sequence: locate the file, judge               batten's entries per derived event, then the rest of the surface. Splitting               it would thread `findings`, `registrations` and `siblings` through helpers               that exist only to satisfy a line count, and each of the three phases is               already commented as its own step."
+)]
+fn diagnose_harness_in(
+    dir: &Path,
+    harness: crate::config_model::Harness,
+    exclusive: bool,
+    home: &dyn Fn() -> Option<std::path::PathBuf>,
+    env: &hook::EnvRead,
 ) -> Option<HarnessWiring> {
     let wiring = harness.wiring()?;
     let path = match wiring.file {
@@ -2329,7 +2349,7 @@ fn diagnose_harness(
         }
     };
     let row = |mut findings: Vec<WiringFinding>, registrations, siblings| {
-        let merged = diagnose_merged(dir, harness, &command, exclusive);
+        let merged = diagnose_merged(dir, harness, &command, exclusive, home, env);
         finish(&mut findings, merged.findings);
         HarnessWiring {
             harness: harness.as_str(),
@@ -2475,7 +2495,7 @@ fn diagnose_harness(
     // Absent is the ordinary case and never a finding: most machines carry no
     // launcher file, and a check that went red for its absence would be red on
     // every developer's box for a state nobody can fix.
-    let merged = diagnose_merged(dir, harness, &command, exclusive);
+    let merged = diagnose_merged(dir, harness, &command, exclusive, home, env);
     finish(&mut findings, merged.findings);
 
     Some(HarnessWiring {
@@ -2625,17 +2645,15 @@ fn diagnose_merged(
     harness: crate::config_model::Harness,
     command: &str,
     exclusive: bool,
+    home: &dyn Fn() -> Option<std::path::PathBuf>,
+    env: &hook::EnvRead,
 ) -> MergedTally {
-    use etcetera::BaseStrategy as _;
-
     // Nothing to resolve a home for: the lookup is paid only where it is read.
     if harness.merge_surfaces().is_empty() {
         return MergedTally::default();
     }
-    let home = etcetera::choose_base_strategy()
-        .ok()
-        .map(|strategy| strategy.home_dir().to_path_buf());
-    merged_from(home.as_deref(), dir, harness, command, exclusive)
+    let home = home();
+    merged_from_in(home.as_deref(), dir, harness, command, exclusive, env)
 }
 
 /// [`diagnose_merged`] over a home directory already resolved, or `None` where
@@ -2644,12 +2662,25 @@ fn diagnose_merged(
 /// Split so the unresolvable arm is reachable: a host with no home is one no
 /// test process can become, and its counter is the one that keeps "could not
 /// look" from reading as three other zeroes.
+#[cfg(test)]
 fn merged_from(
     home: Option<&Path>,
     dir: &Path,
     harness: crate::config_model::Harness,
     command: &str,
     exclusive: bool,
+) -> MergedTally {
+    merged_from_in(home, dir, harness, command, exclusive, &hook::process_env)
+}
+
+/// [`merged_from`] over an injected environment.
+fn merged_from_in(
+    home: Option<&Path>,
+    dir: &Path,
+    harness: crate::config_model::Harness,
+    command: &str,
+    exclusive: bool,
+    env: &hook::EnvRead,
 ) -> MergedTally {
     let Some(home) = home else {
         let declared = harness.merge_surfaces().len();
@@ -2661,7 +2692,7 @@ fn merged_from(
             ..MergedTally::default()
         };
     };
-    merged_under(home, dir, harness, command, exclusive)
+    merged_under_in(home, dir, harness, command, exclusive, env)
 }
 
 /// The counting half of [`diagnose_merged`], with the home directory passed in.
@@ -2670,6 +2701,7 @@ fn merged_from(
 /// cannot be handed, and a counter whose off-by-one nobody can reach from a test
 /// is a counter nobody is holding. `a_surface_is_counted_read_only_once_its_shape_is_a_wiring_file`
 /// drives this seam.
+#[cfg(test)]
 fn merged_under(
     home: &Path,
     dir: &Path,
@@ -2677,10 +2709,22 @@ fn merged_under(
     command: &str,
     exclusive: bool,
 ) -> MergedTally {
+    merged_under_in(home, dir, harness, command, exclusive, &hook::process_env)
+}
+
+/// [`merged_under`] over an injected environment.
+fn merged_under_in(
+    home: &Path,
+    dir: &Path,
+    harness: crate::config_model::Harness,
+    command: &str,
+    exclusive: bool,
+    env: &hook::EnvRead,
+) -> MergedTally {
     let surfaces = harness.merge_surfaces();
     let mut tally = MergedTally::default();
     for surface in surfaces {
-        let path = hook::user_config_path(harness, home, surface);
+        let path = hook::user_config_path_in(harness, home, surface, env);
         // THE SAME FILE IS NOT A SECOND AUTHORITY. Several hosts spell their
         // user-level surface and their project-level one identically, differing
         // only in the directory each is resolved against, so a checkout sitting
@@ -2796,6 +2840,15 @@ fn merged_under(
 /// unloadable config; this verb does not re-report it.
 #[must_use]
 pub fn diagnose_hooks(dir: &Path) -> WiringReport {
+    diagnose_hooks_in(dir, &process_home, &hook::process_env)
+}
+
+/// [`diagnose_hooks`] over an injected home and environment (CLOUD-2904).
+pub(crate) fn diagnose_hooks_in(
+    dir: &Path,
+    home: &dyn Fn() -> Option<std::path::PathBuf>,
+    env: &hook::EnvRead,
+) -> WiringReport {
     // ONE RESOLUTION, TWO READINGS. Both the exclusivity flag and the declared
     // disarm targets come off the same load, because a second `resolve` here
     // could observe a different config than the first and the report would then
@@ -2808,7 +2861,7 @@ pub fn diagnose_hooks(dir: &Path) -> WiringReport {
     let declared = resolved.and_then(|resolved| resolved.wiring);
     let harnesses: Vec<HarnessWiring> = crate::config_model::Harness::ALL
         .iter()
-        .filter_map(|harness| diagnose_harness(dir, *harness, exclusive))
+        .filter_map(|harness| diagnose_harness_in(dir, *harness, exclusive, home, env))
         .collect();
     WiringReport {
         version: config::VERSION,
@@ -2828,12 +2881,7 @@ pub fn diagnose_hooks(dir: &Path) -> WiringReport {
         // is the could-not-look arm — a report with nowhere to look must not
         // claim every declared script is absent.
         disarmed: declared.as_ref().map_or_default(|rows| {
-            use etcetera::BaseStrategy as _;
-
-            etcetera::choose_base_strategy().map_or_else(
-                |_| Vec::new(),
-                |strategy| wiring::disarmed(strategy.home_dir(), &rows.disarm),
-            )
+            home().map_or_else(Vec::new, |home| wiring::disarmed(&home, &rows.disarm))
         }),
     }
 }
