@@ -1299,24 +1299,19 @@ fn every_step_a_task_names_is_declared_and_the_retired_task_is_gone() {
         );
     }
     assert!(!named.is_empty(), "the scan must find the call sites");
-    // THE LAP RUNS EVERY CI GROUP AS ONE GRAPH (CLOUD-2974), the first branch of
-    // `verify:gated`'s one fan.
-    let tiers_task =
-        common::task_block_template("verify:tiers").expect("`[tasks.\"verify:tiers\"]` exists");
-    assert!(tiers_task.contains("step graph run ci="), "{tiers_task}");
-    let gated =
-        common::task_block_template("verify:gated").expect("`[tasks.\"verify:gated\"]` exists");
-    let fan: Vec<&str> = gated
-        .lines()
-        .filter(|line| {
-            line.trim_start()
-                .starts_with("\"mise run --continue-on-error --jobs 1 ")
-        })
+    // THE LAP RUNS EVERY CI GROUP AS ONE GRAPH (CLOUD-2974, CLOUD-3129): `ci`
+    // is a `[land] groups` entry, and no task stands in for the lap.
+    let lap: Vec<&str> = land
+        .get("groups")
+        .and_then(toml::Value::as_array)
+        .expect("`[land] groups`")
+        .iter()
+        .filter_map(toml::Value::as_str)
         .collect();
-    assert_eq!(fan.len(), 1, "one ordered fan: {gated}");
+    assert!(lap.iter().any(|group| group.starts_with("ci=")), "{lap:?}");
     assert!(
-        fan[0].contains("verify:tiers :::"),
-        "the fan runs the graph first: {gated}"
+        common::task_block_template("verify:tiers").is_none(),
+        "the lap's groups are `[land]`'s, never a task's"
     );
 }
 

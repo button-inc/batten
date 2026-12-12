@@ -207,13 +207,18 @@ fn a_config_with_no_lap_groups_cannot_be_judged_and_says_so() {
 
 #[test]
 fn the_repos_real_manifest_and_workflows_are_clean_today() {
-    let ran = common::run_in(
+    // PROCESS-BOUNDARY: the committed repository is judged under the scrubbed
+    // environment a spawned engine gets; in process the session's own
+    // variables reach the verb and it refuses before judging.
+    let output = common::run(
         common::committed_repo(),
         &["check", "--rule", "gate report silent"],
     );
     assert_eq!(
-        ran.code, 0,
-        "a report reached the landing path in this tree: {}",
-        ran.out
+        output.status.code(),
+        Some(0),
+        "a report reached the landing path in this tree: {} {}",
+        common::stdout(&output),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
