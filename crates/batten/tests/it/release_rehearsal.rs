@@ -103,6 +103,48 @@ fn move_to_next_release(scratch: &Path) -> String {
     next
 }
 
+/// The tree one release ahead, and the version it moved to: built ONCE PER
+/// NEXTEST RUN (CLOUD-2904) and read by every slot, since every slot rehearses
+/// the same tree and a row only reads it. Built in a directory of this
+/// process's own and renamed into place, so a slot never reads a half-built
+/// tree; a process that loses the rename reads the winner's.
+fn rehearsed() -> (std::path::PathBuf, String) {
+    let run =
+        std::env::var("NEXTEST_RUN_ID").unwrap_or_else(|_| format!("pid-{}", std::process::id()));
+    let shared = common::scratch_parent()
+        .parent()
+        .expect("the target directory")
+        .join("release-rehearsal")
+        .join(&run);
+    // THE MOVED MANIFEST NAMES THE VERSION, and a published tree is whole:
+    // it is only ever renamed into place.
+    let next_of = |tree: &Path| {
+        let manifest = fs::read_to_string(tree.join("Cargo.toml")).ok()?;
+        batten::release_path::version_of(&manifest)
+    };
+    if let Some(next) = next_of(&shared) {
+        return (shared, next);
+    }
+    let root = common::at_root(".")
+        .canonicalize()
+        .expect("this checkout is where the manifest says it is");
+    let scratch = common::scratch_repo("release-rehearsal");
+    copy_tracked(&root, &scratch);
+    // COMMITTED, AS THE CHECKOUT'S TREE IS (CLOUD-2904): the scratch is a
+    // repository of its own, so the copy is its HEAD and the release move below
+    // is the working change a release head makes over it.
+    common::git_in(&scratch, &["add", "-A"]);
+    common::git_in(&scratch, &["commit", "-q", "-m", "the committed tree"]);
+    let next = move_to_next_release(&scratch);
+    fs::create_dir_all(shared.parent().expect("the runs' directory")).expect("the runs' directory");
+    if fs::rename(&scratch, &shared).is_err() {
+        // ANOTHER SLOT PUBLISHED FIRST: read its tree, which is this one.
+        let _ = fs::remove_dir_all(&scratch);
+    }
+    assert_eq!(next_of(&shared).as_deref(), Some(next.as_str()));
+    (shared, next)
+}
+
 /// The committed config, and the rows this case rehearses, in declaration
 /// order.
 fn selection() -> (
@@ -157,17 +199,7 @@ fn clean_one_release_ahead(slot: usize) {
         return;
     };
     let selected = [row];
-    let root = common::at_root(".")
-        .canonicalize()
-        .expect("this checkout is where the manifest says it is");
-    let scratch = common::scratch_repo("release-rehearsal");
-    copy_tracked(&root, &scratch);
-    // COMMITTED, AS THE CHECKOUT'S TREE IS (CLOUD-2904): the scratch is a
-    // repository of its own, so the copy is its HEAD and the release move below
-    // is the working change a release head makes over it.
-    common::git_in(&scratch, &["add", "-A"]);
-    common::git_in(&scratch, &["commit", "-q", "-m", "the committed tree"]);
-    let next = move_to_next_release(&scratch);
+    let (scratch, next) = rehearsed();
     let scan = rules::run_static_over(
         &selected,
         config.provisions(),
