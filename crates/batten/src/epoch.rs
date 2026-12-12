@@ -394,9 +394,10 @@ pub fn for_rule(dir: &Path, base_ref: Option<&str>, rule: &str, verdict: &str) -
 ///
 /// Of `batten.toml`, this rule's own `[[rule]]` rows and the `[[verdict]]` rows
 /// that name this rule or verdict; the rule's module source; the subject's own
-/// path ([`crate::admission::subject_path`]) where it names a file; and the
-/// engine version. An edit to any of those unbinds the admission, as it
-/// should: the question it answered has changed.
+/// path ([`crate::admission::subject_path`]) as committed, where it names a
+/// file ([`admission_entries`]). An edit to any of those unbinds the
+/// admission, as it should: the question it answered has changed. Nothing
+/// else does, the engine's version included.
 ///
 /// **NOT THE WHOLE CONFIG GENERATION.** Bound to [`for_rule`], an owner's
 /// answer went `unbound` whenever anyone pushed an unrelated row or file to
@@ -415,6 +416,22 @@ pub fn for_admission(
     verdict: &str,
     subject: &str,
 ) -> Result<String> {
+    match admission_entries(dir, base_ref, rule, verdict, subject)? {
+        Some(entries) => Ok(surface_fingerprint(&entries).to_hex()),
+        None => for_rule(dir, base_ref, rule, verdict),
+    }
+}
+
+/// What [`for_admission`] hashes, named: the projected `batten.toml`, the
+/// rule's module, and `subject:<path>`. `None` for a row naming a `bundle`,
+/// which keeps [`for_rule`]'s wider reading.
+fn admission_entries(
+    dir: &Path,
+    base_ref: Option<&str>,
+    rule: &str,
+    verdict: &str,
+    subject: &str,
+) -> Result<Option<Vec<(String, Vec<u8>)>>> {
     let config_file = crate::config_model::CONFIG_FILE;
     let text = read_tracked(dir, config_file, base_ref)?;
     let table: toml::Table = std::str::from_utf8(&text)
@@ -431,7 +448,7 @@ pub fn for_admission(
         |row: &toml::Value, id: &str| row.get("id").and_then(toml::Value::as_str) == Some(id);
     let own = rows("rule", &|row| id_is(row, rule));
     if own.iter().any(|row| row.get("bundle").is_some()) {
-        return for_rule(dir, base_ref, rule, verdict);
+        return Ok(None);
     }
     let names = |row: &toml::Value| {
         row.as_table().is_some_and(|fields| {
@@ -469,11 +486,12 @@ pub fn for_admission(
     {
         entries.push((format!("subject:{path}"), contents));
     }
-    entries.push((
-        String::from("engine"),
-        env!("CARGO_PKG_VERSION").as_bytes().to_vec(),
-    ));
-    Ok(surface_fingerprint(&entries).to_hex())
+    // NO ENGINE VERSION: an admission answers a question about this rule and
+    // this subject, and a version bump changes neither. Hashed in, an owner's
+    // Admit issued by a branch build (`0.0.223`) and spent by the pinned
+    // pre-release (`0.0.224`) went `unbound` (`0b52c8aa`, 12 Dec), as would
+    // every admission at every release.
+    Ok(Some(entries))
 }
 
 /// [`for_rule`], served from the cache while [`describe_cached`]'s whole-surface
@@ -975,6 +993,20 @@ mod tests {
         super::for_admission(dir, None, "owned", "owned refused", "src/held.rs Edit").unwrap()
     }
 
+    /// AN ADMISSION BINDS WHAT IT ADMITS AND NOTHING ELSE: the projected config
+    /// and the rule's module (the subject, read as committed, is the
+    /// repository cases'). Fails by: the engine version hashed in, which
+    /// unbound `0b52c8aa`, issued by a branch build and spent by the pin.
+    #[test]
+    fn an_admission_binds_no_engine_version() {
+        let dir = admission_fixture("epoch-admission-entries");
+        let entries = super::admission_entries(&dir, None, "owned", "owned refused", "src/held.rs")
+            .unwrap()
+            .expect("no bundle");
+        let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["batten.toml", "policy/owned.rego"]);
+    }
+
     /// AN OWNER'S ADMIT SURVIVES ANOTHER SESSION'S PUSH (12 Dec): an edit to an
     /// unrelated rule row, a new table, or another file leaves the admission's
     /// epoch where it was. Fails by: the whole config generation bound, which
@@ -983,7 +1015,8 @@ mod tests {
     fn an_unrelated_change_keeps_an_admission_bound() {
         let dir = admission_fixture("epoch-admission-kept");
         let issued = admission_epoch(&dir);
-        let moved = ADMITTED
+        // A PIN BUMP TOO: every session's pin moves on this branch.
+        let moved = format!("engine = {{ release = \"v9.9.9\" }}\n\n{ADMITTED}")
             .replace("severity = \"warn\"", "severity = \"deny\"")
             .replace(
                 "rule = \"other\"\n",

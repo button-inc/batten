@@ -431,16 +431,17 @@ fn an_admission_for_another_subject_does_not_admit_this_one() {
 /// moves the anchor without also moving the epoch — the two terms stay apart.
 const DOC: &str = "guarded.md";
 
+/// [`doc_fixture`]'s committed config.
+const DOC_CONFIG: &str = "version = 1\n\
+     protected = [\"batten.toml\", \"guarded.md\"]\n\n\
+     [[verb]]\n\
+     verb = \"tee\"\n\
+     effect = \"write\"\n\
+     redirect = \"write through the surface that owns the file\"\n";
+
 fn doc_fixture(name: &str) -> PathBuf {
     Fixture::new(name)
-        .config(
-            "version = 1\n\
-             protected = [\"batten.toml\", \"guarded.md\"]\n\n\
-             [[verb]]\n\
-             verb = \"tee\"\n\
-             effect = \"write\"\n\
-             redirect = \"write through the surface that owns the file\"\n",
-        )
+        .config(DOC_CONFIG)
         .file(DOC, "as reviewed\n")
         .file(ORDINARY, "not protected\n")
         .git()
@@ -459,6 +460,54 @@ fn admit_doc(dir: &Path, reason: &str) {
 fn commit_all(dir: &Path, message: &str) {
     common::git_in(dir, &["add", "-A"]);
     common::git_in(dir, &["commit", "-qm", message]);
+}
+
+/// AN OWNER'S ADMIT SURVIVES A REBASE THAT CARRIES ANOTHER ROW (12 Dec): issued,
+/// then a commit adds an unrelated `batten.toml` row, as another session's push
+/// does, and the spend still admits. Fails by: the epoch bound to the whole
+/// config, which left eight owner answers `unbound` on #1276.
+#[test]
+fn an_unrelated_config_row_leaves_an_issued_admission_spendable() {
+    let dir = doc_fixture("mediated-admission-unrelated-row");
+    assert_eq!(verdict(&dir, DOC), Some(2), "the premise");
+    let admission = request(&dir, DOC, "an edit the owner admitted");
+    common::write(
+        &dir,
+        "batten.toml",
+        // NO PIN BUMP HERE: a pin this binary is not makes it refuse to run at
+        // all. The pin's direction is `epoch::tests::an_unrelated_change_keeps_an_admission_bound`'s.
+        &format!("{DOC_CONFIG}\n[[verb]]\nverb = \"rev\"\neffect = \"read\"\n"),
+    );
+    commit_all(&dir, "another session's row");
+    assert!(
+        spend(&dir, &admission, DOC),
+        "an unrelated row leaves it bound"
+    );
+}
+
+/// THE RULE'S OWN ROW STILL UNBINDS IT: issued, then a commit rewrites the
+/// refusing row, and the spend is refused. Fails by: the rule's row left out of
+/// the binding, so an admission outlives the question it answered.
+#[test]
+fn a_change_to_the_rules_own_row_unbinds_an_issued_admission() {
+    let dir = shape_fixture("mediated-admission-own-row");
+    let admission = request_as(
+        &dir,
+        "no-merge",
+        SHAPE_CLASS,
+        MERGE_SHAPE,
+        "the owner admitted it",
+    );
+    common::write(
+        &dir,
+        "batten.toml",
+        &SHAPE_CONFIG.replace("land by fast-forward", "land by fast-forward only"),
+    );
+    commit_all(&dir, "the refusing row, reworded");
+    assert!(
+        !spend_as(&dir, &admission, "no-merge", SHAPE_CLASS, MERGE_SHAPE),
+        "a change to the rule's own row unbinds it"
+    );
 }
 
 /// Fails by: anchor the admission on HEAD, as `call:<sha>` did, and the
