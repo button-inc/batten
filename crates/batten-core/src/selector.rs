@@ -39,7 +39,7 @@ pub struct Selector {
     glob: globset::Glob,
     matcher: std::sync::OnceLock<globset::GlobMatcher>,
     /// The pattern holds no [`GLOB_SYNTAX`], decided once at construction: the
-    /// scan run on every match was 1.4M Ir of a 46M ci_parity case
+    /// scan run on every match was 1.4M Ir of a 46M `ci_parity` case
     /// (CLOUD-2904).
     literal: bool,
 }

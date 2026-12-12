@@ -138,6 +138,18 @@ fn documents(payload: &str) -> Vec<serde_json::Value> {
     ))
 }
 
+/// [`documents`] with the host's background maximum raised to `ms`, through
+/// the host-environment seam rather than a spawned child's environment.
+fn documents_at_host_max(ms: &str, payload: &str) -> Vec<serde_json::Value> {
+    let env = common::spawn_env().set("BASH_MAX_TIMEOUT_MS", ms);
+    let (code, out, err) =
+        common::adjudicate_under(env, &root(), &["--harness", "claude-code"], payload);
+    assert_ne!(code, Some(3), "the verb answered: {err}");
+    out.lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
 /// THE TWO PATHS DECIDE ALIKE (CLOUD-2904): the in-process verb and the
 /// spawned hook print the same documents for the inputs on which they once
 /// split — the host's raised background ceiling, and a host whose global git
@@ -443,10 +455,8 @@ fn a_raised_host_maximum_is_the_pinned_timeout() {
         "command": "mise run mutant",
         "run_in_background": true,
     }));
-    let mut hook = common::batten();
-    hook.env("BASH_MAX_TIMEOUT_MS", "604800000");
-    let updated =
-        updated_in(documents_from(&mut hook, &payload)).expect("the grant carries the rewrite");
+    let updated = updated_in(documents_at_host_max("604800000", &payload))
+        .expect("the grant carries the rewrite");
     assert_eq!(updated["timeout"], 604_800_000, "{updated}");
 }
 
@@ -475,10 +485,8 @@ fn a_backgrounded_lap_with_a_short_timeout_takes_the_maximum() {
         "description": "Land the branch",
     });
     let payload = background(&call);
-    let mut hook = common::batten();
-    hook.env("BASH_MAX_TIMEOUT_MS", "604800000");
-    let updated =
-        updated_in(documents_from(&mut hook, &payload)).expect("the grant carries the rewrite");
+    let updated = updated_in(documents_at_host_max("604800000", &payload))
+        .expect("the grant carries the rewrite");
     assert_eq!(updated["timeout"], 604_800_000, "{updated}");
     for key in ["command", "run_in_background", "description"] {
         assert_eq!(

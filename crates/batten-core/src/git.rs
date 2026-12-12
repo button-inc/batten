@@ -2188,10 +2188,10 @@ pub fn resolve_ref(dir: &Path, name: &str) -> Result<Option<String>> {
     // A FULL REF NAME OFF THE FILES (CLOUD-3126); any other revision spec — a
     // short name, `HEAD~1`, an id prefix — and a ref the files do not settle
     // go through the open's `rev_parse`, as before.
-    if name == "HEAD" || name.starts_with("refs/") {
-        if let Some(id) = git_dir_off_files(dir).and_then(|own| ref_off_files(&own, name)) {
-            return Ok(Some(id));
-        }
+    if (name == "HEAD" || name.starts_with("refs/"))
+        && let Some(id) = git_dir_off_files(dir).and_then(|own| ref_off_files(&own, name))
+    {
+        return Ok(Some(id));
     }
     // `--end-of-options`, because `name` is caller-influenced: `baseline`'s
     // caller passes `must_land_on` straight from config, which a branch can edit
@@ -3736,15 +3736,17 @@ fn git_dir_off_files(dir: &Path) -> Option<PathBuf> {
 fn common_dir_off_files(own: &Path) -> PathBuf {
     crate::fsio::read_to_string(own.join("commondir"))
         .ok()
-        .map(|text| {
-            let named = PathBuf::from(text.trim());
-            canonical(&if named.is_absolute() {
-                named
-            } else {
-                own.join(named)
-            })
-        })
-        .unwrap_or_else(|| own.to_path_buf())
+        .map_or_else(
+            || own.to_path_buf(),
+            |text| {
+                let named = PathBuf::from(text.trim());
+                canonical(&if named.is_absolute() {
+                    named
+                } else {
+                    own.join(named)
+                })
+            },
+        )
 }
 
 /// Whether `text` is a full object id, as a loose ref or a detached `HEAD`
@@ -3773,7 +3775,7 @@ fn ref_off_files(own: &Path, name: &str) -> Option<String> {
             Ok(text) => {
                 let text = text.trim();
                 if let Some(next) = text.strip_prefix("ref:") {
-                    name = next.trim().to_owned();
+                    next.trim().clone_into(&mut name);
                     continue;
                 }
                 return is_object_id(text).then(|| text.to_owned());

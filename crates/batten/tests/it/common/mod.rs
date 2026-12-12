@@ -5151,6 +5151,18 @@ pub(crate) fn adjudicate_as(
     flags: &[&str],
     payload: &str,
 ) -> (Option<i32>, String, String) {
+    adjudicate_under(spawn_env(), dir, flags, payload)
+}
+
+/// [`adjudicate_as`] under `env` in place of [`spawn_env`]: a case that means a
+/// host variable (`BASH_MAX_TIMEOUT_MS`, say) sets it on the spawn's scope,
+/// as a spawned case sets it on the child (CLOUD-2904).
+pub(crate) fn adjudicate_under(
+    env: batten_base::lap_env::host::HostEnv,
+    dir: &Path,
+    flags: &[&str],
+    payload: &str,
+) -> (Option<i32>, String, String) {
     let mut harness = batten::config_model::Harness::ExitCode;
     let mut instant = std::time::SystemTime::now();
     let mut words = flags.iter();
@@ -5181,7 +5193,7 @@ pub(crate) fn adjudicate_as(
     // THE SPAWN'S ENVIRONMENT, IN PROCESS (CLOUD-2904): what [`batten_as`] pins
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
-    let answered = batten_base::lap_env::host::with_env(spawn_env(), || {
+    let answered = batten_base::lap_env::host::with_env(env, || {
         batten::adjudicate_payload(harness, instant, payload, &mut out, &mut err)
     });
     let code = match answered {
