@@ -19865,6 +19865,19 @@ tools = [
   ["batten", "step", "env", "--", "BATTEN_TASK_PID", "BATTEN_LAP_*"],
 ]
 
+# THE WHOLE-TREE GATES (CLOUD-3129 H12): module closure, the resolved use
+# graph's measurement and layerings, and gix confinement, over this workspace.
+# They were `#[test]` cases reading every source on each run (1-5 s a case), so
+# the trophy's 10 ms could not hold them; the `it` suite now runs the same
+# checks (`examples/tree_gates/checks.rs`) over fixtures, and this row is the
+# half that reads the real tree. Exit 2 on any finding, one stderr line each.
+[[step]]
+id = "tree-gates"
+group = "suite"
+run = ["cargo", "run", "--quiet", "-p", "batten", "--example", "tree_gates"]
+inputs = ["crates", "Cargo.toml", "Cargo.lock"]
+tools = [["batten", "step", "config", "--raw"]]
+
 # THE TRACED LANE (CLOUD-2789), UNTRACED BY DECLARATION. Its cases take the
 # traced branch only where nothing traces them, so a miss here runs bare
 # (`batten step untraced`) and its inputs are this declaration alone: the

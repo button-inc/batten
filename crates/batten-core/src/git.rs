@@ -10912,58 +10912,10 @@ mod tests {
         );
     }
 
-    /// The modules that may reach the git backend, and there are exactly three.
-    ///
-    /// **A CLOSED LIST, not an exemption** — a fourth module still fails, which
-    /// is the whole of what this gate is for.
-    const GIT_MODULES: [&str; 3] = ["git.rs", "gitwrite.rs", "lease.rs"];
-
-    #[test]
-    fn gix_is_confined_to_the_git_modules() {
-        // WIDENED FROM ONE MODULE TO THREE (CLOUD-1274), and the premise that
-        // said one is expired rather than merely inconvenient. It read: "two git
-        // backends coexist here ON PURPOSE and in ONE module, so the in-process
-        // half cannot spread across the crate." CLOUD-740 ended that — this
-        // module's own header says NOTHING HERE SPAWNS `git` ANY MORE, and
-        // `no_second_git_invoker_exists` is terminal over the whole of `src/`.
-        // There is one backend now, so "do not let the new half spread while the
-        // old half is still here" is a rule about a state the tree left.
-        //
-        // WHAT REPLACED IT IS NOT NOTHING, and that is why this is a widening
-        // rather than a deletion. Two properties survive the premise:
-        //
-        //   * git access stays enumerable. This list is closed, so a module that
-        //     reaches for the backend is a change somebody has to make here and
-        //     justify, which is what the original assertion actually bought.
-        //   * the EFFECT split is `policy/module-layering.rego`'s, and it is
-        //     strictly stronger than confinement ever was: `hook -> gitwrite`,
-        //     `check -> gitwrite`, `hook -> lease` and `check -> lease` are
-        //     forbidden over the resolved use graph, so a gate declared `read`
-        //     cannot reach a write however many modules exist.
-        //
-        // AND MERGING THEM INTO THIS FILE WOULD HAVE BEEN WORSE, which is the
-        // argument that decided it. `check` and `hook` legitimately reach
-        // `git.rs`; folding the remote-write half in here would make those four
-        // forbidden edges unspellable and hand every read-effect gate transitive
-        // reach to a push. The gate that was refusing pointed at the safer of two
-        // designs only by accident of its wording.
-        //
-        // EVERY WORKSPACE CRATE (CLOUD-2789): a module is a git module by its
-        // PATH in this crate, never by its file name, so a `git.rs` cut into
-        // another crate is a fourth module like any other.
-        for (path, source) in workspace_sources("src") {
-            if GIT_MODULES.iter().any(|name| is_own_module(&path, name)) {
-                continue;
-            }
-            assert!(
-                !source.contains("gix::"),
-                "{}: reaches gix directly; the git backend belongs to {GIT_MODULES:?} \
-                 and a fourth module is a decision to record beside that list \
-                 (CLOUD-718, widened by CLOUD-1274)",
-                path.display()
-            );
-        }
-    }
+    // `gix_is_confined_to_the_git_modules` and its anti-vacuity half moved to
+    // `crates/batten/examples/tree_gates/checks.rs` (CLOUD-3129 H12): the
+    // `tree-gates` step runs them over this workspace, and the `it` suite's
+    // `gix_confined` runs them over a fixture.
 
     /// The functions that are handed a path and still discover a repository
     /// from the working directory, `file::function`, sorted. A RATCHET, NOT AN
@@ -11160,25 +11112,6 @@ mod tests {
         "#;
         assert_eq!(cwd_offenders(source, false), ["planted_function"]);
         assert_eq!(cwd_offenders(source, true), ["planted_case"]);
-    }
-
-    #[test]
-    fn every_declared_git_module_exists_and_reaches_gix() {
-        // ANTI-VACUITY, both directions. A name in the list that no file carries
-        // would silently exempt nothing while reading as coverage; a name whose
-        // file never reaches gix is an exemption nobody needs, and leaving it
-        // there is how the list grows into an allowlist that means nothing.
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for name in GIT_MODULES {
-            let path = src.join(name);
-            let source = crate::fsio::read_to_string(&path)
-                .unwrap_or_else(|_| panic!("{name} is declared a git module and does not exist"));
-            assert!(
-                source.contains("gix::"),
-                "{name} is declared a git module and reaches gix nowhere, so its \
-                 entry exempts nothing and should be dropped"
-            );
-        }
     }
 
     /// The tokens a build of `source` compiles into production, space-joined:

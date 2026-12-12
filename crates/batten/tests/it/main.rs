@@ -220,6 +220,7 @@ mod git_facts;
 mod git_hook;
 mod git_preset;
 mod git_state_facts;
+mod gix_confined;
 mod glob_containment;
 mod glob_exclusion;
 mod guardrail_bypass;
@@ -543,6 +544,10 @@ mod trunk_watch;
 mod turn_wake;
 mod unit_store;
 mod use_graph;
+// The whole-tree gates' checks, shared with the `tree-gates` example that runs
+// them over this repository (CLOUD-3129 H12); the suites run them over fixtures.
+#[path = "../../examples/tree_gates/checks.rs"]
+mod tree_checks;
 mod vendored_skew;
 mod verdict;
 mod verdict_registry;
