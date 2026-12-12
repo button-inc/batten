@@ -582,7 +582,14 @@ impl Lap {
     /// count store. Reads no lap history.
     #[must_use]
     pub fn from_env(root: &Path) -> Self {
-        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        Self::from_vars(root, &|name| std::env::var(name).ok())
+    }
+
+    /// [`Lap::from_env`] over `lookup` in place of the process environment,
+    /// so the store read and every published variable are driven in process.
+    #[must_use]
+    pub fn from_vars(root: &Path, lookup: &dyn Fn(&str) -> Option<String>) -> Self {
+        let var = |name: &str| lookup(name).filter(|v| !v.trim().is_empty());
         Self {
             probes: var(batten_facts::lap_probe::TASK_PID)
                 .zip(crate::git::found_store_git_dir(root))
@@ -692,7 +699,7 @@ pub fn run_lap(
 
 /// The consumer's runner started over `ids`, its `case …` lines read back
 /// from [`OUT_ENV`]'s file. `None` where it did not exit 0.
-fn spawn_runner(root: &Path, runner: &[String], ids: &[String]) -> Option<String> {
+pub fn spawn_runner(root: &Path, runner: &[String], ids: &[String]) -> Option<String> {
     let file = crate::scratch::scratch("lap-corpus").join("cases");
     let mut command = runner.to_vec();
     command.extend(ids.iter().cloned());

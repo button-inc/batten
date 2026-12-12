@@ -42,16 +42,21 @@ fn adjudicate(command: &str, hatch: bool) -> (Option<i32>, String) {
     // read: by a committed row, or by the boundary or decision source. Neither
     // names it, so the decision with it set is the decision without it.
     if hatch {
-        // `hook name dead` FORBIDS the name on its own `pattern` line, and
-        // excludes that line from itself the same way: a row that forbids the
-        // name does not read it. Every other mention still fails here.
-        let config = common::committed_config_text();
-        let reading: Vec<&str> = config
-            .lines()
-            .filter(|line| !line.starts_with("pattern = ") && !line.starts_with("exclude = "))
-            .filter(|line| line.contains("BATTEN_HOOK_BYPASS"))
-            .collect();
-        assert!(reading.is_empty(), "a row reads the hatch: {reading:?}");
+        // `hook name dead` FORBIDS the name, so its own row names it; that
+        // ONE row is dropped and every other byte of the config is held to
+        // naming nothing. Another row's pattern or exclude still fails here.
+        let mut config: toml::Table =
+            toml::from_str(&common::committed_config_text()).expect("batten.toml is TOML");
+        if let Some(rows) = config.get_mut("rule").and_then(toml::Value::as_array_mut) {
+            rows.retain(|row| {
+                row.get("id").and_then(toml::Value::as_str) != Some("hook name dead")
+            });
+        }
+        let rest = toml::to_string(&config).expect("the config re-serialises");
+        assert!(
+            !rest.contains("BATTEN_HOOK_BYPASS"),
+            "a row other than `hook name dead` names the hatch"
+        );
         for source in ["crates/batten/src/lib.rs", "crates/batten/src/hook.rs"] {
             let text = std::fs::read_to_string(common::at_root(source)).expect("read the source");
             assert!(
