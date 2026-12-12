@@ -726,13 +726,12 @@ pub fn base_binary(perf_dir: &Path, key: &str) -> PathBuf {
 
 /// The cargo profile BOTH arms of the pair are built under (CLOUD-1891).
 ///
-/// `release` is thin-LTO, and building `batten` under it twice was 7m40s and
-/// 6m23s of a 1007s `perf-gate`. The pair's verdict is a RATIO between two arms
-/// under one profile, so the profile the ratio is taken under only has to be the
-/// same on both sides — `perf-arm` inherits `release` and turns LTO off and
-/// incremental on. The published absolute figure (`invocation`, `perf-assert`)
-/// still measures `release`, which is the binary users install.
-pub const PAIR_PROFILE: &str = "perf-arm";
+/// `dist`, THE PROFILE THAT SHIPS (CLOUD-2907 H5): the lap's dist leg builds it
+/// through cargo-dist (CLOUD-2903, the pre-release is the release build), so
+/// the pair measuring it shares that build's dependency units instead of
+/// compiling every one a second time under `perf-arm`. The ratio is taken under
+/// one profile on both sides, as before.
+pub const PAIR_PROFILE: &str = "dist";
 
 /// The base arm's key: the three tree ids the binary is built from, hashed.
 ///
@@ -1015,18 +1014,18 @@ pub fn seed_base_target_dir(perf_dir: &Path, key: &str) -> Result<()> {
 /// [`PAIR_PROFILE`]'s definition, carried on the command line rather than read
 /// from the tree being built.
 ///
-/// The base arm builds the MERGE BASE's tree, and a merge base older than the
-/// profile has no `[profile.perf-arm]` in its `Cargo.toml` — measured on the
-/// first lap after the profile was added: "profile `perf-arm` is not defined",
-/// so the gate could not measure at all. `--config` defines it for either tree,
-/// and on a tree that already declares it these values win, so both arms build
-/// under identical settings by construction. Keep in step with
-/// `[profile.perf-arm]` in `Cargo.toml`, which the CI seed writer builds.
-const PAIR_PROFILE_CONFIG: [&str; 4] = [
-    "profile.perf-arm.inherits=\"release\"",
-    "profile.perf-arm.lto=false",
-    "profile.perf-arm.incremental=true",
-    "profile.perf-arm.codegen-units=256",
+/// The base arm builds the MERGE BASE's tree, whose `Cargo.toml` may define the
+/// profile differently or (for `perf-arm`, measured) not at all: "profile
+/// `perf-arm` is not defined", so the gate could not measure. `--config`
+/// defines it for either tree, and on a tree that already declares it these
+/// values win, so both arms build under identical settings by construction.
+/// Keep in step with `[profile.dist]` in `Cargo.toml`.
+const PAIR_PROFILE_CONFIG: [&str; 5] = [
+    "profile.dist.inherits=\"release\"",
+    "profile.dist.lto=true",
+    "profile.dist.codegen-units=1",
+    "profile.dist.panic=\"abort\"",
+    "profile.dist.strip=true",
 ];
 
 /// The cargo arguments [`build`] runs under `profile`, in `dir`.
@@ -1159,8 +1158,8 @@ fn clean_args(profile: &str, dir: &Path) -> Vec<String> {
         String::from("--manifest-path"),
         dir.join("Cargo.toml").to_string_lossy().into_owned(),
     ]);
-    // THE PROFILE THE BUILD DEFINES, DEFINED FOR THE CLEAN TOO: an arm that
-    // predates `[profile.perf-arm]` knows it only from these settings, and cargo
+    // THE PROFILE THE BUILD DEFINES, DEFINED FOR THE CLEAN TOO: an arm whose
+    // tree lacks the profile knows it only from these settings, and cargo
     // refuses to clean a profile it cannot name.
     if profile == PAIR_PROFILE {
         for setting in PAIR_PROFILE_CONFIG {
@@ -4537,7 +4536,7 @@ mod tests {
         write(
             "Cargo.toml",
             "[workspace]\nresolver = \"2\"\nmembers = [\"crates/*\"]\n\n\
-             [profile.perf-arm]\ninherits = \"release\"\n",
+             [profile.dist]\ninherits = \"release\"\n",
         )?;
         write(
             "crates/batten/Cargo.toml",

@@ -1717,10 +1717,10 @@ description = "Effect: build the perf pair's arm profile and stage it under targ
 # THE STAGING IS THE TASK'S, not a workflow step's: the seed's layout is what
 # `ci.yml`'s `perf` job restores, so one place writes it (CLOUD-843, Phase 4).
 run = [
-  "cargo build --profile perf-arm -p batten",
+  "cargo build --profile dist -p batten",
   "rm -rf target/perf/base-seed",
   "mkdir -p target/perf/base-seed",
-  "cp -a target/perf-arm target/perf/base-seed/perf-arm",
+  "cp -a target/dist target/perf/base-seed/dist",
 ]
 
 [tasks."mutant"]

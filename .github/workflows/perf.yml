@@ -148,8 +148,8 @@ jobs:
       # restore — CLOUD-840 measured 203.7 GB of them across 1,144 entries.
       #
       # NO NEW TRIGGER, ONE EXTRA BUILD. The pair builds both arms under the
-      # `perf-arm` profile (CLOUD-1891), so a `--release` closure seeds nothing:
-      # this main-only scheduled job builds `perf-arm` once and stages that. It
+      # `dist` profile (CLOUD-2907 H5), so a `--release` closure seeds nothing:
+      # this main-only scheduled job builds `dist` once and stages that. It
       # is staged AFTER the assertion for the same reason the series is: a
       # measurement that broke its budget is a defect to fix, and a seed carried
       # forward from it would spread the defect to every pull request.
@@ -165,7 +165,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/perf/base-seed
-          key: perf-base-perf-arm-${{ runner.os }}-${{ hashFiles('mise.lock', 'Cargo.lock') }}
+          key: perf-base-dist-${{ runner.os }}-${{ hashFiles('mise.lock', 'Cargo.lock') }}
       # The series (CLOUD-172). AFTER the assertion, deliberately: a measurement
       # that broke its budget is a defect to fix, not a datum to enshrine, and a
       # series carrying known-bad readings is one nobody can read a trend from.

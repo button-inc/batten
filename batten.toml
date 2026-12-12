@@ -20292,12 +20292,10 @@ depends_on = ["tree-clean"]
 # THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
 # ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
 # each reading the last one's output, so a hit answers the check with no binary.
+# ONE FLAG SET, THE SHIPPED ONE (CLOUD-2907 H5): the four `CARGO_PROFILE_DIST_*`
+# opt-0 overrides are gone, so this builds exactly what a release ships, and
+# `perf-gate`'s pair (`perf::PAIR_PROFILE`, `dist`) shares its units.
 run = [
-  "env",
-  "CARGO_PROFILE_DIST_LTO=false",
-  "CARGO_PROFILE_DIST_CODEGEN_UNITS=256",
-  "CARGO_PROFILE_DIST_OPT_LEVEL=0",
-  "CARGO_PROFILE_DIST_INCREMENTAL=true",
   "mise",
   "run",
   "dist",
