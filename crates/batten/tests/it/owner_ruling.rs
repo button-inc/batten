@@ -27,30 +27,49 @@ const RULE: &str = "issue edit dropped";
 /// The committed authority and every committed module, as `todo_promotion.rs`
 /// stages them: a hand-written copy would pass over a config that differs.
 fn repo(name: &str) -> PathBuf {
+    repo_over(name, false)
+}
+
+/// [`repo`] over the WHOLE committed authority and every committed module, for
+/// the census case that shows no other committed row decides this call.
+fn committed_repo(name: &str) -> PathBuf {
+    repo_over(name, true)
+}
+
+/// The fixture, over this row's rows alone or, when `whole`, the whole authority.
+fn repo_over(name: &str, whole: bool) -> PathBuf {
     // The committed authority's `[epoch] tracked` surface, which `override
     // request` digests, so the fixture carries a stub of each path.
-    let staged = Fixture::new(name)
-        .config(&common::committed_config())
+    //
+    // ROWS-ONLY (CLOUD-2904): this row and `call answer unknown` (the quote
+    // gate the recorded answers below satisfy), copied out of the committed
+    // `batten.toml` by id, with the two modules they name. Every other committed
+    // row and module is out of the fixture; that the whole config still lets
+    // only this row decide is the census's.
+    let rows = if whole {
+        common::committed_config()
+    } else {
+        common::committed_rows(&[("rule", "id", RULE), ("rule", "id", "call answer unknown")])
+    };
+    let mut staged = Fixture::new(name)
+        .config(&rows)
         .file("AGENTS.md", "# fixture\n")
         .file("hk.pkl", "// fixture\n")
         .file("mise.lock", "")
         .file(".mcp.json", "{}\n")
         .file(".claude/settings.json", "{}\n");
-    let modules = staged.path().join("policy");
-    std::fs::create_dir_all(&modules).expect("the fixture's policy directory is creatable");
-    let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("policy");
-    for entry in std::fs::read_dir(&committed).expect("the committed policy directory is readable")
+    // The modules READ OFF THE ROWS, never named here: a consumer's policy
+    // filename in `crates/**` is non-negotiable rule 1's (`source name other`).
+    let parsed = batten::loader::config::parse(&rows, "batten.toml").expect("the rows parse");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for module in parsed
+        .rules()
+        .iter()
+        .filter_map(|rule| rule.module.as_deref())
     {
-        let path = entry.expect("a policy directory entry").path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "rego")
-        {
-            std::fs::copy(&path, modules.join(path.file_name().expect("a file name")))
-                .expect("copy a policy module");
-        }
+        let source =
+            std::fs::read_to_string(root.join(module)).expect("the committed module is readable");
+        staged = staged.file(module, &source);
     }
     let built = staged.git().base_commit().build();
     // The owner's answers the bodies quote, as the host's question hook records
@@ -147,6 +166,21 @@ fn an_edit_that_drops_a_marker_is_denied() {
         !said.contains("a key covers"),
         "and carrying no byte of the body: {said}"
     );
+}
+
+/// THE WHOLE-CONFIG HALF (CLOUD-2904): over the committed authority and every
+/// module, dropping the ruling is still refused, and by this row — what the
+/// rows-only [`repo`] cannot show, since only another committed row could
+/// decide the call first or admit it. Ignored in the suite and run by the
+/// `shape-census` step, because a whole-config load cannot meet the trophy.
+#[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn owner_ruling_census_the_committed_config_refuses_a_dropped_ruling() {
+    let repo = committed_repo("owner-ruling-census");
+    read_the_row(&repo, RULED);
+    let (code, said) = edit(&repo, &with_description(UNRULED));
+    assert_eq!(code, Some(2), "dropping the ruling is refused: {said}");
+    assert!(said.contains(RULE), "by this row: {said}");
 }
 
 /// Fails by: a digest over the `at` alone, or over the first line alone, either
