@@ -468,7 +468,10 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     let hook_path = raw.verb.as_deref() == Some(HOOK_VERB);
     // The hook path's parse cache is on from the first read of the authority,
     // the prologue's included (CLOUD-2315, `config::declare_for_process`).
-    if hook_path {
+    // AND THE STEP PATH'S (CLOUD-2904, promise 3): an unchanged `step check`
+    // parsed the whole authority every call, 214M of its 803M instructions,
+    // where the cache is keyed on the bytes, the source and the build ID.
+    if hook_path || raw.verb.as_deref() == Some("step") {
         config::persist_parses();
     }
     // THE FORGE DECLARATION IS SCOPED TO THE PROCESS, NOT TO A VERB

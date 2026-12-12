@@ -1991,7 +1991,13 @@ fn toolchain_line_in(root: &Path, tool: &[String], rustup: &Path) -> Option<Tool
             argv.as_bytes(),
             id(&root.join("mise.toml")).as_bytes(),
             id(&pin).as_bytes(),
-            id(&manifest).as_bytes(),
+            // THE MANIFEST BY ITS STAT, NOT ITS CONTENT (CLOUD-2904): rustup
+            // rewrites it whenever the toolchain changes, so its identity
+            // moves when its bytes do, and hashing its ~0.7 MB was 75M of an
+            // unchanged check's 803M instructions.
+            batten_facts::cache::stat_identity(&manifest)
+                .unwrap_or_default()
+                .as_bytes(),
             binary.to_string_lossy().as_bytes(),
             batten_facts::cache::stat_identity(&binary)?.as_bytes(),
         ],
