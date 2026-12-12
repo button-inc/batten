@@ -36,9 +36,7 @@
 
 use batten::race::{self, Keys, Pull};
 
-use crate::common::{
-    Fixture, GixRepo, Ran, Said, batten, declared_patterns, git_in, run, scratch, write,
-};
+use crate::common::{Fixture, GixRepo, Ran, Said, batten, declared_patterns, run, scratch, write};
 
 /// The answer channel, from a spawned process or an in-process [`Ran`].
 fn stdout(output: &impl Said) -> String {
