@@ -5405,12 +5405,27 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
         // The run's shared compiled-policy cache, as [`committed_policy`].
         share_compiled_policy();
         let root = at_root(".");
-        let mut resolved =
-            batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
-                .expect("the committed config resolves");
-        resolved
-            .rules
-            .retain(|rule| ids.contains(&rule.id.as_str()));
+        // THE ROWS' OWN CONFIG, NOT THE WHOLE AUTHORITY NARROWED (CLOUD-2904):
+        // decoding the committed `Config` to keep four rows was 28.4M of a
+        // warm case's 47.9M Ir. The named rows, lifted verbatim by
+        // [`committed_rows`], resolve over the checkout's modules.
+        let selected: Vec<(&str, &str, &str)> = ids.iter().map(|id| ("rule", "id", *id)).collect();
+        let dir = scratch_outside_tree("decide-rows", &std::process::id().to_string());
+        write(&dir, "batten.toml", &committed_rows(&selected));
+        let mut overrides = batten::loader::resolve::Overrides::default();
+        overrides.config_in = Some(dir.to_string_lossy().into_owned());
+        let resolved =
+            batten::loader::resolve::resolve(&root, &overrides).expect("the rows resolve");
+        assert_eq!(
+            resolved
+                .rules
+                .iter()
+                .map(|rule| rule.id.as_str())
+                .collect::<Vec<_>>()
+                .len(),
+            ids.len(),
+            "every named row is loaded"
+        );
         let policy = batten::hook::Policy::from_resolved(
             &resolved,
             batten::config_model::Harness::ClaudeCode,
