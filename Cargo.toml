@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The vendored regorus (CLOUD-2904): a `[patch.crates-io]` path crate, not a
+# member, so `--workspace` runs neither its lints nor its own tests.
+exclude = ["vendor/regorus"]
 
 [workspace.package]
 version = "0.0.223"
@@ -1147,3 +1150,8 @@ opt-level = 0
 
 [profile.darwin-link.package.batten]
 opt-level = 0
+
+# THREE EVALUATION-COST CHANGES TO regorus 0.15.0 (CLOUD-2904), each listed in
+# vendor/regorus/BATTEN-CHANGES.md so it can go upstream.
+[patch.crates-io]
+regorus = { path = "vendor/regorus" }

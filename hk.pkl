@@ -50,6 +50,9 @@ local batten = read?("env:BATTEN_BIN") ?? "cargo run --quiet -p batten --"
 // every commit ran that stale build. Only `slow` steps read `batten` above.
 local pinned = "batten"
 
+// The vendored regorus is upstream's bytes (CLOUD-2904): no commit-time formatter
+// restyles it, so its three changes stay reviewable against upstream.
+local vendored = List("vendor/**")
 local schema_bound_toml =
   List(
     "batten.toml",
@@ -463,7 +466,7 @@ local gate = new Mapping<String, Step> {
   // itself, `slow`, which `ci:checks` (`hk check --all`) runs in `verify`'s
   // second tier, so it still runs before anything lands.
   ["taplo"] = (Builtins.taplo) {
-    exclude = schema_bound_toml
+    exclude = schema_bound_toml + vendored
     check = "batten step run taplo -- {{files}}"
     check_diff = null
     check_list_files = null
@@ -482,7 +485,7 @@ local gate = new Mapping<String, Step> {
   // format-checked in `slow`, which `verify` reaches before anything lands.
   ["taplo-format"] = (Builtins.taplo_format) {
     depends = List("taplo")
-    exclude = schema_bound_toml
+    exclude = schema_bound_toml + vendored
     check = "batten step run taplo-format -- {{files}}"
     check_diff = null
     check_list_files = null
@@ -659,6 +662,10 @@ local gate = new Mapping<String, Step> {
     // and both read the one `rustfmt.toml`; `hk_contract.rs` holds the edition
     // here equal to the workspace's, so the two cannot disagree on a file.
     workspace_indicator = null
+    // THE VENDORED regorus IS UPSTREAM'S BYTES (CLOUD-2904): restyled to this
+    // repo's 2024 edition, its three changes would drown in a whole-crate
+    // diff. Its own `rustfmt.toml` keeps it at upstream's edition.
+    exclude = List("vendor/**")
     check = "batten step run cargo-fmt -- {{files}}"
     check_diff = null
     check_list_files = null
@@ -682,7 +689,7 @@ local gate = new Mapping<String, Step> {
     // `tools/batten-profile` and `tools/batten-semantic` are nested workspaces of
     // the same shape, and like `fuzz/` nothing lints them yet: both are retired
     // (folded into a verb or a preset remedy, CLOUD-2812/CLOUD-2817), not linted.
-    exclude = List("fuzz/**", "tools/batten-profile/**", "tools/batten-semantic/**")
+    exclude = List("fuzz/**", "tools/batten-profile/**", "tools/batten-semantic/**", "vendor/**")
     // AND THE INDICATOR IS CLEARED, because excluding the nested workspaces did not
     // leave one job (CLOUD-2789). hk reads `workspace_indicator` as the NEAREST
     // `Cargo.toml` above each selected file, and every member crate has one, so the
