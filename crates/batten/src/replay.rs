@@ -539,8 +539,9 @@ fn write_rows(
 fn test_names(files: &BTreeMap<String, String>) -> BTreeMap<String, usize> {
     let mut names: BTreeMap<String, usize> = BTreeMap::new();
     for text in files.values() {
+        let helpers = fn_assertions(text);
         for test in tests_in(text).unwrap_or_default() {
-            let count = assertions(&text[test.body.0..test.body.1]);
+            let count = assertions_through(&text[test.body.0..test.body.1], &helpers);
             let name = last_segment(&test.inner).to_owned();
             let most = names.entry(name).or_default();
             *most = (*most).max(count);
@@ -560,6 +561,52 @@ fn assertions(body: &str) -> usize {
         .iter()
         .map(|mac| body.matches(mac).count())
         .sum()
+}
+
+/// Every fn in `text` by name, with the assertion macros its own body invokes.
+fn fn_assertions(text: &str) -> BTreeMap<String, usize> {
+    let mut found = BTreeMap::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("fn ") {
+        let after = &rest[at + 3..];
+        let name: String = after
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        let Some(open) = after.find('{') else { break };
+        let mut depth = 0usize;
+        let mut end = after.len();
+        for (offset, c) in after[open..].char_indices() {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + offset + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !name.is_empty() {
+            found.insert(name, assertions(&after[open..end]));
+        }
+        rest = &after[open.min(after.len())..];
+        rest = rest.get(1..).unwrap_or("");
+    }
+    found
+}
+
+/// A body's assertions, counting once each same-file fn it calls: a rewrite
+/// that moved its assertions into a shared helper asserts no less.
+fn assertions_through(body: &str, helpers: &BTreeMap<String, usize>) -> usize {
+    let called: BTreeSet<&str> = helpers
+        .keys()
+        .map(String::as_str)
+        .filter(|name| body.contains(&format!("{name}(")))
+        .collect();
+    assertions(body) + called.iter().map(|name| helpers[*name]).sum::<usize>()
 }
 
 /// A MOVE WHOSE BODY WAS REWRITTEN IS NOT A REMOVAL (CLOUD-2904): a base test
@@ -2513,6 +2560,11 @@ mod tests {
         assert!(
             judged(rewritten).is_empty(),
             "a rewritten move is not a removal"
+        );
+        let helper = "mod cases {\n    fn checks(x: u8) {\n        assert_eq!(x, 1);\n        assert!(ok());\n    }\n    #[test]\n    fn gone() {\n        checks(in_process());\n    }\n}\n";
+        assert!(
+            judged(helper).is_empty(),
+            "assertions moved into a same-file helper are still asserted"
         );
         assert_eq!(judged(thinner), vec![(String::from("gone"), 2)]);
     }
