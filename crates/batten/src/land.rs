@@ -3596,9 +3596,16 @@ fn read_until_stopped(
 ) -> Option<crate::rest::Answer> {
     let (send, answer) = std::sync::mpsc::channel();
     let (trunk, etag) = (trunk.clone(), etag.map(str::to_owned));
+    // THE CALLER'S FORGE SCOPE GOES WITH THE READ (CLOUD-3126): a thread sees
+    // no scope it was not handed, so a lap run in process under a fixture sent
+    // its trunk read to the network. `None` in production, as `in_scope` says.
+    let scope = crate::rest::scope();
     std::thread::Builder::new()
         .name("trunk-read".to_owned())
-        .spawn(move || drop(send.send(read(&trunk, etag.as_deref()))))
+        .spawn(move || {
+            let answer = crate::rest::in_scope(scope, || read(&trunk, etag.as_deref()));
+            drop(send.send(answer));
+        })
         .ok()?;
     // THE ANSWER WAKES THE WAIT (CLOUD-3126). This slept a 100 ms slice and
     // only then looked for the answer, so a trunk read that answered in a
