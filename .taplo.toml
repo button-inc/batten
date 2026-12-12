@@ -1,6 +1,9 @@
 # TOML formatting decisions. Without this file every one of these is taplo's
 # default by accident rather than by choice, and the first person to disagree
 # has nothing to point at.
+# The vendored regorus is upstream's bytes (CLOUD-2904); hk.pkl's `vendored`.
+exclude = ["vendor/**"]
+
 [formatting]
 # Keys stay in the order they were written: mise.toml groups tools and tasks by
 # meaning, and alphabetising would scatter each group's comments away from what

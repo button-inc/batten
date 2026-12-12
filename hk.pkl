@@ -466,7 +466,7 @@ local gate = new Mapping<String, Step> {
   // itself, `slow`, which `ci:checks` (`hk check --all`) runs in `verify`'s
   // second tier, so it still runs before anything lands.
   ["taplo"] = (Builtins.taplo) {
-    exclude = schema_bound_toml + vendored
+    exclude = schema_bound_toml
     check = "batten step run taplo -- {{files}}"
     check_diff = null
     check_list_files = null
@@ -485,7 +485,7 @@ local gate = new Mapping<String, Step> {
   // format-checked in `slow`, which `verify` reaches before anything lands.
   ["taplo-format"] = (Builtins.taplo_format) {
     depends = List("taplo")
-    exclude = schema_bound_toml + vendored
+    exclude = schema_bound_toml
     check = "batten step run taplo-format -- {{files}}"
     check_diff = null
     check_list_files = null
