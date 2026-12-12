@@ -2607,52 +2607,32 @@ fn case_f2(case: &Case) -> Outcome {
 fn case_f4(case: &Case) -> Outcome {
     // A1 AND B2 AS THEY RUN THEMSELVES, wired, over the seeded store, so
     // `compiles` and `pushed` are measured rather than missing.
-    // A1, B2 AND THE PULLED PAIR ARE INDEPENDENT FIXTURES, each its own
-    // directories and processes, so they run at once (CLOUD-2904): the case's wall time is
-    // its slowest scenario's, and every assertion below is unchanged.
-    let (mut outcome, changed, fresh, branched) = std::thread::scope(|scope| {
-        let a1 = scope.spawn(|| wired_again("f4-a1", |dir, _| seed_store(dir), |_| {}));
-        let b2 = scope.spawn(|| {
-            wired_again(
-                "f4-b2",
-                |dir, _| seed_store(dir),
-                |dir| commit_file(dir, "a.txt", "an edit\n"),
-            )
-        });
-        // FRESH AND BRANCHED SHARE THE CASE'S SCRATCH NAMES (its state
-        // repository), so they run in turn, on one thread.
-        let pulled = scope.spawn(|| {
-            (
-                scenario_a2_over(case, &[], ("", &[]), |_, _| {}, seed_both),
-                off_target_over(case, true, ("", &[]), seed_both),
-            )
-        });
-        let (fresh, branched) = pulled.join().expect("f4's fresh and branched scenarios");
-        (
-            a1.join().expect("f4's A1 scenario"),
-            b2.join().expect("f4's B2 scenario"),
-            fresh,
-            branched,
-        )
-    });
+    let mut outcome = wired_again("f4-a1", |dir, _| seed_store(dir), |_| {});
     if !states_hold(&outcome, &["A1"]) {
         outcome.broken.insert(String::from("behaviour"));
         outcome
             .counters
             .insert(String::from("a1"), format!("{:?}", outcome.counters));
     }
+    let changed = wired_again(
+        "f4-b2",
+        |dir, _| seed_store(dir),
+        |dir| commit_file(dir, "a.txt", "an edit\n"),
+    );
     if !states_hold(&changed, &["B2"]) {
         outcome.broken.insert(String::from("behaviour"));
         outcome
             .counters
             .insert(String::from("b2"), format!("{:?}", changed.counters));
     }
+    let fresh = scenario_a2_over(case, &[], ("", &[]), |_, _| {}, seed_both);
     if !states_hold(&fresh, &["A1", "A2"]) {
         outcome.broken.insert(String::from("behaviour"));
         outcome
             .counters
             .insert(String::from("fresh"), format!("{:?}", fresh.counters));
     }
+    let branched = off_target_over(case, true, ("", &[]), seed_both);
     if !states_hold(&branched, &["E2"]) || !branched.broken.is_empty() {
         outcome.broken.insert(String::from("behaviour"));
         outcome.counters.insert(
