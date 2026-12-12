@@ -441,7 +441,14 @@ pub fn refresh(root: &Path) -> PinnedFacts {
         // failure to answer. The caller still gets the resolved set, and the next
         // session resolves again — which is the same could-not-look the reader
         // already handles.
-        let _recorded = record(root, &configs(root), programs);
+        let recorded = record(root, &configs(root), programs);
+        // A RECORD THAT CANNOT BE REWRITTEN IS REMOVED, never left stale: it
+        // already answers nothing, and a stale one reads as a lapse to repair
+        // on every later spawn (CLOUD-2904, once `resolve` read the install
+        // store and stopped failing where nothing could key a record).
+        if !recorded && let Some(path) = record_path(root) {
+            let _removed = std::fs::remove_file(path);
+        }
     }
     resolved
 }
@@ -655,14 +662,70 @@ fn mediator(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     spawned.status.success().then_some(spawned.stdout)
 }
 
-/// The composed environment, as the mediator reports it.
-fn composed_path(root: &Path) -> Option<String> {
-    let parsed: serde_json::Value =
-        serde_json::from_slice(&mediator(root, &["env", "--json"])?).ok()?;
-    parsed
-        .get("PATH")
-        .and_then(serde_json::Value::as_str)
-        .map(ToOwned::to_owned)
+/// Whether this process stands OUTSIDE the toolchain the checkout at `root`
+/// pins: its `rust-toolchain.toml` names a channel, and `RUSTUP_TOOLCHAIN`
+/// here is unset or names another (CLOUD-2904).
+///
+/// THE TOOLCHAIN A STEP RUNS MUST NOT DEPEND ON HOW BATTEN WAS LAUNCHED. A pin
+/// can select a program rather than place it: the Rust toolchain is chosen by
+/// `RUSTUP_TOOLCHAIN` through rustup's proxy, which the ambient `PATH` already
+/// carries, so a `batten` started outside the pin found `cargo` and `rustc`
+/// there and ran rustup's default instead of the pinned release. The key's
+/// `rustc -vV` probe and the compile then agreed with each other and not with
+/// the pin, and a lap answered `lint:clippy:base` from a red compiled under
+/// that default.
+///
+/// READ, NEVER ASKED: the pin file is read a line at a time. Asking the
+/// mediator for its whole composed environment stat'ed 14,055 files of its
+/// installs per process, and batten work is never routed through it; a
+/// pinned variable other than the toolchain is no longer compared.
+///
+/// Asked once per root per process. No pin answers `false`: could-not-look
+/// never reroutes a spawn.
+#[must_use]
+pub fn outside(root: &Path) -> bool {
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, bool>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if let Some(known) = SEEN.lock().ok().and_then(|seen| seen.get(root).copied()) {
+        return known;
+    }
+    let answer = outside_of(
+        toolchain_pin(root).as_deref(),
+        std::env::var("RUSTUP_TOOLCHAIN").ok().as_deref(),
+    );
+    if let Ok(mut seen) = SEEN.lock() {
+        seen.insert(root.to_path_buf(), answer);
+    }
+    answer
+}
+
+/// Whether a process whose `RUSTUP_TOOLCHAIN` is `here` stands outside the
+/// pinned channel `pinned`. Pure, so the decision is a case of its own.
+fn outside_of(pinned: Option<&str>, here: Option<&str>) -> bool {
+    pinned.is_some_and(|pinned| here != Some(pinned))
+}
+
+/// The channel the checkout at `root` pins, from its `rust-toolchain.toml`.
+fn toolchain_pin(root: &Path) -> Option<String> {
+    crate::step::toolchain_channel(&root.join("rust-toolchain.toml"))
+}
+
+/// A runner and the arguments that precede the program's own.
+pub type Route = (&'static str, Vec<String>);
+
+/// The argv that runs `program` under the pinned toolchain from outside it:
+/// rustup's own `run <channel>` (CLOUD-2904), never the pin's runner. `None`
+/// for a program the toolchain does not select, or where no channel is pinned.
+#[must_use]
+pub fn routed(root: &Path, program: &str) -> Option<Route> {
+    if !crate::step::TOOLCHAIN_PROGRAMS.contains(&program) {
+        return None;
+    }
+    let channel = toolchain_pin(root)?;
+    Some((
+        "rustup",
+        vec!["run".to_owned(), channel, program.to_owned()],
+    ))
 }
 
 /// The programs the pin provides, as a mediated call reads them (CLOUD-2633):
@@ -674,67 +737,6 @@ fn composed_path(root: &Path) -> Option<String> {
 /// bare `jq` ran 1.7 against the pin's 1.8.2. A program the mediator installed
 /// is one it provides, whatever the record says; `cached` keeps its own
 /// meaning, minted or not, for `doctor`.
-/// Whether this process stands OUTSIDE the environment the pin composes at
-/// `root`: some variable the pin sets, `PATH` aside, is absent here or holds
-/// another value (CLOUD-2904).
-///
-/// THE TOOLCHAIN A STEP RUNS MUST NOT DEPEND ON HOW BATTEN WAS LAUNCHED. A pin
-/// can select a program rather than place it: the Rust toolchain is chosen by
-/// `RUSTUP_TOOLCHAIN` through rustup's proxy, which the ambient `PATH` already
-/// carries, so a `batten` started outside the pin found `cargo` and `rustc`
-/// there and ran rustup's default instead of the pinned release. The key's
-/// `rustc -vV` probe and the compile then agreed with each other and not with
-/// the pin, and a lap answered `lint:clippy:base` from a red compiled under
-/// that default. `PATH` is left out because an activated shell orders it
-/// differently from `mise env` while resolving the same programs; a pinned
-/// program the ambient `PATH` lacks is already mediated by the ladder's own
-/// rung.
-///
-/// Asked once per root per process. A pin that cannot be asked answers `false`:
-/// could-not-look never reroutes a spawn.
-#[must_use]
-pub fn outside(root: &Path) -> bool {
-    static SEEN: std::sync::Mutex<std::collections::BTreeMap<PathBuf, bool>> =
-        std::sync::Mutex::new(std::collections::BTreeMap::new());
-    if let Some(known) = SEEN.lock().ok().and_then(|seen| seen.get(root).copied()) {
-        return known;
-    }
-    let answer = composed_env(root).is_some_and(|composed| differs_from_here(&composed));
-    if let Ok(mut seen) = SEEN.lock() {
-        seen.insert(root.to_path_buf(), answer);
-    }
-    answer
-}
-
-/// Whether any variable in `composed`, `PATH` aside, is unset or different in
-/// this process.
-fn differs_from_here(composed: &std::collections::BTreeMap<String, String>) -> bool {
-    composed
-        .iter()
-        .filter(|(name, _)| name.as_str() != "PATH")
-        .any(|(name, value)| std::env::var_os(name).as_deref() != Some(std::ffi::OsStr::new(value)))
-}
-
-/// The environment the pin composes at `root`, as `mise env --json` prints
-/// it; `None` where it cannot be asked or will not parse.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: this asks the pin itself, so it cannot go through the spawn ladder that consults this answer"
-)]
-fn composed_env(root: &Path) -> Option<std::collections::BTreeMap<String, String>> {
-    let output = std::process::Command::new(MEDIATOR)
-        .args(["env", "--json"])
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .streamed_output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&output.stdout).ok()
-}
-
 #[must_use]
 pub fn provided(root: &Path) -> PinnedFacts {
     match cached(root) {
@@ -796,67 +798,18 @@ fn install_dirs(installs: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// The directories the mediator installs its tools' programs into, one per
-/// line of its `bin-paths` answer; empty when it cannot say.
-fn bin_paths(root: &Path) -> Vec<PathBuf> {
-    mediator(root, &["bin-paths"]).map_or_default(|out| listed_dirs(&out))
-}
-
-/// One directory per non-empty line. Pure, for [`added_directories`]'s reason.
-fn listed_dirs(out: &[u8]) -> Vec<PathBuf> {
-    String::from_utf8_lossy(out)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
-        .collect()
-}
-
 /// Resolve the set by asking the mediator.
-fn resolve(root: &Path) -> PinnedFacts {
-    let Some(composed) = composed_path(root) else {
-        return Look::CouldNotLook;
-    };
-    let ambient = std::env::var("PATH").unwrap_or_default();
-    let added = added_directories(&composed, &ambient);
-    // NOTHING ADDED IS COULD-NOT-LOOK, NOT AN EMPTY ANSWER. The honest reading
-    // of an identical composed and ambient PATH is that this process is already
-    // running under the pin, so the difference cannot see what the pin supplies
-    // — which is a failure to look, and reporting it as "the pin provides
-    // nothing" would silently disarm every predicate built on this fact.
-    if added.is_empty() {
-        return Look::CouldNotLook;
-    }
-    // PLUS EVERY DIRECTORY THE PIN INSTALLS A TOOL INTO, AMBIENT OR NOT
-    // (CLOUD-2904). The difference alone missed every program a pin selects
-    // rather than places: the Rust toolchain's bin directory is the rustup
-    // proxy directory the ambient `PATH` already carries, and the pin chooses
-    // the toolchain through the environment, so `cargo` dropped out and a
-    // cargo-only shape row stood in for this preset. The difference still
-    // decides could-not-look above, and still catches what the pin puts on
-    // `PATH` without installing (the submodule runner in the header).
-    let mut dirs = added;
-    dirs.extend(bin_paths(root));
-    let programs = programs_in(&dirs);
+/// Resolve the set by READING the install store, never by asking the
+/// mediator (CLOUD-2904): batten work is never routed through the pin's
+/// runner. Asking it (`env --json`, `bin-paths`) stat'ed 14,055 files of its
+/// installs per process. An empty store is could-not-look, as before.
+fn resolve(_root: &Path) -> PinnedFacts {
+    let programs = installed_programs(&installs_dir());
     if programs.is_empty() {
         Look::CouldNotLook
     } else {
         Look::Is(programs)
     }
-}
-
-/// The directories the composed `PATH` has and the ambient one does not.
-///
-/// Pure, and separated from the spawn for that reason: the interesting decision
-/// here is the difference, and a test that had to install a toolchain to reach
-/// it would be asserting its own premise (`rules/rust.md`).
-fn added_directories(composed: &str, ambient: &str) -> Vec<PathBuf> {
-    let already: BTreeSet<&str> = ambient.split(':').filter(|dir| !dir.is_empty()).collect();
-    composed
-        .split(':')
-        .filter(|dir| !dir.is_empty() && !already.contains(dir))
-        .map(PathBuf::from)
-        .collect()
 }
 
 /// The executable regular files in `dirs`, by name.
@@ -1257,62 +1210,67 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// THE TOOLCHAIN DEFECT, KEPT COVERED (CLOUD-2904): a process whose
+    /// `RUSTUP_TOOLCHAIN` is unset or names another release stands outside a
+    /// pinned channel, so its `cargo` runs under the pin, never rustup's
+    /// default; a matching one, or no pin, stands inside.
+    ///
+    /// Fails by: an unset variable read as inside (rustup's default compiles
+    /// the step), a match read as outside (every spawn rerouted), or a tree
+    /// with no pin rerouted at all.
     #[test]
-    fn the_difference_is_what_the_pin_adds() {
-        let added = added_directories("/pin/bin:/usr/bin:/tests/bats/bin", "/usr/bin");
+    fn a_process_outside_the_pinned_channel_is_outside() {
         assert_eq!(
-            added,
-            vec![PathBuf::from("/pin/bin"), PathBuf::from("/tests/bats/bin")]
+            [
+                outside_of(Some("1.100.1"), None),
+                outside_of(Some("1.100.1"), Some("stable")),
+                outside_of(Some("1.100.1"), Some("1.100.1")),
+                outside_of(None, None),
+            ],
+            [true, true, false, false]
         );
     }
 
-    #[test]
-    fn an_ambient_directory_is_never_added() {
-        // `cargo`'s directory is on both here, so the difference alone never
-        // carries it: [`bin_paths`] is what does (CLOUD-2904).
-        assert!(added_directories("/root/.cargo/bin", "/root/.cargo/bin:/usr/bin").is_empty());
-    }
-
-    /// The pin's install directories reach the set even where ambient: the
-    /// Rust toolchain's is the rustup proxy directory both `PATH`s carry.
+    /// A toolchain program runs under the pinned channel by rustup's own
+    /// `run`, read from the checkout's pin and never asked of the runner
+    /// (CLOUD-2904); any other program, or a tree with no pin, has no route.
     ///
-    /// Fails by: an ambient install directory dropped from the set (the
-    /// cargo-only row standing in for the preset again), or a blank line read
-    /// as a directory.
+    /// Fails by: the route naming the pin's runner, another channel than the
+    /// pin's, or rerouting a program the toolchain does not select.
     #[test]
-    fn an_install_directory_counts_though_ambient() {
-        let dirs = listed_dirs(b"/root/.cargo/bin\n\n  /pin/tool/bin  \n");
+    fn a_toolchain_program_is_routed_by_rustup_to_the_pinned_channel() {
+        let root = std::env::temp_dir().join(format!("pinned-routed-{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("root");
+        assert_eq!(routed(&root, "cargo"), None, "no pin, no route");
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"9.9.9\"\n",
+        )
+        .expect("pin");
+        let words =
+            |program: &str| routed(&root, program).map(|(runner, argv)| (runner.to_owned(), argv));
         assert_eq!(
-            dirs,
-            vec![
-                PathBuf::from("/root/.cargo/bin"),
-                PathBuf::from("/pin/tool/bin")
+            [words("cargo"), words("rustc"), words("sh")],
+            [
+                Some((
+                    String::from("rustup"),
+                    vec![
+                        String::from("run"),
+                        String::from("9.9.9"),
+                        String::from("cargo")
+                    ]
+                )),
+                Some((
+                    String::from("rustup"),
+                    vec![
+                        String::from("run"),
+                        String::from("9.9.9"),
+                        String::from("rustc")
+                    ]
+                )),
+                None,
             ]
         );
-        let root = std::env::temp_dir().join(format!("pinned-install-{}", std::process::id()));
-        let bin = root.join("bin");
-        std::fs::create_dir_all(&bin).expect("bin");
-        let cargo = bin.join("cargo");
-        std::fs::write(&cargo, "").expect("cargo");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        }
-        let mut dirs = added_directories("/pin/bin", "/pin/bin");
-        dirs.extend(listed_dirs(bin.to_string_lossy().as_bytes()));
-        assert!(programs_in(&dirs).contains("cargo"));
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn an_empty_component_is_not_a_directory() {
-        // A trailing or doubled `:` is a real spelling of PATH and means "this
-        // directory", which is not something the pin added.
-        assert!(added_directories(":", "").is_empty());
-        assert_eq!(
-            added_directories("/pin/bin::", ""),
-            vec![PathBuf::from("/pin/bin")]
-        );
     }
 }

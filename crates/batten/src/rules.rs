@@ -8645,9 +8645,12 @@ struct Toolchain {
     cached: fn(&Path) -> crate::pinned::PinnedFacts,
     repaired: fn(&Path) -> crate::pinned::PinnedFacts,
     re_resolved: fn(&Path) -> crate::pinned::PinnedFacts,
-    /// Whether this process stands outside the pin's environment
+    /// Whether this process stands outside the pinned toolchain
     /// ([`crate::pinned::outside`]).
     outside: fn(&Path) -> bool,
+    /// The argv that runs a program under the pinned toolchain from outside
+    /// it ([`crate::pinned::routed`]).
+    routed: fn(&Path, &str) -> Option<crate::pinned::Route>,
 }
 
 /// The pin [`spawn_resolving`] asks outside a case.
@@ -8656,6 +8659,7 @@ const TOOLCHAIN: Toolchain = Toolchain {
     repaired: crate::pinned::repaired,
     re_resolved: crate::pinned::re_resolved,
     outside: crate::pinned::outside,
+    routed: crate::pinned::routed,
 };
 
 /// [`spawn_resolving`] over the pin `toolchain` answers.
@@ -8725,18 +8729,17 @@ fn spawn_resolving_pinned<T>(
         .then(std::env::current_exe)
         .and_then(Result::ok);
     let mut spawn = spawn;
-    // OUTSIDE THE PIN, A PINNED PROGRAM RUNS THROUGH IT (CLOUD-2904), even
-    // where the ambient `PATH` finds it: a pin that selects a program (rustup's
-    // proxy, chosen by `RUSTUP_TOOLCHAIN`) is found bare and runs another
-    // release. The mediator itself is never wrapped in itself.
+    // OUTSIDE THE PINNED TOOLCHAIN, A TOOLCHAIN PROGRAM RUNS UNDER IT
+    // (CLOUD-2904), even where the ambient `PATH` finds it: rustup's proxy,
+    // chosen by `RUSTUP_TOOLCHAIN`, is found bare and runs another release.
+    // Through rustup's own `run`, never the pin's runner: batten work is never
+    // routed through it.
     if let Some(root) = root
-        && program != crate::pinned::MEDIATOR
-        && matches!(&pinned, crate::facts::Look::Is(programs) if programs.contains(program))
         && (toolchain.outside)(root)
+        && let Some((runner, prefix)) = (toolchain.routed)(root, program)
     {
-        let (mediator, prefix) = crate::pinned::mediated(program);
         let prefix: Vec<&str> = prefix.iter().map(String::as_str).collect();
-        if let Ok(ok) = spawn(mediator, &prefix) {
+        if let Ok(ok) = spawn(runner, &prefix) {
             return Ok(ok);
         }
     }
@@ -14716,6 +14719,23 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         true
     }
 
+    /// A pinned toolchain that selects every program, by rustup's `run`.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "stands in for `Toolchain::routed`, whose fn-pointer type is an Option"
+    )]
+    fn routes_by_rustup(_: &Path, program: &str) -> Option<crate::pinned::Route> {
+        Some((
+            "rustup",
+            vec!["run".to_owned(), "9.9.9".to_owned(), program.to_owned()],
+        ))
+    }
+
+    /// No pinned toolchain selects the program.
+    fn routes_none(_: &Path, _: &str) -> Option<crate::pinned::Route> {
+        None
+    }
+
     /// The pin's answer naming `sh`, which every `PATH` here resolves.
     fn pins_sh(_: &Path) -> crate::pinned::PinnedFacts {
         crate::facts::Look::Is(std::iter::once(String::from("sh")).collect())
@@ -14732,13 +14752,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         attempts.first().cloned().unwrap_or_default()
     }
 
-    /// OUTSIDE THE PIN, A PINNED PROGRAM THE AMBIENT `PATH` FINDS STILL RUNS
-    /// THROUGH THE PIN (CLOUD-2904): rustup's proxy is on every `PATH`, so a
-    /// `batten` started outside the pin ran `cargo` and `rustc` bare and got
-    /// rustup's default release, and a step's key and compile both followed it.
+    /// OUTSIDE THE PINNED TOOLCHAIN, A TOOLCHAIN PROGRAM THE AMBIENT `PATH`
+    /// FINDS STILL RUNS UNDER IT (CLOUD-2904): rustup's proxy is on every
+    /// `PATH`, so a `batten` started outside the pin ran `cargo` and `rustc`
+    /// bare and got rustup's default release, and a step's key and compile both
+    /// followed it. Reached through rustup's own `run`, never the pin's runner.
     ///
-    /// Fails by: the outside rung dropped (the bare `sh` is tried first), or
-    /// firing inside the pin (the mediator is tried first there).
+    /// Fails by: the outside rung dropped (the bare `sh` is tried first), the
+    /// route taken through the pin's runner, or firing inside the pin.
     #[test]
     fn a_pinned_program_found_bare_runs_through_the_pin_only_from_outside_it() {
         let outside_pin = Toolchain {
@@ -14746,11 +14767,12 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             repaired: pins_sh,
             re_resolved: pins_sh,
             outside,
+            routed: routes_by_rustup,
         };
         assert_eq!(
             first_attempt_for_sh(&outside_pin),
-            crate::pinned::MEDIATOR,
-            "outside the pin, the found program is reached through it"
+            "rustup",
+            "outside the pin, the found program runs under the pinned toolchain"
         );
         let inside_pin = Toolchain {
             outside: inside,
@@ -14778,6 +14800,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             repaired: refuses,
             re_resolved: refuses,
             outside,
+            routed: routes_none,
         };
         let root = crate::fixture_root::fixture_root("a_program_named_by_its_path_asks_no_pin");
         for found in [true, false] {
@@ -14826,6 +14849,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             repaired: pins_it,
             re_resolved: unread,
             outside: inside,
+            routed: routes_none,
         });
         assert!(ran, "{attempts:?}");
         assert_eq!(attempts, [crate::pinned::MEDIATOR], "{attempts:?}");
@@ -14843,6 +14867,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             repaired: unread,
             re_resolved: pins_it,
             outside: inside,
+            routed: routes_none,
         });
         assert!(ran, "{attempts:?}");
         assert_eq!(
@@ -14866,6 +14891,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             repaired: unread,
             re_resolved: unread,
             outside: inside,
+            routed: routes_none,
         });
         assert!(!ran, "{attempts:?}");
         assert!(

@@ -1997,7 +1997,7 @@ struct ToolchainLine {
 }
 
 /// The programs a toolchain line may name: the rustup toolchain's own.
-const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
+pub(crate) const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
 
 /// The durable answer of a `rustc …` or `cargo …` tool line at `root`, keyed
 /// without a spawn (CLOUD-2904, promise 3): the toolchain pin by content,
@@ -2065,7 +2065,7 @@ fn toolchain_line_in(root: &Path, tool: &[String], rustup: &Path) -> Option<Tool
 /// The channel the `rust-toolchain.toml` at `pin` names: `[toolchain]
 /// channel`, read a line at a time and stopped at it, never the whole file
 /// (`rules/rust.md` "Governing principles").
-fn toolchain_channel(pin: &Path) -> Option<String> {
+pub(crate) fn toolchain_channel(pin: &Path) -> Option<String> {
     use std::io::BufRead as _;
     let file = std::io::BufReader::new(std::fs::File::open(pin).ok()?);
     let mut in_toolchain = false;
