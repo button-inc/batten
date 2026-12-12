@@ -112,7 +112,7 @@ acquisition in `Facts`; `program_reach` recomputed five times per call; 627
 whole-file reads in 103 files, with CLOUD-1525's `disallowed-methods` ban never
 landed; `async fn` in 5 files. **The gate is five `batten.toml` ratchet rows**
 against `origin/main`, judged at the call and in `enforce-tree`: `source read
-ahead` (every `read_to_string(` spelling, `fsio` included), `path read ahead`
+ahead` (`read_to_string(`, `read_to_end(`, `.lines().collect`, `fsio` included), `path read ahead`
 (`fs::read(` and `fsio::read(`), `fact read loose` (`in Fact::ALL`), `spawn
 add ahead` (`thread::spawn(`, `thread::scope(`) and `input bind ahead`
 (`thread_local!`: a thread-scoped seam is ambient state, and wrong once an async
