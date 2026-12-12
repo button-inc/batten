@@ -8105,9 +8105,14 @@ mod tests {
     /// A SUITE RUN INHERITS NO `NEXTEST_*` OR `MUTANT_*` (U1), though its env
     /// names no profile: the schema names its profile by argument.
     ///
+    /// NOR THE SUPERVISOR'S COUNTERS (#1276, 10–11 Dec): a lap's stage that
+    /// seeds inline counts its own cases alone, because the seed's suite never
+    /// inherits `BATTEN_TASK_PID` or `BATTEN_STEP` to write the stage's row.
+    ///
     /// Fails by: `mutant:rust`'s `NEXTEST_PROFILE` or `NEXTEST_RETRIES` left on
-    /// a reach or judge run, a `MUTANT_*` reaching the cases, one the env sets
-    /// itself removed, or an unrelated variable removed.
+    /// a reach or judge run, a `MUTANT_*` reaching the cases, a counter
+    /// variable reaching them, one the env sets itself removed, or an
+    /// unrelated variable removed.
     #[test]
     fn a_suite_run_inherits_no_nextest_or_mutant_variable() {
         let inherited = [
@@ -8118,6 +8123,8 @@ mod tests {
             "BATTEN_MUTANT_RECORD",
             "TMPDIR",
             schema::ACTIVE,
+            crate::step::TASK_PID,
+            crate::lap_counts::STEP,
         ]
         .map(String::from);
         assert_eq!(
@@ -8126,7 +8133,9 @@ mod tests {
                 "NEXTEST_PROFILE",
                 "NEXTEST_RETRIES",
                 "MUTANT_JOB_DISK_MB",
-                schema::ACTIVE
+                schema::ACTIVE,
+                crate::step::TASK_PID,
+                crate::lap_counts::STEP,
             ]
         );
         let env = [
@@ -8135,7 +8144,12 @@ mod tests {
         ];
         assert_eq!(
             suite_scrubbed(inherited, &env),
-            ["NEXTEST_PROFILE", "MUTANT_JOB_DISK_MB"]
+            [
+                "NEXTEST_PROFILE",
+                "MUTANT_JOB_DISK_MB",
+                crate::step::TASK_PID,
+                crate::lap_counts::STEP,
+            ]
         );
     }
 
