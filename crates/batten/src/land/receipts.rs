@@ -3503,6 +3503,34 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A PULLED STATEMENT FOR THIS HEAD IS FILED WHERE THE PUBLISHED ARM READS,
+    /// and one for another head is filed nowhere (N1; moved from
+    /// `lap_scenarios` by CLOUD-2904). Fails by: the head comparison dropped,
+    /// so a second container answers from another commit's receipt, or the
+    /// statement filed outside the published store, so it answers nothing.
+    #[test]
+    fn a_pulled_statement_lands_in_the_published_store_only_for_this_head() {
+        let stores = super::Stores {
+            receipts: std::path::PathBuf::from("/s/receipts"),
+            compat: std::path::PathBuf::from("/g/compat"),
+            steps: std::path::PathBuf::from("/g/units.redb"),
+            mutate: std::path::PathBuf::from("/s/mutate"),
+        };
+        assert_eq!(
+            super::destination("statement/fp.head1.json", &stores, "head1"),
+            Some(
+                std::path::PathBuf::from("/s/receipts")
+                    .join(crate::receipt::PUBLISHED_DIR)
+                    .join("fp.json")
+            )
+        );
+        assert_eq!(
+            super::destination("statement/fp.head2.json", &stores, "head1"),
+            None,
+            "another head's receipt is not filed"
+        );
+    }
+
     /// A SPENT OVERRIDE CARRIES ITS WHOLE CHAIN, an unspent link included, and
     /// an issued record nothing spent names stays home.
     ///
