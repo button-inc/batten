@@ -20700,7 +20700,14 @@ tools = [
 [[step]]
 id = "enforce-tree"
 group = "batten-check"
-depends_on = ["tree-clean"]
+# AFTER THE RECORDS ITS RULES READ (CLOUD-2907 H8): on `tree-clean` alone it
+# could judge a record the lap had not yet re-derived.
+depends_on = [
+  "tree-clean",
+  "record-verdicts",
+  "signing-posture-record",
+  "evaluator-io-record",
+]
 run = ["batten", "enforce", "--half", "tree", "--keyed-base", "origin/main"]
 # KEEPS `.` (CLOUD-2784): every tree rule globs the whole tracked tree.
 inputs = ["."]
@@ -23298,13 +23305,10 @@ run = [
 ]
 
 # `commit-lint`'s third check, which its task ran beside the two range rows.
-[[step]]
-id = "signing-posture-derive"
-group = "commit-lint"
-depends_on = ["tree-clean"]
-run = ["batten", "record", "derive", "signing-posture"]
+# ITS RECORD IS `signing-posture-record`'s (CLOUD-2907 H8): a second row,
+# `signing-posture-derive`, ran the same argv again in this group.
 [[step]]
 id = "signing-posture-check"
 group = "commit-lint"
-depends_on = ["tree-clean", "signing-posture-derive"]
+depends_on = ["tree-clean", "signing-posture-record"]
 run = ["batten", "check", "--rule", "commit grade unsafe"]

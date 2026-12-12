@@ -569,6 +569,22 @@
             "null"
           ]
         },
+        "dispatch-archive": {
+          "additionalProperties": false,
+          "description": "Fact::DispatchArchive (CLOUD-3140). On an `archive_session` call: `admitted`, whether the named session has an exit-0 goal-Check receipt (`batten session verify`) at the current remote-tracking tip of the branch it was dispatched on. False when no goal, branch, tip or receipt is recorded. NULL on every other call.",
+          "properties": {
+            "admitted": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "admitted"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "dispatch-brief": {
           "additionalProperties": false,
           "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing`, `unrunnable` and `ungated` section ids; `ungated` names a Check whose fenced commands omit the consumer's `[receipt] dispatch_check` (CLOUD-3129). Ids only, never a byte of the message. NULL on every call that is not such a method.",

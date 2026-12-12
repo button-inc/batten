@@ -1605,6 +1605,7 @@
             "claude-code-plan",
             "claude-code-dispatch",
             "claude-code-dispatch-ready",
+            "claude-code-dispatch-archive",
             "claude-code-state"
           ]
         },
