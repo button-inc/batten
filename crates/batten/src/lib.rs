@@ -23623,10 +23623,36 @@ fn red_head_for(
 fn land_live_for(policy: &hook::Policy, envelope: &hook::Envelope) -> Option<String> {
     // NO MODULE ON THIS CALL, NO READ: the common call opens no repository for
     // it, as `red_head_for` keeps the hook's hot path.
-    if envelope.event != crate::config_model::Event::PreTool || !policy.reads_pinned(envelope) {
+    if !policy.reads_pinned(envelope) {
         return None;
     }
     let ours = std::env::var(land::LAP_PID).ok();
+    land_live_in(envelope, hook_authority_root(), ours.as_deref())
+}
+
+/// The live-lap reading [`land_live_for`] makes, with what it reads from the
+/// process handed in: `judging` is the root an unplaced call is judged at, and
+/// `ours` the pid of the lap whose gate makes the call, if any. Returns the
+/// held checkout's root and the call's writes that land in it
+/// ([`lap_held_for`]), the two facts `lap-tree-held` reads, so a caller judges
+/// a call against a lap with no hook process (CLOUD-2904's trophy).
+#[must_use]
+pub fn land_live_at(
+    envelope: &hook::Envelope,
+    judging: &Path,
+    ours: Option<&str>,
+) -> (Option<String>, Option<Vec<serde_json::Value>>) {
+    let live = land_live_in(envelope, judging, ours);
+    let held = live
+        .as_deref()
+        .and_then(|root| lap_held_for(envelope, root));
+    (live, held)
+}
+
+fn land_live_in(envelope: &hook::Envelope, judging: &Path, ours: Option<&str>) -> Option<String> {
+    if envelope.event != crate::config_model::Event::PreTool {
+        return None;
+    }
     // THE CHECKOUTS THE CALL WRITES IN, NEVER THE SHELL'S CWD (CLOUD-2789): `git
     // -C <B> commit` or `make -C <B>` run from A writes B, so A's lap does not
     // hold it; `echo x > <A>/f` or a `Write` of `<A>/f` run from B writes A, so
@@ -23643,12 +23669,12 @@ fn land_live_for(policy: &hook::Policy, envelope: &hook::Envelope) -> Option<Str
     // root as before, so the board and pull-request holds still fire for it.
     let placed = hook::acting_dirs(envelope, &start);
     let judged = placed.is_some();
-    let dirs = placed.unwrap_or_else(|| vec![hook_authority_root().to_path_buf()]);
+    let dirs = placed.unwrap_or_else(|| vec![judging.to_path_buf()]);
     dirs.iter().find_map(|dir| {
         // A target not yet written: the nearest directory that exists.
         let dir = dir.ancestors().find(|ancestor| ancestor.is_dir())?;
         let git_dir = crate::git::store_git_dir(dir).ok()?;
-        live_lap_outside_its_gate(task::singleton_holder(&git_dir, LAND_TASK), ours.as_deref())?;
+        live_lap_outside_its_gate(task::singleton_holder(&git_dir, LAND_TASK), ours)?;
         // A LAP IN ITS OWN WORKTREE HOLDS THAT TREE ONLY (CLOUD-2971): the
         // checkout that started it shares the lock and keeps writing.
         git::worktree_root(dir)
