@@ -24,27 +24,27 @@ use batten::uses::{Origin, RootExports, UseEdge, resolve, root_exports, use_edge
 // ---------------------------------------------------------------------------
 
 /// One crate's module graph: each module and the modules it reaches.
-pub type ModuleGraph = BTreeMap<String, BTreeSet<String>>;
+pub(crate) type ModuleGraph = BTreeMap<String, BTreeSet<String>>;
 
 /// The bounds a crate's closure distribution is held to.
-pub struct Closure<'a> {
+pub(crate) struct Closure<'a> {
     /// A module reaching at most this many is plumbing.
-    pub plumbing_ceiling: usize,
+    pub(crate) plumbing_ceiling: usize,
     /// A module reaching at least this many is core.
-    pub core_floor: usize,
+    pub(crate) core_floor: usize,
     /// The plumbing modules recorded; one leaving the plumbing is the regression.
-    pub plumbing: &'a [&'a str],
+    pub(crate) plumbing: &'a [&'a str],
     /// The deepest closure of any module but the root.
-    pub deepest: usize,
+    pub(crate) deepest: usize,
     /// The root's closure.
-    pub root: usize,
+    pub(crate) root: usize,
     /// The modules recorded between plumbing and core.
-    pub middle: &'a [&'a str],
+    pub(crate) middle: &'a [&'a str],
 }
 
 /// The module graph of the source root `src`, as `module_graph::read` reads it.
 #[must_use]
-pub fn module_graph(src: &Path) -> ModuleGraph {
+pub(crate) fn module_graph(src: &Path) -> ModuleGraph {
     batten::module_graph::read(src)
         .expect("the library parses")
         .edges
@@ -52,7 +52,7 @@ pub fn module_graph(src: &Path) -> ModuleGraph {
 
 /// Transitive closure of one module, including itself.
 #[must_use]
-pub fn closure(graph: &ModuleGraph, start: &str) -> BTreeSet<String> {
+pub(crate) fn closure(graph: &ModuleGraph, start: &str) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut queue = vec![start.to_owned()];
     while let Some(module) = queue.pop() {
@@ -68,7 +68,7 @@ pub fn closure(graph: &ModuleGraph, start: &str) -> BTreeSet<String> {
 
 /// Every module's closure size, smallest first.
 #[must_use]
-pub fn distribution(graph: &ModuleGraph) -> Vec<(usize, String)> {
+pub(crate) fn distribution(graph: &ModuleGraph) -> Vec<(usize, String)> {
     let mut sizes: Vec<(usize, String)> = graph
         .keys()
         .map(|module| (closure(graph, module).len(), module.clone()))
@@ -80,7 +80,7 @@ pub fn distribution(graph: &ModuleGraph) -> Vec<(usize, String)> {
 /// The shortest path from `start` back to `start`, breadth first, or `None`
 /// when `start` is on no cycle.
 #[must_use]
-pub fn cycle_witness(graph: &ModuleGraph, start: &str) -> Option<Vec<String>> {
+pub(crate) fn cycle_witness(graph: &ModuleGraph, start: &str) -> Option<Vec<String>> {
     let mut parent: BTreeMap<String, String> = BTreeMap::new();
     let mut queue = std::collections::VecDeque::new();
     for next in graph.get(start).into_iter().flatten() {
@@ -123,7 +123,7 @@ pub fn cycle_witness(graph: &ModuleGraph, start: &str) -> Option<Vec<String>> {
 /// the ceiling (`left`). `elsewhere` says whether another crate carries a
 /// module this graph no longer has: one that moved down is not a departure.
 #[must_use]
-pub fn plumbing_departures(
+pub(crate) fn plumbing_departures(
     graph: &ModuleGraph,
     bounds: &Closure,
     elsewhere: &dyn Fn(&str) -> bool,
@@ -155,7 +155,7 @@ pub fn plumbing_departures(
 
 /// The deepest non-root module, when it reaches past the recorded worst.
 #[must_use]
-pub fn deepest_over(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
+pub(crate) fn deepest_over(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
     let sizes = distribution(graph);
     sizes
         .iter()
@@ -174,7 +174,7 @@ pub fn deepest_over(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
 
 /// The root, when it reaches past its recorded worst.
 #[must_use]
-pub fn root_over(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
+pub(crate) fn root_over(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
     distribution(graph)
         .iter()
         .find(|(_, module)| module.as_str() == batten::module_graph::LIB)
@@ -192,7 +192,7 @@ pub fn root_over(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
 /// A recorded middle module that climbed back to the core, or an unrecorded one
 /// arriving between plumbing and core.
 #[must_use]
-pub fn gap_findings(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
+pub(crate) fn gap_findings(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
     let sizes = distribution(graph);
     let middle: BTreeSet<&str> = bounds.middle.iter().copied().collect();
     let mut findings = Vec::new();
@@ -219,7 +219,7 @@ pub fn gap_findings(graph: &ModuleGraph, bounds: &Closure) -> Vec<String> {
 
 /// The distribution as report lines: not a gate, the split plan's numbers.
 #[must_use]
-pub fn distribution_lines(graph: &ModuleGraph) -> Vec<String> {
+pub(crate) fn distribution_lines(graph: &ModuleGraph) -> Vec<String> {
     let sizes = distribution(graph);
     let mut by_size: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
     for (size, module) in &sizes {
@@ -241,7 +241,7 @@ pub fn distribution_lines(graph: &ModuleGraph) -> Vec<String> {
 
 /// The crate root's export table, read from `src/lib.rs` under `krate`.
 #[must_use]
-pub fn root_table(krate: &Path) -> RootExports {
+pub(crate) fn root_table(krate: &Path) -> RootExports {
     let source = fs::read_to_string(krate.join("src/lib.rs")).expect("the crate root is readable");
     match root_exports(&source) {
         Look::Is(table) => table,
@@ -251,7 +251,7 @@ pub fn root_table(krate: &Path) -> RootExports {
 
 /// Every root name the crate root re-exports from one of `members`.
 #[must_use]
-pub fn workspace_shims(krate: &Path, members: &BTreeSet<String>) -> BTreeSet<String> {
+pub(crate) fn workspace_shims(krate: &Path, members: &BTreeSet<String>) -> BTreeSet<String> {
     let source = fs::read_to_string(krate.join("src/lib.rs")).expect("the crate root is readable");
     let Look::Is(edges) = use_edges(&source) else {
         panic!("the crate root must parse");
@@ -265,7 +265,7 @@ pub fn workspace_shims(krate: &Path, members: &BTreeSet<String>) -> BTreeSet<Str
 
 /// The workspace members beside `krate`, as crate names.
 #[must_use]
-pub fn workspace_members(krate: &Path) -> BTreeSet<String> {
+pub(crate) fn workspace_members(krate: &Path) -> BTreeSet<String> {
     fs::read_dir(krate.parent().expect("a member sits under `crates/`"))
         .expect("the workspace's crates directory")
         .flatten()
@@ -281,7 +281,7 @@ pub fn workspace_members(krate: &Path) -> BTreeSet<String> {
 
 /// Every top-level file's resolved edges under `krate/src`, keyed by file name.
 #[must_use]
-pub fn resolved_tree(krate: &Path) -> BTreeMap<String, Vec<UseEdge>> {
+pub(crate) fn resolved_tree(krate: &Path) -> BTreeMap<String, Vec<UseEdge>> {
     let root = root_table(krate);
     let mut out = BTreeMap::new();
     for entry in fs::read_dir(krate.join("src")).expect("the source directory is readable") {
@@ -308,7 +308,7 @@ pub fn resolved_tree(krate: &Path) -> BTreeMap<String, Vec<UseEdge>> {
 /// edges must number `hidden_expected`, the phantom class must be non-empty and
 /// hold only `Result` and `shims`, and every root name must resolve.
 #[must_use]
-pub fn tier_divergence(
+pub(crate) fn tier_divergence(
     tree: &BTreeMap<String, Vec<UseEdge>>,
     shims: &BTreeSet<String>,
     hidden_expected: usize,
@@ -351,7 +351,7 @@ pub fn tier_divergence(
 
 /// Each of `files` reaching `target` through the root's re-export.
 #[must_use]
-pub fn hidden_edges_missing(
+pub(crate) fn hidden_edges_missing(
     tree: &BTreeMap<String, Vec<UseEdge>>,
     files: &[&str],
     target: &str,
@@ -371,7 +371,7 @@ pub fn hidden_edges_missing(
 
 /// No glob reaching a top-level module, and at least one glob in the tree.
 #[must_use]
-pub fn glob_findings(tree: &BTreeMap<String, Vec<UseEdge>>) -> Vec<String> {
+pub(crate) fn glob_findings(tree: &BTreeMap<String, Vec<UseEdge>>) -> Vec<String> {
     let mut findings = Vec::new();
     let locals = tree
         .values()
@@ -396,7 +396,7 @@ pub fn glob_findings(tree: &BTreeMap<String, Vec<UseEdge>>) -> Vec<String> {
 
 /// Every edge a `forbidden` layering refuses: `(from, [to…])`.
 #[must_use]
-pub fn layering_breaks(
+pub(crate) fn layering_breaks(
     tree: &BTreeMap<String, Vec<UseEdge>>,
     forbidden: &[(&str, &[&str])],
 ) -> Vec<String> {
@@ -417,7 +417,7 @@ pub fn layering_breaks(
 
 /// The layer table CLOUD-359 gates (`policy/module-layering.rego`), enumerated
 /// so a violation names itself.
-pub const LAYERINGS: &[(&str, &[&str])] = &[
+pub(crate) const LAYERINGS: &[(&str, &[&str])] = &[
     ("rules", &["hook"]),
     ("surface", &["cli", "lib"]),
     ("cli", &["lib", "journal"]),
@@ -433,11 +433,11 @@ pub const LAYERINGS: &[(&str, &[&str])] = &[
 // ---------------------------------------------------------------------------
 
 /// The modules that may reach the git backend: a closed list.
-pub const GIT_MODULES: [&str; 3] = ["git.rs", "gitwrite.rs", "lease.rs"];
+pub(crate) const GIT_MODULES: [&str; 3] = ["git.rs", "gitwrite.rs", "lease.rs"];
 
 /// Every `.rs` file under `dir` of each workspace member under `crates`.
 #[must_use]
-pub fn workspace_sources(crates: &Path, dir: &str) -> Vec<(PathBuf, String)> {
+pub(crate) fn workspace_sources(crates: &Path, dir: &str) -> Vec<(PathBuf, String)> {
     let mut pending: Vec<PathBuf> = fs::read_dir(crates)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -464,7 +464,7 @@ pub fn workspace_sources(crates: &Path, dir: &str) -> Vec<(PathBuf, String)> {
 /// exempts nothing while reading as coverage, and one that never reaches gix is
 /// an exemption nobody needs.
 #[must_use]
-pub fn git_modules_vacuous(home: &Path) -> Vec<String> {
+pub(crate) fn git_modules_vacuous(home: &Path) -> Vec<String> {
     GIT_MODULES
         .iter()
         .filter_map(|name| match fs::read_to_string(home.join(name)) {
@@ -481,7 +481,7 @@ pub fn git_modules_vacuous(home: &Path) -> Vec<String> {
 /// a git module by its PATH in `home`, never by its file name, so a `git.rs` in
 /// another crate is a fourth module like any other.
 #[must_use]
-pub fn gix_outside(sources: &[(PathBuf, String)], home: &Path) -> Vec<String> {
+pub(crate) fn gix_outside(sources: &[(PathBuf, String)], home: &Path) -> Vec<String> {
     sources
         .iter()
         .filter(|(path, _)| !GIT_MODULES.iter().any(|name| *path == home.join(name)))
