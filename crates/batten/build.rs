@@ -433,7 +433,14 @@ fn compiler_digest(manifest: &Path, out: &Path) -> Built {
 
 fn committed_patterns(manifest: &Path, out: &Path) -> Built {
     // THE ONE READ OF THE CHECKOUT CONFIG a build script can make: it has no `common`.
-    let config = manifest.join("../../batten.toml");
+    // The workspace root by its components, never `../..`: the step trace
+    // matches a read against its declared inputs by the path as spelled, and
+    // `crates/batten/../../batten.toml` matched no input (CLOUD-2697).
+    let config = manifest
+        .ancestors()
+        .nth(2)
+        .unwrap_or(manifest)
+        .join("batten.toml");
     println!("cargo:rerun-if-changed={}", config.display());
     let rows: Vec<(String, String)> = std::fs::read_to_string(&config)
         .ok()
