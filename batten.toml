@@ -19911,11 +19911,17 @@ journal = "nextest"
 id = "test:select"
 group = "suite"
 depends_on = ["tree-clean"]
-run = ["batten", "test", "select", "--base", "origin/main"]
-# KEYED ON WHAT IT READS (CLOUD-2784): the integration modules and the crate
-# sources the `use` graph is built from, the policy names a `.rego` change maps
-# through, and the base the diff is taken against.
-inputs = ["crates", "policy"]
+run = [
+  "batten", "test", "select", "--base", "origin/main",
+  "--within", "crates", "--within", "policy", "--within", "Cargo.toml",
+  "--within", "Cargo.lock", "--within", ".config/nextest.toml",
+]
+# KEYED ON EXACTLY WHAT IT READS (CLOUD-2784): the `--within` paths ARE this
+# row's `inputs`, and the verb reads no changed path outside them, so a held
+# receipt can never answer narrower than a fresh run over the same key. The
+# integration modules and the `use` graph's sources live under `crates`; the
+# base comes from `step base --log`. `case_select` pins the two lists equal.
+inputs = ["crates", "policy", "Cargo.toml", "Cargo.lock", ".config/nextest.toml"]
 tools = [["batten", "step", "base", "--log"]]
 
 [[step]]

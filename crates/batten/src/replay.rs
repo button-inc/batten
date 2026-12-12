@@ -4377,6 +4377,25 @@ pub mod select {
         Selection::Modules(chosen)
     }
 
+    /// `changed` narrowed to the paths under one of `specs` — the verb reads
+    /// only what a step row's `inputs` key, so a stored selection can never be
+    /// narrower than a fresh run over the same key. No specs keeps every path.
+    #[must_use]
+    pub fn within(changed: Vec<String>, specs: &[String]) -> Vec<String> {
+        if specs.is_empty() {
+            return changed;
+        }
+        changed
+            .into_iter()
+            .filter(|path| {
+                specs.iter().any(|spec| {
+                    let spec = spec.trim_end_matches('/');
+                    path == spec || path.starts_with(&format!("{spec}/"))
+                })
+            })
+            .collect()
+    }
+
     /// The paths that differ between `base` and the working tree, or `None` when
     /// the base does not resolve.
     ///

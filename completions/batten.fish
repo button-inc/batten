@@ -6299,6 +6299,7 @@ complete -c batten -n "__fish_batten_using_subcommand test; and __fish_seen_subc
 complete -c batten -n "__fish_batten_using_subcommand test; and __fish_seen_subcommand_from replay" -s y -l yes -d 'Confirm a destructive operation that would otherwise refuse'
 complete -c batten -n "__fish_batten_using_subcommand test; and __fish_seen_subcommand_from replay" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c batten -n "__fish_batten_using_subcommand test; and __fish_seen_subcommand_from select" -l base -d 'The revision this checkout is diffed against' -r
+complete -c batten -n "__fish_batten_using_subcommand test; and __fish_seen_subcommand_from select" -l within -d 'Read only changed paths under this one (repeatable); none reads every path' -r
 complete -c batten -n "__fish_batten_using_subcommand test; and __fish_seen_subcommand_from select" -l strictness -d 'Raise how strictly gates apply (an override may only tighten policy)' -r -f -a "permissive\t'Advisory: findings are reported without failing the run'
 standard\t'The default: a finding is a violation'
 strict\t'Everything `Standard` fails on, plus anything advisory'"

@@ -1,6 +1,5 @@
 ---
 source: crates/batten/tests/it/snapshots.rs
-assertion_line: 142
 expression: stdout_of(&output)
 ---
 {
@@ -5881,6 +5880,14 @@ expression: stdout_of(&output)
               "takes_value": false,
               "positional": false,
               "help": "Emit byte-stable JSON instead of pointer lines"
+            },
+            {
+              "name": "within",
+              "short": null,
+              "long": "within",
+              "takes_value": true,
+              "positional": false,
+              "help": "Read only changed paths under this one (repeatable); none reads every path"
             }
           ],
           "subcommands": []

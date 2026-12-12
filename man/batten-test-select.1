@@ -4,7 +4,7 @@
 .SH NAME
 batten\-test\-select \- Print the nextest filter of every case the diff against a base can affect; unmappable selects all()
 .SH SYNOPSIS
-\fBbatten test select\fR [\fB\-J\fR|\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-base\fR> 
+\fBbatten test select\fR [\fB\-J\fR|\fB\-\-json\fR] [\fB\-\-within\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-base\fR> 
 .SH DESCRIPTION
 Print the nextest filter of every case the diff against a base can affect; unmappable selects all()
 .SH OPTIONS
@@ -14,6 +14,9 @@ Emit byte\-stable JSON instead of pointer lines
 .TP
 \fB\-\-base\fR \fI<base>\fR
 The revision this checkout is diffed against
+.TP
+\fB\-\-within\fR \fI<within>\fR
+Read only changed paths under this one (repeatable); none reads every path
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help

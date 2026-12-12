@@ -1093,10 +1093,12 @@ pub fn run(
                 let root = git::worktree_root(Path::new("."))?;
                 run_test_replay(&root, &base, json, structural, out)
             }
-            cli::TestCommand::Select { base, json } => {
+            cli::TestCommand::Select { base, json, within } => {
                 let root = git::worktree_root(Path::new("."))?;
                 let selection = match replay::select::changed(&root, &base)? {
-                    Some(paths) => replay::select::select(&root, &paths),
+                    Some(paths) => {
+                        replay::select::select(&root, &replay::select::within(paths, &within))
+                    }
                     None => replay::select::Selection::All,
                 };
                 if json {

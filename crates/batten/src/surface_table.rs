@@ -3230,6 +3230,18 @@ pub(crate) const STEP_BASE_PATHS: FlagDecl = FlagDecl {
     )
 };
 
+/// `--within <PATH>` on `test select` (CLOUD-2904), repeatable: only changed
+/// paths under one of them are selected over, so a step row naming the same
+/// list as its `inputs` keys on exactly what the verb reads.
+pub(crate) const TEST_SELECT_WITHIN: FlagDecl = FlagDecl {
+    value: ValueDecl::StrMany,
+    ..FlagDecl::valued(
+        "within",
+        "within",
+        "Read only changed paths under this one (repeatable); none reads every path",
+    )
+};
+
 /// `--exclude <NAME>` on `step env` (CLOUD-2786), repeatable: a variable a
 /// pattern matches that is never keyed.
 pub(crate) const STEP_ENV_EXCLUDE: FlagDecl = FlagDecl {
@@ -8409,7 +8421,7 @@ pub const SURFACE: &[CommandDecl] = &[
         data_channel: true,
         exits: EXITS_STANDARD,
         effect: Effect::Read,
-        flags: &[JSON, SLOW_BASE],
+        flags: &[JSON, SLOW_BASE, TEST_SELECT_WITHIN],
     },
     // CLOUD-2690. THE FORGE'S DOOR: one event payload on stdin, normalized by
     // `forge_event`, deduplicated by its seen ring, and dispatched through the
