@@ -20880,6 +20880,7 @@ inputs = [
   "fuzz/properties.rs",
 ]
 tools = [
+  ["rustup", "target", "list", "--installed"],
   ["batten", "step", "config", "--", "pattern"],
   ["batten", "step", "at-commit"],
   ["rustc", "-vV"],
@@ -20917,6 +20918,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
   ["rustc", "-vV"],
   ["cargo", "--version"],
@@ -21146,6 +21148,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
   ["rustc", "-vV"],
   ["cargo", "--version"],
@@ -21261,6 +21264,7 @@ inputs = [
   ".cargo",
 ]
 tools = [
+  ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
   ["rustc", "-vV"],
   ["cargo", "--version"],
@@ -21375,6 +21379,7 @@ run = [
 ]
 inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "build.zig", ".gitignore"]
 tools = [
+  ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
   ["cargo-zigbuild", "--version"],
   ["zig", "version"],
@@ -21404,6 +21409,7 @@ run = [
 # libraries and binaries, so a config-only edit no longer relinks two triples.
 inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "build.zig", ".gitignore"]
 tools = [
+  ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
   ["cargo-zigbuild", "--version"],
   ["zig", "version"],

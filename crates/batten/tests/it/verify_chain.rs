@@ -519,6 +519,79 @@ fn config_reads_over_the_tree() {
     );
 }
 
+/// Whether `row`'s run builds for a `--target`: a cargo build verb beside
+/// `--target`, which needs that target's standard library installed.
+fn builds_for_a_target(row: &toml::Value) -> bool {
+    let words = run_of(row).unwrap_or_default();
+    let builds = words.windows(2).any(|pair| {
+        pair[0] == "cargo"
+            && [
+                "clippy", "check", "build", "nextest", "test", "run", "zigbuild",
+            ]
+            .contains(&pair[1].as_str())
+    });
+    builds && words.iter().any(|word| word == "--target")
+}
+
+/// Whether `row` keys its receipt on the installed targets.
+fn keys_on_installed_targets(row: &toml::Value) -> bool {
+    row.get("tools")
+        .and_then(toml::Value::as_array)
+        .is_some_and(|tools| {
+            tools.iter().filter_map(toml::Value::as_array).any(|tool| {
+                let words: Vec<&str> = tool.iter().filter_map(toml::Value::as_str).collect();
+                words == ["rustup", "target", "list", "--installed"]
+            })
+        })
+}
+
+/// A ROW THAT BUILDS FOR A TARGET KEYS ON THE INSTALLED TARGETS (CLOUD-2904):
+/// `cross-check` keyed on `rustc -vV` and `cargo --version` only, so a red
+/// taken with a target missing (`can't find crate for core`) was replayed
+/// from its receipt after `target-ensure` installed it. Fails by: a target
+/// build without the key passing, or a row that builds nothing for a target
+/// held to it.
+#[test]
+fn a_row_that_builds_for_a_target_keys_on_the_installed_targets() {
+    let row = |text: &str| -> toml::Value { toml::from_str(text).expect("a fixture row") };
+    let bare = row(
+        r#"run = ["cargo", "check", "--target", "x86_64-pc-windows-gnu"]
+tools = [["rustc", "-vV"]]"#,
+    );
+    assert!(builds_for_a_target(&bare) && !keys_on_installed_targets(&bare));
+    let keyed = row(
+        r#"run = ["cargo", "zigbuild", "--target", "aarch64-apple-darwin"]
+tools = [["rustup", "target", "list", "--installed"]]"#,
+    );
+    assert!(builds_for_a_target(&keyed) && keys_on_installed_targets(&keyed));
+    let sbom = row(r#"run = ["batten", "sbom", "--target", "x86_64-unknown-linux-gnu"]"#);
+    assert!(
+        !builds_for_a_target(&sbom),
+        "a `--target` that builds nothing"
+    );
+    let host = row(r#"run = ["cargo", "check", "--workspace"]"#);
+    assert!(
+        !builds_for_a_target(&host),
+        "a host build needs no other target"
+    );
+}
+
+/// Every committed row that builds for a target keys on the installed
+/// targets. A sweep of the committed rows, run by `tree-gates`.
+#[test]
+#[ignore = "a sweep of the committed rows, run by the `tree-gates` step"]
+fn target_keys_over_the_tree() {
+    let missing: Vec<String> = step_rows()
+        .iter()
+        .filter(|row| builds_for_a_target(row) && !keys_on_installed_targets(row))
+        .map(|row| row.get("id").map_or_else(String::new, ToString::to_string))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "target builds not keyed on the installed targets: {missing:?}"
+    );
+}
+
 /// EVERY KEYED ROW CARRIES ITS OWN COMMAND (CLOUD-2974 part 1). Fails by: a
 /// keyed row whose command a task spells after `step run <id> --`, or any
 /// `step run ` left in `mise.toml`.
