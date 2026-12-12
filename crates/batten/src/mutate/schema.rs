@@ -6241,6 +6241,28 @@ fn judge(
     hints: &std::sync::Mutex<std::collections::BTreeMap<Sibling, BTreeSet<Case>>>,
     journal: &std::sync::Mutex<Journal>,
 ) -> Judged {
+    judge_with(
+        judging,
+        (id, mutant, cases),
+        (hints, journal),
+        |cases: &BTreeSet<Case>, fail_fast: bool| run_cases(judging, id, mutant, cases, fail_fast),
+    )
+}
+
+/// [`judge`] with each batch run by `run`: the cases it selects and whether
+/// it stops at the first failure, answering the run's [`Turn`]. ONE DECISION,
+/// ITS RUNS AS DATA (CLOUD-2904): what a recorded outcome decides, which cases
+/// a run owes and what an erring run keeps are decided over `run`'s answers,
+/// whichever process gave them.
+fn judge_with(
+    judging: &Judging<'_>,
+    (id, mutant, cases): (u32, &Listed, &BTreeSet<Case>),
+    (hints, journal): (
+        &std::sync::Mutex<std::collections::BTreeMap<Sibling, BTreeSet<Case>>>,
+        &std::sync::Mutex<Journal>,
+    ),
+    mut run: impl FnMut(&BTreeSet<Case>, bool) -> anyhow::Result<Turn>,
+) -> Judged {
     if cases.is_empty() {
         return Judged::ran(Verdict::Uncovered, 0);
     }
@@ -6295,8 +6317,6 @@ fn judge(
         .into_iter()
         .chain(batches(&second))
         .collect();
-    let mut run =
-        |cases: &BTreeSet<Case>, fail_fast: bool| run_cases(judging, id, mutant, cases, fail_fast);
     // EVERY CASE'S OUTCOME, AS IT LANDS: a run killed mid-sweep keeps each
     // pass and kill it already proved.
     let by_hang = |case: &Case| hang_kill(case, judging.control, judging.seconds);
@@ -29840,6 +29860,7 @@ pub fn repo() -> u8 {{ scratch() }}
         let digests = std::collections::BTreeMap::new();
         let pair = |case: &Case| pair_key(&base, &mutant, case, &digests).unwrap();
         let mutants = [mutant.clone()];
+        let ran: std::cell::RefCell<Vec<BTreeSet<Case>>> = std::cell::RefCell::default();
         let judged_by = |cache: std::collections::BTreeMap<String, String>| {
             let (reach, seconds) = Default::default();
             let store = base.join("verdicts");
@@ -29861,7 +29882,17 @@ pub fn repo() -> u8 {{ scratch() }}
             };
             let hints = std::sync::Mutex::new(std::collections::BTreeMap::new());
             let journal = std::sync::Mutex::new(Journal::default());
-            judge(&judging, ERRING, &mutant, &cases, &hints, &journal)
+            // THE RUN AS DATA (CLOUD-2904): one that cannot start, as cargo
+            // over this fixture could not, with the cases it was handed kept.
+            judge_with(
+                &judging,
+                (ERRING, &mutant, &cases),
+                (&hints, &journal),
+                |cases: &BTreeSet<Case>, _| {
+                    ran.borrow_mut().push(cases.clone());
+                    Err(anyhow::anyhow!("no run can start"))
+                },
+            )
         };
         let judged = |cache: std::collections::BTreeMap<String, String>| {
             let judged = judged_by(cache);
@@ -29887,8 +29918,14 @@ pub fn repo() -> u8 {{ scratch() }}
             (Verdict::Missed, 2),
             "every case recorded passing"
         );
+        assert!(ran.borrow().is_empty(), "a decided mutant is never run");
         let (verdict, skipped) = judged([(pair(&a), passed)].into());
         assert_eq!(skipped, 1, "the recorded pass is left out of the run");
+        assert_eq!(
+            *ran.borrow(),
+            [BTreeSet::from([b.clone()])],
+            "only the open case is run"
+        );
         assert!(
             !matches!(verdict, Verdict::Caught | Verdict::Missed),
             "the open case was run, and here no run can start: {verdict:?}"
