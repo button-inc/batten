@@ -198,9 +198,7 @@ pub(crate) fn gap_findings(graph: &ModuleGraph, bounds: &Closure) -> Vec<String>
     let mut findings = Vec::new();
     for (size, module) in &sizes {
         if *size >= bounds.core_floor && middle.contains(module.as_str()) {
-            let witness = cycle_witness(graph, module)
-                .map(|path| path.join(" -> "))
-                .unwrap_or_default();
+            let witness = cycle_witness(graph, module).map_or_default(|path| path.join(" -> "));
             findings.push(format!(
                 "`{module}` was below the core and reaches it again ({size}); cycle: {witness}"
             ));

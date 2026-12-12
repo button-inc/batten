@@ -1074,6 +1074,157 @@ pub enum Sourcing {
     TreeWherePresent,
 }
 
+/// A preset rule's module sources, read from the binary: the manifest found,
+/// its scope checked against the row, and, on the hot path, its cases
+/// stripped. Lifted out of [`load_from`] whole (`clippy::too_many_lines`).
+///
+/// # Errors
+///
+/// A [`UsageError`] for a preset this binary does not ship, or one deciding
+/// no module at the row's scope.
+fn preset_rule_sources(
+    rule: &Rule,
+    name: &str,
+    checks: ModuleChecks,
+) -> Result<Vec<(String, String)>> {
+    let manifest = crate::preset_catalog::find(name).ok_or_else(|| {
+        UsageError::raise(format!(
+            "rule `{}` enables the preset `{name}`, which this binary does not ship; \
+             the ones it does are {}",
+            rule.id,
+            preset_names().join(", ")
+        ))
+    })?;
+    // THE SCOPE CHECK (CLOUD-1181) — AND WHAT IT DOES IS NOT WHAT THE
+    // ROW PREDICTED, WHICH IS WORTH THE PARAGRAPH.
+    //
+    // The row expected a scope mismatch to produce an empty violation
+    // set: modules read the other surface's `input.*` keys, read
+    // undefined, refuse nothing, and a dead gate is byte-identical to a
+    // clean tree. MEASURED, THAT WAS ALREADY REFUSED. With this branch
+    // disabled and the binary rebuilt, enabling `trunk-based` at `tree`
+    // still fails to load — `check_tree_paths_are_emittable` catches the
+    // module reading `input.call` on the tree surface and says so.
+    //
+    // So this is not a hole being closed. What it buys is narrower and
+    // still worth having: the refusal now PRECEDES compilation and names
+    // the preset the consumer enabled, where the existing one names a
+    // module inside the binary that the consumer never wrote and cannot
+    // open. And the manifest's `scope` is a DECLARATION — the row's real
+    // gap was that "a consumer enabling a preset today cannot see which
+    // surface it decides", which no refusal fixes because it is a
+    // question asked before anything is enabled.
+    //
+    // Stated rather than absorbed, because shipping this as "closes the
+    // silent dead gate" would have been a claim about a channel nobody
+    // measured, which is the defect `rules/policy-modules.md`
+    // records against its own earlier revisions.
+    //
+    // SINCE CLOUD-1672 THE MANIFEST DECLARES A SCOPE PER MODULE, so the
+    // question is no longer "does the preset's one scope equal this
+    // row's" but "does ANY module here decide it". A preset spanning
+    // both surfaces is enabled by two rows, one per scope, and each row
+    // compiles only the modules at its own — which is what keeps a tree
+    // module from being compiled onto the call surface, where it would
+    // read keys the engine never builds there.
+    check_preset_scope(rule, manifest, name)?;
+    // The provider comparison (CLOUD-1625), in its own function for
+    // `clippy::too_many_lines`: a nameable step lifted out whole, which is
+    // the remedy `lib.rs` takes for the same lint rather than raising a cap.
+    let mut sources: Vec<(String, String)> = preset_sources(rule, manifest, name)?;
+    // THE HOT PATH STRIPS A PRESET'S CASES TOO, as `read_sources` does a
+    // module's (#1276). It did not, so its key was the full text's while
+    // every checked load keyed the stripped one: each mediated call
+    // recompiled every preset row and overwrote the entry, and the next
+    // `check` recompiled it back.
+    if checks == ModuleChecks::SkipOnHotPath {
+        for (_, text) in &mut sources {
+            *text = without_test_rules(text);
+        }
+    }
+    Ok(sources)
+}
+
+/// What every rule a load reads shares: the root its cache lives under, the
+/// pattern table, the registry a checked load reads, and the check level.
+struct Loading<'a> {
+    root: &'a Path,
+    data: (&'a serde_json::Value, &'a PatternText),
+    registry: Option<&'a [crate::config_model::DeclaredVerdict]>,
+    declared_patterns: &'a BTreeSet<&'a str>,
+    checks: ModuleChecks,
+}
+
+/// One rule's `sources` as a checked bundle (CLOUD-2904): read from the shared
+/// cache where these inputs were already checked, else compiled, checked and
+/// written back. A preset's and a tree module's loads differ only in `origin`
+/// and in the sources the checks cite, so both take this one path.
+fn load_checked(
+    loading: &Loading<'_>,
+    rule: &Rule,
+    sources: &[(String, String)],
+    (origin, cited): (Origin, Option<&[(String, String)]>),
+    source_key: &str,
+    (emitted, per_rule): Raised<'_>,
+) -> Result<Bundle> {
+    let key = loading.registry.and_then(|registry| {
+        let (_, digest) = pattern_text_of(loading.data);
+        checked_key(
+            rule,
+            sources,
+            digest,
+            (loading.declared_patterns, registry),
+            origin,
+        )
+    });
+    let hit = key.as_deref().and_then(|key| {
+        let (text, digest) = pattern_text_of(loading.data);
+        read_checked(
+            loading.root,
+            (rule, key),
+            sources,
+            (loading.data.0, text, digest),
+            origin,
+        )
+    });
+    let (bundle, cached) = match hit {
+        Some((bundle, classes)) => (bundle, Some(classes)),
+        None => (
+            compile_for(
+                loading.root,
+                &rule.id,
+                sources,
+                loading.data,
+                (loading.checks, origin),
+            )?,
+            None,
+        ),
+    };
+    check_predicate_severity(rule, &bundle.declared, source_key)?;
+    if let Some(registry) = loading.registry {
+        if let Some(classes) = cached {
+            per_rule
+                .entry(rule.id.clone())
+                .or_default()
+                .extend(classes.iter().cloned());
+            emitted.extend(classes);
+        } else {
+            check_loaded(
+                rule,
+                &bundle,
+                (loading.declared_patterns, cited),
+                registry,
+                source_key,
+                (emitted, per_rule),
+            )?;
+            if let Some(key) = key.as_deref() {
+                write_checked(loading.root, key, &bundle, &emitted_verdicts(&bundle));
+            }
+        }
+    }
+    Ok(bundle)
+}
+
 /// [`load`] under a chosen [`Sourcing`].
 ///
 /// # Errors
@@ -1111,6 +1262,13 @@ pub fn load_from(
     // holding it to their table would make an enabled preset unloadable with no
     // fix available. Built only where a check reads it (`check_tables`).
     let (registry, tokens) = check_tables(verdicts, checks)?;
+    let loading = Loading {
+        root,
+        data,
+        registry: registry.as_deref(),
+        declared_patterns: &declared_patterns,
+        checks,
+    };
     let mut emitted: BTreeSet<String> = BTreeSet::new();
     // What each policy row raises, kept PER ROW as well as unioned into
     // `emitted` (CLOUD-1638). The union answers "is every declared class
@@ -1184,119 +1342,16 @@ pub fn load_from(
         // consumer who enabled `trunk-basd` should be told, not quietly gated by
         // nothing.
         if let Some(name) = rule.preset.as_deref() {
-            let manifest = crate::preset_catalog::find(name).ok_or_else(|| {
-                UsageError::raise(format!(
-                    "rule `{}` enables the preset `{name}`, which this binary does not ship; \
-                     the ones it does are {}",
-                    rule.id,
-                    preset_names().join(", ")
-                ))
-            })?;
-            // THE SCOPE CHECK (CLOUD-1181) — AND WHAT IT DOES IS NOT WHAT THE
-            // ROW PREDICTED, WHICH IS WORTH THE PARAGRAPH.
-            //
-            // The row expected a scope mismatch to produce an empty violation
-            // set: modules read the other surface's `input.*` keys, read
-            // undefined, refuse nothing, and a dead gate is byte-identical to a
-            // clean tree. MEASURED, THAT WAS ALREADY REFUSED. With this branch
-            // disabled and the binary rebuilt, enabling `trunk-based` at `tree`
-            // still fails to load — `check_tree_paths_are_emittable` catches the
-            // module reading `input.call` on the tree surface and says so.
-            //
-            // So this is not a hole being closed. What it buys is narrower and
-            // still worth having: the refusal now PRECEDES compilation and names
-            // the preset the consumer enabled, where the existing one names a
-            // module inside the binary that the consumer never wrote and cannot
-            // open. And the manifest's `scope` is a DECLARATION — the row's real
-            // gap was that "a consumer enabling a preset today cannot see which
-            // surface it decides", which no refusal fixes because it is a
-            // question asked before anything is enabled.
-            //
-            // Stated rather than absorbed, because shipping this as "closes the
-            // silent dead gate" would have been a claim about a channel nobody
-            // measured, which is the defect `rules/policy-modules.md`
-            // records against its own earlier revisions.
-            //
-            // SINCE CLOUD-1672 THE MANIFEST DECLARES A SCOPE PER MODULE, so the
-            // question is no longer "does the preset's one scope equal this
-            // row's" but "does ANY module here decide it". A preset spanning
-            // both surfaces is enabled by two rows, one per scope, and each row
-            // compiles only the modules at its own — which is what keeps a tree
-            // module from being compiled onto the call surface, where it would
-            // read keys the engine never builds there.
-            check_preset_scope(rule, manifest, name)?;
-            // The provider comparison (CLOUD-1625), in its own function for
-            // `clippy::too_many_lines`: a nameable step lifted out whole, which is
-            // the remedy `lib.rs` takes for the same lint rather than raising a cap.
-            let mut sources: Vec<(String, String)> = preset_sources(rule, manifest, name)?;
-            // THE HOT PATH STRIPS A PRESET'S CASES TOO, as `read_sources` does a
-            // module's (#1276). It did not, so its key was the full text's while
-            // every checked load keyed the stripped one: each mediated call
-            // recompiled every preset row and overwrote the entry, and the next
-            // `check` recompiled it back.
-            if checks == ModuleChecks::SkipOnHotPath {
-                for (_, text) in &mut sources {
-                    *text = without_test_rules(text);
-                }
-            }
-            // FROM THE SHARED CACHE WHERE THESE INPUTS WERE CHECKED (CLOUD-2904),
-            // as a tree module's checked load is below.
-            let key = registry.as_deref().and_then(|registry| {
-                let (_, digest) = pattern_text_of(data);
-                checked_key(
-                    rule,
-                    &sources,
-                    digest,
-                    (&declared_patterns, registry),
-                    Origin::Shipped,
-                )
-            });
-            let hit = key.as_deref().and_then(|key| {
-                let (text, digest) = pattern_text_of(data);
-                read_checked(
-                    root,
-                    (rule, key),
-                    &sources,
-                    (data.0, text, digest),
-                    Origin::Shipped,
-                )
-            });
-            let (bundle, cached) = match hit {
-                Some((bundle, classes)) => (bundle, Some(classes)),
-                None => (
-                    compile_for(root, &rule.id, &sources, data, (checks, Origin::Shipped))?,
-                    None,
-                ),
-            };
+            let sources = preset_rule_sources(rule, name, checks)?;
+            let bundle = load_checked(
+                &loading,
+                rule,
+                &sources,
+                (Origin::Shipped, None),
+                source_key,
+                (&mut emitted, &mut per_rule),
+            )?;
             let declared = bundle.declared.clone();
-            check_predicate_severity(rule, &declared, source_key)?;
-            // A PRESET IS A MODULE TOO, and this branch's `continue` skipped the
-            // tree-key check when it first landed. A tree-scoped row may name a
-            // preset, so a preset reading an unemittable `input.tree` key would
-            // have loaded as a dead gate — the exact failure the check exists to
-            // refuse, arriving through the one source that bypasses it.
-            if let Some(registry) = registry.as_deref() {
-                if let Some(classes) = cached {
-                    per_rule
-                        .entry(rule.id.clone())
-                        .or_default()
-                        .extend(classes.iter().cloned());
-                    emitted.extend(classes);
-                } else {
-                    let raised = (&mut emitted, &mut per_rule);
-                    check_loaded(
-                        rule,
-                        &bundle,
-                        (&declared_patterns, None),
-                        registry,
-                        source_key,
-                        raised,
-                    )?;
-                    if let Some(key) = key.as_deref() {
-                        write_checked(root, key, &bundle, &emitted_verdicts(&bundle));
-                    }
-                }
-            }
             claim_ids(&mut ids, &declared, source_key)?;
             bundles.push(bundle.with_severity(rule));
             continue;
@@ -1316,62 +1371,16 @@ pub fn load_from(
         // A CHECKED LOAD ANSWERED FROM THE SHARED CACHE (CLOUD-2904): the same
         // inputs were checked before, so the bytecode and the classes it raises
         // are read back and the interpreter compiles only if a reader asks.
-        let key = registry.as_deref().and_then(|registry| {
-            let (_, digest) = pattern_text_of(data);
-            checked_key(
-                rule,
-                &sources,
-                digest,
-                (&declared_patterns, registry),
-                Origin::Tree,
-            )
-        });
-        let hit = key.as_deref().and_then(|key| {
-            let (text, digest) = pattern_text_of(data);
-            read_checked(
-                root,
-                (rule, key),
-                &sources,
-                (data.0, text, digest),
-                Origin::Tree,
-            )
-        });
-        let (bundle, cached) = match hit {
-            Some((bundle, classes)) => (bundle, Some(classes)),
-            None => (
-                compile_for(root, &rule.id, &sources, data, (checks, Origin::Tree))?,
-                None,
-            ),
-        };
-        let declared = bundle.declared.clone();
-
-        // The pointer a bundle-level fault is reported against.
         let where_it_came_from = source_key;
-
-        check_predicate_severity(rule, &declared, where_it_came_from)?;
-
-        if let Some(registry) = registry.as_deref() {
-            if let Some(classes) = cached {
-                per_rule
-                    .entry(rule.id.clone())
-                    .or_default()
-                    .extend(classes.iter().cloned());
-                emitted.extend(classes);
-            } else {
-                let raised = (&mut emitted, &mut per_rule);
-                check_loaded(
-                    rule,
-                    &bundle,
-                    (&declared_patterns, Some(sources.as_slice())),
-                    registry,
-                    where_it_came_from,
-                    raised,
-                )?;
-                if let Some(key) = key.as_deref() {
-                    write_checked(root, key, &bundle, &emitted_verdicts(&bundle));
-                }
-            }
-        }
+        let bundle = load_checked(
+            &loading,
+            rule,
+            &sources,
+            (Origin::Tree, Some(sources.as_slice())),
+            where_it_came_from,
+            (&mut emitted, &mut per_rule),
+        )?;
+        let declared = bundle.declared.clone();
 
         claim_ids(&mut ids, &declared, where_it_came_from)?;
 
@@ -1419,6 +1428,13 @@ fn rule_paths(root: &Path, rule: &Rule, reference: Option<&str>) -> Result<Vec<S
     })
 }
 
+/// The registry a checked load reads, and the tokens it declares: what
+/// [`check_tables`] answers.
+type CheckTables = (
+    Option<std::sync::Arc<[crate::config_model::DeclaredVerdict]>>,
+    BTreeSet<String>,
+);
+
 /// The verdict registry and the collidable tokens, built exactly off the hot path
 /// (CLOUD-2315): they feed `check_loaded`, `check_finding_ids` and
 /// `check_collapse`, none of which runs there (CLOUD-885), and building them on
@@ -1427,10 +1443,7 @@ fn rule_paths(root: &Path, rule: &Rule, reference: Option<&str>) -> Result<Vec<S
 fn check_tables(
     verdicts: &[crate::config_model::DeclaredVerdict],
     checks: ModuleChecks,
-) -> Result<(
-    Option<std::sync::Arc<[crate::config_model::DeclaredVerdict]>>,
-    BTreeSet<String>,
-)> {
+) -> Result<CheckTables> {
     if checks == ModuleChecks::SkipOnHotPath {
         return Ok((None, BTreeSet::new()));
     }
@@ -3747,16 +3760,14 @@ fn checked_key(
     // WHAT THE CHECKS READ OF THE REGISTRY, AND ONLY THAT: each token and
     // whether it is retired (`declared_tokens`, `live_tokens`). Serialising
     // every row's class text instead was 79% of a warm checked load.
-    let registry: String = registry
-        .iter()
-        .map(|entry| {
-            format!(
-                "{}{}\0",
-                entry.id,
-                if entry.retired() { "\u{1}" } else { "" }
-            )
-        })
-        .collect();
+    let registry = registry.iter().fold(String::new(), |mut out, entry| {
+        out.push_str(&entry.id);
+        if entry.retired() {
+            out.push('\u{1}');
+        }
+        out.push('\0');
+        out
+    });
     let patterns = declared_patterns
         .iter()
         .copied()

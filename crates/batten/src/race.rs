@@ -299,6 +299,7 @@ pub fn authored_log(dir: &std::path::Path, base: &str) -> String {
 /// [`authored_log`] over the published-as value read from the environment, so
 /// a case can drive both arms without setting a variable.
 #[doc(hidden)]
+#[must_use]
 pub fn authored_log_from(dir: &std::path::Path, base: &str, published: Option<String>) -> String {
     let speculated = published.filter(|value| !value.trim().is_empty());
     if let Some(spec_base) = speculated {
@@ -756,7 +757,7 @@ pub fn with_logs(
                                 drop(tx.send((slot, log)));
                             }
                         }
-                    })
+                    });
                 })
             })
             .collect();
