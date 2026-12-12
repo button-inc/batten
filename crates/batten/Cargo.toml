@@ -211,6 +211,9 @@ mimalloc.workspace = true
 sysctl.workspace = true
 
 [build-dependencies]
+# CLOUD-2697: `build.rs` writes the committed `[[pattern]]` rows as a table, so
+# a test judging with the committed grammar does not parse the root config.
+toml.workspace = true
 # CLOUD-2224: `build.rs` writes the o200k vocabulary as a static table, so no
 # batten binary builds it at runtime; tiktoken-rs is the one source of it.
 tiktoken-rs.workspace = true

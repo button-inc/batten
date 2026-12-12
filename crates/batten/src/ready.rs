@@ -249,6 +249,46 @@ const REQUIRED_CLAIMS: [&str; 5] = [
     "tests",
 ];
 
+/// One grammar token: compiled at resolution on every runtime path, or on first
+/// use for a test's committed grammar (CLOUD-2697), where compiling all of them
+/// up front cost every judging case ~6 ms for the few a body reaches.
+#[derive(Debug)]
+struct Rule {
+    compiled: std::sync::OnceLock<Regex>,
+    source: String,
+}
+
+impl Rule {
+    fn compiled(regex: Regex) -> Self {
+        Self {
+            source: regex.as_str().to_owned(),
+            compiled: std::sync::OnceLock::from(regex),
+        }
+    }
+
+    #[cfg(test)]
+    fn deferred(source: &str) -> Self {
+        Self {
+            compiled: std::sync::OnceLock::new(),
+            source: source.to_owned(),
+        }
+    }
+}
+
+impl std::ops::Deref for Rule {
+    type Target = Regex;
+
+    fn deref(&self) -> &Regex {
+        // Only a deferred rule reaches the compile, and only a test builds one;
+        // `recorder`'s `a_rows_pattern_ids_are_every_one_it_can_read` compiles
+        // every committed row eagerly.
+        self.compiled.get_or_init(|| {
+            Regex::new(&self.source)
+                .unwrap_or_else(|err| panic!("a committed [[pattern]] row compiles: {err}"))
+        })
+    }
+}
+
 /// **Resolution is loud, never lenient.** A missing row is could-not-look — the
 /// same posture `input.tree.missing` takes — because a grammar token that
 /// silently resolved to nothing would make the clause it anchors report clean
@@ -256,12 +296,12 @@ const REQUIRED_CLAIMS: [&str; 5] = [
 /// is the one failure this whole module exists to avoid.
 #[derive(Debug)]
 pub struct Grammar {
-    opener: Regex,
-    parent_opener: Regex,
-    legacy_opener: Regex,
-    clause_label: Regex,
-    open_questions: Regex,
-    legacy_clause_notation: Regex,
+    opener: Rule,
+    parent_opener: Rule,
+    legacy_opener: Rule,
+    clause_label: Rule,
+    open_questions: Rule,
+    legacy_clause_notation: Rule,
     /// From which creation instant a Ready block must carry the claims object
     /// rather than prose (CLOUD-472). `None` is could-not-look and exempts
     /// everything.
@@ -302,22 +342,22 @@ pub struct Grammar {
     /// load inside it would be a second authority over which reviews are owed,
     /// and the two could disagree for a caller that resolved with overrides.
     pressure_test_reviews: Vec<crate::facts::ReviewQuery>,
-    bump_label: Regex,
-    commit_type: Regex,
-    bump_token: Regex,
-    break_denial: Regex,
-    break_qualified: Regex,
-    gate_intro: Regex,
-    gate_intro_line: Regex,
-    deny_severity: Regex,
-    replay_named: Regex,
-    replay_count: Regex,
-    defer_verb: Regex,
-    key: Regex,
-    closing_verb: Regex,
+    bump_label: Rule,
+    commit_type: Rule,
+    bump_token: Rule,
+    break_denial: Rule,
+    break_qualified: Rule,
+    gate_intro: Rule,
+    gate_intro_line: Rule,
+    deny_severity: Rule,
+    replay_named: Rule,
+    replay_count: Rule,
+    defer_verb: Rule,
+    key: Rule,
+    closing_verb: Rule,
     /// A negator sitting on the closing verb, which unmakes the claim.
-    closing_negation: Regex,
-    mention_markup: Regex,
+    closing_negation: Rule,
+    mention_markup: Rule,
 }
 
 /// The `[[pattern]]` ids this predicate reads.
@@ -365,7 +405,7 @@ impl Grammar {
             let Some(row) = patterns.iter().find(|row| row.id == id) else {
                 return Err(Self::undeclared(id));
             };
-            Regex::new(&row.regex).map_err(|_| {
+            Regex::new(&row.regex).map(Rule::compiled).map_err(|_| {
                 UsageError::raise(format!(
                     "ready: the `[[pattern]]` row `{id}` does not compile as a regular expression"
                 ))
@@ -389,6 +429,7 @@ impl Grammar {
             patterns
                 .get(id)
                 .cloned()
+                .map(Rule::compiled)
                 .ok_or_else(|| Self::undeclared(id))
         })
     }
@@ -452,21 +493,9 @@ impl Grammar {
         ))
     }
 
-    /// A grammar no body ever matches, for a case decided before any body is
-    /// read: one shared regex in microseconds, where [`Self::committed`]
-    /// compiles the whole table at ~30 ms a case (CLOUD-2904).
-    #[cfg(test)]
-    pub(crate) fn inert() -> Self {
-        let never = Regex::new("$^").unwrap_or_else(|err| panic!("{err}"));
-        match Self::assemble(&|_| Ok(never.clone())) {
-            Ok(grammar) => grammar,
-            Err(err) => panic!("an inert grammar needs no table: {err}"),
-        }
-    }
-
     /// Every field, from one lookup — so the two entry points above cannot drift
     /// into resolving different token sets.
-    fn assemble(find: &dyn Fn(&str) -> Result<Regex>) -> Result<Self> {
+    fn assemble(find: &dyn Fn(&str) -> Result<Rule>) -> Result<Self> {
         Ok(Self {
             opener: find("ready-opener")?,
             parent_opener: find("ready-parent-opener")?,
@@ -507,7 +536,17 @@ impl Grammar {
     /// declares the whole of [`REQUIRED_PATTERNS`].
     #[cfg(test)]
     pub(crate) fn committed() -> Self {
-        match Self::resolve(&committed_patterns()) {
+        // Every id must still be DECLARED, checked here at once; each row
+        // compiles on first use (CLOUD-2697), and `recorder`'s
+        // `a_rows_pattern_ids_are_every_one_it_can_read` compiles them all.
+        let rows = committed_patterns();
+        let found = Self::assemble(&|id| {
+            rows.iter()
+                .find(|row| row.id == id)
+                .map(|row| Rule::deferred(&row.regex))
+                .ok_or_else(|| Self::undeclared(id))
+        });
+        match found {
             Ok(grammar) => grammar,
             Err(err) => panic!("the committed [[pattern]] table must declare the grammar: {err}"),
         }
@@ -536,33 +575,17 @@ pub(crate) fn committed_patterns() -> Vec<crate::pattern::NamedPattern> {
     ROWS.clone()
 }
 
+/// The root config's `[[pattern]]` rows, parsed by `build.rs` once per build
+/// (CLOUD-2697): parsing the whole config here cost every judging case ~17 ms.
 #[cfg(test)]
 fn read_committed_patterns() -> Vec<crate::pattern::NamedPattern> {
-    let text =
-        crate::fsio::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../batten.toml"))
-            .unwrap_or_default();
-    match crate::facts::Format::Toml.read(&text) {
-        crate::facts::Look::Is(crate::facts::Node::Map(map)) => match map.get("pattern") {
-            Some(crate::facts::Node::List(items)) => items
-                .iter()
-                .filter_map(|item| {
-                    let crate::facts::Node::Map(row) = item else {
-                        return None;
-                    };
-                    let text_of = |key: &str| match row.get(key) {
-                        Some(crate::facts::Node::Text(value)) => Some(value.clone()),
-                        _ => None,
-                    };
-                    Some(crate::pattern::NamedPattern {
-                        id: text_of("id")?,
-                        regex: text_of("regex")?,
-                    })
-                })
-                .collect(),
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    }
+    const ROWS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/committed_patterns.rs"));
+    ROWS.iter()
+        .map(|(id, regex)| crate::pattern::NamedPattern {
+            id: (*id).to_owned(),
+            regex: (*regex).to_owned(),
+        })
+        .collect()
 }
 
 /// The grammar's rows, lent to the sibling gates over the same bodies
@@ -619,6 +642,16 @@ const BREAKING_FOOTER: &str = r"BREAKING CHANGE:";
 
 /// A scope suffix on a commit type, stripped before the type is read.
 const SCOPE_SUFFIX: &str = r"[(][^)]*[)]";
+
+/// The fixed expressions, compiled once per process rather than on every
+/// `lint` call (CLOUD-2697): `POINTER`'s `\w` alone cost each call ~2 ms.
+static SCOPE_SUFFIX_RE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| compiled(SCOPE_SUFFIX));
+static BREAKING_FOOTER_RE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| compiled(BREAKING_FOOTER));
+static CLAIMS_FENCE_RE: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| compiled(CLAIMS_FENCE));
+static POINTER_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| compiled(POINTER));
 
 fn compiled(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap_or_else(|_| {
@@ -1156,12 +1189,12 @@ fn check_bump(
         .find_iter(bump_line)
         .find(|m| (..answer_at).contains(&m.start()))
         .map_or_default(|m| m.as_str().to_owned());
-    let scope = compiled(SCOPE_SUFFIX);
+    let scope = &*SCOPE_SUFFIX_RE;
     let commit_type = scope
         .replace_all(&type_token, "")
         .replace(['`', '!'], "")
         .to_lowercase();
-    let breaking = type_token.contains('!') || compiled(BREAKING_FOOTER).is_match(bump_line);
+    let breaking = type_token.contains('!') || BREAKING_FOOTER_RE.is_match(bump_line);
 
     if grammar.break_denial.is_match(bump_line) && !grammar.break_qualified.is_match(bump_line) {
         report.findings.push(Finding {
@@ -1325,7 +1358,7 @@ fn check_claims(
     block_line: usize,
     report: &mut Report,
 ) -> Result<bool> {
-    let Some(found) = compiled(CLAIMS_FENCE).captures(block) else {
+    let Some(found) = CLAIMS_FENCE_RE.captures(block) else {
         return Ok(false);
     };
     let Some(source) = found.get(1) else {
@@ -1575,14 +1608,14 @@ fn claimed_paths(
 /// Resolved at `HEAD`, the checkout that will build the row: a branch's own
 /// code is not on the trunk yet. The note carries the body line, never the path.
 fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
-    let claims = compiled(CLAIMS_FENCE)
+    let claims = CLAIMS_FENCE_RE
         .captures(&payload.description)
         .and_then(|found| found.get(1))
         .and_then(|source| serde_json::from_str::<serde_json::Value>(source.as_str()).ok());
     let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
     exempt.extend(claimed_paths(claims.as_ref(), "creates", None));
 
-    let pointer = compiled(POINTER);
+    let pointer = &*POINTER_RE;
     let mut found = Vec::new();
     let mut fenced = false;
     for (index, line) in payload.description.lines().enumerate() {
@@ -2265,7 +2298,8 @@ mod lint_tests {
         // one bounded at three digits matches a prefix of a four-digit number,
         // and only the trailing-digit boundary refuses that prefix.
         let mut grammar = Grammar::committed();
-        grammar.key = regex::Regex::new("TEST-[0-9]{1,3}").expect("compiles");
+        grammar.key =
+            super::Rule::compiled(regex::Regex::new("TEST-[0-9]{1,3}").expect("compiles"));
         assert!(grammar.keys_in("TEST-1234").is_empty());
         assert_eq!(grammar.keys_in("TEST-123 done").len(), 1);
     }
