@@ -12265,7 +12265,41 @@ verified_by = ["verify", "linear-check"]
 # not undeclared; a row listing one in `inputs` still keys on its bytes. Was a
 # `const` in the engine, this repository's runner compiled into the core
 # (CLOUD-2789, rule 1).
-runner_config = ["mise.toml", "mise.lock", "mise.agent.toml", "mise.agent.lock"]
+#
+# THE SHIM'S WHOLE DISCOVERY LIST, NOT ONLY THE FILES THIS TREE CARRIES
+# (CLOUD-3136): resolving `cargo` outside an activated mise, the shim probes
+# every config spelling mise searches, almost all absent, and `lint:clippy` was
+# refused for 23 of them. Each is a runner read, never a clippy input; the
+# names are the trace's own, verbatim.
+runner_config = [
+  "mise.toml",
+  "mise.lock",
+  "mise.agent.toml",
+  "mise.agent.lock",
+  "mise",
+  "mise.local.lock",
+  "mise.local.toml",
+  "mise/config.toml",
+  "mise/config.local.toml",
+  ".mise",
+  ".mise.toml",
+  ".mise.local.toml",
+  ".mise/config.toml",
+  ".mise/config.local.toml",
+  ".miserc.toml",
+  ".config",
+  ".config/mise",
+  ".config/mise.toml",
+  ".config/mise.local.toml",
+  ".config/mise/config.toml",
+  ".config/mise/config.local.toml",
+  ".config/mise/mise.toml",
+  ".config/mise/mise.local.toml",
+  ".config/miserc.toml",
+  ".rtx.toml",
+  ".rtx.local.toml",
+  ".tool-versions",
+]
 [ready]
 prose_dialect_required_from = "2026-09-02T00:00:00.000Z"
 
