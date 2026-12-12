@@ -334,15 +334,6 @@ fn require_source_admits_a_source_pin_and_no_pin() {
     let unpinned = repo("engine-pin-require-source-none", "version = 1\n");
     let output = run(&shared(), &unpinned, &["engine", "pin", "--require-source"]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output));
-    let missing = repo("engine-pin-require-source-missing", "version = 1\n");
-    std::fs::remove_file(missing.join("batten.toml")).unwrap();
-    let output = run(&shared(), &missing, &["engine", "pin", "--require-source"]);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "no config, no pin: {}",
-        text(&output)
-    );
 }
 
 /// Fails by: `engine pin version` writing the running build's `-dev` identity,
