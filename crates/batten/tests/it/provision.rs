@@ -897,20 +897,21 @@ fn a_platform_row_names_its_own_strip_and_bin() {
     assert_eq!(fs::read(env.entry().join("tree/data")).unwrap(), b"data");
 }
 
+/// In process: the load-time refusal is `config::parse`'s, a usage error (exit
+/// 1), so no binary or fixture repository is needed to see it.
 #[test]
 fn a_subtree_key_without_an_archive_is_refused_at_load() {
-    let env = Env::new("provision-subtree-no-archive");
-    env.config(&format!(
+    let with_bin = format!(
         "{}bin = \"bin/tool\"\n",
         manifest("file:///nonexistent/tool", &"0".repeat(64))
-    ));
-    let output = env.run(&["provision", "apply"]);
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
     );
+    let error = batten::loader::config::parse(&with_bin, "batten.toml").unwrap_err();
+    assert!(
+        error.downcast_ref::<batten::UsageError>().is_some(),
+        "{error:#}"
+    );
+    let without = manifest("file:///nonexistent/tool", &"0".repeat(64));
+    assert!(batten::loader::config::parse(&without, "batten.toml").is_ok());
 }
 
 // --- byte-stability -------------------------------------------------------------
