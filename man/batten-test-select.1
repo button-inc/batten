@@ -1,0 +1,19 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH batten-test-select 1  batten 
+.SH NAME
+batten\-test\-select \- Print the nextest filter of every case the diff against a base can affect; unmappable selects all()
+.SH SYNOPSIS
+\fBbatten test select\fR [\fB\-J\fR|\fB\-\-json\fR] [\fB\-h\fR|\fB\-\-help\fR] <\fB\-\-base\fR> 
+.SH DESCRIPTION
+Print the nextest filter of every case the diff against a base can affect; unmappable selects all()
+.SH OPTIONS
+.TP
+\fB\-J\fR, \fB\-\-json\fR
+Emit byte\-stable JSON instead of pointer lines
+.TP
+\fB\-\-base\fR \fI<base>\fR
+The revision this checkout is diffed against
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help

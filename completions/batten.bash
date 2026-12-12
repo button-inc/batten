@@ -1423,6 +1423,9 @@ _batten() {
             batten__subcmd__help__subcmd__test,replay)
                 cmd="batten__subcmd__help__subcmd__test__subcmd__replay"
                 ;;
+            batten__subcmd__help__subcmd__test,select)
+                cmd="batten__subcmd__help__subcmd__test__subcmd__select"
+                ;;
             batten__subcmd__help__subcmd__wiring,gate)
                 cmd="batten__subcmd__help__subcmd__wiring__subcmd__gate"
                 ;;
@@ -2494,11 +2497,17 @@ _batten() {
             batten__subcmd__test,replay)
                 cmd="batten__subcmd__test__subcmd__replay"
                 ;;
+            batten__subcmd__test,select)
+                cmd="batten__subcmd__test__subcmd__select"
+                ;;
             batten__subcmd__test__subcmd__help,help)
                 cmd="batten__subcmd__test__subcmd__help__subcmd__help"
                 ;;
             batten__subcmd__test__subcmd__help,replay)
                 cmd="batten__subcmd__test__subcmd__help__subcmd__replay"
+                ;;
+            batten__subcmd__test__subcmd__help,select)
+                cmd="batten__subcmd__test__subcmd__help__subcmd__select"
                 ;;
             batten__subcmd__wiring,gate)
                 cmd="batten__subcmd__wiring__subcmd__gate"
@@ -3989,7 +3998,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__ci__subcmd__suites)
-            opts="-q -v -y -h --base --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            opts="-J -q -v -y -h --json --base --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10129,7 +10138,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__test)
-            opts="replay"
+            opts="replay select"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -10143,6 +10152,20 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__test__subcmd__replay)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__help__subcmd__test__subcmd__select)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
@@ -18885,7 +18908,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__test)
-            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help replay help"
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help replay select help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -18915,7 +18938,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__test__subcmd__help)
-            opts="replay help"
+            opts="replay select help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -18956,8 +18979,56 @@ _batten() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        batten__subcmd__test__subcmd__help__subcmd__select)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         batten__subcmd__test__subcmd__replay)
             opts="-J -q -v -y -h --json --base --structural --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --base)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --strictness)
+                    COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
+                    return 0
+                    ;;
+                --config-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-in)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-level)
+                    COMPREPLY=($(compgen -W "silent quiet normal verbose debug trace" -- "${cur}"))
+                    return 0
+                    ;;
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__test__subcmd__select)
+            opts="-J -q -v -y -h --json --base --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
