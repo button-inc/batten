@@ -334,4 +334,31 @@ fn require_source_admits_a_source_pin_and_no_pin() {
     let unpinned = repo("engine-pin-require-source-none", "version = 1\n");
     let output = run(&shared(), &unpinned, &["engine", "pin", "--require-source"]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    let missing = repo("engine-pin-require-source-missing", "version = 1\n");
+    std::fs::remove_file(missing.join("batten.toml")).unwrap();
+    let output = run(&shared(), &missing, &["engine", "pin", "--require-source"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "no config, no pin: {}",
+        text(&output)
+    );
+}
+
+/// Fails by: `engine pin version` writing the running build's `-dev` identity,
+/// a tag nothing publishes — the release PR runs it through `cargo run`.
+#[test]
+fn pin_version_writes_the_release_this_source_declares() {
+    let dir = repo("engine-pin-version-declared", "version = 1\n");
+    // The release PR's tree tracks engine inputs, which `engine digest` reads.
+    common::write(&dir, "Cargo.toml", "[workspace]\n");
+    common::git_in(&dir, &["add", "Cargo.toml"]);
+    let output = run(&shared(), &dir, &["engine", "pin", "version"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output));
+    let written = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    assert!(
+        written.contains(&format!("release = \"{DECLARED}\"")),
+        "pins the declared release: {written}"
+    );
+    assert!(!written.contains("-dev"), "never a dev identity: {written}");
 }

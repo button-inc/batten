@@ -1985,7 +1985,9 @@ fn engine_pin(
             _ => return Ok(ExitCode::Success),
         },
         Some("source") => source(digest),
-        Some("version") => release(engine::release()),
+        // The release this source declares, never the running identity: the
+        // release PR runs this through `cargo run`, a `-dev` build no tag names.
+        Some("version") => release(engine::declared_release()),
         Some(tag) if tag.starts_with('v') => release(tag.to_owned()),
         Some(other) => {
             return Err(UsageError::raise(format!(
@@ -2019,7 +2021,12 @@ fn engine_pin(
 /// own case and passes. A malformed pin is refused as every pin verb refuses it.
 fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let path = root.join(crate::config::CONFIG_FILE);
-    let text = std::fs::read_to_string(&path)?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        // No config declares no pin: the unpinned case passes.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ExitCode::Success),
+        Err(error) => return Err(error.into()),
+    };
     match engine::declared(&text).map(engine::Pin::kind) {
         None | Some(engine::PinKind::Source(_)) => Ok(ExitCode::Success),
         Some(engine::PinKind::Release(tag)) => {
