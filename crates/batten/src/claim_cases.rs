@@ -916,6 +916,32 @@ mod claim {
         assert!(receipt.contains(&format!("base {head}")), "{receipt}");
     }
 
+    /// The base the binary's own site records is the commit `origin/main`
+    /// resolves to (CLOUD-516), read through `claim_base` over a real
+    /// repository built in process; and a clone whose trunk does not resolve is
+    /// refused rather than given a guessed base. Fails by: `claim_base`
+    /// recording another ref, or answering anything over an unresolved trunk.
+    #[test]
+    fn the_checkout_records_the_commit_origin_main_resolves_to() {
+        let dir = crate::claim::tests::scratch_base()
+            .join(format!("batten-claim-cases-{}", std::process::id()))
+            .join("checkout-base");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::gitwrite::init_on_main(&dir).unwrap();
+        std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
+        let overrides = crate::Overrides::default();
+        assert!(
+            crate::claim_base(&dir, &dir, "claim check", &overrides).is_err(),
+            "no origin/main resolves, so there is no base to record"
+        );
+        let head = crate::gitwrite::index_commit(&dir).unwrap();
+        crate::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).unwrap();
+        let base = crate::claim_base(&dir, &dir, "claim check", &overrides).unwrap();
+        assert_eq!(base, head);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn no_byte_of_the_body_reaches_the_output_or_the_receipt() {
         // Rule 4, over both channels: the issue id and the rule id, plus a PR
