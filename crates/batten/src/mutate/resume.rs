@@ -1342,12 +1342,25 @@ pub fn held_census_over(
         // THE CENSUS OF A TREE AND FORMAT ONCE PER MACHINE (CLOUD-2904): a
         // function of its cases, the keyed tree (the index is the tree's and
         // the format's) and the format alone, kept whole with its parts.
-        let inputs = serde_json::to_vec(&(&cases, &keyed, &format)).unwrap_or_default();
-        let (now, parts) = schema::census_kept(&inputs, || {
+        // AS PAIRS, NEVER A MAP KEYED BY A CASE: JSON keys are strings, so a
+        // map keyed by `(name, binary)` serializes to nothing, and a key
+        // that cannot be taken takes no census from the store.
+        let compute = || {
             schema::collecting_parts(|| {
                 schema::test_digests(root, index, &format.dirs, &cases, &keyed)
             })
-        });
+        };
+        let pairs: Vec<_> = cases.iter().collect();
+        let (now, parts) = match serde_json::to_vec(&(&pairs, &keyed, &format)) {
+            Ok(inputs) => {
+                let (now, parts): (Vec<_>, Vec<_>) = schema::census_kept(&inputs, || {
+                    let (now, parts) = compute();
+                    (now.into_iter().collect(), parts.into_iter().collect())
+                });
+                (now.into_iter().collect(), parts.into_iter().collect())
+            }
+            Err(_) => compute(),
+        };
         lines.extend(census_lines(&records, &now, &parts));
         keyed_moved += judge_sealed(
             &records,
