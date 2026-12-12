@@ -62,6 +62,13 @@ const PASS: &str = "pass";
 /// [`PASS`] only if the tree it started on still stands when it ends.
 const PENDING: &str = "pending";
 
+/// Each expected case's red under its dependency key (CLOUD-2904): its exit
+/// code and duration, as `code\ntook`. An expected case runs with no wrapper
+/// (promise 1), so its red is read from the run's report, and the next run
+/// replays it unless what the case reads moved (operator ruling, 8 Dec:
+/// "if it can't have changed the receipt gets used. Red or green").
+const DEP_RED: &str = "dep-red";
+
 /// Under the run state: the tree the run started on ([`schema::tree_ids_digest`]).
 const RUN: &str = "run";
 
@@ -347,6 +354,12 @@ pub fn journaled(
             Err(err) => return Err(err).context("retire the last run's binary digests"),
         },
     }
+    // A CASE THE LAST RUN FAILED RUNS UNDER THE WRAPPER (CLOUD-2904), read
+    // off that run's report before it is cleared: the wrapper replays its red
+    // (operator ruling, 8 Dec), which a case run bare as expected never could.
+    let last_red = report_text(root)
+        .and_then(|xml| failed_cases(&xml))
+        .unwrap_or_default();
     clear_report(root);
     // THE SELECTION IS AN ECONOMY: a store that cannot be read or a digest
     // that cannot be taken leaves every case on the build key, never a skip.
@@ -365,7 +378,14 @@ pub fn journaled(
     // them under it ([`moved_since_start`], CLOUD-2961).
     crate::durable::replace(start_file(&state, root), id_lines(&resources))?;
     let (skip, unwrapped) = match selected {
-        Ok(census) => (census.skip, census.expected),
+        Ok(census) => (
+            census.skip,
+            census
+                .expected
+                .into_iter()
+                .filter(|case| !last_red.contains(case))
+                .collect(),
+        ),
         Err(_) => (Vec::new(), Vec::new()),
     };
     wrap(root, &state, &inputs, command, (&skip, &unwrapped))
@@ -993,7 +1013,13 @@ fn select(
         crate::durable::replace(expect.join(expect_name(name, binary)), key)?;
     }
     census.skip = receipted(state, &expected)?;
-    census.expected = expected.keys().cloned().collect();
+    // A CASE WITH A KEPT RED RUNS UNDER THE WRAPPER, which replays it
+    // ([`DEP_RED`]); unwrapped, it would run and fail again.
+    census.expected = expected
+        .iter()
+        .filter(|(_, key)| dep_red(state, &case_key(Key::Dep(key), &[])).is_none())
+        .map(|(case, _)| case.clone())
+        .collect();
     Ok(census)
 }
 
@@ -2169,7 +2195,7 @@ fn retire_legacy(state: &Path) -> Result<()> {
         let ours = path
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| [BIN, EXPECT, PASS, PENDING, RAN].contains(&name));
+            .is_some_and(|name| [BIN, EXPECT, PASS, PENDING, RAN, DEP_RED].contains(&name));
         if path.is_dir() && !ours {
             std::fs::remove_dir_all(&path).with_context(|| format!("prune {}", path.display()))?;
         }
@@ -2635,7 +2661,21 @@ pub fn config_text(
     // dependency key already has a pass is filtered out of the run by the
     // profile's `default-filter`, which nextest intersects with any filter
     // the command names, rather than started and answered by the wrapper.
+    // AS STANDARD TABLES, NEVER INLINE: an index into a missing table makes
+    // an inline one, and the `junit` stanza and `[[profile.default.scripts]]`
+    // appended as text below may not extend it — a config with no `[profile]`
+    // of its own then failed to parse on the first run that held a case.
     if let Some(filter) = held_filter(&doc, &profile, skip) {
+        let profiles = doc.entry("profile").or_insert_with(|| {
+            let mut table = toml_edit::Table::new();
+            table.set_implicit(true);
+            toml_edit::Item::Table(table)
+        });
+        if let Some(profiles) = profiles.as_table_mut() {
+            profiles
+                .entry(&profile)
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+        }
         doc["profile"][&profile]["default-filter"] = toml_edit::value(filter);
     }
     let mut config = doc.to_string();
@@ -2873,7 +2913,91 @@ fn passed_cases(xml: &str) -> Option<Vec<((String, String), u64)>> {
 /// runs with no wrapper, so its pass is read from nextest's own report rather
 /// than written by a wrapper process per case. Returns how many it recorded.
 fn pending_from_report(state: &Path, root: &Path) -> usize {
-    report_text(root).map_or(0, |xml| pending_from_xml(state, &xml))
+    report_text(root).map_or(0, |xml| {
+        reds_from_xml(state, &xml);
+        pending_from_xml(state, &xml)
+    })
+}
+
+/// Each failed case of the report `xml` that the run expected ([`EXPECT`]),
+/// its red kept under its dependency key ([`DEP_RED`]). Returns how many.
+fn reds_from_xml(state: &Path, xml: &str) -> usize {
+    let Some(failed) = failed_reds(xml) else {
+        return 0;
+    };
+    let mut recorded = 0;
+    for ((name, binary), code, took) in failed {
+        let expect = expect_name(&name, &binary);
+        let Ok(key) = crate::fsio::read_to_string(state.join(EXPECT).join(&expect)) else {
+            continue;
+        };
+        let _ = std::fs::create_dir_all(state.join(DEP_RED));
+        // An economy: a red that cannot be kept runs again next time.
+        let red = case_key(Key::Dep(key.trim()), &[]);
+        if crate::durable::replace(state.join(DEP_RED).join(red), format!("{code}\n{took}")).is_ok()
+        {
+            recorded += 1;
+        }
+    }
+    recorded
+}
+
+/// The red kept under the dependency key `key` ([`DEP_RED`]): its exit code
+/// and duration, or `None`.
+fn dep_red(state: &Path, key: &str) -> Option<(u8, u64)> {
+    crate::fsio::read_to_string(state.join(DEP_RED).join(key))
+        .ok()
+        .and_then(|text| red_of(&text))
+}
+
+/// A failed case by name and binary id, its exit code and duration.
+type FailedRed = ((String, String), u8, u64);
+
+/// Every case the report `xml` names as failed, with its exit code (nextest's
+/// failure `type`, `… exit code N`; 101, libtest's panic, where it names
+/// none) and its `time` in microseconds; `None` when it is not XML.
+fn failed_reds(xml: &str) -> Option<Vec<FailedRed>> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    Some(
+        doc.descendants()
+            .filter(|node| node.has_tag_name("testcase"))
+            .filter_map(|case| {
+                let failure = case
+                    .children()
+                    .find(|child| child.has_tag_name("failure") || child.has_tag_name("error"))?;
+                let code = failure
+                    .attribute("type")
+                    .and_then(|kind| kind.rsplit_once("exit code "))
+                    .and_then(|(_, code)| code.trim().parse().ok())
+                    .unwrap_or(101);
+                let took = time_micros(case.attribute("time")?)?;
+                Some((
+                    (
+                        case.attribute("name")?.to_owned(),
+                        case.attribute("classname")?.to_owned(),
+                    ),
+                    code,
+                    took,
+                ))
+            })
+            .collect(),
+    )
+}
+
+/// A report `time` (decimal seconds) in whole microseconds; `None` for a
+/// negative or absurd one.
+fn time_micros(seconds: &str) -> Option<u64> {
+    let seconds: f64 = seconds.parse().ok()?;
+    let took = (seconds * 1_000_000.0).round();
+    if !(0.0..1e15).contains(&took) {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "bounded to 0..1e15 above"
+    )]
+    Some(took as u64)
 }
 
 /// [`pending_from_report`] over the report text `xml`.
@@ -2994,6 +3118,19 @@ fn case(args: &[String]) -> Result<u8> {
         return Ok(code);
     }
     let dependency = state.and_then(|state| dependency_key(state, program, test));
+    if let Some((code, took)) = state
+        .zip(dependency.as_deref())
+        .and_then(|(state, key)| dep_red(state, key))
+    {
+        replayed(took);
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!(
+                "batten: replayed red {code}: nothing this case reads moved since it failed\n"
+            ),
+        );
+        return Ok(code);
+    }
     if let Some(took) = state
         .zip(dependency.as_deref())
         .and_then(|(state, key)| held_took(state, key))
@@ -3711,6 +3848,39 @@ pub fn case_target(program: &str, package_dir: &Path, digest: Option<&str>) -> R
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: a run that holds a case, over a repository whose nextest
+    /// config has no `[profile]` of its own, writing a config nextest cannot
+    /// parse — the held filter's profile made inline, then extended by the
+    /// appended report and wrapper stanzas (CLOUD-2904, promise 2: every
+    /// rerun that held a case exited 96).
+    #[test]
+    fn a_held_run_over_a_profileless_config_writes_one_that_parses() {
+        let root = crate::scratch::scratch("resume-held-profileless");
+        let skip = [(String::from("tests::held"), String::from("fix"))];
+        let text = super::config_text(
+            &root,
+            std::path::Path::new("/bin/wrapper"),
+            std::path::Path::new("/tmp/journal"),
+            (&skip, &[]),
+        )
+        .expect("a config is written");
+        let parsed: toml::Table = text.parse().expect("the written config parses");
+        let default = parsed["profile"][&super::journal_profile()]
+            .as_table()
+            .expect("the profile is a table");
+        assert_eq!(
+            (
+                default.contains_key("default-filter"),
+                default.contains_key("junit"),
+                parsed["profile"]["default"]
+                    .as_table()
+                    .is_some_and(|table| table.contains_key("scripts")),
+            ),
+            (true, true, true),
+            "{text}"
+        );
+    }
+
     /// Fails by: a held case — its pass already receipted under its
     /// dependency key — started by nextest and answered by the wrapper rather
     /// than filtered out of the run (CLOUD-2904, promise 2); or a run with
@@ -3850,6 +4020,38 @@ mod tests {
     /// expect keyed at all (CLOUD-2904, promise 1). Counted: of four reported
     /// cases, one passed and expected, one failed, one skipped, one passed but
     /// unexpected, one pass is left pending, under the case's dependency key.
+    /// Fails by: an expected case that failed with no wrapper (promise 1)
+    /// leaving no red, so the next run reruns what it could replay (CLOUD-2904,
+    /// operator ruling 8 Dec); the red keyed off its dependency key, or its
+    /// code lost; or a red kept for a case the run did not expect.
+    #[test]
+    fn a_reported_red_is_kept_under_its_dependency_key() {
+        let dir = std::env::temp_dir().join(format!("report-red-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::durable::unsynced_in_this_process();
+        let expect = dir.join(super::EXPECT);
+        std::fs::create_dir_all(&expect).unwrap();
+        std::fs::write(expect.join(super::expect_name("bad", "bin")), "k-bad").unwrap();
+        let xml = concat!(
+            "<testsuites><testsuite>",
+            "<testcase name=\"bad\" classname=\"bin\" time=\"0.003\">",
+            "<failure type=\"test failure with exit code 7\"/></testcase>",
+            "<testcase name=\"free\" classname=\"bin\" time=\"0.001\"><failure/></testcase>",
+            "</testsuite></testsuites>"
+        );
+        let key = |name: &str| super::case_key(super::Key::Dep(name), &[]);
+        assert_eq!(
+            (
+                super::reds_from_xml(&dir, xml),
+                super::dep_red(&dir, &key("k-bad")),
+                super::dep_red(&dir, &key("k-free")),
+            ),
+            (1, Some((7, 3000)), None),
+            "the expected red is kept with its code and time; the unexpected one is not"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_reported_pass_is_left_pending_under_its_key() {
         let dir = std::env::temp_dir().join(format!("report-pending-{}", std::process::id()));
