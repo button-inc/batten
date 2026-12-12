@@ -961,13 +961,41 @@ mod claim {
             "[workspace.package]\nversion = \"0.0.125\"\n",
         )
         .unwrap();
-        let tracked = ["batten.toml".to_owned(), "Cargo.toml".to_owned()];
-        batten::gitwrite::commit_paths(&dir, &tracked, "chore: the trunk").unwrap();
-        let base = batten::git::resolve_ref(&dir, "HEAD").unwrap().unwrap();
-        batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &base).unwrap();
-        batten::gitwrite::set_ref(&dir, "refs/heads/feature/claim", &base).unwrap();
+        // ONE OPEN, OBJECTS AND REFS WRITTEN DIRECTLY: two `commit_paths`
+        // calls (each opening the repository and writing an index) cost this
+        // fixture ~4 ms of the 10 ms trophy budget. The branch log walks
+        // commits, never the index or the tree's contents.
+        let repo = gix::init(&dir).unwrap();
+        let tree = repo
+            .write_object(gix::objs::Tree::empty())
+            .unwrap()
+            .detach();
+        let commit = |message: &str, parents: Vec<gix::ObjectId>| {
+            let who = gix::actor::Signature {
+                name: "case".into(),
+                email: "case@example.invalid".into(),
+                time: gix::date::Time::new(0, 0),
+            };
+            repo.write_object(gix::objs::Commit {
+                tree,
+                parents: parents.into(),
+                author: who.clone(),
+                committer: who,
+                encoding: None,
+                message: message.into(),
+                extra_headers: Vec::new(),
+            })
+            .unwrap()
+            .detach()
+        };
+        let base = commit("chore: the trunk", Vec::new());
+        let tip = commit(branch_message, vec![base]);
+        let refs = dir.join(".git/refs");
+        std::fs::create_dir_all(refs.join("remotes/origin")).unwrap();
+        std::fs::create_dir_all(refs.join("heads/feature")).unwrap();
+        std::fs::write(refs.join("remotes/origin/main"), format!("{base}\n")).unwrap();
+        std::fs::write(refs.join("heads/feature/claim"), format!("{tip}\n")).unwrap();
         std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/feature/claim\n").unwrap();
-        batten::gitwrite::commit_paths(&dir, &tracked, branch_message).unwrap();
         let store = dir.join(".git").join("batten-receipts");
         batten::claim::stamp_session(&store).unwrap();
         let digest = batten::git::blob_id(&refined_body()).unwrap();
@@ -992,7 +1020,10 @@ mod claim {
         };
         let adopt = flags.contains(&"--adopt");
         let text = payload.to_string();
-        let request = batten::claim::Request::default();
+        let request = batten::claim::Request {
+            bypass_sequence: flags.contains(&"--bypass-sequence"),
+            ..batten::claim::Request::default()
+        };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let answered = batten::rest::with_fixture(&forge, || {
             claim_check_on(
@@ -1044,7 +1075,11 @@ mod claim {
             "checkout-sibling",
             "feat: the first session's work (CLOUD-1)",
         );
-        let pulled = check_checkout(&sibling, &moved, &[]);
+        // `--bypass-sequence`: this case is the checkout's BRANCH-LOG read,
+        // which the competitor rules consult before any body is; the readiness
+        // and sequence rules are the in-memory cases' subject, and a cold lint
+        // here would cost the 10 ms budget nothing about this question.
+        let pulled = check_checkout(&sibling, &moved, &["--bypass-sequence"]);
         assert_eq!(pulled.code, 0, "{}", pulled.err);
         let receipt = std::fs::read_to_string(
             sibling
@@ -1068,7 +1103,7 @@ mod claim {
         let mut moved = issue("CLOUD-1", "In Progress");
         moved["assignee"] = serde_json::json!("the shared tracker identity");
         let rival = checkout_repo("checkout-rival", "feat: another row's work (CLOUD-2)");
-        let refused = check_checkout(&rival, &moved, &[]);
+        let refused = check_checkout(&rival, &moved, &["--bypass-sequence"]);
         assert_eq!(refused.code, 2, "{}", refused.err);
         assert!(refused.err.contains("not-todo"), "{}", refused.err);
         std::fs::remove_dir_all(&rival).unwrap();
