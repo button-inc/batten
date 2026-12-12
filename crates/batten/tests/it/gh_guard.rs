@@ -375,8 +375,8 @@ fn decision_with_env(command: &str, key: &str, value: &str) -> String {
     // AN `--exclude` IS NO DECLARATION (CLOUD-2904): a step's `env` tool line
     // names a variable to keep it OUT of that step's key (d139c05da), which
     // reads nothing of its value. Any other mention could be a row reading it.
-    let config =
-        std::fs::read_to_string(common::at_root("batten.toml")).expect("read the committed config");
+    // THE VIEW DROPS ONLY THE PIN AND SCHEDULING: every row and tool survives.
+    let config = common::committed_config();
     let lines: Vec<&str> = config.lines().collect();
     let declaring: Vec<usize> = lines
         .iter()

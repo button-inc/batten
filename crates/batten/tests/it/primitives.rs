@@ -1503,6 +1503,9 @@ fn no_suite_sets_the_state_dir_variables_itself() {
 #[test]
 fn the_declared_vocabulary_never_reads_an_ignored_directory() {
     let root = common::scratch("vocabulary-ignored-tree");
+    // ITS OWN REPOSITORY: the ignore rule is read where discovery stops, and a
+    // bare directory fell through to this checkout's.
+    common::init_repo(&root);
     fs::write(root.join(".gitignore"), "/target/\n").expect("write the ignore file");
     for (dir, token) in [
         ("target", "stale fixture token"),

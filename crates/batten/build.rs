@@ -402,6 +402,7 @@ fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
 /// once per build, a case pays only the compile. A packaged crate carries no root
 /// config, so the table is empty there, as the runtime read's default was.
 fn committed_patterns(manifest: &Path, out: &Path) -> Built {
+    // THE ONE READ OF THE CHECKOUT CONFIG a build script can make: it has no `common`.
     let config = manifest.join("../../batten.toml");
     println!("cargo:rerun-if-changed={}", config.display());
     let rows: Vec<(String, String)> = std::fs::read_to_string(&config)
