@@ -2545,15 +2545,24 @@ fn spawn_command(
         waited.with_context(|| format!("mutate: could not wait for {program}"))?;
     // The ONE place a `Ran` may say `TimedOut`: `finish` describes a child that
     // reached its own exit, and only the bound expiring here makes that untrue.
-    let ran = finish(status, &out_path, &err_path, &capture);
-    Ok(if timed_out {
+    Ok(bounded(
+        finish(status, &out_path, &err_path, &capture),
+        timed_out,
+    ))
+}
+
+/// A finished run as [`wait_bounded`] ended it: `TimedOut` where the bound
+/// expired, whatever status the killed child exited with, and as it ran
+/// otherwise.
+fn bounded(ran: Ran, timed_out: bool) -> Ran {
+    if timed_out {
         Ran {
             outcome: Outcome::TimedOut,
             ..ran
         }
     } else {
         ran
-    })
+    }
 }
 
 /// Whether a captured stream is also shown on this process's stderr.
@@ -10519,66 +10528,50 @@ mod tests {
     #[test]
     #[expect(
         clippy::disallowed_types,
-        reason = "stays: the case's own group member must join the suite's group by pid, which only a command built here can do; it runs `sleep`, nothing a consumer declares"
+        reason = "stays: the case leads the suite's group and joins its member by pid before the bound arms, which only commands built here can do; both run `sleep`, nothing a consumer declares"
     )]
     fn a_bound_ends_the_suites_whole_group_and_names_the_clock() {
-        // No fixture: the suite only sleeps and no junit file is ever written,
-        // so the system temp directory is the run's cwd.
-        let dir = std::env::temp_dir();
-        // NO SHELL: the suite is `sleep`, and the test itself joins a member to
-        // its group the moment the leader is listed. The member is this test's
-        // own child, so its exit status is the proof the group kill reached it,
-        // and a bound that fired before it joined is retried, never a vacuous
-        // pass.
-        let hang = [String::from("30")];
-        let (ran, mut member) = (0..50)
-            .find_map(|_| {
-                let joined = std::sync::Arc::new(std::sync::Mutex::new(None));
-                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let watcher = {
-                    let (joined, done) = (joined.clone(), done.clone());
-                    std::thread::spawn(move || {
-                        while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                            let leader = LIVE_SUITES.lock().map_or_default(|l| l.first().copied());
-                            if let Some(leader) = leader {
-                                use std::os::unix::process::CommandExt as _;
-                                let member = std::process::Command::new("sleep")
-                                    .arg("30")
-                                    .process_group(i32::try_from(leader).unwrap())
-                                    .spawn();
-                                *joined.lock().unwrap() = member.ok();
-                                return;
-                            }
-                            std::thread::yield_now();
-                        }
-                    })
-                };
-                let ran = spawn(
-                    &dir,
-                    Program::Suite("sleep"),
-                    &hang,
-                    &[],
-                    std::time::Duration::from_millis(1),
-                )
-                .expect("sleep runs");
-                done.store(true, std::sync::atomic::Ordering::Relaxed);
-                let _ = watcher.join();
-                let member = joined.lock().unwrap().take();
-                member.map(|member| (ran, member))
-            })
-            .expect("a member joined the suite's group inside the bound at least once");
+        use std::os::unix::process::CommandExt as _;
+        // DETERMINISTIC, NO SHELL, NO RETRY. The test leads the suite's group
+        // itself, as `spawn_command` does, and joins its member before the
+        // bound starts: `spawn` returns only after `exec`, so the group exists,
+        // and the member is in it before `wait_bounded` arms its clock.
+        let mut leader = std::process::Command::new("sleep");
+        crate::exec::lead_group(&mut leader);
+        let leader = leader
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .spawn()
+            .expect("sleep runs");
+        let mut member = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::null())
+            .process_group(i32::try_from(leader.id()).expect("a pid"))
+            .spawn()
+            .expect("the member joins the suite's group");
+        let (status, timed_out) =
+            wait_bounded(leader, std::time::Duration::from_millis(1)).expect("the wait ends");
+        assert!(timed_out, "{status:?}");
+        // A member the kill missed sleeps 30 s: the profile's own bound fails
+        // the case long before, so this blocking reap is never a hang.
+        let ended = member.wait().expect("the member is ours");
+        assert!(!ended.success(), "{ended:?}");
+        let ran = bounded(
+            Ran {
+                outcome: Outcome::Failed(None),
+                output: String::new(),
+                stdout: String::new(),
+            },
+            timed_out,
+        );
         assert_eq!(ran.outcome, Outcome::TimedOut);
-        // `try_wait`, never `wait`: a member the kill missed sleeps 30 s, and a
-        // blocking reap would turn this case's failure into a hang.
-        let status = (0..1000).find_map(|_| {
-            member.try_wait().expect("the member is ours").or_else(|| {
-                std::thread::yield_now();
-                None
-            })
-        });
-        let _ = member.kill();
-        let status = status.expect("the bound left the suite's group member running");
-        assert!(!status.success(), "{status:?}");
+        let finished = Ran {
+            outcome: Outcome::Passed,
+            output: String::new(),
+            stdout: String::new(),
+        };
+        assert_eq!(bounded(finished, false).outcome, Outcome::Passed);
+        let dir = std::env::temp_dir();
         let row = Row {
             slug: String::from("toy"),
             script: String::new(),
