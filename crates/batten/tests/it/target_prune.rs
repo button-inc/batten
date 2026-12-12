@@ -1044,15 +1044,8 @@ fn target_is_a_noun_that_performs_no_default_action() {
     // House-style §2: a bare noun lists its sub-verbs rather than doing
     // something — which matters most here, where the thing is deleting files.
     let repo = repo("target-prune-noun");
-    let output = batten()
-        .arg("target")
-        .current_dir(&repo)
-        .streamed_output()
-        .expect("run batten");
-    assert!(
-        !output.status.success(),
-        "a bare noun is a usage error, not an action"
-    );
+    let ran = common::run_in(&repo, &["target"]);
+    assert_ne!(ran.code, 0, "a bare noun is a usage error, not an action");
 }
 
 // --- the config seam ---------------------------------------------------------
