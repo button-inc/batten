@@ -155,8 +155,18 @@ fn parsed(outcome: &std::process::Output) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The one verdict document, or `None` when the hook said nothing verdict-shaped.
+/// The verdict, `(decision, reason)`, decided in process over the committed
+/// rows and modules with the boundary's own composition — a module's grant
+/// asked on an allow (CLOUD-2904). A case about the fixture repository's own
+/// files reads [`verdict_spawned`] instead.
 fn verdict(payload: &str) -> Option<(String, String)> {
+    common::decided(payload)
+}
+
+/// The one verdict document the spawned hook printed over [`root`], or `None`
+/// when it said nothing verdict-shaped.
+#[expect(dead_code, reason = "kept for a case about the fixture's own files")]
+fn verdict_spawned(payload: &str) -> Option<(String, String)> {
     documents(payload).iter().find_map(|document| {
         let inner = document.get("hookSpecificOutput")?;
         Some((
