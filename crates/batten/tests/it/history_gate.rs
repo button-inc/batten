@@ -20,10 +20,21 @@ use common::{Fixture, git_in, run_with_stdin, stderr, without_session_handlers};
 const ROW: &str = "tool select other";
 const ROW_LINE: &str = "id = \"tool select other\"";
 
+/// The cases' fixture: a minimal authority holding [`ROW`] alone (CLOUD-2904).
+///
+/// The committed config grades the history gate with no `native` row, so the
+/// gate runs at its default `deny` there and here alike; what only the whole
+/// config can show — that no committed row switches it off — is
+/// [`history_census_the_committed_config_gates_an_unread_row_edit`]'s, run by
+/// the `shape-census` step.
+fn fixture(name: &str) -> PathBuf {
+    common::adjudicable_with(name, common::SUBSTITUTION_ROW)
+}
+
 /// A fixture whose `HEAD` carries the committed authority AND its policy
 /// modules: without the modules the config does not load, and the landed floor
 /// admits any edit of the authority — which would pass every case vacuously.
-fn fixture(name: &str) -> PathBuf {
+fn committed_fixture(name: &str) -> PathBuf {
     // Plus the retired substitution row (CLOUD-2698), the row every case edits.
     let config = format!(
         "{}{}",
@@ -161,6 +172,25 @@ fn an_edit_to_a_rule_row_without_its_history_read_is_refused() {
     read_history(&repo, "s1");
     let line = edit_row(&repo, "s1");
     assert!(!refused(&line), "the same edit after the read: {line}");
+}
+
+/// THE WHOLE-CONFIG HALF (CLOUD-2904): the committed authority, with every
+/// row and module, still refuses an unread row's edit and admits it after the
+/// read — the property the minimal [`fixture`] cannot see, since only a
+/// committed row could grade the gate off. Ignored in the suite and run by the
+/// `shape-census` step, because a whole-config load cannot meet the trophy.
+#[test]
+#[ignore = "whole-config census: the `shape-census` step runs it at verify (CLOUD-2904)"]
+fn history_census_the_committed_config_gates_an_unread_row_edit() {
+    let repo = committed_fixture("history-census");
+    let line = edit_row(&repo, "s1");
+    assert!(
+        refused(&line),
+        "the committed authority refuses an unread row: {line}"
+    );
+    read_history(&repo, "s1");
+    let line = edit_row(&repo, "s1");
+    assert!(!refused(&line), "and admits it after the read: {line}");
 }
 
 /// Fails by: a `PostToolUse` that carries no result minting the read, as if
