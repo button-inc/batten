@@ -65,7 +65,7 @@ use std::time::Duration;
 
 use batten::rules;
 
-use crate::shell_retirement::{Head, install_module, repo, scan};
+use crate::shell_retirement_fixture::{Head, install_module, repo, scan};
 
 /// How many times each arm is run. The count is the LAST run's, after the
 /// process's one-time initialisation; the clock reading is the minimum.
