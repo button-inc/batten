@@ -1289,11 +1289,10 @@ hooks {
       // (its merge-base with `origin/main` for a branch with none yet). It
       // never selects nothing — an unmappable path, an empty diff or an
       // unresolvable base is `all()` — so a hook that cannot narrow runs the
-      // whole suite. THE TREE'S ENGINE, `[vars].tree_batten`'s spelling: the
-      // verb ships in this branch, and the installed pin may predate it.
+      // whole suite. The pinned engine, the one every other hook here calls.
       ["selected-cases"] {
         check =
-          "BASE=$(git rev-parse --verify -q '@{upstream}' || git merge-base HEAD origin/main) && FILTER=$(BATTEN_ENGINE=local mise exec -- cargo run -q -p batten -- test select --base \"$BASE\") && mise exec -- cargo nextest run --workspace --no-fail-fast -E \"$FILTER\""
+          "BASE=$(git rev-parse --verify -q '@{upstream}' || git merge-base HEAD origin/main) && FILTER=$(batten test select --base \"$BASE\") && mise exec -- cargo nextest run --workspace --no-fail-fast -E \"$FILTER\""
       }
     }
   }

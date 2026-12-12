@@ -19842,6 +19842,18 @@ journal = "nextest"
 # case slow at 10ms (`.config/nextest.toml`); this reads the report `test:cargo`
 # just wrote and exits 2 when it flags more cases than `bench/suites/FLAGGED`
 # commits. `batten record suites --write` lowers the count; nothing raises it.
+# THE PUSH'S CASE SELECTION (CLOUD-2904). `hk.pkl`'s `pre-push` runs the cases
+# `batten test select` derives from the diff against the pushed branch's remote
+# ref; this row records the same selection against the trunk, so a lap shows
+# which cases its diff reaches. Read-only, one filterset line; an unmappable
+# path or an empty diff prints `all()`, never nothing.
+[[step]]
+id = "test:select"
+group = "suite"
+run = ["batten", "test", "select", "--base", "origin/main"]
+inputs = ["."]
+tools = [["batten", "step", "config", "--raw"]]
+
 [[step]]
 id = "test:cargo-flagged"
 group = "suite"
