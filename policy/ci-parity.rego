@@ -315,6 +315,7 @@ runs_a_row_verify_runs(task) if {
 table_groups contains row.group if {
 	some row in object.get(object.get(input.tree.documents, "batten.toml", {}), "step", [])
 	is_string(row.group)
+
 	# A lap-only group is no table CI owes a job to (CLOUD-3129).
 	not row.group in lap_only_groups
 }
