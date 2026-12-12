@@ -5750,9 +5750,19 @@ mod tests {
             &lines(&["moved\tread\ttests::b\tfix", "held\t-\ttests::a\tfix"]),
         );
         append_dump(&dump, &lines(&["held\t-\ttests::c\tfix"]));
+        let expected =
+            "moved\tread\ttests::b\tfix\nheld\t-\ttests::a\tfix\nheld\t-\ttests::c\tfix\n";
+        let held = std::fs::File::open(&dump).unwrap();
         assert_eq!(
-            std::fs::read_to_string(&dump).unwrap(),
-            "moved\tread\ttests::b\tfix\nheld\t-\ttests::a\tfix\nheld\t-\ttests::c\tfix\n"
+            held.metadata().unwrap().len(),
+            expected.len() as u64,
+            "each row ends its line"
+        );
+        assert_eq!(
+            std::io::BufRead::lines(std::io::BufReader::new(held))
+                .map(|line| line.unwrap() + "\n")
+                .collect::<String>(),
+            expected
         );
     }
 

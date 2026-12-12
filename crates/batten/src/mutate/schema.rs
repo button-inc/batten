@@ -2277,40 +2277,17 @@ fn holds_items(node: &SyntaxNode) -> bool {
 /// of the outermost item holding it, and its rank among that item's blocks
 /// holding items, which an edit elsewhere in the file does not move.
 fn block_label(block: &SyntaxNode) -> String {
-    // ONE SCAN PER OUTER ITEM PER TREE (CLOUD-2904): the rank is a position in
-    // the outer item's walk, and walking it once per block was quadratic in
-    // the item: `schema.rs`'s `mod tests` was 70% of a render sweep. A scan
-    // labels every block it passes. A key holds its tree alive, so no node of
-    // another tree can share its identity; the memo empties when the tree
-    // changes.
-    thread_local! {
-        static LABELS: std::cell::RefCell<(Option<SyntaxNode>, std::collections::HashMap<SyntaxNode, String>)> =
-            std::cell::RefCell::default();
-    }
-    let root = block.ancestors().last();
-    LABELS.with_borrow_mut(|(held, labels)| {
-        if *held != root {
-            labels.clear();
-            held.clone_from(&root);
-        }
-        if let Some(label) = labels.get(block) {
-            return label.clone();
-        }
-        let (name, outer) = block_outer(block);
-        let blocks: Vec<SyntaxNode> = outer.map_or_else(
-            || vec![block.clone()],
-            |item| item.syntax().descendants().filter(holds_items).collect(),
-        );
-        let mut found = format!("#{name}0");
-        for (rank, other) in blocks.into_iter().enumerate() {
-            let label = format!("#{name}{rank}");
-            if &other == block {
-                found.clone_from(&label);
-            }
-            labels.entry(other).or_insert(label);
-        }
-        found
-    })
+    let (name, outer) = block_outer(block);
+    let rank = outer
+        .as_ref()
+        .and_then(|item| {
+            item.syntax()
+                .descendants()
+                .filter(holds_items)
+                .position(|other| &other == block)
+        })
+        .unwrap_or_default();
+    format!("#{name}{rank}")
 }
 
 /// The name and node of the outermost item holding `block` outside any
@@ -2809,48 +2786,19 @@ fn observes(text: &str) -> bool {
 
 /// Where `node` starts in its file, as `line:column`.
 fn position_of(node: &SyntaxNode) -> String {
-    // THE TREE'S LINES ONCE PER TREE (CLOUD-2904): copying the whole file's
-    // text out of the tree per call was 18% of a render sweep. A key holds
-    // its tree alive, so no other tree can share its identity.
-    thread_local! {
-        static LINES: std::cell::RefCell<(Option<SyntaxNode>, Vec<usize>)> =
-            std::cell::RefCell::default();
-    }
     let root = node.ancestors().last().unwrap_or_else(|| node.clone());
-    let at = usize::from(node.text_range().start());
-    LINES.with_borrow_mut(|(held, starts)| {
-        if held.as_ref() != Some(&root) {
-            let text = root.text().to_string();
-            starts.clear();
-            starts.extend(text.match_indices('\n').map(|(newline, _)| newline + 1));
-            *held = Some(root);
-        }
-        let line = starts.partition_point(|start| *start <= at);
-        let column = at - line.checked_sub(1).map_or(0, |previous| starts[previous]);
-        format!("{line}:{column}")
-    })
+    position_in(
+        &root.text().to_string(),
+        usize::from(node.text_range().start()),
+    )
 }
 
 /// Where byte `at` of `text` sits, as `line:column`.
 fn position_in(text: &str, at: usize) -> String {
-    // ONE LINE INDEX PER TEXT (CLOUD-2904): counting newlines from the top on
-    // every call was quadratic in the file, a call per probed function; 30%
-    // of a render sweep. The index is rebuilt only when the text differs,
-    // which a byte comparison decides.
-    thread_local! {
-        static LINES: std::cell::RefCell<(String, Vec<usize>)> = std::cell::RefCell::default();
-    }
-    let at = at.min(text.len());
-    LINES.with_borrow_mut(|(held, starts)| {
-        if held != text {
-            text.clone_into(held);
-            starts.clear();
-            starts.extend(text.match_indices('\n').map(|(newline, _)| newline + 1));
-        }
-        let line = starts.partition_point(|start| *start <= at);
-        let column = at - line.checked_sub(1).map_or(0, |previous| starts[previous]);
-        format!("{line}:{column}")
-    })
+    let before = text.get(..at.min(text.len())).unwrap_or_default();
+    let line = before.matches('\n').count();
+    let column = before.len() - before.rfind('\n').map_or(0, |newline| newline + 1);
+    format!("{line}:{column}")
 }
 
 /// The modules of the file at `root` holding an `include!` or a `#[path]`
@@ -10732,6 +10680,20 @@ pub struct Derived {
     twin: Option<Box<Derived>>,
 }
 
+/// A reader that hashes every byte it hands on ([`Derived::read`]).
+struct Hashed<R> {
+    inner: R,
+    hasher: blake3::Hasher,
+}
+
+impl<R: std::io::Read> std::io::Read for Hashed<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.hasher.update(buf.get(..read).unwrap_or_default());
+        Ok(read)
+    }
+}
+
 impl Derived {
     /// The store under `state` for artifacts derived by this module's code
     /// under `build` ([`sweep_build`]).
@@ -10843,11 +10805,12 @@ impl Derived {
             return;
         };
         let list = versions.join(VERSIONS);
-        let mut order: Vec<String> = crate::fsio::read_to_string(&list)
-            .unwrap_or_default()
-            .lines()
+        let mut order: Vec<String> = std::fs::File::open(&list)
+            .map(|file| std::io::BufRead::lines(std::io::BufReader::new(file)))
+            .into_iter()
+            .flatten()
+            .map_while(Result::ok)
             .filter(|line| !line.is_empty() && *line != this)
-            .map(str::to_owned)
             .collect();
         order.push(this.to_owned());
         let dropped = order.len().saturating_sub(keep.max(1));
@@ -10945,12 +10908,22 @@ impl Derived {
     /// short or overwritten in part reads as none and is derived again.
     fn read<T: serde::de::DeserializeOwned>(&self, kind: &str, bytes: &[u8]) -> Option<T> {
         let path = self.path(kind, bytes);
-        let text = crate::fsio::read_to_string(&path).ok()?;
-        let (digest, json) = text.split_once('\n')?;
-        if blake3::hash(json.as_bytes()).to_hex().as_str() != digest {
+        let mut reader = std::io::BufReader::new(std::fs::File::open(&path).ok()?);
+        let mut digest = String::new();
+        std::io::BufRead::read_line(&mut reader, &mut digest).ok()?;
+        // The JSON is hashed as it streams into the parser, and whatever
+        // follows the value is hashed too, so a torn tail is still a miss.
+        let mut hashed = Hashed {
+            inner: reader,
+            hasher: blake3::Hasher::new(),
+        };
+        let held = serde_json::from_reader::<_, T>(&mut hashed).ok();
+        let mut tail = [0; 4096];
+        while std::io::Read::read(&mut hashed, &mut tail).ok()? > 0 {}
+        if hashed.hasher.finalize().to_hex().as_str() != digest.strip_suffix('\n')? {
             return None;
         }
-        let held = serde_json::from_str(json).ok()?;
+        let held = held?;
         self.touch(path);
         Some(held)
     }
@@ -26247,7 +26220,10 @@ mod tests {
         assert_eq!(derive(), fresh, "a whole artifact is read");
         assert_eq!(made.get(), 1, "and not derived again");
         let path = store.path("kind", b"input");
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text: String =
+            std::io::BufRead::lines(std::io::BufReader::new(std::fs::File::open(&path).unwrap()))
+                .map(|line| line.unwrap() + "\n")
+                .collect();
         // Cut inside the first number: what is left still parses as JSON.
         let cut = text.find("1234567").unwrap() + 4;
         std::fs::write(&path, &text[..cut]).unwrap();
@@ -29900,9 +29876,17 @@ pub fn repo() -> u8 {{ scratch() }}
         assert_eq!(packed.unviable, BTreeSet::from([3]));
         assert_eq!(packed.handed, BTreeSet::from([4]));
         assert_eq!(packed.unprobed, unprobed);
+        let packed_binary = std::fs::File::open(dir.join(PACKED).join("debug/deps/p-0")).unwrap();
         assert_eq!(
-            std::fs::read_to_string(dir.join(PACKED).join("debug/deps/p-0")).unwrap(),
-            "binary",
+            packed_binary.metadata().unwrap().len(),
+            6,
+            "the listed binary is packed whole"
+        );
+        assert_eq!(
+            std::io::BufRead::lines(std::io::BufReader::new(packed_binary))
+                .map(Result::unwrap)
+                .collect::<Vec<_>>(),
+            ["binary"],
             "the listed binary is packed"
         );
     }
