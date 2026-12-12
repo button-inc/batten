@@ -21139,6 +21139,21 @@ fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Re
             return Ok(ExitCode::Usage);
         }
     };
+    // NO cargo-mutants GLOB, NO LISTING (CLOUD-3123): with `MUTANT_RUNNERS`
+    // unset every source is the declared runner's, so a change of any size
+    // listed nothing and the gate passed on "no source changed". Could not
+    // look, never a pass.
+    if !registry
+        .registered()
+        .contains(&mutate::RunnerKind::CargoMutants)
+    {
+        writeln!(
+            err,
+            "::error:: mutate cargo: {} registers no cargo-mutants glob, so no source can be listed",
+            mutate::RUNNERS
+        )?;
+        return Ok(ExitCode::Internal);
+    }
     let floor = prune::declared_alone(root)
         .and_then(|declared| declared.free_band())
         .unwrap_or(prune::DEFAULT_FREE_BAND)

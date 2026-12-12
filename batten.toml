@@ -22074,6 +22074,10 @@ tools = [
     "step",
     "env",
     "--",
+    # THE OWNERSHIP DECLARATION (CLOUD-3123): the step keeps only the
+    # variables its row declares, and without this `mutate cargo` read an
+    # empty registry, owned no `.rs`, and passed on "no source changed".
+    "MUTANT_RUNNERS",
     "MUTANT_WHOLE_TREE",
     "MUTANT_SHARD",
   ],
