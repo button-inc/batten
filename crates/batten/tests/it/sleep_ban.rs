@@ -349,18 +349,24 @@ fn tree() -> Vec<(PathBuf, String, String)> {
         .collect()
 }
 
+/// Every crate source as `(shown, text)`.
+fn shown_tree() -> Vec<(String, String)> {
+    tree()
+        .into_iter()
+        .map(|(_, shown, source)| (shown, source))
+        .collect()
+}
+
+// EVERY PREDICATE ABOVE OVER EVERY CRATE SOURCE (CLOUD-2904). The suite's cases
+// hold each predicate to a synthetic pair under the trophy's 10 ms; reading
+// thousands of files is these four cases', one per predicate as the suite's
+// were so each stays inside the default profile's kill, and `tree-lints` runs
+// them in every verify.
+
 #[test]
 #[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
-fn over_the_tree() {
-    // EVERY PREDICATE ABOVE OVER EVERY CRATE SOURCE (CLOUD-2904). The suite's
-    // cases hold each predicate to a synthetic pair under the trophy's 10 ms;
-    // reading thousands of files is this case's, and `tree-lints` runs it in
-    // every verify.
-    let tree = tree();
-    let shown: Vec<(String, String)> = tree
-        .iter()
-        .map(|(_, shown, source)| (shown.clone(), source.clone()))
-        .collect();
+fn delays_over_the_tree() {
+    let shown = shown_tree();
     let problems = unresolved_delays(&shown);
     assert!(
         problems.is_empty(),
@@ -378,9 +384,14 @@ fn over_the_tree() {
         annotated >= 5,
         "only {annotated} delay verdicts found — the sweep is not reaching the crate"
     );
-    let paths: Vec<(PathBuf, String)> = tree
-        .iter()
-        .map(|(path, _, source)| (path.clone(), source.clone()))
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn test_code_over_the_tree() {
+    let paths: Vec<(PathBuf, String)> = tree()
+        .into_iter()
+        .map(|(path, _, source)| (path, source))
         .collect();
     let problems = test_code_verdicts(&paths);
     assert!(
@@ -389,14 +400,24 @@ fn over_the_tree() {
          rewrite the wait to block on the exit, EOF, channel or condvar it is about:\n  {}",
         problems.join("\n  ")
     );
-    let problems = sleep_child_rows(&shown);
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn sleep_children_over_the_tree() {
+    let problems = sleep_child_rows(&shown_tree());
     assert!(
         problems.is_empty(),
         "a `sleep` child is a timer clippy cannot see; hold the child on an event instead:\n  {}",
         problems.join("\n  ")
     );
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn waits_over_the_tree() {
     let root = fs::canonicalize(at_root("")).expect("resolve the repository root");
-    let relative: Vec<(String, String)> = tree
+    let relative: Vec<(String, String)> = tree()
         .iter()
         .map(|(path, _, source)| {
             let resolved = fs::canonicalize(path).expect("resolve a crate source file");

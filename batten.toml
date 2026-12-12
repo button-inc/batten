@@ -21859,8 +21859,9 @@ tools = [
 
 # THE WHOLE-TREE LINTS (CLOUD-2904): each lint written as a test holds its
 # predicate to a synthetic pair in the suite, under the trophy's 10 ms, and the
-# same predicate over every crate source is one `#[ignore]`d `over_the_tree`
-# case per module, run here. A source added anywhere in the tree moves this
+# same predicate over every crate source is an `#[ignore]`d `*_over_the_tree`
+# case, one per predicate so each stays inside the default profile's kill, run
+# here. A source added anywhere in the tree moves this
 # step's key, since its inputs are the whole tree.
 [[step]]
 id = "tree-lints"
@@ -21881,7 +21882,7 @@ run = [
   "--run-ignored",
   "only",
   "-E",
-  "test(/::over_the_tree$/)",
+  "test(/over_the_tree$/)",
 ]
 inputs = ["."]
 tools = [
