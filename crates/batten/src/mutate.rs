@@ -3709,7 +3709,11 @@ fn run_suite(
     // `policy` path over the staged tree, never a whole-tree `policy test`
     // spawned per mutant (8.2 s each).
     if let Suite::Policy { path } = suite {
-        return policy_selection(&crate::policy_rule_verdict(dir, path, want));
+        // AN EMBEDDED SOURCE IS MUTATED IN THE OVERLAY: its copy is read and
+        // receipted, as `preset::read_overlay` does, so the sweep sees it judged.
+        let copy = row_overlay(root, row, prebuilt).and_then(|o| o.path_of(&row.source));
+        let mutated = copy.as_deref().map(|copy| (row.source.as_str(), copy));
+        return policy_selection(&crate::policy_rule_verdict(dir, path, want, mutated));
     }
     let cargo = matches!(suite, Suite::Cargo { .. });
     // No recorded build means the one build failed: nothing to run against, and
@@ -7409,22 +7413,45 @@ mod tests {
         let root = std::env::temp_dir().join(format!("batten-preset-suite-{}", std::process::id()));
         let dir = root.join(crate::policy::PRESET_ROOT).join("fixture");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("a.rego"),
-            "package batten.fixture\nimport rego.v1\nlimit := 4\ntest_limit if { limit == 3 }\n",
-        )
-        .unwrap();
+        let module_text = |limit: u8| {
+            format!(
+                "package batten.fixture\nimport rego.v1\nlimit := {limit}\ntest_limit if {{ limit == 3 }}\n"
+            )
+        };
+        // The staged tree holds the clean module; the sweep writes the mutant
+        // to an overlay copy, as it does for every embedded source.
+        std::fs::write(dir.join("a.rego"), module_text(3)).unwrap();
         std::fs::write(
             dir.join("b.rego"),
-            "package batten.fixture\nimport rego.v1\ntest_other if { limit == 4 }\n",
+            "package batten.fixture\nimport rego.v1\ntest_other if { limit == 3 }\n",
         )
         .unwrap();
+        let copy = root.join("overlay-a.rego");
+        std::fs::write(&copy, module_text(4)).unwrap();
+        let mut receipt = copy.as_os_str().to_owned();
+        receipt.push(crate::preset::OVERLAY_READ);
         let module = format!("{}fixture/a.rego", crate::policy::PRESET_ROOT);
-        let verdict = |rule| policy_selection(&crate::policy_rule_verdict(&root, &module, rule));
-        let caught = verdict("test_limit");
-        let sibling = verdict("test_other");
+        let verdict = |rule, mutated| {
+            policy_selection(&crate::policy_rule_verdict(&root, &module, rule, mutated))
+        };
+        let unmutated = verdict("test_limit", None);
+        let unread = Path::new(&receipt).exists();
+        let caught = verdict("test_limit", Some((module.as_str(), copy.as_path())));
+        let receipted = Path::new(&receipt).exists();
+        let sibling = verdict("test_other", None);
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!((caught.selected, caught.ok), (1, false));
+        assert_eq!(
+            (unmutated.selected, unmutated.ok),
+            (1, true),
+            "the staged module holds"
+        );
+        assert!(!unread, "no receipt before the copy is read");
+        assert_eq!(
+            (caught.selected, caught.ok),
+            (1, false),
+            "the overlay copy is judged"
+        );
+        assert!(receipted, "reading the copy leaves the sweep's receipt");
         assert_eq!(
             sibling.selected, 0,
             "a sibling module's rule is not this row's"

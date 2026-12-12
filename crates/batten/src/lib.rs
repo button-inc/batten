@@ -12853,9 +12853,28 @@ fn explain_json(
 /// # Errors
 ///
 /// The config's or a module's load fault.
-pub(crate) fn policy_rule_verdict(root: &Path, module: &str, rule: &str) -> Result<Option<bool>> {
+pub(crate) fn policy_rule_verdict(
+    root: &Path,
+    module: &str,
+    rule: &str,
+    mutated: Option<(&str, &Path)>,
+) -> Result<Option<bool>> {
+    // AN EMBEDDED SOURCE'S MUTANT IS IN THE SWEEP'S OVERLAY, NOT THE STAGED
+    // TREE (CLOUD-2839): `mutated` is the source path and its overlay copy,
+    // read in the staged file's place, and receipted only once it read, so
+    // the sweep sees the mutation judged and never a copy that would not read.
+    let read = |path: &Path, relative: &str| -> Result<String> {
+        let copy = mutated.and_then(|(source, copy)| (source == relative).then_some(copy));
+        let text = crate::fsio::read_to_string(copy.unwrap_or(path))?;
+        if let Some(copy) = copy {
+            let mut receipt = copy.as_os_str().to_owned();
+            receipt.push(crate::preset::OVERLAY_READ);
+            let _ = crate::durable::replace(std::path::PathBuf::from(receipt), "");
+        }
+        Ok(text)
+    };
     if policy::is_library(module) {
-        let text = crate::fsio::read_to_string(root.join(module))?;
+        let text = read(&root.join(module), module)?;
         return Ok(policy::test_library_rule(module, &text, rule));
     }
     // A SHIPPED PRESET IS EMBEDDED TOO: its staged directory, compiled as the
@@ -12870,7 +12889,8 @@ pub(crate) fn policy_rule_verdict(root: &Path, module: &str, rule: &str) -> Resu
             let path = entry?.path();
             if path.extension().is_some_and(|ext| ext == "rego") {
                 let relative = path.strip_prefix(root)?.to_string_lossy().into_owned();
-                sources.push((relative, crate::fsio::read_to_string(&path)?));
+                let text = read(&path, &relative)?;
+                sources.push((relative, text));
             }
         }
         sources.sort();
