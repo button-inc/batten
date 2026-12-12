@@ -5527,8 +5527,13 @@ mod tests {
 
     /// Fails by: the committed nextest row's declared environment replaced by
     /// nothing, so a journaled case is keyed on no variable at all.
+    ///
+    /// OVER THE TREE (CLOUD-2904): it reads this checkout's whole committed
+    /// `batten.toml`, 31 ms on the release build, so it runs in the
+    /// `tree-gates` step, never in the trophy.
     #[test]
-    fn this_checkouts_journal_env_is_its_nextest_rows_declaration() {
+    #[ignore = "over the tree: run by the tree-gates step"]
+    fn this_checkouts_journal_env_is_its_nextest_rows_declaration_over_the_tree() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let declared = journal_env(&root);
         assert_ne!(declared, DeclaredEnv::default());
