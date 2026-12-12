@@ -2562,7 +2562,9 @@ mod tests {
             crate::fixture_root::fixture_root("the_copy_this_process_runs_from_is_never_listed");
         let ours = dir.join("cargo-mutants-batten-ours.tmp");
         let other = dir.join("cargo-mutants-batten-other.tmp");
-        for copy in [&ours, &other] {
+        // A lookalike: the prefix without the suffix is not a copy.
+        let lookalike = dir.join("cargo-mutants-notes");
+        for copy in [&ours, &other, &lookalike] {
             std::fs::create_dir_all(copy.join("target/tmp/fixture")).unwrap();
         }
         let own = [ours.join("target/tmp/fixture")];
@@ -2571,6 +2573,17 @@ mod tests {
             .map(|unit| unit.profile)
             .collect();
         assert_eq!(listed, [other]);
+    }
+
+    /// Fails by: a process reading as running from nowhere, which leaves its
+    /// own copy unprotected.
+    #[test]
+    fn a_process_runs_from_its_executable_and_its_working_directory() {
+        let own = super::running_from();
+        for path in [std::env::current_exe(), std::env::current_dir()] {
+            let path = path.expect("this process has both");
+            assert!(own.contains(&path), "{} is missing", path.display());
+        }
     }
 
     /// A WINDOW NEVER OPENS AFTER THE SCAN (#1276): with no writer alive it is
