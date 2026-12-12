@@ -5593,30 +5593,6 @@ impl GixRepo {
     }
 
     /// A tree of `files` and the subtrees `dirs`, sorted as git requires.
-    /// `body` as a loose blob, deflated at level 0 (STORED) (CLOUD-2904).
-    ///
-    /// git reads a stored zlib stream like any other, and a fixture never
-    /// needs its objects small: measured, the default-level deflate and its
-    /// window's memset were most of the 9.1M instructions a `board_receipts`
-    /// case paid to write its config blob (callgrind, 12 Dec). The id is git's
-    /// own (`compute_hash`), so the object is the one `git hash-object` names.
-    fn stored_blob(&self, body: &[u8]) -> gix::ObjectId {
-        use std::io::Write as _;
-        let id = gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, body)
-            .expect("hash the blob");
-        let hex = id.to_hex().to_string();
-        let dir = self.repo.git_dir().join("objects").join(&hex[..2]);
-        let path = dir.join(&hex[2..]);
-        if !path.exists() {
-            fs::create_dir_all(&dir).expect("the object's fan-out directory");
-            let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
-            write!(zlib, "blob {}\0", body.len()).expect("the object header");
-            zlib.write_all(body).expect("the object body");
-            fs::write(&path, zlib.finish().expect("the stored stream")).expect("the loose object");
-        }
-        id
-    }
-
     pub(crate) fn tree_with(
         &self,
         files: &[(String, String)],
@@ -5627,7 +5603,11 @@ impl GixRepo {
             .map(|(name, body)| gix::objs::tree::Entry {
                 mode: gix::objs::tree::EntryKind::Blob.into(),
                 filename: name.as_str().into(),
-                oid: self.stored_blob(body.as_bytes()),
+                oid: self
+                    .repo
+                    .write_blob(body.as_bytes())
+                    .expect("blob")
+                    .detach(),
             })
             .chain(dirs.iter().map(|(name, oid)| gix::objs::tree::Entry {
                 mode: gix::objs::tree::EntryKind::Tree.into(),

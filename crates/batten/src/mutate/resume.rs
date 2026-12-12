@@ -1359,14 +1359,13 @@ pub fn held_census_over(
                     Vec<((String, String), Option<String>)>,
                     Vec<((String, String), schema::Parts)>,
                 );
-                let kept: Kept = match schema::census_held(&inputs) {
-                    Some(kept) => kept,
-                    None => {
-                        let (now, parts) = compute()?;
-                        let kept: Kept = (now.into_iter().collect(), parts.into_iter().collect());
-                        schema::census_keep(&inputs, &kept);
-                        kept
-                    }
+                let kept: Kept = if let Some(kept) = schema::census_held(&inputs) {
+                    kept
+                } else {
+                    let (now, parts) = compute()?;
+                    let kept: Kept = (now.into_iter().collect(), parts.into_iter().collect());
+                    schema::census_keep(&inputs, &kept);
+                    kept
                 };
                 (kept.0.into_iter().collect(), kept.1.into_iter().collect())
             }
