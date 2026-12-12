@@ -1632,6 +1632,55 @@ fn a_dropped_guard_removes_only_a_tree_still_its_own() {
     );
 }
 
+/// `dir`'s lap tree written by hand at the path and id `lap_tree::of` names, as
+/// a lap left it: checked out at `commit` with a matching index, its marker
+/// `state` at `commit`. What a provision finds there decides whether it reuses
+/// or relinks, so a case reaches that branch with ONE provision, or none.
+fn hand_lap_tree(dir: &std::path::Path, state: &str, commit: &str) -> batten::lap_tree::LapTree {
+    let tree = batten::lap_tree::of(dir).expect("the lap tree's place");
+    let admin = tree.common.join("worktrees").join(&tree.id);
+    std::fs::create_dir_all(&admin).expect("the tree's admin directory");
+    std::fs::create_dir_all(&tree.dir).expect("the tree");
+    for (file, text) in [
+        ("HEAD", format!("{commit}\n")),
+        ("commondir", String::from("../..\n")),
+        ("gitdir", format!("{}\n", tree.dir.join(".git").display())),
+        (
+            batten::git::MARKER,
+            format!("{state} {commit} {}\n", dir.display()),
+        ),
+    ] {
+        std::fs::write(admin.join(file), text).expect("an admin file");
+    }
+    std::fs::write(
+        tree.dir.join(".git"),
+        format!("gitdir: {}\n", admin.display()),
+    )
+    .expect("the tree's link");
+    let repo = gix::open(&tree.dir).expect("open the hand-written tree");
+    let at = repo
+        .rev_parse_single(commit)
+        .expect("the commit")
+        .object()
+        .expect("its object")
+        .peel_to_tree()
+        .expect("its tree");
+    for entry in at.iter() {
+        let entry = entry.expect("a tree entry");
+        let blob = repo.find_object(entry.oid()).expect("the blob");
+        std::fs::write(tree.dir.join(entry.filename().to_string()), &blob.data)
+            .expect("check the file out");
+    }
+    repo.index_from_tree(&at.id)
+        .expect("the index")
+        .write(
+            gix::index::write::Options::default(),
+            gix_fs::SharedPermissions::Umask,
+        )
+        .expect("write the index");
+    tree
+}
+
 /// **A LAP TREE RELINKED OVER A RUNNING ONE OPENS** (CLOUD-3126). The entry
 /// push provisions the tree at the local head; lap 1 provisions it again at
 /// the head the push produced, finds it `RUNNING`, and removes and relinks it
@@ -1648,26 +1697,9 @@ fn a_dropped_guard_removes_only_a_tree_still_its_own() {
 #[test]
 fn a_tree_relinked_over_a_running_one_opens() {
     let (dir, tip, trunk) = quick_lap_fixture("land-lap-tree-relinked");
-    let tree = batten::lap_tree::of(&dir).expect("the lap tree's place");
-    let admin = tree.common.join("worktrees").join(&tree.id);
-    std::fs::create_dir_all(&admin).expect("the running tree's admin directory");
-    std::fs::create_dir_all(&tree.dir).expect("the running tree");
-    for (file, text) in [
-        ("HEAD", format!("{tip}\n")),
-        ("commondir", String::from("../..\n")),
-        ("gitdir", format!("{}\n", tree.dir.join(".git").display())),
-        (
-            batten::git::MARKER,
-            format!("running {tip} {}\n", dir.display()),
-        ),
-    ] {
-        std::fs::write(admin.join(file), text).expect("an admin file");
-    }
-    std::fs::write(
-        tree.dir.join(".git"),
-        format!("gitdir: {}\n", admin.display()),
-    )
-    .expect("the running tree's link");
+    let tree = hand_lap_tree(&dir, "running", &tip);
+    // THE RUNNING TREE CARRIES AN EDIT the relink must not keep.
+    std::fs::write(tree.dir.join("tracked.txt"), "left behind\n").expect("dirty it");
     let (relinked, provisioned) =
         batten::lap_tree::provision(&dir, &trunk).expect("provision over the running tree");
     assert_eq!(
@@ -1685,6 +1717,11 @@ fn a_tree_relinked_over_a_running_one_opens() {
         batten::git::head_commit(&relinked.dir).expect("its head reads"),
         trunk,
         "the relinked tree is at the commit asked for"
+    );
+    assert_eq!(
+        std::fs::read_to_string(relinked.dir.join("tracked.txt")).expect("read"),
+        "base\n",
+        "the relink checks out the commit, not what the old tree held"
     );
 }
 
@@ -1932,15 +1969,17 @@ fn the_next_lap_prunes_a_killed_laps_worktree_and_links_its_own() {
 /// retired one not marked green (CLOUD-2971).
 #[test]
 fn the_marker_is_green_only_after_a_confirmed_retirement() {
+    // NO PROVISION: what a guard does with the tree it holds is the subject, so
+    // the tree is written as a lap leaves it (`hand_lap_tree`).
     let (dir, tip) = lap_fixture("land-lap-tree-green");
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let tree = hand_lap_tree(&dir, "running", &tip);
     let kept = tree.clone();
     drop(batten::lap_tree::Abandon::new(tree));
     assert!(
         !kept.dir.exists() && kept.marker().is_none(),
         "an exit that is not a retirement abandons"
     );
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
+    let tree = hand_lap_tree(&dir, "running", &tip);
     let kept = tree.clone();
     let retired = batten::lap_tree::Abandon::new(tree);
     retired.green(&tip).expect("green");
@@ -1953,9 +1992,9 @@ fn the_marker_is_green_only_after_a_confirmed_retirement() {
 /// did not change and so cargo's fingerprints (CLOUD-2971).
 #[test]
 fn a_green_laps_worktree_is_reused_and_keeps_unchanged_mtimes() {
+    // ONE PROVISION, over the green tree a retired lap leaves at the base.
     let (dir, tip) = lap_fixture("land-lap-tree-reuse");
-    let base = base_of(&dir);
-    let (tree, _) = batten::lap_tree::provision(&dir, &base).expect("provision");
+    let tree = hand_lap_tree(&dir, "green", &base_of(&dir));
     let mtime = |tree: &batten::lap_tree::LapTree| {
         std::fs::metadata(tree.dir.join("tracked.txt"))
             .and_then(|meta| meta.modified())
@@ -1970,32 +2009,10 @@ fn a_green_laps_worktree_is_reused_and_keeps_unchanged_mtimes() {
         .and_then(|file| file.set_modified(before))
         .expect("backdate");
     assert_eq!(mtime(&tree), before);
-    batten::lap_tree::Abandon::new(tree)
-        .green(&base)
-        .expect("green");
     let (tree, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
     assert_eq!(provisioned, batten::lap_tree::Provisioned::Reused);
     assert_eq!(mtime(&tree), before);
     assert!(tree.dir.join("work.txt").is_file());
-}
-
-/// Fails by: a green worktree with an edit in it reused, so the lap judges a
-/// tree no commit holds (CLOUD-2971).
-#[test]
-fn a_dirty_green_worktree_is_removed_and_relinked() {
-    let (dir, tip) = lap_fixture("land-lap-tree-dirty-green");
-    let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
-    let at = tree.dir.clone();
-    batten::lap_tree::Abandon::new(tree)
-        .green(&tip)
-        .expect("green");
-    std::fs::write(at.join("tracked.txt"), "left behind\n").expect("dirty it");
-    let (tree, provisioned) = batten::lap_tree::provision(&dir, &tip).expect("provision");
-    assert_eq!(provisioned, batten::lap_tree::Provisioned::Linked);
-    assert_eq!(
-        std::fs::read_to_string(tree.dir.join("tracked.txt")).expect("read"),
-        "base\n"
-    );
 }
 
 /// `land head-is` with the workflow's two inputs, decided in process
