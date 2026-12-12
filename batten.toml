@@ -12048,11 +12048,26 @@ landing_paths = [
 # is which workflow lands the branch, and a workflow selects on the name.
 fast_forward_branches = ["renovate/", "sbom-actions/", "release-plz-"]
 
-# THE LAP'S VERIFY GATE (CLOUD-3044), declared here so a bare `batten land lap`,
-# the remedy hooks name, verifies the way `mise run land` does. `$LAND_VERIFY`
-# still overrides it.
+# THE LAP'S VERIFY GATE (CLOUD-3044, CLOUD-3129): the declared groups, run by
+# the engine in order, then the `verify` receipt. No task runner stands between
+# the lap and its steps. `$LAND_VERIFY` still overrides it.
 [land]
-verify = ["mise", "run", "verify"]
+groups = [
+  "verify-entry=1",
+  "ci=3",
+  "suite=1",
+  "commit-lint",
+  "zizmor",
+  "batten-check",
+  "cross=2",
+  "darwin-link=2",
+  "semver",
+  "dist=1",
+  "mutant=1",
+  "perf=1",
+  "verify-exit",
+]
+receipt = "verify"
 
 # THE MUTATION SWEEP'S ENFORCED SET (CLOUD-2010), moved here from `mise.toml`'s
 # `MUTANT_GATES`, which stays a raise-only override and is no longer set.
@@ -23085,11 +23100,71 @@ group = "ci"
 depends_on = ["evaluator-io-record"]
 run = ["batten", "record", "derive", "signing-posture"]
 
-# THE RECORD WRITERS' HEAD, SCHEDULE-ONLY (CLOUD-2974): an effect takes no receipt.
+# THE LAP'S ENTRY (CLOUD-3129): what the retired `verify` task ran before its
+# gates, in its order, each a schedule-only node chained to the one before so a
+# red entry skips the rest of the entry as the task's first failure stopped it.
+# `[land] groups` names `verify-entry=1` first. An effect takes no receipt.
 [[step]]
 id = "tree-clean"
-group = "ci"
+group = "verify-entry"
 run = ["batten", "receipt", "clean"]
+
+[[step]]
+id = "toolchain-check"
+group = "verify-entry"
+depends_on = ["tree-clean"]
+run = ["env", "MISE_LOCKED_SCOPES=project", "mise", "install", "--dry-run-code"]
+
+[[step]]
+id = "land-placed"
+group = "verify-entry"
+depends_on = ["toolchain-check"]
+run = ["batten", "land", "placed"]
+
+[[step]]
+id = "claim-status"
+group = "verify-entry"
+depends_on = ["land-placed"]
+run = ["batten", "receipt", "status", "claim", "--or", "bot", "--or", "carry", "--key", "branch"]
+
+[[step]]
+id = "linear-check"
+group = "verify-entry"
+depends_on = ["claim-status"]
+run = ["batten", "land", "linear"]
+
+# The receipt `receipt status linear-check` reads, a different family from a
+# step's own: so a row of its own, after the question it records.
+[[step]]
+id = "linear-check-record"
+group = "verify-entry"
+depends_on = ["linear-check"]
+run = ["batten", "receipt", "record", "linear-check"]
+
+[[step]]
+id = "wiring-reclaim"
+group = "verify-entry"
+depends_on = ["linear-check-record"]
+run = ["batten", "wiring", "reclaim", "-y"]
+
+[[step]]
+id = "provision-apply"
+group = "verify-entry"
+depends_on = ["wiring-reclaim"]
+run = ["batten", "provision", "apply"]
+
+[[step]]
+id = "engine-path"
+group = "verify-entry"
+depends_on = ["provision-apply"]
+run = ["batten", "engine", "path"]
+
+# THE LAP'S EXIT (CLOUD-3129): which declared checks this tree passed, reported
+# over a red lap too, as the retired `verify:cover` fan node did.
+[[step]]
+id = "step-cover"
+group = "verify-exit"
+run = ["batten", "step", "cover"]
 
 [[step]]
 id = "record-verdicts"
