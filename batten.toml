@@ -21857,6 +21857,39 @@ tools = [
   ["cargo", "--version"],
 ]
 
+# THE WHOLE-TREE LINTS (CLOUD-2904): each lint written as a test holds its
+# predicate to a synthetic pair in the suite, under the trophy's 10 ms, and the
+# same predicate over every crate source is one `#[ignore]`d `over_the_tree`
+# case per module, run here. A source added anywhere in the tree moves this
+# step's key, since its inputs are the whole tree.
+[[step]]
+id = "tree-lints"
+group = "ci"
+depends_on = ["tree-clean"]
+run = [
+  "env",
+  "INSTA_UPDATE=no",
+  "BATTEN_ENGINE=local",
+  "cargo",
+  "nextest",
+  "run",
+  "-p",
+  "batten",
+  "--test",
+  "it",
+  "--no-tests=fail",
+  "--run-ignored",
+  "only",
+  "-E",
+  "test(/::over_the_tree$/)",
+]
+inputs = ["."]
+tools = [
+  ["batten", "step", "config", "--raw"],
+  ["rustc", "-vV"],
+  ["cargo", "--version"],
+]
+
 # THE SAME PROJECTION FROM A CALLER THAT SUPPRESSES STEPS (CLOUD-2904). CI's `ci`
 # job hands the runner `HK_SKIP_STEPS`, and a contract that varied by caller
 # could not be committed; the plan spawn scrubs the variable (`hk::CALLER_SKIP`).

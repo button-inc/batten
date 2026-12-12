@@ -235,11 +235,53 @@ fn every_delay_carries_an_expect_naming_a_bound_that_resolves() {
     //
     // Pointer-only per non-negotiable rule 4: a path, a line and a class, never
     // the annotated source.
+    //
+    // THE PREDICATE OVER TWO SOURCES, THE TREE OVER ALL OF THEM (CLOUD-2904):
+    // this case holds the predicate to one annotation it accepts and one of each
+    // class it refuses, in-process and under the trophy's 10 ms; the same
+    // predicate over every crate source is `over_the_tree`, run by the
+    // `tree-lints` step.
+    let bound = ["`DEAD", "LINE`"].concat();
+    let accepted = format!(
+        "const DEADLINE: u64 = 1;\n#[expect({LINT}, reason = \"exits at {bound}\")]\nfn a() {{}}\n"
+    );
+    assert_eq!(
+        unresolved_delays(&[("ok.rs".to_owned(), accepted)]),
+        Vec::<String>::new(),
+        "an `expect` naming a bound that resolves in its file is an inventory row"
+    );
+    for (refused, class) in [
+        (
+            format!(
+                "#[allow({LINT}, reason = \"x {bound}\")]\nfn a() {{}}\nconst DEADLINE: u8 = 0;\n"
+            ),
+            "allow",
+        ),
+        (format!("#[expect({LINT})]\nfn a() {{}}\n"), "no-reason"),
+        (
+            format!("#[expect({LINT}, reason = \"a while\")]\nfn a() {{}}\n"),
+            "names-no-bound",
+        ),
+        (
+            format!("#[expect({LINT}, reason = \"exits at {bound}\")]\nfn a() {{}}\n"),
+            "bound-does-not-resolve",
+        ),
+    ] {
+        let problems = unresolved_delays(&[("bad.rs".to_owned(), refused)]);
+        assert!(
+            problems.iter().any(|problem| problem.contains(class)),
+            "the `{class}` shape is refused: {problems:?}"
+        );
+    }
+}
+
+/// Every delay annotation in `sources` (`(shown, text)`) that is not an `expect`
+/// naming, in backticks, a bound resolving elsewhere in its own file, as
+/// `shown:line class`.
+fn unresolved_delays(sources: &[(String, String)]) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
-    for path in rust_sources() {
-        let source = fs::read_to_string(&path).expect("read a crate source file");
-        let shown = path.display().to_string();
-        let found = annotations_naming(&source, LINT);
+    for (shown, source) in sources {
+        let found = annotations_naming(source, LINT);
         // The annotation cannot resolve its own bound: a reason naming a token
         // that appears nowhere but inside the reason is prose with backticks.
         let mut elsewhere = source.clone();
@@ -269,6 +311,57 @@ fn every_delay_carries_an_expect_naming_a_bound_that_resolves() {
             }
         }
     }
+    problems
+}
+
+/// How many delay verdicts `sources` carry.
+fn delay_verdicts(sources: &[(String, String)]) -> usize {
+    sources
+        .iter()
+        .map(|(_, source)| annotations_naming(source, LINT).len())
+        .sum()
+}
+
+#[test]
+fn the_inventory_is_not_empty() {
+    // The anti-vacuity arm, and it is not a formality: every assertion above
+    // passes trivially over a crate carrying no annotation at all, which is
+    // exactly what a ban silently scoped to nothing would produce. Here the
+    // counter is held to see a verdict where one stands and none where none
+    // does; the floor over the real crate is `over_the_tree`'s (CLOUD-2904).
+    let one = format!("#[expect({LINT}, reason = \"r\")]\nfn a() {{}}\n");
+    assert_eq!(delay_verdicts(&[("a.rs".to_owned(), one)]), 1);
+    assert_eq!(
+        delay_verdicts(&[("b.rs".to_owned(), "fn b() {}\n".to_owned())]),
+        0
+    );
+}
+
+/// Every crate source, read once, as `(path, shown, text)`.
+fn tree() -> Vec<(PathBuf, String, String)> {
+    rust_sources()
+        .into_iter()
+        .map(|path| {
+            let source = fs::read_to_string(&path).expect("read a crate source file");
+            let shown = path.display().to_string();
+            (path, shown, source)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn over_the_tree() {
+    // EVERY PREDICATE ABOVE OVER EVERY CRATE SOURCE (CLOUD-2904). The suite's
+    // cases hold each predicate to a synthetic pair under the trophy's 10 ms;
+    // reading thousands of files is this case's, and `tree-lints` runs it in
+    // every verify.
+    let tree = tree();
+    let shown: Vec<(String, String)> = tree
+        .iter()
+        .map(|(_, shown, source)| (shown.clone(), source.clone()))
+        .collect();
+    let problems = unresolved_delays(&shown);
     assert!(
         problems.is_empty(),
         "every delay is an inventory row and must name, in backticks, a bound that resolves in \
@@ -276,29 +369,50 @@ fn every_delay_carries_an_expect_naming_a_bound_that_resolves() {
          count that exhausts:\n  {}",
         problems.join("\n  ")
     );
-}
-
-#[test]
-fn the_inventory_is_not_empty() {
-    // The anti-vacuity arm, and it is not a formality: every assertion above
-    // passes trivially over a crate carrying no annotation at all, which is
-    // exactly what a ban silently scoped to nothing would produce. A floor rather
-    // than a count — the number is clippy's to maintain, and pinning one here
-    // rebuilds the table this shape exists to replace.
-    let annotated: usize = rust_sources()
-        .into_iter()
-        .map(|path| {
-            let source = fs::read_to_string(&path).expect("read a crate source file");
-            annotations_naming(&source, LINT).len()
-        })
-        .sum();
     // FIVE, NOT EIGHT (CLOUD-2789): test code carries no delay verdict any
     // more — every test wait is on its event — so what is left is production's
     // own rows, seven today. The floor still says what it said: a sweep that
     // reads nothing finds none.
+    let annotated = delay_verdicts(&shown);
     assert!(
         annotated >= 5,
         "only {annotated} delay verdicts found — the sweep is not reaching the crate"
+    );
+    let paths: Vec<(PathBuf, String)> = tree
+        .iter()
+        .map(|(path, _, source)| (path.clone(), source.clone()))
+        .collect();
+    let problems = test_code_verdicts(&paths);
+    assert!(
+        problems.is_empty(),
+        "test code waits on the event, never on a clock, so it carries no `{LINT}` verdict — \
+         rewrite the wait to block on the exit, EOF, channel or condvar it is about:\n  {}",
+        problems.join("\n  ")
+    );
+    let problems = sleep_child_rows(&shown);
+    assert!(
+        problems.is_empty(),
+        "a `sleep` child is a timer clippy cannot see; hold the child on an event instead:\n  {}",
+        problems.join("\n  ")
+    );
+    let root = fs::canonicalize(at_root("")).expect("resolve the repository root");
+    let relative: Vec<(String, String)> = tree
+        .iter()
+        .map(|(path, _, source)| {
+            let resolved = fs::canonicalize(path).expect("resolve a crate source file");
+            let shown = resolved
+                .strip_prefix(&root)
+                .expect("a crate source sits under the repository root")
+                .display()
+                .to_string();
+            (shown, source.clone())
+        })
+        .collect();
+    assert_eq!(
+        wait_sites(&relative),
+        pinned_waits(),
+        "a timed wait with no clippy row stands only at its pinned site: wait on the event \
+         instead, or, for a bound that is the design, pin the site here and name the bound there"
     );
 }
 
@@ -348,25 +462,45 @@ fn test_code_carries_no_time_wait_verdict() {
     // door a test uses instead (`streamed_output`, `stream::pump`), so the
     // predicate is the whole lint rather than a guess at which row an
     // annotation was written for: a reason cannot be trusted to say.
+    //
+    // Over a library verdict (accepted), one inside `#[cfg(test)]` and one in a
+    // member's `tests/` (both refused); every crate source is `over_the_tree`'s.
+    let verdict = format!("#[expect({LINT}, reason = \"r\")]\nfn a() {{}}\n");
+    let library = at_root("crates/toy/src/lib.rs");
+    assert_eq!(
+        test_code_verdicts(&[(library.clone(), verdict.clone())]),
+        Vec::<String>::new(),
+        "a library verdict is production's row, not test code's"
+    );
+    let in_module = format!("#[cfg(test)]\nmod tests {{\n{verdict}}}\n");
+    assert_eq!(
+        test_code_verdicts(&[(library, in_module)]).len(),
+        1,
+        "a `#[cfg(test)]` verdict"
+    );
+    let target = at_root("crates/toy/tests/it.rs");
+    assert_eq!(
+        test_code_verdicts(&[(target, verdict)]).len(),
+        1,
+        "a test target's verdict"
+    );
+}
+
+/// Every delay verdict standing in test code across `sources` (`(path, text)`),
+/// as `path:line level`.
+fn test_code_verdicts(sources: &[(PathBuf, String)]) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
-    for path in rust_sources() {
-        let source = fs::read_to_string(&path).expect("read a crate source file");
-        let tests = under_tests(&path);
-        let in_test = test_code_lines(&source);
-        for found in
-            batten::codemod::lint_attributes(&source, batten::codemod::Edition::E2024, LINT)
+    for (path, source) in sources {
+        let tests = under_tests(path);
+        let in_test = test_code_lines(source);
+        for found in batten::codemod::lint_attributes(source, batten::codemod::Edition::E2024, LINT)
         {
             if tests || in_test.contains(&found.line) {
                 problems.push(format!("{}:{} {}", path.display(), found.line, found.level));
             }
         }
     }
-    assert!(
-        problems.is_empty(),
-        "test code waits on the event, never on a clock, so it carries no `{LINT}` verdict — \
-         rewrite the wait to block on the exit, EOF, channel or condvar it is about:\n  {}",
-        problems.join("\n  ")
-    );
+    problems
 }
 
 #[test]
@@ -464,18 +598,25 @@ fn no_source_spawns_sleep_as_a_child() {
     // a fixture that needs a long-lived child has an event to hold it on
     // instead — `cat` on a stdin pipe the case holds, a FIFO, or a builtin spin
     // on the very condition it waits for.
+    //
+    // A spawn refused and a held child accepted; every crate source is
+    // `over_the_tree`'s (CLOUD-2904). Assembled from parts, as below.
+    let program = ["sl", "eep"].concat();
+    let spawn = format!("fn a() {{ std::process::Command::new(\"{program}\"); }}\n");
+    let held = "fn b() { std::process::Command::new(\"cat\"); }\n".to_owned();
+    assert_eq!(sleep_child_rows(&[("a.rs".to_owned(), spawn)]), ["a.rs:1"]);
+    assert!(sleep_child_rows(&[("b.rs".to_owned(), held)]).is_empty());
+}
+
+/// Every `sleep` child in `sources` (`(shown, text)`), as `shown:line`.
+fn sleep_child_rows(sources: &[(String, String)]) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
-    for path in rust_sources() {
-        let source = fs::read_to_string(&path).expect("read a crate source file");
-        for line in sleep_children(&source) {
-            problems.push(format!("{}:{line}", path.display()));
+    for (shown, source) in sources {
+        for line in sleep_children(source) {
+            problems.push(format!("{shown}:{line}"));
         }
     }
-    assert!(
-        problems.is_empty(),
-        "a `sleep` child is a timer clippy cannot see; hold the child on an event instead:\n  {}",
-        problems.join("\n  ")
-    );
+    problems
 }
 
 #[test]
@@ -714,30 +855,68 @@ fn a_timed_wait_without_a_row_stands_only_where_its_bound_is_the_design() {
     // in any other file, or ANY call in test code (no test file is pinned, and a
     // `#[cfg(test)]` call in a pinned file moves its count) is refused here, as
     // the row would have refused it.
-    let root = fs::canonicalize(at_root("")).expect("resolve the repository root");
-    let mut seen: std::collections::BTreeMap<(String, &str), usize> =
-        std::collections::BTreeMap::new();
-    for path in rust_sources() {
-        let source = fs::read_to_string(&path).expect("read a crate source file");
-        let resolved = fs::canonicalize(&path).expect("resolve a crate source file");
-        let shown = resolved
-            .strip_prefix(&root)
-            .expect("a crate source sits under the repository root")
-            .display()
-            .to_string();
-        for (_, call) in bounded_waits(&source) {
+    //
+    // The pinned sites, synthesized, match; a fifth call at a pinned file, and
+    // one in an unpinned file, each do not. The real tree is `over_the_tree`'s
+    // (CLOUD-2904). Assembled from parts so this file holds no call.
+    let timeout = ["time", "out"].concat();
+    let call = |name: &str| match name {
+        "time::timeout" => format!("async fn w() {{ tokio::time::{timeout}(d, x).await; }}\n"),
+        method => format!("fn w() {{ x.{method}(d); }}\n"),
+    };
+    let pinned: Vec<(String, String)> = BOUNDED_WAIT_SITES
+        .iter()
+        .map(|(file, name, count)| ((*file).to_owned(), call(name).repeat(*count)))
+        .collect();
+    let mut merged: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for (file, text) in &pinned {
+        merged.entry(file.clone()).or_default().push_str(text);
+    }
+    let merged: Vec<(String, String)> = merged.into_iter().collect();
+    assert_eq!(
+        wait_sites(&merged),
+        pinned_waits(),
+        "the pinned sites are the pinned sites"
+    );
+    let mut extra = merged.clone();
+    extra[0].1.push_str(&call(&format!("recv_{timeout}")));
+    assert_ne!(
+        wait_sites(&extra),
+        pinned_waits(),
+        "a fifth call at a pinned file"
+    );
+    let mut elsewhere = merged;
+    elsewhere.push((
+        "crates/toy/src/lib.rs".to_owned(),
+        call(&format!("recv_{timeout}")),
+    ));
+    assert_ne!(
+        wait_sites(&elsewhere),
+        pinned_waits(),
+        "a call in an unpinned file"
+    );
+}
+
+/// Every timed wait in `sources` (`(repository-relative path, text)`), counted
+/// by file and call.
+fn wait_sites(
+    sources: &[(String, String)],
+) -> std::collections::BTreeMap<(String, &'static str), usize> {
+    let mut seen = std::collections::BTreeMap::new();
+    for (shown, source) in sources {
+        for (_, call) in bounded_waits(source) {
             *seen.entry((shown.clone(), call)).or_default() += 1;
         }
     }
-    let pinned: std::collections::BTreeMap<(String, &str), usize> = BOUNDED_WAIT_SITES
+    seen
+}
+
+/// [`BOUNDED_WAIT_SITES`] as [`wait_sites`] counts.
+fn pinned_waits() -> std::collections::BTreeMap<(String, &'static str), usize> {
+    BOUNDED_WAIT_SITES
         .iter()
         .map(|(file, call, count)| (((*file).to_owned(), *call), *count))
-        .collect();
-    assert_eq!(
-        seen, pinned,
-        "a timed wait with no clippy row stands only at its pinned site: wait on the event \
-         instead, or, for a bound that is the design, pin the site here and name the bound there"
-    );
+        .collect()
 }
 
 #[test]
