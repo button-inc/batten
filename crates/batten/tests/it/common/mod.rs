@@ -486,23 +486,8 @@ pub(crate) fn declared_board() -> String {
 
 fn scan_declared_board() -> String {
     let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
-    let mut rows = String::new();
-    let mut inside = false;
-    for line in text.lines() {
-        // The close is tested before the open for `scan_declared_patterns`'
-        // reason: a table closes at the NEXT header of any kind.
-        if inside && line.starts_with('[') {
-            inside = false;
-        }
-        if line.starts_with("[board]") {
-            inside = true;
-            rows.push('\n');
-        }
-        if inside {
-            rows.push_str(line);
-            rows.push('\n');
-        }
-    }
+    // A table closes at the NEXT header of any kind ([`tables`]).
+    let rows = tables(&text, "[board]");
     assert!(
         rows.contains("ready"),
         "the committed config declares no board, so every fixture built on it \
@@ -511,27 +496,81 @@ fn scan_declared_board() -> String {
     rows
 }
 
+/// Every table under `header` in `text`, each preceded by a blank line: from a
+/// line starting with `header` through the line before the NEXT line starting
+/// with `[` of any kind — including the next row of the same header, so every
+/// row closes and none is swallowed by the one after it.
+///
+/// FOUND, NOT WALKED (CLOUD-3129): the committed config is ~20k lines, and a
+/// line-by-line walk in this unoptimised crate was ~22M instructions a scan,
+/// once per case process. `str::find` is std's, optimised; the bytes cut are
+/// the walk's.
+fn tables(text: &str, header: &str) -> String {
+    let mut rows = String::new();
+    let mut from = 0;
+    while let Some(found) = text[from..].find(header) {
+        let start = from + found;
+        from = start + header.len();
+        if start != 0 && text.as_bytes()[start - 1] != b'\n' {
+            continue;
+        }
+        let end = text[from..]
+            .find("\n[")
+            .map_or(text.len(), |next| from + next + 1);
+        rows.push('\n');
+        rows.push_str(&text[start..end]);
+        if !rows.ends_with('\n') {
+            rows.push('\n');
+        }
+        from = end;
+    }
+    rows
+}
+
+/// [`tables`] cuts exactly the bytes the line walk it replaced cut, over the
+/// committed config, for both headers a fixture reads (CLOUD-3129).
+///
+/// Fails by: a row swallowed by the next, a header matched mid-line, or the
+/// last table's trailing newline lost.
+#[test]
+fn the_found_tables_are_the_walked_ones() {
+    fn walked(text: &str, header: &str) -> String {
+        let mut rows = String::new();
+        let mut inside = false;
+        for line in text.lines() {
+            if inside && line.starts_with('[') {
+                inside = false;
+            }
+            if line.starts_with(header) {
+                inside = true;
+                rows.push('\n');
+            }
+            if inside {
+                rows.push_str(line);
+                rows.push('\n');
+            }
+        }
+        rows
+    }
+    let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
+    for header in ["[[pattern]]", "[board]"] {
+        assert_eq!(tables(&text, header), walked(&text, header), "{header}");
+    }
+    let edge = "x = 1\n[board]\na = 1\n[[pattern]]\nid = \"p\"\n[board.x]\n[[pattern]]\nid = \"q\"";
+    for header in ["[[pattern]]", "[board]"] {
+        assert_eq!(
+            tables(edge, header),
+            walked(edge, header),
+            "{header} over the edge text"
+        );
+    }
+}
+
 fn scan_declared_patterns() -> String {
     let text = std::fs::read_to_string(at_root("batten.toml")).expect("the committed config");
-    let mut rows = String::new();
-    let mut inside = false;
-    for line in text.lines() {
-        // A row opens at its own header and closes at the NEXT table header of any
-        // kind — including the next `[[pattern]]`, which is why the close is
-        // tested before the open. Testing the open first drops every row but the
-        // last, silently, which is what the first version of this did.
-        if inside && line.starts_with('[') {
-            inside = false;
-        }
-        if line.starts_with("[[pattern]]") {
-            inside = true;
-            rows.push('\n');
-        }
-        if inside {
-            rows.push_str(line);
-            rows.push('\n');
-        }
-    }
+    // A row opens at its own header and closes at the NEXT table header of any
+    // kind — including the next `[[pattern]]` ([`tables`]).
+    let rows = tables(&text, "[[pattern]]");
     assert!(
         rows.contains("ready-opener"),
         "the committed config declares no Ready grammar, so every fixture built \
