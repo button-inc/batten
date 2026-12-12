@@ -950,9 +950,6 @@ pub fn scope() -> Option<std::path::PathBuf> {
 /// answering from, as `BATTEN_REST_FIXTURE` reached every thread of a spawned
 /// binary. A `None` scope runs `body` unchanged.
 pub fn in_scope<T>(scope: Option<std::path::PathBuf>, body: impl FnOnce() -> T) -> T {
-    let Some(dir) = scope else {
-        return body();
-    };
     /// Puts the scope it replaced back when dropped.
     struct Restore(Option<std::path::PathBuf>);
     impl Drop for Restore {
@@ -960,6 +957,9 @@ pub fn in_scope<T>(scope: Option<std::path::PathBuf>, body: impl FnOnce() -> T) 
             SCOPED.with(|scoped| scoped.replace(self.0.take()));
         }
     }
+    let Some(dir) = scope else {
+        return body();
+    };
     let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(dir))));
     body()
 }

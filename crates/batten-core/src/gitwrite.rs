@@ -721,6 +721,36 @@ pub fn graft(dir: &Path, tip: &str, target: &str, upstream: &str, onto: &str) ->
     replay_range(dir, tip, target, (upstream, onto), &[], None, false).map(|(rebase, _)| rebase)
 }
 
+/// `bound..tip`, newest first, and the merge commits among it.
+fn walk_range(
+    repo: &gix::Repository,
+    tip: gix::ObjectId,
+    bound: gix::ObjectId,
+    upstream: &str,
+    branch: &str,
+) -> Result<(
+    Vec<gix::ObjectId>,
+    std::collections::BTreeSet<gix::ObjectId>,
+)> {
+    let walk = repo
+        .rev_walk([tip])
+        .with_hidden([bound])
+        .all()
+        .map_err(|err| anyhow::anyhow!("gitwrite: {upstream}..{branch} will not walk: {err}"))?;
+    let mut range = Vec::new();
+    let mut merge_commits = std::collections::BTreeSet::new();
+    for step in walk {
+        let info = step.map_err(|err| {
+            anyhow::anyhow!("gitwrite: {upstream}..{branch} will not walk: {err}")
+        })?;
+        if info.parent_ids().count() > 1 {
+            merge_commits.insert(info.id().detach());
+        }
+        range.push(info.id().detach());
+    }
+    Ok((range, merge_commits))
+}
+
 /// The replay every entry point above funnels into.
 ///
 /// `resolutions` is [`rebase_resolving`]'s and is empty for every other caller,
@@ -763,22 +793,7 @@ fn replay_range(
             .merge_base(base, tip)
             .is_ok_and(|found| found.is_some_and(|found| found.detach() == base));
 
-    let walk = repo
-        .rev_walk([tip])
-        .with_hidden([bound])
-        .all()
-        .map_err(|err| anyhow::anyhow!("gitwrite: {upstream}..{branch} will not walk: {err}"))?;
-    let mut range = Vec::new();
-    let mut merge_commits = std::collections::BTreeSet::new();
-    for step in walk {
-        let info = step.map_err(|err| {
-            anyhow::anyhow!("gitwrite: {upstream}..{branch} will not walk: {err}")
-        })?;
-        if info.parent_ids().count() > 1 {
-            merge_commits.insert(info.id().detach());
-        }
-        range.push(info.id().detach());
-    }
+    let (mut range, merge_commits) = walk_range(&repo, tip, bound, upstream, branch)?;
     let merges = !merge_commits.is_empty();
     // A REPLAY CANNOT REPRODUCE A MERGE COMMIT, and only `land`'s own catch-up
     // may answer one with a merge instead (CLOUD-2054). A speculative bet merged

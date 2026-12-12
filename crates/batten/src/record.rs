@@ -1125,6 +1125,17 @@ pub fn family_path(git_dir: &Path, branch: &str, family: &str) -> PathBuf {
 ///
 /// `root` is not inside a git repository.
 pub fn units_path(root: &Path) -> Result<PathBuf> {
+    // READ OFF GIT'S OWN FILES FIRST (CLOUD-2697), as `claim_text` already
+    // does: a repository open loads git config, ~1.6 M Ir of a mint, to answer
+    // what `.git` and `commondir` state directly. A root they cannot place (a
+    // subdirectory, a bare repository) falls back to the discovery below.
+    if let Some(git_dir) = git_dir_at(root) {
+        let common = match crate::fsio::read_to_string(git_dir.join("commondir")) {
+            Ok(text) => git_dir.join(text.trim_end()),
+            Err(_) => git_dir,
+        };
+        return Ok(common.join("batten-records").join("units.redb"));
+    }
     let common = git::common_dir(root).context("units: locate the common git dir")?;
     let common = PathBuf::from(common);
     let common = if common.is_absolute() {
@@ -1261,9 +1272,45 @@ pub(crate) fn origin(root: &Path) -> (String, String) {
     let named = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let step = named(batten_facts::unit_store::STEP_ENV).unwrap_or_else(none);
     let branch = named(LAP_BRANCH)
-        .or_else(|| git::current_branch(root).ok().flatten())
+        .or_else(|| match head_branch(root) {
+            Ok(read) => read,
+            Err(()) => git::current_branch(root).ok().flatten(),
+        })
         .unwrap_or_else(none);
     (step, branch)
+}
+
+/// The git dir of the checkout whose top is `root`, read off the filesystem:
+/// `<root>/.git` when it is a directory, or the `gitdir:` a linked worktree's
+/// `.git` file names. `None` where neither says, for the caller's discovery.
+fn git_dir_at(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = crate::fsio::read_to_string(&dot).ok()?;
+    let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    Some(if named.is_absolute() {
+        named
+    } else {
+        root.join(named)
+    })
+}
+
+/// The branch `HEAD` names at `root`, off the file (CLOUD-2697): `Ok(Some)`
+/// for `ref: refs/heads/<name>`, `Ok(None)` for a detached object id, and
+/// `Err` where the file does not settle it, for the repository read.
+fn head_branch(root: &Path) -> std::result::Result<Option<String>, ()> {
+    let head = git_dir_at(root)
+        .and_then(|git_dir| crate::fsio::read_to_string(git_dir.join("HEAD")).ok())
+        .ok_or(())?;
+    let head = head.trim_end();
+    if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+        return Ok(Some(name.to_owned()));
+    }
+    let detached =
+        matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if detached { Ok(None) } else { Err(()) }
 }
 
 /// Whether a `step` row's key is a checkout's own slot (`<step>\0<family>@<git
