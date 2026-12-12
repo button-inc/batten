@@ -130,7 +130,7 @@ impl DeclaredVerdictExt for DeclaredVerdict {
     }
 
     fn first_sighting(&self) -> String {
-        let act: Vec<&str> = self.doc.act.iter().map(String::as_str).collect();
+        let act: Vec<&str> = self.doc.act.iter().map(AsRef::as_ref).collect();
         let mut body = self.gloss.trim().to_owned();
         let sections = crate::doc::render(&self.doc, &act);
         if !sections.is_empty() {

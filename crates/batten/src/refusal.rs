@@ -642,7 +642,7 @@ fn finding_line(refusal: &Refusal, arm: Arm) -> String {
     let remedy = refusal.remedy();
     let act: Vec<&str> = match remedy {
         Some(remedy) => vec![remedy],
-        None => refusal.doc.act.iter().map(String::as_str).collect(),
+        None => refusal.doc.act.iter().map(AsRef::as_ref).collect(),
     };
     let sections = crate::doc::render(&refusal.doc, &act);
     if !sections.is_empty() {

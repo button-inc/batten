@@ -20070,9 +20070,9 @@ deny contains "refused by themodule" if {
             id: "task read first".to_owned(),
             gloss: "a task was run before it was read".to_owned(),
             doc: crate::doc::Doc {
-                why: Some("A task run blind changes what nobody checked".to_owned()),
-                act: vec!["read the class way out".to_owned()],
-                dont: vec!["retry it verbatim".to_owned()],
+                why: Some("A task run blind changes what nobody checked".into()),
+                act: vec!["read the class way out".into()],
+                dont: vec!["retry it verbatim".into()],
             },
             class: "The long definition.".to_owned(),
             routes: vec![crate::config_model::Route {
