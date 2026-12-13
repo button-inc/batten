@@ -22987,7 +22987,14 @@ run = [
 # TRACED (8 Dec, step 1): cargo's resolve reads `.cargo` config and probes
 # each crate's `src/lib.rs`, `src/main.rs`, `build.rs` and target dirs to find
 # its targets: config by bytes, the rest by presence (CLOUD-2835).
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo", "rust-toolchain.toml", "vendor/regorus/Cargo.toml"]
+inputs = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "crates/*/Cargo.toml",
+  ".cargo",
+  "rust-toolchain.toml",
+  "vendor/regorus/Cargo.toml",
+]
 tools = [
   ["batten", "step", "config"],
   ["batten", "step", "exists", "--", "crates"],
@@ -23028,7 +23035,15 @@ run = [
 # THE PATTERNS ARE AN INPUT (CLOUD-2904): the walk's roots and the crates it
 # looks for are `[[pattern]]` rows, so the whole config keys the record, and
 # a pattern edit misses the receipt and walks again.
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo", "batten.toml", "rust-toolchain.toml", "vendor/regorus/Cargo.toml"]
+inputs = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "crates/*/Cargo.toml",
+  ".cargo",
+  "batten.toml",
+  "rust-toolchain.toml",
+  "vendor/regorus/Cargo.toml",
+]
 tools = [
   ["batten", "step", "config", "--raw"],
   ["batten", "step", "exists", "--", "crates"],
