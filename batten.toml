@@ -22057,10 +22057,10 @@ run = [
   "batten",
   "--test",
   "it",
-  # TWO AT A TIME: each case is a whole-config load (2.1 s alone); at the
-  # default of one per CPU they starved each other past the 11 s timeout.
+  # ONE AT A TIME: each case is a whole-config load (2.1 s alone); at one per
+  # CPU, and at two beside the rest of a lap, they starved past the 11 s timeout.
   "--test-threads",
-  "2",
+  "1",
   "--run-ignored",
   "only",
   "-E",
