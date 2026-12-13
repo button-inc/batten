@@ -685,10 +685,18 @@ fn built_in_at(exe: &Path, source: &str) -> bool {
         || crate::git::git_dir(&root)
             .ok()
             .and_then(|own| crate::git::marker_in(&own))
-            .and_then(|marker| {
-                std::fs::canonicalize(crate::lap_tree::lap_target(&marker.owner)).ok()
+            .is_some_and(|marker| {
+                // UNDER THE OS DATA DIR TOO (#1276): a case that contained its
+                // state moved `lap_target`, not where the lap put its build.
+                let contained = crate::lap_tree::lap_target(&marker.owner);
+                let real = crate::state::os_data_dir()
+                    .ok()
+                    .and_then(|data| crate::state::repo_state_dir_under(&data, &marker.owner).ok());
+                std::iter::once(contained)
+                    .chain(real.map(|state| state.join("lap-target")))
+                    .filter_map(|target| std::fs::canonicalize(target).ok())
+                    .any(|target| exe.starts_with(target))
             })
-            .is_some_and(|target| exe.starts_with(target))
 }
 
 /// Where a lap places its copy of the tree's own build, under the store's git

@@ -103,6 +103,16 @@ pub fn data_dir() -> Result<PathBuf> {
     if let Some(contained) = crate::testing::contained_data_dir() {
         return Ok(contained.to_path_buf());
     }
+    os_data_dir()
+}
+
+/// The OS data directory, whatever a test contained this process to: where a
+/// lap really placed its build, which containment does not move (#1276).
+///
+/// # Errors
+///
+/// Returns an error when the platform's base directories cannot be resolved.
+pub fn os_data_dir() -> Result<PathBuf> {
     let strategy = choose_base_strategy().context("resolve the OS data directory")?;
     Ok(strategy.data_dir())
 }
