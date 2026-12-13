@@ -21545,6 +21545,8 @@ inputs = [
   # all six probes as undeclared, so `deny` exited 2 on the #1276 tip.
   ".cargo",
   "deny.exceptions.toml",
+  # The vendored workspace's manifest: cargo resolves it as a patched source.
+  "vendor/regorus/Cargo.toml",
   ".deny.exceptions.toml",
   # cargo-deny 0.22 probes `.config/` for the exceptions file too (CLOUD-2980):
   # the trace refused it as undeclared, and `deny` exited 2 with every check
