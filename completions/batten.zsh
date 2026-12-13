@@ -10457,7 +10457,6 @@ trace\:"Add everything"))' \
 (select)
 _arguments "${_arguments_options[@]}" : \
 '--base=[The revision this checkout is diffed against]:base:_default' \
-'*--within=[Read only changed paths under this one (repeatable); none reads every path]:within:_default' \
 '--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
 standard\:"The default\: a finding is a violation"
 strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \

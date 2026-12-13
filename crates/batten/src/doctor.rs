@@ -1323,8 +1323,12 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     // the repair this verdict names — the local build — would be a cold
     // `cargo build --release` on every session start for nothing. A source pin,
     // or no pin, still makes the checkout's build the engine to compare against.
-    let release_pinned = crate::worktree_pin(Some(dir))
-        .is_some_and(|pin| matches!(pin.kind(), crate::engine::PinKind::Release(_)));
+    let release_pinned = crate::worktree_pin(Some(dir)).is_some_and(|pin| {
+        matches!(
+            crate::engine::PinExt::kind(pin),
+            crate::engine::PinKind::Release(_)
+        )
+    });
     if release_pinned {
         return Mediator::NotApplicable;
     }
@@ -4900,7 +4904,8 @@ mod probe_tests {
             std::fs::create_dir_all(dir.join("crates/batten")).expect("a crate");
             std::fs::write(dir.join("crates/batten/Cargo.toml"), "# marker\n").expect("a manifest");
             if let Some(config) = config {
-                std::fs::write(dir.join(crate::config::CONFIG_FILE), config).expect("a config");
+                std::fs::write(dir.join(crate::config_model::CONFIG_FILE), config)
+                    .expect("a config");
             }
             dir
         };

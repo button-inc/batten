@@ -617,8 +617,6 @@ pub enum TestCommand {
         base: String,
         /// Emit the filter as one JSON document.
         json: bool,
-        /// Only changed paths under one of these are read; empty reads all.
-        within: Vec<String>,
     },
 }
 
@@ -4426,9 +4424,6 @@ fn test_of(matches: &ArgMatches) -> Option<TestCommand> {
         ("select", matches) => Some(TestCommand::Select {
             base: matches.get_one::<String>("base")?.clone(),
             json: matches.get_flag("json"),
-            within: matches
-                .get_many::<String>("within")
-                .map_or_default(|values| values.cloned().collect()),
         }),
         _ => None,
     }
