@@ -27,7 +27,7 @@
 //!   and mtime.
 //! * **An entry is self-validating**, so a torn or zero-filled file is a miss
 //!   and never a wrong answer. That, not a durability bet, is why entries are
-//!   written without `fsync` ([`crate::durable::Persist::Atomic`]): Kafka saw
+//!   written without `fsync` ([`batten_fsio::durable::Persist::Atomic`]): Kafka saw
 //!   zero-length files after rename-without-fsync on ext4, and here such a file
 //!   fails the length-and-digest check and is rebuilt.
 //! * **Entries live under a `cache/` directory carrying `CACHEDIR.TAG`**, so
@@ -84,7 +84,11 @@ pub fn root_under(parent: &Path) -> Option<PathBuf> {
         std::fs::create_dir_all(&root).ok()?;
         let tag = root.join("CACHEDIR.TAG");
         if !tag.exists() {
-            let _ = crate::durable::replace_as(&tag, CACHEDIR_TAG, crate::durable::Persist::Atomic);
+            let _ = batten_fsio::durable::replace_as(
+                &tag,
+                CACHEDIR_TAG,
+                batten_fsio::durable::Persist::Atomic,
+            );
         }
         retire_directories(&root);
         if let (Ok(units), Ok(exe)) = (

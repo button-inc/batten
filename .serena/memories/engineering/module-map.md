@@ -152,6 +152,7 @@ row here, so a new module lands with its line.
 - `emission.rs` — the emission policy (CLOUD-165): hysteresis and a re-emit cap on the notification channel, and NOTHING on the state plane.
 - `judge.rs` — the judge's payload-privacy boundary (CLOUD-135): what may be sent to a model.
 - `dispatch.rs` (crate `batten-facts`) — parallel-session dispatch cleared by receipt (CLOUD-1978): a passing `batten lint brief` and the owner's `Approve dispatch` answer each write a digest-keyed receipt; `cleared` answers the `dispatch-cleared` fact. Digests and a boolean only.
+- `dispatch_goal.rs` (crate `batten-facts`) — a dispatched child's goal Check and its receipts (CLOUD-3140).
 - `design.rs` — design-evidence integrity gates (CLOUD-53): is the RECORD behind a decision sound, whatever the decision was?
 - `transcript.rs` — completed-session transcripts as an optional `check` input (CLOUD-95): a serde parse from a host-provided path to a typed event stream.
 - `selfwrite.rs` — unprompted agent self-persistence (CLOUD-267): a memory write in a turn no genuine user message opened, over `transcript.rs`'s stream.
@@ -181,7 +182,7 @@ row here, so a new module lands with its line.
 - `pattern.rs` (crate `batten-base`) — the `[[pattern]]` table (CLOUD-885): named regular expressions a policy module references by id, never writes inline.
 - `pinned.rs` — the programs the project's pin puts on `PATH` (CLOUD-1028), and the record that lets a mediated call read them.
 - `signer_posture.rs` (crate `batten-core`) — whether a git signing configuration names a key anyone can verify (CLOUD-669, CLOUD-1717).
-- `durable.rs` (crate `batten-facts`) — the ONE place this crate mutates a file (CLOUD-1919): `append` is one `write(2)` plus `fsync`, and `replace` is temp, `fsync`, `rename`, then a directory `fsync`; `create_empty` makes a zero-byte mark, and `open_handle` opens a file or directory for its lock or its times on every platform (CLOUD-2361).
+- `durable.rs` (crate `batten-fsio`) — the ONE place this crate mutates a file (CLOUD-1919): `append` is one `write(2)` plus `fsync`, and `replace` is temp, `fsync`, `rename`, then a directory `fsync`; `create_empty` and `open_handle` too (CLOUD-2361).
 - `unit_store.rs` (crate `batten-facts`) — the one embedded store for unit results (CLOUD-2979): redb, `MultiWriter`, one table per kind.
 - `cache.rs` (crate `batten-facts`) — the ONE cross-process cache mechanism (CLOUD-2315): content keys through `identity::cache_key`, the binary named by its build ID, self-validating entries, a `CACHEDIR.TAG` directory partitioned per binary.
 - `cargo_graph.rs` (crate `batten-base`) — the ACTIVATED dependency graph, read from a `cargo metadata` document (CLOUD-1717).

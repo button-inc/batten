@@ -111,7 +111,7 @@ pub fn nth(point: &str) {
         // One byte a visit, through `durable` so a held run's count is never torn:
         // `append` writes the empty line as its newline alone.
         let count = std::path::Path::new(&count);
-        if crate::durable::append(count, "").is_err() {
+        if batten_fsio::durable::append(count, "").is_err() {
             return;
         }
         if std::fs::metadata(count).is_ok_and(|meta| meta.len() == target) {

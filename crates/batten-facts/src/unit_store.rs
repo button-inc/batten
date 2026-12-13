@@ -1417,10 +1417,10 @@ fn record_len(path: &Path) {
     let Ok(meta) = std::fs::metadata(path) else {
         return;
     };
-    let _ = crate::durable::replace_as(
+    let _ = batten_fsio::durable::replace_as(
         length_sidecar(path),
         meta.len().to_string(),
-        crate::durable::Persist::Atomic,
+        batten_fsio::durable::Persist::Atomic,
     );
 }
 

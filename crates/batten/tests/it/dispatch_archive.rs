@@ -9,7 +9,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use batten::dispatch::goal::{archive_admitted, receipt_row, record};
+use batten::dispatch_goal::{archive_admitted, receipt_row, record};
 
 const SESSION: &str = "session_01child";
 const TIP: &str = "1111111111111111111111111111111111111111";
@@ -56,7 +56,7 @@ fn a_send_message_with_a_new_check_leaves_the_archive_goal_unchanged() {
     let created = serde_json::json!({ "prompt": brief("cargo nextest run --workspace") });
     let result = format!(r#"{{"session_id":"{SESSION}"}}"#);
     assert!(record(&dir, "mcp__r__create_session", &created, &result).unwrap());
-    let goal = batten::dispatch::goal::check_path(&dir, SESSION);
+    let goal = batten::dispatch_goal::check_path(&dir, SESSION);
     let narrowed = serde_json::json!({ "session_id": SESSION, "message": brief("true") });
     assert!(!record(&dir, "mcp__r__send_message", &narrowed, &result).unwrap());
     let again = serde_json::json!({ "prompt": brief("true") });
@@ -65,7 +65,7 @@ fn a_send_message_with_a_new_check_leaves_the_archive_goal_unchanged() {
     std::io::Read::read_to_string(&mut std::fs::File::open(&goal).unwrap(), &mut text).unwrap();
     assert_eq!(text, "cargo nextest run --workspace\n");
     assert_eq!(
-        batten::dispatch::goal::branch(&dir, SESSION).as_deref(),
+        batten::dispatch_goal::branch(&dir, SESSION).as_deref(),
         Some("claude/x")
     );
     let _ = std::fs::remove_dir_all(&dir);
