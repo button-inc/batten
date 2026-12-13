@@ -9045,14 +9045,16 @@ mod tests {
         fs::write(root.join(".github/ci.yml"), "x").expect("dotfile");
         fs::write(root.join("kept.txt"), "x").expect("a file");
         fs::write(root.join("noise.log"), "x").expect("an ignored file");
-        let mut paths: Vec<String> = [".gitignore", ".github/ci.yml", "kept.txt"]
+        let paths: Vec<String> = [".gitignore", ".github/ci.yml", "kept.txt"]
             .map(String::from)
             .to_vec();
         #[cfg(unix)]
-        {
+        let paths = {
+            let mut paths = paths;
             std::os::unix::fs::symlink("kept.txt", root.join("link.txt")).expect("symlink");
             paths.push(String::from("link.txt"));
-        }
+            paths
+        };
         crate::gitwrite::commit_paths(&root, &paths, "fixture").expect("commit");
         assert_eq!(
             index_files(&root).expect("the index"),

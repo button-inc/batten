@@ -1471,6 +1471,12 @@ const CENSUS: &[Verb] = &[
     // then a path — never a transcript byte. Here it reaches the refusal for a
     // server no source declares.
     Verb {
+        path: "session verify",
+        args: &["session_01child"],
+        stdin: Stdin::Nothing,
+        disposition: Disposition::PointerOnly,
+    },
+    Verb {
         path: "session watch",
         args: &["--server", "a-server"],
         stdin: Stdin::Nothing,

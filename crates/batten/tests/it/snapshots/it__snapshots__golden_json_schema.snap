@@ -1,6 +1,5 @@
 ---
 source: crates/batten/tests/it/snapshots.rs
-assertion_line: 142
 expression: stdout_of(&output)
 ---
 {
@@ -5025,6 +5024,24 @@ expression: stdout_of(&output)
       "data_channel": false,
       "flags": [],
       "subcommands": [
+        {
+          "path": "session verify",
+          "id": "session.verify",
+          "about": "Run a child session's recorded goal Check at its branch tip and record the receipt",
+          "effect": "unclassified",
+          "data_channel": false,
+          "flags": [
+            {
+              "name": "session",
+              "short": null,
+              "long": null,
+              "takes_value": true,
+              "positional": true,
+              "help": "The dispatched session whose recorded goal Check runs at its branch tip"
+            }
+          ],
+          "subcommands": []
+        },
         {
           "path": "session watch",
           "id": "session.watch",

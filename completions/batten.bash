@@ -1333,6 +1333,9 @@ _batten() {
             batten__subcmd__help__subcmd__semver,check)
                 cmd="batten__subcmd__help__subcmd__semver__subcmd__check"
                 ;;
+            batten__subcmd__help__subcmd__session,verify)
+                cmd="batten__subcmd__help__subcmd__session__subcmd__verify"
+                ;;
             batten__subcmd__help__subcmd__session,watch)
                 cmd="batten__subcmd__help__subcmd__session__subcmd__watch"
                 ;;
@@ -2272,11 +2275,17 @@ _batten() {
             batten__subcmd__session,help)
                 cmd="batten__subcmd__session__subcmd__help"
                 ;;
+            batten__subcmd__session,verify)
+                cmd="batten__subcmd__session__subcmd__verify"
+                ;;
             batten__subcmd__session,watch)
                 cmd="batten__subcmd__session__subcmd__watch"
                 ;;
             batten__subcmd__session__subcmd__help,help)
                 cmd="batten__subcmd__session__subcmd__help__subcmd__help"
+                ;;
+            batten__subcmd__session__subcmd__help,verify)
+                cmd="batten__subcmd__session__subcmd__help__subcmd__verify"
                 ;;
             batten__subcmd__session__subcmd__help,watch)
                 cmd="batten__subcmd__session__subcmd__help__subcmd__watch"
@@ -9615,8 +9624,22 @@ _batten() {
             return 0
             ;;
         batten__subcmd__help__subcmd__session)
-            opts="watch"
+            opts="watch verify"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__help__subcmd__session__subcmd__verify)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
             fi
@@ -17087,7 +17110,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__session)
-            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help watch help"
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help watch verify help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -17117,7 +17140,7 @@ _batten() {
             return 0
             ;;
         batten__subcmd__session__subcmd__help)
-            opts="watch help"
+            opts="watch verify help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -17144,6 +17167,20 @@ _batten() {
             COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
             return 0
             ;;
+        batten__subcmd__session__subcmd__help__subcmd__verify)
+            opts=""
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
         batten__subcmd__session__subcmd__help__subcmd__watch)
             opts=""
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 4 ]] ; then
@@ -17151,6 +17188,36 @@ _batten() {
                 return 0
             fi
             case "${prev}" in
+                *)
+                    COMPREPLY=()
+                    ;;
+            esac
+            COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+            return 0
+            ;;
+        batten__subcmd__session__subcmd__verify)
+            opts="-q -v -y -h --strictness --fail-on-warning --config-from --config-in --silent --quiet --verbose --debug --trace --log-level --no-color --no-input --yes --help"
+            if [[ ${cur} == -* || ${COMP_CWORD} -eq 3 ]] ; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            case "${prev}" in
+                --strictness)
+                    COMPREPLY=($(compgen -W "permissive standard strict" -- "${cur}"))
+                    return 0
+                    ;;
+                --config-from)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --config-in)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
+                --log-level)
+                    COMPREPLY=($(compgen -W "silent quiet normal verbose debug trace" -- "${cur}"))
+                    return 0
+                    ;;
                 *)
                     COMPREPLY=()
                     ;;

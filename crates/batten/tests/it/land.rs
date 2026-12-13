@@ -669,14 +669,10 @@ fn a_declared_land_verify_is_the_gate_when_the_variable_is_empty() {
     let repo = repo("land-verify-declared");
     let branch = branch_of(&repo);
     let passes = gate(&repo, "passes.sh", 0);
-    let config = std::fs::read_to_string(repo.join("batten.toml")).expect("read the config");
-    std::fs::write(
-        repo.join("batten.toml"),
-        format!("{config}\n[land]\nverify = [{passes:?}]\n"),
-    )
-    .expect("write the config");
+    // `[land] verify` is retired; the committed gate is `[land] groups`.
     common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "declare the verify gate"]);
+    common::git_in(&repo, &["commit", "-qm", "the gate program"]);
+    common::declare_land_gate(&repo, &passes);
 
     let (code, out, err) = land_verify(&repo, "");
     assert_eq!(code, 0, "the declared gate ran and passed: {err}{out}");

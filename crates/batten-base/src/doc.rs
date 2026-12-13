@@ -929,6 +929,15 @@ pub const VENDORED_DOCS: &[VendoredDoc] = &[
         dont: &["drop the `row:` line to get the dispatch through"],
     },
     VendoredDoc {
+        id: "check run missing",
+        why: Some("A child that reports done may still fail the Check it was dispatched with"),
+        act: &[
+            "check out the child's branch tip",
+            "run `batten session verify <session>`, and archive once it exits 0",
+        ],
+        dont: &["archive on the child's own report of done"],
+    },
+    VendoredDoc {
         id: "dispatch brief refused",
         why: Some(
             "A dispatched message is all the other session knows, so a brief missing a section sends it out blind",

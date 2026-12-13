@@ -393,6 +393,30 @@ local gate = new Mapping<String, Step> {
     check = "\(batten) step run macos-link-check"
   }
 
+  // The evaluator's IO-free closure (`layer reach unsafe`), judged after the
+  // derive that records it, as `macos-link-check` is after its own derive.
+  ["evaluator-closure-check"] {
+    profiles = List("slow")
+    glob = List("Cargo.toml", "Cargo.lock", "crates/**/Cargo.toml")
+    check = "\(batten) step run evaluator-closure-check"
+  }
+
+  // `diff ship early` and `test cover never`, each the one rule judged outside
+  // a lap, as every other `rule-views` row is.
+  ["prose-only-check"] {
+    profiles = List("slow")
+    check = "\(batten) step run prose-only-check"
+  }
+  ["signing-posture-check"] {
+    profiles = List("slow")
+    check = "\(batten) step run signing-posture-check"
+  }
+  ["test-cover-never"] {
+    profiles = List("slow")
+    glob = List("crates/**/*.rs")
+    check = "\(batten) step run test-cover-never"
+  }
+
   // The SBOM's NTIA conformance (CLOUD-580). Two `command` rows in batten.toml ran
   // `ntia-check` on every enforce; since CLOUD-1717 the decision is a policy row
   // over a record, so this step is what produces it on the inputs that move the

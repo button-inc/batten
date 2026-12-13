@@ -4801,6 +4801,36 @@ trace\:"Add everything"))' \
 '--help[Print help (see more with '\''--help'\'')]' \
 && ret=0
 ;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+'--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
+standard\:"The default\: a finding is a violation"
+strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
+'--config-from=[Read the committed config from a git ref (e.g. origin/<trunk>) instead of the working tree]:config_from:_default' \
+'--config-in=[Read the committed config from this directory instead of the directory being judged]:config_in:_default' \
+'--log-level=[Set the verbosity rung by name]: :((silent\:"Say nothing but a verdict or a usage error"
+quiet\:"Suppress ordinary progress; keep warnings"
+normal\:"The default"
+verbose\:"Explain what is being checked"
+debug\:"Add resolution detail"
+trace\:"Add everything"))' \
+'--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
+'*--silent[Say nothing but a verdict or a usage error]' \
+'*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*--quiet[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*-v[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--verbose[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--debug[Add resolution detail]' \
+'*--trace[Add everything]' \
+'--no-color[Never colour stderr, whatever it is attached to]' \
+'--no-input[Never prompt; treat the run as unattended]' \
+'-y[Confirm a destructive operation that would otherwise refuse]' \
+'--yes[Confirm a destructive operation that would otherwise refuse]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':session -- The dispatched session whose recorded goal Check runs at its branch tip:_default' \
+&& ret=0
+;;
 (help)
 _arguments "${_arguments_options[@]}" : \
 ":: :_batten__subcmd__session__subcmd__help_commands" \
@@ -4814,6 +4844,10 @@ _arguments "${_arguments_options[@]}" : \
         curcontext="${curcontext%:*:*}:batten-session-help-command-$line[1]:"
         case $line[1] in
             (watch)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(verify)
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
@@ -11494,6 +11528,10 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(verify)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
         esac
     ;;
 esac
@@ -14908,8 +14946,14 @@ _batten__subcmd__help__subcmd__semver__subcmd__check_commands() {
 _batten__subcmd__help__subcmd__session_commands() {
     local commands; commands=(
 'watch:Wait until a child session is done, dead or never started, from its transcript alone' \
+'verify:Run a child session'\''s recorded goal Check at its branch tip and record the receipt' \
     )
     _describe -t commands 'batten help session commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__help__subcmd__session__subcmd__verify_commands] )) ||
+_batten__subcmd__help__subcmd__session__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten help session verify commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__help__subcmd__session__subcmd__watch_commands] )) ||
 _batten__subcmd__help__subcmd__session__subcmd__watch_commands() {
@@ -17016,6 +17060,7 @@ _batten__subcmd__semver__subcmd__help__subcmd__help_commands() {
 _batten__subcmd__session_commands() {
     local commands; commands=(
 'watch:Wait until a child session is done, dead or never started, from its transcript alone' \
+'verify:Run a child session'\''s recorded goal Check at its branch tip and record the receipt' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'batten session commands' commands "$@"
@@ -17024,6 +17069,7 @@ _batten__subcmd__session_commands() {
 _batten__subcmd__session__subcmd__help_commands() {
     local commands; commands=(
 'watch:Wait until a child session is done, dead or never started, from its transcript alone' \
+'verify:Run a child session'\''s recorded goal Check at its branch tip and record the receipt' \
 'help:Print this message or the help of the given subcommand(s)' \
     )
     _describe -t commands 'batten session help commands' commands "$@"
@@ -17033,10 +17079,20 @@ _batten__subcmd__session__subcmd__help__subcmd__help_commands() {
     local commands; commands=()
     _describe -t commands 'batten session help help commands' commands "$@"
 }
+(( $+functions[_batten__subcmd__session__subcmd__help__subcmd__verify_commands] )) ||
+_batten__subcmd__session__subcmd__help__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten session help verify commands' commands "$@"
+}
 (( $+functions[_batten__subcmd__session__subcmd__help__subcmd__watch_commands] )) ||
 _batten__subcmd__session__subcmd__help__subcmd__watch_commands() {
     local commands; commands=()
     _describe -t commands 'batten session help watch commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__session__subcmd__verify_commands] )) ||
+_batten__subcmd__session__subcmd__verify_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten session verify commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__session__subcmd__watch_commands] )) ||
 _batten__subcmd__session__subcmd__watch_commands() {

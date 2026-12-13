@@ -20321,8 +20321,13 @@ depends_on = ["tree-clean"]
 # opt-0 overrides are gone, so this builds exactly what a release ships, and
 # `perf-gate`'s pair (`perf::PAIR_PROFILE`, `dist`) shares its units.
 run = [
-  "mise",
+  "cargo",
   "run",
+  "--quiet",
+  "--locked",
+  "-p",
+  "batten",
+  "--",
   "dist",
   "${DIST_HOST:-${BATTEN_HOST}}",
   "--build-tool",
@@ -20990,6 +20995,8 @@ run = [
 # `opa` row traced; the directories cover their nested spellings.
 inputs = [
   "crates",
+  # The vendored evaluator: the workspace build compiles it whole.
+  "vendor",
   "Cargo.toml",
   "Cargo.lock",
   "batten.toml",
@@ -21008,6 +21015,11 @@ inputs = [
   "mise",
   "mise.local.toml",
   "mise.local.lock",
+  ".clippy.toml",
+  "clippy.toml",
+  "crates/.clippy.toml",
+  "crates/clippy.toml",
+  "vendor/regorus/Cargo.toml",
 ]
 tools = [
   ["rustup", "target", "list", "--installed"],
@@ -21046,6 +21058,11 @@ inputs = [
   "Cargo.toml",
   "Cargo.lock",
   ".cargo",
+  ".clippy.toml",
+  "clippy.toml",
+  "crates/.clippy.toml",
+  "crates/clippy.toml",
+  "vendor/regorus/Cargo.toml",
 ]
 tools = [
   ["rustup", "target", "list", "--installed"],
@@ -21281,6 +21298,11 @@ inputs = [
   "Cargo.toml",
   "Cargo.lock",
   ".cargo",
+  ".clippy.toml",
+  "clippy.toml",
+  "crates/.clippy.toml",
+  "crates/clippy.toml",
+  "vendor/regorus/Cargo.toml",
 ]
 tools = [
   ["rustup", "target", "list", "--installed"],
@@ -21397,6 +21419,11 @@ inputs = [
   "Cargo.toml",
   "Cargo.lock",
   ".cargo",
+  ".clippy.toml",
+  "clippy.toml",
+  "crates/.clippy.toml",
+  "crates/clippy.toml",
+  "vendor/regorus/Cargo.toml",
 ]
 tools = [
   ["rustup", "target", "list", "--installed"],
