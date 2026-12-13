@@ -11239,6 +11239,8 @@ fn bare_ran(dir: &Path, ledger: &Path) -> usize {
     )]
     let status = std::process::Command::new("cargo")
         .current_dir(dir)
+        // The outer run's profile names one this fixture does not declare.
+        .env_remove("NEXTEST_PROFILE")
         .env("CONFORMANCE_LEDGER", &bare)
         .env("CARGO_TARGET_DIR", dir.with_file_name("units-target"))
         .args([
