@@ -12126,6 +12126,7 @@ gates = [
   "claude-code-cloud",
   "claude-code-plan",
   "claude-code-dispatch",
+  "claude-code-dispatch-archive",
   "claude-code-dispatch-ready",
   "claude-code-state",
   "awk-regex",
@@ -22759,7 +22760,23 @@ tools = [["actionlint", "--version"], ["batten", "step", "untraced"]]
 id = "cargo-fmt"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["rustfmt", "--check", "--edition", "2024", "--config", "skip_children=true", "${FILES}"]
+run = [
+  "batten",
+  "exec",
+  "--tee",
+  "--tracked",
+  "*.rs",
+  # Vendored upstream source keeps upstream's layout.
+  "--except",
+  "vendor/*",
+  "--",
+  "rustfmt",
+  "--check",
+  "--edition",
+  "2024",
+  "--config",
+  "skip_children=true",
+]
 inputs = ["*.rs"]
 # UNTRACED: rustfmt walks every directory above each file for a config, and
 # `${FILES}` takes its set from `inputs`, so those reads cannot be declared.
@@ -22970,7 +22987,7 @@ run = [
 # TRACED (8 Dec, step 1): cargo's resolve reads `.cargo` config and probes
 # each crate's `src/lib.rs`, `src/main.rs`, `build.rs` and target dirs to find
 # its targets: config by bytes, the rest by presence (CLOUD-2835).
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo", "rust-toolchain.toml", "vendor/regorus/Cargo.toml"]
 tools = [
   ["batten", "step", "config"],
   ["batten", "step", "exists", "--", "crates"],
@@ -23011,7 +23028,7 @@ run = [
 # THE PATTERNS ARE AN INPUT (CLOUD-2904): the walk's roots and the crates it
 # looks for are `[[pattern]]` rows, so the whole config keys the record, and
 # a pattern edit misses the receipt and walks again.
-inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo", "batten.toml"]
+inputs = ["Cargo.toml", "Cargo.lock", "crates/*/Cargo.toml", ".cargo", "batten.toml", "rust-toolchain.toml", "vendor/regorus/Cargo.toml"]
 tools = [
   ["batten", "step", "config", "--raw"],
   ["batten", "step", "exists", "--", "crates"],
