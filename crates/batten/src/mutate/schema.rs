@@ -20882,19 +20882,21 @@ mod tests {
         // PROCESS-BOUNDARY: the subject is the lint level cargo hands rustc.
         #[expect(
             clippy::disallowed_types,
-            clippy::disallowed_methods,
             reason = "the verdict is E0453 from cargo's build of the rendered prelude, which only cargo can give"
         )]
-        let built = std::process::Command::new(
-            std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()),
-        )
-        .args(["build", "--quiet", "--offline", "--manifest-path"])
-        .arg(dir.join("Cargo.toml"))
-        .arg("--target-dir")
-        .arg(dir.join("target"))
-        .env_remove("RUSTC_WRAPPER")
-        .output()
-        .unwrap();
+        let built = {
+            use crate::capture::Streamed as _;
+            std::process::Command::new(
+                std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()),
+            )
+            .args(["build", "--quiet", "--offline", "--manifest-path"])
+            .arg(dir.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(dir.join("target"))
+            .env_remove("RUSTC_WRAPPER")
+            .streamed_output()
+            .unwrap()
+        };
         assert!(
             built.status.success(),
             "{}",

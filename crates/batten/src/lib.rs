@@ -32609,7 +32609,7 @@ pub mod hook_work {
         #[test]
         fn hook_work_checkout_reads_the_repository() {
             let root = crate::fixture_root::fixture_root("hook_work_checkout_reads_the_repository");
-            let write = |name: &str| std::fs::write(root.join(name), name).is_ok();
+            let write = |name: &str| crate::durable::replace(root.join(name), name).is_ok();
             assert!(write("a"));
             let commit = |paths: &[&str], message: &str| {
                 let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();

@@ -1881,7 +1881,7 @@ mod tests {
     /// composition in process (CLOUD-2904): no `mcp spawn`, no exec.
     fn ledger_bench(name: &str, lines: &str) -> std::path::PathBuf {
         let root = crate::scratch::scratch(name);
-        gix::init(&root).expect("a scratch repository");
+        crate::gitwrite::init_on_main(&root).expect("a scratch repository");
         if !lines.is_empty() {
             std::fs::write(root.join(".git").join(SPAWN_LEDGER), lines).expect("seed the ledger");
         }

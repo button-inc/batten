@@ -6146,7 +6146,7 @@ fn merge_base_entry(
     other: gix::ObjectId,
 ) -> Option<(PathBuf, String)> {
     let state = crate::state::repo_state_dir(repo.workdir()?).ok()?;
-    let path = batten_facts::cache::root_under(&state)?.join("merge-base");
+    let path = batten_facts::cache::root_under(&state)?.join("base-of");
     let (one, other) = (one.to_hex().to_string(), other.to_hex().to_string());
     Some((
         path,
@@ -9960,7 +9960,7 @@ mod tests {
     /// already kept — the kept entry, overwritten here, is what answers.
     #[test]
     fn a_kept_merge_base_answers_without_the_walk() {
-        let (dir, [first, second, third]) = history("merge-base-kept");
+        let (dir, [first, second, third]) = history("kept-base-of");
         assert_eq!(
             merge_base_of(&dir, &third, &second).unwrap(),
             Some(second.clone())

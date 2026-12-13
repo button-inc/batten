@@ -7416,7 +7416,7 @@ mod tests {
         // alone, is caught by its own rule.
         let library =
             "package batten.library\nimport rego.v1\nreads := 4\ntest_reads if { reads == 3 }\n";
-        let module = "crates/batten/src/policy/library/read-only.rego";
+        let module = crate::policy::LIBRARY[0].0;
         assert!(crate::policy::is_library(module));
         let caught = policy_selection(&Ok(crate::policy::test_library_rule(
             module,
