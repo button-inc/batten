@@ -230,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "batten-base"
-version = "0.0.223"
+version = "0.0.225"
 dependencies = [
  "anyhow",
  "batten-facts",
@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "batten-codemods"
-version = "0.0.223"
+version = "0.0.225"
 dependencies = [
  "batten",
  "rustfix",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "batten-core"
-version = "0.0.223"
+version = "0.0.225"
 dependencies = [
  "anyhow",
  "batten-base",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "batten-facts"
-version = "0.0.223"
+version = "0.0.225"
 dependencies = [
  "anyhow",
  "batten-fsio",
@@ -327,14 +327,14 @@ dependencies = [
 
 [[package]]
 name = "batten-fsio"
-version = "0.0.223"
+version = "0.0.225"
 dependencies = [
  "compio",
 ]
 
 [[package]]
 name = "batten-stream"
-version = "0.0.223"
+version = "0.0.225"
 
 [[package]]
 name = "bit-set"

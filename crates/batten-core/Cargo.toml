@@ -18,10 +18,10 @@ authors.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-batten-base = { path = "../batten-base", version = "=0.0.223" }
-batten-facts = { path = "../batten-facts", version = "=0.0.223" }
-batten-fsio = { path = "../batten-fsio", version = "=0.0.223" }
-batten-stream = { path = "../batten-stream", version = "=0.0.223" }
+batten-base = { path = "../batten-base", version = "=0.0.225" }
+batten-facts = { path = "../batten-facts", version = "=0.0.225" }
+batten-fsio = { path = "../batten-fsio", version = "=0.0.225" }
+batten-stream = { path = "../batten-stream", version = "=0.0.225" }
 compio.workspace = true
 etcetera.workspace = true
 flate2.workspace = true
@@ -44,9 +44,9 @@ toml.workspace = true
 
 [dev-dependencies]
 # `lease` and `main_watch` cases stand up `fetch` and `rest` fixtures.
-batten-base = { path = "../batten-base", version = "=0.0.223", features = ["seam"] }
+batten-base = { path = "../batten-base", version = "=0.0.225", features = ["seam"] }
 # The walk memo's cases pin the wall clock past a directory's creation tick.
-batten-facts = { path = "../batten-facts", version = "=0.0.223", features = ["seam"] }
+batten-facts = { path = "../batten-facts", version = "=0.0.225", features = ["seam"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
