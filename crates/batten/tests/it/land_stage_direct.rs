@@ -451,7 +451,9 @@ fn a_spelling_another_row_owns_is_still_refused() {
         ("cargo test --workspace", true),
         ("cargo +stable test", true),
         ("cargo nextest run -p batten", true),
-        ("cargo clippy", false),
+        // Not bare `cargo clippy`: `lint:clippy` is a `clippy-driver` test build
+        // (CLOUD-2907 H3), so no step runs it, and the pin row runs it under the
+        // pin instead of refusing it (CLOUD-2633).
         (
             "env CARGO_TARGET_DIR=target/clippy cargo clippy --all-targets",
             true,
