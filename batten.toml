@@ -22026,7 +22026,6 @@ tools = [
   ["cargo", "--version"],
 ]
 
-
 # THE SUITE TIER (CLOUD-2788): `verify:gated` runs `mise run ci` through this
 # row, so a tree the suite already passed is not run again, and its pass is the
 # local proof `step cover` reads for `ci` and the `mutants (*)` shards. Keyed on
@@ -22717,11 +22716,21 @@ id = "prettier"
 group = "ci"
 depends_on = ["tree-clean"]
 run = [
-  "batten", "exec", "--tee",
-  "--tracked", "*.md", "--tracked", "action.yml",
+  "batten",
+  "exec",
+  "--tee",
+  "--tracked",
+  "*.md",
+  "--tracked",
+  "action.yml",
   # Symlinks prettier refuses by name; each target is checked under its own path.
-  "--except", ".claude/skills/*", "--except", "CLAUDE.md",
-  "--", "prettier", "--check",
+  "--except",
+  ".claude/skills/*",
+  "--except",
+  "CLAUDE.md",
+  "--",
+  "prettier",
+  "--check",
 ]
 # `.prettierignore` decides which of these files are checked, so it is keyed
 # too, and the file list comes from `--tracked`, not from the keyed inputs.
