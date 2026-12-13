@@ -19524,7 +19524,17 @@ depends_on = ["tree-clean"]
 # it judges; it builds the whole workspace, never `-p` alone, because resolver
 # 2 unifies features over the selected packages only and `-p` compiled the
 # shared dependencies a second time under another feature set.
-run = ["cargo", "nextest", "run", "--workspace", "--no-run"]
+# ITS OWN ARCHIVE: the archive is keyed by the command, and the four clippy
+# rows ran one command, so two stages read the shared archive mid-write.
+run = [
+  "env",
+  "BATTEN_ARCHIVE_ROW=lint:clippy",
+  "cargo",
+  "nextest",
+  "run",
+  "--workspace",
+  "--no-run",
+]
 inputs = [
   # nextest reads its own config on every build (CLOUD-2907 H3).
   ".config/nextest.toml",
@@ -19570,7 +19580,17 @@ tools = [
 id = "lint:clippy:facts"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["cargo", "nextest", "run", "--workspace", "--no-run"]
+# ITS OWN ARCHIVE: the archive is keyed by the command, and the four clippy
+# rows ran one command, so two stages read the shared archive mid-write.
+run = [
+  "env",
+  "BATTEN_ARCHIVE_ROW=lint:clippy:facts",
+  "cargo",
+  "nextest",
+  "run",
+  "--workspace",
+  "--no-run",
+]
 inputs = [
   # nextest reads its own config on every build (CLOUD-2907 H3).
   ".config/nextest.toml",
@@ -19684,7 +19704,17 @@ tools = [
 id = "lint:clippy:base"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["cargo", "nextest", "run", "--workspace", "--no-run"]
+# ITS OWN ARCHIVE: the archive is keyed by the command, and the four clippy
+# rows ran one command, so two stages read the shared archive mid-write.
+run = [
+  "env",
+  "BATTEN_ARCHIVE_ROW=lint:clippy:base",
+  "cargo",
+  "nextest",
+  "run",
+  "--workspace",
+  "--no-run",
+]
 inputs = [
   # nextest reads its own config on every build (CLOUD-2907 H3).
   ".config/nextest.toml",
@@ -21109,7 +21139,17 @@ tools = [
 id = "lint:clippy:core"
 group = "ci"
 depends_on = ["tree-clean"]
-run = ["cargo", "nextest", "run", "--workspace", "--no-run"]
+# ITS OWN ARCHIVE: the archive is keyed by the command, and the four clippy
+# rows ran one command, so two stages read the shared archive mid-write.
+run = [
+  "env",
+  "BATTEN_ARCHIVE_ROW=lint:clippy:core",
+  "cargo",
+  "nextest",
+  "run",
+  "--workspace",
+  "--no-run",
+]
 inputs = [
   # nextest reads its own config on every build (CLOUD-2907 H3).
   ".config/nextest.toml",
