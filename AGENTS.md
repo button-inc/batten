@@ -8,9 +8,8 @@ discipline it exists to enforce. This file holds only what binds **every turn**.
 ## Authoritative specs — link, never restate
 
 Three internal specs are the source of truth; never re-type what they own. Where
-they disagree the spec wins — fix the pointer, don't fork the content. They are
-cited by title, not link: an outside reader cannot open one and a dead URL is
-worse than a name.
+they disagree the spec wins — fix the pointer, don't fork the content. Cite them
+by title, never by link.
 
 - **Batten CLI — the Button house style** — command surface/verbs (§2), effect
   model + read-only allowlist (§5), output/exit contract (§6–§7), config and
@@ -105,8 +104,8 @@ discipline and not indulgence. A CI run costs real minutes, and **a token-consum
 model call is metered in the same category, a subagent spawn above all**: bound and
 checkpoint a fan-out before you spend it (`mem:workflow/agent-fanout`). CI confirms
 what you proved, never where you discover a free-to-catch failure; it runs the same
-`mise` tasks you do, so one it runs that you can't is a bug. (The toolchain _does_
-run in the web sandbox — read `mem:github-access` before doubting.)
+`mise` tasks you do, so one it runs that you can't is a bug. (The toolchain runs
+in the web sandbox: `mem:github-access`.)
 
 1. **PRs start as drafts** (`gh pr create --draft`); CI does not run on one, so
    iteration is free. **PUSH THE IMPERFECT DRAFT, don't sit on a green tree** — a

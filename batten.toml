@@ -22716,26 +22716,10 @@ tools = [["pkl", "--version"], ["batten", "step", "untraced"]]
 id = "prettier"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "batten",
-  "exec",
-  "--tee",
-  "--tracked",
-  "*.md",
-  "--tracked",
-  "action.yml",
-  # Symlinks prettier refuses by name; each target is checked under its own path.
-  "--except",
-  ".claude/skills/*",
-  "--except",
-  "CLAUDE.md",
-  "--",
-  "prettier",
-  "--check",
-]
-# `.prettierignore` decides which of these files are checked, so it is keyed
-# too, and the file list comes from `--tracked`, not from the keyed inputs.
-inputs = ["*.md", "action.yml", ".prettierignore"]
+run = ["prettier", "--check", "${FILES}"]
+inputs = ["*.md", "action.yml"]
+# Vendored upstream source keeps upstream's layout.
+exclude = ["vendor/"]
 tools = [["prettier", "--version"], ["batten", "step", "untraced"]]
 
 [[step]]
@@ -22760,24 +22744,10 @@ tools = [["actionlint", "--version"], ["batten", "step", "untraced"]]
 id = "cargo-fmt"
 group = "ci"
 depends_on = ["tree-clean"]
-run = [
-  "batten",
-  "exec",
-  "--tee",
-  "--tracked",
-  "*.rs",
-  # Vendored upstream source keeps upstream's layout.
-  "--except",
-  "vendor/*",
-  "--",
-  "rustfmt",
-  "--check",
-  "--edition",
-  "2024",
-  "--config",
-  "skip_children=true",
-]
+run = ["rustfmt", "--check", "--edition", "2024", "--config", "skip_children=true", "${FILES}"]
 inputs = ["*.rs"]
+# Vendored upstream source keeps upstream's layout.
+exclude = ["vendor/"]
 # UNTRACED: rustfmt walks every directory above each file for a config, and
 # `${FILES}` takes its set from `inputs`, so those reads cannot be declared.
 tools = [["rustfmt", "--version"], ["batten", "step", "untraced"]]
@@ -23259,6 +23229,7 @@ inputs = [
   "batten.toml",
   "mise.toml",
   "policy",
+  "rust-toolchain.toml",
   "schema/batten.schema.json",
 ]
 tools = [["batten", "step", "config"]]
