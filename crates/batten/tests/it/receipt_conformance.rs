@@ -939,7 +939,7 @@ fn kill_marked(_: &str) {
 #[cfg(target_os = "linux")]
 type Watch = std::os::fd::OwnedFd;
 #[cfg(not(target_os = "linux"))]
-type Watch = ();
+struct Watch;
 
 #[cfg(target_os = "linux")]
 fn watch(pid: &str) -> Watch {
@@ -951,7 +951,9 @@ fn watch(pid: &str) -> Watch {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn watch(_pid: &str) -> Watch {}
+fn watch(_pid: &str) -> Watch {
+    Watch
+}
 
 /// Blocks until the watched process is gone, a zombie included.
 #[cfg(target_os = "linux")]

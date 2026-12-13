@@ -538,6 +538,10 @@ impl Escaped {
 struct Escaped;
 
 #[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unused_self,
+    reason = "the linux twin holds a pidfd; both share one interface"
+)]
 impl Escaped {
     fn open(_: i32) -> Self {
         unreachable!("the k case returns before this off Linux")
@@ -859,9 +863,6 @@ fn stop_a_land(stop: Stop) {
 /// next lap's boundary.
 #[test]
 fn every_stop_ends_land_and_its_stage_tree() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     #[cfg(target_os = "linux")]
     for stop in STOPS {
         stop_a_land(stop);

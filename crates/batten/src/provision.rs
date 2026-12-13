@@ -2024,6 +2024,10 @@ fn become_process(
 /// Nothing in this repository links on such a host today; the arm exists so the
 /// cross-target build is honest about it.
 #[cfg(not(unix))]
+#[expect(
+    clippy::disallowed_types,
+    reason = "no exec off unix: the child must run as a second process"
+)]
 fn become_process(
     mut command: std::process::Command,
     exec: &Path,
@@ -2238,10 +2242,10 @@ fn place_symlink(parent: &Path, target: &Path, link: &Path, raw: &Path) -> Resul
     #[cfg(not(unix))]
     {
         let _ = (parent, target, link);
-        return Err(UsageError::raise(format!(
+        Err(UsageError::raise(format!(
             "the archive entry {} is a symlink, which this host's tree does not admit",
             raw.display()
-        )));
+        )))
     }
     #[cfg(unix)]
     {
@@ -2262,6 +2266,10 @@ fn set_mode(path: &Path, executable: bool) -> Result<()> {
 }
 
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the unix twin can fail; both arms share one signature"
+)]
 fn set_mode(_path: &Path, _executable: bool) -> Result<()> {
     Ok(())
 }

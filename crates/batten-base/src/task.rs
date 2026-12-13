@@ -367,17 +367,20 @@ fn is_record(path: &Path) -> bool {
 ///
 /// Off unix there is no process group to read, so the pid is the whole truth;
 /// only the read is under `cfg` (CLOUD-2509).
+#[must_use]
 pub fn process_group(pid: &str) -> String {
     #[cfg(unix)]
-    let group = pid
-        .parse::<i32>()
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-        .and_then(|pid| rustix::process::getpgid(Some(pid)).ok())
-        .map(|pgid| pgid.as_raw_nonzero().to_string());
+    {
+        pid.parse::<i32>()
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .and_then(|pid| rustix::process::getpgid(Some(pid)).ok())
+            .map_or_else(|| pid.to_owned(), |pgid| pgid.as_raw_nonzero().to_string())
+    }
     #[cfg(not(unix))]
-    let group = None::<String>;
-    group.unwrap_or_else(|| pid.to_owned())
+    {
+        pid.to_owned()
+    }
 }
 
 /// Register a task, replacing any record under the same pid.

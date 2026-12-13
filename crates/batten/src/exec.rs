@@ -2077,6 +2077,10 @@ impl Escalation {
 pub(crate) struct Forwarding;
 
 #[cfg(not(unix))]
+#[expect(
+    clippy::unused_self,
+    reason = "one interface across both platforms; the unix half reads its state"
+)]
 impl Forwarding {
     /// Always inactive: [`GroupDecision::observe`] never groups here.
     #[expect(
@@ -2456,6 +2460,7 @@ pub(crate) fn end_own_lap_cgroup() {
 ///
 /// [`Boundary`]: Boundary
 /// [`Boundary::Group`]: Boundary::Group
+#[must_use]
 pub fn enter_lap_cgroup(root: &Path) -> Boundary {
     #[cfg(target_os = "linux")]
     {
@@ -3052,6 +3057,10 @@ fn reraise(outcomes: &[Outcome]) -> Result<()> {
 /// path, and a platform that cannot be interrupted this way has nothing to say
 /// about it.
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the unix twin can fail; both arms share one signature"
+)]
 fn reraise(_outcomes: &[Outcome]) -> Result<()> {
     Ok(())
 }

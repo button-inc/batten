@@ -5378,6 +5378,10 @@ impl HolderWatch {
         }
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(clippy::unused_self, reason = "only the linux arm holds a pidfd")
+    )]
     fn ender(&self) -> HolderEnder {
         HolderEnder {
             #[cfg(target_os = "linux")]
@@ -5386,6 +5390,10 @@ impl HolderWatch {
     }
 
     /// Wait for the holder's exit or the end: `true` when the holder exited.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(clippy::unused_self, reason = "only the linux arm holds a pidfd")
+    )]
     fn wait(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -5412,6 +5420,10 @@ impl HolderWatch {
 }
 
 impl HolderEnder {
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(clippy::unused_self, reason = "only the linux arm holds a pidfd")
+    )]
     fn end(&self) {
         #[cfg(target_os = "linux")]
         let _ = rustix::io::write(&*self.cancel, &1_u64.to_ne_bytes());

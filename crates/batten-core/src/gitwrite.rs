@@ -2190,6 +2190,10 @@ fn set_mode(target: &Path, executable: bool) -> std::io::Result<()> {
 
 /// There is no executable bit to set, and git does not synthesise one.
 #[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the unix twin can fail; both arms share one signature"
+)]
 fn set_mode(_target: &Path, _executable: bool) -> std::io::Result<()> {
     Ok(())
 }

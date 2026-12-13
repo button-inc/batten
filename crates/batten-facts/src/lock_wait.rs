@@ -286,6 +286,13 @@ fn release(gone: Hold) {
 }
 
 /// `file`'s identity, or `None` where the platform has none to read.
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "the unix arm reads metadata, which can fail; one signature serves both"
+    )
+)]
 fn key_of(file: &File) -> std::io::Result<Option<Key>> {
     #[cfg(unix)]
     {
