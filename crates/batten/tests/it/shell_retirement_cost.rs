@@ -134,7 +134,7 @@ const GATE: &str = "#!/usr/bin/env bash\n#MISE description=\"a gate\"\necho hi\n
 /// is roughly a quarter of it. The unflattened module walked all of it once per
 /// deleted path, so the six-deletion arm walked it six times.
 const CORPUS_FILES: usize = 40;
-const CORPUS_LINES: usize = 1_000;
+const CORPUS_LINES: usize = 3_000;
 
 /// One fully-mapped ledger arm per retired path, so every arm below is a clean
 /// verdict rather than a refusal being timed.
