@@ -22043,7 +22043,9 @@ tools = [
 [[step]]
 id = "shape-census"
 group = "ci"
-depends_on = ["tree-clean"]
+# AFTER THE WORKSPACE BUILD: run beside the clippy builds on a 4-CPU lap, its
+# sub-second cases hit nextest's 11 s timeout (18-42 of 65); alone, 3.6 s.
+depends_on = ["tree-clean", "lint:clippy"]
 run = [
   "env",
   "INSTA_UPDATE=no",
