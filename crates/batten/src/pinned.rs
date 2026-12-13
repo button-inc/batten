@@ -701,7 +701,7 @@ fn outside_of(pinned: Option<&str>, here: Option<&str>) -> bool {
 
 /// The channel the checkout at `root` pins, from its `rust-toolchain.toml`.
 fn toolchain_pin(root: &Path) -> Option<String> {
-    crate::step::toolchain_channel(&root.join("rust-toolchain.toml"))
+    toolchain_channel(&root.join("rust-toolchain.toml"))
 }
 
 /// A runner and the arguments that precede the program's own.
@@ -712,7 +712,7 @@ pub type Route = (&'static str, Vec<String>);
 /// for a program the toolchain does not select, or where no channel is pinned.
 #[must_use]
 pub fn routed(root: &Path, program: &str) -> Option<Route> {
-    if !crate::step::TOOLCHAIN_PROGRAMS.contains(&program) {
+    if !TOOLCHAIN_PROGRAMS.contains(&program) {
         return None;
     }
     let channel = toolchain_pin(root)?;
@@ -862,6 +862,31 @@ fn programs_in(dirs: &[PathBuf]) -> BTreeSet<String> {
 /// allowlist — is a second authority over what counts as a program.
 fn executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| crate::git::executable_bit_or(&meta, meta.is_file()))
+}
+
+/// The programs a toolchain line may name: the rustup toolchain's own.
+pub(crate) const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
+
+/// The channel the `rust-toolchain.toml` at `pin` names: `[toolchain]
+/// channel`, read a line at a time and stopped at it, never the whole file
+/// (`rules/rust.md` "Governing principles").
+pub(crate) fn toolchain_channel(pin: &Path) -> Option<String> {
+    use std::io::BufRead as _;
+    let file = std::io::BufReader::new(std::fs::File::open(pin).ok()?);
+    let mut in_toolchain = false;
+    for line in file.lines() {
+        let line = line.ok()?;
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_toolchain = line == "[toolchain]";
+            continue;
+        }
+        if in_toolchain && line.starts_with("channel") {
+            let entry: toml::Table = line.parse().ok()?;
+            return entry.get("channel")?.as_str().map(str::to_owned);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

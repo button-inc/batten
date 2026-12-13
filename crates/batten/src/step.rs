@@ -2002,9 +2002,6 @@ struct ToolchainLine {
     key: String,
 }
 
-/// The programs a toolchain line may name: the rustup toolchain's own.
-pub(crate) const TOOLCHAIN_PROGRAMS: [&str; 2] = ["rustc", "cargo"];
-
 /// The durable answer of a `rustc …` or `cargo …` tool line at `root`, keyed
 /// without a spawn (CLOUD-2904, promise 3): the toolchain pin by content,
 /// the toolchain's channel manifest and the resolved binary by path and stat
@@ -2026,9 +2023,9 @@ fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
 fn toolchain_line_in(root: &Path, tool: &[String], rustup: &Path) -> Option<ToolchainLine> {
     let program = tool
         .first()
-        .filter(|program| TOOLCHAIN_PROGRAMS.contains(&program.as_str()))?;
+        .filter(|program| crate::pinned::TOOLCHAIN_PROGRAMS.contains(&program.as_str()))?;
     let pin = root.join("rust-toolchain.toml");
-    let channel = toolchain_channel(&pin)?;
+    let channel = crate::pinned::toolchain_channel(&pin)?;
     let toolchain = std::fs::read_dir(rustup.join("toolchains"))
         .ok()?
         .flatten()
@@ -2066,28 +2063,6 @@ fn toolchain_line_in(root: &Path, tool: &[String], rustup: &Path) -> Option<Tool
         .join("tool-lines")
         .join(blake3::hash(argv.as_bytes()).to_hex().as_str());
     Some(ToolchainLine { entry, key })
-}
-
-/// The channel the `rust-toolchain.toml` at `pin` names: `[toolchain]
-/// channel`, read a line at a time and stopped at it, never the whole file
-/// (`rules/rust.md` "Governing principles").
-pub(crate) fn toolchain_channel(pin: &Path) -> Option<String> {
-    use std::io::BufRead as _;
-    let file = std::io::BufReader::new(std::fs::File::open(pin).ok()?);
-    let mut in_toolchain = false;
-    for line in file.lines() {
-        let line = line.ok()?;
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_toolchain = line == "[toolchain]";
-            continue;
-        }
-        if in_toolchain && line.starts_with("channel") {
-            let entry: toml::Table = line.parse().ok()?;
-            return entry.get("channel")?.as_str().map(str::to_owned);
-        }
-    }
-    None
 }
 
 /// The words of `tool` after `head`, where it begins with `head`.
