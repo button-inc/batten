@@ -1163,7 +1163,7 @@ pub(crate) const MUTANTS_PROVISION: &str = "\n[[provision]]\nname = \"cargo-muta
 unpack = \"tar_gz\"\nbinary = \"cargo-mutants\"\n\n\
 [provision.platforms.linux-x86_64]\n\
 url = \"https://github.com/cargo-bins/cargo-quickinstall/releases/download/cargo-mutants-27.1.0/cargo-mutants-27.1.0-x86_64-unknown-linux-gnu.tar.gz\"\n\
-sha256 = \"0ce4de19c451cc03093405441e2be51ae88c5f18e78e75661489747d892b147a\"\n\n\
+sha256 = \"c1565a3bd0a4f6140fc20fc8b7df26c4f3eb0740720b656d5fd9e41073d3dd9b\"\n\n\
 [provision.platforms.linux-aarch64]\n\
 url = \"https://github.com/cargo-bins/cargo-quickinstall/releases/download/cargo-mutants-27.1.0/cargo-mutants-27.1.0-aarch64-unknown-linux-gnu.tar.gz\"\n\
 sha256 = \"f1f2e2dd680ac281467b39d43a6cbc9d6a9d367362ca4450158120a811cb1994\"\n";
