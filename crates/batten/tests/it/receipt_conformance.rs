@@ -8086,31 +8086,50 @@ fn case_x14(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("scenario"));
         return outcome;
     }
-    for n in start + 1..=start + 4 {
-        let (dir, _) = fixture(&own(case, &format!("-n{n}")));
-        let bound = work.div_ceil(n - start) + 1;
-        let mut runs = 0;
-        loop {
-            runs += 1;
-            let count = dir.parent().expect("root").join(format!("count-{runs}"));
-            let count_s = count.to_str().expect("utf-8").to_owned();
-            // HELD AT THE NEXT WRITE, uncommitted: `n` writes are durable, the
-            // run stopped after exactly `n` (N1 holds before its commit).
-            let nth = (n + 1).to_string();
-            let stopped = held_run(
-                &dir,
-                &tag,
-                &format!("n{n}-{runs}"),
-                &[
-                    (batten_facts::stop::STOP, "N1"),
-                    (batten_facts::stop::COUNT, &count_s),
-                    (batten_facts::stop::NTH, &nth),
-                ],
-            );
-            if !stopped || runs > bound {
-                break;
-            }
-        }
+    // EACH `n` AT ONCE (#1276), as `operations_fail` runs its remote kinds:
+    // every `n` sweeps a fixture of its own under labels of its own, so no
+    // sweep reads another's, and each holds its own bound.
+    let sweeps: Vec<(u64, u64, u64)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (start + 1..=start + 4)
+            .map(|n| {
+                // ITS OWN MARK: `held_run` kills what the tag marks, so a
+                // shared one let one sweep's kill take another's laps.
+                let tag = format!("{tag}-n{n}");
+                scope.spawn(move || {
+                    let (dir, _) = fixture(&own(case, &format!("-n{n}")));
+                    let bound = work.div_ceil(n - start) + 1;
+                    let mut runs = 0;
+                    loop {
+                        runs += 1;
+                        let count = dir.parent().expect("root").join(format!("count-{runs}"));
+                        let count_s = count.to_str().expect("utf-8").to_owned();
+                        // HELD AT THE NEXT WRITE, uncommitted: `n` writes are durable, the
+                        // run stopped after exactly `n` (N1 holds before its commit).
+                        let nth = (n + 1).to_string();
+                        let stopped = held_run(
+                            &dir,
+                            &tag,
+                            &format!("n{n}-{runs}"),
+                            &[
+                                (batten_facts::stop::STOP, "N1"),
+                                (batten_facts::stop::COUNT, &count_s),
+                                (batten_facts::stop::NTH, &nth),
+                            ],
+                        );
+                        if !stopped || runs > bound {
+                            break;
+                        }
+                    }
+                    (n, runs, bound)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("an n sweep"))
+            .collect()
+    });
+    for (n, runs, bound) in sweeps {
         outcome
             .counters
             .insert(format!("runs_n{n}"), runs.to_string());
