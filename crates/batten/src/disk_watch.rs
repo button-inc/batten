@@ -1220,7 +1220,7 @@ mod tests {
                 // descriptor names the file it reports, under `dir`. Counting
                 // every descriptor in the process went red (9 vs 8) on one
                 // another thread opened mid-case.
-                let canonical = crate::git::canonical(dir);
+                let canonical = crate::git::canonical(&dir);
                 let open = || {
                     std::fs::read_dir("/proc/self/fd")
                         .expect("list fds")
