@@ -459,7 +459,7 @@ binary = "cargo-mutants"
 
 [provision.platforms.linux-x86_64]
 url = "https://github.com/cargo-bins/cargo-quickinstall/releases/download/cargo-mutants-27.1.0/cargo-mutants-27.1.0-x86_64-unknown-linux-gnu.tar.gz"
-sha256 = "0ce4de19c451cc03093405441e2be51ae88c5f18e78e75661489747d892b147a"
+sha256 = "c1565a3bd0a4f6140fc20fc8b7df26c4f3eb0740720b656d5fd9e41073d3dd9b"
 
 [provision.platforms.linux-aarch64]
 url = "https://github.com/cargo-bins/cargo-quickinstall/releases/download/cargo-mutants-27.1.0/cargo-mutants-27.1.0-aarch64-unknown-linux-gnu.tar.gz"
