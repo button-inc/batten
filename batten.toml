@@ -4525,7 +4525,7 @@ line, with its commit point named (CLOUD-1919).
 [[verdict.route]]
 id = "module read first"
 kind = "document"
-target = "crates/batten-facts/src/durable.rs"
+target = "crates/batten-fsio/src/durable.rs"
 
 # CLOUD-1924. A function RETURNING `std::process::Command` moves the one
 # `#[expect(clippy::disallowed_types)]` off every spawn onto the factory, so each

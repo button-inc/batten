@@ -120,7 +120,7 @@ production(path) if {
 	parts[0] == "crates"
 	parts[2] == "src"
 	endswith(path, ".rs")
-	path != "crates/batten-facts/src/durable.rs"
+	path != "crates/batten-fsio/src/durable.rs"
 }
 
 violation contains {
@@ -172,7 +172,7 @@ test_a_brace_inside_an_embedded_string_does_not_close_the_module if {
 }
 
 test_durable_itself_is_exempt if {
-	count(violation) == 0 with input as {"tree": {"lines": {"crates/batten-facts/src/durable.rs": ["std::fs::OpenOptions::new().append(true)"]}}}
+	count(violation) == 0 with input as {"tree": {"lines": {"crates/batten-fsio/src/durable.rs": ["std::fs::OpenOptions::new().append(true)"]}}}
 }
 
 test_the_test_crate_is_out_of_scope if {
