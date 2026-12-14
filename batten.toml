@@ -21789,7 +21789,18 @@ id = "test-replay"
 # passed the lap's memory cap and the kernel ended test-replay's run.
 group = "suite"
 depends_on = ["tree-clean"]
-run = ["batten", "test", "replay", "--base", "${BATTEN_LAP_BASE}"]
+# LINTS WARN IN THE UNION (#1276): base bodies leave HEAD's helpers and
+# imports unused, and `warnings` denied made each of those an error no base
+# body holds, so the union never built. The replay judges behaviour, not lint.
+run = [
+  "env",
+  "RUSTFLAGS=--cap-lints=warn",
+  "batten",
+  "test",
+  "replay",
+  "--base",
+  "${BATTEN_LAP_BASE}",
+]
 # KEEPS `.` (CLOUD-2784): it replays modified cases in a repository borrowed
 # from the checkout, reading what they read; it narrows when plan step 6 keys
 # it by case.
