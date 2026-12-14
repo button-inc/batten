@@ -6958,9 +6958,15 @@ mod tests {
     ///
     /// Fails by: the watch reading another directory than the journal writes,
     /// saying nothing over finishes it holds, or never ending.
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_progress_watch_says_what_the_journal_holds() {
+        progress_watch_says_what_the_journal_holds();
+    }
+
+    /// The case's body: the watch and its eventfd exist on Linux alone, so
+    /// elsewhere the case is the empty arm below, compiled on every target.
+    #[cfg(target_os = "linux")]
+    fn progress_watch_says_what_the_journal_holds() {
         let state = crate::fixture_root::fixture_root("step-progress");
         let [hit, spawned] = crate::mutate::resume::progress_dirs_in(&state).expect("the dirs");
         std::fs::write(hit.join("case-0"), "").unwrap();
@@ -6975,6 +6981,9 @@ mod tests {
         });
         assert_eq!(said.into_inner().unwrap(), ["stage suite reused 1, ran 3"]);
     }
+
+    #[cfg(not(target_os = "linux"))]
+    fn progress_watch_says_what_the_journal_holds() {}
 
     /// A STEP REFUSED BEFORE IT RAN MINTS NOTHING (#1276): the authority as it
     /// stands is re-read before the spawn, and a pin this engine is not stops
