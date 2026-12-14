@@ -23356,7 +23356,7 @@ id = "config-validator"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "record", "validate", "config-validator"]
-inputs = ["*.pkl", "batten.toml"]
+inputs = ["*.pkl", "PklProject", "batten.toml"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
