@@ -3724,7 +3724,9 @@ fn run_suite(
         // receipted, as `preset::read_overlay` does, so the sweep sees it judged.
         let copy = row_overlay(root, row, prebuilt).and_then(|o| o.path_of(&row.source));
         let mutated = copy.as_deref().map(|copy| (row.source.as_str(), copy));
-        return policy_selection(&policy_rule_verdict(dir, path, want, mutated));
+        return policy_selection(&crate::policy::policy_rule_verdict(
+            dir, path, want, mutated,
+        ));
     }
     let cargo = matches!(suite, Suite::Cargo { .. });
     // No recorded build means the one build failed: nothing to run against, and
@@ -4348,98 +4350,6 @@ fn conftest_verdict(output: &str, want: &str, suite: &[String]) -> Selection {
         ok: defined && !failed,
         reach: Reach::Reported,
     }
-}
-
-/// One `test_` rule of one module under `root`, in process (CLOUD-3136): the
-/// bundle and input [`run_policy_test`] would hand the row whose bundle holds
-/// `module`, and only `rule` evaluated. `Ok(None)` when no bundle holds the
-/// module or it declares no such rule.
-///
-/// # Errors
-///
-/// The config's or a module's load fault.
-fn policy_rule_verdict(
-    root: &Path,
-    module: &str,
-    rule: &str,
-    mutated: Option<(&str, &Path)>,
-) -> Result<Option<bool>> {
-    // AN EMBEDDED SOURCE'S MUTANT IS IN THE SWEEP'S OVERLAY, NOT THE STAGED
-    // TREE (CLOUD-2839): `mutated` is the source path and its overlay copy,
-    // read in the staged file's place, and receipted only once it read, so
-    // the sweep sees the mutation judged and never a copy that would not read.
-    let read = |path: &Path, relative: &str| -> Result<String> {
-        // ONLY A COPY THAT EXISTS: the sweep's clean run knows the overlay path
-        // before any mutant is written there, and reading the absent copy made
-        // every embedded row `case-errored`. A mutated run whose copy is
-        // missing reads the staged file and leaves no receipt, which the sweep
-        // reads as `overlay-unread`: still fail-closed.
-        let copy = mutated
-            .and_then(|(source, copy)| (source == relative).then_some(copy))
-            .filter(|copy| copy.is_file());
-        let text = crate::fsio::read_to_string(copy.unwrap_or(path))?;
-        if let Some(copy) = copy {
-            let mut receipt = copy.as_os_str().to_owned();
-            receipt.push(crate::preset::OVERLAY_READ);
-            let _ = crate::durable::replace(std::path::PathBuf::from(receipt), "");
-        }
-        Ok(text)
-    };
-    if crate::policy::is_library(module) {
-        let text = read(&root.join(module), module)?;
-        return Ok(crate::policy::test_library_rule(module, &text, rule));
-    }
-    // A SHIPPED PRESET IS EMBEDDED TOO: its staged directory, compiled as the
-    // one bundle it ships as, is what sees the mutant.
-    if let Some(dir) = module
-        .strip_prefix(crate::policy::PRESET_ROOT)
-        .and_then(|rest| rest.rsplit_once('/'))
-        .map(|(preset, _)| root.join(crate::policy::PRESET_ROOT).join(preset))
-    {
-        let mut sources = Vec::new();
-        for entry in std::fs::read_dir(&dir)? {
-            let path = entry?.path();
-            if path.extension().is_some_and(|ext| ext == "rego") {
-                let relative = path.strip_prefix(root)?.to_string_lossy().into_owned();
-                let text = read(&path, &relative)?;
-                sources.push((relative, text));
-            }
-        }
-        sources.sort();
-        let bundle = crate::policy::compile(module, &sources, &serde_json::json!({}))?;
-        return Ok(crate::policy::test_rule(&bundle, "{}", module, rule));
-    }
-    let config = crate::resolve::resolve(root, &crate::resolve::Overrides::default())?;
-    let bundles = crate::policy::load(
-        root,
-        &config.rules,
-        crate::policy::Vocabulary {
-            patterns: &config.patterns,
-            verdicts: &config.verdicts,
-            words: (!config.vocabulary.is_empty()).then_some(&config.vocabulary),
-            recorders: &config.recorders,
-            registers: &config.registers,
-            traversals: &config.traversals,
-            records: &config.records,
-        },
-        crate::policy::ModuleChecks::Run,
-        None,
-    )?;
-    let Some(bundle) = bundles
-        .iter()
-        .find(|bundle| crate::policy::holds(bundle, module))
-    else {
-        return Ok(None);
-    };
-    let Some(row) = config.rules.iter().find(|rule| rule.id == bundle.id()) else {
-        return Ok(None);
-    };
-    let tracked = crate::git::tree_files(root)?;
-    let documents =
-        crate::rules::acquire_declared(std::slice::from_ref(row), root, &tracked, &tracked)?;
-    let declared = crate::policy::SuiteDeclared::of(row, &tracked)?;
-    let (input, _) = crate::policy::suite_input_of(&declared, &documents, &tracked);
-    Ok(crate::policy::test_rule(bundle, &input, module, rule))
 }
 
 /// A `policy:` row's verdict from its one rule, read in process (CLOUD-3136):
@@ -7555,8 +7465,11 @@ mod tests {
         let mut receipt = copy.as_os_str().to_owned();
         receipt.push(crate::preset::OVERLAY_READ);
         let module = format!("{}fixture/a.rego", crate::policy::PRESET_ROOT);
-        let verdict =
-            |rule, mutated| policy_selection(&policy_rule_verdict(&root, &module, rule, mutated));
+        let verdict = |rule, mutated| {
+            policy_selection(&crate::policy::policy_rule_verdict(
+                &root, &module, rule, mutated,
+            ))
+        };
         // ONE COMPILE, under the trophy's 10 ms: the staged module is clean, so
         // a judge reading it in place of the copy reads the row as passing.
         let unread = Path::new(&receipt).exists();

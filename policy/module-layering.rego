@@ -147,6 +147,7 @@ declared_modules := {
 	# before landing. It reaches only `minted` (the receipt directory) and
 	# `durable` (the write); `lib` and `hook` read it, and it reads neither.
 	"dispatch",
+	"dispatch_goal",
 	# `token_enum` arrived with CLOUD-2442 and this rule named it on the gate
 	# before landing. It is a leaf: one `macro_rules!` and a `const fn`, reaching
 	# nothing in the crate; `verdict` and `rules` declare their enums through it.
