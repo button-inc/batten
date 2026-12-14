@@ -4039,13 +4039,15 @@ fn allow_census_row(slot: usize) {
     let Some(tool) = ALLOW_CENSUS.get(slot) else {
         return;
     };
-    let root = common::committed_repo().to_path_buf();
-    let output = run_hook_in_promoted(&root, "exit-code", &claude_verb_payload(tool), false);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "no committed row may decide {tool}, got: {}",
-        String::from_utf8_lossy(&output.stderr)
+    // IN PROCESS (#1276): the committed config's own decision, read through the
+    // library rather than a spawned `adjudicate`, which paid a binary start and
+    // a whole-config load per slot for the same answer.
+    let decided = common::decided_with_config(common::committed_config, &claude_verb_payload(tool));
+    assert!(
+        decided
+            .as_ref()
+            .is_none_or(|(word, _)| word != "deny" && word != "ask"),
+        "no committed row may decide {tool}, got: {decided:?}"
     );
 }
 
