@@ -1536,6 +1536,35 @@ fn counts_the_binary(cmd: &str, invocation: &Invocation) -> bool {
     })
 }
 
+/// File `head_bin` as the next lap's base under HEAD's tree key when the
+/// checkout is `clean` and no base is built for that key yet (CLOUD-2097).
+/// Returns whether it was kept.
+///
+/// A DIRTY TREE IS NEVER KEPT: its binary is not the build of HEAD's trees, so
+/// filing it under HEAD's key would hand a later lap a base built from sources
+/// no commit holds.
+///
+/// # Errors
+///
+/// HEAD's or the base's key cannot be read, or the binary cannot be filed.
+pub fn keep_head_as_base(
+    repo: &Path,
+    base_sha: &str,
+    head_bin: &Path,
+    clean: bool,
+) -> Result<bool> {
+    if !clean {
+        return Ok(false);
+    }
+    let perf = perf_dir(repo);
+    let head_key = base_key(repo, "HEAD")?;
+    if base_arm_is_built(&perf, &head_key) {
+        return Ok(false);
+    }
+    keep_as_base(&perf, &head_key, head_bin, &base_key(repo, base_sha)?)?;
+    Ok(true)
+}
+
 /// Take the measurement.
 fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
     // THE INSTRUMENT IS REQUIRED HERE, NOT AT THE TOP, and the ordering is the
@@ -1633,13 +1662,8 @@ fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
     // Read once: both the kept base and the sources check below ask it, and
     // nothing between them writes the tree.
     let clean = crate::git::uncommitted(repo).is_ok_and(|changed| changed == 0);
-    if !options.null && clean {
-        let perf = perf_dir(repo);
-        if let (Ok(head_key), Ok(keep)) = (base_key(repo, "HEAD"), base_key(repo, base_sha))
-            && !base_arm_is_built(&perf, &head_key)
-        {
-            let _ = keep_as_base(&perf, &head_key, &head_bin, &keep);
-        }
+    if !options.null {
+        let _ = keep_head_as_base(repo, base_sha, &head_bin, clean);
     }
     // THE GUARD THE MEASURED DEFECT LACKED (CLOUD-2060): a pair whose arms are
     // the same bytes measures nothing, and its ratio of ~1 reads as a pass. The

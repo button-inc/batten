@@ -512,8 +512,9 @@ fn the_default_sample_is_at_least_what_the_null_was_remeasured_at() {
 
 /// A `cargo` that builds by writing a `batten` that is the real one under
 /// another name, stamped with the manifest it was asked to build so two arms
-/// are never the same bytes; and a `hyperfine` that writes one result per
-/// command it was handed. Both append their argv to `instruments.log`.
+/// are never the same bytes; a `hyperfine` that writes one result per command
+/// it was handed; and a `valgrind` that writes the cachegrind lines `perf`
+/// parses. Each appends its argv to `instruments.log`.
 ///
 /// Off unix a `#!/bin/sh` stub cannot stand in for a program, so the cases
 /// built on this say so and assert nothing further there.
@@ -564,7 +565,33 @@ done
 "#,
         log = log.display(),
     );
-    for (name, body) in [("cargo", cargo), ("hyperfine", hyperfine)] {
+    // A `valgrind` that runs the counted command and writes the two lines
+    // `perf` reads from a cachegrind file (#1276): the arm's argv after
+    // `cmd:`, and a fixed count after `summary:`. Without it the case counted
+    // real instructions on whatever valgrind the host had installed.
+    let valgrind = format!(
+        r#"#!/bin/sh
+printf 'valgrind %s\n' "$*" >> '{log}'
+out=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cachegrind-out-file=*) out=${{1#--cachegrind-out-file=}}; shift ;;
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+"$@" >/dev/null 2>&1
+code=$?
+printf 'cmd: %s\nsummary: 1000\n' "$*" > "$out"
+exit $code
+"#,
+        log = log.display(),
+    );
+    for (name, body) in [
+        ("cargo", cargo),
+        ("hyperfine", hyperfine),
+        ("valgrind", valgrind),
+    ] {
         let stub = bin.join(name);
         std::fs::write(&stub, body).unwrap();
         make_executable(&stub);
@@ -745,19 +772,20 @@ fn a_measurement_times_every_path_off_its_release_build() {
 }
 
 /// A pair over a changed head builds both arms into the shared directory,
-/// dropping the other arm's units between them, measures every path, and
-/// files the clean head as the next lap's base.
+/// dropping the other arm's units between them, and measures every path. That
+/// the clean head is then kept is decided in process, by
+/// `only_a_clean_head_is_kept_as_a_base`.
 ///
 /// Fails by: an arm built or reused on the wrong reading of what is built, a
 /// succeeded `cargo clean` read as failed, arms that differ read as
-/// identical, the records dropped, or a clean head not kept.
+/// identical, or the records dropped.
 #[test]
 fn a_pair_over_a_changed_head_measures_both_arms() {
     if !cfg!(unix) {
         return;
     }
     let repo = measurable("perf-pair-whole");
-    let (base, head) = committed_head(&repo);
+    let (base, _) = committed_head(&repo);
     let path = instruments(&repo);
     let paired = perf(&repo, &path, &["pair"], &[("BATTEN_LAP_BASE", &base)]);
     assert!(paired.status.success(), "{}", said(&paired));
@@ -767,32 +795,40 @@ fn a_pair_over_a_changed_head_measures_both_arms() {
     let argv = instrumented(&repo);
     assert_eq!(argv.matches("cargo build").count(), 2, "{argv}");
     assert!(argv.contains("cargo clean"), "{argv}");
-    let kept = batten::perf::base_key(&repo, &head).unwrap();
+    // Each arm is COUNTED as well as timed, under cachegrind.
     assert!(
-        base_arm_is_built(&perf_dir(&repo), &kept),
-        "the clean head is kept as the next base"
+        argv.lines()
+            .any(|line| line.starts_with("valgrind ") && line.contains("--tool=cachegrind")),
+        "{argv}"
     );
 }
 
-/// A dirty head is not the build of HEAD's trees, so it is never kept as a
-/// base.
+/// ONLY A CLEAN HEAD IS KEPT AS THE NEXT BASE (CLOUD-2097), decided in
+/// process over the checkout: a dirty tree's binary is not the build of HEAD's
+/// trees, so it is never filed under HEAD's key; the same head, clean, is.
 ///
-/// Fails by: the clean-tree half of the keep dropped.
+/// Fails by: the clean-tree half of the keep dropped, or a clean head no
+/// longer filed.
 #[test]
-fn a_dirty_head_is_not_kept_as_a_base() {
-    if !cfg!(unix) {
-        return;
-    }
-    let repo = measurable("perf-pair-dirty");
+fn only_a_clean_head_is_kept_as_a_base() {
+    let repo = measurable("perf-pair-keep");
     let (base, head) = committed_head(&repo);
-    common::write(&repo, "crates/batten/src/lib.rs", "// dirty\n");
-    let path = instruments(&repo);
-    let paired = perf(&repo, &path, &["pair"], &[("BATTEN_LAP_BASE", &base)]);
-    assert!(paired.status.success(), "{}", said(&paired));
+    let head_bin = repo.join("batten-head");
+    common::write(&repo, "batten-head", "a head build\n");
     let head_key = batten::perf::base_key(&repo, &head).unwrap();
+    let perf = perf_dir(&repo);
     assert!(
-        !base_arm_is_built(&perf_dir(&repo), &head_key),
+        !batten::perf::keep_head_as_base(&repo, &base, &head_bin, false).unwrap(),
         "a dirty head is not kept"
+    );
+    assert!(!base_arm_is_built(&perf, &head_key), "nothing was filed");
+    assert!(
+        batten::perf::keep_head_as_base(&repo, &base, &head_bin, true).unwrap(),
+        "a clean head is kept"
+    );
+    assert!(
+        base_arm_is_built(&perf, &head_key),
+        "it is filed under HEAD's key"
     );
 }
 
