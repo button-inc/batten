@@ -21576,6 +21576,7 @@ inputs = [
   "vendor",
 ]
 tools = [
+  ["batten", "step", "config", "--raw"],
   ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
   ["cargo-zigbuild", "--version"],
@@ -21617,6 +21618,7 @@ inputs = [
   "vendor",
 ]
 tools = [
+  ["batten", "step", "config", "--raw"],
   ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
   ["cargo-zigbuild", "--version"],
