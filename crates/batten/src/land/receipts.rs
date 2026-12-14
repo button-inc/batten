@@ -1667,6 +1667,11 @@ fn publish_entries(
         // P4): the next slot is tried, within the same bound.
         match publish_slot((remote, repo, &name, store), entries, seconds) {
             Ok(Ok(moved)) => return Ok(Ok(moved)),
+            // A STORE RULE'S REFUSAL IS ITS VERDICT ON THE CONTENT, NOT A LOST
+            // SWAP (conformance X13): every slot reads the same rows and refuses
+            // them alike, so a hook's decline ends the round at once. Tried on
+            // all sixteen, one refused row cost sixteen pushes per halving.
+            Ok(Err(reason)) if reason.contains("hook declined") => return Ok(Err(reason)),
             Ok(Err(reason)) => refused = Some(reason),
             Err(error) => failed = Some(error),
         }
