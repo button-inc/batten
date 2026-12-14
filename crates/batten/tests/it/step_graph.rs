@@ -310,11 +310,13 @@ fn a_red_step_is_read_while_its_slow_sibling_still_runs() {
     let graph = Graph::new("live-siblings", &rows);
     let (seen, lines) = graph.events_when(&["g"], "step graph: red g a ");
     let seen = seen.unwrap_or_else(|| panic!("no red line for a: {lines:#?}"));
+    // NOT ENDED IS THE CLAIM (#1276): under load `a` can go red before `slow`
+    // has even started, and the red line still did not wait for it.
     assert!(
-        seen.iter().any(|event| event == "start slow")
-            && !seen.iter().any(|event| event == "end slow"),
+        !seen.iter().any(|event| event == "end slow"),
         "the red line waited for its sibling to end: {seen:?}"
     );
+    assert!(graph.started("slow"), "the slow sibling ran: {lines:#?}");
 }
 
 /// A HELD PIPE NEVER REACHES THE POINTER (CLOUD-2838). The node backgrounds a

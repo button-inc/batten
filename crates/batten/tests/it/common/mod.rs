@@ -1361,7 +1361,7 @@ impl Settled {
 /// its only callers are that door and [`hook_env`], which reads it.
 #[expect(
     clippy::disallowed_types,
-    reason = "test-only: builds the one door's command for `batten_as` and lets `hook_env` read its environment without a spawn (CLOUD-2904)"
+    reason = "stays, and test-only: builds the one door's command for `batten_as` and lets `hook_env` read its environment without a spawn (CLOUD-2904)"
 )]
 fn hook_command(program: &Path) -> Batten {
     let mut command = Command::new(program);
@@ -4261,13 +4261,7 @@ fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
             .extension()
             .is_some_and(|ext| ext == "rego")
         {
-            // A file the walk saw and a concurrent case removed (a temp beside
-            // a module) is no committed module; any other error still fails.
-            match fs::read_to_string(at_root("policy").join(&path)) {
-                Ok(text) => texts.push(text),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => panic!("read policy/{path}: {error}"),
-            }
+            texts.push(fs::read_to_string(at_root("policy").join(&path)).unwrap());
         }
     }
     assert!(texts.len() > 50, "the committed modules were read");

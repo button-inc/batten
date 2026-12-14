@@ -3754,7 +3754,7 @@ fn under_ci_the_index_is_neither_read_nor_written() {
 }
 
 /// The rows allowed to key on the whole tree, each with its reason (CLOUD-2784).
-const WHOLE_TREE: [(&str, &str); 22] = [
+const WHOLE_TREE: [(&str, &str); 23] = [
     (
         "hook-profile-check",
         "its rule reads `tree.plan`, which runs hk with `--all` over every tracked file: the lap traced 2,163 reads outside the two entries it once declared (8 Dec)",
@@ -3838,6 +3838,10 @@ const WHOLE_TREE: [(&str, &str); 22] = [
     (
         "evaluator-closure-check",
         "`check` loads the whole authority and its modules: 376 paths traced beyond the four once listed (CLOUD-2904)",
+    ),
+    (
+        "test:select",
+        "it maps every path changed against its base to the cases that reach it: traced on #1276, about 1,000 tracked paths outside `crates` and `policy`, in every top-level entry and the root files",
     ),
     (
         "mutant-sweep",

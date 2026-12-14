@@ -1610,8 +1610,13 @@ pub fn tree_files(root: &Path) -> anyhow::Result<Vec<String>> {
     // and pre-commit take their file sets from git.
     if lap_owner(root).is_some()
         && let Some(files) = index_files(root)
+        && let Some(prefix) = workdir_prefix(root)
     {
-        return Ok(files);
+        // RELATIVE TO `root`, AS THE WALK IS (#1276): the index lists the
+        // whole worktree from its top, so a `root` below it got every file
+        // in the repository, spelled from the top, and a caller joining them
+        // onto `root` read none.
+        return Ok(under_prefix(files, &prefix));
     }
     if let Some(files) = walk_memo_read(root) {
         return Ok(files);
@@ -12830,6 +12835,29 @@ pub fn index_files(root: &Path) -> Option<Vec<String>> {
         .collect();
     files.sort();
     Some(files)
+}
+
+/// Where `root` sits under its worktree's top, `/`-separated with a trailing
+/// `/`, or empty at the top itself; `None` where either will not resolve.
+fn workdir_prefix(root: &Path) -> Option<String> {
+    let repo = open(root).ok()?;
+    let top = canonical(repo.workdir()?);
+    let here = canonical(root);
+    let rel = here.strip_prefix(&top).ok()?;
+    let mut prefix = String::new();
+    for part in rel.components() {
+        prefix.push_str(part.as_os_str().to_str()?);
+        prefix.push('/');
+    }
+    Some(prefix)
+}
+
+/// The index paths under `prefix`, each spelled relative to it.
+fn under_prefix(files: Vec<String>, prefix: &str) -> Vec<String> {
+    files
+        .into_iter()
+        .filter_map(|file| file.strip_prefix(prefix).map(str::to_owned))
+        .collect()
 }
 
 /// The lap marker of the worktree holding `dir`, if `dir` is in a lap worktree.

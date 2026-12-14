@@ -19948,57 +19948,10 @@ run = ["batten", "test", "select", "--base", "origin/main"]
 # KEYED ON WHAT IT READS (CLOUD-2784): the integration modules and the crate
 # sources the `use` graph is built from, the policy names a `.rego` change maps
 # through, and the base the diff is taken against.
-# WHAT IT READS IS THE DIFF (#1276): every path changed against origin/main,
-# so the branch's changed top-level paths, never the bare tree.
-inputs = [
-  ".batten",
-  ".cargo",
-  ".claude",
-  ".codex",
-  ".config",
-  ".cursor",
-  ".gemini",
-  ".gitattributes",
-  ".github",
-  ".gitignore",
-  ".mcp.json",
-  ".prettierignore",
-  ".regal",
-  ".serena",
-  ".taplo.toml",
-  "AGENTS.md",
-  "CHANGELOG.md",
-  "CONTRIBUTING.md",
-  "Cargo.lock",
-  "Cargo.toml",
-  "README.md",
-  "batten.example.toml",
-  "batten.toml",
-  "bench",
-  "clippy.toml",
-  "completions",
-  "contracts",
-  "crates",
-  "dist-workspace.toml",
-  "flake.nix",
-  "fuzz",
-  "hk.pkl",
-  "install.sh",
-  "man",
-  "mise.lock",
-  "mise.toml",
-  "modules.lock",
-  "policy",
-  "renovate.json5",
-  "rules",
-  "rust-toolchain.toml",
-  "schema",
-  "skills",
-  "tests",
-  "tools",
-  "vendor",
-]
-tools = [["batten", "step", "base", "--log"]]
+# THE WHOLE TREE (#1276): traced, it read tracked paths in every top-level
+# entry and the root files beside them; `WHOLE_TREE` in step_receipt.rs says why.
+inputs = ["."]
+tools = [["batten", "step", "base", "--log"], ["batten", "step", "config", "--raw"]]
 
 [[step]]
 id = "test:cargo-flagged"

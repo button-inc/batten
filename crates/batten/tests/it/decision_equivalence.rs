@@ -65,10 +65,13 @@ fn line(label: &str, raw: &str) -> String {
 
 #[test]
 fn every_committed_row_decides_as_it_did() {
-    // A STORE OF ITS OWN (#1276): a `while_marker` row reads the state store,
-    // and the developer's holds this branch's `pr-open` marker, so
-    // `review open twice` decided by whose checkout ran the case.
-    common::scratch_state_root();
+    // A CHECKOUT OF ITS OWN (#1276): a `while_marker` row reads the branch of
+    // the working directory, and an unreadable one (a lap tree's detached
+    // HEAD) arms the row, so `review open twice` decided by where the case
+    // ran. A fixture on `main` with no marker answers alike everywhere.
+    let checkout = common::scratch(&format!("decision-equivalence-{}", std::process::id()));
+    common::init_repo(&checkout);
+    std::env::set_current_dir(&checkout).expect("enter the fixture");
     let config: toml::Table =
         toml::from_str(&common::committed_config()).expect("the committed config is TOML");
     let mut lines = Vec::new();

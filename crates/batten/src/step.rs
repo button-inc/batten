@@ -5923,7 +5923,7 @@ fn undeclared(
             .any(|spec| crate::git::pathspec_matches(spec, relative) || ancestor_of(relative, spec))
     };
     let mut out = std::collections::BTreeSet::new();
-    let canonical_root = root.canonicalize().ok();
+    let canonical_root = Some(crate::git::canonical(root));
     for (path, access) in touched {
         let Some(relative) = relative_read(root, canonical_root.as_deref(), path) else {
             continue;
@@ -5989,7 +5989,7 @@ fn relative_read(root: &Path, canonical_root: Option<&Path>, path: &Path) -> Opt
         .strip_prefix(root)
         .map(Path::to_path_buf)
         .or_else(|_| {
-            let canonical = path.canonicalize().map_err(|_| ())?;
+            let canonical = crate::git::canonical(path);
             canonical
                 .strip_prefix(canonical_root.ok_or(())?)
                 .map(Path::to_path_buf)

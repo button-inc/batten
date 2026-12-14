@@ -2026,7 +2026,7 @@ fn become_process(
 #[cfg(not(unix))]
 #[expect(
     clippy::disallowed_types,
-    reason = "no exec off unix: the child must run as a second process"
+    reason = "stays: no exec off unix, so the child must run as a second process"
 )]
 fn become_process(
     mut command: std::process::Command,
