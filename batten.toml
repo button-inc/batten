@@ -20373,10 +20373,14 @@ inputs = [
   "packaging",
   "policy",
   "rules",
+  "rust-toolchain.toml",
   "schema",
   "skills",
   "tests",
   "tools",
+  "clippy.toml",
+  ".clippy.toml",
+  "vendor",
 ]
 tools = [
   ["batten", "step", "config", "--", "forge"],
@@ -20512,10 +20516,14 @@ inputs = [
   "packaging",
   "policy",
   "rules",
+  "rust-toolchain.toml",
   "schema",
   "skills",
   "tests",
   "tools",
+  "clippy.toml",
+  ".clippy.toml",
+  "vendor",
 ]
 tools = [
   ["batten", "step", "config", "--", "forge"],
@@ -20642,10 +20650,14 @@ inputs = [
   "packaging",
   "policy",
   "rules",
+  "rust-toolchain.toml",
   "schema",
   "skills",
   "tests",
   "tools",
+  "clippy.toml",
+  ".clippy.toml",
+  "vendor",
 ]
 tools = [
   ["batten", "step", "config", "--", "forge"],
@@ -20846,7 +20858,12 @@ tools = [
 id = "perf-gate"
 group = "perf"
 depends_on = ["tree-clean"]
-run = ["batten", "perf", "gate"]
+# NO LINT WRAPPER IN A TIMING (#1276): `.cargo/config.toml` makes
+# `clippy-driver` every workspace crate's compiler, and the base worktree is
+# built under the lap tree's config, so `main`'s source failed its own
+# `expect(clippy::…)` lints and no pair was measured. An empty value overrides
+# the config's wrapper for both arms alike.
+run = ["env", "RUSTC_WORKSPACE_WRAPPER=", "batten", "perf", "gate"]
 # `.`, as `policy-test` keeps it (CLOUD-2784), and the trace is why: a traced
 # miss on CLOUD-2840's branch read 940 paths outside the seven entries this row
 # declared, across most top-level entries (the ignore-file walk of the whole
@@ -21546,7 +21563,18 @@ run = [
   "--target",
   "x86_64-apple-darwin",
 ]
-inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "build.zig", ".gitignore"]
+inputs = [
+  "crates",
+  "Cargo.toml",
+  "Cargo.lock",
+  ".cargo",
+  "build.zig",
+  ".gitignore",
+  "batten.toml",
+  "clippy.toml",
+  ".clippy.toml",
+  "vendor",
+]
 tools = [
   ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
@@ -21576,7 +21604,18 @@ run = [
 # not the rustc wrapper's collector (CLOUD-2925). NOT `batten.toml` (CLOUD-2789):
 # only the `it` tests `include_str!` it, and `cargo zigbuild --workspace` builds
 # libraries and binaries, so a config-only edit no longer relinks two triples.
-inputs = ["crates", "Cargo.toml", "Cargo.lock", ".cargo", "build.zig", ".gitignore"]
+inputs = [
+  "crates",
+  "Cargo.toml",
+  "Cargo.lock",
+  ".cargo",
+  "build.zig",
+  ".gitignore",
+  "batten.toml",
+  "clippy.toml",
+  ".clippy.toml",
+  "vendor",
+]
 tools = [
   ["rustup", "target", "list", "--installed"],
   ["batten", "step", "at-commit"],
@@ -21762,6 +21801,8 @@ inputs = [
   "crates",
   "Cargo.toml",
   "Cargo.lock",
+  "rust-toolchain.toml",
+  "vendor/regorus/Cargo.toml",
   "fuzz/Cargo.toml",
   "tools/batten-profile/Cargo.toml",
   "tools/batten-semantic/Cargo.toml",
