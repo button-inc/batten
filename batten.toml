@@ -19946,7 +19946,7 @@ run = ["batten", "test", "select", "--base", "origin/main"]
 # KEYED ON WHAT IT READS (CLOUD-2784): the integration modules and the crate
 # sources the `use` graph is built from, the policy names a `.rego` change maps
 # through, and the base the diff is taken against.
-inputs = ["crates", "policy"]
+inputs = ["."]
 tools = [["batten", "step", "base", "--log"]]
 
 [[step]]
@@ -20047,7 +20047,9 @@ group = "suite"
 # PER-CASE RECORDS (CLOUD-2784): each case is a unit, so a killed or re-run
 # suite runs only the cases not yet passed under their keys.
 journal = "nextest"
-depends_on = ["tree-clean"]
+# AFTER test:cargo (#1276): run beside it, the two suites starved each other
+# and conformance cases that build a 300-test crate in under 10s alone timed out.
+depends_on = ["tree-clean", "test:cargo"]
 run = [
   "env",
   "BATTEN_TEST_SCRATCH_LANE=narrow",

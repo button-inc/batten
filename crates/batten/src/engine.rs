@@ -144,6 +144,14 @@ pub fn own_build_for_release(in_tree: bool, local: bool, stamped: impl FnOnce() 
     in_tree || local || (STAMPED_BUILD_ANSWERS_ITS_RELEASE && stamped())
 }
 
+/// The `engine` pin of the worktree at `root`, when there is one. Here, not at
+/// the crate root, so `doctor` reading it reaches no root item (#1276).
+#[must_use]
+pub fn worktree_pin(root: Option<&Path>) -> Option<crate::config_model::Pin> {
+    let text = crate::fsio::read_to_string(root?.join(crate::config_model::CONFIG_FILE)).ok()?;
+    declared(&text)
+}
+
 /// Whether a release pin `tag` is met by a binary whose identity is `running`
 /// and whose source declares the release `declared` (CLOUD-2903): it IS the
 /// release, or it is the tree's own build and either the pin names the release

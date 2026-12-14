@@ -984,6 +984,9 @@ const MAY_ANSWER_COULD_NOT_LOOK: &[&str] = &[
     // either the trunk commit or the comparison — which is the could-not-look
     // this gate is built to fail open on.
     "lease carries",
+    // `session verify` dispatches to the remote session server, and a corpus
+    // declaring no source for it cannot reach one: could-not-look, exit 3.
+    "session verify",
     // `step cover` (CLOUD-2788) reads the CI roster from the task runner's
     // environment, where the consumer declares it (rule 1), and this corpus is
     // run with no roster: could-not-look, exit 3, is its honest answer. What it

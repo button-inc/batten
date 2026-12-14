@@ -1323,7 +1323,7 @@ pub fn diagnose_mediator(dir: &Path) -> Mediator {
     // the repair this verdict names — the local build — would be a cold
     // `cargo build --release` on every session start for nothing. A source pin,
     // or no pin, still makes the checkout's build the engine to compare against.
-    let release_pinned = crate::worktree_pin(Some(dir)).is_some_and(|pin| {
+    let release_pinned = crate::engine::worktree_pin(Some(dir)).is_some_and(|pin| {
         matches!(
             crate::engine::PinExt::kind(pin),
             crate::engine::PinKind::Release(_)

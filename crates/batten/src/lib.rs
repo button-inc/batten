@@ -2422,12 +2422,6 @@ enum Want {
     Source(String),
 }
 
-/// The `engine` pin of the worktree at `root`, when there is one.
-fn worktree_pin(root: Option<&Path>) -> Option<crate::config_model::Pin> {
-    let text = crate::fsio::read_to_string(root?.join(crate::config_model::CONFIG_FILE)).ok()?;
-    engine::declared(&text)
-}
-
 /// The engine `engine install` installs: the release `BATTEN_VERSION_FROM_REF`'s
 /// ref pins, else the worktree's own pin, else the running binary.
 ///
@@ -2547,7 +2541,7 @@ fn engine_install(config_from: Option<&str>, out: &mut dyn Write) -> Result<Exit
         .or_else(|| config_from.map(str::to_owned))
         .map(|reference| engine::ref_release(&repository, &reference))
         .transpose()?;
-    let pin = worktree_pin(root.as_deref());
+    let pin = engine::worktree_pin(root.as_deref());
     let want = install_want(named_env("BATTEN_VERSION").as_deref(), by_ref, pin)?;
     // ONLY THE RUNNING ENGINE IS ITS OWN TO PIN: the row it writes names its own
     // release, so where `BATTEN_VERSION` or a ref placed another, writing it would

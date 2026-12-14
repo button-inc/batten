@@ -10570,7 +10570,14 @@ mod tests {
                 output: output.to_owned(),
                 stdout: String::new(),
             };
-            selection_of(&ran, &suite, "a", Path::new("."), Path::new("junit.xml"))
+            // The cargo arm reads no directory; any path but the cwd will do.
+            selection_of(
+                &ran,
+                &suite,
+                "a",
+                Path::new("unread"),
+                Path::new("junit.xml"),
+            )
         };
         assert_eq!(
             of(Outcome::Passed, &output),
