@@ -1644,3 +1644,56 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     carry(&two, &two);
     assert_eq!(batten::claim::claimed_token(&receipts_two, "work"), None);
 }
+
+/// The X13 scenario in process (conformance X13): a store whose pre-receive
+/// rule declines any push carrying one row's value is published two rows,
+/// one refused. Answers `(dropped, unpushed, accepted_on_store,
+/// refused_on_store)`, read off the writer and a reader that pulls after.
+#[cfg(unix)]
+pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bare = state_repo(case);
+    let hook = bare.join("hooks").join("pre-receive");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        "#!/bin/sh\nwhile read old new ref; do\n  for blob in $(git ls-tree -r \"$new\" | cut -f1 | cut -d' ' -f3); do\n    if git cat-file -p \"$blob\" | grep -q 'refused-value'; then echo 'rejected: a row this store refuses'; exit 1; fi\n  done\ndone\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    stand_up(bare, |_| {});
+    let one = first_clone(case);
+    let writer = units_at(case, "writer");
+    let step = batten_facts::unit_store::STEP;
+    writer
+        .put(step, b"key-ok", b"accepted-value", "c1")
+        .unwrap();
+    writer.put(step, b"key-no", b"refused-value", "c1").unwrap();
+    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    let unpushed = writer.unexported(step).unwrap().len();
+    let reader = units_at(case, "reader");
+    receipts::pull_rows(REMOTE, &one.join(".git"), &reader).expect("pull");
+    let accepted = reader.get(step, b"key-ok").unwrap().as_deref() == Some(&b"accepted-value"[..]);
+    let refused = reader.get(step, b"key-no").unwrap().is_some();
+    let dropped = usize::from(writer.get(step, b"key-no").unwrap().is_some() && !refused);
+    (dropped, unpushed, accepted, refused)
+}
+
+/// A ROW THE STORE REFUSES IS DROPPED AND COUNTED, AND THE REST PUBLISH
+/// (conformance X13), in process: the batch is refused, split, and the refused
+/// row alone is marked exported, while the other reaches the store.
+///
+/// Fails by: a refused batch dropping every row with it, a refused row left
+/// unexported (held for every later batch), or the accepted row never pushed.
+#[cfg(unix)]
+#[test]
+fn a_row_the_store_refuses_is_dropped_and_the_rest_publish() {
+    let (dropped, unpushed, accepted, refused) = store_refuses_a_row("store-refuses-a-row");
+    assert_eq!(
+        unpushed, 0,
+        "the refused row is dropped, not held for the next batch"
+    );
+    assert!(accepted, "the accepted row reaches the store");
+    assert!(!refused, "the refused row does not");
+    assert_eq!(dropped, 1, "one row is dropped");
+}

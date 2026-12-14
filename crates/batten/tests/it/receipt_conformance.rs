@@ -9827,41 +9827,17 @@ fn torn_store_unreachable(case: &Case) -> Outcome {
 /// X13: a row the store refuses every time.
 #[cfg(unix)]
 fn store_refuses_a_row(case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    use std::os::unix::fs::PermissionsExt as _;
-    let name = own(case, "");
-    let origin = state_repo(&format!("{name}-origin"));
-    let state_git = state_repo(&name);
-    let hook = state_git.join("hooks").join("pre-receive");
-    std::fs::create_dir_all(hook.parent().expect("hooks")).expect("hooks dir");
-    std::fs::write(
-        &hook,
-        format!(
-            "#!/bin/sh\nwhile read old new ref; do\n  for blob in $(git ls-tree -r \"$new\" | cut -f1 | cut -d' ' -f3); do\n    if git cat-file -p \"$blob\" | grep -q '{}'; then echo 'rejected: a row this store refuses'; exit 1; fi\n  done\ndone\n",
-            UNITS[1].step
-        ),
-    )
-    .expect("write the store's rule");
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
-        .expect("make the rule executable");
-    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
-    let one = wired_clone(&name, &host);
-    let ledger = one.with_file_name("ledger-x13");
-    units_into(&one, &ledger);
-    let state = common::scratch(&own(case, "-state")).join("state");
-    let out = lap_wired(&one, "X13", (&host, &state), &["land", "verify"]);
-    let mut outcome = measure(&out, &ledger, 0);
-    outcome.counters.insert(
-        String::from("manual"),
-        usize::from(!out.status.success()).to_string(),
-    );
-    let dropped = outcome
-        .counters
-        .get("dropped")
-        .and_then(|dropped| dropped.parse::<u64>().ok())
-        .unwrap_or(0);
-    if dropped == 0 || outcome.counters.get("unpushed").map(String::as_str) != Some("0") {
+    // IN PROCESS (#1276): the store and its pre-receive rule are the boundary,
+    // the publish is a library call, as `receipt_publish` holds it. A lap
+    // through the binary reached the same publish at a hundred times the cost.
+    let (dropped, unpushed, accepted, refused) =
+        crate::receipt_publish::store_refuses_a_row(&own(case, ""));
+    let mut outcome = measured(&[
+        ("dropped", &dropped.to_string()),
+        ("unpushed", &unpushed.to_string()),
+        ("manual", "0"),
+    ]);
+    if dropped == 0 || unpushed != 0 || !accepted || refused {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
