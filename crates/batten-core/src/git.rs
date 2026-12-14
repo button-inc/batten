@@ -1163,23 +1163,35 @@ fn open_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Result<g
         .ok_or_else(|| UsageError::raise(format!("{} is not a git repository", dir.display())))
 }
 
+/// Each discovery ceiling resolved, so an upward walk over resolved components
+/// can match it; one that will not resolve is kept as spelled.
+fn resolved_ceilings(ceilings: Vec<PathBuf>) -> Vec<PathBuf> {
+    ceilings
+        .into_iter()
+        .map(|ceiling| ceiling.canonicalize().unwrap_or(ceiling))
+        .collect()
+}
+
+/// `dir` made absolute before a discovery walk, or `None` where it will not
+/// resolve and the walk starts from it as spelled.
+fn absolute_start(dir: &Path) -> Option<PathBuf> {
+    dir.canonicalize().ok()
+}
+
 /// [`open_isolated`] without its refusal: `None` where `dir` is in no
 /// repository. A caller that discards the error asks here, because building
 /// one is not free — under `RUST_BACKTRACE=1` every `anyhow` error captures a
 /// backtrace, and a hook call in a directory outside any repository built
 /// nine of them, 11.7% of its instructions, to throw each away.
 fn found_isolated(dir: &Path, ceilings: Vec<PathBuf>, remember: bool) -> Option<gix::Repository> {
-    let ceilings: Vec<PathBuf> = ceilings
-        .into_iter()
-        .map(|ceiling| ceiling.canonicalize().unwrap_or(ceiling))
-        .collect();
+    let ceilings = resolved_ceilings(ceilings);
     // ABSOLUTE before discovery, because callers pass a relative `"."`
     // (`receipt.rs` does, for every read) and a ceiling is an absolute path. An
     // upward walk over relative components can never match one, so a fence a
     // caller set would be walked straight past — silently, and only for the
     // callers that pass a relative path. `git -C .` resolved the working
     // directory before comparing; this is that step, made explicit.
-    let start = dir.canonicalize();
+    let start = absolute_start(dir);
     let start = start.as_deref().unwrap_or(dir);
     // NO SCOPE, NO MEMO WORK: outside a hook call this is the plain open, without
     // a second walk or the config reads a remembered entry would need.
@@ -3896,11 +3908,8 @@ pub fn found_git_dir(dir: &Path) -> Option<PathBuf> {
     // parses the repository's config to produce it — ~2M Ir of a one-row
     // decision, every process. The walk is the one `found_isolated` takes,
     // ceilings and the fall-through refusal included.
-    let ceilings: Vec<PathBuf> = ceiling_dirs()
-        .into_iter()
-        .map(|ceiling| ceiling.canonicalize().unwrap_or(ceiling))
-        .collect();
-    let start = dir.canonicalize();
+    let ceilings = resolved_ceilings(ceiling_dirs());
+    let start = absolute_start(dir);
     let start = start.as_deref().unwrap_or(dir);
     let (found, _trust) = gix::discover::upwards_opts(start, discovery(&ceilings)).ok()?;
     let (git_dir, _worktree) = found.into_repository_and_work_tree_directories();

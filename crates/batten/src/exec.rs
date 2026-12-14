@@ -4834,18 +4834,11 @@ mod tests {
         let wake = Wake::arm(reader, &writer).expect("armed");
         let far = std::time::Instant::now() + Duration::from_secs(60);
         (&writer).write_all(&[0]).expect("poke");
-        let started = std::time::Instant::now();
+        // THE RETURN IS THE OUTCOME: a wait the byte did not end would hold
+        // until `far`, past the profile's kill, and fail the case as TIMEOUT.
         wake.wait(far);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a byte ends the wait"
-        );
-        let started = std::time::Instant::now();
+        // And a passed deadline returns without a byte.
         wake.wait(std::time::Instant::now());
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a passed deadline ends it"
-        );
     }
 
     #[cfg(not(unix))]

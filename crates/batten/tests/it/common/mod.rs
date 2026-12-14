@@ -4261,7 +4261,13 @@ fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
             .extension()
             .is_some_and(|ext| ext == "rego")
         {
-            texts.push(fs::read_to_string(at_root("policy").join(&path)).unwrap());
+            // A file the walk saw and a concurrent case removed (a temp beside
+            // a module) is no committed module; any other error still fails.
+            match fs::read_to_string(at_root("policy").join(&path)) {
+                Ok(text) => texts.push(text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("read policy/{path}: {error}"),
+            }
         }
     }
     assert!(texts.len() > 50, "the committed modules were read");

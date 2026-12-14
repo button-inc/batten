@@ -1805,7 +1805,7 @@ fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
 fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
     use std::io::BufRead as _;
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).expect("subreaper");
-    let reach = common::scratch("orphaned-recorder").join("reach");
+    let reach = common::scratch(&format!("orphaned-recorder-{}", std::process::id())).join("reach");
     std::fs::create_dir_all(&reach).unwrap();
     #[expect(
         clippy::disallowed_types,

@@ -144,7 +144,7 @@ fn on_checkout<T>(dir: &std::path::Path, read: impl FnOnce(&dyn batten::ClaimSit
 /// at the trunk commit, `feature/claim` one commit past it, checked out, its
 /// message naming the key.
 fn claim_checkout() -> (PathBuf, String) {
-    let dir = common::scratch("claim-checkout-facts");
+    let dir = common::scratch(&format!("claim-checkout-facts-{}", std::process::id()));
     let config = "version = 1\nmust_land_on = \"origin/main\"\n";
     std::fs::write(dir.join("batten.toml"), config).expect("the authority");
     let repo = common::GixRepo::init(&dir);

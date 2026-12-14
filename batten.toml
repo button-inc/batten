@@ -19613,6 +19613,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "at-commit"],
+  ["batten", "step", "config", "--", "pattern"],
   ["cargo", "clippy", "--version"],
   ["rustc", "-vV"],
   # WORKSPACE LOADING PROBES (CLOUD-2835): cargo reads every member's manifest
@@ -19738,6 +19739,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "at-commit"],
+  ["batten", "step", "config", "--", "pattern"],
   ["cargo", "clippy", "--version"],
   ["rustc", "-vV"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see
@@ -19946,7 +19948,9 @@ run = ["batten", "test", "select", "--base", "origin/main"]
 # KEYED ON WHAT IT READS (CLOUD-2784): the integration modules and the crate
 # sources the `use` graph is built from, the policy names a `.rego` change maps
 # through, and the base the diff is taken against.
-inputs = ["."]
+# WHAT IT READS IS THE DIFF (#1276): every path changed against origin/main,
+# so the branch's changed top-level paths, never the bare tree.
+inputs = [".batten", ".cargo", ".claude", ".codex", ".config", ".cursor", ".gemini", ".gitattributes", ".github", ".gitignore", ".mcp.json", ".prettierignore", ".regal", ".serena", ".taplo.toml", "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md", "Cargo.lock", "Cargo.toml", "README.md", "batten.example.toml", "batten.toml", "bench", "clippy.toml", "completions", "contracts", "crates", "dist-workspace.toml", "flake.nix", "fuzz", "hk.pkl", "install.sh", "man", "mise.lock", "mise.toml", "modules.lock", "policy", "renovate.json5", "rules", "rust-toolchain.toml", "schema", "skills", "tests", "tools", "vendor"]
 tools = [["batten", "step", "base", "--log"]]
 
 [[step]]
@@ -21191,6 +21195,7 @@ inputs = [
 ]
 tools = [
   ["batten", "step", "at-commit"],
+  ["batten", "step", "config", "--", "pattern"],
   ["cargo", "clippy", "--version"],
   ["rustc", "-vV"],
   # Workspace loading probes, keyed on presence (CLOUD-2835): see

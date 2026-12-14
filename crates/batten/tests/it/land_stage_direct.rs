@@ -133,7 +133,7 @@ run = "batten step run cross-check -- env RUSTFLAGS='-D warnings' cargo check --
 fn judge() -> &'static Judge {
     static JUDGE: std::sync::OnceLock<Judge> = std::sync::OnceLock::new();
     JUDGE.get_or_init(|| {
-        let root = common::scratch("land-stage-tasks");
+        let root = common::scratch(&format!("land-stage-tasks-{}", std::process::id()));
         common::write(&root, "mise.toml", STAGE_TASKS);
         let bodies = batten::taskset::bodies(
             &root,

@@ -10615,29 +10615,33 @@ mod tests {
         // itself, as `spawn_command` does, and joins its member before the
         // bound starts: `spawn` returns only after `exec`, so the group exists,
         // and the member is in it before `wait_bounded` arms its clock.
-        let mut leader = std::process::Command::new("sleep");
+        // HELD ON AN EVENT, NOT A TIMER: `cat` blocks on a stdin this test
+        // keeps open, so only the kill can end it.
+        let mut leader = std::process::Command::new("cat");
         crate::exec::lead_group(&mut leader);
-        let leader = leader
-            .arg("30")
-            .stdin(std::process::Stdio::null())
+        let mut leader = leader
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .spawn()
-            .expect("sleep runs");
-        let mut member = std::process::Command::new("sleep");
+            .expect("cat runs");
+        let _leader_in = leader.stdin.take();
+        let mut member = std::process::Command::new("cat");
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(
             &mut member,
             i32::try_from(leader.id()).expect("a pid"),
         );
         let mut member = member
-            .arg("30")
-            .stdin(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
             .spawn()
             .expect("the member joins the suite's group");
+        let _member_in = member.stdin.take();
         let (status, timed_out) =
             wait_bounded(leader, std::time::Duration::from_millis(1)).expect("the wait ends");
         assert!(timed_out, "{status:?}");
-        // A member the kill missed sleeps 30 s: the profile's own bound fails
-        // the case long before, so this blocking reap is never a hang.
+        // A member the kill missed blocks on its held stdin: the profile's own
+        // bound fails the case, so this blocking reap is never a hang.
         let ended = member.wait().expect("the member is ours");
         assert!(!ended.success(), "{ended:?}");
         let ran = bounded(

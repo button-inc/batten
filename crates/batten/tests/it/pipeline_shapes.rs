@@ -528,7 +528,12 @@ fn a_leading_cd_out_of_the_repository_moves_the_containment_check() {
     // SINGLE-QUOTED because the line is shell: on Windows the canonical root is
     // `\\?\D:\…`, and unquoted its backslashes are escapes that mangle the
     // operand before any containment check sees it.
-    let inside = root().canonicalize().expect("the repository root resolves");
+    // THE PROCESS'S OWN REPOSITORY, not the fixture: the payload names no cwd,
+    // so containment is judged against where the case runs, and a lap puts the
+    // fixture in its scratch directory, outside that repository (#1276).
+    let inside = common::at_root("")
+        .canonicalize()
+        .expect("the repository root resolves");
     assert_denied(&format!("cd '{}' && wc -l AGENTS.md", inside.display()));
     // Back out and in again: the LAST `cd` decides.
     assert_denied(&format!(

@@ -65,6 +65,10 @@ fn line(label: &str, raw: &str) -> String {
 
 #[test]
 fn every_committed_row_decides_as_it_did() {
+    // A STORE OF ITS OWN (#1276): a `while_marker` row reads the state store,
+    // and the developer's holds this branch's `pr-open` marker, so
+    // `review open twice` decided by whose checkout ran the case.
+    common::scratch_state_root();
     let config: toml::Table =
         toml::from_str(&common::committed_config()).expect("the committed config is TOML");
     let mut lines = Vec::new();
