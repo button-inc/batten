@@ -969,8 +969,7 @@ severity = "deny"
 /// answers could-not-look instead of judging the config under test.
 fn init_repo(dir: &Path) {
     git_in(dir, &["init", "--initial-branch=main"]);
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-m", "fixture"]);
+    crate::common::commit_all(dir, "fixture");
 }
 
 /// `check` over the fixture's own config, reading the channel a usage error uses.

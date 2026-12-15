@@ -140,7 +140,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -2069,7 +2068,7 @@ fn seed_response(dir: &Path, home: &Path, document: &serde_json::Value) {
         .expect("piped stdin")
         .write_all(envelope.as_bytes())
         .expect("write the response");
-    let recorded = child.streamed_wait().expect("record the response");
+    let recorded = crate::common::finished(child).expect("record the response");
     assert_eq!(
         recorded.status.code(),
         Some(0),
@@ -2147,7 +2146,7 @@ fn run_piped(command: &mut std::process::Command, input: &str) -> Output {
         .expect("piped stdin")
         .write_all(input.as_bytes())
         .expect("write stdin");
-    child.streamed_wait().expect("collect batten's output")
+    crate::common::finished(child).expect("collect batten's output")
 }
 
 /// A clause label that lost its emphasis is STILL A CLAUSE (CLOUD-1330).
@@ -2248,13 +2247,11 @@ fn pointer_repo(name: &str, origin: bool) -> PathBuf {
     let dir = with_tasks(name);
     std::fs::create_dir_all(dir.join("crates/demo/src")).expect("mkdir");
     std::fs::write(dir.join("crates/demo/src/lib.rs"), "one\ntwo\nthree\n").expect("write");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "demo"]);
+    crate::common::commit_all(&dir, "demo");
     if origin {
         git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         std::fs::write(dir.join("crates/demo/src/branch_only.rs"), "x\n").expect("write");
-        git_in(&dir, &["add", "-A"]);
-        git_in(&dir, &["commit", "-q", "-m", "branch moves ahead"]);
+        crate::common::commit_all(&dir, "branch moves ahead");
     } else {
         // `base_commit` may leave an `origin/main` behind; this fixture has none.
         git_in(&dir, &["update-ref", "-d", "refs/remotes/origin/main"]);

@@ -9,7 +9,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 
@@ -198,7 +197,7 @@ fn channels(dir: &Path, home: &Path, transcript: &Path) -> String {
             .write_all(envelope.as_bytes())
             .expect("write the envelope");
     }
-    let outcome = child.streamed_wait().expect("run batten hook");
+    let outcome = crate::common::finished(child).expect("run batten hook");
     format!(
         "{}{}",
         String::from_utf8_lossy(&outcome.stdout),
@@ -357,7 +356,7 @@ fn stopped(dir: &Path, home: &Path, transcript: &Path, active: bool) -> (Option<
             .write_all(envelope.as_bytes())
             .expect("write the envelope");
     }
-    let outcome = child.streamed_wait().expect("run batten hook");
+    let outcome = crate::common::finished(child).expect("run batten hook");
     (
         outcome.status.code(),
         format!(

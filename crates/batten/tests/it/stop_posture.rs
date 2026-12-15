@@ -134,7 +134,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::fmt::Write as _;
 
@@ -385,15 +384,13 @@ fn completion_fixture(name: &str, diverge: bool) -> (PathBuf, PathBuf) {
     common::git_in(&repo, &["init", "-q", "-b", "main", "."]);
     common::git_in(&repo, &["config", "user.name", "Fixture Author"]);
     common::git_in(&repo, &["config", "user.email", "fixture@example.com"]);
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&repo, "chore: base");
     common::git_in(&repo, &["checkout", "-q", "-b", "work"]);
     if diverge {
         // THE WHOLE DIFFERENCE between the two fixtures: a commit on `work`
         // with no equivalent on `main`.
         common::write(&repo, "src/b.rs", "pub fn added() {}\n");
-        common::git_in(&repo, &["add", "-A"]);
-        common::git_in(&repo, &["commit", "-q", "-m", "add b"]);
+        crate::common::commit_all(&repo, "add b");
     }
     // Untracked, like a real one: a host writes the transcript beside the
     // checkout, and committing it would assert a shape no consumer produces.
@@ -423,8 +420,7 @@ fn shallow_completion_fixture(name: &str) -> (PathBuf, PathBuf) {
         ),
     )
     .expect("write config");
-    common::git_in(&origin, &["add", "-A"]);
-    common::git_in(&origin, &["commit", "-q", "-m", "chore: land on origin"]);
+    crate::common::commit_all(&origin, "chore: land on origin");
     let root = origin.parent().expect("fixture root").to_path_buf();
     let url = format!("file://{}", origin.display());
     common::git_in(
@@ -600,7 +596,7 @@ fn hook_in(dir: &Path, home: &Path, payload: &str) -> Output {
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 fn stdout_of(output: &Output) -> String {
@@ -1130,7 +1126,7 @@ fn the_stop_surface_cannot_be_silenced_by_a_variable() {
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    let output = child.streamed_wait().expect("run batten hook");
+    let output = crate::common::finished(child).expect("run batten hook");
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     assert!(
         stdout.contains("turn 12"),
@@ -1571,8 +1567,7 @@ fn holds_fixture(name: &str) -> (PathBuf, PathBuf) {
     let config = fs::read_to_string(repo.join("batten.toml")).expect("read fixture config");
     fs::write(repo.join("batten.toml"), format!("{config}{HOLDS_CONFIG}")).expect("extend config");
     fs::write(repo.join("policy/holds.rego"), HOLDS_MODULE).expect("write fixture module");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "chore: fixture rule"]);
+    crate::common::commit_all(&repo, "chore: fixture rule");
     (repo, home)
 }
 
@@ -2005,7 +2000,7 @@ fn filed_stop(dir: &Path, harness: &str, active: bool) -> (Option<i32>, String) 
         .expect("piped stdin")
         .write_all(stop_payload("Done.", active).as_bytes())
         .expect("write payload");
-    let output = child.streamed_wait().expect("run batten hook");
+    let output = crate::common::finished(child).expect("run batten hook");
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

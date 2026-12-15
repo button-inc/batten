@@ -208,8 +208,7 @@ impl Fixture {
             "package fixture.inventory\n\nimport rego.v1\n\nrules contains \"manifest list wrong\"\n",
         );
         common::init_repo(&repo);
-        common::git_in(&repo, &["add", "-A"]);
-        common::git_in(&repo, &["commit", "-qm", "fixture"]);
+        crate::common::commit_all(&repo, "fixture");
         fs::create_dir_all(dir.join(CACHE)).expect("cache");
         fs::create_dir_all(dir.join("bin")).expect("bin");
         executable(&dir.join("bin/syft"), SYFT);
@@ -314,7 +313,8 @@ impl Fixture {
 
     /// The compiled binary, in the fixture repository, with the stubs first.
     fn batten(&self, args: &[&str]) -> Output {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let inherited =
+            std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )

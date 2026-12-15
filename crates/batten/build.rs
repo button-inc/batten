@@ -23,6 +23,10 @@
 //! marker or a second cargo-mutants argv ([`mutation_markers`], CLOUD-2253):
 //! the Rust tier is cargo-mutants' alone, and a build is the one step nothing
 //! skips.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "cargo hands a build script its interface as environment variables; no scope exists here"
+)]
 
 use std::collections::BTreeMap;
 use std::io::Write as _;

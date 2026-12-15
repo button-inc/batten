@@ -441,8 +441,7 @@ fn route_findings(name: &str, authority: &str, manifest: &str) -> Vec<String> {
     fs::write(root.join("batten.toml"), authority).expect("write authority");
     fs::write(root.join("mise.toml"), manifest).expect("write manifest");
     common::git_in(&root, &["init", "--initial-branch=main"]);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-q", "-m", "fixture"]);
+    crate::common::commit_all(&root, "fixture");
     let routes_row: Rule = serde_json::from_value(serde_json::json!({
         "id": "route resolve missing",
         "kind": "policy",

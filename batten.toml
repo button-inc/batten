@@ -20473,7 +20473,11 @@ run = [
   "--target",
   "${DIST_HOST:-${BATTEN_HOST}}",
 ]
+# SYFT PROBES ITS OWN CONFIG on every run (`.syft.<ext>`, `.syft/config.<ext>`):
+# present or not, those paths are read, so they are inputs (the trace named 24).
 inputs = [
+  ".syft.*",
+  ".syft",
   ".batten",
   ".cargo",
   ".claude",

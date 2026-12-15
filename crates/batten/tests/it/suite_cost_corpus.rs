@@ -63,8 +63,7 @@ fn bench(name: &str, suites: &[&str]) -> PathBuf {
     for suite in suites {
         common::write(&dir.join("tests"), suite, "#!/usr/bin/env bats\n");
     }
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     dir
 }
 

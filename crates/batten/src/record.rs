@@ -727,7 +727,7 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
     // reads on the row it is posted to, and `--write`'s committed corpus is the
     // bats lane's contract alone.
     if tracked.is_empty() {
-        let profile = profile_or_default(std::env::var("NEXTEST_PROFILE").ok());
+        let profile = profile_or_default(batten_base::lap_env::host::var("NEXTEST_PROFILE"));
         let (rows, text) = crate::suites::derive_nextest(root, &profile)?;
         write!(out, "{text}")?;
         if write {
@@ -1275,7 +1275,8 @@ pub const LAP_BRANCH: &str = "BATTEN_LAP_BRANCH";
 /// that is not there.
 pub(crate) fn origin(root: &Path) -> (String, String) {
     let none = || batten_facts::unit_store::NO_ORIGIN.to_owned();
-    let named = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let named =
+        |name: &str| batten_base::lap_env::host::var(name).filter(|value| !value.is_empty());
     let step = named(batten_facts::unit_store::STEP_ENV).unwrap_or_else(none);
     let branch = named(LAP_BRANCH)
         .or_else(|| match head_branch(root) {

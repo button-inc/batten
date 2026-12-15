@@ -59,7 +59,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -3417,7 +3416,7 @@ fn run_in(corpus: &Corpus, args: &[&str], stdin: Stdin) -> Run {
     {
         panic!("write stdin: {error:?}");
     }
-    let output = child.streamed_wait().expect("await batten");
+    let output = crate::common::finished(child).expect("await batten");
     Run {
         code: output.status.code(),
         stdout: output.stdout,

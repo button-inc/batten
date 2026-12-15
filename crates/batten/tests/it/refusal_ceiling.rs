@@ -48,7 +48,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 use batten::hook::HarnessExt as _;
 
 use std::path::{Path, PathBuf};
@@ -839,7 +838,7 @@ fn a_capture_notice_is_a_classed_finding() {
             .unwrap()
             .write_all(value.to_string().as_bytes())
             .unwrap();
-        child.streamed_wait().unwrap()
+        crate::common::finished(child).unwrap()
     };
     let unreadable = serde_json::json!({
         "hook_event_name": "PostToolUse",
@@ -932,6 +931,10 @@ fn the_legend_is_within_its_ceiling() {
 /// the mark is an exclusive create, so the existence test and the write are a
 /// single operation and exactly one firing reads "first".
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn parallel_denials_deliver_one_full_copy() {
     let repo = fixture("parallel-denials");
     let command = "head -40 batten.toml";

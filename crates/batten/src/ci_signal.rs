@@ -683,9 +683,7 @@ fn flag_or_env(flag: Option<&str>, variable: &str) -> Option<String> {
     flag.map(str::to_owned)
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
-            std::env::var(variable)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
+            batten_base::lap_env::host::var(variable).filter(|value| !value.trim().is_empty())
         })
 }
 
@@ -706,7 +704,7 @@ fn listed(flags: &[String], variable: &str, trim: bool) -> Vec<String> {
     if !given.is_empty() {
         return given;
     }
-    std::env::var(variable)
+    batten_base::lap_env::host::var(variable)
         .unwrap_or_default()
         .split(',')
         .map(|entry| if trim { entry.trim() } else { entry })

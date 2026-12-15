@@ -1357,7 +1357,7 @@ fn trust_names(org: &str) -> bool {
 fn trust_bundle() -> PathBuf {
     TRUST_BUNDLE_VARS
         .iter()
-        .find_map(std::env::var_os)
+        .find_map(|name| batten_base::lap_env::host::var(name))
         .map_or_else(|| PathBuf::from(SYSTEM_TRUST_BUNDLE), PathBuf::from)
 }
 
@@ -1631,7 +1631,7 @@ fn credential_check(report: bool) -> Credential {
         // Into a `Secret` at the READ, which is the only place that keeps the
         // window shut: a value bound to a `String` first is a value some later
         // edit can print, and the whole class this fixes is later edits.
-        .filter_map(|name| std::env::var(name).ok().map(Secret::new))
+        .filter_map(|name| batten_base::lap_env::host::var(name).map(Secret::new))
         .filter(|value| !value.is_empty())
         .any(|value| credential_usable(&value, probe))
     {
@@ -1872,7 +1872,7 @@ fn resolved_env(rules: &[ProvisionEnv]) -> Vec<(String, EnvAction)> {
     // afterwards — a value that is a `String` for three lines is a value three
     // lines can print.
     resolved_env_from(rules, credential, &trust_names, &|name| {
-        std::env::var(name).ok().map(Secret::new)
+        batten_base::lap_env::host::var(name).map(Secret::new)
     })
 }
 
@@ -2069,12 +2069,14 @@ impl SplitOnceNewline for [u8] {
 fn expand_home(dest: &str) -> Result<PathBuf> {
     let expanded = match dest.strip_prefix("~/") {
         Some(rest) => {
-            let home = std::env::var_os("HOME").ok_or_else(|| {
-                UsageError::raise(format!(
-                    "the link destination {dest} begins with `~` and HOME is unset, \
+            let home = batten_base::lap_env::host::var("HOME")
+                .map(std::ffi::OsString::from)
+                .ok_or_else(|| {
+                    UsageError::raise(format!(
+                        "the link destination {dest} begins with `~` and HOME is unset, \
                      so there is nothing to expand it against"
-                ))
-            })?;
+                    ))
+                })?;
             PathBuf::from(home).join(rest)
         }
         None => PathBuf::from(dest),
@@ -3744,7 +3746,9 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
     #[test]
     fn the_host_bundle_names_what_it_carries_and_nothing_else() {
         assert!(!trust_names("no authority is named this"));
-        let named = TRUST_BUNDLE_VARS.iter().find_map(std::env::var_os);
+        let named = TRUST_BUNDLE_VARS
+            .iter()
+            .find_map(|name| batten_base::lap_env::host::var(name));
         assert_eq!(
             trust_bundle(),
             named.map_or_else(|| PathBuf::from(SYSTEM_TRUST_BUNDLE), PathBuf::from),

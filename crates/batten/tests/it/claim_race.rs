@@ -381,23 +381,6 @@ fn the_retired_variable_no_longer_decides_anything() {
     );
 }
 
-/// What the `fetch` double records, behind one lock (CLOUD-2382).
-#[derive(Default)]
-struct Seen {
-    /// Every number asked for, in arrival order — so a SECOND ask for one pull
-    /// shows up as a duplicate rather than being absorbed by a set.
-    asked: Vec<String>,
-    /// Calls inside `fetch` right now, and the most there ever were.
-    in_flight: usize,
-    peak: usize,
-    /// Calls that have returned, which is the condition `"2"` waits on.
-    done: usize,
-    /// Raised once `FETCH_WIDTH` calls were in flight together — or once the
-    /// first waiter gave up, so that only one call ever pays the deadline and a
-    /// sequential implementation fails rather than hanging once per pull.
-    opened: bool,
-}
-
 /// The listing the concurrency case drives, and the numbers it expects fetched.
 ///
 /// `"1"` is passed as `mine`, `FETCH_WIDTH + 2` competitors name no key, and two
@@ -438,88 +421,42 @@ fn listing() -> (Vec<Pull>, Vec<String>) {
     (pulls, eligible)
 }
 
-/// The competitor fill is concurrent, bounded at `FETCH_WIDTH`, once per
-/// eligible pull, and in listing order (CLOUD-2382).
+/// The competitor fill asks for every eligible log in ONE batch, once each, in
+/// listing order (CLOUD-2692): the forge answers a batch as one runtime's
+/// requests at once (`rest::get_many`, at most `FETCH_WIDTH` in flight), never
+/// a thread per competitor. Whatever order the answers took, the fill returns
+/// the input's listing with each pull carrying its own log.
 ///
-/// # How each clause discriminates
-///
-/// The double imposes two conditions, neither of them a duration. Every call
-/// parks until `FETCH_WIDTH` of them are inside together, and `"2"` parks again
-/// until some other call has completed:
-///
-/// * today's sequential `.map` never gets a second call in flight, so the first
-///   gives up at the deadline and the peak reads 1;
-/// * a pool narrower than the bound it claims never fills the barrier either,
-///   and the peak comes out below `FETCH_WIDTH`;
-/// * a collect in COMPLETION order puts `"2"` after the pulls that finished
-///   while it waited, which breaks the returned order;
-/// * dropping the key predicate fetches the two pulls whose titles name one,
-///   and dropping the `mine` arm fetches `"1"`.
-///
-/// **What the peak equality does NOT discriminate is a spawn-per-item**, and
-/// saying so is the point: the implementation spawns `FETCH_WIDTH.min(len)`
-/// threads, so the upper bound is structural rather than behavioural, and a
-/// per-item spawn retires early threads before the late ones are created — the
-/// peak then reads a handful rather than the whole set. The equality is kept
-/// because it catches a future refactor that makes the width a soft target,
-/// but the bound itself is held by construction, not by this case.
-///
-/// **Nothing here waits on the clock** (CLOUD-2789). Both waits are on the
-/// EVENT their condition names — the barrier opening, another fetch finishing
-/// — so a serial implementation hangs at the barrier, and the mutation judge's
-/// per-case cut files that as the timeout it is rather than this case racing a
-/// deadline of its own.
+/// Fails by: a second batch, a competitor asked twice or out of order, `mine`
+/// or a keyed pull asked at all, an answer placed on the wrong pull, or the
+/// listing reordered.
 #[test]
 fn competitor_logs_are_fetched_concurrently_once_each_and_returned_in_listing_order() {
     let (pulls, eligible) = listing();
-    let seen = std::sync::Mutex::new(Seen::default());
-    let bell = std::sync::Condvar::new();
-    let fetch = |number: &str| -> Option<Vec<race::Commit>> {
-        {
-            // THE WIDTH BARRIER. Every call parks until `FETCH_WIDTH` of them
-            // are inside at once, so the peak the case asserts is reached
-            // deliberately rather than observed by luck. With the width honoured
-            // exactly that many workers exist, all arrive, and the barrier
-            // opens; with a narrower pool nobody ever arrives, the case hangs
-            // on the barrier, and the mutation judge's per-case cut files that
-            // as the timeout it is (CLOUD-2789). A wait on the EVENT, never on
-            // a clock.
-            let mut state = seen.lock().expect("the fixture lock");
-            state.asked.push(number.to_owned());
-            state.in_flight += 1;
-            state.peak = state.peak.max(state.in_flight);
-            state.opened |= state.in_flight >= race::FETCH_WIDTH;
-            if !state.opened {
-                drop(
-                    bell.wait_while(state, |state| !state.opened)
-                        .expect("the fixture lock"),
-                );
-            }
-        }
-        bell.notify_all();
-        // AND THE ORDER HALF, which the barrier does not cover: `"2"` must not
-        // be among the first to finish, or a collect in COMPLETION order could
-        // still come out in listing order by luck.
-        if number == "2" {
-            let waiting = seen.lock().expect("the fixture lock");
-            drop(
-                bell.wait_while(waiting, |state| state.done == 0)
-                    .expect("the fixture lock"),
-            );
-        }
-        {
-            let mut state = seen.lock().expect("the fixture lock");
-            state.in_flight -= 1;
-            state.done += 1;
-        }
-        bell.notify_all();
-        Some(one(format!("Refs: CLOUD-{number}")))
+    // ONE BATCH, EVERY ELIGIBLE PULL ONCE (CLOUD-2692): the logs are asked for
+    // together, which the forge answers as one runtime's requests at once
+    // (`rest::get_many`), never a thread per competitor. Answered in the order
+    // asked; the fill must still place each on its own pull.
+    let asked = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+    let fetch = |numbers: &[&str]| -> Vec<Option<Vec<race::Commit>>> {
+        asked
+            .borrow_mut()
+            .push(numbers.iter().map(|number| (*number).to_owned()).collect());
+        numbers
+            .iter()
+            .map(|number| Some(one(format!("Refs: CLOUD-{number}"))))
+            .collect()
     };
 
     let race::Filled {
         pulls: filled,
         unanswered,
-    } = race::with_logs(pulls.clone(), "1", &[], &Fake, fetch);
+    } = race::with_logs_batched(pulls.clone(), "1", &[], &Fake, fetch);
+    assert_eq!(
+        asked.into_inner(),
+        std::slice::from_ref(&eligible),
+        "one batch, every eligible competitor once, in listing order"
+    );
 
     assert!(
         unanswered.is_empty(),
@@ -552,23 +489,6 @@ fn competitor_logs_are_fetched_concurrently_once_each_and_returned_in_listing_or
             );
         }
     }
-
-    let state = seen.lock().expect("the fixture lock");
-    let mut asked = state.asked.clone();
-    asked.sort();
-    let mut once_each = eligible.clone();
-    once_each.sort();
-    assert_eq!(
-        asked, once_each,
-        "exactly the eligible pulls, exactly once each — never `mine`, never a keyed one"
-    );
-    assert_eq!(
-        state.peak,
-        race::FETCH_WIDTH,
-        "the width is used and not exceeded: a lower peak is a narrower pool \
-         than the bound claims (1 being a sequential fill), a higher one is a \
-         spawn that ignores the bound"
-    );
 }
 
 /// A fill that lost a worker names it in `unanswered`, so the verb reads it as
@@ -596,14 +516,16 @@ fn a_fill_that_lost_a_worker_is_not_complete_and_keeps_the_answers_it_got() {
         pull("2", "user/branch-two", "sha2"),
         pull("3", "user/branch-three", "sha3"),
     ];
-    // `"2"` is fetched by a worker that unwinds; `"3"` is fetched by another
-    // that does not, which is what pins "keeps the answers it got".
     let race::Filled {
         pulls: filled,
         unanswered,
-    } = race::with_logs(pulls, "1", &[], &Fake, |number| {
-        assert!(number != "2", "a deliberate panic inside one worker");
-        Some(one(format!("Refs: CLOUD-{number}")))
+    } = race::with_logs_batched(pulls, "1", &[], &Fake, |numbers| {
+        // `"2"` GOES UNANSWERED while `"3"` answers, which is what pins
+        // "keeps the answers it got".
+        numbers
+            .iter()
+            .map(|number| (*number != "2").then(|| one(format!("Refs: CLOUD-{number}"))))
+            .collect()
     });
 
     assert_eq!(
@@ -614,7 +536,7 @@ fn a_fill_that_lost_a_worker_is_not_complete_and_keeps_the_answers_it_got() {
     assert_eq!(
         filled.iter().map(log_of).collect::<Vec<_>>(),
         ["", "", "Refs: CLOUD-3"],
-        "the lost worker costs its own fetch and nothing else, and the order holds"
+        "the unanswered read costs its own fetch and nothing else, and the order holds"
     );
 }
 

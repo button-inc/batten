@@ -2788,7 +2788,7 @@ fn evaluate_due(
         let mut findings = Vec::new();
         let mut classes = BTreeMap::new();
         let outcome =
-            isolate(|| run_rule(rule, root, inputs, (&mut findings, &reads), &mut classes));
+            isolate(|| run_rule_counted(rule, root, inputs, (&mut findings, &reads), &mut classes));
         let (files_read, bytes_read) = reads.get();
         Evaluated {
             findings,
@@ -2806,46 +2806,24 @@ fn evaluate_due(
     if workers == 1 {
         return due.iter().map(|rule| one(rule)).collect();
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Evaluated>>> = due.iter().map(|_| Mutex::new(None)).collect();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                loop {
-                    let at = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(rule) = due.get(at) else {
-                        break;
-                    };
-                    let done = one(rule);
-                    if let Some(slot) = slots.get(at) {
-                        *slot
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(done);
-                    }
-                }
-            });
-        }
-    });
-    slots
+    batten_fsio::stream::fan_out(due, workers, &|rule: &&Rule| one(rule))
         .into_iter()
         .zip(due)
         .map(|(slot, rule)| {
-            slot.into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .unwrap_or_else(|| Evaluated {
-                    findings: Vec::new(),
-                    classes: BTreeMap::new(),
-                    outcome: Isolated::Errored(RuleFailure {
-                        class: ErrorClass::Panic,
-                        reason: String::new(),
-                    }),
-                    cost: RuleCost {
-                        rule: rule.id.clone(),
-                        elapsed: std::time::Duration::ZERO,
-                        files_read: 0,
-                        bytes_read: 0,
-                    },
-                })
+            slot.unwrap_or_else(|| Evaluated {
+                findings: Vec::new(),
+                classes: BTreeMap::new(),
+                outcome: Isolated::Errored(RuleFailure {
+                    class: ErrorClass::Panic,
+                    reason: String::new(),
+                }),
+                cost: RuleCost {
+                    rule: rule.id.clone(),
+                    elapsed: std::time::Duration::ZERO,
+                    files_read: 0,
+                    bytes_read: 0,
+                },
+            })
         })
         .collect()
 }
@@ -3150,7 +3128,7 @@ impl<'a> RunTables<'a> {
     }
 }
 
-fn run_rule(
+fn run_rule_counted(
     rule: &Rule,
     root: &Path,
     inputs: &RunInputs<'_>,
@@ -3190,7 +3168,7 @@ fn run_rule(
         if rule.severity() == RuleSeverity::Allow {
             return Ok(Some(NotObserved::RuleSkipped));
         }
-        return reference_rule(rule, root, inputs, (findings, reads));
+        return reference_rule_counted(rule, root, inputs, (findings, reads));
     }
     let Some(glob) = rule.glob.as_deref() else {
         // Unreachable for a tree-scoped kind, whose census requires `glob`.
@@ -3250,11 +3228,11 @@ fn run_rule(
         return Ok(Some(NotObserved::RuleSkipped));
     }
     match rule.kind {
-        RuleKind::Forbid => forbid_in_files(rule, root, &matched, (findings, reads))?,
+        RuleKind::Forbid => forbid_in_files_counted(rule, root, &matched, (findings, reads))?,
         RuleKind::Command => command_rule(rule, root, &matched, findings)?,
         RuleKind::Document => {
             for path in matched {
-                document_in_file(rule, root, path, inputs.derived, (findings, reads))?;
+                document_in_file_counted(rule, root, path, inputs.derived, (findings, reads))?;
             }
         }
         RuleKind::Secrets => {
@@ -4742,7 +4720,10 @@ fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
             // path against the process's working directory, which is a different
             // file on every invocation and exactly the ambient read this fact
             // exists to refuse.
-            let Some(dir) = std::env::var_os(&row.root).filter(|value| !value.is_empty()) else {
+            let Some(dir) = batten_base::lap_env::host::var(&row.root)
+                .map(std::ffi::OsString::from)
+                .filter(|value| !value.is_empty())
+            else {
                 acquired.insert(row.id.clone(), Acquired::No(NotAcquired::RootUnset));
                 continue;
             };
@@ -7657,7 +7638,7 @@ struct Mapping<'a> {
 /// nothing rather than failing the scan: it cannot be a successor a mapping
 /// names, and a mapping that could not be read reports through the unmapped
 /// cases it fails to claim — which is the refusing direction.
-fn claimed_cases(
+fn claimed_cases_counted(
     root: &Path,
     conserves: &Conserves,
     (files, reads): (&[String], &Reads),
@@ -8085,7 +8066,7 @@ fn conserve_case_names(
         };
         let claimed = match arms.as_ref() {
             Some(claimed) => claimed,
-            None => arms.insert(claimed_cases(root, conserves, (files, reads))),
+            None => arms.insert(claimed_cases_counted(root, conserves, (files, reads))),
         };
         // The head copy, if the file survived. A PARTIAL deletion owes a mapping
         // for the cases it dropped and nothing for the ones still standing, so
@@ -8511,7 +8492,10 @@ pub(crate) fn shebang_interpreter(path: &Path) -> Option<Vec<String>> {
 /// alone. `None` leaves the caller reporting the original spawn error, the
 /// one-way discipline the shebang fallback keeps.
 pub(crate) fn on_path_verbatim(program: &str) -> Option<std::path::PathBuf> {
-    lookup_verbatim(program, &std::env::var_os("PATH")?)
+    lookup_verbatim(
+        program,
+        &batten_base::lap_env::host::var("PATH").map(std::ffi::OsString::from)?,
+    )
 }
 
 /// The executable extensions to try after the bare name, parsed from a
@@ -8546,7 +8530,11 @@ fn lookup_verbatim(program: &str, path: &std::ffi::OsStr) -> Option<std::path::P
     lookup_on(
         program,
         path,
-        &executable_extensions(std::env::var_os("PATHEXT").as_deref()),
+        &executable_extensions(
+            batten_base::lap_env::host::var("PATHEXT")
+                .map(std::ffi::OsString::from)
+                .as_deref(),
+        ),
     )
 }
 
@@ -8788,8 +8776,12 @@ fn spawn_resolving_pinned<T>(
         (crate::facts::Look::CouldNotLook, Some(root)) => (toolchain.repaired)(root),
         _ => read,
     };
-    let path = std::env::var_os("PATH");
-    let extensions = executable_extensions(std::env::var_os("PATHEXT").as_deref());
+    let path = batten_base::lap_env::host::var("PATH").map(std::ffi::OsString::from);
+    let extensions = executable_extensions(
+        batten_base::lap_env::host::var("PATHEXT")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
+    );
     // THE IMAGE THAT ASKS, for rung -1 (CLOUD-2386). `ok()` rather than a
     // refusal: an unreadable `/proc` is a fact about this process, not about the
     // row, and the ladder then decides exactly as it did before the rung existed.
@@ -9338,7 +9330,7 @@ impl Matcher {
 /// the *line* loop because "`Regex::new` is the expensive half". It was right
 /// about the cost and stopped one loop short; the expression is a property of the
 /// ROW, so it is compiled where the row is.
-fn forbid_in_files(
+fn forbid_in_files_counted(
     rule: &Rule,
     root: &Path,
     paths: &[&String],
@@ -9420,7 +9412,7 @@ fn forbid_in_files(
 /// so the value read is compared and discarded, never reported. The node path is
 /// the consumer's own config text and is what a reader needs to find the row
 /// again; the value at it is the thing that must not travel.
-fn document_in_file(
+fn document_in_file_counted(
     rule: &Rule,
     root: &Path,
     rel_path: &str,
@@ -9571,7 +9563,7 @@ const REGISTER_MALFORMED: &str = "register-cell-malformed";
 /// Could-not-look is reported, never read as an empty set: a register whose
 /// declared paths match nothing, or whose witness will not parse, is one
 /// finding under [`DOCUMENT_UNREADABLE`] at the path that could not be read.
-fn reference_rule(
+fn reference_rule_counted(
     rule: &Rule,
     root: &Path,
     inputs: &RunInputs<'_>,
@@ -10169,6 +10161,55 @@ impl Sets {
     }
 }
 
+/// `main`'s signatures over a fresh tally (#1276): the counted forms above
+/// take the rule's [`Reads`]; a replayed base case calls these.
+#[cfg(test)]
+fn run_rule(
+    rule: &Rule,
+    root: &Path,
+    inputs: &RunInputs<'_>,
+    findings: &mut Vec<Finding>,
+    classes: &mut BTreeMap<String, String>,
+) -> anyhow::Result<Option<NotObserved>> {
+    run_rule_counted(rule, root, inputs, (findings, &Reads::default()), classes)
+}
+
+#[cfg(test)]
+fn claimed_cases(root: &Path, conserves: &Conserves, files: &[String]) -> ClaimedCases {
+    claimed_cases_counted(root, conserves, (files, &Reads::default()))
+}
+
+#[cfg(test)]
+fn forbid_in_files(
+    rule: &Rule,
+    root: &Path,
+    paths: &[&String],
+    findings: &mut Vec<Finding>,
+) -> anyhow::Result<()> {
+    forbid_in_files_counted(rule, root, paths, (findings, &Reads::default()))
+}
+
+#[cfg(test)]
+fn document_in_file(
+    rule: &Rule,
+    root: &Path,
+    rel_path: &str,
+    derived: &BTreeMap<String, crate::facts::Look<String>>,
+    findings: &mut Vec<Finding>,
+) -> anyhow::Result<()> {
+    document_in_file_counted(rule, root, rel_path, derived, (findings, &Reads::default()))
+}
+
+#[cfg(test)]
+fn reference_rule(
+    rule: &Rule,
+    root: &Path,
+    inputs: &RunInputs<'_>,
+    findings: &mut Vec<Finding>,
+) -> anyhow::Result<Option<NotObserved>> {
+    reference_rule_counted(rule, root, inputs, (findings, &Reads::default()))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -10528,7 +10569,7 @@ mod tests {
             "// carried: \"two.bats::the shared title\" ledger.rs\n",
         );
         let files = vec!["ledger.rs".to_owned()];
-        let claimed = claimed_cases(&root, &conserves, (&files, &super::Reads::default()));
+        let claimed = claimed_cases(&root, &conserves, &files);
         let mapping = Mapping {
             conserves: &conserves,
             claimed: &claimed,
@@ -10616,7 +10657,7 @@ mod tests {
             declared_in: "crates/batten/tests/**/*.rs".to_owned(),
         };
         let files = crate_paths();
-        let claimed = claimed_cases(root, &conserves, (&files, &super::Reads::default()));
+        let claimed = claimed_cases(root, &conserves, &files);
 
         for case in RETIRED_CONTRACT_DRIFT_CASES {
             let claims = claimed.claims.get(case).map_or(&[][..], Vec::as_slice);
@@ -11804,7 +11845,7 @@ mod tests {
         // SAFETY-EQUIVALENT REASONING: this is a single-threaded assertion about
         // a name no other test uses, and it is removed rather than set.
         assert!(
-            std::env::var_os(root).is_none(),
+            batten_base::lap_env::host::var(root).is_none(),
             "the fixture variable must be unset for this case to mean anything"
         );
 
@@ -17784,11 +17825,7 @@ violation contains {
         let dir = temp_dir("rules-claimed-cases");
         write(&dir, "ledger.rs", "\n// carried: \"one\" kept.rs\n");
         let conserves = ledger_vocabulary();
-        let claimed = claimed_cases(
-            &dir,
-            &conserves,
-            (&[String::from("ledger.rs")], &super::Reads::default()),
-        );
+        let claimed = claimed_cases(&dir, &conserves, &[String::from("ledger.rs")]);
         let lines: Vec<usize> = claimed.claims["one"]
             .iter()
             .map(|claim| claim.line)
@@ -18051,13 +18088,8 @@ violation contains {
         let dir = temp_dir("rules-forbid-vanished");
         let absent = String::from("absent.rs");
         let mut findings = Vec::new();
-        forbid_in_files(
-            &forbid("f", "*.rs", "x"),
-            &dir,
-            &[&absent],
-            (&mut findings, &super::Reads::default()),
-        )
-        .expect("a vanished path is not an error");
+        forbid_in_files(&forbid("f", "*.rs", "x"), &dir, &[&absent], &mut findings)
+            .expect("a vanished path is not an error");
         assert!(findings.is_empty());
     }
 
@@ -18079,14 +18111,7 @@ violation contains {
         };
         let found = |path: &str| {
             let mut findings = Vec::new();
-            document_in_file(
-                &rule,
-                &dir,
-                path,
-                &BTreeMap::new(),
-                (&mut findings, &super::Reads::default()),
-            )
-            .expect("reads");
+            document_in_file(&rule, &dir, path, &BTreeMap::new(), &mut findings).expect("reads");
             findings.len()
         };
         assert_eq!(found("same.json"), 0);
@@ -18178,12 +18203,7 @@ violation contains {
         };
         let mut findings = Vec::new();
         assert!(matches!(
-            reference_rule(
-                &regex_reference(),
-                &dir,
-                &inputs,
-                (&mut findings, &super::Reads::default()),
-            ),
+            reference_rule(&regex_reference(), &dir, &inputs, &mut findings,),
             Ok(None)
         ));
         let at: Vec<(String, Option<usize>)> = findings
@@ -18196,24 +18216,13 @@ violation contains {
             ..regex_reference()
         };
         assert!(matches!(
-            reference_rule(
-                &uncited,
-                &dir,
-                &inputs,
-                (&mut Vec::new(), &super::Reads::default()),
-            ),
+            reference_rule(&uncited, &dir, &inputs, &mut Vec::new(),),
             Ok(Some(NotObserved::RuleSkipped))
         ));
         // `run_rule` reaches it for a deny row and skips an `allow` one.
         let (mut found, mut classes) = (Vec::new(), BTreeMap::new());
         assert!(matches!(
-            run_rule(
-                &regex_reference(),
-                &dir,
-                &inputs,
-                (&mut found, &super::Reads::default()),
-                &mut classes,
-            ),
+            run_rule(&regex_reference(), &dir, &inputs, &mut found, &mut classes,),
             Ok(None)
         ));
         let allowed = Rule {
@@ -18221,13 +18230,7 @@ violation contains {
             ..regex_reference()
         };
         assert!(matches!(
-            run_rule(
-                &allowed,
-                &dir,
-                &inputs,
-                (&mut Vec::new(), &super::Reads::default()),
-                &mut classes,
-            ),
+            run_rule(&allowed, &dir, &inputs, &mut Vec::new(), &mut classes,),
             Ok(Some(NotObserved::RuleSkipped))
         ));
     }
@@ -18450,7 +18453,6 @@ violation contains {
         let scoped = vec![String::from("a.rs")];
         let facts = BareFacts::new();
         let inputs = RunInputs {
-            half: None,
             scoped: &scoped,
             ..facts.inputs(&files)
         };
@@ -18459,7 +18461,7 @@ violation contains {
             &forbid("f", "*.rs", "TODO"),
             &dir,
             &inputs,
-            (&mut findings, &super::Reads::default()),
+            &mut findings,
             &mut classes,
         )
         .expect("runs");

@@ -53,7 +53,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -561,7 +560,7 @@ fn seed_write_response(dir: &Path, home: &Path, document: &serde_json::Value) {
         .expect("piped stdin")
         .write_all(envelope.as_bytes())
         .expect("write the response");
-    let recorded = child.streamed_wait().expect("record the response");
+    let recorded = crate::common::finished(child).expect("record the response");
     assert_eq!(
         recorded.status.code(),
         Some(0),

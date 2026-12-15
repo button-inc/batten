@@ -13,7 +13,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -117,7 +116,7 @@ fn hook(repo: &Path, home: &Path, payload: &serde_json::Value) -> Output {
         .expect("piped stdin")
         .write_all(payload.to_string().as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten adjudicate")
+    crate::common::finished(child).expect("run batten adjudicate")
 }
 
 /// Now, as the epoch second a receipt written now carries.

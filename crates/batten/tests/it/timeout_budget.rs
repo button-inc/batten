@@ -44,7 +44,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn budget_repo(name: &str, workflows: &[(&str, &str)]) -> PathBuf {
@@ -131,8 +131,7 @@ fn budget_repo(name: &str, workflows: &[(&str, &str)]) -> PathBuf {
         "policy/timeout-budget.rego",
         &std::fs::read_to_string(common::at_root("policy/timeout-budget.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 

@@ -120,7 +120,9 @@ pub fn read_overlay(dir: Option<&Path>, relative: &str) -> Overlaid {
 #[must_use]
 pub fn library_overlay() -> Option<std::path::PathBuf> {
     #[cfg(feature = "preset-overlay")]
-    return std::env::var_os("BATTEN_PRESET_OVERLAY").map(std::path::PathBuf::from);
+    return batten_base::lap_env::host::var("BATTEN_PRESET_OVERLAY")
+        .map(std::ffi::OsString::from)
+        .map(std::path::PathBuf::from);
     #[cfg(not(feature = "preset-overlay"))]
     None
 }
@@ -195,7 +197,8 @@ impl PresetModuleExt for PresetModule {
     fn text(&self) -> std::borrow::Cow<'static, str> {
         #[cfg(feature = "preset-overlay")]
         if let Some(relative) = self.pointer.strip_prefix("<preset:") {
-            let dir = std::env::var_os("BATTEN_PRESET_OVERLAY");
+            let dir = batten_base::lap_env::host::var("BATTEN_PRESET_OVERLAY")
+                .map(std::ffi::OsString::from);
             match read_overlay(
                 dir.as_deref().map(Path::new),
                 &relative.replacen('>', "", 1),
@@ -833,7 +836,8 @@ mod tests {
         assert_eq!(library_text(None, path, embedded), embedded);
         assert_eq!(
             super::library_overlay().is_some(),
-            cfg!(feature = "preset-overlay") && std::env::var_os("BATTEN_PRESET_OVERLAY").is_some(),
+            cfg!(feature = "preset-overlay")
+                && batten_base::lap_env::host::var("BATTEN_PRESET_OVERLAY").is_some(),
             "only the sweep build reads the variable"
         );
     }

@@ -494,8 +494,7 @@ fn json_omits_the_delta_when_no_base_ref_was_named() {
 fn pr_fixture_without_working_config(name: &str, base: &str, files: &[(&str, &str)]) -> PathBuf {
     let repo = pr_fixture(name, base, base, files);
     fs::remove_file(repo.join("batten.toml")).expect("remove the working config");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "delete the policy"]);
+    crate::common::commit_all(&repo, "delete the policy");
     repo
 }
 

@@ -685,7 +685,7 @@ pub fn outside(root: &Path) -> bool {
     }
     let answer = outside_of(
         toolchain_pin(root).as_deref(),
-        std::env::var("RUSTUP_TOOLCHAIN").ok().as_deref(),
+        batten_base::lap_env::host::var("RUSTUP_TOOLCHAIN").as_deref(),
     );
     if let Ok(mut seen) = SEEN.lock() {
         seen.insert(root.to_path_buf(), answer);

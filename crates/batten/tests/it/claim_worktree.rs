@@ -31,8 +31,7 @@ fn main_and_worktree(name: &str) -> (PathBuf, PathBuf) {
         .file("Cargo.toml", "[workspace.package]\nversion = \"0.0.125\"\n")
         .git()
         .build();
-    git_in(&main, &["add", "-A"]);
-    git_in(&main, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&main, "base");
     git_in(&main, &["branch", "-q", "-m", "main", "trunk"]);
     git_in(
         &main,
@@ -62,11 +61,7 @@ fn main_and_worktree(name: &str) -> (PathBuf, PathBuf) {
             declared_patterns()
         ),
     );
-    git_in(&linked, &["add", "-A"]);
-    git_in(
-        &linked,
-        &["commit", "-q", "-m", "the branch's own authority"],
-    );
+    crate::common::commit_all(&linked, "the branch's own authority");
 
     // The main checkout's authority will not load at all — the shape of the
     // incident, where a newer engine refused the trunk's file outright.

@@ -63,8 +63,7 @@ fn repo_with_submodule(name: &str, config: &str) -> PathBuf {
         .file("nested/three.bats", &bats("inner three"))
         .git()
         .build();
-    git_in(&inner, &["add", "-A"]);
-    git_in(&inner, &["commit", "-q", "-m", "the vendored suite"]);
+    crate::common::commit_all(&inner, "the vendored suite");
 
     let dir = Fixture::new(name)
         .config(config)
@@ -87,8 +86,7 @@ fn repo_with_submodule(name: &str, config: &str) -> PathBuf {
             SUBMODULE,
         ],
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 

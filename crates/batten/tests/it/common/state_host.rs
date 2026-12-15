@@ -5,8 +5,6 @@
 
 use std::path::{Path, PathBuf};
 
-use batten::capture::StreamedChild as _;
-
 use crate::common::scratch;
 
 /// Run git in `dir` with `input` on stdin, returning stdout.
@@ -29,7 +27,7 @@ pub(crate) fn git_with(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     // Taken and dropped, so git reads EOF: both services read the whole request
     // before they answer, so writing it first cannot deadlock.
     child.stdin.take().unwrap().write_all(input).unwrap();
-    let output = child.streamed_wait().unwrap();
+    let output = crate::common::finished(child).unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",
@@ -84,7 +82,7 @@ fn served(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
         .spawn()
         .expect("start git");
     child.stdin.take().unwrap().write_all(input).unwrap();
-    child.streamed_wait().unwrap().stdout
+    crate::common::finished(child).unwrap().stdout
 }
 
 /// A loopback smart-HTTP host: its base URL, the CA bundle that trusts it, and
@@ -338,6 +336,10 @@ pub(crate) fn read_request(stream: &mut impl std::io::BufRead) -> Option<(String
 }
 
 /// Serve `repos` (URL path to bare repository) over loopback HTTPS.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
     use rustls_pki_types::pem::PemObject as _;
     use std::io::Write as _;

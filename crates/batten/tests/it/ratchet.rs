@@ -44,8 +44,7 @@ fn ratchet_repo(name: &str, config: &str) -> PathBuf {
         .file("src/lib.rs", BASE_SRC)
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -325,8 +324,7 @@ fn diverged(name: &str, config: &str) -> PathBuf {
 fn main_moves_to(dir: &Path, text: &str) {
     git_in(dir, &["checkout", "-q", "main"]);
     common::write(dir, "src/lib.rs", text);
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "main moves"]);
+    crate::common::commit_all(dir, "main moves");
     git_in(dir, &["checkout", "-q", "work"]);
 }
 
@@ -485,8 +483,7 @@ fn accented_repo(name: &str, config: &str) -> PathBuf {
         .file("src/café.rs", BASE_SRC)
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -599,8 +596,7 @@ fn retirement_repo_declaring(name: &str, retires_with: Option<&str>, alpha: &str
         ])
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -837,8 +833,7 @@ fn mapping_repo_declaring(name: &str, arms: &str, alpha: &str) -> PathBuf {
         ])
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     // Written AFTER the base commit: the arms are the head tree's claim about a
     // deletion this change is making, so they belong to the working tree.
     common::write(&dir, "successors/alpha.rs", arms);
@@ -1362,8 +1357,7 @@ fn growth_repo(name: &str, admits_with: Option<&str>) -> PathBuf {
         ])
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -1546,8 +1540,7 @@ fn withdrawing_repo(name: &str, arms: &str) -> PathBuf {
         ])
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::write(&dir, "successors/alpha.rs", arms);
     dir
 }
@@ -1643,8 +1636,7 @@ fn porting_repo(name: &str, arms: &str) -> PathBuf {
         ])
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::write(&dir, "successors/alpha.rs", arms);
     dir
 }
@@ -1906,8 +1898,7 @@ fn manifest_repo(name: &str, admits_with: Option<&str>) -> PathBuf {
         .file("manifest.toml", BASE_MANIFEST)
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -2269,8 +2260,7 @@ fn exception_repo(id: &str, before: &str) -> (PathBuf, String, String) {
         .build();
     let path = planted_path(&glob);
     plant(&dir, &path, before);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     (dir, path, pattern)
 }
 

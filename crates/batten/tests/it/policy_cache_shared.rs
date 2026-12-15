@@ -103,7 +103,9 @@ fn a_second_process_deciding_the_module_compiles_nothing() {
 #[ignore = "a child process of a_second_process_deciding_the_module_compiles_nothing"]
 fn child_loads_the_module() {
     let root = std::path::PathBuf::from(
-        std::env::var_os(ROOT).expect("the parent names the fixture root"),
+        batten_base::lap_env::host::var(ROOT)
+            .map(std::ffi::OsString::from)
+            .expect("the parent names the fixture root"),
     );
     common::scratch_state_root();
     let verdicts = common::verdicts(&["shared probe"]);

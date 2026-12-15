@@ -148,7 +148,11 @@ impl Collected {
 /// of the two and never reaches its watcher.
 #[must_use]
 pub fn tracing() -> bool {
-    asks_trace(std::env::var_os("BATTEN_DISK_TRACE").as_deref())
+    asks_trace(
+        batten_base::lap_env::host::var("BATTEN_DISK_TRACE")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
+    )
 }
 
 /// Whether a `BATTEN_DISK_TRACE` value asks for the trace: exactly `1`.
@@ -202,11 +206,13 @@ pub enum Kept {
 pub fn engine_kept() -> Vec<Kept> {
     let table = processes().unwrap_or_default();
     let running = std::env::current_exe().ok();
-    let installed = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(crate::surface::BINARY))
-            .find(|candidate| candidate.is_file())
-    });
+    let installed = batten_base::lap_env::host::var("PATH")
+        .map(std::ffi::OsString::from)
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(crate::surface::BINARY))
+                .find(|candidate| candidate.is_file())
+        });
     let paths: Vec<PathBuf> = running
         .into_iter()
         .chain(installed)
@@ -3197,7 +3203,11 @@ mod tests {
         assert!(!super::asks_trace(None));
         assert_eq!(
             super::tracing(),
-            super::asks_trace(std::env::var_os("BATTEN_DISK_TRACE").as_deref()),
+            super::asks_trace(
+                batten_base::lap_env::host::var("BATTEN_DISK_TRACE")
+                    .map(std::ffi::OsString::from)
+                    .as_deref()
+            ),
             "the variable is the one input"
         );
     }

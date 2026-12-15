@@ -23,7 +23,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, scratch, write};
+use common::{init_repo, run, scratch, write};
 
 /// The registrations every case carries, in the shape `batten.toml` declares
 /// them — the same `sources`/`line_sources` pair, because the pair is what this
@@ -75,8 +75,7 @@ fn repo(name: &str, row: &str, manifest: &str) -> std::path::PathBuf {
         &format!("{REGISTRY}\n[[board.sweep]]\nname = \"gate\"\n{row}"),
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 

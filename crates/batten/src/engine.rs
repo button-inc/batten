@@ -731,7 +731,9 @@ pub const LOCAL_ENV: &str = "BATTEN_ENGINE";
 /// names (CLOUD-2903) — never another release: a release pin is a published
 /// engine's name, and running another under it is the skew this check refuses.
 pub(crate) fn runs_local() -> bool {
-    std::env::var_os(LOCAL_ENV).is_some_and(|value| value == "local")
+    batten_base::lap_env::host::var(LOCAL_ENV)
+        .map(std::ffi::OsString::from)
+        .is_some_and(|value| value == "local")
 }
 
 /// The checkout's own release build: the engine a source pin is followed to
@@ -820,7 +822,12 @@ pub fn own_build(root: &Path) -> Option<PathBuf> {
 /// their own spawns, would have to pass it in.
 #[must_use]
 pub fn release_build(root: &Path) -> PathBuf {
-    release_build_in(root, std::env::var_os("CARGO_TARGET_DIR").as_deref())
+    release_build_in(
+        root,
+        batten_base::lap_env::host::var("CARGO_TARGET_DIR")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
+    )
 }
 
 /// [`release_build`] over the target directory named outright, so a caller
@@ -962,7 +969,15 @@ fn source_pinned_in(text: &str, resolve: impl FnOnce(&str) -> Option<PathBuf>) -
 pub fn source_engine(root: &Path, digest: &str) -> Option<PathBuf> {
     let mut candidates = std::env::current_exe().map_or_else(
         |_| Vec::new(),
-        |exe| install_targets(&exe, std::env::var_os("PATH").as_deref(), root),
+        |exe| {
+            install_targets(
+                &exe,
+                batten_base::lap_env::host::var("PATH")
+                    .map(std::ffi::OsString::from)
+                    .as_deref(),
+                root,
+            )
+        },
     );
     candidates.extend(own_build(root));
     stamped_engine(digest, candidates)
@@ -1314,8 +1329,22 @@ pub fn chosen_build(
 /// who named a ref asked for THAT release, so a ref that cannot be read is a
 /// refusal rather than a quiet install of whatever binary is running.
 pub fn ref_release(repository: &str, reference: &str) -> Result<String> {
+    ref_release_by(repository, reference, &|url| crate::fetch::get(url, &[]))
+}
+
+/// [`ref_release`] read through `get`: a caller bounding its lookup hands its
+/// bounded read in as a value (CLOUD-2692).
+///
+/// # Errors
+///
+/// As [`ref_release`].
+pub fn ref_release_by(
+    repository: &str,
+    reference: &str,
+    get: &dyn Fn(&str) -> Result<crate::fetch::Response>,
+) -> Result<String> {
     let url = raw_url(repository, reference, "batten.toml");
-    let answer = crate::fetch::get(&url, &[])?;
+    let answer = get(&url)?;
     if answer.status != 200 {
         return Err(UsageError::raise(format!(
             "engine install: {url} answered {}, so the release ref {reference} pins is unknown; nothing was installed",
@@ -1447,8 +1476,21 @@ pub fn notes_url(repository: &str, reference: &str, newer: &[Heading]) -> String
 /// A changelog that does not answer `200`: the distance from a pin to the
 /// latest release cannot be counted without it.
 pub fn ref_changelog(repository: &str, reference: &str) -> Result<Vec<Heading>> {
+    ref_changelog_by(repository, reference, &|url| crate::fetch::get(url, &[]))
+}
+
+/// [`ref_changelog`] read through `get`, as [`ref_release_by`].
+///
+/// # Errors
+///
+/// As [`ref_changelog`].
+pub fn ref_changelog_by(
+    repository: &str,
+    reference: &str,
+    get: &dyn Fn(&str) -> Result<crate::fetch::Response>,
+) -> Result<Vec<Heading>> {
     let url = raw_url(repository, reference, CHANGELOG);
-    let answer = crate::fetch::get(&url, &[])?;
+    let answer = get(&url)?;
     if answer.status != 200 {
         return Err(anyhow::anyhow!(
             "engine outdated: {url} answered {}, so the releases since the pin are unknown",

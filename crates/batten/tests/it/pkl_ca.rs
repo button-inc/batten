@@ -115,8 +115,8 @@ fn the_pkl_spawn_carries_the_selection_after_eval() {
             .map(ToOwned::to_owned)
             .collect::<Vec<OsString>>(),
         common::pkl_argv(
-            std::env::var_os("BATTEN_CA_BUNDLE"),
-            std::env::var_os("SSL_CERT_FILE"),
+            batten_base::lap_env::host::var("BATTEN_CA_BUNDLE").map(std::ffi::OsString::from),
+            batten_base::lap_env::host::var("SSL_CERT_FILE").map(std::ffi::OsString::from),
         ),
         "the one pkl spawn runs that argv over the environment"
     );
@@ -201,8 +201,9 @@ fn child_selects(set: &[(&str, &Path)], expected: &Path) {
 #[test]
 #[ignore = "the child pkl_command_reads_the_environment_in_order spawns; it reads the file that case names"]
 fn pkl_command_child() {
-    let expected =
-        std::env::var_os(CHILD_EXPECTS).expect("spawned by the parent, which names the file");
+    let expected = batten_base::lap_env::host::var(CHILD_EXPECTS)
+        .map(std::ffi::OsString::from)
+        .expect("spawned by the parent, which names the file");
     assert!(
         Path::new(&expected).is_file(),
         "the expected selection is a real file, so a selection is observable"

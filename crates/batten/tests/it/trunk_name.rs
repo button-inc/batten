@@ -74,8 +74,7 @@ fn repo(name: &str, recorded: Recorded) -> PathBuf {
         .build();
     // COMMITTED BY HAND, NOT `base_commit()`: that helper declares the pinned
     // `origin/main` the trunk, and what is declared here is the subject.
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base policy"]);
+    crate::common::commit_all(&dir, "base policy");
     git_in(&dir, &["branch", "-q", "-m", "main", "trunk"]);
     git_in(
         &dir,
@@ -164,8 +163,7 @@ fn carried(dir: &Path) -> Output {
         TABLE,
         &format!("{BASE}tool/runner-action@ccc\tMIT\tCopyright (c) 2018 A Holder\n"),
     );
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "ci(deps): carry"]);
+    crate::common::commit_all(dir, "ci(deps): carry");
     run(dir, &["claim", "carry"])
 }
 

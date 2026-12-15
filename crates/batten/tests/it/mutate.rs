@@ -371,7 +371,7 @@ fn a_mutation_whose_sed_times_out_is_not_unappliable() {
     let bin = common::scratch("mutate-sed-hangs-bin");
     write_program(&bin, "sed", "#!/bin/sh\nexec sleep 3600\n");
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
+        &std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default()),
     )))
     .expect("join PATH");
     let answer = common::batten()
@@ -866,6 +866,10 @@ struct Hung {
 #[cfg(unix)]
 impl Hung {
     /// Make both fifos and start reading them, before the toy can run.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+    )]
     fn watch(note: &Path, alive: &Path) -> Self {
         common::fifo(note);
         common::fifo(alive);
@@ -902,6 +906,10 @@ impl Hung {
     /// exit closes the note empty and the case fails with what the sweep said,
     /// read from `stderr`. BOTH ARE EVENTS, never a clock (`sleep_ban`).
     #[cfg(target_os = "linux")]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+    )]
     fn started_or(&self, sweep: u32, stderr: &Path) -> Vec<u32> {
         use std::os::unix::fs::OpenOptionsExt as _;
         let note = self.note.clone();
@@ -1251,7 +1259,7 @@ fn a_mutation_its_suite_catches_is_a_pass() {
 /// exist — and that counts its runs into `$TOY_BUILD_COUNTER`.
 const ALWAYS_STALE_BUILD: &str = r#"fn main() {
     println!("cargo:rerun-if-changed=no-such-path");
-    if let Some(path) = std::env::var_os("TOY_BUILD_COUNTER") {
+    if let Some(path) = batten_base::lap_env::host::var("TOY_BUILD_COUNTER").map(std::ffi::OsString::from) {
         use std::io::Write as _;
         let mut counter = std::fs::OpenOptions::new()
             .create(true)
@@ -3076,7 +3084,7 @@ fn embedded_library_toy(name: &str, rows: usize) -> PathBuf {
             read = batten::preset::OVERLAY_READ,
         ),
     );
-    let count = "if let Some(path) = std::env::var_os(\"TOY_RUN_COUNTER\") {\n\
+    let count = "if let Some(path) = batten_base::lap_env::host::var(\"TOY_RUN_COUNTER\").map(std::ffi::OsString::from) {\n\
          \x20       use std::io::Write as _;\n\
          \x20       let mut counter = std::fs::OpenOptions::new().create(true).append(true)\n\
          \x20           .open(path).expect(\"open the counter\");\n\
@@ -3292,7 +3300,7 @@ fn a_declared_profile_keeps_its_setup_scripts_and_none_of_its_verdict_settings()
          Ok(\"1\"), \"the ci profile's setup script ran\");\n    let text = \
          std::fs::read_to_string(std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"\
          policy/toy.rego\")).unwrap();\n    let live = text.lines().any(|line| line == \"limit := \
-         10\");\n    let run = std::env::var(\"NEXTEST_RUN_ID\").unwrap_or_default();\n    let \
+         10\");\n    let run = batten_base::lap_env::host::var(\"NEXTEST_RUN_ID\").unwrap_or_default();\n    let \
          marker = std::env::temp_dir().join(format!(\"toy-attempt-{run}\"));\n    let retried = \
          !run.is_empty() && marker.exists();\n    let _ = std::fs::write(&marker, \"\");\n    \
          assert!(live || retried, \"{text}\");\n}\n\n#[test]\nfn \

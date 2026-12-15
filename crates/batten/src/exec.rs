@@ -114,12 +114,12 @@
 //! concurrency posture is `rules/rust.md`'s, and this line reads it
 //! rather than re-deriving it (CLOUD-747).
 //!
-//! The threads in this module are OS threads for the same posture's reason: one
-//! per pipe on the drain path, `std::thread::scope` for a `--jobs` wave, and
-//! **both stay because nothing measured asks otherwise**. `--jobs` is already
-//! parallel and already spawns no thread it does not need; converting working
-//! parallelism into different working parallelism buys nothing without a number,
-//! and no number has been produced.
+//! NO THREAD PER PIPE OR PER COMMAND (CLOUD-2692): a dispatch runs on one
+//! current-thread completion runtime. Every command is spawned in it, both of
+//! its tees are tasks of it beside the wait, and a `--jobs` wave's commands are
+//! its futures, polled together on this thread. A step's progress watch rides
+//! the same runtime ([`Beside`]). The signal forwarder's worker is the one
+//! thread left here.
 //!
 //! ## Whose tree is it, and who is already managing it (CLOUD-427)
 //!
@@ -192,7 +192,7 @@
 //! is no child.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -727,10 +727,11 @@ pub(crate) fn escalate_group(_pgid: &str) -> bool {
     false
 }
 
-/// What a tee thread reports, and where its bytes accumulate meanwhile.
+/// A tee's end, and where its bytes accumulate meanwhile.
 struct Drain {
-    /// The pump teeing the pipe, reporting when it reaches EOF or errors.
-    outcome: crate::stream::Pumping,
+    /// The tee: a task of the child's completion runtime (CLOUD-2692), never a
+    /// thread per pipe; it ends at EOF or on an error.
+    task: compio::runtime::JoinHandle<std::io::Result<()>>,
     /// Everything written through so far.
     seen: crate::stream::Shared<Vec<u8>>,
     /// The live capture this stream is spooling into, shared with the pump so a
@@ -750,24 +751,20 @@ impl Drain {
     /// not the spool would be output a concurrent reader can never catch up to.
     fn spawn<R, W>(pipe: R, sink: W, spool: capture::Spool) -> Self
     where
-        R: Read + Send + 'static,
-        W: Write + Send + 'static,
+        R: compio::io::AsyncRead + 'static,
+        W: Write + 'static,
     {
         let seen = crate::stream::Shared::new(Vec::new());
         let spool = crate::stream::Shared::new(spool);
-        let outcome = crate::stream::spawn_pump(
+        let task = compio::runtime::spawn(capture::collect(
             pipe,
             vec![
                 Box::new(sink),
                 Box::new(spool.clone()),
                 Box::new(seen.clone()),
             ],
-        );
-        Self {
-            outcome,
-            seen,
-            spool,
-        }
+        ));
+        Self { task, seen, spool }
     }
 
     /// Wait for EOF against what is LEFT of one shared `budget` (production's
@@ -791,7 +788,7 @@ impl Drain {
     /// concurrency table records that row as staying. What was serial is the
     /// DEADLINE ACCOUNTING, and this is where it stops being: `started` is taken
     /// once before the first stream, so the second gets whatever the first left.
-    fn collect_remaining(
+    async fn collect_remaining(
         self,
         started: std::time::Instant,
         budget: Duration,
@@ -799,6 +796,7 @@ impl Drain {
         report: &mut dyn Write,
     ) -> Result<(Vec<u8>, capture::Spool)> {
         self.collect_within(budget.saturating_sub(started.elapsed()), stream, report)
+            .await
     }
 
     /// [`Self::collect`] with the deadline supplied.
@@ -806,7 +804,7 @@ impl Drain {
     /// The deadline is a parameter for one reason: a test of the bound has to
     /// reach it, and reaching a ten-second bound ten times is a suite nobody
     /// runs. Production has exactly one caller, above, and it passes the constant.
-    fn collect_within(
+    async fn collect_within(
         self,
         deadline: Duration,
         stream: Stream,
@@ -825,15 +823,23 @@ impl Drain {
         // finished" is `try_recv`, and only when the answer is no does the
         // remaining budget get waited on. The bytes were always safe; this is the
         // output half.
-        let timed_out = match self.outcome.finished(deadline) {
-            crate::stream::Pumped::Finished(result) => {
+        // FINISHED FIRST, THEN THE BUDGET: a tee that already reached EOF owes
+        // no notice even at a zero remaining budget, so its end is read before
+        // any wait is raced against it.
+        let ended = if self.task.is_finished() {
+            Some(self.task.await)
+        } else {
+            crate::pr_watch::clock::within(deadline, self.task).await
+        };
+        let timed_out = match ended {
+            Some(Ok(result)) => {
                 result.with_context(|| format!("tee the wrapped command's {}", stream.as_str()))?;
                 false
             }
-            // The pump thread died without reporting — a panic. The bytes it
-            // did append are still real.
-            crate::stream::Pumped::Lost => false,
-            crate::stream::Pumped::Running => true,
+            // The tee panicked without reporting. The bytes it did append are
+            // still real.
+            Some(Err(_)) => false,
+            None => true,
         };
         let bytes = self.seen.bytes();
         if timed_out {
@@ -1269,11 +1275,7 @@ impl Record<'_> {
 /// ONE FUNCTION ON EVERY PLATFORM (#1276): it only decides, and [`lead_group`]
 /// is the no-op where there are no groups, so a second cfg arm was a second
 /// escape in the spawn census for a body that did nothing.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the spawn it configures: the pgroup handshake is negotiated against mise's supervisor and is a property of the builder, not of a library call (CLOUD-427)"
-)]
-fn group_at_spawn(builder: &mut Command, decision: GroupDecision) {
+fn group_at_spawn(builder: &mut compio::process::Command, decision: GroupDecision) {
     if decision.groups() {
         lead_group(builder);
     }
@@ -1291,15 +1293,9 @@ fn group_at_spawn(builder: &mut Command, decision: GroupDecision) {
 /// ONE FUNCTION, THE PLATFORM SPLIT INSIDE IT (#1276): where there are no process
 /// groups it leaves the builder alone, and a cfg twin carried a second escape in
 /// the spawn census for that empty body.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the spawn it configures: the pgroup handshake is negotiated against mise's supervisor and is a property of the builder, not of a library call (CLOUD-427)"
-)]
-pub(crate) fn lead_group(builder: &mut Command) {
+pub(crate) fn lead_group(builder: &mut compio::process::Command) {
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt as _;
-
         builder.process_group(0).env(TASK_PGID_MANAGED_ENV, "1");
     }
     #[cfg(not(unix))]
@@ -1795,6 +1791,49 @@ pub(crate) fn on_terminate(work: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Watch for a terminating signal while a speculative bet is armed: the
+/// process's one listener outside a forwarded child (CLOUD-3135), owned here.
+///
+/// The forwarder also runs the unwind on its own re-raise; this
+/// covers every moment it is not running a child (a fetch, a lease read, a wait
+/// on CI), and runs the unwind AT the signal rather than after a child's grace.
+/// It re-raises only when no forwarder owns the re-raise, so a child group still
+/// gets its full grace. The slot is taken once, whichever path reaches it first.
+/// Installed once per process; an unarmed signal finds the slot empty and takes
+/// the default action. A registration that fails is retried by the next arm
+/// rather than remembered as installed.
+#[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the owner (CLOUD-3135): the process's one signal listener outside a forwarded child"
+)]
+pub(crate) fn unwind_on_terminating_signals() {
+    static WATCHING: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+    let Ok(mut installed) = WATCHING.lock() else {
+        return;
+    };
+    if *installed {
+        return;
+    }
+    // The forwarder's own set: a signal `exec` would forward is one this
+    // process can be stopped by mid-bet.
+    let Ok(mut signals) = signal_hook::iterator::Signals::new(FORWARDED) else {
+        return;
+    };
+    *installed = true;
+    // EVERY signal, not the first: a registration outlives its iterator, so a
+    // watcher that stopped after one would leave the next SIGTERM ignored.
+    std::thread::spawn(move || {
+        for signal in signals.forever() {
+            if forwarding() {
+                run_on_terminate();
+            } else {
+                let _ = terminate(signal);
+            }
+        }
+    });
+}
+
 /// Withdraw it: the state it would repair no longer exists.
 pub(crate) fn clear_on_terminate() {
     if let Ok(mut slot) = ON_TERMINATE.lock() {
@@ -1865,6 +1904,10 @@ impl Forwarding {
     /// internal error rather than a silent downgrade to unmanaged: a caller that
     /// asked Batten to own the tree and got an unowned one would find out by
     /// leaking processes, which is exactly the state this issue exists to end.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the owner (CLOUD-3135): the forwarder's signal worker, live while a child runs"
+    )]
     pub(crate) fn arm(decision: GroupDecision, grace: Duration) -> Result<Self> {
         use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -2222,6 +2265,26 @@ pub fn run_in_with_env(
     report_bundle(repo_root, &bundle, &outcomes, patterns, settings, report)
 }
 
+/// [`run_in_with_env`] on the runtime the caller drives (CLOUD-3135): a step
+/// graph's rows each await their command there, side by side.
+///
+/// # Errors
+///
+/// As [`run`].
+pub(crate) async fn run_in_with_env_on(
+    repo_root: &Path,
+    command: &[String],
+    settings: &ExecConfig,
+    published: &[(String, String)],
+    report: &mut dyn Write,
+) -> Result<ExitCode> {
+    let bundle = split_bundle(command)?;
+    let decided = Decided::observed(settings, PIPE_DRAIN_TIMEOUT);
+    let outcomes =
+        dispatch_on(repo_root, &bundle, settings, published, next_run(), decided).await?;
+    report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
+}
+
 /// [`run_in_with`] with the pipe-drain budget supplied: the group decision is
 /// observed as [`dispatch`] observes it, and the report is the one `exec`
 /// writes. A case whose writer outlives the run by construction passes the
@@ -2241,7 +2304,14 @@ pub fn run_in_within(
 ) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
     let decided = Decided::observed(settings, drain);
-    let outcomes = dispatch_decided(repo_root, &bundle, settings, &[], next_run(), decided)?;
+    let outcomes = dispatch_decided(
+        repo_root,
+        &bundle,
+        settings,
+        &[],
+        (next_run(), None),
+        decided,
+    )?;
     report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
 }
 
@@ -2286,7 +2356,14 @@ pub fn run_owned_received(
         drain: PIPE_DRAIN_TIMEOUT,
         grace,
     };
-    let outcomes = dispatch_decided(repo_root, &bundle, settings, &[], next_run(), decided)?;
+    let outcomes = dispatch_decided(
+        repo_root,
+        &bundle,
+        settings,
+        &[],
+        (next_run(), None),
+        decided,
+    )?;
     let received = outcomes.iter().find_map(|outcome| outcome.received);
     let notices = outcomes
         .iter()
@@ -2297,7 +2374,7 @@ pub fn run_owned_received(
 
 pub(crate) fn run_owned_in_with_env(
     repo_root: &Path,
-    command: &[String],
+    (command, beside): (&[String], Option<Beside>),
     settings: &ExecConfig,
     published: &[(String, String)],
     report: &mut dyn Write,
@@ -2308,7 +2385,14 @@ pub(crate) fn run_owned_in_with_env(
         drain: PIPE_DRAIN_TIMEOUT,
         grace: GROUP_GRACE,
     };
-    let outcomes = dispatch_decided(repo_root, &bundle, settings, published, next_run(), decided)?;
+    let outcomes = dispatch_decided(
+        repo_root,
+        &bundle,
+        settings,
+        published,
+        (next_run(), beside),
+        decided,
+    )?;
     report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
 }
 
@@ -2374,11 +2458,7 @@ pub fn env_matches(name: &str, pattern: &str) -> bool {
 }
 
 /// [`keep_env_only`]'s filter on one child's builder; nothing where unset.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: a filter on the builder each sanctioned spawn here already holds; it spawns nothing itself"
-)]
-fn keep_only_declared(builder: &mut Command) {
+fn keep_only_declared(builder: &mut compio::process::Command) {
     let Some(patterns) = ENV_ONLY.get() else {
         return;
     };
@@ -2642,6 +2722,138 @@ fn cgroup2_mount() -> Option<std::path::PathBuf> {
     })
 }
 
+/// One background run of `work` at a time beside a synchronous caller: a
+/// [`Coalesced::wake`] while one runs is the running pass's to see, through the
+/// caller's own dirty flag, and starts nothing (CLOUD-3135). The receipt
+/// drainer and the pass promoter are both this; the thread is owned here.
+pub(crate) struct Coalesced {
+    name: &'static str,
+    running: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Coalesced {
+    /// A worker named `name`, idle.
+    pub(crate) const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            running: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Start `work` unless a run is still going; a finished one is joined.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the owner (CLOUD-3135): `Coalesced`, one background pass beside a synchronous caller"
+    )]
+    pub(crate) fn wake(&self, work: fn()) {
+        let Ok(mut running) = self.running.lock() else {
+            return;
+        };
+        if running.as_ref().is_some_and(|run| !run.is_finished()) {
+            return;
+        }
+        if let Some(done) = running.take() {
+            let _ = done.join();
+        }
+        *running = std::thread::Builder::new()
+            .name(self.name.to_owned())
+            .spawn(work)
+            .ok();
+    }
+
+    /// Wait for the run in flight, if any.
+    pub(crate) fn join(&self) {
+        let run = self
+            .running
+            .lock()
+            .ok()
+            .and_then(|mut running| running.take());
+        if let Some(run) = run {
+            let _ = run.join();
+        }
+    }
+}
+
+/// Run each registered action once the process its pidfd names has exited:
+/// THE PROCESS'S ONE LIFELINE (CLOUD-3135).
+///
+/// A starter, a parent and a suite owner each end this process when they go.
+/// Each was its own thread parked in `poll` on one pidfd; now every pidfd
+/// joins one set and one listener, owned here, polls them all with an
+/// `eventfd` that wakes it for each registration. An action ends the
+/// process or returns; a wait that fails claims no exit and stops listening.
+#[cfg(target_os = "linux")]
+pub(crate) mod lifeline {
+    use rustix::fd::OwnedFd;
+
+    /// What runs once a watched process has exited.
+    type Then = Box<dyn FnOnce() + Send>;
+
+    /// Registrations the listener has not yet taken into its set.
+    static PENDING: std::sync::Mutex<Vec<(OwnedFd, Then)>> = std::sync::Mutex::new(Vec::new());
+
+    /// The listener's wake, made with the listener on the first registration.
+    static WAKE: std::sync::OnceLock<Option<OwnedFd>> = std::sync::OnceLock::new();
+
+    /// Run `then` once the process `pidfd` names has exited.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the owner (CLOUD-3135): `lifeline`, the one listener over every watched pidfd"
+    )]
+    pub(crate) fn when_gone(pidfd: OwnedFd, then: Then) {
+        if let Ok(mut pending) = PENDING.lock() {
+            pending.push((pidfd, then));
+        }
+        let wake = WAKE.get_or_init(|| {
+            let wake = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC).ok()?;
+            let listening = wake.try_clone().ok()?;
+            std::thread::Builder::new()
+                .name("lifeline".to_owned())
+                .spawn(move || listen(&listening))
+                .ok()?;
+            Some(wake)
+        });
+        if let Some(wake) = wake {
+            let _ = rustix::io::write(wake, &1_u64.to_ne_bytes());
+        }
+    }
+
+    /// Poll every taken pidfd and `wake`; run and drop each that reads ready.
+    fn listen(wake: &OwnedFd) {
+        let mut watched: Vec<(OwnedFd, Then)> = Vec::new();
+        loop {
+            if let Ok(mut pending) = PENDING.lock() {
+                watched.append(&mut pending);
+            }
+            let ready: Vec<bool> =
+                {
+                    let mut fds: Vec<rustix::event::PollFd<'_>> = std::iter::once(
+                        rustix::event::PollFd::new(wake, rustix::event::PollFlags::IN),
+                    )
+                    .chain(watched.iter().map(|(fd, _)| {
+                        rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN)
+                    }))
+                    .collect();
+                    match rustix::event::poll(&mut fds, None) {
+                        Ok(_) => fds.iter().map(|fd| !fd.revents().is_empty()).collect(),
+                        Err(rustix::io::Errno::INTR) => continue,
+                        Err(_) => return,
+                    }
+                };
+            if ready.first() == Some(&true) {
+                let mut count = [0_u8; 8];
+                let _ = rustix::io::read(wake, &mut count);
+            }
+            for at in (0..watched.len()).rev() {
+                if ready.get(at + 1) == Some(&true) {
+                    let (_, then) = watched.swap_remove(at);
+                    then();
+                }
+            }
+        }
+    }
+}
+
 /// When the starter of the current lap exits, every process this one started
 /// is sent SIGKILL and this one exits 3.
 ///
@@ -2677,8 +2889,7 @@ pub(crate) fn end_with_starter() {
         // THE LAP'S OWNER, when a `land` exported one: watched like an
         // ancestor, and already gone means this process was started by an
         // orphaned fan after the lap died, so it ends before doing anything.
-        if let Some(owner) = std::env::var(LAP_PID)
-            .ok()
+        if let Some(owner) = batten_base::lap_env::host::var(LAP_PID)
             .and_then(|raw| raw.trim().parse::<i32>().ok())
             .and_then(rustix::process::Pid::from_raw)
         {
@@ -2693,23 +2904,15 @@ pub(crate) fn end_with_starter() {
         if watched.is_empty() {
             return;
         }
-        let _ = std::thread::Builder::new()
-            .name("starter-watch".to_owned())
-            .spawn(move || {
-                let mut fds: Vec<rustix::event::PollFd<'_>> = watched
-                    .iter()
-                    .map(|fd| rustix::event::PollFd::new(fd, rustix::event::PollFlags::IN))
-                    .collect();
-                loop {
-                    match rustix::event::poll(&mut fds, None) {
-                        Ok(_) => break,
-                        Err(rustix::io::Errno::INTR) => {}
-                        Err(_) => return,
-                    }
-                }
-                end_descendants(me);
-                std::process::exit(crate::ExitCode::Internal.code())
-            });
+        for fd in watched {
+            lifeline::when_gone(
+                fd,
+                Box::new(move || {
+                    end_descendants(me);
+                    std::process::exit(crate::ExitCode::Internal.code())
+                }),
+            );
+        }
     }
 }
 
@@ -3219,11 +3422,6 @@ fn piped_through(
 /// [`piped_through`] with the child's whole exit status, so a caller can tell a
 /// child a signal ended from one that never spawned (CLOUD-3038): `None` here is
 /// only a spawn or wait that failed.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: this is the placed adapter's ONE spawn, shared by both piped entry points so \
-              the inventory does not grow per calling shape (CLOUD-1051, CLOUD-1338)"
-)]
 fn piped_through_status(
     root: &Path,
     resolve_root: Option<&Path>,
@@ -3233,76 +3431,49 @@ fn piped_through_status(
     diagnostics: Diagnostics,
     published: &[(String, Option<String>)],
 ) -> Option<(std::process::ExitStatus, String)> {
-    let mut child = crate::rules::spawn_resolving(resolve_root, program, |resolved, extra| {
-        let mut command = Command::new(OsString::from(resolved));
-        command
-            .args(extra.iter().map(OsString::from))
-            .args(args)
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(diagnostics.redirection());
-        // THE BET TRAVELS TO EVERY GATE THAT READS THE COMMIT RANGE, not only to
-        // `verify`'s (CLOUD-1770). `BATTEN_SPEC_BASE` is the boundary
-        // `claimed-keys` narrows on, and it was published into the verify child's
-        // environment alone — so `closing-key-check`, which runs at a later step
-        // and delegates to the same reader, saw no bet and counted the holder's
-        // borrowed keys as this branch's own. Measured: two lease acquisitions
-        // spent and handed back on keys the speculation adopted.
-        // A `None` REMOVES rather than skips, and the difference is the whole
-        // reason this is `Option` (measured: this file's own suite runs INSIDE a
-        // `land` gate, which exports the variable, so a child that merely
-        // inherited it read a bet that was not its own). Publishing must be a
-        // FUNCTION of the bet — a lap with none outstanding has to say so, or a
-        // stale value from an outer process narrows the inner lap's commit range
-        // against a base it never borrowed.
-        for (name, value) in published {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
-        }
-        command.spawn()
+    let (runtime, child) = crate::capture::spawned(|| {
+        crate::rules::spawn_resolving(resolve_root, program, |resolved, extra| {
+            let mut command = compio::process::Command::new(OsString::from(resolved));
+            command
+                .args(extra.iter().map(OsString::from))
+                .args(args)
+                .current_dir(root);
+            let _ = command.stdin(Stdio::piped());
+            let _ = command.stdout(Stdio::piped());
+            let _ = command.stderr(diagnostics.redirection());
+            // THE BET TRAVELS TO EVERY GATE THAT READS THE COMMIT RANGE, not only to
+            // `verify`'s (CLOUD-1770). `BATTEN_SPEC_BASE` is the boundary
+            // `claimed-keys` narrows on, and it was published into the verify child's
+            // environment alone — so `closing-key-check`, which runs at a later step
+            // and delegates to the same reader, saw no bet and counted the holder's
+            // borrowed keys as this branch's own. Measured: two lease acquisitions
+            // spent and handed back on keys the speculation adopted.
+            // A `None` REMOVES rather than skips, and the difference is the whole
+            // reason this is `Option` (measured: this file's own suite runs INSIDE a
+            // `land` gate, which exports the variable, so a child that merely
+            // inherited it read a bet that was not its own). Publishing must be a
+            // FUNCTION of the bet — a lap with none outstanding has to say so, or a
+            // stale value from an outer process narrows the inner lap's commit range
+            // against a base it never borrowed.
+            for (name, value) in published {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+            command.spawn()
+        })
     })
     .ok()?;
     // TAKEN AND DROPPED EVEN WHEN EMPTY, because a gate that reads stdin blocks
-    // until it closes. A caller with nothing to say still has to say nothing and
-    // hang up, which is what an owned handle going out of scope here does.
-    {
-        // **A GATE THAT DID NOT READ STDIN STILL ANSWERED** (review of #848). This
-        // was `.ok()?`, which turns an ordinary `EPIPE` into `None` — and `None`
-        // reaches `land::ready` as `Readied::Unrunnable`, a could-not-look, over a
-        // gate that ran and produced a real verdict. Rust ignores `SIGPIPE`, so a
-        // gate that ignores its stdin and exits before the write completes is not
-        // a crash; it is a program that had already decided.
-        //
-        // The early `?` also abandoned a live child without waiting, leaking a
-        // zombie per occurrence. Dropping the handle closes the pipe either way,
-        // and `wait_with_output` below is what actually decides.
-        //
-        // **ON A THREAD, because `Diagnostics::Keep` made a blocking write here a
-        // DEADLOCK** (review of #848). Nothing drains stdout or stderr until
-        // `wait_with_output` below, and this write completes first — so with
-        // stderr piped, a gate that emits more than one pipe buffer (~64 KiB) of
-        // diagnostics before consuming all of stdin blocks writing stderr while
-        // this blocks writing stdin, and the lap hangs with no timeout. With
-        // `Stdio::null()` that was unreachable: the child could only ever block on
-        // stdout, which the caller was not filling. `land::ready` feeds a pull
-        // request BODY on stdin to a gate that takes `Keep`, which is exactly the
-        // shape.
-        //
-        // Detached rather than joined: the handle closes when the thread's owned
-        // pipe drops, and `wait_with_output` is what decides. A caller must never
-        // wait on the writer, because a gate that ignores its stdin is the case
-        // above that legitimately never drains it.
-        if let Some(mut pipe) = child.stdin.take() {
-            let body = stdin.to_owned();
-            drop(std::thread::spawn(move || {
-                let _ = pipe.write_all(body.as_bytes());
-            }));
-        }
-    }
-    let finished = child.streamed_wait().ok()?;
+    // until it closes. THE BODY IS A TASK OF THE SAME RUNTIME (CLOUD-2692), never
+    // a thread: the write and both reads make progress together, so a gate that
+    // fills stderr before reading all of stdin cannot deadlock it (review of
+    // #848), and one that ignores stdin leaves the write pending, dropped with
+    // the runtime once the child has exited, which closes the pipe. A write the
+    // gate refused (`EPIPE`) decides nothing: the gate's exit does.
+    let finished =
+        crate::capture::drained(&runtime, child, Some(stdin.as_bytes().to_vec())).ok()?;
     let mut output = String::from_utf8_lossy(&finished.stdout).into_owned();
     if diagnostics == Diagnostics::Keep {
         // STDOUT FIRST, because that is where a verdict is written and a caller
@@ -3662,7 +3833,7 @@ fn dispatch(
     // received`, which is one answer; owning N groups at once would make it N,
     // and a supervisor that cannot say what it tore down is not one.
     let decided = Decided::observed(settings, PIPE_DRAIN_TIMEOUT);
-    dispatch_decided(repo_root, bundle, settings, published, run, decided)
+    dispatch_decided(repo_root, bundle, settings, published, (run, None), decided)
 }
 
 /// What [`dispatch`] settled before any command runs: whether Batten owns the
@@ -3750,7 +3921,14 @@ pub(crate) fn classify_bounded(
         drain: PIPE_DRAIN_TIMEOUT,
         grace: GROUP_GRACE,
     };
-    let outcomes = dispatch_decided(repo_root, &bundle, settings, published, next_run(), decided)?;
+    let outcomes = dispatch_decided(
+        repo_root,
+        &bundle,
+        settings,
+        published,
+        (next_run(), None),
+        decided,
+    )?;
     reraise(&outcomes)?;
     let code = bundle_code(&outcomes);
     let mut found: Vec<Hit> = Vec::new();
@@ -3768,9 +3946,65 @@ const fn wants_group(settings: &ExecConfig) -> bool {
     settings.manage_process_group && settings.jobs <= 1
 }
 
-/// [`dispatch`] under a grouping decision already made: the environment is an
-/// input here, so a case states it rather than inheriting its harness's.
+/// A task a dispatch runs beside its commands, on their runtime, ended with it:
+/// a step's progress watcher (CLOUD-2692), which once took a thread of its own.
+pub(crate) type Beside =
+    Box<dyn FnOnce() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>>;
+
+/// Every future of `futures` to its end on this thread, polled together, in
+/// order of the outputs. A wave's commands run at once this way, as tasks of
+/// one runtime rather than a thread each (CLOUD-2692).
+async fn all<T>(
+    futures: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = T> + '_>>>,
+) -> Vec<T> {
+    let mut pending: Vec<Option<std::pin::Pin<Box<dyn std::future::Future<Output = T> + '_>>>> =
+        futures.into_iter().map(Some).collect();
+    let mut done: Vec<Option<T>> = pending.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        let mut waiting = false;
+        for (slot, out) in pending.iter_mut().zip(done.iter_mut()) {
+            if let Some(future) = slot {
+                match future.as_mut().poll(cx) {
+                    std::task::Poll::Ready(value) => {
+                        *out = Some(value);
+                        *slot = None;
+                    }
+                    std::task::Poll::Pending => waiting = true,
+                }
+            }
+        }
+        if waiting {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    })
+    .await;
+    done.into_iter().flatten().collect()
+}
+
 fn dispatch_decided(
+    repo_root: &Path,
+    bundle: &[&[String]],
+    settings: &ExecConfig,
+    published: &[(String, String)],
+    (run, beside): (u64, Option<Beside>),
+    decided: Decided,
+) -> Result<Vec<Outcome>> {
+    // ONE COMPLETION RUNTIME FOR THE DISPATCH (CLOUD-2692): every command is
+    // spawned in it and teed by its tasks, a wave's commands run at once as its
+    // futures, and `beside` runs with them, dropped when the dispatch ends.
+    let runtime = batten_fsio::stream::runtime().context("exec: build the runtime")?;
+    runtime.block_on(async move {
+        let _beside = beside.map(|start| compio::runtime::spawn(start()));
+        dispatch_on(repo_root, bundle, settings, published, run, decided).await
+    })
+}
+
+/// [`dispatch_decided`]'s body on the runtime the caller is already driving:
+/// a wave's commands run at once as its futures, so a caller running several
+/// dispatches side by side (a step graph's rows) awaits each on one runtime.
+async fn dispatch_on(
     repo_root: &Path,
     bundle: &[&[String]],
     settings: &ExecConfig,
@@ -3778,60 +4012,39 @@ fn dispatch_decided(
     run: u64,
     decided: Decided,
 ) -> Result<Vec<Outcome>> {
-    let jobs = settings.jobs.max(1);
-    let mut done: Vec<Outcome> = Vec::with_capacity(bundle.len());
-    // Waves rather than a work-stealing pool: `jobs` is a width, the bundle is
-    // short, and a wave boundary is exactly where "stop at the first failure" can
-    // be answered without cancelling a child already running. A pool would buy
-    // throughput on a workload nobody has.
-    for wave in bundle.chunks(jobs) {
-        let first = done.len();
-        let mut results: Vec<Result<Outcome>> = if wave.len() == 1 {
-            // The single-command path stays a plain call, so a bare `batten exec`
-            // spawns no thread it does not need — and so the ordinary case is not
-            // paying for the bundle case.
-            vec![run_one(
-                repo_root, run, first, wave[0], settings, published, decided,
-            )]
-        } else {
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = wave
-                    .iter()
-                    .enumerate()
-                    .map(|(offset, command)| {
-                        scope.spawn(move || {
-                            run_one(
-                                repo_root,
-                                run,
-                                first + offset,
-                                command,
-                                settings,
-                                published,
-                                decided,
-                            )
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|handle| {
-                        handle
-                            .join()
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("exec: a dispatch panicked")))
-                    })
-                    .collect()
-            })
-        };
-        // Drained in order, so an error from command 2 is reported before one
-        // from command 3 even when 3 failed first.
-        for result in results.drain(..) {
-            done.push(result?);
+    {
+        let jobs = settings.jobs.max(1);
+        let mut done: Vec<Outcome> = Vec::with_capacity(bundle.len());
+        for wave in bundle.chunks(jobs) {
+            let first = done.len();
+            let mut results: Vec<Result<Outcome>> = all(wave
+                .iter()
+                .enumerate()
+                .map(|(offset, command)| {
+                    Box::pin(run_one(
+                        repo_root,
+                        run,
+                        first + offset,
+                        command,
+                        settings,
+                        published,
+                        decided,
+                    ))
+                        as std::pin::Pin<
+                            Box<dyn std::future::Future<Output = Result<Outcome>> + '_>,
+                        >
+                })
+                .collect())
+            .await;
+            for result in results.drain(..) {
+                done.push(result?);
+            }
+            if !settings.continue_on_error && done.iter().any(|outcome| outcome.exit != 0) {
+                break;
+            }
         }
-        if !settings.continue_on_error && done.iter().any(|outcome| outcome.exit != 0) {
-            break;
-        }
+        Ok(done)
     }
-    Ok(done)
 }
 
 /// The lap tree a stage runs in, as the lap names it in the environment it
@@ -3865,9 +4078,9 @@ trait Launched {
     fn id(&self) -> u32;
 }
 
-impl Launched for std::process::Child {
+impl Launched for compio::process::Child {
     fn id(&self) -> u32 {
-        std::process::Child::id(self)
+        compio::process::Child::id(self)
     }
 }
 
@@ -3909,19 +4122,28 @@ fn spawn_child(
     published: &[(String, String)],
     lap_tree: Option<&crate::git::WorktreeRoot>,
     decision: GroupDecision,
-) -> Result<std::process::Child> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this is the verb's one spawn, and the child's argv, streams and exit code all pass through untouched — an in-process form would be a different verb (CLOUD-285)"
-    )]
+) -> Result<compio::process::Child> {
     let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
-        let mut builder = Command::new(OsString::from(program));
+        let mut builder = compio::process::Command::new(OsString::from(program));
         builder
             .args(extra.iter().map(OsString::from))
-            .args(args.iter().map(OsString::from))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .args(args.iter().map(OsString::from));
+        let _ = builder.stdout(Stdio::piped());
+        let _ = builder.stderr(Stdio::piped());
         keep_only_declared(&mut builder);
+        // THE CALLER'S STATED HOST REACHES THE CHILD (CLOUD-2904): a scope
+        // answers only this process's reads, so a gate spawned under an
+        // in-process lap read the real host's state home and saw no reach.
+        for (name, value) in batten_base::lap_env::host::overrides() {
+            match value {
+                Some(value) => {
+                    builder.env(name, value);
+                }
+                None => {
+                    builder.env_remove(name);
+                }
+            }
+        }
         builder.envs(published.iter().map(|(name, value)| (name, value)));
         // Every other run inherits the caller's working directory.
         if let Some(tree) = &lap_tree {
@@ -3948,7 +4170,10 @@ fn spawn_child(
 /// The split is what `--jobs` forces: with several children in flight nothing may
 /// write to a shared stream on the completion path, or the bundle's own output
 /// would be ordered by the machine.
-fn run_one(
+/// One command of a dispatch, on the dispatch's completion runtime: spawned in
+/// it, so its pipes attach to it, its two tees tasks of it beside the wait,
+/// never a thread per pipe or per command (CLOUD-2692).
+async fn run_one(
     repo_root: &Path,
     run: u64,
     index: usize,
@@ -4040,7 +4265,7 @@ fn run_one(
 
     let group = GroupRecord::write(repo_root, decision, child.id())?;
 
-    let status = child.wait().context("wait for the wrapped command")?;
+    let status = child.wait().await.context("wait for the wrapped command")?;
     reaper.reaped();
     // A CLEAN EXIT ENDS AN OWNED GROUP STILL HOLDING THE PIPES (CLOUD-2789).
     // Only the error and unwind paths signalled the group, so a child that
@@ -4087,10 +4312,12 @@ fn run_one(
         )?;
     }
     let drain_started = std::time::Instant::now();
-    let (out_bytes, out_spool) =
-        out_drain.collect_remaining(drain_started, decided.drain, Stream::Stdout, &mut notices)?;
-    let (err_bytes, err_spool) =
-        err_drain.collect_remaining(drain_started, decided.drain, Stream::Stderr, &mut notices)?;
+    let (out_bytes, out_spool) = out_drain
+        .collect_remaining(drain_started, decided.drain, Stream::Stdout, &mut notices)
+        .await?;
+    let (err_bytes, err_spool) = err_drain
+        .collect_remaining(drain_started, decided.drain, Stream::Stderr, &mut notices)
+        .await?;
 
     // Both streams are stored, including an empty one: zero bytes is the real
     // answer "the command said nothing", and it must be distinguishable from a run
@@ -4269,7 +4496,7 @@ fn report_bundle(
 // captured through it, and reaching `exec` pulled `task` along, past the
 // recorded worst closure. Callers name it at `capture`; the `exec` re-export
 // was retired with every other shim (CLOUD-2793).
-use crate::capture::{Keep, Streamed, StreamedChild};
+use crate::capture::{Keep, Streamed};
 // The section's declaration lives with the model (CLOUD-2789).
 use crate::config_model::{ExecConfig, ExecProgress as Progress, OutputFormat, OutputStyle};
 
@@ -4283,17 +4510,26 @@ use crate::config_model::{ExecConfig, ExecProgress as Progress, OutputFormat, Ou
               reads its child's output reaches its streams through here, not its own loop (#1276)"
 )]
 impl Streamed for std::process::Command {
+    /// The command run on a completion runtime in this thread: its program,
+    /// arguments, environment and directory as this command holds them, both
+    /// output pipes read as tasks of the one runtime, never a thread each
+    /// (CLOUD-2692). Every caller's kept stream is `piped` or `null`; a nulled
+    /// one is read and dropped here, so `keep` decides nothing the output does.
     fn streamed_output_keeping(&mut self, keep: Keep) -> std::io::Result<std::process::Output> {
-        if !keep.stdin {
-            self.stdin(std::process::Stdio::null());
-        }
-        if !keep.stdout {
-            self.stdout(std::process::Stdio::piped());
-        }
-        if !keep.stderr {
-            self.stderr(std::process::Stdio::piped());
-        }
-        self.spawn()?.streamed_wait()
+        let _ = keep;
+        self.streamed_output_set(crate::capture::Stdios::default())
+    }
+
+    fn streamed_output_set(
+        &mut self,
+        stdios: crate::capture::Stdios,
+    ) -> std::io::Result<std::process::Output> {
+        let mut command = crate::capture::on_runtime(self);
+        let _ = command.stdin(stdios.stdin.unwrap_or_else(std::process::Stdio::null));
+        let _ = command.stdout(stdios.stdout.unwrap_or_else(std::process::Stdio::piped));
+        let _ = command.stderr(stdios.stderr.unwrap_or_else(std::process::Stdio::piped));
+        let (runtime, child) = crate::capture::spawned(|| command.spawn())?;
+        crate::capture::drained(&runtime, child, None)
     }
 }
 
@@ -4319,7 +4555,6 @@ mod tests {
     use super::*;
     #[cfg(test)]
     use std::sync::Arc;
-    use std::sync::mpsc;
 
     fn cgroup_scratch(case: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("batten-cap-{case}-{}", std::process::id()));
@@ -4705,7 +4940,7 @@ mod tests {
         // is that the two are set by one function and cannot be separated.
         let source = include_str!("exec.rs");
         let body = source
-            .split("pub(crate) fn lead_group(builder: &mut Command) {")
+            .split("pub(crate) fn lead_group(builder: &mut compio::process::Command) {")
             .nth(1)
             .expect("the unix grouping function is declared here");
         let body = &body[..body.find("\n}").expect("the function closes")];
@@ -4940,27 +5175,26 @@ mod tests {
         capture::Spool::open_in(&dir, stream, name).expect("open a scratch spool")
     }
 
-    /// A drain in a known state, built by hand: what the tee had appended, and
-    /// whether its outcome was already sent. The sender comes back with it, so a
-    /// case that wants a pipe that NEVER closes keeps it alive and unsent.
-    ///
-    /// BUILT RATHER THAN RACED (CLOUD-2059). These cases used to spawn a real tee
-    /// and sleep until it reached the state under test — an hour-long `read` for
-    /// a pipe that never closes, and a fixed 200ms for one that had finished — so
-    /// what they asserted depended on a scheduler. The state is the subject, so
-    /// the state is constructed.
-    fn drain_holding(
+    /// A drain whose tee is `task`, holding `seen`, built inside the runtime
+    /// the case drives it on.
+    fn drain_of(
         name: &str,
         stream: capture::LiveStream,
         seen: &[u8],
-    ) -> (Drain, mpsc::Sender<std::io::Result<()>>) {
-        let (outcome, tx) = crate::stream::Pumping::held();
-        let drain = Drain {
-            outcome,
+        task: compio::runtime::JoinHandle<std::io::Result<()>>,
+    ) -> Drain {
+        Drain {
+            task,
             seen: crate::stream::Shared::new(seen.to_vec()),
             spool: crate::stream::Shared::new(scratch_spool(name, stream)),
-        };
-        (drain, tx)
+        }
+    }
+
+    /// `body` on a completion runtime of its own, as a drain runs.
+    fn on_runtime<T>(body: impl std::future::Future<Output = T>) -> T {
+        batten_fsio::stream::runtime()
+            .expect("a runtime")
+            .block_on(body)
     }
 
     #[test]
@@ -4970,12 +5204,15 @@ mod tests {
         // moment the child is reaped. Modelled as a tee that spoke one chunk and
         // never reported — its sender held and unsent — so the case cannot pass at
         // all without the deadline: a bare wait on this shape does not return.
-        let (drain, open) = drain_holding("never-ends", capture::LiveStream::STDOUT, b"partial");
         let mut report = Vec::new();
-        let (bytes, _spool) = drain
-            .collect_within(Duration::ZERO, Stream::Stdout, &mut report)
-            .expect("a drain that timed out is not a failed command");
-        drop(open);
+        let (bytes, _spool) = on_runtime(async {
+            // A PIPE THAT NEVER CLOSES: its tee is a task that never ends.
+            let task = compio::runtime::spawn(std::future::pending());
+            drain_of("never-ends", capture::LiveStream::STDOUT, b"partial", task)
+                .collect_within(Duration::ZERO, Stream::Stdout, &mut report)
+                .await
+        })
+        .expect("a drain that timed out is not a failed command");
         assert_eq!(
             bytes, b"partial",
             "the bytes that did arrive are still stored"
@@ -4996,15 +5233,17 @@ mod tests {
         // The other half, and the one that runs on every ordinary command: no
         // notice on the happy path, or `exec` would be writing on a channel it
         // promises is the child's.
-        let drain = Drain::spawn(
-            &b"hello"[..],
-            std::io::sink(),
-            scratch_spool("clean-eof", capture::LiveStream::STDOUT),
-        );
         let mut report = Vec::new();
-        let (bytes, _spool) = drain
+        let (bytes, _spool) = on_runtime(async {
+            Drain::spawn(
+                &b"hello"[..],
+                std::io::sink(),
+                scratch_spool("clean-eof", capture::LiveStream::STDOUT),
+            )
             .collect_within(PIPE_DRAIN_TIMEOUT, Stream::Stdout, &mut report)
-            .expect("clean EOF");
+            .await
+        })
+        .expect("clean EOF");
         assert_eq!(bytes, b"hello");
         assert!(report.is_empty(), "the happy path emits nothing");
     }
@@ -5037,13 +5276,17 @@ mod tests {
     fn a_finished_stream_emits_no_notice_when_the_budget_is_gone() {
         // A tee that appended its bytes and then reported EOF — the state this
         // case is about, built rather than waited for.
-        let (drain, tee) = drain_holding("zero-budget", capture::LiveStream::STDERR, b"hello");
-        tee.send(Ok(())).expect("the drain is still listening");
-
         let mut report = Vec::new();
-        let (bytes, _spool) = drain
-            .collect_within(Duration::ZERO, Stream::Stderr, &mut report)
-            .expect("a finished stream is not a failed command");
+        let (bytes, _spool) = on_runtime(async {
+            let task = compio::runtime::spawn(async { Ok(()) });
+            // RUN TO ITS END before the drain is asked: a task spawned after
+            // it is run after it, so awaiting that one has run this one.
+            let _ = compio::runtime::spawn(async {}).await;
+            drain_of("zero-budget", capture::LiveStream::STDERR, b"hello", task)
+                .collect_within(Duration::ZERO, Stream::Stderr, &mut report)
+                .await
+        })
+        .expect("a finished stream is not a failed command");
         assert_eq!(bytes, b"hello", "the bytes are taken regardless");
         assert!(
             report.is_empty(),
@@ -5676,7 +5919,7 @@ mod tests {
             &[&command[..]],
             &managed,
             &unmarked(),
-            next_run(),
+            (next_run(), None),
             super::Decided {
                 group: GroupDecision::OWNED,
                 drain,
@@ -5844,6 +6087,10 @@ mod tests {
     /// Fails by: a published group not reaching the waiter, or a later
     /// abandonment overwriting it (`settle` changing a settled slot).
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the subject is the forwarder's cross-thread handoff: a waiter on another thread"
+    )]
     fn an_adoption_publishes_its_group_once() {
         let adoption = std::sync::Arc::new(super::Adoption::default());
         let waiter = {
@@ -5860,6 +6107,10 @@ mod tests {
     /// for one — the guard's drop is the event that wakes it, where a grace
     /// clock used to be (CLOUD-2789).
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the subject is the forwarder's cross-thread handoff: a waiter on another thread"
+    )]
     fn a_forwarder_that_ends_unadopted_wakes_its_waiter() {
         let adoption = std::sync::Arc::new(super::Adoption::default());
         let guard = super::AdoptionGuard(std::sync::Arc::clone(&adoption));
@@ -6081,6 +6332,10 @@ mod tests {
     /// Fails by: a command Batten was signalled over reporting anything but
     /// `128 + the signal Batten was sent`.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the subject is a signal arriving while the run is in flight, raised from a second thread"
+    )]
     fn a_signalled_run_reports_128_plus_the_signal_batten_was_sent() {
         if !cfg!(unix) {
             return;

@@ -234,8 +234,7 @@ fn record_raw(dir: &Path, family: &str, lines: &str) {
 fn done_repo(name: &str) -> PathBuf {
     let dir = fixture(&format!("done-{name}"), false);
     git_in(&dir, &["checkout", "-q", "-b", "work"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "chore: init"]);
+    crate::common::commit_all(&dir, "chore: init");
     git_in(&dir, &["branch", "main"]);
     git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
     git_in(&dir, &["tag", "v0.0.1", "main"]);
@@ -426,8 +425,7 @@ fn set(issues: &[String]) -> String {
 fn done_pr(name: &str, stdin: &str) -> (Option<i32>, String) {
     let dir = fixture(&format!("done-pr-{name}"), false);
     git_in(&dir, &["checkout", "-q", "-b", "work"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "chore: init"]);
+    crate::common::commit_all(&dir, "chore: init");
     gate(&dir, "done-pr", &[], stdin)
 }
 
@@ -651,8 +649,7 @@ fn row(id: &str, cancel: Option<&str>, complete: Option<&str>, dup: Option<&str>
 fn duplicate_repo(name: &str) -> PathBuf {
     let dir = fixture(&format!("duplicate-close-{name}"), false);
     git_in(&dir, &["checkout", "-q", "-b", "work"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "chore: init"]);
+    crate::common::commit_all(&dir, "chore: init");
     dir
 }
 
@@ -789,8 +786,7 @@ fn the_report_carries_no_body_and_is_byte_stable() {
 fn deferral_repo(name: &str) -> PathBuf {
     let dir = fixture(&format!("deferral-{name}"), true);
     git_in(&dir, &["checkout", "-q", "-b", "work"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "chore: init"]);
+    crate::common::commit_all(&dir, "chore: init");
     dir
 }
 
@@ -909,8 +905,7 @@ fn a_deferral_record_without_its_census_is_torn() {
 fn closing_repo(name: &str, served: &[&str]) -> PathBuf {
     let dir = fixture(&format!("closing-key-{name}"), true);
     git_in(&dir, &["checkout", "-q", "-b", "main"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "chore: init"]);
+    crate::common::commit_all(&dir, "chore: init");
     git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
     git_in(&dir, &["checkout", "-q", "-b", "work"]);
     for trailer in served {

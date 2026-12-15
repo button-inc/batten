@@ -72,7 +72,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::io::Write;
 use std::process::Stdio;
@@ -104,7 +103,7 @@ fn green(reading: &str, args: &[&str]) -> (i32, String, String) {
         .expect("stdin is piped")
         .write_all(reading.as_bytes())
         .expect("the reading reaches the child");
-    let output = child.streamed_wait().expect("the child answers");
+    let output = crate::common::finished(child).expect("the child answers");
     (
         output.status.code().expect("the child exited normally"),
         String::from_utf8_lossy(&output.stdout).into_owned(),

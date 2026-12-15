@@ -42,8 +42,7 @@ fn repo(name: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
     for (path, body) in files {
         write(&dir, path, body);
     }
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 

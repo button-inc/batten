@@ -120,7 +120,6 @@
 
 use crate::common;
 use batten::capture::Streamed as _;
-use batten::capture::StreamedChild as _;
 use batten::hook::EventExt as _;
 use batten::hook::HarnessExt as _;
 
@@ -241,7 +240,7 @@ impl Bench {
             .expect("stdin is piped")
             .write_all(payload.as_bytes())
             .expect("write stdin");
-        let outcome = child.streamed_wait().expect("wait for batten");
+        let outcome = crate::common::finished(child).expect("wait for batten");
         Door {
             out: stdout(&outcome),
             err: stderr(&outcome),

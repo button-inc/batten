@@ -59,8 +59,7 @@ fn speculating(name: &str) -> (PathBuf, String, String) {
         .trim()
         .to_owned();
     std::fs::write(dir.join("borrowed.txt"), "another session\n").expect("write");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "borrowed"]);
+    crate::common::commit_all(&dir, "borrowed");
     let borrowed = common::git_in(&dir, &["rev-parse", "HEAD"])
         .trim()
         .to_owned();
@@ -121,12 +120,13 @@ fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -
 #[test]
 #[ignore = "the child the cases below spawn; it arms over the repository they name"]
 fn armed_child() {
-    let dir = std::env::var(CHILD).expect("spawned by a case below, which names the repository");
-    let undo = std::env::var(UNDO).expect("the head to unwind to");
+    let dir = batten_base::lap_env::host::var(CHILD)
+        .expect("spawned by a case below, which names the repository");
+    let undo = batten_base::lap_env::host::var(UNDO).expect("the head to unwind to");
     let dir = Path::new(&dir);
     let bet_head = batten::git::head_commit(dir).expect("the bet's head");
     speculation::arm(dir, "work", &undo, &bet_head);
-    if std::env::var_os(SETTLED).is_some() {
+    if batten_base::lap_env::host::var(SETTLED).is_some() {
         speculation::disarm();
     }
     // The parent's pipe, unbuffered by libtest under `--nocapture`.

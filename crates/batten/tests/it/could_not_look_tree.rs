@@ -13,7 +13,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, scratch, write};
+use common::{init_repo, run, scratch, write};
 
 /// The module: when the declared document's `s` is `fault` it reaches a call
 /// this evaluator cannot make (`base64.decode`, outside its builtin set), and
@@ -66,8 +66,7 @@ severity = "deny"
 "#,
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 

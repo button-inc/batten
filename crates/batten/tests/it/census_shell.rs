@@ -226,8 +226,7 @@ fn tricky_head(dir: &Path) {
         "#!/usr/bin/env python3\nprint(1)\n",
     );
     common::write(dir, "install.sh", "#!/bin/sh\necho install\n");
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "the change"]);
+    crate::common::commit_all(dir, "the change");
 }
 
 /// The ban's refusals as `(path, line)` pointers, read off `-J`.

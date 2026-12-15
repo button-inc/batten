@@ -22,7 +22,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 
@@ -210,7 +209,7 @@ fn hook(dir: &Path, home: &Path, event: &str, command: &str) -> std::process::Ou
         sink.write_all(envelope(event, command).as_bytes())
             .expect("write the envelope");
     }
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// Mint the receipt the way a session does, then return the fixture.

@@ -96,6 +96,12 @@ disallowed-types = [
 # is no such bound and the lint is the whole of it. `tests/sleep_ban.rs` asserts
 # the asymmetry in both directions.
 disallowed-methods = [
+  # ONE READ OF THE HOST (CLOUD-2904, CLOUD-3135): a variable is read through
+  # `lap_env::host::var`, which answers a scope an in-process caller stated
+  # before the process environment. A direct read skipped the scope, so a lap
+  # run in process read the real host and ran every unit.
+  { path = "std::env::var", reason = "read through `batten_base::lap_env::host::var`, which answers a stated scope first" },
+  { path = "std::env::var_os", reason = "read through `batten_base::lap_env::host::var`, which answers a stated scope first" },
   # ONE RULE INTERFACE (CLOUD-2633): a line the agent reads comes off a declared
   # verdict, through `Advice::finding`. `Advice::rendered` takes text its caller
   # already rendered, and a call site that formats its own prose there skips the
@@ -117,8 +123,8 @@ disallowed-methods = [
   # chunk with backpressure through `crate::stream`, never read to the end
   # behind `std`'s private loop. Migrated by the `stream-capture` recipe
   # (`crates/batten-codemods`), which left no call site.
-  { path = "std::process::Command::output", reason = "every child stream goes through `batten::stream` (#1276): call `Streamed::streamed_output`, or pump the pipes yourself with `stream::spawn_pump`" },
-  { path = "std::process::Child::wait_with_output", reason = "every child stream goes through `batten::stream` (#1276): call `StreamedChild::streamed_wait`" },
+  { path = "std::process::Command::output", reason = "every child stream goes through `batten::stream` (#1276): call `Streamed::streamed_output`, which drives it on a completion runtime (`capture::drained_within`)" },
+  { path = "std::process::Child::wait_with_output", reason = "every child stream goes through `capture::drained_within` (CLOUD-2692): its pipes are tasks of one completion runtime, never a thread each" },
   { path = "std::io::copy", reason = "the one copy loop is `batten::stream::pump` (#1276): it flushes each chunk to every sink before the next read, which `io::copy` does not" },
   { path = "std::thread::sleep", reason = "a delay is an inventory row (CLOUD-1177): a poll bounded by a real terminal state is legitimate, a timer standing in for an exit condition is not. Annotate the site with #[expect(clippy::disallowed_methods, reason = \"...\")] naming the bound the delay comes from, in backticks" },
   { path = "tokio::time::sleep", reason = "the async half of the same inventory (CLOUD-1177); it RESOLVES today, because the workspace tokio entry enables `time`" },
@@ -180,6 +186,18 @@ disallowed-methods = [
   { path = "std::sync::Condvar::wait_timeout", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): wait for the signal with `wait`" },
   { path = "std::sync::Condvar::wait_timeout_while", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): wait for the condition with `wait_while`" },
   { path = "std::sync::Condvar::wait_timeout_ms", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): wait for the signal with `wait`" },
+  # NO THREAD OUTSIDE ITS OWNER (CLOUD-2692, CLOUD-3135): a wait on a child, a
+  # pipe, a file or a clock is a task of the call's runtime
+  # (`batten_fsio::stream::runtime`, bounded by `pr_watch::clock::within`).
+  # Threads exist only in two owners, each site carrying an `#[expect]`:
+  # `batten_fsio::stream` (`fan_out`/`fan_out_arriving` for compute, `off_clock`
+  # for work no caller waits on) and `exec` (`lifeline`, `Coalesced`, the signal
+  # listeners). Any other `#[expect]` names the conversion it owes, and the list
+  # only shrinks.
+  { path = "std::thread::spawn", reason = "a wait is a task of the call's runtime (CLOUD-2692); compute is `batten_fsio::stream::fan_out`, unwaited work `stream::off_clock`, a process-lifetime watch `exec::lifeline` (CLOUD-3135)" },
+  { path = "std::thread::scope", reason = "concurrency over IO is tasks on one runtime; compute is `batten_fsio::stream::fan_out` (CLOUD-3135)" },
+  { path = "std::thread::Builder::spawn", reason = "a named thread is still a thread: see `std::thread::spawn` (CLOUD-3135)" },
+  { path = "std::thread::Builder::spawn_scoped", reason = "a named thread is still a thread: see `std::thread::scope` (CLOUD-3135)" },
   { path = "std::thread::park_timeout", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): `park` until the thread that owns the event unparks you" },
   { path = "std::thread::park_timeout_ms", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): `park` until the thread that owns the event unparks you" },
   { path = "std::thread::sleep_ms", reason = "the deprecated spelling of `std::thread::sleep` (CLOUD-1177)" },

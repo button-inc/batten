@@ -38,7 +38,6 @@
 pub(crate) mod state_host;
 
 use batten::capture::Streamed as _;
-use batten::capture::StreamedChild as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -100,7 +99,8 @@ pub(crate) fn scratch_parent() -> PathBuf {
     // A RUNTIME OVERRIDE FIRST: cargo bakes `CARGO_TARGET_TMPDIR` into the
     // binary, so a mutation sweep running one case on several workers at once
     // gives each its own root here, or two runs would share a fixture path.
-    std::env::var_os(TEST_TMPDIR)
+    batten_base::lap_env::host::var(TEST_TMPDIR)
+        .map(std::ffi::OsString::from)
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from)
 }
 
@@ -109,8 +109,8 @@ pub(crate) const RUN_LOCK: &str = ".lock";
 
 /// This run's directory name: one per nextest invocation, shared by its cases.
 fn run_name() -> String {
-    match std::env::var("NEXTEST_RUN_ID") {
-        Ok(id) if !id.is_empty() => format!("run-{}", id.chars().take(8).collect::<String>()),
+    match batten_base::lap_env::host::var("NEXTEST_RUN_ID") {
+        Some(id) if !id.is_empty() => format!("run-{}", id.chars().take(8).collect::<String>()),
         _ => format!("run-pid{}", std::process::id()),
     }
 }
@@ -125,6 +125,10 @@ fn run_name() -> String {
 /// it has exited: about one directory per live worker. CRASH-ONLY: no exit hook
 /// is needed, and a killed case's directory goes at the next start, as
 /// [`collect_leaked_state`] does for leaked state.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn run_scratch() -> &'static Path {
     static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
         std::sync::OnceLock::new();
@@ -369,9 +373,14 @@ fn collect_leaked_state() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let Some(home) = std::env::var_os("XDG_DATA_HOME")
+    let Some(home) = batten_base::lap_env::host::var("XDG_DATA_HOME")
+        .map(std::ffi::OsString::from)
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .or_else(|| {
+            batten_base::lap_env::host::var("HOME")
+                .map(std::ffi::OsString::from)
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        })
     else {
         return;
     };
@@ -396,6 +405,10 @@ pub(crate) const SUITE_TMP: &str = "batten-suite";
 
 /// `parent`'s directory for this run, created, held shared for the process's
 /// life, and with every finished sibling run reaped first.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
     {
         let parent = parent.to_path_buf();
@@ -1473,7 +1486,8 @@ fn pin_home(command: &mut Command) {
             [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")]
                 .into_iter()
                 .filter_map(|(name, default)| {
-                    std::env::var_os(name)
+                    batten_base::lap_env::host::var(name)
+                        .map(std::ffi::OsString::from)
                         .map(PathBuf::from)
                         .or_else(|| home.as_ref().map(|home| home.join(default)))
                         .filter(|dir| dir.is_dir())
@@ -1628,8 +1642,7 @@ fn committed_copy(name: &str, crates: bool) -> PathBuf {
             }
             fs::copy(&from, &to).unwrap_or_else(|error| panic!("copy {relative}: {error}"));
         }
-        git_in(&dir, &["add", "-A"]);
-        git_in(&dir, &["commit", "-q", "-m", "the committed tree"]);
+        crate::common::commit_all(&dir, "the committed tree");
         pin_origin_main(&dir);
         dir
     }
@@ -1812,6 +1825,17 @@ impl Batten {
     /// [`batten::stream::Streamed::streamed_output_keeping`], refused first where
     /// it would fall through: the streams this door's own `stdin`/`stdout`/
     /// `stderr` set are kept, as `output` kept them.
+    /// [`batten::capture::Streamed::streamed_output_set`], refused where the
+    /// directory falls through to an enclosing checkout.
+    pub(crate) fn streamed_output_set(
+        &mut self,
+        stdios: batten::capture::Stdios,
+    ) -> std::io::Result<Output> {
+        use batten::capture::Streamed as _;
+        self.refuse_fall_through();
+        self.0.streamed_output_set(stdios)
+    }
+
     pub(crate) fn streamed_output_keeping(
         &mut self,
         keep: batten::capture::Keep,
@@ -1892,7 +1916,7 @@ impl Drop for Batten {
 pub(crate) fn ambient_path() -> std::ffi::OsString {
     static MASKED: std::sync::LazyLock<std::ffi::OsString> = std::sync::LazyLock::new(|| {
         mask_batten(
-            &std::env::var_os("PATH").unwrap_or_default(),
+            &std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default()),
             &target_tmp().join("no-batten-path"),
         )
     });
@@ -1978,11 +2002,18 @@ fn shadow_of(_dir: &Path, shadow: &Path) {
 fn mise_dirs() -> &'static [(&'static str, PathBuf)] {
     static DIRS: std::sync::LazyLock<Vec<(&'static str, PathBuf)>> =
         std::sync::LazyLock::new(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let home = batten_base::lap_env::host::var("HOME")
+                .map(std::ffi::OsString::from)
+                .map(PathBuf::from);
             let resolve = |own: &str, xdg: &str, fallback: &[&str]| {
-                std::env::var_os(own)
+                batten_base::lap_env::host::var(own)
+                    .map(std::ffi::OsString::from)
                     .map(PathBuf::from)
-                    .or_else(|| std::env::var_os(xdg).map(|base| PathBuf::from(base).join("mise")))
+                    .or_else(|| {
+                        batten_base::lap_env::host::var(xdg)
+                            .map(std::ffi::OsString::from)
+                            .map(|base| PathBuf::from(base).join("mise"))
+                    })
                     .or_else(|| {
                         home.as_ref().map(|home| {
                             fallback.iter().fold(home.clone(), |at, part| at.join(part))
@@ -2214,7 +2245,7 @@ fn scrub(command: &mut std::process::Command, dir: &Path) {
         .get_envs()
         .find(|(name, _)| *name == "PATH")
         .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
-        .or_else(|| std::env::var_os("PATH"))
+        .or_else(|| batten_base::lap_env::host::var("PATH").map(std::ffi::OsString::from))
         .unwrap_or_default();
     // The engine under test follows the stubs, ahead of any installed release.
     let engine = Path::new(batten_exe()).parent().map(Path::to_path_buf);
@@ -2252,7 +2283,7 @@ pub(crate) fn produce(dir: &Path, task: &str, stdin: &str) -> Output {
         .take()
         .expect("piped stdin")
         .write_all(stdin.as_bytes());
-    child.streamed_wait().expect("run the producer")
+    finished(child).expect("run the producer")
 }
 
 /// Whether the committed authority declares the OWNER'S protected-path set.
@@ -2325,10 +2356,12 @@ pub(crate) fn traced() -> bool {
                 .find_map(|line| line.strip_prefix("TracerPid:"))
                 .is_some_and(|pid| pid.trim() != "0")
         })
-        && std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .any(|dir| dir.join("strace").is_file());
+        && std::env::split_paths(&std::ffi::OsString::from(
+            batten_base::lap_env::host::var("PATH").unwrap_or_default(),
+        ))
+        .any(|dir| dir.join("strace").is_file());
     assert!(
-        traced || std::env::var_os(TRACED_REQUIRED).is_none(),
+        traced || batten_base::lap_env::host::var(TRACED_REQUIRED).is_none(),
         "`{TRACED_REQUIRED}` is set, so this lane must trace: Linux, `strace` on PATH, \
          and no tracer already attached (run it outside `step run`)"
     );
@@ -2404,8 +2437,8 @@ pub(crate) fn pkl_ca_selection(
 pub(crate) fn pkl_command() -> Command {
     let mut command = Command::new(require_tool("pkl"));
     command.args(pkl_argv(
-        std::env::var_os("BATTEN_CA_BUNDLE"),
-        std::env::var_os("SSL_CERT_FILE"),
+        batten_base::lap_env::host::var("BATTEN_CA_BUNDLE").map(std::ffi::OsString::from),
+        batten_base::lap_env::host::var("SSL_CERT_FILE").map(std::ffi::OsString::from),
     ));
     command
 }
@@ -2952,7 +2985,23 @@ pub(crate) fn stdin_run(command: &mut Command, dir: &Path, args: &[&str], input:
         );
     }
     drop(stdin);
-    child.streamed_wait().expect("wait for batten")
+    finished(child).expect("wait for batten")
+}
+
+/// A fixture's child to its exit: its stdin already written and closed by the
+/// caller, both outputs collected together. TEST-ONLY: the library's children
+/// run on a completion runtime (`batten::capture::drive`); a fixture's runs on
+/// std, which collects both pipes at once without a thread per pipe of ours.
+///
+/// # Errors
+///
+/// The child cannot be waited for.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-only: a fixture's own child, its stdin written before the wait, collected by std"
+)]
+pub(crate) fn finished(child: std::process::Child) -> std::io::Result<Output> {
+    child.wait_with_output()
 }
 
 /// `output.stdout` as a `String`.
@@ -3147,8 +3196,8 @@ pub(crate) fn native_row(gate: &str, severity: &str) -> String {
 /// is removed whole, by a reaper holding that run's lock ([`target_tmp`]),
 /// never by sparing or matching names.
 fn in_lane(name: &str) -> String {
-    match std::env::var("BATTEN_TEST_SCRATCH_LANE") {
-        Ok(lane) if !lane.is_empty() => format!("{name}.lane-{lane}-{}", std::process::id()),
+    match batten_base::lap_env::host::var("BATTEN_TEST_SCRATCH_LANE") {
+        Some(lane) if !lane.is_empty() => format!("{name}.lane-{lane}-{}", std::process::id()),
         _ => name.to_owned(),
     }
 }
@@ -3176,6 +3225,17 @@ pub(crate) fn write(dir: &Path, path: &str, contents: &str) {
 /// Global and system config are blanked so a developer's `commit.gpgsign` or
 /// `core.hooksPath` cannot break a fixture, and identity comes through `-c` so
 /// the fixture's own `.git/config` stays as bare as a fresh clone's.
+/// `git add -A && git commit --allow-empty -m message` in `dir`, IN THIS
+/// PROCESS (CLOUD-2904, the testing trophy): one gix handle writes the tree of
+/// every worktree file and a commit on `HEAD`, where the pair forked two
+/// processes. Deleted files leave the tree, as `add -A` drops them.
+pub(crate) fn commit_all(dir: &Path, message: &str) {
+    // THE ENGINE'S ONE WALK, which honours `.gitignore` as `add -A` does: a
+    // fixture's ignored `target/` never enters the tree.
+    let paths = batten::git::tree_files(dir).expect("walk the worktree");
+    batten::gitwrite::commit_paths(dir, &paths, message).expect("commit the worktree in process");
+}
+
 pub(crate) fn git_in(dir: &Path, args: &[&str]) -> String {
     let output = git_command(dir, args).streamed_output().expect("run git");
     assert!(
@@ -3285,7 +3345,8 @@ pub(crate) fn feature_clone(dir: &Path, origin: &Path, name: &str, shallow: bool
 pub(crate) fn git_exe() -> &'static Path {
     static GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     GIT.get_or_init(|| {
-        std::env::var_os("PATH")
+        batten_base::lap_env::host::var("PATH")
+            .map(std::ffi::OsString::from)
             .iter()
             .flat_map(std::env::split_paths)
             .map(|dir| dir.join("git"))
@@ -3574,7 +3635,8 @@ pub(crate) fn is_template(dir: &Path) -> bool {
 /// fails at the first [`git_in`] regardless.
 fn git_stamp() -> String {
     static STAMP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let Some(path) = std::env::var_os("PATH") else {
+        let Some(path) = batten_base::lap_env::host::var("PATH").map(std::ffi::OsString::from)
+        else {
             return "unresolved".to_owned();
         };
         for dir in std::env::split_paths(&path) {
@@ -3938,11 +4000,7 @@ impl Fixture {
     /// still report, and it has nothing to commit.
     #[must_use]
     pub(crate) fn work_commit(self) -> Self {
-        git_in(&self.dir, &["add", "-A"]);
-        git_in(
-            &self.dir,
-            &["commit", "-q", "--allow-empty", "-m", "the pull request"],
-        );
+        commit_all(&self.dir, "the pull request");
         self
     }
 
@@ -4742,6 +4800,10 @@ const TLS_PORT_TRIES: usize = 8;
 /// Without `-quiet`, because that is what silences it. Once listening, the rest
 /// of stdout is drained on a thread, so a chatty listener never blocks on a
 /// full pipe.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn tls_listening(mut host: TlsWww) -> Result<TlsWww, std::process::ExitStatus> {
     use std::io::{BufRead as _, Read as _};
     let mut said = std::io::BufReader::new(host.child.stdout.take().expect("piped stdout"));
@@ -5040,7 +5102,7 @@ pub(crate) fn policy_module(name: &str) -> String {
 pub(crate) fn named_data_homes() -> Vec<PathBuf> {
     ["XDG_DATA_HOME", "APPDATA"]
         .iter()
-        .filter_map(std::env::var_os)
+        .filter_map(|name| batten_base::lap_env::host::var(name))
         .map(PathBuf::from)
         .collect()
 }
@@ -5055,8 +5117,7 @@ pub(crate) fn named_data_homes() -> Vec<PathBuf> {
 pub(crate) fn batten_exe() -> &'static str {
     static EXE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     EXE.get_or_init(|| {
-        std::env::var("NEXTEST_BIN_EXE_batten")
-            .ok()
+        batten_base::lap_env::host::var("NEXTEST_BIN_EXE_batten")
             .filter(|path| !path.is_empty())
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_batten").to_owned())
     })

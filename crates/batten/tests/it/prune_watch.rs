@@ -10,7 +10,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -1159,7 +1158,7 @@ fn hook(dir: &Path, event: &str, env: &[(&str, &str)]) -> std::process::Output {
         .take()
         .expect("stdin is piped")
         .write_all(payload.as_bytes());
-    child.streamed_wait().expect("wait for batten")
+    crate::common::finished(child).expect("wait for batten")
 }
 
 #[test]
@@ -2246,7 +2245,8 @@ fn a_workspace_wrapper_between_is_run_with_the_compiler() {
     // A BARE NAME, as `RUSTC_WORKSPACE_WRAPPER=sccache` reaches it: no path
     // separator, so only the environment naming it marks it a wrapper.
     std::fs::remove_file(bin.join("wrapped")).unwrap();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited)))
             .expect("a PATH entry carries no separator");

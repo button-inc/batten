@@ -458,8 +458,7 @@ fn admit_doc(dir: &Path, reason: &str) {
 }
 
 fn commit_all(dir: &Path, message: &str) {
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", message]);
+    crate::common::commit_all(dir, message);
 }
 
 /// AN OWNER'S ADMIT SURVIVES A REBASE THAT CARRIES ANOTHER ROW (12 Dec): issued,

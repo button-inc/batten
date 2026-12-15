@@ -13,7 +13,6 @@
 
 use crate::common;
 use batten::capture::Streamed as _;
-use batten::capture::StreamedChild as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,7 +52,7 @@ pub(crate) fn door(repo: &Path, event: &str, extra: &serde_json::Value) -> (Stri
         .expect("stdin is piped")
         .write_all(payload.to_string().as_bytes())
         .expect("write stdin");
-    let outcome = child.streamed_wait().expect("wait for batten");
+    let outcome = crate::common::finished(child).expect("wait for batten");
     assert_eq!(outcome.status.code(), Some(0), "{}", stderr(&outcome));
     (stdout(&outcome), stderr(&outcome))
 }
@@ -278,7 +277,7 @@ fn a_session_start_spawns_nothing_and_names_the_dispatch() {
     // ANTI-VACUITY: the probe sees the task once it holds the gate.
     assert!(setup_process_in(&repo), "the probe sees a running task");
     write_gate(held, "released\n");
-    let ended = child.streamed_wait().expect("the task ends");
+    let ended = crate::common::finished(child).expect("the task ends");
     assert_eq!(ended.status.code(), Some(0), "advice is not failure");
     assert_eq!(setup_phase(&repo).as_deref(), Some("ok"));
 }
@@ -326,7 +325,7 @@ fn a_blocking_handler_holds_nothing_and_is_said_once() {
     );
 
     write_gate(held, "released\n");
-    let ended = child.streamed_wait().expect("the task ends");
+    let ended = crate::common::finished(child).expect("the task ends");
     // ADVICE IS NOT FAILURE (review of 076a19082): the handler exits `0` and
     // speaks, so the task ends `ok` and its words are said once, below.
     assert_eq!(ended.status.code(), Some(0), "advice is not failure");

@@ -31,7 +31,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stdout};
+use common::{Fixture, run, stdout};
 
 fn table_repo(name: &str, doc: &str) -> PathBuf {
     let dir = Fixture::new(name)
@@ -62,8 +62,7 @@ fn table_repo(name: &str, doc: &str) -> PathBuf {
         "policy/license-table.rego",
         &std::fs::read_to_string(common::at_root("policy/license-table.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 

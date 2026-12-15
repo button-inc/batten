@@ -1535,6 +1535,10 @@ mod tests {
             .expect("a unit-store fixture step")
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fixture child's own process environment, set by its parent's spawn; facts sits below the host scope"
+    )]
     fn child_path() -> Option<std::path::PathBuf> {
         std::env::var_os(CHILD).map(Into::into)
     }

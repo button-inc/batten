@@ -449,7 +449,7 @@ fn sound(name: &str) -> PathBuf {
         &root,
         "crates/batten/src/lib.rs",
         "let fanin = land::FanIn::from_workflow_path(\n\
-        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default(),\n\
+        \x20   batten_base::lap_env::host::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default(),\n\
          );\n\
          let report = land::abandon(&repo, &sha, &fanin);\n",
     );
@@ -1528,7 +1528,7 @@ fn a_lander_that_never_abandons_is_refused() {
         &root,
         "crates/batten/src/lib.rs",
         "let fanin = land::FanIn::from_workflow_path(\n\
-        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default(),\n\
+        \x20   batten_base::lap_env::host::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default(),\n\
          );\n",
     );
     assert!(
@@ -1560,11 +1560,11 @@ fn a_declaration_read_far_from_the_constructor_does_not_satisfy_the_clause() {
         "crates/batten/src/lib.rs",
         "// the fan-in is declared as CI_FANIN_WORKFLOW in the manifest\n\
          fn unrelated() -> String {\n\
-        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default()\n\
+        \x20   batten_base::lap_env::host::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default()\n\
          }\n\
          \n\
          let fanin = land::FanIn::from_workflow_path(\n\
-        \x20   std::env::var(\"CI_FANIN_CHECK\").unwrap_or_default(),\n\
+        \x20   batten_base::lap_env::host::var(\"CI_FANIN_CHECK\").unwrap_or_default(),\n\
          );\n\
          let report = land::abandon(&repo, &sha, &fanin);\n",
     );
@@ -1585,7 +1585,7 @@ fn the_constructor_and_its_declaration_may_sit_on_one_line() {
     common::write(
         &root,
         "crates/batten/src/lib.rs",
-        "let fanin = land::FanIn::from_workflow_path(std::env::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default());\n\
+        "let fanin = land::FanIn::from_workflow_path(batten_base::lap_env::host::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default());\n\
          let report = land::abandon(&repo, &sha, &fanin);\n",
     );
     assert!(

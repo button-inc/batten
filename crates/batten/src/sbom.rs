@@ -1103,10 +1103,16 @@ fn cargo_entities(
             "could not read cargo metadata, so supplier and originator are unknown for every cargo component",
         );
     };
-    let home = std::env::var_os("CARGO_HOME").map_or_else(
-        || std::env::var_os("HOME").map_or_default(|home| PathBuf::from(home).join(".cargo")),
-        PathBuf::from,
-    );
+    let home = batten_base::lap_env::host::var("CARGO_HOME")
+        .map(std::ffi::OsString::from)
+        .map_or_else(
+            || {
+                batten_base::lap_env::host::var("HOME")
+                    .map(std::ffi::OsString::from)
+                    .map_or_default(|home| PathBuf::from(home).join(".cargo"))
+            },
+            PathBuf::from,
+        );
     let mut roots: Vec<PathBuf> = std::fs::read_dir(home.join("registry").join("src"))
         .map_or_default(|entries| {
             entries

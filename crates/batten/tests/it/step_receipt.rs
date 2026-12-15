@@ -254,14 +254,14 @@ impl Repo {
         common::write(&dir, ".gitignore", "bin/\n");
         common::write(&dir, "batten.toml", TABLE);
         common::init_repo(&dir);
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-qm", "init"]);
+        crate::common::commit_all(&dir, "init");
         Self { dir }
     }
 
     /// `batten <args>` in the fixture, its `bin/` first on `PATH`, the cache on.
     pub(crate) fn batten(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let inherited =
+            std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )
@@ -1331,6 +1331,10 @@ fn stage_seconds(err: &str, step: &str, how: &str) -> Option<f64> {
 /// and the command cannot exit before the EOF that close sends. So the
 /// command's own wall time is at least the span, whatever the host's speed, and
 /// nothing here waits on a duration.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn held_step(repo: &Repo) -> (Output, u64) {
     use batten::capture::Streamed as _;
     // BESIDE the repository, never in it: a read of the tree that opened a
@@ -2350,7 +2354,9 @@ mod killed_run {
             command: &[&str],
             env: &[(String, String)],
         ) -> common::Batten {
-            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            let inherited = std::ffi::OsString::from(
+                batten_base::lap_env::host::var("PATH").unwrap_or_default(),
+            );
             let path = std::env::join_paths(
                 std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
             )

@@ -19,11 +19,7 @@ fn pr(name: &str, base: &str, working: &str) -> PathBuf {
         .base_commit()
         .config(working)
         .build();
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(
-        &dir,
-        &["commit", "-q", "--allow-empty", "-m", "the pull request"],
-    );
+    crate::common::commit_all(&dir, "the pull request");
     dir
 }
 

@@ -106,7 +106,8 @@ fn bench(name: &str, version: &str, bins: &[&str]) -> Bench {
 
 /// Run `batten dist <args>` in the bench with the stubs first on `PATH`.
 fn dist(bench: &Bench, args: &[&str], env: &[(&str, &str)]) -> Output {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let mut paths = vec![bench.stubs.clone()];
     paths.extend(std::env::split_paths(&path));
     let mut command = batten();

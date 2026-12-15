@@ -733,7 +733,8 @@ fn toy(name: &str, body: &str) -> PathBuf {
     reason = "stays, and test-only: the second tier IS a clippy run over a throwaway crate, and there is no way to observe what clippy decides about a delay without running it"
 )]
 fn toy_clippy(dir: &Path) -> (bool, String) {
-    let cargo = std::env::var("CARGO").expect("cargo names itself to the test harness it runs");
+    let cargo = batten_base::lap_env::host::var("CARGO")
+        .expect("cargo names itself to the test harness it runs");
     let out = std::process::Command::new(cargo)
         .args(["clippy", "--quiet"])
         .current_dir(dir)

@@ -44,8 +44,7 @@ impl Env {
             .file("README.md", "base\n")
             .build();
         git_in(&repo, &["init", "-q"]);
-        git_in(&repo, &["add", "-A"]);
-        git_in(&repo, &["commit", "-q", "-m", "base"]);
+        crate::common::commit_all(&repo, "base");
         let artifacts = root.join("artifacts");
         fs::create_dir_all(&artifacts).unwrap();
         Env {

@@ -350,7 +350,10 @@ fn the_tmpdir_reader_tells_a_read_from_a_mention() {
     for read in [
         concat!("env!(\"CARGO_TARGET_", "TMPDIR\")"),
         concat!("std::env::var(\"CARGO_TARGET_", "TMPDIR\")"),
-        concat!("std::env::var_os(\"CARGO_TARGET_", "TMPDIR\")"),
+        concat!(
+            "batten_base::lap_env::host::var(\"CARGO_TARGET_",
+            "TMPDIR\").map(std::ffi::OsString::from)"
+        ),
     ] {
         assert!(reads_the_target_tmpdir(read), "{read}");
     }
@@ -501,7 +504,11 @@ fn a_reaped_wait_holds() {
     if !cfg!(unix) {
         return;
     }
-    let lock = std::path::PathBuf::from(std::env::var_os(REAPED_LOCK).expect("the lock"));
+    let lock = std::path::PathBuf::from(
+        batten_base::lap_env::host::var(REAPED_LOCK)
+            .map(std::ffi::OsString::from)
+            .expect("the lock"),
+    );
     let _installs = crate::common::outside_tmp();
     let held = crate::common::hold_linked(&lock, batten_facts::lock_wait::Mode::Shared, true)
         .expect("the wait ends")
@@ -523,7 +530,7 @@ fn this_process_never_resolves_the_real_data_home() {
     // NO SILENT EXIT (`silent_skip`): a data home the environment names
     // explicitly is the one it chose, and any other must be the run's own.
     assert!(
-        std::env::var_os("NEXTEST_RUN_ID").is_some(),
+        batten_base::lap_env::host::var("NEXTEST_RUN_ID").is_some(),
         "the suite runs under nextest, which gives each test process its own data home"
     );
     let resolved = batten::state::data_dir().expect("a data directory");
@@ -636,6 +643,10 @@ fn a_cases_teardown_touches_only_its_own_scratch() {
 /// armed on whichever thread asked first, which removed `x6b`'s and `x1`'s tls
 /// dir and git `current_dir` mid-case.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn a_helper_threads_end_leaves_the_live_cases_scratch() {
     let made = std::thread::spawn(|| crate::common::scratch("helper-asked-first"))
         .join()

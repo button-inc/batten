@@ -58,13 +58,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use common::{git_in, init_repo, scratch, write};
+use common::{init_repo, scratch, write};
 use serde_json::{Value, json};
 
 /// The repository a case names — deliberately not this one.
@@ -155,8 +154,7 @@ fn consumer(name: &str) -> (PathBuf, PathBuf) {
     let dir = scratch(&format!("sonar-gate-{name}"));
     write(&dir, "batten.toml", &config());
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "enable the preset"]);
+    crate::common::commit_all(&dir, "enable the preset");
     let forge = scratch(&format!("sonar-gate-{name}-forge"));
     (dir, forge)
 }
@@ -662,7 +660,7 @@ fn engine_word(runs: &[Value]) -> String {
         .expect("stdin is piped")
         .write_all(tsv(runs).as_bytes())
         .expect("the reading reaches the child");
-    let output = child.streamed_wait().expect("the child answers");
+    let output = crate::common::finished(child).expect("the child answers");
     let document: Value = serde_json::from_slice(&output.stdout).expect("a JSON verdict");
     document["verdict"]
         .as_str()

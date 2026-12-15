@@ -265,8 +265,7 @@ fn credential(source: &Source, entry: &Node, root: &Path) -> Result<Option<(Stri
         return helped(row, id, key, entry, root).map(Some);
     }
     if let Some(name) = &row.env {
-        let value = std::env::var(name)
-            .ok()
+        let value = batten_base::lap_env::host::var(name)
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
@@ -279,7 +278,8 @@ fn credential(source: &Source, entry: &Node, root: &Path) -> Result<Option<(Stri
     let name = row.file_from.as_ref().ok_or_else(|| {
         anyhow::anyhow!("mcp: source {id} declares a credential naming neither env nor file_from")
     })?;
-    let at = std::env::var_os(name)
+    let at = batten_base::lap_env::host::var(name)
+        .map(std::ffi::OsString::from)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             anyhow::anyhow!(
@@ -325,7 +325,7 @@ fn expand(path: &str) -> Result<Option<String>> {
         match part {
             Part::Literal(text) => out.push_str(text),
             Part::Variable(name) => {
-                match std::env::var(name).ok().filter(|value| !value.is_empty()) {
+                match batten_base::lap_env::host::var(name).filter(|value| !value.is_empty()) {
                     Some(value) => out.push_str(&value),
                     None => return Ok(None),
                 }
@@ -842,7 +842,10 @@ fn resolved_path(
         // counts as unset: an empty variable resolves the row against the
         // process's working directory, which is a different file on every
         // invocation.
-        (None, Some(name)) => match std::env::var_os(name).filter(|value| !value.is_empty()) {
+        (None, Some(name)) => match batten_base::lap_env::host::var(name)
+            .map(std::ffi::OsString::from)
+            .filter(|value| !value.is_empty())
+        {
             Some(dir) => std::path::PathBuf::from(dir),
             None => return Ok(None),
         },
@@ -2240,7 +2243,7 @@ mod tests {
         // and the wrong one sends a reader to look for a file that never existed.
         let name = "BATTEN_TEST_SESSION_ID_DEFINITELY_UNSET";
         assert!(
-            std::env::var_os(name).is_none(),
+            batten_base::lap_env::host::var(name).is_none(),
             "this case needs {name} unset to mean anything"
         );
         assert_eq!(
@@ -2316,7 +2319,7 @@ mod tests {
         // `rules/rust.md` — a test whose precondition was never created
         // asserts its own premise before its conclusion.
         assert!(
-            std::env::var_os(name).is_none(),
+            batten_base::lap_env::host::var(name).is_none(),
             "this case needs {name} unset to mean anything"
         );
         let err = credential(
@@ -2674,7 +2677,7 @@ mod tests {
     /// asserted rather than assumed: the workspace forbids the `unsafe` that
     /// `set_var` requires, so the cases below read a variable that is there.
     fn path_var() -> String {
-        let value = std::env::var("PATH").unwrap_or_default();
+        let value = batten_base::lap_env::host::var("PATH").unwrap_or_default();
         assert!(!value.trim().is_empty(), "these cases need PATH set");
         value
     }

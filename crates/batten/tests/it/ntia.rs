@@ -147,8 +147,7 @@ fn repo(name: &str) -> PathBuf {
     write(&dir, "Cargo.toml", "version = \"9.9.9\"\n");
     write(&dir, ".gitignore", "bin/\n.receipts\n");
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     let stubs = dir.join("bin");
     executable(&stubs, "syft", SYFT);
     executable(&stubs, "cargo", CARGO);
@@ -163,7 +162,8 @@ fn declare(dir: &Path, standards: &str, checker: &str) {
 
 /// A `PATH` with the fixture's stubs first.
 fn stubbed_path(dir: &Path) -> std::ffi::OsString {
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     std::env::join_paths(std::iter::once(dir.join("bin")).chain(std::env::split_paths(&inherited)))
         .expect("a PATH entry carries no separator")
 }

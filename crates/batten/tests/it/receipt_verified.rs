@@ -191,8 +191,7 @@ fn repo_with_worktree(name: &str, main_set: &str, worktree_set: &str) -> std::pa
             "version = 1\nmust_land_on = \"origin/main\"\n\n[receipt]\nverified_by = {worktree_set}\n"
         ),
     );
-    git_in(&linked, &["add", "-A"]);
-    git_in(&linked, &["commit", "-q", "-m", "this branch's own set"]);
+    crate::common::commit_all(&linked, "this branch's own set");
     linked
 }
 
@@ -400,7 +399,8 @@ fn a_checkout_that_cannot_be_judged_is_not_reported_as_an_unverified_head() {
     // created. The lane keeps runs on one machine apart and the pid keeps the
     // processes within a lane apart; both are needed, since a lane is reused.
     // Found in review.
-    let lane = std::env::var("BATTEN_TEST_SCRATCH_LANE").unwrap_or_else(|_| String::from("0"));
+    let lane = batten_base::lap_env::host::var("BATTEN_TEST_SCRATCH_LANE")
+        .unwrap_or_else(|| String::from("0"));
     let dir = crate::common::outside_tmp().join(format!(
         "batten-receipt-verified-not-a-repo-{lane}-{}",
         std::process::id()

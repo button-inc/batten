@@ -21,6 +21,30 @@ These load when you touch Rust; they do not need to be in context otherwise.
   signal handling, stdout framing — and mark that call `// PROCESS-BOUNDARY:
 <reason>`; any other spawn is a defect `binary_spawn_ratchet` counts and
   ratchets down (CLOUD-2904).
+- **Every true external boundary is a seam a case swaps for an in-memory
+  form; a case never pays for the real one unless the boundary IS its subject
+  (CLOUD-3135).** The seams, and what a case uses at each:
+
+  | Boundary             | In a case                                                                                                                                       | Never                                                                                             |
+  | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+  | the engine           | the library in process (`common::run_in`, `land_verify_in`, `wired_in_process`)                                                                 | `common::batten()` for a lap a case does not kill                                                 |
+  | the host environment | a stated scope: `lap_env::host::with_env` / `lap_env::with_env`                                                                                 | `std::env::set_var`, or a spawned engine to carry variables                                       |
+  | git setup            | `common::commit_all` and `gitwrite` in process; a shared repository shape is a `gix-testtools` scripted fixture, built once and copied per case | `git add` + `git commit` per case (1,797 `git` calls measured)                                    |
+  | HTTP / the forge     | `fetch::stand_in` answering each call from memory                                                                                               | a real TLS host (`https_host`) for a call whose transport is not the subject                      |
+  | byte streams         | compio's own in-memory impls: `AsyncRead for &[u8]`, `Cursor<Vec<u8>>`, `compio::io::util::{null, repeat}`                                      | a pipe or a file standing in for bytes                                                            |
+  | a child command      | the `exec` runner seam with a scripted answer per argv                                                                                          | a fixture crate built and run with `cargo` to produce an exit code (117 built per case, measured) |
+  | time                 | an event the case controls                                                                                                                      | `sleep N` in a fixture command                                                                    |
+
+  **The engine side holds the seam, so the case can use it.** A host read goes
+  through `lap_env::host::var` (clippy bans `std::env::var`/`var_os`): a
+  direct read skips the scope, so an in-process lap read the real host —
+  measured, `MUTANT_PHASE` read straight from the process left an in-process
+  seed with no reach phase. A child's environment takes the stated scope
+  (`exec::spawn_child`, `capture::on_runtime`), so what a case states reaches
+  what the engine spawns. A slow case is a missing seam, never a load
+  problem: 2.5–9.5 s per conformance case alone, with its suites running in
+  0.08–0.5 s, was cold builds, git setup and spawned laps.
+
 - **A platform split inside a case is `cfg!`, never `#[cfg]` over it**, and
   `cfg-gated-test` is the gate rather than this bullet. An attribute deletes the
   case on every other target, so `cross-check` type-checks only the arm the local
@@ -102,6 +126,21 @@ Two principles govern the engine:
   tokio's file IO is a blocking pool; the network is tokio. Each runtime is
   current-thread and scoped to its own call, so the two divide the work and
   never compete.
+- **A thread has two owners and no other home (CLOUD-3135), and clippy bans
+  every spelling** (`thread::spawn`, `thread::scope`, `Builder::spawn`,
+  `Builder::spawn_scoped`). A wait — on a child, a pipe, a file, a pidfd, a
+  clock — is a task on `batten_fsio::stream::runtime()`, bounded by
+  `pr_watch::clock::within`, and a watcher of a child is a future `capture::drive`
+  polls beside it (`Watching`). Compute is `batten_fsio::stream::fan_out` /
+  `fan_out_arriving`; work no caller waits on is `stream::off_clock`, the
+  runtime's own blocking pool. A process-lifetime watch (a parent, an owner, a
+  starter) is `exec::lifeline`, one listener over every pidfd; a background
+  pass beside a synchronous caller is `exec::Coalesced`. Only those sites carry
+  an `#[expect]` naming their owner; any other names the conversion it owes.
+  A case whose SUBJECT is threads — racing creators of one file, a second
+  thread waiting on a held lock — keeps them, with the `#[expect]` on its
+  function saying so; a case that spawns a thread to get something else done
+  has missed its seam.
 
 The table below records CLOUD-747's older verdicts: "threads stay, async confined
 to the network row" because "nothing measured asks otherwise". **Those verdicts

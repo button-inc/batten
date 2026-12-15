@@ -4,7 +4,6 @@
 //! stopped with no wake and no refusal. This drives the real hook.
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
@@ -65,7 +64,7 @@ fn hook(dir: &Path, payload: &serde_json::Value) -> Output {
         .expect("piped stdin")
         .write_all(payload.to_string().as_bytes())
         .expect("write stdin");
-    child.streamed_wait().expect("run batten")
+    crate::common::finished(child).expect("run batten")
 }
 
 #[test]

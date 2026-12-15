@@ -200,8 +200,7 @@ fn fixture(name: &str, config: &str) -> PathBuf {
     // does not depend on whatever this machine configured.
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
 
     write(&dir, "second.txt", "second\n");
     git_in(&dir, &["add", "-A"]);

@@ -1222,7 +1222,7 @@ pub fn held_census(
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
 ) -> Result<(HeldCases, Census)> {
-    let dump = std::env::var_os(CENSUS_DUMP);
+    let dump = batten_base::lap_env::host::var(CENSUS_DUMP).map(std::ffi::OsString::from);
     // THE COMPILER IS ASKED ONLY WHERE A RECORD IS SEALED: an empty store
     // decides nothing a build could key.
     let judged = held_census_with(root, resources, env, || {
@@ -2459,56 +2459,40 @@ fn pending_from_lines(state: &Path, text: &str) -> usize {
 
 /// A pass line was seen since the promoter last read the pending passes.
 static PASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The one promoter thread, while it runs.
-static PROMOTER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
-    std::sync::Mutex::new(None);
+/// The one promoter, while it runs.
+static PROMOTER: crate::exec::Coalesced = crate::exec::Coalesced::new("batten-promote");
 
 /// A case passed: run [`promote_passed`] over the checkout this process runs
 /// in, once per pass of the promoter however many lines arrive during it.
 pub fn wake_promoter() {
     PASSED.store(true, std::sync::atomic::Ordering::SeqCst);
-    let Ok(mut worker) = PROMOTER.lock() else {
-        return;
-    };
-    if worker
-        .as_ref()
-        .is_some_and(|running| !running.is_finished())
-    {
-        return;
-    }
-    if let Some(done) = worker.take() {
-        let _ = done.join();
-    }
-    *worker = std::thread::Builder::new()
-        .name("batten-promote".to_owned())
-        .spawn(|| {
-            while PASSED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                if let Ok(tree) = crate::git::WorktreeRoot::at(Path::new(".")) {
-                    // EACH PASS LEAVES AS ITS CASE PASSED (conformance F6): a
-                    // lap killed mid-suite must leave its passes in the shared
-                    // store, so a fresh container runs only what was open.
-                    // Inside a lap only the graph exported (6d8a4c8), at a node's
-                    // end, which a killed long node never reaches. This driver
-                    // arms one drainer for the step; its wakes coalesce, so the
-                    // pushes follow the push round trip, never one per case.
-                    if promote_passed(&tree).is_ok_and(|promoted| promoted > 0)
-                        && in_this_lap()
-                        && let Some(calls) = LAP_CALLS.get()
-                    {
-                        (calls.export_soon)(tree.path());
-                    }
-                }
+    PROMOTER.wake(promote_while_passing);
+}
+
+/// The promoter's run: [`promote_passed`] until no pass arrived during one.
+fn promote_while_passing() {
+    while PASSED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if let Ok(tree) = crate::git::WorktreeRoot::at(Path::new(".")) {
+            // EACH PASS LEAVES AS ITS CASE PASSED (conformance F6): a
+            // lap killed mid-suite must leave its passes in the shared
+            // store, so a fresh container runs only what was open.
+            // Inside a lap only the graph exported (6d8a4c8), at a node's
+            // end, which a killed long node never reaches. This driver
+            // arms one drainer for the step; its wakes coalesce, so the
+            // pushes follow the push round trip, never one per case.
+            if promote_passed(&tree).is_ok_and(|promoted| promoted > 0)
+                && in_this_lap()
+                && let Some(calls) = LAP_CALLS.get()
+            {
+                (calls.export_soon)(tree.path());
             }
-        })
-        .ok();
+        }
+    }
 }
 
 /// Wait for the promoter's last pass, so the run's own end reads what it left.
 pub fn join_promoter() {
-    let worker = PROMOTER.lock().ok().and_then(|mut worker| worker.take());
-    if let Some(worker) = worker {
-        let _ = worker.join();
-    }
+    PROMOTER.join();
 }
 
 /// [`promote`]'s move, `stood` saying whether the run's tree still stands.
@@ -2577,9 +2561,7 @@ pub enum Seeded {
 /// `git_dir`: [`seeds_inline`] over `BATTEN_LAND_LAP` and that holder.
 pub(crate) fn lap_stage_here(git_dir: &Path) -> bool {
     seeds_inline(
-        std::env::var(batten_facts::unit_store::LAP_PID_ENV)
-            .ok()
-            .as_deref(),
+        batten_base::lap_env::host::var(batten_facts::unit_store::LAP_PID_ENV).as_deref(),
         batten_base::task::singleton_holder(git_dir, LAND_TASK).as_deref(),
     )
 }
@@ -2605,7 +2587,9 @@ fn seeds_inline(lap: Option<&str>, holder: Option<&str>) -> bool {
 /// and a seed that fails leaves the selection as it was, which re-runs.
 #[must_use]
 pub fn seed(root: &Path) -> Seeded {
-    seed_with(root, |name| std::env::var_os(name))
+    seed_with(root, |name| {
+        batten_base::lap_env::host::var(name).map(std::ffi::OsString::from)
+    })
 }
 
 /// [`seed`], its environment read through `var`: what a case passes as data
@@ -2755,7 +2739,11 @@ pub fn lap_ended(root: &Path) -> Option<Seeded> {
         .ok()?
         .join("test-run");
     std::fs::remove_file(state.join(SEED_PENDING)).ok()?;
-    if ci_named(std::env::var_os("CI").as_deref()) {
+    if ci_named(
+        batten_base::lap_env::host::var("CI")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
+    ) {
         return Some(Seeded::NotOnCi);
     }
     Some(request_seed(root))
@@ -2966,7 +2954,7 @@ fn owned_report(root: &Path) -> String {
 
 /// The nextest profile a journaled run uses: `NEXTEST_PROFILE`, or `default`.
 fn journal_profile() -> String {
-    profile_or_default(std::env::var("NEXTEST_PROFILE").ok())
+    profile_or_default(batten_base::lap_env::host::var("NEXTEST_PROFILE"))
 }
 
 /// `named`, or `default` where it is unset or empty: [`journal_profile`]'s
@@ -3005,7 +2993,13 @@ pub(crate) fn report_path(root: &Path) -> Option<PathBuf> {
         .and_then(|store| store.get("dir"))
         .and_then(toml_edit::Item::as_str)
         .map_or_else(
-            || default_store(root, std::env::var_os("CARGO_TARGET_DIR")),
+            || {
+                default_store(
+                    root,
+                    batten_base::lap_env::host::var("CARGO_TARGET_DIR")
+                        .map(std::ffi::OsString::from),
+                )
+            },
             |dir| root.join(dir),
         );
     // THE JOURNAL'S OWN REPORT is absolute ([`owned_report`]); a join keeps
@@ -4012,7 +4006,7 @@ fn spawn_case(program: &str, rest: &[String]) -> Result<(u8, bool)> {
         ),
         case_plan(super::inherited()),
         super::runner_bound(),
-        super::Said::Streamed,
+        (super::Said::Streamed, None),
     )?;
     Ok(match ran.outcome {
         super::Outcome::Passed => (0, true),
@@ -4657,7 +4651,7 @@ mod tests {
     /// under another profile (the `mutants` one) can tell the two apart.
     #[test]
     fn the_journal_profile_is_the_running_profile() {
-        let running = std::env::var("NEXTEST_PROFILE").unwrap_or_default();
+        let running = batten_base::lap_env::host::var("NEXTEST_PROFILE").unwrap_or_default();
         let want = if running.is_empty() {
             "default"
         } else {

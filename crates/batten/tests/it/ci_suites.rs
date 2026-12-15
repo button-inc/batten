@@ -72,8 +72,7 @@ fn repo(name: &str) -> PathBuf {
         )
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["branch", "base"]);
     dir
 }
@@ -84,8 +83,7 @@ fn change(dir: &Path, path: &str, body: &str) {
         std::fs::create_dir_all(parent).unwrap();
     }
     std::fs::write(dir.join(path), body).unwrap();
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "work"]);
+    crate::common::commit_all(dir, "work");
 }
 
 /// Run the verb and hand back `(code, stdout, stderr)`.

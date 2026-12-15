@@ -237,37 +237,36 @@ impl Sampler<'_> {
         let (repo, config, kept) = (self.repo.clone(), self.config.clone(), self.kept.clone());
         let (copies, halt) = (self.copies.clone(), Arc::clone(&self.halt));
         let (answer, answered) = std::sync::mpsc::channel();
-        // ITS OWN THREAD, ANSWERING OVER A CHANNEL (CLOUD-2789): the watcher
+        // ON THE RUNTIME'S BLOCKING POOL, ANSWERING OVER A CHANNEL (CLOUD-2789,
+        // CLOUD-3135): the watcher
         // reads the answer on a wake ([`Sampler::reap`]) or once the run ends
         // ([`Sampler::settle`]), and the pass reads nothing the watcher's
         // thread owns: the volume is read there, when it answers.
-        let spawned = std::thread::Builder::new()
-            .name("disk-collect".to_owned())
-            .spawn(move || {
-                let mut unread = || {
-                    Err(anyhow::anyhow!(
-                        "the volume is read on the watcher's thread"
-                    ))
-                };
-                // THE WATCHER WAITS ITS TURN ON A HELD TREE. It is the one
-                // collector with no deadline, on a thread of its own; skipping a
-                // held tree did not work. Measured on #1276: 292 passes during
-                // one `land` lap each logged `disk-held ./target` and freed
-                // nothing while 6.9GB of stale scratch sat in that tree, and the
-                // lap died at `No space left on device`. It waits on its stop
-                // flag, never on the lock itself (CLOUD-2789).
-                let done = crate::collect::collect_toward_max_in(
-                    &repo,
-                    &config,
-                    &kept,
-                    free,
-                    &mut unread,
-                    (None, true, Some(halt.as_ref())),
-                    &copies,
-                );
-                let _ = answer.send(done);
-            });
-        if spawned.is_ok() {
+        let spawned = batten_fsio::stream::off_clock(move || {
+            let mut unread = || {
+                Err(anyhow::anyhow!(
+                    "the volume is read on the watcher's thread"
+                ))
+            };
+            // THE WATCHER WAITS ITS TURN ON A HELD TREE. It is the one
+            // collector with no deadline, off the watcher's own loop; skipping a
+            // held tree did not work. Measured on #1276: 292 passes during
+            // one `land` lap each logged `disk-held ./target` and freed
+            // nothing while 6.9GB of stale scratch sat in that tree, and the
+            // lap died at `No space left on device`. It waits on its stop
+            // flag, never on the lock itself (CLOUD-2789).
+            let done = crate::collect::collect_toward_max_in(
+                &repo,
+                &config,
+                &kept,
+                free,
+                &mut unread,
+                (None, true, Some(halt.as_ref())),
+                &copies,
+            );
+            let _ = answer.send(done);
+        });
+        if spawned {
             *self.pending.borrow_mut() = Some(answered);
         }
     }
@@ -593,6 +592,10 @@ pub fn around<T>(watch: Option<DiskWatch<'_>>, body: impl FnOnce() -> T) -> (T, 
 
 /// [`around`] with the watcher's runtime on `driver`, or the platform's choice
 /// for `None`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): the watcher becomes a future beside the watched body once the step chain is async"
+)]
 fn around_on<T>(
     driver: Option<compio::driver::DriverType>,
     watch: Option<DiskWatch<'_>>,

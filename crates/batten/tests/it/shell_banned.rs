@@ -65,7 +65,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stdout};
+use common::{Fixture, run, stdout};
 
 /// The enabling row's id, which is the consumer's to choose.
 const ROW: &str = "shell hygiene on";
@@ -110,8 +110,7 @@ fn repo(name: &str, files: &[(&str, &str)]) -> PathBuf {
 /// Write `text` at `path` and commit it as the branch's change.
 fn change(dir: &Path, path: &str, text: &str) {
     common::write(dir, path, text);
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "the change"]);
+    crate::common::commit_all(dir, "the change");
 }
 
 fn check(dir: &Path) -> Output {

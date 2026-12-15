@@ -35,7 +35,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -69,8 +68,7 @@ fn fixture(name: &str, program: &str) -> std::path::PathBuf {
     .unwrap();
     std::fs::write(dir.join("a.txt"), "x\n").unwrap();
     common::git_in(&dir, &["init", "-q"]);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     dir
 }
 
@@ -102,7 +100,7 @@ fn hook_with(dir: &Path, payload: &str) -> Output {
             .write_all(payload.as_bytes())
             .unwrap();
     }
-    let output = child.streamed_wait().unwrap();
+    let output = crate::common::finished(child).unwrap();
     assert_eq!(
         output.status.code(),
         Some(0),

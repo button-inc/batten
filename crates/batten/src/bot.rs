@@ -310,7 +310,12 @@ pub mod forge {
     /// Anything but a readable answer is an internal error (→ exit `3`): a lane
     /// that cannot read the pull request must not report that it filed nothing.
     fn get(endpoint: &str) -> Result<serde_json::Value> {
-        let answer = crate::rest::get(endpoint, None).ok_or_else(|| {
+        read(endpoint, crate::rest::get(endpoint, None))
+    }
+
+    /// A read's answer as JSON, refused unless the forge answered it.
+    fn read(endpoint: &str, answer: Option<crate::rest::Answer>) -> Result<serde_json::Value> {
+        let answer = answer.ok_or_else(|| {
             anyhow::anyhow!("bot lane: cannot reach the forge for {endpoint} — nothing is written")
         })?;
         if !answer.is_reading() {
@@ -570,10 +575,30 @@ pub mod forge {
     /// When the listing cannot be read.
     pub fn commits(repo: &str, number: &str) -> Result<Vec<(String, String)>> {
         let listing = get(&format!("repos/{repo}/pulls/{number}/commits?per_page=100"))?;
-        Ok(items(&listing)
+        Ok(commits_of(&listing))
+    }
+
+    /// [`commits`] for every pull of `numbers` at once, each read on its own,
+    /// in order: one runtime's requests, never a thread per pull (CLOUD-2692).
+    #[must_use]
+    pub fn commits_many(repo: &str, numbers: &[&str]) -> Vec<Result<Vec<(String, String)>>> {
+        let endpoints: Vec<String> = numbers
+            .iter()
+            .map(|number| format!("repos/{repo}/pulls/{number}/commits?per_page=100"))
+            .collect();
+        crate::rest::get_many(&endpoints)
+            .into_iter()
+            .zip(&endpoints)
+            .map(|(answer, endpoint)| read(endpoint, answer).map(|listing| commits_of(&listing)))
+            .collect()
+    }
+
+    /// Each commit of a pull's listing: its SHA and message.
+    fn commits_of(listing: &serde_json::Value) -> Vec<(String, String)> {
+        items(listing)
             .iter()
             .map(|commit| (text(&commit["sha"]), text(&commit["commit"]["message"])))
-            .collect())
+            .collect()
     }
 
     #[cfg(test)]

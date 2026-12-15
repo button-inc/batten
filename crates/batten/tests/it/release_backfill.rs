@@ -67,8 +67,7 @@ fn sweep(name: &str, tags: &[&str], forge: Forge, dispatches: usize) -> (PathBuf
     let dir = scratch(&format!("release-backfill-{name}"));
     init_repo(&dir);
     write(&dir, "README", "fixture\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "a commit to tag"]);
+    crate::common::commit_all(&dir, "a commit to tag");
     for tag in tags {
         git_in(&dir, &["tag", tag]);
     }

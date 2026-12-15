@@ -34,7 +34,7 @@
 //! about one run of one command; it is not source, and a repo that accumulated
 //! them would have to gitignore its own bookkeeping.
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -2416,7 +2416,7 @@ fn exceeds_counting(texts: &[&str], bound: u64, mut count: impl FnMut(&str) -> u
 }
 
 // THE PROCESS ADAPTER over `crate::stream` (#1276): every capture of a child's
-// streams goes through [`Streamed`] or [`StreamedChild`]. Here, not in `exec`:
+// streams goes through [`Streamed`] or [`drained`]. Here, not in `exec`:
 // `secrets` reached `exec` for it, which pulled `task` along and took `secrets`
 // past the deepest closure `tests/it/module_closure.rs` records, and a new leaf
 // module under `exec` added one to every module spawning through `exec`. This
@@ -2428,7 +2428,7 @@ fn exceeds_counting(texts: &[&str], bound: u64, mut count: impl FnMut(&str) -> u
 /// The same [`std::process::Output`] comes back, so a call site changes only
 /// its method name. What changes underneath: stdin is closed as `output` closes
 /// it, and stdout and stderr are each pumped on their own thread
-/// ([`spawn_pump`](crate::stream::spawn_pump)) into a [`Shared`](crate::stream::Shared) buffer chunk by chunk while the child
+/// ([`drive`]) into a [`Shared`](crate::stream::Shared) buffer chunk by chunk while the child
 /// runs, instead of `std`'s private read-to-end. A caller that also wants the
 /// bytes live, or in a spool, pumps the child's pipes itself into those sinks.
 pub trait Streamed {
@@ -2441,6 +2441,32 @@ pub trait Streamed {
     fn streamed_output(&mut self) -> std::io::Result<std::process::Output> {
         self.streamed_output_keeping(Keep::NONE)
     }
+
+    /// [`Streamed::streamed_output`] with `stdin` as the child's stdin: a file
+    /// or a pipe the caller hands over, since a command's own stdio cannot be
+    /// read back to carry it onto the runtime that drives the child.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output_from(
+        &mut self,
+        stdin: std::process::Stdio,
+    ) -> std::io::Result<std::process::Output> {
+        self.streamed_output_set(Stdios {
+            stdin: Some(stdin),
+            ..Stdios::default()
+        })
+    }
+
+    /// [`Streamed::streamed_output`] with each stream `stdios` names handed to
+    /// the child as given (a file, a pipe of the caller's), and every other one
+    /// at `output`'s default. A stream handed over is not captured.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output_set(&mut self, stdios: Stdios) -> std::io::Result<std::process::Output>;
 
     /// [`Streamed::streamed_output`] for a command whose caller already set
     /// some of its streams: each stream `keep` names is left exactly as set,
@@ -2458,6 +2484,18 @@ pub trait Streamed {
 }
 
 /// Which of a command's streams its caller set before capturing it.
+/// The streams a caller hands a child itself ([`Streamed::streamed_output_set`]):
+/// a stream left `None` takes `output`'s default.
+#[derive(Debug, Default)]
+pub struct Stdios {
+    /// The child's stdin, where the caller hands one.
+    pub stdin: Option<std::process::Stdio>,
+    /// The child's stdout, where the caller hands one; it is then not captured.
+    pub stdout: Option<std::process::Stdio>,
+    /// The child's stderr, where the caller hands one; it is then not captured.
+    pub stderr: Option<std::process::Stdio>,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Keep {
     /// Stdin was set.
@@ -2477,51 +2515,339 @@ impl Keep {
     };
 }
 
-/// [`std::process::Child::wait_with_output`] through [`pump`](crate::stream::pump).
-pub trait StreamedChild {
-    /// Close stdin, pump whichever of stdout and stderr were piped while the
-    /// child runs, wait for it, and return what each said.
-    ///
-    /// # Errors
-    ///
-    /// The child cannot be waited for.
-    fn streamed_wait(self) -> std::io::Result<std::process::Output>;
+/// What a child is fed on stdin by [`drained_within`]: bytes in hand, or a
+/// spooled file copied a chunk at a time, never read whole.
+#[derive(Debug, Clone)]
+pub enum Feed {
+    /// These bytes.
+    Bytes(Vec<u8>),
+    /// The file at this path, streamed.
+    File(std::path::PathBuf),
 }
 
-impl StreamedChild for std::process::Child {
-    fn streamed_wait(mut self) -> std::io::Result<std::process::Output> {
-        // Closed first, as `wait_with_output` does: a child reading stdin to EOF
-        // would otherwise wait on a pipe this end still holds open.
-        drop(self.stdin.take());
-        let drain = |pipe: Option<Box<dyn Read + Send>>| {
-            let buffer = crate::stream::Shared::new(Vec::new());
-            let pumping =
-                pipe.map(|pipe| crate::stream::spawn_pump(pipe, vec![Box::new(buffer.clone())]));
-            (buffer, pumping)
-        };
-        let (out, out_pump) = drain(
-            self.stdout
-                .take()
-                .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-        );
-        let (err, err_pump) = drain(
-            self.stderr
-                .take()
-                .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
-        );
-        let status = self.wait()?;
-        for pumping in [out_pump, err_pump].into_iter().flatten() {
-            if let crate::stream::Pumped::Finished(Err(why)) =
-                pumping.finished(crate::stream::DRAIN_GRACE)
-            {
-                return Err(why);
-            }
-        }
-        Ok(std::process::Output {
+/// A child's output, and whether [`drained_within`]'s bound ended it.
+#[derive(Debug)]
+pub struct Drained {
+    /// Its exit and what it said; a killed child's exit is the kill's.
+    pub output: std::process::Output,
+    /// The bound passed first and the child's group was killed.
+    pub timed_out: bool,
+}
+
+/// [`drained_within`] fed `body`, with no bound: the child's exit and what it
+/// said.
+///
+/// # Errors
+///
+/// As [`drained_within`].
+pub fn drained(
+    runtime: &compio::runtime::Runtime,
+    child: compio::process::Child,
+    body: Option<Vec<u8>>,
+) -> std::io::Result<std::process::Output> {
+    drained_within(
+        runtime,
+        child,
+        body.map(Feed::Bytes),
+        Timing {
+            bound: None,
+            term_grace: None,
+            drain: crate::stream::DRAIN_GRACE,
+            end_group: false,
+        },
+    )
+    .map(|drained| drained.output)
+}
+
+/// A compio child's exit and what it said into buffers: [`drive`] with each
+/// output collected whole.
+///
+/// # Errors
+///
+/// As [`drive`].
+pub fn drained_within(
+    runtime: &compio::runtime::Runtime,
+    child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+) -> std::io::Result<Drained> {
+    let out = crate::stream::Shared::new(Vec::new());
+    let err = crate::stream::Shared::new(Vec::new());
+    let (status, timed_out) = drive(
+        runtime,
+        child,
+        feed,
+        timing,
+        (
+            (vec![Box::new(out.clone())], vec![Box::new(err.clone())]),
+            None,
+        ),
+    )?;
+    Ok(Drained {
+        output: std::process::Output {
             status,
             stdout: out.bytes(),
             stderr: err.bytes(),
-        })
+        },
+        timed_out,
+    })
+}
+
+/// A completion runtime for one child, and the child spawned in it by `spawn`:
+/// a child's pipes attach to the runtime current at its spawn, so the runtime
+/// that drives it ([`drive`]) must be the one it was spawned in.
+///
+/// # Errors
+///
+/// No runtime can be built, or `spawn`'s.
+pub fn spawned<C>(
+    spawn: impl FnOnce() -> std::io::Result<C>,
+) -> std::io::Result<(compio::runtime::Runtime, C)> {
+    let runtime = batten_fsio::stream::runtime()?;
+    let child = runtime.enter(spawn)?;
+    Ok((runtime, child))
+}
+
+/// `command` as a child a completion runtime drives ([`drive`]): its program,
+/// arguments, environment and directory as it holds them. Its stdio and group
+/// are the caller's to set on the result.
+#[must_use]
+#[expect(
+    clippy::disallowed_types,
+    reason = "the owning module's one adapter: a `std` command built elsewhere becomes a child this module's runtime drives (CLOUD-2692, CLOUD-3135)"
+)]
+pub fn on_runtime(command: &std::process::Command) -> compio::process::Command {
+    let mut built = compio::process::Command::new(command.get_program());
+    built.args(command.get_args());
+    // THE CALLER'S STATED HOST FIRST (CLOUD-2904), the command's own names
+    // over it: a scope answers only this process's reads, so a suite an
+    // in-process seed started recorded its reach under the real state home.
+    for (name, value) in batten_base::lap_env::host::overrides() {
+        match value {
+            Some(value) => built.env(name, value),
+            None => built.env_remove(name),
+        };
+    }
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => built.env(name, value),
+            None => built.env_remove(name),
+        };
+    }
+    if let Some(dir) = command.get_current_dir() {
+        built.current_dir(dir);
+    }
+    built
+}
+
+/// How long [`drive`] lets a child run and drain.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// How long the child may run before its group is ended; `None`, forever.
+    pub bound: Option<std::time::Duration>,
+    /// Past the bound, how long a `TERM` has before the group is killed;
+    /// `None` kills at once.
+    pub term_grace: Option<std::time::Duration>,
+    /// After the child exits, how long its pipes have to close.
+    pub drain: std::time::Duration,
+    /// End the child's whole group once it exits, before the drain: a suite's
+    /// leader answered, so whatever it left behind holding a pipe goes too.
+    pub end_group: bool,
+}
+
+/// The sinks one output of [`drive`] is written to, a chunk at a time, in order.
+pub type Sinks = Vec<Box<dyn std::io::Write>>;
+
+/// Run a compio child to its exit on `runtime`, the completion runtime in this
+/// thread it was spawned in ([`spawned`]),
+/// never a thread per pipe or per wait (CLOUD-2692): `feed` written to its
+/// stdin, or stdin closed, and each piped output written chunk by chunk to its
+/// [`Sinks`] as it arrives. Its exit, and whether `bound` ended it.
+///
+/// THE FEED IS A TASK TOO, written beside the reads so a child that fills
+/// stderr before reading all of stdin cannot deadlock it (review of #848). A
+/// write the child refused decides nothing: its exit does.
+///
+/// A `bound` that passes before the child exits kills its group (the child
+/// leads one: [`crate::exec::lead_group`]); the child is still reaped.
+///
+/// THE DRAIN IS BOUNDED AFTER THE EXIT: a grandchild still holding a write end
+/// means EOF never comes, so once the child is reaped its pipes have `grace`
+/// to close, and every chunk that arrived was already written.
+///
+/// # Errors
+///
+/// No runtime can be built, the child cannot be waited for, or a pipe read or
+/// a sink write fails.
+pub fn drive(
+    runtime: &compio::runtime::Runtime,
+    mut child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+    ((out, err), beside): ((Sinks, Sinks), Option<Watching<'_>>),
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    let stdin = child.stdin.take();
+    let id = child.id();
+    let driving = async move {
+        if let (Some(pipe), Some(feed)) = (stdin, feed) {
+            compio::runtime::spawn(write_feed(pipe, feed)).detach();
+        }
+        let reading = [
+            child
+                .stdout
+                .take()
+                .map(|pipe| compio::runtime::spawn(collect(pipe, out))),
+            child
+                .stderr
+                .take()
+                .map(|pipe| compio::runtime::spawn(collect(pipe, err))),
+        ];
+        let mut waiting = Box::pin(compio::runtime::spawn(child.wait()));
+        // THE BOUNDED WAIT KEEPS ITS OWN ANSWER: a wait that ended inside the
+        // bound is never polled again.
+        let bounded = match timing.bound {
+            Some(bound) => crate::pr_watch::clock::within(bound, &mut waiting).await,
+            None => Some(waiting.as_mut().await),
+        };
+        let (ended, timed_out) = if let Some(ended) = bounded {
+            (ended, false)
+        } else {
+            // TERM FIRST where the caller gives the group time to clean up (a
+            // suite's runner ending its cases), then the kill.
+            let termed = if let Some(grace) = timing.term_grace {
+                signal_group(id, Ending::Term);
+                crate::pr_watch::clock::within(grace, &mut waiting).await
+            } else {
+                None
+            };
+            if let Some(ended) = termed {
+                (ended, true)
+            } else {
+                signal_group(id, Ending::Kill);
+                // REAPED EITHER WAY: a killed child is still waited for, never
+                // left a zombie.
+                (waiting.await, true)
+            }
+        };
+        let status = ended.map_err(|_| std::io::Error::other("the wait panicked"))??;
+        if timing.end_group {
+            signal_group(id, Ending::Kill);
+        }
+        for task in reading.into_iter().flatten() {
+            if let Some(Ok(Err(why))) = crate::pr_watch::clock::within(timing.drain, task).await {
+                return Err(why);
+            }
+        }
+        Ok((status, timed_out))
+    };
+    runtime.block_on(beside_until(beside, driving))
+}
+
+/// A watcher of a child, borrowed for the child's drive: polled beside it on
+/// the same runtime and dropped, unfinished or not, once the drive ends.
+pub type Watching<'w> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'w>>;
+
+/// `main`'s answer, with `beside` polled alongside it until either `beside`
+/// finishes or `main` answers (CLOUD-3135): what watches a child is a future
+/// on the child's runtime, never a thread beside it.
+async fn beside_until<T>(
+    beside: Option<Watching<'_>>,
+    main: impl std::future::Future<Output = T>,
+) -> T {
+    let mut beside = beside;
+    let mut main = std::pin::pin!(main);
+    std::future::poll_fn(move |cx| {
+        if let Some(watching) = beside.as_mut()
+            && std::future::Future::poll(watching.as_mut(), cx).is_ready()
+        {
+            beside = None;
+        }
+        std::future::Future::poll(main.as_mut(), cx)
+    })
+    .await
+}
+
+/// How [`signal_group`] ends a group.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    /// Ask it to stop.
+    Term,
+    /// Stop it.
+    Kill,
+}
+
+/// Signal the process group `id` leads: the child and every descendant still
+/// in it, so a grandchild holding a pipe goes with it.
+fn signal_group(id: u32, ending: Ending) {
+    #[cfg(unix)]
+    if let Some(pgid) = i32::try_from(id)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        crate::exec::signal_group(
+            pgid,
+            match ending {
+                Ending::Term => rustix::process::Signal::TERM,
+                Ending::Kill => rustix::process::Signal::KILL,
+            },
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        // NO GENTLE ASK OFF UNIX: `taskkill /T` without `/F` sends a close a
+        // console program never receives, so both endings force the tree.
+        let _ = ending;
+        let _ = std::process::Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &id.to_string()])
+            .status();
+    }
+}
+
+/// Write `feed` to `pipe`, then close it.
+async fn write_feed(mut pipe: compio::process::ChildStdin, feed: Feed) {
+    use compio::io::AsyncWriteExt as _;
+    match feed {
+        Feed::Bytes(bytes) => {
+            let _ = pipe.write_all(bytes).await;
+        }
+        Feed::File(path) => {
+            use compio::io::AsyncReadAt as _;
+            let Ok(file) = compio::fs::File::open(&path).await else {
+                return;
+            };
+            let mut at = 0_u64;
+            loop {
+                let compio::BufResult(read, chunk) =
+                    file.read_at(Vec::with_capacity(8192), at).await;
+                match read {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => {
+                        at += read as u64;
+                        if pipe.write_all(chunk).await.0.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read `pipe` to its end, writing each chunk to every sink as it arrives, so
+/// a read [`drive`]'s grace cuts short has already passed on all it read.
+pub(crate) async fn collect(
+    mut pipe: impl compio::io::AsyncRead,
+    mut sinks: Sinks,
+) -> std::io::Result<()> {
+    loop {
+        let compio::BufResult(read, chunk) = pipe.read(Vec::with_capacity(8192)).await;
+        if read? == 0 {
+            return Ok(());
+        }
+        for sink in &mut sinks {
+            sink.write_all(&chunk)?;
+            sink.flush()?;
+        }
     }
 }
 

@@ -18,6 +18,7 @@ use crate::hook::HarnessExt as _;
 use crate::prune::PruneExt as _;
 use crate::rules::RuleExt as _;
 use crate::rules::RuleKindExt as _;
+use batten_base::lap_env::host;
 // `token_enum!` lives in `batten-facts` with `error::Native`, the first enum
 // declared through it (CLOUD-2789); `crate::config_model::NativeGate` and `lint` declare
 // through it here. Moving the crate's other hand-kept tokened enums onto it is
@@ -503,7 +504,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
         .collect();
     let raw = words
         .as_deref()
-        .map_or_default(|args| raw_args(args, |name| std::env::var(name).ok()));
+        .map_or_default(|args| raw_args(args, host::var));
     let hook_path = raw.verb.as_deref() == Some(HOOK_VERB);
     // The hook path's parse cache is on from the first read of the authority,
     // the prologue's included (CLOUD-2315, `config::declare_for_process`).
@@ -1531,10 +1532,12 @@ const ENGINE_UPDATED: &str = "BATTEN_ENGINE_UPDATED";
 /// Whether THIS binary is the engine a follow already ran, so it decides as
 /// itself: [`ENGINE_UPDATED`] names its own image.
 fn followed_here() -> bool {
-    std::env::var_os(ENGINE_UPDATED).is_some_and(|guard| {
-        std::env::current_exe()
-            .is_ok_and(|exe| git::canonical(&exe) == git::canonical(Path::new(&guard)))
-    })
+    host::var(ENGINE_UPDATED)
+        .map(std::ffi::OsString::from)
+        .is_some_and(|guard| {
+            std::env::current_exe()
+                .is_ok_and(|exe| git::canonical(&exe) == git::canonical(Path::new(&guard)))
+        })
 }
 
 /// The guard a follow publishes to the engine at `argv[0]`: that engine's path.
@@ -2021,14 +2024,28 @@ struct Distance {
 
 /// The releases between `tag` and `main`'s pin. The changelog is read only
 /// when the pin is behind.
-fn distance(repository: &str, tag: &str) -> Result<Distance> {
-    let latest = engine::ref_release(repository, "main")?;
-    distance_from(repository, tag, &latest)
+fn distance(
+    repository: &str,
+    tag: &str,
+    get: &dyn Fn(&str) -> Result<fetch::Response>,
+) -> Result<Distance> {
+    let latest = engine::ref_release_by(repository, "main", get)?;
+    distance_from_by(repository, tag, &latest, get)
 }
 
 /// The releases between `tag` and `latest`, already read (CLOUD-2660: `engine
 /// update` has `latest` in hand).
 fn distance_from(repository: &str, tag: &str, latest: &str) -> Result<Distance> {
+    distance_from_by(repository, tag, latest, &|url| fetch::get(url, &[]))
+}
+
+/// [`distance_from`] reading through `get`.
+fn distance_from_by(
+    repository: &str,
+    tag: &str,
+    latest: &str,
+    get: &dyn Fn(&str) -> Result<fetch::Response>,
+) -> Result<Distance> {
     let latest = latest.to_owned();
     if !engine::is_newer(&latest, tag)? {
         return Ok(Distance {
@@ -2042,14 +2059,14 @@ fn distance_from(repository: &str, tag: &str, latest: &str) -> Result<Distance> 
     // and dates nothing past where it stopped. It answers only when it carries
     // `latest`'s own heading; otherwise `main`'s does.
     let version = engine::release_version(&latest)?;
-    let own = engine::ref_changelog(repository, &latest)
+    let own = engine::ref_changelog_by(repository, &latest, get)
         .ok()
         .filter(|headings| headings.iter().any(|heading| heading.version == version));
     let (headings, read_at) = if let Some(headings) = own {
         (headings, latest.clone())
     } else {
         let main = "main".to_owned();
-        (engine::ref_changelog(repository, &main)?, main)
+        (engine::ref_changelog_by(repository, &main, get)?, main)
     };
     let newer = engine::releases_between(&headings, tag, &latest)?;
     Ok(Distance {
@@ -2090,13 +2107,18 @@ fn write_distance(
 /// [`distance`] bounded by [`NOTICE_LOOKUP`]: `None` for a lookup that failed
 /// or did not answer in time. The thread left behind ends with the process.
 fn distance_bounded(repository: &str, tag: &str) -> Option<Distance> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (repository, tag) = (repository.to_owned(), tag.to_owned());
-    std::thread::spawn(move || {
-        let _ = tx.send(distance(&repository, &tag));
-    });
-    let answered = rx.recv_timeout(NOTICE_LOOKUP);
-    answered.ok()?.ok()
+    // THE BUDGET IS A VALUE EACH READ IS HANDED (CLOUD-2692): every request
+    // gets what is left of it and is dropped when it runs out, never left on a
+    // thread this caller stopped waiting for.
+    let deadline = std::time::Instant::now() + NOTICE_LOOKUP;
+    distance(repository, tag, &|url| {
+        fetch::get_within(
+            url,
+            &[],
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        )
+    })
+    .ok()
 }
 
 /// Whether the notice may speak in this run: never in CI, never when
@@ -2107,7 +2129,7 @@ fn distance_bounded(repository: &str, tag: &str) -> Option<Distance> {
 /// notice exists for a pin that is behind, and a config this engine cannot
 /// load must not silence it.
 fn notice_enabled(root: &Path, text: &str) -> bool {
-    let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let var = |name: &str| host::var(name).filter(|value| !value.is_empty());
     if var("CI").is_some() {
         return false;
     }
@@ -2306,7 +2328,7 @@ fn engine_outdated(ask: &Outdated, out: &mut dyn Write) -> Result<ExitCode> {
         }
     };
     let repository = releases_repository();
-    let found = match distance(&repository, &tag) {
+    let found = match distance(&repository, &tag, &|url| fetch::get(url, &[])) {
         Ok(found) => found,
         Err(why) => {
             let blind =
@@ -2577,7 +2599,7 @@ fn release_bytes(tag: &str, exe: &Path, repository: &str) -> Result<Vec<u8>> {
 /// Environment variable `name`, an empty value read as unset: the one reading
 /// `engine install` and `engine update` share of the knobs they both take.
 fn named_env(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+    host::var(name).filter(|value| !value.is_empty())
 }
 
 /// `batten engine install` (CLOUD-2203, CLOUD-2287): install the `batten.toml`
@@ -2624,7 +2646,7 @@ fn engine_install(config_from: Option<&str>, out: &mut dyn Write) -> Result<Exit
     // (CLOUD-2123) — not dirty every developer's tree with their own version.
     let bootstraps = !engine::is_installed(
         &std::env::current_exe()?,
-        std::env::var_os("PATH").as_deref(),
+        host::var("PATH").map(std::ffi::OsString::from).as_deref(),
         root.as_deref(),
     );
     let installs_itself = want == Want::Running && bootstraps;
@@ -2654,7 +2676,7 @@ fn install_wanted(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let exe = std::env::current_exe()?;
-    let path = std::env::var_os("PATH");
+    let path = host::var("PATH").map(std::ffi::OsString::from);
     let installed = engine::is_installed(&exe, path.as_deref(), root.as_deref());
     if !installed {
         return place_download(&exe, want, repository, out);
@@ -2703,7 +2725,7 @@ fn place_download(
     repository: &str,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let var = |name: &str| host::var(name).filter(|value| !value.is_empty());
     let on_path = path_dirs();
     let user = var("XDG_BIN_HOME")
         .map(std::path::PathBuf::from)
@@ -2799,11 +2821,14 @@ fn install_source(root: &Path, want: &str, out: &mut dyn Write) -> Result<ExitCo
     // checkout's build, which satisfies the pin: judging the running binary
     // returned success at once and left the copy the hook runs behind. Measured
     // on #1132: the floor's one repair ran, exited 0 and changed nothing.
-    let behind: Vec<std::path::PathBuf> =
-        engine::install_targets(&binary, std::env::var_os("PATH").as_deref(), root)
-            .into_iter()
-            .filter(|target| engine::stamp_of(target).as_deref() != Some(want))
-            .collect();
+    let behind: Vec<std::path::PathBuf> = engine::install_targets(
+        &binary,
+        host::var("PATH").map(std::ffi::OsString::from).as_deref(),
+        root,
+    )
+    .into_iter()
+    .filter(|target| engine::stamp_of(target).as_deref() != Some(want))
+    .collect();
     if behind.is_empty() {
         return Ok(ExitCode::Success);
     }
@@ -3738,9 +3763,9 @@ fn run_release(
     // that a release matrix names targets; WHICH file declares one is a fact
     // about this lane, so it comes off `[ci] release_workflow`. The environment
     // override stays for the suite, which points the verb at a fixture.
-    let declared = match std::env::var("BATTEN_RELEASE_WORKFLOW") {
-        Ok(path) => Some(path),
-        Err(_) => resolve::resolve(Path::new("."), overrides)?
+    let declared = match host::var("BATTEN_RELEASE_WORKFLOW") {
+        Some(path) => Some(path),
+        None => resolve::resolve(Path::new("."), overrides)?
             .ci
             .and_then(|ci| ci.release_workflow),
     };
@@ -3960,7 +3985,7 @@ fn session_setup_home() -> Option<PathBuf> {
             config_model::Harness::ALL
                 .iter()
                 .filter_map(|harness| harness.session_variable())
-                .filter_map(|name| std::env::var(name).ok())
+                .filter_map(host::var)
                 .find_map(|session| {
                     state::recorded_session_authority(&session, crate::config_model::CONFIG_FILE)
                 })
@@ -4149,7 +4174,9 @@ impl ProvisionSite {
 
 /// The directories on this process's `PATH`, in order; empty when it is unset.
 fn path_dirs() -> Vec<PathBuf> {
-    std::env::var_os("PATH").map_or_default(|path| std::env::split_paths(&path).collect())
+    host::var("PATH")
+        .map(std::ffi::OsString::from)
+        .map_or_default(|path| std::env::split_paths(&path).collect())
 }
 
 /// The [`ProvisionSite`] for the checkout in the working directory, shared by
@@ -4890,8 +4917,7 @@ fn take_write_lock(
     surface: facts::Surface,
 ) -> Result<Option<batten_facts::lock_wait::Held>> {
     let lock = open_drain_lock(path)?;
-    let may_block =
-        !matches!(surface, facts::Surface::Hook) && std::env::var_os(DRAIN_MARKER).is_none();
+    let may_block = !matches!(surface, facts::Surface::Hook) && host::var(DRAIN_MARKER).is_none();
     if may_block {
         return match batten_facts::lock_wait::acquire(
             lock,
@@ -5030,7 +5056,7 @@ fn run_state_record(
     // its transcript detectors in process, and the drain holding this lock is
     // recording the tree. Only drains take it, so neither the mediated path nor
     // the verb a human ran can lose a record to it.
-    let _scanning = if scan_tree && std::env::var_os(DRAIN_MARKER).is_some() {
+    let _scanning = if scan_tree && host::var(DRAIN_MARKER).is_some() {
         let Some(scan_lock) = take_drain_scan_lock(&git_dir)? else {
             return Ok(ExitCode::Success);
         };
@@ -6016,7 +6042,9 @@ fn run_mcp_posture(
 /// consumer's.
 fn mcp_log_root() -> Option<PathBuf> {
     let tree = crate::config_model::Harness::ClaudeCode.mcp_logs()?;
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+    let home = host::var("HOME")
+        .map(std::ffi::OsString::from)
+        .filter(|home| !home.is_empty())?;
     let project = std::env::current_dir().ok()?;
     let key = project.to_string_lossy().replace('/', "-");
     Some(PathBuf::from(home).join(tree).join(key))
@@ -7915,7 +7943,7 @@ pub fn receipt_stores(state: &Path, git_dir: &Path) -> land::receipts::Stores {
 /// lap and `step run` share, so none of them can carry a different set.
 fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
     let here = Path::new(".");
-    let value = std::env::var(session::STATE_REPO_ENV).ok();
+    let value = host::var(session::STATE_REPO_ENV);
     let origin = git::remotes(here)
         .unwrap_or_default()
         .into_iter()
@@ -7999,7 +8027,7 @@ fn in_flight_publish(handed: &(dyn Fn(&Path, usize) + Sync)) -> mutate::schema::
 fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
     let _ = (|| -> Result<()> {
         let here = root;
-        let value = std::env::var(session::STATE_REPO_ENV).ok();
+        let value = host::var(session::STATE_REPO_ENV);
         let origin = git::remotes(here)
             .unwrap_or_default()
             .into_iter()
@@ -8111,7 +8139,7 @@ fn retain_local(root: &Path, budget: u64, branch: &str, err: &mut dyn Write) -> 
 fn retain_shared_at_entry(root: &Path, budget: u64, branch: &str, err: &mut dyn Write) {
     // THE SHARED SIDE, BY THE SAME RULE AND BUDGET (CLOUD-1544): inert where
     // the state repository is unset, and never a verdict.
-    let value = std::env::var(session::STATE_REPO_ENV).ok();
+    let value = host::var(session::STATE_REPO_ENV);
     let origin = git::remotes(root)
         .unwrap_or_default()
         .into_iter()
@@ -8189,7 +8217,8 @@ fn task_wake() -> Result<ExitCode> {
     // THE REMINDER IS THE PLAN'S, NOT THE CALLER'S (operator, 8 Dec: "remind
     // you of the next step in your plan"): the first `[open]` step of the plan
     // `BATTEN_PLAN` names, printed where the woken turn reads it.
-    let step = std::env::var_os(WAKE_PLAN)
+    let step = host::var(WAKE_PLAN)
+        .map(std::ffi::OsString::from)
         .and_then(|plan| std::fs::read_to_string(plan).ok())
         .and_then(|text| plan_next_step(&text));
     let _ = writeln!(
@@ -9438,21 +9467,32 @@ fn own_commits(repo: &Path) -> race::Ours {
 /// request with more commits than that has the rest unread, so a claim made
 /// only past the hundredth commit is not seen. That is the forge listing's
 /// bound, not this function's, and it is stated rather than papered over.
-fn pull_commits(repo: &Path, slug: &str, number: &str) -> Option<Vec<race::Commit>> {
-    let listing = bot::forge::commits(slug, number).ok()?;
+fn pull_commits_many(repo: &Path, slug: &str, numbers: &[&str]) -> Vec<Option<Vec<race::Commit>>> {
+    // AT MOST `FETCH_WIDTH` IN FLIGHT: each batch's reads go out together.
+    numbers
+        .chunks(race::FETCH_WIDTH)
+        .flat_map(|batch| bot::forge::commits_many(slug, batch))
+        .map(|listing| {
+            listing
+                .ok()
+                .map(|listing| commits_with_identities(repo, listing))
+        })
+        .collect()
+}
+
+/// A pull's listed commits, each with this clone's identity for its SHA.
+fn commits_with_identities(repo: &Path, listing: Vec<(String, String)>) -> Vec<race::Commit> {
     let shas: Vec<String> = listing.iter().map(|(sha, _)| sha.clone()).collect();
     let identities = git::commit_identities(repo, &shas);
-    Some(
-        listing
-            .into_iter()
-            .zip(identities)
-            .map(|((sha, message), identity)| race::Commit {
-                sha,
-                identity,
-                message,
-            })
-            .collect(),
-    )
+    listing
+        .into_iter()
+        .zip(identities)
+        .map(|((sha, message), identity)| race::Commit {
+            sha,
+            identity,
+            message,
+        })
+        .collect()
 }
 
 /// `batten claim race` in `repo`. `published` is the speculative base a `land`
@@ -9559,8 +9599,8 @@ pub fn run_claim_race(
     // from local history rather than the forge, whose listing is capped.
     let ours = own_commits(repo);
     let race::Filled { pulls, unanswered } =
-        race::with_logs(pulls, &mine_number, &mine, &grammar, |number| {
-            pull_commits(repo, &slug, number)
+        race::with_logs_batched(pulls, &mine_number, &mine, &grammar, |numbers| {
+            pull_commits_many(repo, &slug, numbers)
         });
     // JUDGED FIRST, AND THE COULD-NOT-LOOK ARMS ONLY REPLACE THE CLEAN ONE,
     // because returning before `races` throws away refusing information the
@@ -10055,7 +10095,7 @@ fn run_claim(
         ClaimCommand::Bot => run_claim_bot(Path::new("."), mode, overrides, out, err),
         ClaimCommand::Race => run_claim_race(
             Path::new("."),
-            std::env::var(speculation::PUBLISHED_AS).ok().as_deref(),
+            host::var(speculation::PUBLISHED_AS).as_deref(),
             mode,
             overrides,
             out,
@@ -13641,14 +13681,13 @@ fn run_lease(
             | cli::LeaseCommand::Hold
             | cli::LeaseCommand::Release
             | cli::LeaseCommand::Reserve { .. } => {
-                let name =
-                    std::env::var("LAND_LOCK_REMOTE").unwrap_or_else(|_| String::from("origin"));
+                let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
                 writeln!(err, "::error:: lease: no remote named {name} is configured")?;
                 return Ok(ExitCode::Internal);
             }
         },
         Err(reason) => {
-            let name = std::env::var("LAND_LOCK_REMOTE").unwrap_or_else(|_| String::from("origin"));
+            let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
             writeln!(err, "::error:: lease: {}", reason.say(&name))?;
             // THE DATA CHANNEL STILL EMITS, and this is the arm where it is
             // easiest to forget: the terms fail BEFORE any arm runs, so a
@@ -13944,9 +13983,9 @@ fn run_land_on(
         cli::LandCommand::Verify => run_land_verify_verb(root, &branch, out, err),
         cli::LandCommand::FastForward => run_land_fast_forward(root, &branch, out, err),
         cli::LandCommand::HeadIs => run_land_head_is(
-            &std::env::var("COMMENT_BODY").unwrap_or_default(),
-            &std::env::var("HEAD_SHA").unwrap_or_default(),
-            &std::env::var("PR_NUMBER").unwrap_or_default(),
+            &host::var("COMMENT_BODY").unwrap_or_default(),
+            &host::var("HEAD_SHA").unwrap_or_default(),
+            &host::var("PR_NUMBER").unwrap_or_default(),
             out,
         ),
         cli::LandCommand::Placed => run_land_placed(root, err),
@@ -14123,7 +14162,7 @@ fn run_land_linear(
     // cancels it the moment the trunk moves (`land::verify_raced`), so a second
     // fetch here bought a round trip and no fact. Outside a lap, or with no
     // tracking ref to read, the fetch is still what makes this current.
-    let lapped = std::env::var(land::LAP_GATE).is_ok_and(|marker| !marker.trim().is_empty());
+    let lapped = host::var(land::LAP_GATE).is_some_and(|marker| !marker.trim().is_empty());
     let fetched = if lapped {
         match git::resolve_ref(root, &tracking) {
             Ok(Some(tip)) => Ok(tip),
@@ -14269,9 +14308,8 @@ fn wait_out_the_lease(root: &Path, out: &mut dyn Write) -> Result<()> {
 /// shipped TTL: the lease step that just answered could read them, so this is the
 /// unreachable arm, and a guessed pause beats a spin.
 fn lease_wait_pause(root: &Path) -> u32 {
-    if let Some(declared) = std::env::var("LAND_LEASE_WAIT_SECONDS")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u32>().ok())
+    if let Some(declared) =
+        host::var("LAND_LEASE_WAIT_SECONDS").and_then(|raw| raw.trim().parse::<u32>().ok())
     {
         return declared;
     }
@@ -14565,7 +14603,7 @@ static LAP_ENGINE: std::sync::Mutex<Option<(PathBuf, String)>> = std::sync::Mute
 /// it runs, and the lap's tree is clean at its start, so the binary is that
 /// tree's engine. `None` for an installed or hand-started binary.
 fn lap_engine_at_start(root: &Path) -> Option<(PathBuf, String)> {
-    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")?);
+    let manifest = PathBuf::from(host::var("CARGO_MANIFEST_DIR").map(std::ffi::OsString::from)?);
     if !built_under(&manifest, root) {
         return None;
     }
@@ -15152,8 +15190,7 @@ fn abandon_runs(repo: &str, sha: &str, what: &str, out: &mut dyn Write) -> Resul
     // run (non-negotiable rule 4). The predecessor carried the
     // pointer too — `abandon-matrix.bats` pins it — because three
     // counts with no subject cannot be told from another head's.
-    let fanin =
-        land::FanIn::from_workflow_path(std::env::var("CI_FANIN_WORKFLOW").unwrap_or_default());
+    let fanin = land::FanIn::from_workflow_path(host::var("CI_FANIN_WORKFLOW").unwrap_or_default());
     let report = land::abandon(repo, sha, &fanin);
     writeln!(
         out,
@@ -16865,7 +16902,7 @@ fn run_land_lease(
             // `say` rather than `Display`, which this type deliberately does not
             // implement: the diagnostic needs the remote's NAME to be readable
             // and the enum does not carry it.
-            let name = std::env::var("LAND_LOCK_REMOTE").unwrap_or_else(|_| String::from("origin"));
+            let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
             writeln!(
                 err,
                 "::error:: land: the landing lease has no terms in this clone ({}), so nothing serialises which branch spends a matrix",
@@ -16992,7 +17029,7 @@ fn short(sha: &str) -> &str {
 /// produces. Returning the url by value rather than borrowing the remote list
 /// keeps the arms above from having to hold it alive across the call.
 fn land_remote(root: &Path, err: &mut dyn Write) -> Result<Option<String>> {
-    let name = std::env::var("LAND_LOCK_REMOTE").unwrap_or_else(|_| String::from("origin"));
+    let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
     let Ok(remotes) = git::remotes(root) else {
         writeln!(err, "::error:: land: cannot read this repository's remotes")?;
         return Ok(None);
@@ -17589,7 +17626,9 @@ pub fn rustc_wrapped(
     // verb carries a path separator. So is a bare name the environment names
     // as the workspace wrapper (`RUSTC_WORKSPACE_WRAPPER=sccache`): cargo leaves
     // it set for the wrappers it spawns.
-    let named = std::env::var_os("RUSTC_WORKSPACE_WRAPPER").is_some_and(|set| &set == first);
+    let named = host::var("RUSTC_WORKSPACE_WRAPPER")
+        .map(std::ffi::OsString::from)
+        .is_some_and(|set| &set == first);
     let workspace_wrapper = (Path::new(first).components().count() > 1 || named)
         && args
             .get(2)
@@ -17616,8 +17655,8 @@ pub fn rustc_wrapped(
         .file_stem()
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or_default();
-    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR");
-    let next = std::env::var_os(RUSTC_NEXT);
+    let manifest_dir = host::var("CARGO_MANIFEST_DIR").map(std::ffi::OsString::from);
+    let next = host::var(RUSTC_NEXT).map(std::ffi::OsString::from);
     if let Some(next) = chained_wrapper(
         stem,
         manifest_dir.as_deref().map(Path::new),
@@ -17674,10 +17713,15 @@ pub fn chained_wrapper<'a>(
 
 /// Cargo's home as cargo resolves it: `CARGO_HOME`, else `~/.cargo`.
 fn cargo_home() -> Option<PathBuf> {
-    std::env::var_os("CARGO_HOME")
+    host::var("CARGO_HOME")
+        .map(std::ffi::OsString::from)
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+        .or_else(|| {
+            host::var("HOME")
+                .map(std::ffi::OsString::from)
+                .map(|home| PathBuf::from(home).join(".cargo"))
+        })
 }
 
 /// The collection half of [`rustc_wrapped`]: best-effort, silent, and never
@@ -17748,7 +17792,7 @@ fn run_land_verify(
 ) -> Result<ExitCode> {
     // A STANDALONE VERIFY IS A LAP'S ENTRY TOO (CLOUD-2979): retention runs,
     // and reports `pruned`, once per lap. Under `land lap` its own entry ran it.
-    if std::env::var_os(land::LAP_GATE).is_none() {
+    if host::var(land::LAP_GATE).is_none() {
         retain_at_entry(root, branch, err);
     }
     // NOTHING REGISTERED: a standalone `land verify` arms the stall only under a
@@ -17770,7 +17814,7 @@ fn run_land_verify(
 /// answers this head from the receipt this run writes (CLOUD-1891), so `land`
 /// is the next step and costs no second gate unless the trunk moves.
 fn run_land_placed(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
-    let under_lap = std::env::var_os(land::LAP_GATE).is_some();
+    let under_lap = host::var(land::LAP_GATE).is_some();
     let uncommitted = git::uncommitted(root).unwrap_or(1);
     let placed = land::placement(under_lap, uncommitted, git::head_on_a_remote(root));
     if placed == land::Placement::BeforeLand {
@@ -17804,19 +17848,15 @@ fn run_land_placed(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
 /// which it could say it moved. A gate making progress is never ended by a
 /// clock; the bound on a gate is the task's own limit.
 fn verify_stall(root: &Path, registered: Option<u32>) -> Option<land::Stall> {
-    let beats = std::env::var("LAND_SELF_STALL_BEATS")
-        .ok()
+    let beats = host::var("LAND_SELF_STALL_BEATS")
         .and_then(|raw| raw.trim().parse::<u32>().ok())
         .unwrap_or(0);
     // `0` SWITCHES OFF THE STALL BOUND AND NOTHING ELSE (CLOUD-2253 C12).
     // `land::stalled` never fires on `0` beats, so the arm still runs and still
     // reads the red slot; returning `None` here dropped the red reader with it,
     // and a known-red gate then ran its whole fan.
-    let pid = registered.or_else(|| {
-        std::env::var(step::TASK_PID)
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u32>().ok())
-    })?;
+    let pid = registered
+        .or_else(|| host::var(step::TASK_PID).and_then(|raw| raw.trim().parse::<u32>().ok()))?;
     let beat = lease::terms(root)
         .ok()
         .map(|terms| terms.beat)
@@ -17832,8 +17872,7 @@ fn verify_stall(root: &Path, registered: Option<u32>) -> Option<land::Stall> {
     // case judging the arm at the process boundary drives it as data rather
     // than waiting out real seconds. Read here and nowhere else: the lease's
     // heartbeat, and every reader of it, keep their seconds.
-    let beat = std::env::var("LAND_STALL_BEAT_MS")
-        .ok()
+    let beat = host::var("LAND_STALL_BEAT_MS")
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|ms| *ms > 0)
         .map_or_else(
@@ -17842,8 +17881,7 @@ fn verify_stall(root: &Path, registered: Option<u32>) -> Option<land::Stall> {
         );
     // THE RED SLOT'S CADENCE, WHERE ASKED (CLOUD-2904): `$LAND_STALL_RED_MS`,
     // for the same reason and the same reader as the beat above.
-    let red_every = std::env::var("LAND_STALL_RED_MS")
-        .ok()
+    let red_every = host::var("LAND_STALL_RED_MS")
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .filter(|ms| *ms > 0)
         .map_or(land::RED_EVERY, std::time::Duration::from_millis);
@@ -18653,7 +18691,7 @@ fn run_lease_guard_unleased(
         lease::Carries::Stale { .. } => None,
         lease::Carries::Current | lease::Carries::Unknown { .. } => {
             let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-            lease::terms_from_environment(|name| std::env::var(name).ok()).map(|terms| {
+            lease::terms_from_environment(host::var).map(|terms| {
                 let observed = lease::observe(&terms).ok();
                 lease::authorises(observed.as_ref(), branch, now)
             })
@@ -18765,7 +18803,7 @@ fn lease_staleness(
 /// is could-not-look, which is exit `3`, which the caller reads as run — the
 /// direction this gate already takes for every reading it cannot make.
 fn lease_trunk(root: &Path) -> Option<String> {
-    std::env::var("LEASE_TRUNK").ok().or_else(|| {
+    host::var("LEASE_TRUNK").or_else(|| {
         worktree::declared_trunk(root)
             .ok()
             .flatten()
@@ -19427,13 +19465,13 @@ fn verdict_reading(
 /// how that drifted; one reader cannot.
 fn land_roster() -> checks_green::Roster {
     checks_green::Roster {
-        required: roster_field(std::env::var("CI_REQUIRED_CHECKS").ok().as_deref()),
-        absent_ok: roster_field(std::env::var("CI_ABSENT_OK_CHECKS").ok().as_deref()),
+        required: roster_field(host::var("CI_REQUIRED_CHECKS").as_deref()),
+        absent_ok: roster_field(host::var("CI_ABSENT_OK_CHECKS").as_deref()),
         answered: roster_field(Some(
-            &std::env::var("CI_ANSWERED_CONCLUSIONS")
-                .unwrap_or_else(|_| String::from("success,failure,timed_out,action_required")),
+            &host::var("CI_ANSWERED_CONCLUSIONS")
+                .unwrap_or_else(|| String::from("success,failure,timed_out,action_required")),
         )),
-        fanin: fanin_field(std::env::var("CI_FANIN_CHECK").ok()),
+        fanin: fanin_field(host::var("CI_FANIN_CHECK")),
     }
 }
 
@@ -20716,15 +20754,13 @@ fn run_lease_hold(
     // The land this heartbeat serves, when the caller named one. Unset is "no
     // holder declared", which keeps the behaviour of every caller that is not a
     // landing loop.
-    let served = std::env::var("LAND_LOCK_HOLDER_PID")
-        .ok()
-        .and_then(|pid| pid.parse::<u32>().ok());
+    let served = host::var("LAND_LOCK_HOLDER_PID").and_then(|pid| pid.parse::<u32>().ok());
     let marker =
-        std::env::var("LAND_LOCK_HOLDER_MARKER").unwrap_or_else(|_| String::from("batten land"));
+        host::var("LAND_LOCK_HOLDER_MARKER").unwrap_or_else(|| String::from("batten land"));
     // The consumer's reclaim-census beat and stop, read once: see
     // `lease_renewed` and `lease_hold_bail`.
-    let beat_note = std::env::var("LEASE_BEAT_NOTE").unwrap_or_default();
-    let stop_note = std::env::var("LEASE_STOP_NOTE").unwrap_or_default();
+    let beat_note = host::var("LEASE_BEAT_NOTE").unwrap_or_default();
+    let stop_note = host::var("LEASE_STOP_NOTE").unwrap_or_default();
     let mut misses = 0_u32;
     loop {
         // The interval is the lease's own `beat`, and the loop's exit condition is
@@ -20946,7 +20982,7 @@ fn lease_bail_reason(git_dir: &Path, why: &str) {
 /// Silent and best-effort in every direction. A census note that could not be
 /// written is not a reason to fail a release that already succeeded.
 fn note_release(root: &Path) {
-    note_declared(root, &std::env::var("LEASE_STOP_NOTE").unwrap_or_default());
+    note_declared(root, &host::var("LEASE_STOP_NOTE").unwrap_or_default());
 }
 
 /// Spawn the first argv `declared` names, silently and best-effort.
@@ -21183,7 +21219,7 @@ fn narrow_to_change(root: &Path, names: Vec<String>, err: &mut dyn Write) -> Res
     };
     // THE INCREMENTAL RANGE (CLOUD-2973): an unsharded sweep judges head
     // against its last passing run where one is recorded in `base..head`.
-    let base = if mutate::shard_set(std::env::var(mutate::SHARD).ok()).is_none() {
+    let base = if mutate::shard_set(host::var(mutate::SHARD)).is_none() {
         let head = crate::git::head_commit(root)?;
         let resolved = crate::git::rev_ids(root, &[base.as_str()])?
             .into_iter()
@@ -21663,7 +21699,7 @@ type MutateCargoEnv = (
 /// The sweep's shard, phase and runner registry, read from its environment;
 /// `None`, with the reason written, where one will not parse (a usage error).
 fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
-    let shard = match mutate::shard_set(std::env::var(mutate::SHARD).ok())
+    let shard = match mutate::shard_set(host::var(mutate::SHARD))
         .map(|shard| mutate::shard_parsed(&shard))
         .transpose()
     {
@@ -21673,14 +21709,13 @@ fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
             return Ok(None);
         }
     };
-    let phase =
-        match mutate::schema::phase_parsed(std::env::var(mutate::schema::PHASE).ok().as_deref()) {
-            Ok(phase) => phase,
-            Err(reason) => {
-                writeln!(err, "::error:: mutate cargo: {reason}")?;
-                return Ok(None);
-            }
-        };
+    let phase = match mutate::schema::phase_parsed(host::var(mutate::schema::PHASE).as_deref()) {
+        Ok(phase) => phase,
+        Err(reason) => {
+            writeln!(err, "::error:: mutate cargo: {reason}")?;
+            return Ok(None);
+        }
+    };
     let registry = match mutate::Registry::from_env() {
         Ok(registry) => registry,
         Err(reason) => {
@@ -21694,7 +21729,7 @@ fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
 fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // THE REACH SEED IS DETACHED ON PURPOSE (CLOUD-2842): it outlives the step
     // that spawned it, so it is dispatched before the orphan watch below.
-    if batten_base::lap_env::host::var(mutate::resume::SEED_ENV).is_some() {
+    if host::var(mutate::resume::SEED_ENV).is_some() {
         return run_reach_seed(root, out, err);
     }
     // AN ORPHANED SWEEP ENDS ITSELF (CLOUD-2854), its suites and its lock too.
@@ -22061,7 +22096,7 @@ fn run_mutate_sweep(
     mutate::watch_parent();
     // A DECLARED ROW HAS NO BUILD OR REACH TO SHARE (CLOUD-2789): under the
     // reach phase every row is left to the shards, which judge it as before.
-    match mutate::schema::phase_parsed(std::env::var(mutate::schema::PHASE).ok().as_deref()) {
+    match mutate::schema::phase_parsed(host::var(mutate::schema::PHASE).as_deref()) {
         Ok(mutate::schema::Phase::Judge) => {}
         Ok(mutate::schema::Phase::Reach) => {
             writeln!(
@@ -22090,7 +22125,7 @@ fn run_mutate_sweep(
     // ran the `ci` job past its 87-minute bound on #1132; so `$MUTANT_SHARD`
     // slices them as it slices the registered runner's mutants. BY ROW
     // (CLOUD-2533): by gate, a 45-row gate held one shard past its own bound.
-    let parsed = match mutate::shard_set(std::env::var(mutate::SHARD).ok())
+    let parsed = match mutate::shard_set(host::var(mutate::SHARD))
         .as_deref()
         .map(mutate::shard_parsed)
         .transpose()
@@ -22101,8 +22136,7 @@ fn run_mutate_sweep(
             return Ok(ExitCode::Usage);
         }
     };
-    let runner = std::env::var(mutate::RUNNER)
-        .ok()
+    let runner = host::var(mutate::RUNNER)
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
     // ONE PASS RECORD OVER BOTH HALVES (CLOUD-2588): a change that already
@@ -23556,7 +23590,7 @@ fn run_attribution_identity(overrides: &Overrides, err: &mut dyn Write) -> Resul
     let policy = attribution_policy(overrides)?;
     // The process environment, read here so the resolver takes it as an input
     // and a case can fence it (CLOUD-2659).
-    let env = |var: &str| std::env::var(var).ok().filter(|value| !value.is_empty());
+    let env = |var: &str| host::var(var).filter(|value| !value.is_empty());
     let outcome = attribution::set_identity(Path::new("."), &policy, &env)?;
     // The report goes to stderr: this is a statement about what Batten did to the
     // clone, not a verdict about the repository, and §6 keeps those channels
@@ -23896,7 +23930,7 @@ fn land_live_for(policy: &hook::Policy, envelope: &hook::Envelope) -> Option<Str
     if !policy.reads_pinned(envelope) {
         return None;
     }
-    let ours = std::env::var(land::LAP_PID).ok();
+    let ours = host::var(land::LAP_PID);
     land_live_in(envelope, hook_authority_root(), ours.as_deref())
 }
 
@@ -24134,7 +24168,7 @@ fn state_repo_for(policy: &hook::Policy, envelope: &hook::Envelope) -> Option<se
     {
         return None;
     }
-    let value = std::env::var(session::STATE_REPO_ENV).ok()?;
+    let value = host::var(session::STATE_REPO_ENV)?;
     let root = hook_authority_root();
     let git_dir = session_setup::git_dir_of(root)?;
     let origin = git::remotes(root)
@@ -24215,13 +24249,16 @@ const SHELL_BUILTINS: &[&str] = &[
 /// Every vendored environment manager's data directory (CLOUD-2840), as its
 /// preset declares it: the variable where set, else the default under `$HOME`.
 fn install_roots() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = host::var("HOME")
+        .map(std::ffi::OsString::from)
+        .map(PathBuf::from);
     preset_catalog::MANIFESTS
         .iter()
         .filter_map(|manifest| manifest.install.as_ref())
         .filter_map(|install| {
             let (variable, default) = install.data_dir;
-            std::env::var_os(variable)
+            host::var(variable)
+                .map(std::ffi::OsString::from)
                 .map(PathBuf::from)
                 .or_else(|| home.as_ref().map(|home| home.join(default)))
         })
@@ -24235,7 +24272,7 @@ fn resolve_on_path(program: &str) -> Option<PathBuf> {
         let path = PathBuf::from(program);
         return path.is_file().then_some(path);
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    std::env::split_paths(&host::var("PATH").map(std::ffi::OsString::from)?)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
 }
@@ -27552,9 +27589,7 @@ fn adoptable(tag: &str) -> bool {
 fn adopt_engine_key(root: &Path, overrides: &Overrides) -> Result<Option<String>> {
     // An override names ANOTHER authority than `root`'s file, so a clean load
     // under it says nothing about the bytes this would write.
-    if overrides.config_from.is_some()
-        || overrides.config_in.is_some()
-        || std::env::var_os("CI").is_some()
+    if overrides.config_from.is_some() || overrides.config_in.is_some() || host::var("CI").is_some()
     {
         return Ok(None);
     }
@@ -30593,8 +30628,11 @@ fn refresh_tasks_link(root: &Path, envelope: &hook::Envelope) {
     // resolving where the store would be, and a platform that cannot park a
     // pointer should still fail on a template it cannot substitute rather than
     // skip the question entirely.
-    let source =
-        crate::transcript::tasks_dir(template, session, std::env::var_os("HOME").as_deref());
+    let source = crate::transcript::tasks_dir(
+        template,
+        session,
+        host::var("HOME").map(std::ffi::OsString::from).as_deref(),
+    );
     // CONSUMED ON A PLATFORM THAT CANNOT LINK, because the only real reader below
     // is `#[cfg(unix)]`. An `is_dir` check used to consume it unconditionally
     // until CLOUD-1435 removed that guard, so its removal made this
@@ -33871,7 +33909,9 @@ fn collect_before_admitting(
     if envelope.event != crate::config_model::Event::PreTool {
         return;
     }
-    let trace = std::env::var_os("BATTEN_DISK_TRACE").is_some_and(|value| value == "1");
+    let trace = host::var("BATTEN_DISK_TRACE")
+        .map(std::ffi::OsString::from)
+        .is_some_and(|value| value == "1");
     if band.is_none() && !trace {
         return;
     }
@@ -40737,7 +40777,9 @@ mod tests {
     /// so `mcp posture` reads no logs where the host wrote them.
     #[test]
     fn the_mcp_log_root_is_keyed_by_the_working_directory() {
-        let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+        let home = host::var("HOME")
+            .map(std::ffi::OsString::from)
+            .filter(|home| !home.is_empty());
         assert!(home.is_some(), "THE PREMISE: the suite runs with a HOME");
         let key = std::env::current_dir()
             .expect("a working directory")
@@ -40928,7 +40970,7 @@ mod tests {
     #[test]
     fn a_registered_verify_is_watched_for_a_stall() {
         assert!(
-            std::env::var_os("LAND_SELF_STALL_BEATS").is_none(),
+            host::var("LAND_SELF_STALL_BEATS").is_none(),
             "the premise: the bound is the default"
         );
         let repo = crate::scratch::scratch("lib-verify-stall");
@@ -42927,13 +42969,16 @@ mod tests {
     /// setup task installed under one never reads as still pending.
     #[test]
     fn install_roots_names_every_declared_data_dir() {
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = host::var("HOME")
+            .map(std::ffi::OsString::from)
+            .map(std::path::PathBuf::from);
         let expected: Vec<std::path::PathBuf> = crate::preset_catalog::MANIFESTS
             .iter()
             .filter_map(|manifest| manifest.install.as_ref())
             .filter_map(|install| {
                 let (variable, default) = install.data_dir;
-                std::env::var_os(variable)
+                host::var(variable)
+                    .map(std::ffi::OsString::from)
                     .map(std::path::PathBuf::from)
                     .or_else(|| home.as_ref().map(|home| home.join(default)))
             })
@@ -43238,7 +43283,9 @@ mod mcp_log_root_tests {
     /// working directory's own files as the host's connection logs.
     #[test]
     fn the_log_root_is_the_project_keyed_tree_under_home() {
-        let home = std::env::var_os("HOME").expect("the suite runs with a HOME");
+        let home = batten_base::lap_env::host::var("HOME")
+            .map(std::ffi::OsString::from)
+            .expect("the suite runs with a HOME");
         let project = std::env::current_dir().expect("a working directory");
         let key = project.to_string_lossy().replace('/', "-");
         let root = super::mcp_log_root().expect("a home and a working directory");

@@ -8,7 +8,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 use batten::hook::EventExt as _;
 use batten::hook::HarnessExt as _;
 use batten::rules::RuleExt as _;
@@ -156,7 +155,7 @@ fn run_hook_in_promoted(
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// `batten -v hook`, for the ladder-gated notes a default run withholds.
@@ -176,7 +175,7 @@ fn run_hook_verbose(dir: &std::path::Path, harness: &str, payload: &str) -> Outp
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// A Claude Code `PreToolUse` payload wrapping one Bash command.
@@ -3407,7 +3406,7 @@ fn refuse_in(name: &str, extra: Option<(&str, &str)>) -> Output {
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 #[test]
@@ -3990,8 +3989,7 @@ fn manifest_committed_config_fixture(name: &str) -> PathBuf {
     for artifact in MANIFEST_ARTIFACTS {
         fs::write(dir.join(artifact), "x\n").expect("write a census artifact");
     }
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "census artifacts"]);
+    crate::common::commit_all(&dir, "census artifacts");
     git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     dir
 }
@@ -4303,7 +4301,7 @@ fn the_bare_cargo_refusal_names_the_sanctioned_route() {
         // A call no land-stage row claims, so the preset is what answers.
         .write_all(claude_payload("cargo metadata --no-deps").as_bytes())
         .expect("write payload");
-    let output = child.streamed_wait().expect("run batten hook");
+    let output = crate::common::finished(child).expect("run batten hook");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("pin reach loose"), "got: {stderr}");
@@ -4573,8 +4571,7 @@ fn receipt_census_fixture(name: &str) -> PathBuf {
             .expect("create the tracked path's dir");
         fs::copy(common::at_root(&tracked), &to).expect("copy a tracked path");
     }
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     fs::write(dir.join("work.txt"), "work\n").expect("write the work file");
     git_in(&dir, &["add", "-A"]);
@@ -6798,7 +6795,7 @@ fn census_fixture(name: &str) -> (PathBuf, PathBuf, String) {
         .expect("piped stdin")
         .write_all(envelope.as_bytes())
         .expect("write the census response");
-    let recorded = child.streamed_wait().expect("record the census response");
+    let recorded = crate::common::finished(child).expect("record the census response");
     assert_eq!(
         recorded.status.code(),
         Some(0),
@@ -9058,8 +9055,7 @@ fn worktree_repo(name: &str, target: &str) -> PathBuf {
         .file("README.md", "base\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     dir
 }
@@ -9067,8 +9063,7 @@ fn worktree_repo(name: &str, target: &str) -> PathBuf {
 /// Commit `body` at `path`, returning the new HEAD sha.
 fn commit_file(dir: &std::path::Path, path: &str, body: &str, message: &str) -> String {
     common::write(dir, path, body);
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", message]);
+    crate::common::commit_all(dir, message);
     git_in(dir, &["rev-parse", "HEAD"])
 }
 
@@ -10981,7 +10976,7 @@ fn a_brief_arrives_on_stdin_when_no_path_is_given() {
         .expect("stdin is piped")
         .write_all(brief.as_bytes())
         .expect("write the brief");
-    let output = child.streamed_wait().expect("wait for batten");
+    let output = crate::common::finished(child).expect("wait for batten");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
@@ -11280,8 +11275,7 @@ fn stop_repo(name: &str) -> PathBuf {
         .file("README.md", "base\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     dir
 }
@@ -12688,7 +12682,7 @@ fn run_payload_field(name: &str, payload: &str) -> Output {
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten payload field")
+    crate::common::finished(child).expect("run batten payload field")
 }
 
 /// A `Task` spawn envelope, the shape `fanout-guard` is wired to (CLOUD-287).
@@ -12951,7 +12945,7 @@ fn run_hook_state(
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// Every file under `root`, recursively, whose contents carry `needle`.
@@ -13774,7 +13768,7 @@ fn record_response(dir: &Path, home: &Path, tool: &str, document: &serde_json::V
         .expect("piped stdin")
         .write_all(post_tool_result(tool, document).as_bytes())
         .expect("write payload");
-    let done = child.streamed_wait().expect("run batten hook");
+    let done = crate::common::finished(child).expect("run batten hook");
     assert!(
         done.status.success(),
         "recording a post-tool response must not fail: {}",
@@ -14389,7 +14383,7 @@ fn ready_hook(repo: &Path, home: &Path, command: &str) -> Output {
         .expect("hook stdin")
         .write_all(claude_payload(command).as_bytes())
         .expect("write the payload");
-    child.streamed_wait().expect("batten hook")
+    crate::common::finished(child).expect("batten hook")
 }
 
 #[test]
@@ -14712,12 +14706,9 @@ fn a_reader_that_hangs_up_ends_the_run_without_a_diagnosis() {
         .args(["policy", "explain", "input parse refused"])
         .current_dir(&dir)
         .env("RUST_BACKTRACE", "1")
-        .stdout(Stdio::from(writer))
-        .stderr(Stdio::piped())
-        .streamed_output_keeping(batten::capture::Keep {
-            stdin: false,
-            stdout: true,
-            stderr: true,
+        .streamed_output_set(batten::capture::Stdios {
+            stdout: Some(Stdio::from(writer)),
+            ..batten::capture::Stdios::default()
         })
         .expect("run batten");
     assert_eq!(output.status.code(), Some(3));

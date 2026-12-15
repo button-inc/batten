@@ -37,7 +37,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::fs;
 use std::io::Write as _;
@@ -150,7 +149,7 @@ fn hook(dir: &Path, payload: &str) -> Output {
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 fn stdout_of(output: &Output) -> String {

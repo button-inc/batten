@@ -139,6 +139,10 @@ pub struct Stop {
     raised: AtomicBool,
     #[cfg(target_os = "linux")]
     wake: std::os::fd::OwnedFd,
+    /// Descriptors whose readiness ends a wait as a raise would
+    /// ([`Stop::ends_on`]): polled beside the lock, never watched by a thread.
+    #[cfg(target_os = "linux")]
+    ends: Mutex<Vec<std::os::fd::OwnedFd>>,
     /// The stdin of each helper waiting on this stop's behalf, by its id:
     /// dropping one ends that helper ([`wait_with_helper`]).
     helpers: Mutex<HashMap<u64, std::process::ChildStdin>>,
@@ -156,12 +160,24 @@ impl Stop {
             raised: AtomicBool::new(false),
             #[cfg(target_os = "linux")]
             wake: rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC)?,
+            #[cfg(target_os = "linux")]
+            ends: Mutex::new(Vec::new()),
             helpers: Mutex::new(HashMap::new()),
             next: AtomicU64::new(0),
         })
     }
 
     /// Raise it: every wait on it ends, now and later.
+    /// End this stop's waits once `fd` reads ready, as [`Stop::raise`] does: a
+    /// lock holder's pidfd, so its death ends a wait on its lock with no thread
+    /// watching it (CLOUD-2692). Linux only; elsewhere nothing waits on it.
+    #[cfg(target_os = "linux")]
+    pub fn ends_on(&self, fd: std::os::fd::OwnedFd) {
+        if let Ok(mut ends) = self.ends.lock() {
+            ends.push(fd);
+        }
+    }
+
     pub fn raise(&self) {
         self.raised.store(true, Ordering::SeqCst);
         #[cfg(target_os = "linux")]
@@ -452,9 +468,13 @@ fn wait_on_close(
         if stop.is_some_and(Stop::is_raised) {
             return Ok(false);
         }
+        let ends = stop.map(|stop| stop.ends.lock());
         let mut fds = vec![PollFd::new(&watch, PollFlags::IN)];
         if let Some(stop) = stop {
             fds.push(PollFd::new(&stop.wake, PollFlags::IN));
+        }
+        if let Some(Ok(ends)) = &ends {
+            fds.extend(ends.iter().map(|fd| PollFd::new(fd, PollFlags::IN)));
         }
         parked();
         match rustix::event::poll(&mut fds, None) {
@@ -462,9 +482,11 @@ fn wait_on_close(
             Err(error) => return Err(error.into()),
         }
         let released = fds[0].revents().contains(PollFlags::IN);
+        // THE STOP'S WAKE OR AN END IT WAS GIVEN: either ends the wait.
         if fds
-            .get(1)
-            .is_some_and(|fd| fd.revents().contains(PollFlags::IN))
+            .iter()
+            .skip(1)
+            .any(|fd| fd.revents().contains(PollFlags::IN))
         {
             return Ok(false);
         }
@@ -548,6 +570,10 @@ fn installed_from(slot: &std::sync::OnceLock<Spawner>) -> std::io::Result<Spawne
 
 /// As the helper: block for the lock named by the argv, exit 0 once held, and
 /// exit 3 the moment stdin closes. `None` when this process is not a helper.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): the helper process watches its stdin on a thread beside its blocking `flock`"
+)]
 pub fn helped(args: impl Iterator<Item = OsString>) -> Option<std::process::ExitCode> {
     let args: Vec<OsString> = args.skip(1).collect();
     if args.first().and_then(|arg| arg.to_str()) != Some(HELPER_ARG) {
@@ -739,6 +765,10 @@ mod tests {
     /// Fails by: a stop raised by another thread while the waiter is parked
     /// not waking it. The stop is raised on the waiter's own park event.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the subject is a second thread: a stop or a release raised while the waiter is parked"
+    )]
     fn a_stop_raised_during_the_wait_wakes_it() {
         let (path, file) = lock_file("woken");
         assert!(attempt(&file, Mode::Exclusive).unwrap());
@@ -770,6 +800,10 @@ mod tests {
     /// good. The holder is another descriptor, dropped on the waiter's park
     /// event, so the lock is provably taken by the wake and not the first try.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the subject is a second thread: a stop or a release raised while the waiter is parked"
+    )]
     fn a_release_by_the_holder_hands_the_lock_over() {
         let (path, holder) = lock_file("handover");
         assert!(attempt(&holder, Mode::Exclusive).unwrap());
@@ -891,6 +925,10 @@ mod tests {
     /// (admission's two concurrent consumers). The first thread's hold is
     /// dropped on the second's park event.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the subject is a second thread: a stop or a release raised while the waiter is parked"
+    )]
     fn a_second_thread_waits_for_the_first_rather_than_being_refused() {
         let (path, file) = lock_file("second-thread");
         let Taken::Held(first) = acquire(file, &path, Mode::Exclusive, None).unwrap() else {
@@ -935,6 +973,10 @@ mod tests {
     /// event to come. The holder's guard drops on the waiter's park event while
     /// a twin keeps the description open past the join.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the subject is a second thread: a stop or a release raised while the waiter is parked"
+    )]
     fn a_waiter_wakes_on_a_release_no_close_follows() {
         let (path, file) = lock_file("twin-wake");
         let Taken::Held(first) = acquire(file, &path, Mode::Exclusive, None).unwrap() else {

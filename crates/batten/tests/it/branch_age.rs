@@ -152,8 +152,7 @@ fn consumer(name: &str) -> (PathBuf, PathBuf) {
         &std::fs::read_to_string(at_root("policy/branch-age.rego"))
             .expect("the module this tier exists for"),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     (dir, scratch(&format!("branch-age-{name}-forge")))
 }
 

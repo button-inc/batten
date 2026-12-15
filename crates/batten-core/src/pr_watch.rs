@@ -935,6 +935,21 @@ pub mod clock {
         compio::time::sleep(duration).await;
     }
 
+    /// `event`'s output, or `None` when `bound` passes first: the one bounded
+    /// wait on an event, so every timed wait in the crate is this clock's
+    /// (CLOUD-1177, CLOUD-2692). The event is polled first, so one already
+    /// ended is never reported as timed out.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the crate's one clock: every bounded wait on an event is this function, so the timer it races is named once (CLOUD-1177)"
+    )]
+    pub async fn within<F: std::future::Future>(
+        bound: std::time::Duration,
+        event: F,
+    ) -> Option<F::Output> {
+        compio::time::timeout(bound, event).await.ok()
+    }
+
     /// Wait `duration` on `runtime`, or on the thread where none could be built.
     pub fn hold(duration: std::time::Duration, runtime: Option<&compio::runtime::Runtime>) {
         #[cfg(test)]

@@ -114,8 +114,7 @@ fn fixture(name: &str, rows: &str, head: &str) -> PathBuf {
     );
     common::init_repo(&dir);
     common::git_in(&dir, &["checkout", "-qB", "main"]);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "init"]);
+    crate::common::commit_all(&dir, "init");
     dir
 }
 
@@ -135,7 +134,8 @@ fn batten_on_path(command: &mut common::Batten) {
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let joined =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
             .expect("join PATH");
@@ -740,7 +740,8 @@ fn spawn_land_lap_shell(dir: &Path, leak: &Path) -> std::process::Child {
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     shell.env(
         "PATH",
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
@@ -951,7 +952,6 @@ fn killed_in_or_after_each_step() {}
 /// The body of [`a_lap_killed_in_or_after_each_step_reruns_only_what_did_not_record`].
 #[cfg(target_os = "linux")]
 fn killed_in_or_after_each_step() {
-    use batten::capture::StreamedChild as _;
     for stage in ["fmt", "pin", "test", "mutants"] {
         for after in [false, true] {
             let point = if after { "after" } else { "in" };
@@ -999,7 +999,7 @@ fn killed_in_or_after_each_step() {
             // THE HOLD IS AN EVENT, AND SO IS THE LAP'S END: a lap that exits
             // before its hold fails the case with what it said, never a hang.
             let Some(pid) = read_hold(&fifo, &child) else {
-                let out = child.streamed_wait().expect("the lap's output");
+                let out = crate::common::finished(child).expect("the lap's output");
                 panic!(
                     "{point} {stage}: the lap ended before its hold\n{}",
                     stderr(&out)

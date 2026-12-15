@@ -66,8 +66,7 @@ fn repo(name: &str, base: &[(&str, &str)], head: &Head<'_>) -> PathBuf {
     common::git_in(&root, &["init", "--initial-branch=main"]);
     write_all(&root, base);
     install_module(&root);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     let base_sha = common::git_in(&root, &["rev-parse", "HEAD"]);
     common::git_in(
         &root,

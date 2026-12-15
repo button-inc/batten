@@ -23,7 +23,8 @@ use common::{scratch, write};
 
 /// The `mise` the suite runs under.
 fn host_mise() -> PathBuf {
-    std::env::var_os("PATH")
+    batten_base::lap_env::host::var("PATH")
+        .map(std::ffi::OsString::from)
         .iter()
         .flat_map(std::env::split_paths)
         .map(|dir| dir.join("mise"))

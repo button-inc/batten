@@ -21,7 +21,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 /// The repository a case names. Two segments, and deliberately not this
 /// repository's own: a placeholder that leaked through would be a literal
@@ -269,7 +268,7 @@ fn a_lap_killed_in_the_ci_wait_resumes_the_wait() {
             .spawn()
             .expect("spawn land wait");
         if !await_request(&dir, "check-runs", &mut child) {
-            let out = child.streamed_wait().expect("its output");
+            let out = crate::common::finished(child).expect("its output");
             panic!(
                 "round {round}: the wait never read the checks\n{}\n{}\n{}",
                 String::from_utf8_lossy(&out.stdout),

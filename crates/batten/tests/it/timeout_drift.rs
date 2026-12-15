@@ -136,8 +136,7 @@ fn consumer(name: &str, declared: u32) -> (PathBuf, PathBuf) {
             "name: ci\non: push\njobs:\n  bats:\n    runs-on: ubuntu-latest\n    timeout-minutes: {declared} # budget: p95=40s x3 measured=2026-08-01\n"
         ),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "declare the reads"]);
+    crate::common::commit_all(&dir, "declare the reads");
     (dir, scratch(&format!("timeout-drift-{name}-forge")))
 }
 

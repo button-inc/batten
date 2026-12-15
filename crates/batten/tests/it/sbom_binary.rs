@@ -40,7 +40,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use common::{at_root, git_in, init_repo, scratch, write};
+use common::{at_root, init_repo, scratch, write};
 
 const TARGET: &str = "x86_64-unknown-linux-gnu";
 const ASSET: &str = "dist/batten-v9.9.9-x86_64-unknown-linux-gnu.spdx.json";
@@ -135,14 +135,14 @@ fn repo(name: &str) -> PathBuf {
     fs::create_dir_all(dir.join("bin")).expect("bin");
     executable(&dir.join("bin/syft"), SYFT);
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 
 /// The compiled binary in `dir`, with the stubbed `syft` first on `PATH`.
 fn batten(dir: &Path, args: &[&str]) -> Output {
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         std::iter::once(dir.join("bin")).chain(std::env::split_paths(&inherited)),
     )

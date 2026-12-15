@@ -96,12 +96,10 @@ fn root_in(parent: &Path) -> PathBuf {
     // THE DELETE IS OFF EVERY CASE'S CLOCK (CLOUD-3129): another run's dead
     // tree — 1,166 entries, measured — was removed inside whichever case
     // touched scratch first, which then missed the trophy budget for work it
-    // never did. The tree is claimed by a rename on the path and removed by a
-    // thread the case never waits on.
+    // never did. The tree is claimed by a rename on the path and removed on the
+    // runtime's blocking pool, which the case never waits on.
     if !claimed.is_empty() {
-        let _ = std::thread::Builder::new()
-            .name(String::from("scratch-reaper"))
-            .spawn(move || collect(&claimed));
+        let _ = batten_fsio::stream::off_clock(move || collect(&claimed));
     }
     own
 }

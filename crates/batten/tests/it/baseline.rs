@@ -148,8 +148,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 /// Commit whatever is in the tree and move `origin/main` to it, so the checkout
 /// is landed again after an edit.
 fn land(repo: &Path) {
-    git_in(repo, &["add", "-A"]);
-    git_in(repo, &["commit", "-q", "-m", "work"]);
+    crate::common::commit_all(repo, "work");
     git_in(repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
 }
 

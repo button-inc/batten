@@ -38,7 +38,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{at_root, git_in, init_repo, scratch, write};
+use common::{at_root, init_repo, scratch, write};
 
 /// The repository a case names — deliberately not this one.
 const REPO: &str = "acme/widgets";
@@ -104,8 +104,7 @@ fn repo(name: &str) -> PathBuf {
         ),
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 

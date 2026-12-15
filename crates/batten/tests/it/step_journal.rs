@@ -83,8 +83,7 @@ fn selected_repo_sealed(
             .join("reach")
     };
     let ids = |root: &std::path::Path| {
-        common::git_in(root, &["add", "-A"]);
-        common::git_in(root, &["commit", "-qm", "seed"]);
+        crate::common::commit_all(root, "seed");
         batten::mutate::schema::resource_ids(
             &batten::git::WorktreeRoot::at(root).expect("the fixture's tree"),
         )

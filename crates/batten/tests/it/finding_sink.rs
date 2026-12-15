@@ -56,7 +56,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -133,8 +132,7 @@ writer = "mise run finding-sink-check"
     config.push_str(&common::declared_patterns());
     common::write(repo, "batten.toml", &config);
     common::init_repo(repo);
-    common::git_in(repo, &["add", "-A"]);
-    common::git_in(repo, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(repo, "register the module");
     std::fs::create_dir_all(repo.join(".git/batten-receipts")).expect("receipts");
 }
 
@@ -673,9 +671,7 @@ fn a_concurrent_decide_waits_for_the_one_holding_the_record() {
         .any(|line| line.contains("waiting on a concurrent decide"));
     drop(lock);
     let rest: Vec<String> = said.map_while(Result::ok).collect();
-    let out = child
-        .streamed_wait()
-        .expect("the decide finishes once released");
+    let out = crate::common::finished(child).expect("the decide finishes once released");
     let both = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -751,7 +747,7 @@ fn a_decide_killed_waiting_on_its_lock_leaves_the_lock_to_its_holder() {
         .expect("stdin")
         .write_all(turns.transcript().display().to_string().as_bytes())
         .expect("hand it the transcript");
-    let out = again.streamed_wait().expect("the next decide finishes");
+    let out = crate::common::finished(again).expect("the next decide finishes");
     fired(
         &(
             out.status.code(),

@@ -354,7 +354,7 @@ pub(crate) fn bypassed() -> bool {
 /// no journal answers either (CLOUD-2850). [`BYPASS`] switches off the receipt
 /// alone and keeps the journals, which a fixture needs to drive them.
 pub(crate) fn under_ci() -> bool {
-    under_ci_in(|name| std::env::var_os(name))
+    under_ci_in(|name| batten_base::lap_env::host::var(name).map(std::ffi::OsString::from))
 }
 
 /// [`under_ci`], the environment read through `var`: `CI` set to something,
@@ -365,7 +365,9 @@ pub(crate) fn under_ci_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> b
 
 /// Whether `name` is set to something.
 fn set(name: &str) -> bool {
-    std::env::var_os(name).is_some_and(|value| !value.is_empty())
+    batten_base::lap_env::host::var(name)
+        .map(std::ffi::OsString::from)
+        .is_some_and(|value| !value.is_empty())
 }
 
 /// Say which step a supervising task is on (CLOUD-425). Best-effort:
@@ -386,7 +388,7 @@ pub(crate) fn advanced(what: &str) {
 /// One push to the record of the task exported in [`TASK_PID`]. Best-effort,
 /// like every bookkeeping write: no supervisor, or no repository, is a no-op.
 fn push_to_supervisor(signal: crate::task::Signal, value: &str) {
-    let Some(pid) = std::env::var(TASK_PID).ok().filter(|pid| !pid.is_empty()) else {
+    let Some(pid) = batten_base::lap_env::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
     let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
@@ -540,7 +542,7 @@ pub const HOST_OVERRIDE_ENV: &str = "BATTEN_HOST_TRIPLE_OVERRIDE";
 /// nothing, as [`scheme`] reads nothing.
 fn host() -> String {
     if cfg!(debug_assertions)
-        && let Ok(triple) = std::env::var(HOST_OVERRIDE_ENV)
+        && let Some(triple) = batten_base::lap_env::host::var(HOST_OVERRIDE_ENV)
     {
         return triple;
     }
@@ -580,8 +582,7 @@ pub const SCHEME: u32 = 6;
 pub fn scheme() -> u32 {
     #[cfg(debug_assertions)]
     {
-        let raise = std::env::var(SCHEME_RAISE_ENV)
-            .ok()
+        let raise = batten_base::lap_env::host::var(SCHEME_RAISE_ENV)
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(0);
         SCHEME.saturating_add(raise)
@@ -2011,10 +2012,16 @@ struct ToolchainLine {
 /// declared `inputs`, never named here (non-negotiable rule 1). `None`, and the line spawns as
 /// before, where the pin names no channel or no installed toolchain matches it.
 fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
-    let rustup = std::env::var_os("RUSTUP_HOME").map_or_else(
-        || std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")),
-        |home| Some(PathBuf::from(home)),
-    )?;
+    let rustup = batten_base::lap_env::host::var("RUSTUP_HOME")
+        .map(std::ffi::OsString::from)
+        .map_or_else(
+            || {
+                batten_base::lap_env::host::var("HOME")
+                    .map(std::ffi::OsString::from)
+                    .map(|home| PathBuf::from(home).join(".rustup"))
+            },
+            |home| Some(PathBuf::from(home)),
+        )?;
     toolchain_line_in(root, tool, &rustup)
 }
 
@@ -2123,7 +2130,7 @@ use crate::exec::LAP_BASE;
 /// never read. `land` and CI still set it, and a set value wins.
 #[must_use]
 pub fn env_var(name: &str) -> Option<String> {
-    let set = crate::exec::published_var(name).or_else(|| std::env::var(name).ok());
+    let set = crate::exec::published_var(name).or_else(|| batten_base::lap_env::host::var(name));
     if name == HOST_VAR {
         return set.or_else(|| Some(HOST.to_owned()));
     }
@@ -2144,8 +2151,7 @@ pub const HOST_VAR: &str = "BATTEN_HOST";
 /// else with the declared trunk's tracking ref; `None` when none resolves.
 #[must_use]
 pub fn computed_lap_base(root: &Path) -> Option<String> {
-    let against = std::env::var("BATTEN_SPEC_BASE")
-        .ok()
+    let against = batten_base::lap_env::host::var("BATTEN_SPEC_BASE")
         .filter(|value| !value.is_empty())
         .or_else(|| {
             crate::worktree::declared_trunk(root)
@@ -2240,7 +2246,9 @@ fn running_engine(first: &Path) -> bool {
         first == other || batten_core::git::canonical(first) == batten_core::git::canonical(other)
     };
     std::env::current_exe().is_ok_and(|exe| same(&exe))
-        || std::env::var_os("BATTEN_BIN").is_some_and(|bin| same(Path::new(&bin)))
+        || batten_base::lap_env::host::var("BATTEN_BIN")
+            .map(std::ffi::OsString::from)
+            .is_some_and(|bin| same(Path::new(&bin)))
 }
 
 /// The release pin's tag when `command` launches exactly its cached binary
@@ -3912,7 +3920,7 @@ fn archive_suite(
         let _ = writeln!(err, "step run: the suite cannot be archived; not recording");
         return Err(Ok(ExitCode::Internal));
     };
-    let built = run_published(&archiving, settings, published, report);
+    let built = run_published((&archiving, None), settings, published, report);
     if !matches!(built, Ok(ExitCode::Success)) {
         return Err(built);
     }
@@ -4067,50 +4075,37 @@ type MissPlan<'run> = (
     Option<u32>,
 );
 
-/// `run` with [`watch_progress`] alive beside it where `root` names a
-/// journaled run; `run` alone elsewhere.
-fn with_progress<T>(step: &str, root: Option<&Path>, run: impl FnOnce() -> T) -> T {
-    let state = root.and_then(|root| crate::mutate::resume::run_state(root, step));
-    with_progress_to(
-        (step, crate::mutate::schema::PROGRESS_EVERY),
-        state.as_deref(),
-        &|line: &str| {
-            let _ = writeln!(std::io::stderr(), "{line}");
-        },
-        run,
-    )
-}
-
-/// [`with_progress`] with each progress line handed to `say`. THE LINE AS
-/// DATA (CLOUD-2904): what is printed, and when, is decided over the
-/// journal's finishes, wherever the line goes.
-fn with_progress_to<T>(
-    (step, every): (&str, usize),
-    state: Option<&Path>,
-    say: &(dyn Fn(&str) + Sync),
-    run: impl FnOnce() -> T,
-) -> T {
+/// [`watch_progress`] as a task of the run's own runtime, where `root` names a
+/// journaled run (CLOUD-2970 part 11): a line every
+/// [`crate::mutate::schema::PROGRESS_EVERY`] cases, said to stderr. A task
+/// beside the run's child, never a thread (CLOUD-2692), ended with the run.
+/// Built fresh for each run, as a sharded step runs one per shard.
+fn progress_beside(step: &str, root: Option<&Path>) -> Option<crate::exec::Beside> {
     #[cfg(target_os = "linux")]
-    if let Some(state) = state
-        && let Ok(ended) = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC)
     {
-        return std::thread::scope(|scope| {
-            scope.spawn(|| watch_progress((step, every), state, &ended, say));
-            let ran = run();
-            let _ = rustix::io::write(&ended, &1_u64.to_ne_bytes());
-            ran
-        });
+        let state = root.and_then(|root| crate::mutate::resume::run_state(root, step))?;
+        let step = step.to_owned();
+        Some(Box::new(move || {
+            Box::pin(async move {
+                watch_progress(
+                    (&step, crate::mutate::schema::PROGRESS_EVERY),
+                    &state,
+                    &|line: &str| {
+                        let _ = writeln!(std::io::stderr(), "{line}");
+                    },
+                    std::future::pending::<()>(),
+                )
+                .await;
+            })
+        }))
     }
-    let _ = (step, every, state, say);
-    run()
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (step, root);
+        None
+    }
 }
 
-/// The progress line owed once the journal holds `counts` (hit, ran), when
-/// another `every` cases have finished since the last line said; `printed`
-/// is how many such steps were said, moved on as one is.
-///
-/// Built where its callers are: `watch_progress` is Linux's, and the case
-/// that shows the rule as data runs everywhere.
 #[cfg(any(target_os = "linux", test))]
 fn progress_due(
     (step, every): (&str, usize),
@@ -4131,18 +4126,18 @@ fn progress_due(
 /// WOKEN BY THE FINISHES THEMSELVES, never a clock (CLOUD-1177): an inotify
 /// watch on the journal's two directories, and the stop's eventfd.
 #[cfg(target_os = "linux")]
-fn watch_progress(
+async fn watch_progress(
     (step, every): (&str, usize),
     state: &Path,
-    ended: &std::os::fd::OwnedFd,
-    say: &(dyn Fn(&str) + Sync),
+    say: &dyn Fn(&str),
+    until: impl std::future::Future<Output = ()>,
 ) {
-    use rustix::event::{PollFd, PollFlags};
     use rustix::fs::inotify;
     let Some(dirs) = crate::mutate::resume::progress_dirs_in(state) else {
         return;
     };
-    let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
+    let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
+    else {
         return;
     };
     if dirs
@@ -4151,6 +4146,10 @@ fn watch_progress(
     {
         return;
     }
+    let Ok(watch) = compio::runtime::fd::PollFd::new(watch) else {
+        return;
+    };
+    let mut until = std::pin::pin!(until);
     let mut events = [0_u8; 4096];
     let mut printed = 0;
     loop {
@@ -4158,21 +4157,23 @@ fn watch_progress(
         if let Some(line) = progress_due((step, every), &mut printed, counts) {
             say(&line);
         }
-        let mut fds = [
-            PollFd::new(&watch, PollFlags::IN),
-            PollFd::new(ended, PollFlags::IN),
-        ];
-        match rustix::event::poll(&mut fds, None) {
-            Ok(_) | Err(rustix::io::Errno::INTR) => {}
-            Err(_) => return,
-        }
-        if fds[1].revents().contains(PollFlags::IN) {
-            return;
-        }
-        if fds[0].revents().contains(PollFlags::IN)
-            && rustix::io::read(&watch, &mut events).is_err()
-        {
-            return;
+        // THE RUN'S END OR A NEW FINISH, whichever comes first: `until`
+        // resolving ends the watch, the journal gaining an entry re-reads it.
+        let mut ready = std::pin::pin!(watch.read_ready());
+        let woke = std::future::poll_fn(|cx| {
+            if until.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(None);
+            }
+            ready.as_mut().poll(cx).map(Some)
+        })
+        .await;
+        match woke {
+            None | Some(Err(_)) => return,
+            Some(Ok(())) => {
+                if rustix::io::read(&watch, &mut events).is_err() {
+                    return;
+                }
+            }
         }
     }
 }
@@ -4190,7 +4191,9 @@ fn run_miss(
     // A LINE EVERY `PROGRESS_EVERY` CASES, NOT AT THE END ALONE (CLOUD-2970
     // part 11): a journaled step was silent for its whole run.
     let root = plan.0.map(|(_, root)| root.path());
-    with_progress(step, root, || run_unwatched(running, plan, traced, io, err))
+    run_unwatched(running, plan, traced, io, err, &|| {
+        progress_beside(step, root)
+    })
 }
 
 /// [`run_miss`] without its progress watcher.
@@ -4200,6 +4203,7 @@ fn run_unwatched(
     traced: Option<&(String, std::path::PathBuf)>,
     (settings, published, report, held): MissIo<'_>,
     err: &mut dyn Write,
+    progress: &dyn Fn() -> Option<crate::exec::Beside>,
 ) -> (Result<ExitCode>, Vec<std::path::PathBuf>) {
     // THE BODY HOLDS THE LOCK TOO (CLOUD-2955): its descriptor is inherited by
     // the command, so a run whose `step run` was killed still holds it while
@@ -4213,7 +4217,7 @@ fn run_unwatched(
         return run_sharded(
             root.path(),
             (argv, archive),
-            count,
+            (count, progress),
             traced,
             (settings, published, report),
             err,
@@ -4234,7 +4238,7 @@ fn run_unwatched(
         _ => running.to_vec(),
     };
     (
-        run_published(&spawned, settings, published, report),
+        run_published((&spawned, progress()), settings, published, report),
         traced.map(|(_, file)| file.clone()).into_iter().collect(),
     )
 }
@@ -4249,13 +4253,13 @@ fn resolved_for_trace(program: &str) -> (String, Vec<String>) {
 /// One command of a miss, run at the repository root with the watcher's
 /// variables published (CLOUD-2925), as an unsharded run always was.
 fn run_published(
-    argv: &[String],
+    (argv, beside): (&[String], Option<crate::exec::Beside>),
     settings: &crate::config_model::ExecConfig,
     published: &[(String, String)],
     report: &mut Vec<u8>,
 ) -> Result<ExitCode> {
     crate::git::repo_root(Path::new(".")).and_then(|root| {
-        crate::exec::run_owned_in_with_env(&root, argv, settings, published, report)
+        crate::exec::run_owned_in_with_env(&root, (argv, beside), settings, published, report)
     })
 }
 
@@ -4270,7 +4274,7 @@ fn run_published(
 fn run_sharded(
     root: &Path,
     (journaled, archive): (&[String], &Path),
-    shards: u32,
+    (shards, progress): (u32, &dyn Fn() -> Option<crate::exec::Beside>),
     traced: Option<&(String, std::path::PathBuf)>,
     (settings, published, report): (
         &crate::config_model::ExecConfig,
@@ -4324,7 +4328,7 @@ fn run_sharded(
         // A STALE REPORT IS NO SHARD'S: cleared before each, so a shard that
         // wrote none reads as having run nothing.
         crate::mutate::resume::clear_report(root);
-        let outcome = run_published(&spawned, settings, published, report);
+        let outcome = run_published((&spawned, progress()), settings, published, report);
         if !matches!(outcome, Ok(ExitCode::Success)) {
             return (outcome, shard_traces);
         }
@@ -4795,7 +4799,7 @@ pub const RED: &str = "step-red";
 /// File that `step` was answered red under the task exported in [`TASK_PID`].
 /// Best-effort, like every supervisor write: no supervisor is a no-op.
 fn red_to_supervisor(step: &str) {
-    let Some(pid) = std::env::var(TASK_PID).ok().filter(|pid| !pid.is_empty()) else {
+    let Some(pid) = batten_base::lap_env::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
     let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
@@ -4965,7 +4969,7 @@ fn cover_gaps<'a>(
 ///
 /// `out` or `err` cannot be written.
 pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let var = |name: &str| batten_base::lap_env::host::var(name).unwrap_or_default();
     let (roster, proof, exempt) = (var(ROSTER_VAR), var(PROOF_VAR), var(EXEMPT_VAR));
     let roster = listed(&roster);
     if roster.is_empty() {
@@ -5206,37 +5210,27 @@ fn step_lock_ending(
             end_orphaned_run(root, pid, open()?);
         }
         let waker = Stop::new().ok();
-        let taken = std::thread::scope(|scope| {
-            let cancel = live.zip(waker.as_ref()).and_then(|(pid, raised)| {
-                let (cancel, watched) = std::sync::mpsc::channel::<()>();
-                let woken = HolderWatch::new(pid)?;
-                let ender = woken.ender();
-                scope.spawn(move || {
-                    if woken.wait() {
-                        raised.raise();
-                    }
-                    drop(watched);
-                });
-                Some((cancel, ender))
-            });
-            // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9), when there is a
-            // live holder to wait on (conformance T1): an uncontended take
-            // waits on nothing, and its entry would bury the wait the step's
-            // command then holds the lap in.
-            if live.is_some() {
-                crate::recorder::record_wait_entry(
-                    root.unwrap_or(Path::new(".")),
-                    &format!("step-lock {step}"),
-                );
-            }
-            let taken =
-                batten_facts::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref());
-            if let Some((cancel, ender)) = cancel {
-                drop(cancel);
-                ender.end();
-            }
-            taken.ok()
-        })?;
+        // THE HOLDER'S DEATH ENDS THE WAIT (CLOUD-2692): its pidfd is polled
+        // beside the lock, never watched by a thread of its own.
+        #[cfg(target_os = "linux")]
+        if let (Some(pid), Some(waker)) = (live, waker.as_ref())
+            && let Some(pid) = i32::try_from(pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            && let Ok(pidfd) =
+                rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
+        {
+            waker.ends_on(pidfd);
+        }
+        if live.is_some() {
+            crate::recorder::record_wait_entry(
+                root.unwrap_or(Path::new(".")),
+                &format!("step-lock {step}"),
+            );
+        }
+        let taken =
+            batten_facts::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref())
+                .ok()?;
         match taken {
             Taken::Held(held) => {
                 stamp(&path);
@@ -5333,94 +5327,6 @@ fn process_alive(pid: u32) -> bool {
     }
 }
 
-/// A wait on a live lock holder's exit, ended early by its [`HolderEnder`]: a
-/// pidfd and an eventfd polled together, with no timeout. Linux only; elsewhere
-/// none is made and a waiter waits on the lock alone.
-struct HolderWatch {
-    #[cfg(target_os = "linux")]
-    pidfd: rustix::fd::OwnedFd,
-    #[cfg(target_os = "linux")]
-    cancel: std::sync::Arc<rustix::fd::OwnedFd>,
-}
-
-/// Ends a [`HolderWatch`]'s wait from another thread.
-struct HolderEnder {
-    #[cfg(target_os = "linux")]
-    cancel: std::sync::Arc<rustix::fd::OwnedFd>,
-}
-
-impl HolderWatch {
-    fn new(pid: u32) -> Option<Self> {
-        #[cfg(target_os = "linux")]
-        {
-            let pid = rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)?;
-            let pidfd =
-                rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()?;
-            let cancel = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC).ok()?;
-            Some(Self {
-                pidfd,
-                cancel: std::sync::Arc::new(cancel),
-            })
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = pid;
-            None
-        }
-    }
-
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(clippy::unused_self, reason = "only the linux arm holds a pidfd")
-    )]
-    fn ender(&self) -> HolderEnder {
-        HolderEnder {
-            #[cfg(target_os = "linux")]
-            cancel: std::sync::Arc::clone(&self.cancel),
-        }
-    }
-
-    /// Wait for the holder's exit or the end: `true` when the holder exited.
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(clippy::unused_self, reason = "only the linux arm holds a pidfd")
-    )]
-    fn wait(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        {
-            use rustix::event::{PollFd, PollFlags};
-            loop {
-                let mut fds = [
-                    PollFd::new(&self.pidfd, PollFlags::IN),
-                    PollFd::new(&*self.cancel, PollFlags::IN),
-                ];
-                match rustix::event::poll(&mut fds, None) {
-                    Ok(_) => {
-                        let [holder, cancel] = &fds;
-                        return holder.revents().contains(PollFlags::IN)
-                            && !cancel.revents().contains(PollFlags::IN);
-                    }
-                    Err(rustix::io::Errno::INTR) => {}
-                    Err(_) => return false,
-                }
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        false
-    }
-}
-
-impl HolderEnder {
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(clippy::unused_self, reason = "only the linux arm holds a pidfd")
-    )]
-    fn end(&self) {
-        #[cfg(target_os = "linux")]
-        let _ = rustix::io::write(&*self.cancel, &1_u64.to_ne_bytes());
-    }
-}
-
 /// The held lock's descriptor made inheritable for the length of a run
 /// (CLOUD-2955), so the body holds the lock too; close-on-exec again on drop.
 struct Inherited<'held> {
@@ -5466,12 +5372,14 @@ pub const DISK_WATCHED: &str = "BATTEN_DISK_WATCHED";
 /// watcher collects.
 #[must_use]
 pub fn watched_by_an_outer_step(root: &Path) -> bool {
-    std::env::var_os(DISK_WATCHED).is_some_and(|watched| {
-        match (std::fs::canonicalize(&watched), std::fs::canonicalize(root)) {
-            (Ok(watched), Ok(root)) => watched == root,
-            _ => false,
-        }
-    })
+    batten_base::lap_env::host::var(DISK_WATCHED)
+        .map(std::ffi::OsString::from)
+        .is_some_and(|watched| {
+            match (std::fs::canonicalize(&watched), std::fs::canonicalize(root)) {
+                (Ok(watched), Ok(root)) => watched == root,
+                _ => false,
+            }
+        })
 }
 
 /// The prefix of each step's run lock under the git dir ([`crate::step_state::STEP_LOCKS`]).
@@ -6125,7 +6033,7 @@ pub const LAP_SHARE_ENV: &str = "BATTEN_LAP_SHARE";
 
 /// This lap's share `(k, n)`, from [`LAP_SHARE_ENV`].
 fn lap_share() -> Option<(u64, u64)> {
-    let value = std::env::var(LAP_SHARE_ENV).ok()?;
+    let value = batten_base::lap_env::host::var(LAP_SHARE_ENV)?;
     let (share, of) = value.split_once('/')?;
     let (share, of): (u64, u64) = (share.parse().ok()?, of.parse().ok()?);
     (share < of).then_some((share, of))
@@ -6285,19 +6193,14 @@ fn run_graph_over(
 /// Spawn one graph node. WHAT A HOOK PUBLISHED REACHES THE NODE (5 Dec): run
 /// in the hook's own process, the graph hands its children the pairs the hook
 /// would have put in a spawned graph's environment.
-fn spawn_node(
+async fn spawn_node(
     argv: &[String],
     settings: &crate::config_model::ExecConfig,
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let root = crate::git::repo_root(Path::new("."))?;
     let published = crate::exec::published();
-    let root = (!published.is_empty())
-        .then(|| crate::git::repo_root(Path::new(".")).ok())
-        .flatten();
-    match root {
-        Some(root) => crate::exec::run_in_with_env(&root, argv, &[], settings, &published, report),
-        None => crate::exec::run_with(argv, &[], settings, report),
-    }
+    crate::exec::run_in_with_env_on(&root, argv, settings, &published, report).await
 }
 
 /// The code a skipped row is recorded under: never a code a child exits with,
@@ -6338,127 +6241,129 @@ fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, 
 
 /// One group of [`run_graph`]: its rows, run as child processes, against the
 /// codes every earlier group left in `done`.
-fn graph_phase(
+fn graph_phase<'a>(
     group: &str,
-    rows: &[&Step],
-    (jobs, range): (Option<std::num::NonZeroUsize>, Option<&(String, String)>),
+    rows: &[&'a Step],
+    (jobs, range): (Option<std::num::NonZeroUsize>, Option<&'a (String, String)>),
     done: &mut BTreeMap<String, i32>,
     err: &mut dyn Write,
 ) -> Scheduled {
     let bound = jobs.map_or(usize::MAX, std::num::NonZeroUsize::get);
-    let run = |row: &Step| {
-        let mut settings = crate::config_model::ExecConfig::DEFAULT;
-        settings.tee = true;
-        // A KEYED ROW IS ANSWERED THROUGH ITS RECEIPT (CLOUD-2974): the node
-        // is this engine's own `step run <id>`, a hit or a run and a record.
-        // A `${FILES}` row whose set is empty starts nothing and passes.
-        let takes_files = row
-            .run
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .any(|element| element == FILES);
-        // A GIT HOOK'S RANGE NARROWS `${FILES}` TO WHAT THE COMMIT CHANGES
-        // (CLOUD-2974): handed no paths, a row reads every tracked file its
-        // inputs select, which measured 2,576 ms for `merge-conflict-markers`
-        // on a one-file commit.
-        let narrowed = range
-            .filter(|_| takes_files)
-            .and_then(|(from, to)| changed_files(Path::new("."), row, from, to));
-        let selected = narrowed
-            .clone()
-            .or_else(|| takes_files.then(|| files_of(Path::new("."), row)).flatten());
-        if row.is_keyed() && takes_files && selected.as_ref().is_some_and(Vec::is_empty) {
-            record_pass(&row.id);
-            return (0, Some(String::from(NO_FILES)));
-        }
-        if row.is_keyed()
-            && let Some(answered) = answered_in_process(row, narrowed.as_deref())
-        {
-            return answered;
-        }
-        // A GRAPH RUN IN PROCESS NAMES ITS ENGINE (CLOUD-2904): run inside a
-        // library caller, this process's executable is the caller's, so a
-        // published `BATTEN_BIN` names the engine a node runs with. Only an
-        // in-process publish carries one; a spawned graph is its own engine.
-        let engine = || {
-            crate::exec::published_var("BATTEN_BIN").or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .map(|path| path.to_string_lossy().into_owned())
-            })
-        };
-        let argv = if row.is_keyed() {
-            let Some(engine) = engine() else {
-                // A NODE THAT NEVER SPAWNED STILL NAMES WHY (#1276): its verdict
-                // line carries `-`, so this line is the only pointer it has.
-                not_run(&row.id, "no engine to run it with");
-                return (ExitCode::Internal.code(), None);
-            };
-            let mut argv = vec![engine, "step".into(), "run".into(), row.id.clone()];
-            if let Some(paths) = &narrowed {
-                argv.push("--".into());
-                argv.extend(paths.iter().cloned());
+    let run = |row: &'a Step| -> RowRun<'a> {
+        Box::pin(async move {
+            let mut settings = crate::config_model::ExecConfig::DEFAULT;
+            settings.tee = true;
+            // A KEYED ROW IS ANSWERED THROUGH ITS RECEIPT (CLOUD-2974): the node
+            // is this engine's own `step run <id>`, a hit or a run and a record.
+            // A `${FILES}` row whose set is empty starts nothing and passes.
+            let takes_files = row
+                .run
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|element| element == FILES);
+            // A GIT HOOK'S RANGE NARROWS `${FILES}` TO WHAT THE COMMIT CHANGES
+            // (CLOUD-2974): handed no paths, a row reads every tracked file its
+            // inputs select, which measured 2,576 ms for `merge-conflict-markers`
+            // on a one-file commit.
+            let narrowed = range
+                .filter(|_| takes_files)
+                .and_then(|(from, to)| changed_files(Path::new("."), row, from, to));
+            let selected = narrowed
+                .clone()
+                .or_else(|| takes_files.then(|| files_of(Path::new("."), row)).flatten());
+            if row.is_keyed() && takes_files && selected.as_ref().is_some_and(Vec::is_empty) {
+                record_pass(&row.id);
+                return (0, Some(String::from(NO_FILES)));
             }
-            argv
-        } else {
-            let var = |name: &str| env_var(name);
-            let pinned = || {
-                crate::engine::pinned_path(Path::new("."), &Overrides::default())
-                    .ok()
-                    .flatten()
+            if row.is_keyed()
+                && let Some(answered) = answered_in_process(row, narrowed.as_deref())
+            {
+                return answered;
+            }
+            // A GRAPH RUN IN PROCESS NAMES ITS ENGINE (CLOUD-2904): run inside a
+            // library caller, this process's executable is the caller's, so a
+            // published `BATTEN_BIN` names the engine a node runs with. Only an
+            // in-process publish carries one; a spawned graph is its own engine.
+            let engine = || {
+                crate::exec::published_var("BATTEN_BIN").or_else(|| {
+                    std::env::current_exe()
+                        .ok()
+                        .map(|path| path.to_string_lossy().into_owned())
+                })
             };
-            match expand_run(
-                row.run.as_deref().unwrap_or_default(),
-                narrowed.as_deref().unwrap_or_default(),
-                &var,
-                &engine,
-                &pinned,
-            ) {
-                Ok(argv) => argv,
-                Err(error) => {
-                    not_run(&row.id, &format!("its `run` did not expand: {error}"));
-                    return (ExitCode::Usage.code(), None);
+            let argv = if row.is_keyed() {
+                let Some(engine) = engine() else {
+                    // A NODE THAT NEVER SPAWNED STILL NAMES WHY (#1276): its verdict
+                    // line carries `-`, so this line is the only pointer it has.
+                    not_run(&row.id, "no engine to run it with");
+                    return (ExitCode::Internal.code(), None);
+                };
+                let mut argv = vec![engine, "step".into(), "run".into(), row.id.clone()];
+                if let Some(paths) = &narrowed {
+                    argv.push("--".into());
+                    argv.extend(paths.iter().cloned());
+                }
+                argv
+            } else {
+                let var = |name: &str| env_var(name);
+                let pinned = || {
+                    crate::engine::pinned_path(Path::new("."), &Overrides::default())
+                        .ok()
+                        .flatten()
+                };
+                match expand_run(
+                    row.run.as_deref().unwrap_or_default(),
+                    narrowed.as_deref().unwrap_or_default(),
+                    &var,
+                    &engine,
+                    &pinned,
+                ) {
+                    Ok(argv) => argv,
+                    Err(error) => {
+                        not_run(&row.id, &format!("its `run` did not expand: {error}"));
+                        return (ExitCode::Usage.code(), None);
+                    }
+                }
+            };
+            // THE EXEC REPORT IS KEPT FOR ITS CAPTURE HANDLES (CLOUD-2838): the
+            // pointer a node's verdict line carries ([`logged`]).
+            let mut report = Vec::new();
+            // EVERY WAIT IS NAMED BEFORE IT STARTS (conformance T1): a node whose
+            // command never returns leaves this as the record's last line, so a
+            // reader knows which unit holds the lap without a timer ending it.
+            {
+                let mut out = std::io::stderr().lock();
+                let _ = writeln!(out, "step graph: wait step {}", row.id);
+                let _ = out.flush();
+            }
+            crate::recorder::record_wait_entry(Path::new("."), &format!("step {}", row.id));
+            // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
+            // which may sit outside the §7 table; anything else is a spawn that
+            // never decided, which is internal.
+            let ran = run_node(row, narrowed.is_none(), &argv, &settings, &mut report).await;
+            let code = match ran {
+                Ok(code) => code.code(),
+                Err(error) => error
+                    .downcast_ref::<crate::error::Passthrough>()
+                    .map_or(ExitCode::Internal.code(), |carried| carried.0),
+            };
+            // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
+            // nodes included: they take no receipt, and `step cover` reads this.
+            if code == 0 {
+                record_pass(&row.id);
+                // A PASSED NODE'S RECEIPT LEAVES AS IT LANDS (conformance A8):
+                // another container laping this head reuses it while this group
+                // still runs. The drainer coalesces the wakes; the group end's
+                // `export_now` below still waits for every row to be pushed.
+                if crate::land::in_this_lap()
+                    && let Ok(root) = crate::git::repo_root(Path::new("."))
+                {
+                    crate::land::receipts::export_soon(&root);
                 }
             }
-        };
-        // THE EXEC REPORT IS KEPT FOR ITS CAPTURE HANDLES (CLOUD-2838): the
-        // pointer a node's verdict line carries ([`logged`]).
-        let mut report = Vec::new();
-        // EVERY WAIT IS NAMED BEFORE IT STARTS (conformance T1): a node whose
-        // command never returns leaves this as the record's last line, so a
-        // reader knows which unit holds the lap without a timer ending it.
-        {
-            let mut out = std::io::stderr().lock();
-            let _ = writeln!(out, "step graph: wait step {}", row.id);
-            let _ = out.flush();
-        }
-        crate::recorder::record_wait_entry(Path::new("."), &format!("step {}", row.id));
-        // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
-        // which may sit outside the §7 table; anything else is a spawn that
-        // never decided, which is internal.
-        let ran = run_node(row, narrowed.is_none(), &argv, &settings, &mut report);
-        let code = match ran {
-            Ok(code) => code.code(),
-            Err(error) => error
-                .downcast_ref::<crate::error::Passthrough>()
-                .map_or(ExitCode::Internal.code(), |carried| carried.0),
-        };
-        // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
-        // nodes included: they take no receipt, and `step cover` reads this.
-        if code == 0 {
-            record_pass(&row.id);
-            // A PASSED NODE'S RECEIPT LEAVES AS IT LANDS (conformance A8):
-            // another container laping this head reuses it while this group
-            // still runs. The drainer coalesces the wakes; the group end's
-            // `export_now` below still waits for every row to be pushed.
-            if crate::land::in_this_lap()
-                && let Ok(root) = crate::git::repo_root(Path::new("."))
-            {
-                crate::land::receipts::export_soon(&root);
-            }
-        }
-        (code, logged_or_said(&row.id, code, &report))
+            (code, logged_or_said(&row.id, code, &report))
+        })
     };
     let mut emit = |line: String| {
         let _ = writeln!(err, "step graph: {line}");
@@ -6471,7 +6376,7 @@ fn graph_phase(
 /// where the graph runs in process (a published `BATTEN_BIN`) and the node is
 /// keyed and handed no paths, its lines echoed to stderr; else spawned, as
 /// every node of a spawned graph is.
-fn run_node(
+async fn run_node(
     row: &Step,
     unnarrowed: bool,
     argv: &[String],
@@ -6484,10 +6389,18 @@ fn run_node(
         .flatten()
         .filter(|_| row.is_keyed() && unnarrowed);
     let Some(runner) = runner else {
-        return spawn_node(argv, settings, report);
+        return spawn_node(argv, settings, report).await;
     };
-    let mut lines = Vec::new();
-    let ran = runner(&row.id, &mut lines);
+    // AN IN-PROCESS NODE COMPUTES: it runs on the runtime's blocking pool so
+    // the graph's other rows keep their turns on this runtime (CLOUD-3135).
+    let id = row.id.clone();
+    let (ran, lines) = compio::runtime::spawn_blocking(move || {
+        let mut lines = Vec::new();
+        let ran = runner(&id, &mut lines);
+        (ran, lines)
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("step graph: the in-process node panicked"))?;
     let _ = std::io::stderr().write_all(&lines);
     ran
 }
@@ -6596,32 +6509,50 @@ struct Scheduled {
     worst: i32,
 }
 
+/// One row's run on the graph's runtime: its code and capture pointer.
+type RowRun<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = (i32, Option<String>)> + 'a>>;
+
 /// Run `rows` as a dependency graph with at most `bound` at once, each through
 /// `run`, recording each row's code in `done`. Each row's [`verdict_line`]
 /// goes to `emit` the moment its run returns. A `depends_on` names a row of
 /// its own group (the step table refuses any other at load). Pure over `run`,
 /// so the order, the bound and the skips are testable without a process.
-fn schedule(
+///
+/// EVERY ROW IN FLIGHT IS A FUTURE ON ONE RUNTIME (CLOUD-3135), never a thread
+/// per row: a spawned row awaits its child there, and a row run in process is
+/// the runtime's blocking pool's ([`run_node`]).
+fn schedule<'a>(
     group: &str,
-    rows: &[&Step],
+    rows: &[&'a Step],
     bound: usize,
     done: &mut BTreeMap<String, i32>,
-    run: &(dyn Fn(&Step) -> (i32, Option<String>) + Sync),
+    run: &dyn Fn(&'a Step) -> RowRun<'a>,
     emit: &mut dyn FnMut(String),
 ) -> Scheduled {
     // EACH ROW BY ITS POSITION, and what runs is the SET of positions in
     // flight, never a count (CLOUD-2789): a count a change stops decrementing
-    // left the loop waiting on an arrival no thread would ever send, which hung
+    // left the loop waiting on an arrival nothing would ever send, which hung
     // the suite instead of failing a case.
-    let mut waiting: Vec<(usize, &Step)> = rows.iter().copied().enumerate().collect();
+    let mut waiting: Vec<(usize, &'a Step)> = rows.iter().copied().enumerate().collect();
     let mut lines = Vec::new();
     let mut because = BTreeMap::new();
-    let mut running: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut peak = 0_usize;
     let mut worst = 0_i32;
-    std::thread::scope(|scope| {
-        let (finished, arrivals) =
-            std::sync::mpsc::channel::<(usize, &str, i32, f64, Option<String>)>();
+    let Ok(runtime) = batten_fsio::stream::runtime() else {
+        for (_, row) in waiting {
+            lines.push(format!("{} skipped (no runtime)", row.id));
+            because.insert(row.id.clone(), String::from("(no runtime)"));
+            done.insert(row.id.clone(), SKIPPED);
+        }
+        return Scheduled {
+            lines,
+            because,
+            peak,
+            worst: ExitCode::Internal.code(),
+        };
+    };
+    runtime.block_on(async {
+        let mut running: Vec<(usize, &'a Step, std::time::Instant, RowRun<'a>)> = Vec::new();
         loop {
             // A ROW WHOSE DEPENDENCY FAILED NEVER STARTS, and neither does any
             // row waiting on it: repeat until no skip uncovers another.
@@ -6657,23 +6588,30 @@ fn schedule(
                     break;
                 };
                 let (position, row) = waiting.remove(at);
-                running.insert(position);
+                running.push((position, row, std::time::Instant::now(), run(row)));
                 peak = peak.max(running.len());
-                let finished = finished.clone();
-                scope.spawn(move || {
-                    let started = std::time::Instant::now();
-                    let (code, log) = run(row);
-                    let seconds = started.elapsed().as_secs_f64();
-                    let _ = finished.send((position, row.id.as_str(), code, seconds, log));
-                });
             }
             if running.is_empty() {
                 break;
             }
-            let Ok((position, id, code, seconds, log)) = arrivals.recv() else {
-                break;
-            };
-            running.remove(&position);
+            // THE FIRST ROW TO ANSWER, whichever it is: every row in flight is
+            // polled on each wake.
+            let (at, (code, log)) = std::future::poll_fn(|cx| {
+                running
+                    .iter_mut()
+                    .enumerate()
+                    .find_map(|(at, (_, _, _, row))| {
+                        match std::future::Future::poll(row.as_mut(), cx) {
+                            std::task::Poll::Ready(answer) => Some((at, answer)),
+                            std::task::Poll::Pending => None,
+                        }
+                    })
+                    .map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+            })
+            .await;
+            let (_, row, started, _) = running.swap_remove(at);
+            let seconds = started.elapsed().as_secs_f64();
+            let id = row.id.as_str();
             emit(verdict_line(group, id, code, seconds, log.as_deref()));
             // THE LAP'S RED COUNT IS THE GRAPH'S (10 Dec, lap on `dfc4445`:
             // `red=4` beside seven reds that ran): a step killed before it
@@ -6815,7 +6753,7 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
         .iter()
         .filter_map(|setting| setting.env)
     {
-        let value = std::env::var_os(name);
+        let value = batten_base::lap_env::host::var(name).map(std::ffi::OsString::from);
         frame(
             &mut hasher,
             name,
@@ -6985,7 +6923,7 @@ mod tests {
         progress_watch_says_what_the_journal_holds();
     }
 
-    /// The case's body: the watch and its eventfd exist on Linux alone, so
+    /// The case's body: the watch exists on Linux alone, so
     /// elsewhere the case is the empty arm below, compiled on every target.
     #[cfg(target_os = "linux")]
     fn progress_watch_says_what_the_journal_holds() {
@@ -6995,12 +6933,19 @@ mod tests {
         for n in 1..4 {
             std::fs::write(spawned.join(format!("case-{n}")), "").unwrap();
         }
-        let ended = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC).unwrap();
-        rustix::io::write(&ended, &1_u64.to_ne_bytes()).unwrap();
         let said = std::sync::Mutex::new(Vec::<String>::new());
-        watch_progress(("suite", 4), &state, &ended, &|line: &str| {
-            said.lock().unwrap().push(line.to_owned());
-        });
+        // THE RUN HAS ALREADY ENDED: `until` is ready, so the watch's one pass
+        // over the journal is the whole case.
+        batten_fsio::stream::runtime()
+            .expect("a runtime")
+            .block_on(watch_progress(
+                ("suite", 4),
+                &state,
+                &|line: &str| {
+                    said.lock().unwrap().push(line.to_owned());
+                },
+                std::future::ready(()),
+            ));
         assert_eq!(said.into_inner().unwrap(), ["stage suite reused 1, ran 3"]);
     }
 
@@ -8362,7 +8307,12 @@ mod tests {
             row("e", &["d"]),
         ];
         let rows: Vec<&Step> = rows.iter().collect();
-        let run = |step: &Step| (if step.id == "b" { 5 } else { 0 }, None);
+        let run = |step: &Step| -> RowRun<'_> {
+            Box::pin(std::future::ready((
+                if step.id == "b" { 5 } else { 0 },
+                None,
+            )))
+        };
         for bound in [1, 2] {
             let mut done = BTreeMap::new();
             let mut emitted = Vec::new();

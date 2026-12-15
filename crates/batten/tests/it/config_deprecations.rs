@@ -148,8 +148,7 @@ impl Published {
 
     /// Commit whatever is in the tree and tag it.
     fn publish(&self, message: &str, tag: &str) {
-        git_in(&self.root, &["add", "-A"]);
-        git_in(&self.root, &["commit", "-qm", message]);
+        crate::common::commit_all(&self.root, message);
         git_in(&self.root, &["tag", tag]);
     }
 

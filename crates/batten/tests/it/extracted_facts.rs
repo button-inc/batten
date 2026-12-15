@@ -24,7 +24,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 
@@ -256,7 +255,7 @@ fn adjudicate(dir: &Path, home: &Path, envelope: &serde_json::Value) -> std::pro
         sink.write_all(envelope.as_bytes())
             .expect("write the envelope");
     }
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// Both channels of one run, as one pair.

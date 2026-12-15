@@ -46,22 +46,15 @@ fn a_kept_stream_is_left_as_the_caller_set_it() {
     let dir = crate::common::scratch("exec-streamed-keep");
     let input = dir.join("in");
     std::fs::write(&input, "from the file").unwrap();
-    let cat = |keep: Keep| {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays: the case IS a spawn, because the adapter's contract is about a real child's pipes"
-        )]
-        let mut command = std::process::Command::new("cat");
-        command
-            .stdin(std::fs::File::open(&input).unwrap())
-            .streamed_output_keeping(keep)
-            .unwrap()
-    };
-    let kept = cat(Keep {
-        stdin: true,
-        ..Keep::NONE
-    });
+    #[expect(
+        clippy::disallowed_types,
+        reason = "stays: the case IS a spawn, because the adapter's contract is about a real child's pipes"
+    )]
+    let cat = || std::process::Command::new("cat");
+    let kept = cat()
+        .streamed_output_from(std::fs::File::open(&input).unwrap().into())
+        .unwrap();
     assert_eq!(kept.stdout, b"from the file");
-    let defaulted = cat(Keep::NONE);
+    let defaulted = cat().streamed_output_keeping(Keep::NONE).unwrap();
     assert!(defaulted.stdout.is_empty(), "an unnamed stdin is closed");
 }

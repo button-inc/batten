@@ -51,8 +51,7 @@ fn consumer(name: &str) -> (PathBuf, PathBuf) {
     let dir = scratch(&format!("record-verdicts-{name}"));
     init_repo(&dir);
     write(&dir, "batten.toml", "version = 1\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "a commit to grade"]);
+    crate::common::commit_all(&dir, "a commit to grade");
     (dir, scratch(&format!("record-verdicts-{name}-forge")))
 }
 

@@ -43,7 +43,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::PathBuf;
 
@@ -151,7 +150,7 @@ impl Bench {
             .expect("stdin is piped")
             .write_all(payload.as_bytes())
             .expect("write stdin");
-        let outcome = child.streamed_wait().expect("wait for batten");
+        let outcome = crate::common::finished(child).expect("wait for batten");
         Door {
             out: stdout(&outcome),
             err: stderr(&outcome),
@@ -499,7 +498,7 @@ fn the_committed_guard_judges_a_mediated_call_as_the_direct_one() {
             .expect("stdin is piped")
             .write_all(payload.as_bytes())
             .expect("write stdin");
-        stdout(&child.streamed_wait().expect("wait for batten"))
+        stdout(&crate::common::finished(child).expect("wait for batten"))
     };
     let server = RESOLVABLE.trim_start_matches("mcp__");
     let direct = bench.door(&format!("{RESOLVABLE}__archive_session"));

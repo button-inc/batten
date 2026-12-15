@@ -43,7 +43,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -134,8 +133,7 @@ writer = "mise run pr-unsubscribed check"
 "#,
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 
@@ -186,7 +184,7 @@ fn task(dir: &Path, verb: &str, pr: &str, stdin: &str, host: &HostEnv<'_>) -> Ou
         .take()
         .expect("stdin")
         .write_all(stdin.as_bytes());
-    child.streamed_wait().expect("run the verb")
+    crate::common::finished(child).expect("run the verb")
 }
 
 fn in_session(session: &str) -> HostEnv<'_> {

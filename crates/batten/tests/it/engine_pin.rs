@@ -10,7 +10,6 @@
 
 use crate::common;
 use batten::capture::Streamed as _;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -61,9 +60,7 @@ fn run_engine(binary: &Path, dir: &Path, args: &[&str], local: bool) -> Output {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    common::spawn_copy(&mut command)
-        .streamed_wait()
-        .expect("run batten")
+    common::finished(common::spawn_copy(&mut command)).expect("run batten")
 }
 
 fn text(output: &Output) -> String {
@@ -268,7 +265,8 @@ fn run_on_path(
     path: &[&Path],
     guard: Option<&Path>,
 ) -> Output {
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let joined = std::env::join_paths(
         path.iter()
             .map(|dir| dir.to_path_buf())
@@ -289,9 +287,7 @@ fn run_on_path(
     if let Some(guard) = guard {
         command.env("BATTEN_ENGINE_UPDATED", guard);
     }
-    common::spawn_copy(&mut command)
-        .streamed_wait()
-        .expect("run batten")
+    common::finished(common::spawn_copy(&mut command)).expect("run batten")
 }
 
 /// Fails by: a build inside the checkout exempt from the follow (CLOUD-2063's
@@ -496,7 +492,7 @@ fn following(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&str
         pipe.write_all(input.as_bytes()).expect("write stdin");
     }
     drop(pipe);
-    child.streamed_wait().expect("run batten")
+    crate::common::finished(child).expect("run batten")
 }
 
 /// `engine install` into a directory of the case's own, as the bootstrap's last
@@ -1028,8 +1024,8 @@ fn the_version_is_the_identity_of_the_tree_it_was_built_from() {
         marker: None,
         line: Some(
             identity::line(
-                std::env::var(identity::BUILD_PR).ok().as_deref(),
-                std::env::var("GITHUB_REF").ok().as_deref(),
+                batten_base::lap_env::host::var(identity::BUILD_PR).as_deref(),
+                batten_base::lap_env::host::var("GITHUB_REF").as_deref(),
                 branch.as_deref(),
             )
             .unwrap(),

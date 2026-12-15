@@ -211,8 +211,7 @@ fn fixture(name: &str, config: &str) -> PathBuf {
     git_in(&dir, &["tag", "v1.0.0"]);
 
     std::fs::remove_file(dir.join("gone.txt")).expect("delete the path");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: retire the path"]);
+    crate::common::commit_all(&dir, "chore: retire the path");
     dir
 }
 
@@ -374,8 +373,7 @@ fn minted(name: &str, tag: &str) -> std::process::Output {
     git_in(&dir, &["init", "-q", "-b", "main", "."]);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
     git_in(&dir, &["tag", tag]);
     check(&dir)
 }

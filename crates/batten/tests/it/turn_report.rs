@@ -5,7 +5,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 
@@ -108,7 +107,7 @@ fn stopped(dir: &Path, home: &Path, transcript: &Path, message: &str) -> (Option
             .write_all(envelope.as_bytes())
             .expect("write the envelope");
     }
-    let outcome = child.streamed_wait().expect("run batten hook");
+    let outcome = crate::common::finished(child).expect("run batten hook");
     (
         outcome.status.code(),
         format!(

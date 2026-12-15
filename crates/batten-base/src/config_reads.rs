@@ -28,7 +28,7 @@ static SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 /// leaves the step keyed on every part, which is the sound fallback, because
 /// the reader treats a missing or partial file as "read everything".
 pub fn mark(part: &'static str) {
-    let Some(path) = std::env::var_os(VAR) else {
+    let Some(path) = crate::lap_env::host::var(VAR) else {
         return;
     };
     let Ok(mut seen) = SEEN.lock() else {

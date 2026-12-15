@@ -10,7 +10,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -69,14 +68,12 @@ fn fixture_with(
     };
     write(files);
     common::init_repo(&dir);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     common::git_in(&dir, &["branch", "-M", "main"]);
     common::git_in(&dir, &["checkout", "-qb", "feature"]);
     if !branch.is_empty() {
         write(branch);
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-qm", "branch"]);
+        crate::common::commit_all(&dir, "branch");
     }
     dir
 }
@@ -105,7 +102,7 @@ fn hook(dir: &Path, tool: &str, input: &serde_json::Value) -> Output {
             .write_all(payload.as_bytes())
             .unwrap();
     }
-    child.streamed_wait().unwrap()
+    crate::common::finished(child).unwrap()
 }
 
 /// The deny reason, or `None` when the call is not refused.

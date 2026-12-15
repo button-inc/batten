@@ -54,7 +54,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::common::{Fixture, git_in};
+use crate::common::Fixture;
 
 /// A repository whose tracked set carries an unambiguous name, an ambiguous one,
 /// and a task whose file has an extension its prose will not.
@@ -67,8 +67,7 @@ fn repo(name: &str) -> PathBuf {
         .file("crates/other/src/dup.rs", "// two\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 

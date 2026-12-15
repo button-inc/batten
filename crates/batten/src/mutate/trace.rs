@@ -36,8 +36,10 @@ impl Host {
         Self {
             linux: cfg!(target_os = "linux"),
             traced: traced_already(),
-            record: std::env::var_os(super::schema::RECORD).map(PathBuf::from),
-            path: std::env::var_os("PATH"),
+            record: batten_base::lap_env::host::var(super::schema::RECORD)
+                .map(std::ffi::OsString::from)
+                .map(PathBuf::from),
+            path: batten_base::lap_env::host::var("PATH").map(std::ffi::OsString::from),
         }
     }
 
@@ -674,54 +676,51 @@ pub(crate) const TRACE_GRACE: std::time::Duration = std::time::Duration::from_se
 pub(crate) fn await_trace(path: &Path) -> Option<String> {
     use rustix::fs::inotify;
     let read = || crate::fsio::read_to_string(path).ok();
-    let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC) else {
+    let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
+    else {
         return read();
     };
     if inotify::add_watch(&watch, path, inotify::WatchFlags::CLOSE_WRITE).is_err() {
         return read();
     }
-    let (closed, woken) = std::sync::mpsc::channel();
-    // NOTHING IS STARTED FOR A TRACE ALREADY WHOLE (CLOUD-2936): the grace
-    // and the forwarder are armed on the first wait, which a whole first read
-    // never asks for. Started up front, both were threads left running when the
-    // read returned, and how far each got before the process ended moved one
-    // function between two recordings of unchanged code.
-    let mut grace = None;
-    let mut forward = Some((watch, closed));
-    let text = wait_whole(read, || {
-        if let Some((watch, closed)) = forward.take() {
-            // THE GRACE IS AN EVENT ON THE SAME CHANNEL (CLOUD-2789): a close
-            // is `Some`, the bound `None`, and the wait is one blocking receive.
-            grace = Some(crate::mutate::Deadline::arm(TRACE_GRACE, &closed, None));
-            std::thread::spawn(move || {
-                let mut events = [0_u8; 1024];
-                forward_closes(
-                    || rustix::io::read(&watch, &mut events).is_ok(),
-                    || closed.send(Some(())).is_ok(),
-                );
-            });
+    // NOTHING IS STARTED FOR A TRACE ALREADY WHOLE (CLOUD-2936): the runtime
+    // and the grace's clock start on the first wait, which a whole first read
+    // never asks for.
+    let mut waiting: Option<(
+        compio::runtime::Runtime,
+        compio::runtime::fd::PollFd<_>,
+        std::time::Instant,
+    )> = None;
+    let mut watch = Some(watch);
+    wait_whole(read, || {
+        if let Some(watch) = watch.take() {
+            let Ok(runtime) = batten_fsio::stream::runtime() else {
+                return false;
+            };
+            let Ok(ready) = runtime.enter(|| compio::runtime::fd::PollFd::new(watch)) else {
+                return false;
+            };
+            waiting = Some((runtime, ready, std::time::Instant::now() + TRACE_GRACE));
         }
-        woke_by_a_close(woken.recv())
-    });
-    // The grace ends with the wait, as it did when it was armed up front.
-    drop(grace);
-    text
+        let Some((runtime, ready, until)) = &waiting else {
+            return false;
+        };
+        // ONE WAKE IS THE WATCH READING READY WITHIN WHAT IS LEFT OF THE GRACE
+        // (CLOUD-2789), never a thread forwarding closes onto a channel.
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        let woke = runtime.block_on(crate::pr_watch::clock::within(left, ready.read_ready()));
+        let mut events = [0_u8; 1024];
+        while rustix::io::read(ready, &mut events).is_ok_and(|read| read > 0) {}
+        woke_by_a_close(woke.as_ref())
+    })
 }
 
-/// Whether a wake was a close: the grace is `None` and a channel every sender
-/// left is an error, and neither is one (CLOUD-2789). Apart from the channel so
+/// Whether a wake was a close: the grace running out is `None` and a failed
+/// wait is an error, and neither is one (CLOUD-2789). Apart from the watch so
 /// a case reads each wake on every target.
 #[cfg(any(target_os = "linux", test))]
-fn woke_by_a_close(wake: Result<Option<()>, std::sync::mpsc::RecvError>) -> bool {
-    wake == Ok(Some(()))
-}
-
-/// Pass each close event on until either side goes away: the watch's read
-/// failing, or the waiter no longer listening. Apart from the inotify wiring so
-/// a case drives it on every target; only the Linux wiring calls it.
-#[cfg(any(target_os = "linux", test))]
-fn forward_closes(mut event: impl FnMut() -> bool, mut send: impl FnMut() -> bool) {
-    while event() && send() {}
+fn woke_by_a_close(wake: Option<&std::io::Result<()>>) -> bool {
+    matches!(wake, Some(Ok(())))
 }
 
 /// [`await_trace`]'s wait, apart from what wakes it (CLOUD-2789): read; a whole
@@ -870,12 +869,14 @@ mod tests {
     // `strace` or a run already under a tracer still asserts it (CLOUD-2789).
     #[test]
     fn a_linux_host_untraced_with_strace_on_path_has_a_tracer() {
-        let on_path = std::env::var_os("PATH").and_then(|path| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join("strace"))
-                .find(|candidate| candidate.is_file())
-                .map(|found| found.to_string_lossy().into_owned())
-        });
+        let on_path = batten_base::lap_env::host::var("PATH")
+            .map(std::ffi::OsString::from)
+            .and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join("strace"))
+                    .find(|candidate| candidate.is_file())
+                    .map(|found| found.to_string_lossy().into_owned())
+            });
         let expected = if cfg!(target_os = "linux") && !super::traced_already() {
             on_path
         } else {
@@ -891,7 +892,7 @@ mod tests {
     /// misprovisioned lane, never a pass on the `None` arm (CLOUD-2789).
     fn traceable_where_required(traceable: bool) {
         assert!(
-            traceable || std::env::var_os("BATTEN_TEST_TRACED_REQUIRED").is_none(),
+            traceable || batten_base::lap_env::host::var("BATTEN_TEST_TRACED_REQUIRED").is_none(),
             "this lane must trace: Linux, `strace` on PATH, no tracer attached"
         );
     }
@@ -990,12 +991,14 @@ mod tests {
     #[test]
     fn an_untraced_process_is_offered_the_strace_on_its_path() {
         let refused = super::traced_already();
-        let on_path = std::env::var_os("PATH").and_then(|path| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join("strace"))
-                .find(|candidate| candidate.is_file())
-                .map(|found| found.to_string_lossy().into_owned())
-        });
+        let on_path = batten_base::lap_env::host::var("PATH")
+            .map(std::ffi::OsString::from)
+            .and_then(|path| {
+                std::env::split_paths(&path)
+                    .map(|dir| dir.join("strace"))
+                    .find(|candidate| candidate.is_file())
+                    .map(|found| found.to_string_lossy().into_owned())
+            });
         let expected = if cfg!(target_os = "linux") && !refused {
             on_path
         } else {
@@ -1037,7 +1040,8 @@ mod tests {
     // reach case is put under `strace`: no spawn of the case's own.
     #[test]
     fn a_process_a_tracer_holds_reads_as_traced() {
-        let strace = std::env::var_os("PATH")
+        let strace = batten_base::lap_env::host::var("PATH")
+            .map(std::ffi::OsString::from)
             .and_then(|path| {
                 std::env::split_paths(&path)
                     .map(|dir| dir.join("strace"))
@@ -1091,7 +1095,7 @@ mod tests {
     // answers as its own status says, so a plain run still asserts.
     #[test]
     fn traced_probe() {
-        let expected = std::env::var_os(TRACED_PROBE).is_some()
+        let expected = batten_base::lap_env::host::var(TRACED_PROBE).is_some()
             || (cfg!(target_os = "linux")
                 && super::traced_in(&crate::fsio::read_to_string("/proc/self/status").unwrap()));
         assert_eq!(super::traced_already(), expected);
@@ -1127,11 +1131,11 @@ mod tests {
     // (CLOUD-2789).
     #[test]
     fn only_a_close_is_a_close() {
-        assert!(super::woke_by_a_close(Ok(Some(()))));
-        assert!(!super::woke_by_a_close(Ok(None)), "the grace");
+        assert!(super::woke_by_a_close(Some(&Ok(()))));
+        assert!(!super::woke_by_a_close(None), "the grace");
         assert!(
-            !super::woke_by_a_close(Err(std::sync::mpsc::RecvError)),
-            "nothing more will close"
+            !super::woke_by_a_close(Some(&Err(std::io::Error::other("gone")))),
+            "the watch failed"
         );
     }
 
@@ -1188,27 +1192,6 @@ mod tests {
         let read = reads(&[&text, PARTIAL]);
         let answer = super::wait_whole(read, || true);
         assert_eq!(answer, Some(text));
-    }
-
-    // Fails by: a close not passed on (`&&` read as `||`, so each event
-    // short-circuits the send and only the watch's failure sends, until the
-    // waiter leaves), so the waiter sleeps out its grace; or nothing forwarded.
-    // Every side returns, so a mutant ends rather than hangs.
-    #[test]
-    fn each_close_is_forwarded_until_the_watch_goes() {
-        let mut events = 3_u32;
-        let mut sent = 0_u32;
-        super::forward_closes(
-            || {
-                events = events.saturating_sub(1);
-                events > 0
-            },
-            || {
-                sent += 1;
-                sent < 10
-            },
-        );
-        assert_eq!(sent, 2);
     }
 
     // A SHELL PROBE NAMES NO DIRECTORY (CLOUD-2784): `test -e c` is `stat("c")`.

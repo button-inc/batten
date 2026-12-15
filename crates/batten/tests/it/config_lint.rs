@@ -140,7 +140,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1740,7 +1739,7 @@ fn the_drift_report_is_byte_stable_and_reads_stdin() {
             payload.as_bytes(),
         )
         .expect("write payload");
-        child.streamed_wait().expect("run batten")
+        crate::common::finished(child).expect("run batten")
     };
 
     let first = piped(&["-J"]);

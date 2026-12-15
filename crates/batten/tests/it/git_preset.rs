@@ -20,7 +20,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 
@@ -351,7 +350,7 @@ fn granted_at(dir: &Path, cwd: &Path, command: &str) -> bool {
             .write_all(payload.as_bytes())
             .expect("write the envelope");
     }
-    let outcome = child.streamed_wait().expect("run batten adjudicate");
+    let outcome = crate::common::finished(child).expect("run batten adjudicate");
     stdout(&outcome).contains(r#""permissionDecision":"allow""#)
 }
 

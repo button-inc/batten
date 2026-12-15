@@ -96,8 +96,7 @@ fn tracked(repo: &Path, paths: &[&str]) {
         }
         std::fs::write(&full, "x\n").expect("write the artifact");
     }
-    common::git_in(repo, &["add", "-A"]);
-    common::git_in(repo, &["commit", "-q", "-m", "artifacts"]);
+    crate::common::commit_all(repo, "artifacts");
     common::git_in(repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
 }
 

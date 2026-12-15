@@ -118,7 +118,7 @@ pub fn var(name: &str) -> Option<String> {
     });
     match scoped {
         Some(held) => held,
-        None => std::env::var(name).ok(),
+        None => host::var(name),
     }
 }
 
@@ -193,6 +193,14 @@ pub mod host {
             .and_then(|scoped| scoped.as_ref().and_then(|env| env.0.get(name).cloned()))
     }
 
+    /// Every name the scope states, `Some(value)` set and `None` unset: what a
+    /// spawned child's environment takes, so a process the engine starts reads
+    /// the host as the in-process caller stated it (CLOUD-2904).
+    #[must_use]
+    pub fn overrides() -> Vec<(String, Option<String>)> {
+        current().map_or_else(Vec::new, |env| env.0.into_iter().collect())
+    }
+
     /// This thread's scope, if any: what a caller hands a thread it spawns, so
     /// the work it moves there reads the host as the caller does (CLOUD-2904).
     #[must_use]
@@ -203,6 +211,10 @@ pub mod host {
     /// `$name`, as the scope answers it, else as the environment holds it.
     #[must_use]
     pub fn var(name: &str) -> Option<String> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one read of the host, under the scope (CLOUD-3135)"
+        )]
         scoped(name).unwrap_or_else(|| std::env::var(name).ok())
     }
 
@@ -300,7 +312,7 @@ mod tests {
     /// its body (CLOUD-3126).
     #[test]
     fn a_scoped_lap_env_replaces_every_setting_and_ends_with_its_body() {
-        let path = std::env::var("PATH").ok();
+        let path = host::var("PATH");
         let env = LapEnv {
             verify: Some(String::from("true")),
             ..LapEnv::default()
@@ -314,6 +326,6 @@ mod tests {
                 "a name outside the lap's reads the environment"
             );
         });
-        assert_eq!(var(VERIFY), std::env::var(VERIFY).ok(), "the scope ended");
+        assert_eq!(var(VERIFY), host::var(VERIFY), "the scope ended");
     }
 }

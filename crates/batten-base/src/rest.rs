@@ -556,7 +556,7 @@ pub fn credential(forge: Option<&Forge>) -> Option<String> {
     // REST read then goes out unauthenticated, and every caller reads the
     // resulting 403/404 as could-not-look, so a landing reports "no in-flight
     // runs" at exit 0 while knowing nothing at all.
-    pick(forge?, |name| std::env::var(name).ok())
+    pick(forge?, crate::lap_env::host::var)
 }
 
 /// [`credential`]'s choice, with the environment handed in.
@@ -840,8 +840,8 @@ pub fn download(path: &str) -> Option<(u16, Vec<u8>)> {
     } else {
         format!("{API}/{path}")
     };
-    if let Some(dir) =
-        scoped_fixture().or_else(|| std::env::var_os(FIXTURE).map(std::path::PathBuf::from))
+    if let Some(dir) = scoped_fixture()
+        .or_else(|| crate::lap_env::host::var(FIXTURE).map(std::path::PathBuf::from))
     {
         let answer = from_fixture(
             &dir,
@@ -1173,8 +1173,8 @@ fn wire(etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Wire {
 fn exchange(path: &str, etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Option<Answer> {
     let now = crate::clock::now_unix();
     let url = format!("{API}/{path}");
-    if let Some(dir) =
-        scoped_fixture().or_else(|| std::env::var_os(FIXTURE).map(std::path::PathBuf::from))
+    if let Some(dir) = scoped_fixture()
+        .or_else(|| crate::lap_env::host::var(FIXTURE).map(std::path::PathBuf::from))
     {
         return from_fixture(
             &dir,
@@ -1209,8 +1209,12 @@ fn exchange(path: &str, etag: Option<&str>, body: Option<&[u8]>, chosen: Method)
     .ok()?;
     // ONE call in, one answer out. `spend` returns them in the order given and
     // stops at the first failure, so a non-empty vector here is this call's.
-    let response = answers.pop()?;
-    Some(Answer {
+    Some(answer_of(&answers.pop()?, now))
+}
+
+/// The [`Answer`] a wire response makes, read at `now`.
+fn answer_of(response: &fetch::Response, now: u64) -> Answer {
+    Answer {
         status: response.status,
         // ALREADY LOWERCASE off `fetch::Response`; re-folding costs nothing and
         // keeps this side's invariant stated where the map is built.
@@ -1225,9 +1229,45 @@ fn exchange(path: &str, etag: Option<&str>, body: Option<&[u8]>, chosen: Method)
         // server asked for no floor* — the exact three-valued mistake CLOUD-390
         // records, arriving by a different route.
         poll_floor: poll_floor_of(response.header("x-poll-interval")),
-        backoff: backoff_from(&response, now),
+        backoff: backoff_from(response, now),
         body: String::from_utf8_lossy(&response.body).into_owned(),
-    })
+    }
+}
+
+/// [`get`] over every path of `paths` at once: one runtime, the requests
+/// polled together, each answered or unanswered on its own, in order
+/// (CLOUD-2692). A fan-out of reads is this, never a thread per read.
+#[must_use]
+pub fn get_many(paths: &[String]) -> Vec<Option<Answer>> {
+    let now = crate::clock::now_unix();
+    if scoped_fixture().is_some() || crate::lap_env::host::var(FIXTURE).is_some() {
+        return paths.iter().map(|path| get(path, None)).collect();
+    }
+    let urls: Vec<String> = paths.iter().map(|path| format!("{API}/{path}")).collect();
+    let wires: Vec<Wire> = paths
+        .iter()
+        .map(|_| wire(None, None, Method::ByBody))
+        .collect();
+    let calls: Vec<Call<'_>> = urls
+        .iter()
+        .zip(&wires)
+        .map(|(url, wired)| Call {
+            url,
+            headers: &wired.headers,
+            body: None,
+            patch: wired.patch,
+            delete: wired.delete,
+            direct: false,
+            credentials: &[],
+        })
+        .collect();
+    match fetch::spend_together(&calls) {
+        Ok(answers) => answers
+            .into_iter()
+            .map(|answer| answer.ok().map(|response| answer_of(&response, now)))
+            .collect(),
+        Err(_) => paths.iter().map(|_| None).collect(),
+    }
 }
 
 /// The cadence an `X-Poll-Interval` value asks for: positive finite seconds, or

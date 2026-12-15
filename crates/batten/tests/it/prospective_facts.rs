@@ -19,7 +19,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -54,8 +53,7 @@ reason = "resolve the conflict before writing the file"
     .unwrap();
     std::fs::write(dir.join("notes.md"), "clean\n").unwrap();
     common::git_in(&dir, &["init", "-q"]);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     dir
 }
 
@@ -78,7 +76,7 @@ fn hook(dir: &Path, payload: &str) -> Output {
             .write_all(payload.as_bytes())
             .unwrap();
     }
-    child.streamed_wait().unwrap()
+    crate::common::finished(child).unwrap()
 }
 
 /// The deny reason the host would hand the model, if the call was refused.

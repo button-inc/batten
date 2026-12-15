@@ -121,16 +121,14 @@ fn a_local_override_may_not_grade_a_native_gate() {
 /// pushed. Needed wherever a case wants a range deeper than one commit.
 fn pushed(dir: &Path, name: &str) {
     common::write(dir, name, "shared\n");
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "work that is on the remote"]);
+    crate::common::commit_all(dir, "work that is on the remote");
     pin_origin_main(dir);
 }
 
 /// Commit one more file, leaving it on no remote.
 fn unpushed(dir: &Path, name: &str) {
     common::write(dir, name, "local only\n");
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "work that exists only here"]);
+    crate::common::commit_all(dir, "work that exists only here");
 }
 
 fn payload(command: &str) -> String {

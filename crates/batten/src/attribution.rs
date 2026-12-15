@@ -563,7 +563,7 @@ fn stamped_half(site: &crate::hook::CommitSite, half: &str) -> Option<String> {
     for (field, slot) in [("name", &mut name), ("email", &mut email)] {
         let env_key = format!("GIT_{}_{}", half.to_uppercase(), field.to_uppercase());
         // The hook's own environment is the shell's, and outranks `-c`.
-        if std::env::var_os(&env_key).is_none() {
+        if batten_base::lap_env::host::var(&env_key).is_none() {
             let configured = |key: String| {
                 site.config
                     .iter()

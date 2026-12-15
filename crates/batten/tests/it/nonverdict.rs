@@ -99,7 +99,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, run_with_stdin, scratch, write};
+use common::{init_repo, run, run_with_stdin, scratch, write};
 
 /// A consumer enabling the vendored preset against a declared family: one row
 /// and the family, and nothing a harness would have to supply on its behalf.
@@ -124,8 +124,7 @@ writer = "batten record nonverdict"
 "#,
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "enable the preset"]);
+    crate::common::commit_all(&dir, "enable the preset");
     dir
 }
 

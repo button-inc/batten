@@ -172,21 +172,17 @@ pub(crate) fn seed_reach(
     // network to the fixture's store host, so a download through it fails
     // to connect (`fetch … client error (Connect)`).
     // INTO THE LAP'S OWN STATE HOME: the seed reads what is provisioned there.
-    let provisioned = {
-        use crate::common::StateHome as _;
-        let mut command = crate::common::batten();
-        command.current_dir(dir).args(["provision", "apply"]);
-        command
-            .state_dir(wiring.1)
-            .output()
-            .expect("provision the fixture")
-    };
-    assert!(
-        provisioned.status.success(),
-        "{}",
-        crate::common::stderr(&provisioned)
-    );
-    crate::receipt_conformance::lap_wired_command(
+    // IN THIS PROCESS (CLOUD-2904, the testing trophy): both verbs are the
+    // library's, under the state home stated as a scope.
+    let mut home = batten_base::lap_env::host::HostEnv::default();
+    for (name, value) in batten::testing::state_pins(wiring.1) {
+        home = home.set(name, value.display().to_string());
+    }
+    let provisioned = batten_base::lap_env::host::with_env(home, || {
+        crate::common::run_in(dir, &["provision", "apply"])
+    });
+    assert_eq!(provisioned.code, 0, "{}", provisioned.err);
+    crate::receipt_conformance::wired_in_process(
         dir,
         case,
         wiring,
@@ -201,8 +197,6 @@ pub(crate) fn seed_reach(
             ("BATTEN_TASK_PID", SEED_TASK_PID),
         ],
     )
-    .streamed_output()
-    .expect("run the seed")
 }
 
 /// The lap task pid [`seed_reach`] reports under.

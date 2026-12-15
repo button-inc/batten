@@ -119,8 +119,7 @@ fn unlanded_repo(name: &str, transcript_body: Option<&str>) -> (PathBuf, PathBuf
     // The work: a commit on `work` with no equivalent on `main`.
     git_in(&repo, &["checkout", "-q", "-b", "work"]);
     common::write(&repo, "src/b.rs", "pub fn added() {}\n");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "add b"]);
+    crate::common::commit_all(&repo, "add b");
 
     // Untracked, like a real one: a host writes the transcript beside the
     // checkout, and committing it would make the fixture assert a shape no

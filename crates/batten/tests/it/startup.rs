@@ -50,8 +50,7 @@ fn registered(dir: &Path) {
         .streamed_output()
         .expect("the binary runs");
     assert_eq!(out.status.code(), Some(0), "wiring register: {out:?}");
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "registered"]);
+    crate::common::commit_all(dir, "registered");
 }
 
 fn startup(dir: &Path, args: &[&str]) -> Output {

@@ -175,8 +175,7 @@ fn fixture(name: &str, config: &str, diverge: bool) -> PathBuf {
     git_in(&dir, &["init", "-q", "-b", "main", "."]);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
     if diverge {
         // THE DIVERGENCE, and it is left unstaged on purpose: the index still
         // says `staged` and the checkout now says `worktree`, so the two facts
@@ -533,8 +532,7 @@ fn lock_fixture(name: &str, lock: &str) -> PathBuf {
     git_in(&dir, &["init", "-q", "-b", "main", "."]);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
     dir
 }
 

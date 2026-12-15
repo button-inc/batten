@@ -2143,7 +2143,7 @@ impl TermsMissing {
 /// guard's fail-open posture is unchanged.
 ///
 /// `lookup` is the environment, supplied by the caller (`|name|
-/// std::env::var(name).ok()`), so every branch here is a case rather than a
+/// batten_base::lap_env::host::var(name)`), so every branch here is a case rather than a
 /// process variable a suite would need `unsafe` to set.
 #[must_use]
 pub fn terms_from_environment(lookup: impl Fn(&str) -> Option<String>) -> Option<Terms> {
@@ -2222,7 +2222,7 @@ fn bound_the_relation(resolved: &mut Terms) {
 /// that reports a missing remote must agree on which name went missing.
 #[must_use]
 pub fn remote_name() -> String {
-    remote_name_from(&|name| std::env::var(name).ok())
+    remote_name_from(&|name| batten_base::lap_env::host::var(name))
 }
 
 /// [`remote_name`] through a caller's lookup, so the one default has one home
@@ -2238,7 +2238,9 @@ fn remote_name_from(lookup: &impl Fn(&str) -> Option<String>) -> String {
 /// into a tighter test.
 #[must_use]
 pub fn env_secs(name: &str) -> Option<i64> {
-    std::env::var(name).ok().as_deref().and_then(positive_secs)
+    batten_base::lap_env::host::var(name)
+        .as_deref()
+        .and_then(positive_secs)
 }
 
 /// [`env_secs`]'s reading of one value: a positive whole number of seconds.
@@ -2335,7 +2337,7 @@ pub fn terms(root: &Path) -> std::result::Result<Terms, TermsMissing> {
     // holder is alive. That is the same two-landers outcome the measurement above
     // describes, reached by an env var rather than by two.
     bound_the_relation(&mut resolved);
-    if let Ok(reference) = std::env::var("LAND_LOCK_BRANCH") {
+    if let Some(reference) = batten_base::lap_env::host::var("LAND_LOCK_BRANCH") {
         resolved.reference = format!("refs/heads/{reference}");
     }
     Ok(resolved)
@@ -2983,7 +2985,7 @@ impl Local {
         }
         let minted = format!(
             "{}-{}-{}",
-            std::env::var("HOSTNAME").unwrap_or_else(|_| String::from("host")),
+            batten_base::lap_env::host::var("HOSTNAME").unwrap_or_else(|| String::from("host")),
             std::process::id(),
             nonce()
         );
@@ -5064,8 +5066,8 @@ mod tests {
             .find(|(_, value)| positive_secs(value).is_some())
             .expect("the premise: a released version has a positive component");
         assert_eq!(
-            std::env::var(name).as_deref(),
-            Ok(*value),
+            batten_base::lap_env::host::var(name).as_deref(),
+            Some(*value),
             "the premise: the runner exports the package version"
         );
         assert_eq!(env_secs(name), positive_secs(value));
@@ -6676,9 +6678,10 @@ mod tests {
         if !cfg!(feature = "live-remote") {
             return;
         }
-        let reference = std::env::var("BATTEN_LIVE_FETCH_REF")
+        let reference = batten_base::lap_env::host::var("BATTEN_LIVE_FETCH_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_FETCH_REF");
-        let remote = std::env::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
+        let remote =
+            batten_base::lap_env::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let repo = std::path::Path::new(".");
         let fetched = fetch(&remote, repo, &reference).expect("fetch");
         assert_eq!(fetched.head.len(), 40, "the head must be a full sha");
@@ -6712,9 +6715,10 @@ mod tests {
         if !cfg!(feature = "live-remote") {
             return;
         }
-        let reference = std::env::var("BATTEN_LIVE_ROUNDTRIP_REF")
+        let reference = batten_base::lap_env::host::var("BATTEN_LIVE_ROUNDTRIP_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_ROUNDTRIP_REF");
-        let remote = std::env::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
+        let remote =
+            batten_base::lap_env::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let repo = std::path::Path::new(".");
         let fetched = fetch(&remote, repo, &reference).expect("fetch");
         let written =
@@ -6755,9 +6759,10 @@ mod tests {
         if !cfg!(feature = "live-remote") {
             return;
         }
-        let reference = std::env::var("BATTEN_LIVE_DELETE_REF")
+        let reference = batten_base::lap_env::host::var("BATTEN_LIVE_DELETE_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_DELETE_REF");
-        let remote = std::env::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
+        let remote =
+            batten_base::lap_env::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let outcome = delete_ref(&remote, &reference).expect("delete");
         assert_eq!(outcome, Outcome::Applied, "the scratch delete must apply");
     }
@@ -6773,10 +6778,11 @@ mod tests {
         if !cfg!(feature = "live-remote") {
             return;
         }
-        let reference = std::env::var("BATTEN_LIVE_PUSH_REF")
+        let reference = batten_base::lap_env::host::var("BATTEN_LIVE_PUSH_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_PUSH_REF");
         let repo = std::path::Path::new(".");
-        let remote = std::env::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
+        let remote =
+            batten_base::lap_env::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let head = crate::git::head_commit(repo).expect("head");
         let outcome = push(&remote, repo, &reference, &head, &|_| true).expect("push");
         assert_eq!(outcome, Outcome::Applied, "the scratch push must apply");

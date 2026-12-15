@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 
 use batten::facts::Look;
 use batten::hk;
-use common::{at_root, git_in, init_repo, run, scratch, stderr, stdout, write};
+use common::{at_root, init_repo, run, scratch, stderr, stdout, write};
 
 /// A `[hook.git]` row that still disables the slow tier — the clean half of the
 /// economy arm. Every git hook dispatches through this table (CLOUD-2701), so
@@ -154,8 +154,7 @@ fn fixture(name: &str, hook: &str, steps: Option<&str>) -> PathBuf {
         write(&dir, "hk.pkl", &hk_config(steps));
     }
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "fixture"]);
+    crate::common::commit_all(&dir, "fixture");
     dir
 }
 

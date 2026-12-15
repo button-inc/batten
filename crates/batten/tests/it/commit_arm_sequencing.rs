@@ -150,8 +150,7 @@ fn fixture(name: &str, withdrawn: bool) -> PathBuf {
 /// the commit under test is created without this clause having a say. That is the
 /// point — the case judges it afterwards, the way the range tier in CI does.
 fn commit(dir: &Path, message: &str) {
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", message]);
+    crate::common::commit_all(dir, message);
 }
 
 /// `batten commit check <range>`, as (exit code, stdout).

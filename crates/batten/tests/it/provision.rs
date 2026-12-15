@@ -46,8 +46,7 @@ impl Env {
             .file("README.md", "base\n")
             .build();
         git_in(&repo, &["init", "-q"]);
-        git_in(&repo, &["add", "-A"]);
-        git_in(&repo, &["commit", "-q", "-m", "base"]);
+        crate::common::commit_all(&repo, "base");
         let artifacts = root.join("artifacts");
         fs::create_dir_all(&artifacts).unwrap();
         Env {
@@ -976,6 +975,10 @@ fn a_repository_that_provisions_nothing_is_not_an_error() {
 /// The listener is moved into a detached thread that accepts and holds. It never
 /// writes, and it dies with the process.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn a_server_that_accepts_and_never_answers_times_out_rather_than_hanging() {
     use std::net::TcpListener;
 
@@ -1054,6 +1057,10 @@ fn apply_within_its_bound(env: &Env, millis: &str) -> Output {
 /// to read the cause off the wall clock — a floor on elapsed time — and the
 /// record is the same discrimination with no clock in it (CLOUD-2059).
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn the_timeout_is_what_ends_it_rather_than_an_instant_failure() {
     use std::net::TcpListener;
 
@@ -1126,6 +1133,10 @@ fn the_timeout_is_what_ends_it_rather_than_an_instant_failure() {
 /// is a VALUE and a status can therefore be chosen. Do not re-add it here.
 #[cfg(target_os = "linux")]
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn host_ca_configuration_reaches_the_fetch() {
     use std::net::TcpListener;
     use std::process::{Command, Stdio};
@@ -1384,7 +1395,6 @@ fn a_launcher_hands_the_tool_an_environment_a_manifest_could_not() {
 #[test]
 fn a_launcher_reached_through_a_symlink_hands_the_tool_that_name() {
     // The one `streamed_wait` in the file, so its trait rides with this unix case.
-    use batten::capture::StreamedChild as _;
 
     let bash = ["/bin/bash", "/usr/bin/bash"]
         .into_iter()
@@ -1416,7 +1426,7 @@ fn a_launcher_reached_through_a_symlink_hands_the_tool_that_name() {
             .write_all(b"echo \"$0\"\n")
             .expect("hand bash its one command");
     }
-    let ran = child.streamed_wait().expect("wait for the shim");
+    let ran = crate::common::finished(child).expect("wait for the shim");
     assert_eq!(ran.status.code(), Some(0), "{ran:?}");
     assert_eq!(
         String::from_utf8_lossy(&ran.stdout).trim(),

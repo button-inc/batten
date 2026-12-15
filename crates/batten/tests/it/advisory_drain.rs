@@ -20,7 +20,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -84,7 +83,7 @@ fn hook_as(dir: &Path, home: &Path, harness: &str, payload: &str) -> Output {
         .expect("stdin is piped")
         .write_all(payload.as_bytes())
         .expect("write the payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// [`hook`] with extra arguments ahead of the verb — the §3 ladder flags, which
@@ -107,7 +106,7 @@ fn hook_at(dir: &Path, home: &Path, payload: &str, leading: &[&str]) -> Output {
         .expect("stdin is piped")
         .write_all(payload.as_bytes())
         .expect("write the payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// Run any `batten` subcommand against the fixture's state home.
@@ -194,7 +193,7 @@ fn forked_hook(dir: &Path, home: &Path, payload: &str, parent: &str) -> Output {
         .expect("stdin is piped")
         .write_all(payload.as_bytes())
         .expect("write the payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// The `(scan, resultId)` watermark from the one session record under `home` that

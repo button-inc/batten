@@ -94,8 +94,7 @@ fn fixture_with_redirect(name: &str) -> PathBuf {
 /// having a say. That is the point — the case judges it afterwards, the way the
 /// range tier in CI does.
 fn commit(dir: &Path, message: &str) -> String {
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", message]);
+    crate::common::commit_all(dir, message);
     "HEAD~1..HEAD".to_owned()
 }
 

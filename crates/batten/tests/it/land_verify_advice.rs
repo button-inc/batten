@@ -152,8 +152,7 @@ fn repo_with_declaring_worktree(name: &str) -> std::path::PathBuf {
         "batten.toml",
         &format!("version = 1\n{CLASSIFIER}"),
     );
-    common::git_in(&linked, &["add", "-A"]);
-    common::git_in(&linked, &["commit", "-q", "-m", "declare the classifier"]);
+    crate::common::commit_all(&linked, "declare the classifier");
     linked
 }
 
@@ -345,8 +344,7 @@ fn leave_a_bet(dir: &std::path::Path) -> String {
         .trim()
         .to_owned();
     std::fs::write(dir.join("more.txt"), "more\n").expect("write a second file");
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-q", "-m", "second"]);
+    crate::common::commit_all(dir, "second");
     // `speculation::BASE_REF` spelled through the constant, so a rename moves
     // this fixture with it rather than leaving it recording under a name nothing
     // reads — which would pass the anti-vacuity twin and fail nothing.

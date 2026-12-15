@@ -315,8 +315,7 @@ fn produced_fixture(name: &str) -> (PathBuf, String) {
     write(&dir, "probe.rego", PROBE);
     git_in(&dir, &["init", "-q", "-b", "main", "."]);
     write(&dir, "seed.txt", "seed\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     let head = git_in(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
     write(&dir, "batten.toml", &config(&head));
     (dir, head)

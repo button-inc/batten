@@ -280,6 +280,35 @@ pub fn get(url: &str, headers: &[(String, String)]) -> Result<Response> {
     .ok_or_else(|| anyhow::anyhow!("fetch: the exchange returned no answer"))
 }
 
+/// [`get`] answered within `within` or not at all: the bound is the caller's,
+/// a value, and the request is dropped at it (`bound::total`), never left to a
+/// thread the caller stops waiting for (CLOUD-2692).
+///
+/// # Errors
+///
+/// As [`get`], or the bound passed first.
+pub fn get_within(url: &str, headers: &[(String, String)], within: Duration) -> Result<Response> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
+    let call = Call {
+        url,
+        headers,
+        body: None,
+        direct: false,
+        patch: false,
+        delete: false,
+        credentials: &[],
+    };
+    let answer = runtime
+        .block_on(bound::total(within, exchange(&call)))
+        .map_err(|_| anyhow::anyhow!("fetch: {url} did not answer within {within:?}"))
+        .and_then(|answer| answer);
+    bound::drain(runtime, SHUTDOWN_TIMEOUT);
+    answer
+}
+
 /// [`get`], refusing a proxy even where the environment names one.
 ///
 /// The one caller is the credential probe, and [`Call::direct`] carries why: a
@@ -475,6 +504,66 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
 }
 
 /// A remote standing in for the network: what it answers a sequence of calls.
+/// Every call of `calls` at once on one current-thread runtime, each answered
+/// or failed on its own, in the order given: a fan-out of independent reads is
+/// one runtime's polled futures, never a thread per request (CLOUD-2692).
+///
+/// # Errors
+///
+/// No runtime can be built.
+pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
+    #[cfg(any(test, feature = "seam"))]
+    if let Some(answers) = STAND_IN.with(|slot| {
+        slot.borrow().as_ref().map(|remote| {
+            calls
+                .iter()
+                .map(|call| {
+                    remote(std::slice::from_ref(call)).and_then(|mut one| {
+                        one.pop()
+                            .ok_or_else(|| anyhow::anyhow!("fetch: the stand-in answered nothing"))
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+    }) {
+        return Ok(answers);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
+    let answers = runtime.block_on(async {
+        let mut pending: Vec<_> = calls
+            .iter()
+            .map(|call| Some(Box::pin(exchange(call))))
+            .collect();
+        let mut done: Vec<Option<Result<Response>>> = calls.iter().map(|_| None).collect();
+        std::future::poll_fn(|cx| {
+            let mut waiting = false;
+            for (slot, out) in pending.iter_mut().zip(done.iter_mut()) {
+                if let Some(future) = slot {
+                    match future.as_mut().poll(cx) {
+                        std::task::Poll::Ready(answer) => {
+                            *out = Some(answer);
+                            *slot = None;
+                        }
+                        std::task::Poll::Pending => waiting = true,
+                    }
+                }
+            }
+            if waiting {
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        })
+        .await;
+        done.into_iter().flatten().collect::<Vec<_>>()
+    });
+    bound::drain(runtime, SHUTDOWN_TIMEOUT);
+    Ok(answers)
+}
+
 #[cfg(any(test, feature = "seam"))]
 pub type StandIn = Box<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>>>;
 
@@ -1117,6 +1206,10 @@ mod tests {
 
     /// Run [`tunnel`] against a loopback proxy that reads the CONNECT and
     /// answers `reply`, then hangs up.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the subject is the CONNECT tunnel over a real socket: the loopback proxy answers on a thread of its own"
+    )]
     fn through_proxy(reply: Vec<u8>) -> std::result::Result<(), String> {
         use std::io::{Read as _, Write as _};
         let listener =

@@ -76,8 +76,7 @@ fn repo(name: &str) -> PathBuf {
         "batten.toml",
         "version = 1\nmust_land_on = \"origin/main\"\n",
     );
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     // `receipt record` names the trunk its receipt was taken against, so the case
     // that drives it needs one. `receipt clean` deliberately does NOT — it
     // compares the tree to HEAD — and every other case here would pass without

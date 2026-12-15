@@ -797,7 +797,8 @@ fn in_container_naming(
     state_repo: &str,
     args: &[&str],
 ) -> std::process::Output {
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         std::iter::once(repo.join("bin")).chain(std::env::split_paths(&inherited)),
     )
@@ -1026,6 +1027,10 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
 /// container's publish lands between A's fetch and A's swap — a real publish
 /// through the same transport — and both containers' verdicts are on the ref.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn two_concurrent_mutate_publishers_lose_nothing() {
     let case = "receipt-carry-concurrent";
     let bare = state_repo(case);
@@ -1938,6 +1943,7 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
 /// Publish `dir`'s unexported rows to a store that applies the push and never
 /// answers it (conformance X5 at K11, in process): the store holds the rows,
 /// and the clone, having no reply, marks none exported.
+#[cfg(unix)]
 pub(crate) fn published_unanswered(case: &str, dir: &Path) {
     let bare = state_repo(case);
     let served = bare.clone();
@@ -2007,6 +2013,10 @@ pub(crate) struct Wave {
 /// each at once, from threads of their own, to a store that has no slot yet
 /// or, when `existing`, one a first writer already made. The store is the
 /// boundary; each publish is a library call.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool) -> Wave {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let bare = state_repo(case);

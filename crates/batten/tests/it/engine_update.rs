@@ -26,7 +26,6 @@
 #![cfg(unix)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -220,7 +219,7 @@ fn run_from(
         .unwrap()
         .write_all(stdin.as_bytes())
         .unwrap();
-    child.streamed_wait().expect("wait for batten")
+    crate::common::finished(child).expect("wait for batten")
 }
 
 fn run(binary: &Path, dir: &Path, args: &[&str], stdin: &str) -> Output {

@@ -553,8 +553,8 @@ mod reclaim {
     #[test]
     fn the_fixture_home_is_never_the_real_one() {
         let bench = bench("reclaim-isolation");
-        let real = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
+        let real = batten_base::lap_env::host::var("HOME")
+            .or_else(|| batten_base::lap_env::host::var("USERPROFILE"))
             .unwrap_or_default();
         assert!(!real.is_empty());
         assert_ne!(bench.home.display().to_string(), real);

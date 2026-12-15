@@ -38,8 +38,7 @@ fn fixture(name: &str) -> (PathBuf, String) {
     git_in(&dir, &["config", "user.name", "Accountable Human"]);
     git_in(&dir, &["config", "user.email", "human@example.test"]);
     write(&dir, "batten.toml", &config(false));
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
     let base = head(&dir);
     (dir, base)
 }
@@ -51,8 +50,7 @@ fn head(dir: &Path) -> String {
 /// Write `path` and commit it with `message`.
 fn commit(dir: &Path, path: &str, body: &str, message: &str) {
     write(dir, path, body);
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", message]);
+    crate::common::commit_all(dir, message);
 }
 
 /// Three conventional commits, each writing its own file.

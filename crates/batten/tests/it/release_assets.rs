@@ -147,8 +147,7 @@ fn repo(name: &str, workflow: Option<&str>) -> PathBuf {
         write(&dir, WORKFLOW_PATH, workflow);
     }
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 
@@ -812,8 +811,7 @@ fn real_repo(name: &str) -> PathBuf {
     let workflow = committed(WORKFLOW_PATH);
     let dir = repo(name, Some(workflow.as_str()));
     write(&dir, LEGS_PATH, &committed(LEGS_PATH));
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "the release legs"]);
+    crate::common::commit_all(&dir, "the release legs");
     dir
 }
 

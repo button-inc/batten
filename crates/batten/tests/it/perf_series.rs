@@ -52,7 +52,6 @@
 
 use crate::common::{batten, git_in, scratch, stderr, stdout, write};
 use batten::capture::Streamed as _;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -77,8 +76,7 @@ fn repo(name: &str) -> PathBuf {
     // `-c init.defaultBranch=main` on every invocation — which is the trunk this
     // fixture needs.
     crate::common::init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -110,7 +108,7 @@ fn record(dir: &Path, input: &str) -> Output {
             );
         }
     }
-    child.streamed_wait().expect("run batten perf record")
+    crate::common::finished(child).expect("run batten perf record")
 }
 
 /// The note this repository carries for HEAD, or `None`.
@@ -247,7 +245,7 @@ fn the_metric_and_runner_are_stamped_into_the_record() {
             .write_all(RECORDS.as_bytes())
             .expect("write");
     }
-    let outcome = child.streamed_wait().expect("run");
+    let outcome = crate::common::finished(child).expect("run");
     assert_eq!(outcome.status.code(), Some(0), "{}", stderr(&outcome));
 
     let stored = note(&dir).expect("a note on HEAD");

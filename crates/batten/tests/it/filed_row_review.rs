@@ -7,7 +7,6 @@
 //! cases read them back by the same path.
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 use batten::subagent_report::{ASKED, REVIEW};
 use std::fs;
 use std::io::Write as _;
@@ -81,7 +80,7 @@ fn spawn(dir: &Path, args: &[&str], stdin: &str) -> Output {
         .expect("piped stdin")
         .write_all(stdin.as_bytes())
         .expect("write stdin");
-    child.streamed_wait().expect("run batten")
+    crate::common::finished(child).expect("run batten")
 }
 
 fn hook(dir: &Path, harness: &str, payload: &serde_json::Value) -> Output {

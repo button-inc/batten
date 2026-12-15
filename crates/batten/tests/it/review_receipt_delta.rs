@@ -112,8 +112,7 @@ fn change(dir: &Path, body: &str) {
     let path = dir.join(CODE);
     std::fs::create_dir_all(path.parent().expect("a parent")).expect("the source dir");
     std::fs::write(&path, body).expect("the source");
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "change"]);
+    crate::common::commit_all(dir, "change");
 }
 
 /// The identity the ENGINE resolves — never one this file computes, or the cases

@@ -177,7 +177,7 @@ pub fn declared_with_env(env: &dyn Fn(&str) -> Option<String>) -> Option<Declare
 /// The declared session, read from the process environment.
 #[must_use]
 pub fn declared() -> Option<Declared> {
-    declared_with_env(&|name| std::env::var(name).ok())
+    declared_with_env(&|name| batten_base::lap_env::host::var(name))
 }
 
 /// One session's durable record: its ancestry and where its readers have got to.
@@ -853,7 +853,7 @@ mod tests {
     fn declared_reads_this_processes_own_environment() {
         assert_eq!(
             declared(),
-            declared_with_env(&|name| std::env::var(name).ok())
+            declared_with_env(&|name| batten_base::lap_env::host::var(name))
         );
     }
 

@@ -16,13 +16,14 @@
 //!   (a capture spool) is never behind one only this process can.
 //!
 //! **Built on it, nothing else:** [`Shared`] makes a buffer or a spool a sink a
-//! caller can read while the pump still runs, and [`spawn_pump`] runs a pump on
-//! a thread of its own for a pipe the caller must not block on. A caller that
-//! writes its own read loop over a child's pipe is a second implementation,
-//! which is the defect this module exists to end.
+//! caller can read while the pump still runs. A child's pipes are not pumped
+//! here: they are tasks of the completion runtime that drives the child
+//! (`batten::capture::drive`, CLOUD-2692), never a thread per pipe. A caller
+//! that writes its own read loop over a child's pipe is a second
+//! implementation, which is the defect this module exists to end.
 
 use std::io::{Read, Write};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// The size of one chunk. A pipe's atomic write is 4 KiB on Linux, so 8 KiB
@@ -133,128 +134,6 @@ impl<W: Write> Write for Shared<W> {
     }
 }
 
-/// A [`pump`] running on a thread of its own.
-///
-/// The thread is detached on purpose: a writer that left its process group can
-/// hold a pipe open forever, and a join would wait with it. What the pump wrote
-/// is in its sinks either way, so the caller waits as long as it chooses
-/// ([`Pumping::finished`]) and then reads them.
-///
-/// JOINED ONCE IT HAS FINISHED (CLOUD-2789): the detach is for a pump still
-/// running at its caller's bound, never for one that reported. A pump that
-/// reported its result is joined by the [`Pumping::finished`] that saw it, so
-/// its thread, its sinks and its pipe are gone when the caller reads them.
-#[derive(Debug)]
-pub struct Pumping {
-    done: mpsc::Receiver<std::io::Result<()>>,
-    thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
-}
-
-/// Where a [`Pumping`] stands.
-#[derive(Debug)]
-pub enum Pumped {
-    /// It reached EOF (`Ok`) or stopped on a read or write error (`Err`).
-    Finished(std::io::Result<()>),
-    /// It is still running.
-    Running,
-    /// Its thread ended without a result — it panicked. What it wrote before is
-    /// in its sinks and is real; there is no result to report.
-    Lost,
-}
-
-impl Pumping {
-    /// Where the pump stands after waiting at most `within` for it to finish.
-    /// Zero asks without waiting.
-    #[must_use]
-    pub fn finished(&self, within: Duration) -> Pumped {
-        // A NON-BLOCKING TAKE FIRST: `recv_timeout(ZERO)` may report a timeout
-        // without looking at a result that is already waiting (CLOUD-1288).
-        let pumped = match self.done.try_recv() {
-            Ok(result) => Pumped::Finished(result),
-            Err(mpsc::TryRecvError::Disconnected) => Pumped::Lost,
-            Err(mpsc::TryRecvError::Empty) => match self.done.recv_timeout(within) {
-                Ok(result) => Pumped::Finished(result),
-                Err(mpsc::RecvTimeoutError::Timeout) => Pumped::Running,
-                Err(mpsc::RecvTimeoutError::Disconnected) => Pumped::Lost,
-            },
-        };
-        if !matches!(pumped, Pumped::Running) {
-            self.join();
-        }
-        pumped
-    }
-
-    /// Where the pump stands once its pipe's last writer has let go: ONE
-    /// blocking receive on its own result, with no clock (CLOUD-2789).
-    ///
-    /// For a caller that has ENDED every writer — a process group it led and
-    /// then ended — so EOF is the event this returns on. A writer left alive
-    /// makes this wait as long as it lives; a caller that cannot end its
-    /// writers asks [`Pumping::finished`] with its own bound instead.
-    #[must_use]
-    pub fn eof(&self) -> Pumped {
-        let pumped = self.done.recv().map_or(Pumped::Lost, Pumped::Finished);
-        self.join();
-        pumped
-    }
-
-    /// Join the pump's thread: it sent its result or ended without one, so
-    /// the join waits only for its exit. A panic's payload is already
-    /// [`Pumped::Lost`].
-    fn join(&self) {
-        let thread = self.thread.lock().ok().and_then(|mut held| held.take());
-        if let Some(thread) = thread {
-            // The payload of a panic is the `Lost` already reported.
-            drop(thread.join());
-        }
-    }
-
-    /// Whether the pump's thread has been joined (none was ever spawned for a
-    /// [`Pumping::held`]).
-    #[must_use]
-    pub fn joined(&self) -> bool {
-        self.thread.lock().is_ok_and(|held| held.is_none())
-    }
-}
-
-impl Pumping {
-    /// A pump in a state a test sets: nothing reported until the returned
-    /// sender sends, and never if the sender is held unsent. Built rather than
-    /// raced (CLOUD-2059): the state under test is constructed, not waited for.
-    #[cfg(any(test, feature = "seam"))]
-    #[must_use]
-    pub fn held() -> (Self, mpsc::Sender<std::io::Result<()>>) {
-        let (tx, done) = mpsc::channel();
-        (
-            Self {
-                done,
-                thread: std::sync::Mutex::new(None),
-            },
-            tx,
-        )
-    }
-}
-
-/// Pump `pipe` into `sinks` on a thread of its own ([`Pumping`]).
-#[must_use]
-pub fn spawn_pump<R>(pipe: R, mut sinks: Vec<Box<dyn Write + Send>>) -> Pumping
-where
-    R: Read + Send + 'static,
-{
-    let (tx, done) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let mut held: Vec<&mut dyn Write> = sinks
-            .iter_mut()
-            .map(|sink| sink.as_mut() as &mut dyn Write)
-            .collect();
-        let _ = tx.send(pump(pipe, &mut held));
-    });
-    Pumping {
-        done,
-        thread: std::sync::Mutex::new(Some(thread)),
-    }
-}
-
 /// How long a finished child's pipes have to reach EOF once it is reaped: a
 /// grandchild still holding a write end means EOF never comes, so the wait for
 /// it is bounded and what arrived is kept.
@@ -303,22 +182,6 @@ mod tests {
         );
         shared.flush().unwrap();
         assert_eq!(shared.with(|sink| sink.get_ref().clone()).unwrap(), b"abc");
-    }
-
-    /// Fails by: a pump that reported its result left detached, its thread
-    /// still holding the sinks and the pipe after the caller has read them.
-    #[test]
-    fn a_finished_pump_is_joined() {
-        let buffer = Shared::new(Vec::new());
-        let pumping = spawn_pump(&b"chunk"[..], vec![Box::new(buffer.clone())]);
-        assert!(!pumping.joined(), "a running pump is not joined");
-        // The cursor ends at once, and its EOF is the event the call returns on.
-        assert!(matches!(pumping.eof(), Pumped::Finished(Ok(()))));
-        assert!(pumping.joined(), "the pump that reported is joined");
-        assert!(
-            buffer.into_inner().is_ok(),
-            "its thread is gone, so no clone of the sink is left"
-        );
     }
 
     /// A pipe that yields `chunks` one per read, and on each read records what
@@ -434,50 +297,6 @@ mod tests {
         let mut seen = Shared::<Vec<u8>>::default();
         let failed = pump(Fails(0), &mut [&mut seen]).expect_err("the read error is returned");
         assert_eq!(failed.kind(), std::io::ErrorKind::BrokenPipe);
-    }
-
-    /// Fails by: a spawned pump's result lost, or its sinks unwritten.
-    #[test]
-    fn a_spawned_pump_reports_eof_and_its_sinks_are_readable() {
-        let seen = Shared::<Vec<u8>>::default();
-        let pumping = spawn_pump(&b"hello"[..], vec![Box::new(seen.clone())]);
-        assert!(matches!(pumping.eof(), Pumped::Finished(Ok(()))));
-        assert_eq!(seen.bytes(), b"hello");
-    }
-
-    /// Fails by: a finished pump reported as still running when asked without
-    /// waiting. The result is SENT before the ask, so it is waiting in the
-    /// channel and no clock decides it (CLOUD-1288).
-    #[test]
-    fn a_result_already_sent_is_seen_without_waiting() {
-        let (pumping, report) = Pumping::held();
-        report.send(Ok(())).unwrap();
-        assert!(matches!(
-            pumping.finished(Duration::ZERO),
-            Pumped::Finished(Ok(()))
-        ));
-    }
-
-    /// Fails by: `eof` answering before the pipe's last writer let go, or
-    /// answering anything but that EOF, or leaving the pump unjoined.
-    ///
-    /// The writer stands in for a grandchild holding a child's pipe: while it
-    /// lives the pump runs, and its end — the group end, for a caller that led
-    /// one — is the event `eof` returns on (CLOUD-2789).
-    #[test]
-    fn the_last_writer_letting_go_is_the_eof_the_pump_reports() {
-        let (read, mut holder) = std::io::pipe().unwrap();
-        let seen = Shared::<Vec<u8>>::default();
-        let pumping = spawn_pump(read, vec![Box::new(seen.clone())]);
-        holder.write_all(b"early").unwrap();
-        assert!(
-            matches!(pumping.finished(Duration::ZERO), Pumped::Running),
-            "a held pipe keeps its pump running"
-        );
-        drop(holder);
-        assert!(matches!(pumping.eof(), Pumped::Finished(Ok(()))));
-        assert!(pumping.joined(), "the pump that reported is joined");
-        assert_eq!(seen.bytes(), b"early");
     }
 
     /// Fails by: a `write` that reports success while taking no bytes.

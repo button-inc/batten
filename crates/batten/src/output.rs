@@ -235,7 +235,7 @@ pub fn resolve(flags: &Presentation) -> Result<Mode> {
         flags,
         std::io::stdout().is_terminal(),
         std::io::stderr().is_terminal(),
-        &|key| std::env::var(key).ok(),
+        &|key| batten_base::lap_env::host::var(key),
     )
 }
 

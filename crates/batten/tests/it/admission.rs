@@ -73,8 +73,7 @@ fn fixture(name: &str) -> PathBuf {
     let root = common::scratch(&format!("admission-{name}"));
     common::write(&root, "batten.toml", AUTHORITY);
     common::git_in(&root, &["init", "-q", "-b", "main"]);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&root, "seed");
     // THE STORE OUTLIVES THE CHECKOUT, and that is the design rather than a
     // leak: an override record is an out-of-tree receipt, so `common::scratch`
     // recreating the tree does not clear it. A case is therefore not isolated by
@@ -446,6 +445,10 @@ fn an_unknown_admission_is_refused_rather_than_minted_on_presentation() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn two_concurrent_consumes_resolve_to_exactly_one_winner() {
     // The compare-and-set, under the lock this row introduced — `receipt.rs`
     // carried none. Threads rather than a fabricated interleaving, because the
@@ -1090,8 +1093,7 @@ fn admits_fixture_of(name: &str, module: &str, files: &[&str]) -> PathBuf {
         common::write(&root, file, "fn main() {}\n");
     }
     common::git_in(&root, &["init", "-q", "-b", "main"]);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&root, "seed");
     // The store outlives the checkout, for `fixture`'s reason.
     if let Ok(store) = admission::store_dir(&root) {
         let _ = std::fs::remove_dir_all(&store);
@@ -1906,8 +1908,7 @@ violation contains {
 fn admits_fixture_with_predicate(name: &str) -> PathBuf {
     let root = admits_fixture(name);
     common::write(&root, "policy-admits/under.rego", UNDER_A_ROW);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "a predicate under the row"]);
+    crate::common::commit_all(&root, "a predicate under the row");
     root
 }
 

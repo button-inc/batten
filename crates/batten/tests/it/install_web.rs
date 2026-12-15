@@ -128,6 +128,10 @@ fn host(build: impl FnOnce(&str) -> Vec<Route>) -> String {
 
 /// [`host`], also returning the path of every request it answered, in order —
 /// so a case can count a retry, or show no request was made at all.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn logged_host(build: impl FnOnce(&str) -> Vec<Route>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());

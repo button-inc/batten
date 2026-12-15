@@ -40,7 +40,6 @@
 
 use crate::common;
 use crate::common::StateHome as _;
-use batten::capture::StreamedChild as _;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -116,7 +115,7 @@ impl Store {
             .expect("piped stdin")
             .write_all(event.as_bytes())
             .expect("write the event");
-        let done = child.streamed_wait().expect("run the post-tool event");
+        let done = crate::common::finished(child).expect("run the post-tool event");
         assert!(
             done.status.success(),
             "recording a response must not fail: {}",

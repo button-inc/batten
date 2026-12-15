@@ -17,7 +17,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -50,8 +49,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .streamed_output()
         .expect("the binary runs");
     assert_eq!(wired.status.code(), Some(0), "{}", common::stderr(&wired));
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     dir
 }
 
@@ -92,7 +90,7 @@ fn drift_on(dir: &Path, session: &str, event: &str, env: &[(&str, &str)]) -> Out
             .write_all(payload.as_bytes())
             .unwrap();
     }
-    let output = child.streamed_wait().unwrap();
+    let output = crate::common::finished(child).unwrap();
     assert_eq!(
         output.status.code(),
         Some(0),

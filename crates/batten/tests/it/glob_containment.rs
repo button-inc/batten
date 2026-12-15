@@ -43,7 +43,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 ///
@@ -105,8 +105,7 @@ fn glob_repo(name: &str, config_body: &str, hooks_body: &str) -> PathBuf {
         "policy/glob-containment.rego",
         &std::fs::read_to_string(common::at_root("policy/glob-containment.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 

@@ -396,14 +396,13 @@ pub fn write(git_dir: &Path, pid: &str, step: &str, shard: &str, field: Field, n
 /// process. The step and shard come from [`STEP`] and [`SHARD`] when the caller
 /// names none.
 pub fn to_supervisor(step: Option<&str>, field: Field, n: u64) {
-    let Some(pid) = std::env::var(crate::step::TASK_PID)
-        .ok()
-        .filter(|pid| !pid.trim().is_empty())
+    let Some(pid) =
+        batten_base::lap_env::host::var(crate::step::TASK_PID).filter(|pid| !pid.trim().is_empty())
     else {
         return;
     };
     let step = step.map_or_else(
-        || std::env::var(STEP).unwrap_or_else(|_| "-".to_owned()),
+        || batten_base::lap_env::host::var(STEP).unwrap_or_else(|| "-".to_owned()),
         str::to_owned,
     );
     // A REACH SEED REPORTS UNDER ITS OWN NAME (#1276, 10 Dec): it inherits the
@@ -416,8 +415,7 @@ pub fn to_supervisor(step: Option<&str>, field: Field, n: u64) {
     } else {
         step
     };
-    let shard = std::env::var(SHARD)
-        .ok()
+    let shard = batten_base::lap_env::host::var(SHARD)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "-".to_owned());
     let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {

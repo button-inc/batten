@@ -70,8 +70,7 @@ pub(crate) fn repo(name: &str, base: &[(&str, &str)], head: &Head<'_>) -> PathBu
     common::git_in(&root, &["init", "--initial-branch=main"]);
     write_all(&root, base);
     install_module(&root);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     // The remote-tracking ref the row names, pointed at the base commit. No
     // remote is configured: `base_delta` resolves a rev, and a fetch would make
     // the fixture depend on the network for a question that is local.

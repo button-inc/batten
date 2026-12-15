@@ -100,8 +100,7 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
         write(&dir, path, body);
     }
     git_in(&dir, &["init", "--initial-branch=main"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-m", "fixture"]);
+    crate::common::commit_all(&dir, "fixture");
     dir
 }
 
@@ -1050,7 +1049,8 @@ fn make_executable(path: &Path) {
 
 /// The `mise` the suite runs under.
 fn host_mise() -> PathBuf {
-    std::env::var_os("PATH")
+    batten_base::lap_env::host::var("PATH")
+        .map(std::ffi::OsString::from)
         .iter()
         .flat_map(std::env::split_paths)
         .map(|dir| dir.join("mise"))

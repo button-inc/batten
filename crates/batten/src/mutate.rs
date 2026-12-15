@@ -188,8 +188,7 @@ const TASK_PREFIX: &str = "task-";
 /// quiet pass. Read from the environment for `suite_bound`'s reason: the runner's
 /// own knobs arrive there, and this is one.
 fn task_manifest() -> Option<String> {
-    std::env::var("MUTANT_TASKS")
-        .ok()
+    batten_base::lap_env::host::var("MUTANT_TASKS")
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .or_else(|| declared_mutate()?.tasks.clone())
@@ -240,7 +239,7 @@ pub const WHOLE_TREE: &str = "MUTANT_WHOLE_TREE";
 /// its suite at all. A whole-tree run lists `--workspace` and carries no base.
 #[must_use]
 pub fn whole_tree() -> bool {
-    std::env::var(WHOLE_TREE).is_ok_and(|value| !value.trim().is_empty())
+    batten_base::lap_env::host::var(WHOLE_TREE).is_some_and(|value| !value.trim().is_empty())
 }
 
 /// The lines of one inline task's table, header included, or `None` where the
@@ -346,8 +345,7 @@ const UNDECLARED: &str = "undeclared";
 /// preset arm: the crate names no directory of a consumer's (rule 1,
 /// CLOUD-2711).
 fn presets_dir() -> Option<String> {
-    std::env::var("MUTANT_PRESETS")
-        .ok()
+    batten_base::lap_env::host::var("MUTANT_PRESETS")
         .or_else(|| declared_mutate()?.presets.clone())
         .map(|value| value.trim().trim_end_matches('/').to_owned())
         .filter(|value| !value.is_empty())
@@ -1135,7 +1133,7 @@ pub fn enforced_set(
     table: Option<&crate::config_model::Mutate>,
 ) -> Result<Vec<String>> {
     let mut names = committed(root, table)?;
-    let raw = std::env::var("MUTANT_GATES").unwrap_or_default();
+    let raw = batten_base::lap_env::host::var("MUTANT_GATES").unwrap_or_default();
     for name in raw
         .split(',')
         .map(str::trim)
@@ -1607,7 +1605,7 @@ impl Registry {
     ///
     /// [`Registry::parse`]'s.
     pub fn from_env() -> Result<Self> {
-        Self::parse(&std::env::var(RUNNERS).unwrap_or_default())
+        Self::parse(&batten_base::lap_env::host::var(RUNNERS).unwrap_or_default())
     }
 
     /// The runner that owns `path`.
@@ -1760,7 +1758,8 @@ fn resolves(root: &Path, program: &str) -> bool {
     if program.contains('/') {
         return root.join(program).is_file();
     }
-    std::env::var_os("PATH")
+    batten_base::lap_env::host::var("PATH")
+        .map(std::ffi::OsString::from)
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
@@ -1898,8 +1897,7 @@ const fn shard_bounded(k: usize, n: usize) -> Option<(usize, usize)> {
 /// How long one registered run over one source may take: a build per mutant.
 fn runner_bound() -> std::time::Duration {
     std::time::Duration::from_secs(
-        std::env::var("BATTEN_MUTATE_RUNNER_TIMEOUT")
-            .ok()
+        batten_base::lap_env::host::var("BATTEN_MUTATE_RUNNER_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(21_600),
@@ -2358,6 +2356,20 @@ fn spawn_suite(
 ) -> Result<Ran> {
     // THE SUITE NAMES WHO IT RUNS FOR, so a SIGKILL of this process ends it
     // too ([`watch_owner_as`]).
+    spawn_suite_beside((dir, program, args), env, bound, (said, None))
+}
+
+/// [`spawn_suite`] with `beside` run on the suite's runtime for as long as the
+/// suite runs (CLOUD-3135): a watcher of what it writes is a task, never a
+/// thread beside it.
+fn spawn_suite_beside(
+    (dir, program, args): (&Path, Program<'_>, &[String]),
+    env: &[(String, String)],
+    bound: std::time::Duration,
+    said: (Said, Option<crate::capture::Watching<'_>>),
+) -> Result<Ran> {
+    // THE SUITE NAMES WHO IT RUNS FOR, so a SIGKILL of this process ends it
+    // too ([`watch_owner_as`]).
     spawn_command(
         (dir, program, args),
         suite_plan(env, inherited()),
@@ -2403,7 +2415,7 @@ fn spawn_scrubbed(
         (dir, program, args),
         env_plan(env, (scrub, inherited())),
         bound,
-        said,
+        (said, None),
     )
 }
 
@@ -2431,7 +2443,7 @@ fn spawn_command(
     (dir, program, args): (&Path, Program<'_>, &[String]),
     plan: EnvPlan,
     bound: std::time::Duration,
-    said: Said,
+    (said, beside): (Said, Option<crate::capture::Watching<'_>>),
 ) -> Result<Ran> {
     SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let program = program.name();
@@ -2509,58 +2521,51 @@ fn spawn_command(
     }
     let out_path = capture.join("stdout");
     let err_path = capture.join("stderr");
+    // ON ONE COMPLETION RUNTIME (CLOUD-2692): the suite's pipes are written to
+    // their files as tasks beside its wait, never a thread per pipe or per
+    // wait; past the bound its group gets `TERM`, then the kill.
+    let mut command = crate::capture::on_runtime(&command);
+    let _ = command.stdin(std::process::Stdio::null());
+    let mut sinks: (crate::capture::Sinks, crate::capture::Sinks) = (Vec::new(), Vec::new());
     match said {
         Said::Streamed => {
-            command.stdout(std::process::Stdio::from(std::io::stderr()));
-            command.stderr(std::process::Stdio::from(std::io::stderr()));
+            let _ = command.stdout(std::process::Stdio::from(std::io::stderr()));
+            let _ = command.stderr(std::process::Stdio::from(std::io::stderr()));
         }
         Said::Captured | Said::Kept => {
-            command.stdout(std::process::Stdio::piped());
-            command.stderr(std::process::Stdio::piped());
+            let _ = command.stdout(std::process::Stdio::piped());
+            let _ = command.stderr(std::process::Stdio::piped());
+            let open = |path: &Path| {
+                fs::File::create(path) // stream: a child's captured stream
+                    .with_context(|| format!("mutate: could not open {}", path.display()))
+            };
+            sinks = (
+                into_sinks(sinks_of(open(&out_path)?, Echo::Quiet)),
+                into_sinks(sinks_of(open(&err_path)?, said.stderr_echo())),
+            );
         }
     }
-    // A GROUP OF ITS OWN, AND THE SWEEP FORWARDS WHAT IT IS SENT. Leading a group
-    // is what lets the teardown reach the suite's grandchildren; it also takes the
-    // suite out of the group an outer runner signals — nextest's terminate, a
-    // ^C, mise's cancel — so the forwarder is armed BEFORE the spawn, for
-    // `exec::Forwarding::arm`'s stated reason, and hands those signals on.
     crate::exec::lead_group(&mut command);
     let forwarding =
         crate::exec::Forwarding::arm(crate::exec::GroupDecision::OWNED, crate::exec::GROUP_GRACE)?;
-    let mut child = command
-        .spawn()
+    let (runtime, child) = crate::capture::spawned(|| command.spawn())
         .with_context(|| format!("mutate: could not run {program}"))?;
     forwarding.adopt(child.id())?;
-    // LISTED WHILE IT RUNS (CLOUD-2854), so an orphaned sweep's parent watch
-    // can end it; `wait_bounded` ends the group on every path before it drops.
     let listed = LiveSuite::list(child.id());
-    let pumps = [
-        child
-            .stdout
-            .take()
-            .map(|pipe| pump_into(pipe, &out_path, Echo::Quiet)),
-        child
-            .stderr
-            .take()
-            .map(|pipe| pump_into(pipe, &err_path, said.stderr_echo())),
-    ];
-    let waited = wait_bounded(child, bound);
+    let waited = crate::capture::drive(
+        &runtime,
+        child,
+        None,
+        crate::capture::Timing {
+            bound: Some(bound),
+            term_grace: Some(TERMINATE_GRACE),
+            drain: crate::exec::PIPE_DRAIN_TIMEOUT,
+            end_group: true,
+        },
+        (sinks, beside),
+    );
     drop(listed);
-    // THE GROUP IS GONE BY NOW (`wait_bounded` ends it on every path), so each
-    // pipe's last writer has exited and its EOF is the event the drain waits
-    // on, with no clock (CLOUD-2789). Elsewhere there is no group to end, so a
-    // grandchild can still hold a pipe and the drain keeps its bound.
-    for pumping in pumps.into_iter().flatten().flatten() {
-        #[cfg(unix)]
-        let _ = pumping.eof();
-        #[cfg(not(unix))]
-        let _ = pumping.finished(crate::exec::PIPE_DRAIN_TIMEOUT);
-    }
-    // A signal outranks the row: the sweep was asked to stop, so it stops, with
-    // the signal's own status rather than a verdict on a suite it interrupted.
     let forwarded = forwarding.finish();
-    // Only unix forwards, so only unix has a signal to re-raise; elsewhere
-    // `finish` answers `None` and there is nothing to do.
     #[cfg(unix)]
     if let Some(signal) = forwarded {
         reraise(signal)?;
@@ -2607,7 +2612,7 @@ enum Echo {
 
 /// The sinks a captured stream is pumped into: its file, and this process's
 /// stderr where `echo` shows it.
-fn sinks(file: fs::File, echo: Echo) -> Vec<Box<dyn std::io::Write + Send>> {
+fn sinks_of(file: fs::File, echo: Echo) -> Vec<Box<dyn std::io::Write + Send>> {
     let mut sinks: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(file)];
     if echo == Echo::Shown {
         sinks.push(Box::new(std::io::stderr()));
@@ -2615,86 +2620,12 @@ fn sinks(file: fs::File, echo: Echo) -> Vec<Box<dyn std::io::Write + Send>> {
     sinks
 }
 
-/// Pump `pipe` into `path`, and this process's stderr where `echo` shows it
-/// ([`crate::stream`]).
-fn pump_into<R: std::io::Read + Send + 'static>(
-    pipe: R,
-    path: &Path,
-    echo: Echo,
-) -> Result<crate::stream::Pumping> {
-    let file = fs::File::create(path) // stream: a child's captured stream
-        .with_context(|| format!("mutate: could not open {}", path.display()))?;
-    Ok(crate::stream::spawn_pump(pipe, sinks(file, echo)))
-}
-
-/// Wait for `child` until `bound`, end its whole process group, then reap it,
-/// answering its status and whether the bound ran out (CLOUD-1860, CLOUD-2059).
-///
-/// ONE BLOCKING RECEIVE OVER TWO EVENTS, NOT A POLL AND NOT A TIMED RECEIVE
-/// (CLOUD-2789). A worker blocks on the child's exit and a [`Deadline`] on
-/// `bound`, both sending into the channel this waits on, so a suite that
-/// returns wakes it at once and one that hangs wakes it at the bound.
-///
-/// **KILL THE GROUP, THEN REAP THE LEADER, IN THAT ORDER.** The worker waits with
-/// `WNOWAIT`, which reports the exit without reaping, so the leader stays an
-/// unreaped zombie and its pid — which IS the group id — cannot be reused while
-/// the group is signalled. Then the group is killed whatever happened: on a hang
-/// that ends the suite; on a normal exit it ends whatever the suite left running.
-/// Only then is the leader reaped.
-///
-/// The earlier contract killed the direct child alone, reasoning that a group
-/// that failed to form would make `kill(-pid)` land on the sweep's own siblings.
-/// Neither half held: `std` reports a failed `setpgid` as a failed spawn, and a
-/// pid that leads no group answers `ESRCH`. What it cost was measured: every hung
-/// cargo suite left its test binary — which a mutant can make loop forever —
-/// alive under init, two of them found 35 and 56 minutes after their runs.
-#[cfg(unix)]
-fn wait_bounded(
-    mut child: std::process::Child,
-    bound: std::time::Duration,
-) -> std::io::Result<(std::process::ExitStatus, bool)> {
-    let pid = child.id();
-    let (send, exits) = std::sync::mpsc::channel();
-    let exited = send.clone();
-    let worker = std::thread::spawn(move || {
-        // The receiver is gone only when the bound already ran out and the
-        // caller stopped listening; the group kill below is what ends this wait.
-        let _ = exited.send(Some(await_exit(pid)));
-    });
-    let deadline = Deadline::arm(bound, &send, None);
-    let timed_out = match exits.recv() {
-        Ok(Some(Ok(()))) => false,
-        Ok(Some(Err(failed))) => {
-            // The wait itself failed, so whether the suite exited is unknown.
-            // It is ended rather than left running, and the failure is the answer.
-            kill_group(pid);
-            // No sweep: with these flags and a valid pid `waitid` fails only with
-            // `ECHILD`, the leader reaped elsewhere, which frees the id a repeat
-            // would signal. The one kill above is CLOUD-2525's.
-            let _ = worker.join();
-            let _ = child.wait();
-            return Err(failed);
-        }
-        // `send` is held here, so the channel cannot close: `None` is the bound.
-        Ok(None) | Err(_) => true,
-    };
-    drop(deadline);
-    if timed_out {
-        // A RUNNER THAT LEADS ITS OWN GROUPS IS ASKED FIRST. nextest starts each
-        // test in a process group of its own, so a `SIGKILL` to the runner's
-        // group leaves a hung test binary, and whatever it spawned, alive under
-        // init (measured 2026-10-16 once the declared Cargo arm moved onto
-        // nextest). `SIGTERM` is what nextest answers by ending every group it
-        // started. The grace is bounded, and the `SIGKILL` below still follows.
-        terminate_group(pid);
-        let _grace = Deadline::arm(TERMINATE_GRACE, &send, None);
-        let _ = exits.recv();
-    }
-    kill_group(pid);
-    sweep_group(pid);
-    let _ = worker.join();
-    let status = child.wait()?;
-    Ok((status, timed_out))
+/// `sinks` as [`crate::capture::drive`] takes them.
+fn into_sinks(sinks: Vec<Box<dyn std::io::Write + Send>>) -> crate::capture::Sinks {
+    sinks
+        .into_iter()
+        .map(|sink| sink as Box<dyn std::io::Write>)
+        .collect()
 }
 
 /// How many more `SIGKILL`s [`sweep_group`] sends before it stops asking.
@@ -2747,178 +2678,12 @@ fn sweep_group(leader: u32) {
 #[cfg(unix)]
 const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// A SUPERVISOR BOUND, AS AN EVENT (CLOUD-2789): `fired` is sent on the waiter's
-/// own channel once the bound has passed, unless the deadline is dropped first.
-///
-/// The waiter makes ONE blocking `recv` over every event it waits for — an
-/// exit, a close, the bound — so no receive carries a clock and no wait polls.
-/// The bound itself is served by the crate's one clock,
-/// [`crate::pr_watch::clock::pause_for`], raced against the drop as an EVENT
-/// ([`Raised`]): a dropped deadline wakes its thread at once and sends nothing.
-///
-/// THE THREAD NEVER OUTLIVES THE DEADLINE (CLOUD-2904). It was detached, so a
-/// process that answered and exited cut it off wherever the scheduler had left
-/// it: one reach recording ran the clock's functions, the next did not, and the
-/// case's mutant key moved with no code changed. Dropping the deadline now
-/// joins it, and it always polls the clock before it reads the drop, so it runs
-/// the same functions on every path. The join costs nothing: the drop is an
-/// event the thread is woken by.
-pub(crate) struct Deadline {
-    raised: std::sync::Arc<Raised>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-/// A deadline's drop, as a flag and the waker of the thread waiting on it.
-#[derive(Default)]
-struct Raised {
-    flag: std::sync::atomic::AtomicBool,
-    waker: std::sync::Mutex<Option<std::task::Waker>>,
-}
-
-impl Raised {
-    /// Raise the flag, then wake whatever registered: a waiter that registered
-    /// before this reads the flag after its wake; one that registers after
-    /// reads it raised.
-    fn raise(&self) {
-        self.flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        let waker = self.waker.lock().ok().and_then(|mut held| held.take());
-        if let Some(waker) = waker {
-            waker.wake();
-        }
-    }
-
-    /// Whether the flag is raised, registering `cx`'s waker first so a raise
-    /// in between is never missed.
-    fn raised(&self, cx: &std::task::Context<'_>) -> bool {
-        if let Ok(mut held) = self.waker.lock() {
-            *held = Some(cx.waker().clone());
-        }
-        self.flag.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-/// Whether `bound` lapsed before `raised` was: the clock polled FIRST on every
-/// turn, so it runs on every path, and the drop read after it.
-async fn lapsed(bound: std::time::Duration, raised: &Raised) -> bool {
-    let mut clock = std::pin::pin!(crate::pr_watch::clock::pause_for(bound));
-    std::future::poll_fn(|cx| {
-        if clock.as_mut().poll(cx).is_ready() {
-            return std::task::Poll::Ready(true);
-        }
-        if raised.raised(cx) {
-            return std::task::Poll::Ready(false);
-        }
-        std::task::Poll::Pending
-    })
-    .await
-}
-
-/// [`lapsed`] where no runtime could be built: the clock's sliced blocking
-/// face serves `bound`, and the bound lapsed unless `dropped` was raised first.
-/// Its own function so the drop test is driven directly, since no kernel this
-/// suite runs on refuses the runtime (as `disk_watch`'s blocking floor).
-fn lapsed_blocking(bound: std::time::Duration, dropped: &std::sync::atomic::AtomicBool) -> bool {
-    crate::pr_watch::pause_until(bound.as_secs_f64(), dropped);
-    !dropped.load(std::sync::atomic::Ordering::SeqCst)
-}
-
-impl Deadline {
-    /// Send `fired` on `send` once `bound` has passed, unless dropped first.
-    pub(crate) fn arm<T: Send + 'static>(
-        bound: std::time::Duration,
-        send: &std::sync::mpsc::Sender<T>,
-        fired: T,
-    ) -> Self {
-        let raised = std::sync::Arc::new(Raised::default());
-        let (send, held) = (send.clone(), std::sync::Arc::clone(&raised));
-        let thread = std::thread::spawn(move || {
-            // Where no runtime can be built, the clock's sliced blocking face
-            // serves the bound, and the join waits out at most one slice.
-            let lapsed = if let Ok(runtime) = crate::fsio::stream::runtime() {
-                runtime.block_on(lapsed(bound, &held))
-            } else {
-                lapsed_blocking(bound, &held.flag)
-            };
-            if lapsed {
-                let _ = send.send(fired);
-            }
-        });
-        Self {
-            raised,
-            thread: Some(thread),
-        }
-    }
-}
-
-impl Drop for Deadline {
-    fn drop(&mut self) {
-        self.raised.raise();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// `SIGTERM` the process group `leader` leads, through [`crate::exec::signal_group`].
 /// Best effort, as [`kill_group`].
 #[cfg(unix)]
 fn terminate_group(leader: u32) {
     if let Some(group) = rustix::process::Pid::from_raw(i32::try_from(leader).unwrap_or_default()) {
         crate::exec::signal_group(group, rustix::process::Signal::TERM);
-    }
-}
-
-/// [`wait_bounded`] off unix, as it was: no `waitid`, no group, and no `kill(2)`
-/// to reach for, so a hung suite there is waited out rather than ended.
-///
-/// NAMED APART from the unix arm, so the mutation config can say this one is
-/// compiled out on every platform mutants run on without excusing the arm they
-/// judge (CLOUD-2789).
-#[cfg(not(unix))]
-mod off_unix {
-    pub(super) fn wait_bounded(
-        mut child: std::process::Child,
-        bound: std::time::Duration,
-    ) -> std::io::Result<(std::process::ExitStatus, bool)> {
-        let (send, statuses) = std::sync::mpsc::channel();
-        let exited = send.clone();
-        let worker = std::thread::spawn(move || {
-            let _ = exited.send(Some(child.wait()));
-        });
-        let _deadline = super::Deadline::arm(bound, &send, None);
-        let lost = || std::io::Error::other("mutate: the wait for the suite was lost");
-        let (status, timed_out) = match statuses.recv().map_err(|_| lost())? {
-            Some(status) => (status?, false),
-            // The bound fired first; the next event is the exit, waited out.
-            None => (
-                statuses.recv().map_err(|_| lost())?.ok_or_else(lost)??,
-                true,
-            ),
-        };
-        let _ = worker.join();
-        Ok((status, timed_out))
-    }
-}
-#[cfg(not(unix))]
-use off_unix::wait_bounded;
-
-/// Block until `pid` has exited, WITHOUT reaping it (`WNOWAIT`), so its pid and
-/// its group id stay reserved until [`wait_bounded`] has signalled the group.
-#[cfg(unix)]
-fn await_exit(pid: u32) -> std::io::Result<()> {
-    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap_or_default())
-        .ok_or_else(|| std::io::Error::other("mutate: the suite reported an unusable pid"))?;
-    loop {
-        match rustix::process::waitid(
-            rustix::process::WaitId::Pid(pid),
-            rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT,
-        ) {
-            Ok(_) => return Ok(()),
-            // A forwarded signal can interrupt the wait; the child is still the
-            // child, so the wait resumes.
-            Err(rustix::io::Errno::INTR) => {}
-            Err(errno) => return Err(errno.into()),
-        }
     }
 }
 
@@ -3013,8 +2778,7 @@ fn suite_bound(suite: &Suite) -> std::time::Duration {
         | Suite::Policy { .. } => 120,
     };
     std::time::Duration::from_secs(
-        std::env::var("BATTEN_MUTATE_SUITE_TIMEOUT")
-            .ok()
+        batten_base::lap_env::host::var("BATTEN_MUTATE_SUITE_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(declared),
@@ -3032,8 +2796,7 @@ fn suite_bound(suite: &Suite) -> std::time::Duration {
 /// once, here, under a bound sized for a build rather than for one case.
 fn build_bound() -> std::time::Duration {
     std::time::Duration::from_secs(
-        std::env::var("BATTEN_MUTATE_BUILD_TIMEOUT")
-            .ok()
+        batten_base::lap_env::host::var("BATTEN_MUTATE_BUILD_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(1800),
@@ -3123,35 +2886,18 @@ pub(crate) fn watch_parent_as(verb: &'static str) {
         let Some(parent) = rustix::process::getppid() else {
             return;
         };
-        let pidfd = rustix::process::pidfd_open(parent, rustix::process::PidfdFlags::empty());
-        let _ = std::thread::Builder::new()
-            .name("parent-watch".to_owned())
-            .spawn(move || {
-                // GONE BEFORE THE PIDFD, OR REPARENTED SINCE: no wait owed.
-                if let Ok(pidfd) = pidfd
-                    && rustix::process::getppid() == Some(parent)
-                    && !exited(&pidfd)
-                {
-                    return;
-                }
-                orphaned(verb, parent);
-            });
-    }
-}
-
-/// Whether the process `pidfd` names has exited: blocks until it has, and
-/// `false` only when the wait itself failed, so no exit is claimed unseen.
-#[cfg(target_os = "linux")]
-fn exited(pidfd: &rustix::fd::OwnedFd) -> bool {
-    let mut fds = [rustix::event::PollFd::new(
-        pidfd,
-        rustix::event::PollFlags::IN,
-    )];
-    loop {
-        match rustix::event::poll(&mut fds, None) {
-            Ok(_) => return true,
-            Err(rustix::io::Errno::INTR) => {}
-            Err(_) => return false,
+        // GONE BEFORE THE PIDFD, OR REPARENTED SINCE: no wait owed. Otherwise
+        // the process's one lifeline waits on it (CLOUD-3135).
+        match rustix::process::pidfd_open(parent, rustix::process::PidfdFlags::empty()) {
+            Ok(pidfd) if rustix::process::getppid() == Some(parent) => {
+                crate::exec::lifeline::when_gone(
+                    pidfd,
+                    Box::new(move || {
+                        orphaned(verb, parent);
+                    }),
+                );
+            }
+            _ => orphaned(verb, parent),
         }
     }
 }
@@ -3179,8 +2925,7 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
     let _ = verb;
     #[cfg(target_os = "linux")]
     {
-        let Some(owner) = std::env::var(SUITE_OWNER)
-            .ok()
+        let Some(owner) = batten_base::lap_env::host::var(SUITE_OWNER)
             .and_then(|pid| pid.parse::<i32>().ok())
             .and_then(rustix::process::Pid::from_raw)
         else {
@@ -3196,36 +2941,33 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
         let suite = rustix::process::getppid().and_then(|parent| {
             rustix::process::pidfd_open(parent, rustix::process::PidfdFlags::empty()).ok()
         });
-        let _ = std::thread::Builder::new()
-            .name("owner-watch".to_owned())
-            .spawn(move || {
-                match pidfd {
-                    Ok(pidfd) if !exited(&pidfd) => return,
-                    Err(why) if why != rustix::io::Errno::SRCH => return,
-                    _ => {}
-                }
-                let _ = std::io::Write::write_fmt(
-                    &mut std::io::stderr(),
-                    format_args!(
-                        "{verb}: suite owner {} is gone; could not look, ending its suite\n",
-                        owner.as_raw_nonzero()
-                    ),
-                );
-                if let Some(suite) = &suite {
-                    let _ =
-                        rustix::process::pidfd_send_signal(suite, rustix::process::Signal::TERM);
-                }
-                // AND EVERY GROUP THIS PROCESS LEADS (15 Dec): a recorder's case
-                // leads a group of its own, so exiting alone left it running
-                // under the lap's subreaper, holding the step lock it inherited,
-                // and every later `test:cargo` waited on that lock for good.
-                let live = LIVE_SUITES.lock().map_or_default(|live| live.clone());
-                for leader in &live {
-                    kill_group(*leader);
-                    sweep_group(*leader);
-                }
-                std::process::exit(crate::ExitCode::Internal.code())
-            });
+        let ended = move || {
+            let _ = std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!(
+                    "{verb}: suite owner {} is gone; could not look, ending its suite\n",
+                    owner.as_raw_nonzero()
+                ),
+            );
+            if let Some(suite) = &suite {
+                let _ = rustix::process::pidfd_send_signal(suite, rustix::process::Signal::TERM);
+            }
+            // AND EVERY GROUP THIS PROCESS LEADS (15 Dec): a recorder's case
+            // leads a group of its own, so exiting alone left it running
+            // under the lap's subreaper, holding the step lock it inherited,
+            // and every later `test:cargo` waited on that lock for good.
+            let live = LIVE_SUITES.lock().map_or_default(|live| live.clone());
+            for leader in &live {
+                kill_group(*leader);
+                sweep_group(*leader);
+            }
+            std::process::exit(crate::ExitCode::Internal.code())
+        };
+        match pidfd {
+            Ok(pidfd) => crate::exec::lifeline::when_gone(pidfd, Box::new(ended)),
+            Err(rustix::io::Errno::SRCH) => ended(),
+            Err(_) => {}
+        }
     }
 }
 
@@ -3241,20 +2983,33 @@ fn orphaned(verb: &str, parent: rustix::process::Pid) -> ! {
     );
     let live = LIVE_SUITES.lock().map_or_default(|live| live.clone());
     // NEXTEST LEADS A GROUP PER TEST, so the TERM it answers by ending them all
-    // comes first, as in `wait_bounded`; the KILL follows within the grace.
-    let (send, exits) = std::sync::mpsc::channel();
+    // comes first, as in a bounded suite run (`capture::drive`); the KILL follows within the grace.
+    // EACH EXIT IS ITS LEADER'S PIDFD READING READY, awaited on one runtime
+    // within the grace — never a thread per suite parked on `waitid`.
+    let exits: Vec<rustix::fd::OwnedFd> = live
+        .iter()
+        .filter_map(|leader| {
+            let pid = rustix::process::Pid::from_raw(i32::try_from(*leader).ok()?)?;
+            rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()).ok()
+        })
+        .collect();
     for leader in &live {
         terminate_group(*leader);
-        let send = send.clone();
-        let leader = *leader;
-        let _ = std::thread::Builder::new().spawn(move || {
-            let _ = await_exit(leader);
-            let _ = send.send(Some(()));
+    }
+    if let Ok(runtime) = batten_fsio::stream::runtime() {
+        runtime.block_on(async {
+            let exits: Vec<_> = exits
+                .into_iter()
+                .filter_map(|exit| compio::runtime::fd::PollFd::new(exit).ok())
+                .collect();
+            let _ = crate::pr_watch::clock::within(ORPHAN_GRACE, async {
+                for exit in &exits {
+                    let _ = exit.read_ready().await;
+                }
+            })
+            .await;
         });
     }
-    let _grace = Deadline::arm(ORPHAN_GRACE, &send, None);
-    drop(send);
-    let _ = exits_within(&exits, live.len());
     for leader in &live {
         kill_group(*leader);
         sweep_group(*leader);
@@ -3262,18 +3017,6 @@ fn orphaned(verb: &str, parent: rustix::process::Pid) -> ! {
     // AN ORPHANED LAND ENDS ITS LAP CGROUP before it exits (9 Dec).
     crate::exec::end_own_lap_cgroup();
     std::process::exit(crate::ExitCode::Internal.code())
-}
-
-/// How many of `count` exits `exits` delivered before its grace's [`Deadline`]
-/// fired: the wait [`orphaned`] gives a group it sent TERM before the KILL. Each
-/// exit is `Some`, the grace is `None`, and a closed channel ends the count too.
-/// A SEPARATE FUNCTION so a case can see the grace, which `orphaned` itself,
-/// ending the process, never lets one observe (CLOUD-2789); the grace is an
-/// event, so the case hands it in as one and never waits on a clock. Compiled
-/// where `orphaned` is, and under `test`, whose case runs on every target.
-#[cfg(any(target_os = "linux", test))]
-fn exits_within(exits: &std::sync::mpsc::Receiver<Option<()>>, count: usize) -> usize {
-    exits.iter().take(count).take_while(Option::is_some).count()
 }
 
 // ---------------------------------------------------------------------------
@@ -3539,7 +3282,7 @@ fn overlay_var(name: &str) -> Option<String> {
             .find(|(key, _)| *key == name)
             .map(|(_, value)| (*value).to_owned());
     }
-    std::env::var(name).ok()
+    batten_base::lap_env::host::var(name)
 }
 
 /// The `--features` every cargo invocation of a sweep carries, so the build it
@@ -3560,12 +3303,13 @@ fn nextest_env(root: &Path, staged: &Path) -> Vec<(String, String)> {
     let mut env = suite_env(root);
     env.push(trusted_staged(
         staged,
-        std::env::var("MISE_TRUSTED_CONFIG_PATHS").ok(),
+        batten_base::lap_env::host::var("MISE_TRUSTED_CONFIG_PATHS"),
     ));
     if let Some(overlay) = Overlay::declared(root) {
         env.push((overlay.env, overlay.dir.to_string_lossy().into_owned()));
     }
-    if let Some(profile) = declared_profile(staged, std::env::var("NEXTEST_PROFILE").ok())
+    if let Some(profile) =
+        declared_profile(staged, batten_base::lap_env::host::var("NEXTEST_PROFILE"))
         && let Some((_, value)) = env.iter_mut().find(|(key, _)| key == "NEXTEST_PROFILE")
     {
         *value = profile;
@@ -5549,7 +5293,10 @@ impl ChangeInputs {
             material.extend_from_slice(part);
         };
         for name in PASS_ENV {
-            put(std::env::var(name).unwrap_or_default().trim().as_bytes());
+            put(batten_base::lap_env::host::var(name)
+                .unwrap_or_default()
+                .trim()
+                .as_bytes());
         }
         for word in command {
             put(word.as_bytes());
@@ -5626,7 +5373,7 @@ impl CargoPass {
             return None;
         }
         let key = cargo_pass_key(root, diff, crate::step::scheme(), &|name| {
-            std::env::var(name).ok()
+            batten_base::lap_env::host::var(name)
         })?;
         Some(Self {
             root: root.to_path_buf(),
@@ -5648,7 +5395,7 @@ impl CargoPass {
             &self.root,
             self.diff.as_deref(),
             crate::step::scheme(),
-            &|name| std::env::var(name).ok(),
+            &|name| batten_base::lap_env::host::var(name),
         );
         if now.as_deref() == Some(self.key.as_str()) {
             record_caught(&record_dir(&self.root).join(CARGO_PASSED_RECORD), &self.key);
@@ -7619,24 +7366,6 @@ mod tests {
         }
     }
 
-    /// WHERE NO RUNTIME CAN BE BUILT, A DROPPED DEADLINE HAS NOT LAPSED and an
-    /// undropped one whose bound has passed has. Both bounds end at once: a
-    /// raised drop stops the clock before its first slice, and a zero bound
-    /// has no slice to wait.
-    ///
-    /// Fails by: the drop's reading inverted, so a deadline dropped before its
-    /// bound still fires and one that ran out never does (CLOUD-2789).
-    #[test]
-    fn a_blocking_deadline_lapses_only_when_not_dropped() {
-        let dropped = std::sync::atomic::AtomicBool::new(true);
-        assert!(!lapsed_blocking(
-            std::time::Duration::from_secs(3600),
-            &dropped
-        ));
-        let kept = std::sync::atomic::AtomicBool::new(false);
-        assert!(lapsed_blocking(std::time::Duration::ZERO, &kept));
-    }
-
     /// A `mutate cargo` pass key moves with every input a verdict hangs on and
     /// with nothing else (CLOUD-2253, C7).
     ///
@@ -7721,8 +7450,8 @@ mod tests {
     fn only_a_shown_stream_reaches_stderr() {
         let path = std::env::temp_dir().join(format!("batten-sinks-{}", std::process::id()));
         let file = || fs::File::create(&path).unwrap(); // stream: a test's sink
-        assert_eq!(sinks(file(), Echo::Quiet).len(), 1);
-        assert_eq!(sinks(file(), Echo::Shown).len(), 2);
+        assert_eq!(sinks_of(file(), Echo::Quiet).len(), 1);
+        assert_eq!(sinks_of(file(), Echo::Shown).len(), 2);
         let _removed = fs::remove_file(&path);
     }
 
@@ -8123,69 +7852,6 @@ mod tests {
         );
         std::fs::write(v2.join("memory.max"), (1_u64 << 50).to_string()).unwrap();
         assert_eq!(cgroup_remaining_mb(&v2, "0::/\n"), None);
-    }
-
-    /// An orphaned sweep's group that exits on TERM inside the grace is waited
-    /// for, and none is waited for once the grace has fired.
-    ///
-    /// Fails by: an exit after the grace counted, so a group still alive at
-    /// the bound escapes its KILL; the grace ignored, so a group that never
-    /// exits holds the sweep past it; or an exit miscounted. The grace is an
-    /// event in the channel, so no case here waits on a clock (CLOUD-2789).
-    #[test]
-    fn an_orphaned_sweep_waits_the_grace_for_its_groups() {
-        let counted = |events: &[Option<()>], count| {
-            let (send, exits) = std::sync::mpsc::channel();
-            for event in events {
-                send.send(*event).unwrap();
-            }
-            drop(send);
-            exits_within(&exits, count)
-        };
-        assert_eq!(
-            counted(&[Some(())], 1),
-            1,
-            "an exit inside the grace is waited for"
-        );
-        assert_eq!(
-            counted(&[None, Some(())], 2),
-            0,
-            "nothing is waited for after the grace"
-        );
-        assert_eq!(
-            counted(&[Some(()), None, Some(())], 3),
-            1,
-            "an exit after the grace is not counted, though the group was alive at it"
-        );
-        assert_eq!(
-            counted(&[Some(()), Some(()), Some(())], 2),
-            2,
-            "every exit asked for is counted, and only those"
-        );
-        assert_eq!(counted(&[], 3), 0, "a closed channel waits no longer");
-    }
-
-    /// Fails by: an armed deadline never firing, so a hung suite is never ended;
-    /// or a dropped one firing anyway, so an answered wait reads as timed out.
-    /// Both are events: the zero bound's send, and the dropped deadline's
-    /// thread ending without one, which closes the channel (CLOUD-2789).
-    #[test]
-    fn a_deadline_fires_at_its_bound_and_never_once_dropped() {
-        let (send, fired) = std::sync::mpsc::channel();
-        let _armed = Deadline::arm(std::time::Duration::ZERO, &send, 7);
-        assert_eq!(fired.recv(), Ok(7), "an armed deadline fires at its bound");
-
-        let (send, fired) = std::sync::mpsc::channel::<u8>();
-        drop(Deadline::arm(
-            std::time::Duration::from_secs(3600),
-            &send,
-            9,
-        ));
-        drop(send);
-        assert!(
-            fired.recv().is_err(),
-            "a dropped deadline ends without firing, closing the channel"
-        );
     }
 
     /// Fails by: the first status line reported instead of the last, or a
@@ -10612,14 +10278,12 @@ mod tests {
         // and the member is in it before `wait_bounded` arms its clock.
         // HELD ON AN EVENT, NOT A TIMER: `cat` blocks on a stdin this test
         // keeps open, so only the kill can end it.
-        let mut leader = std::process::Command::new("cat");
+        let (leader_reads, _leader_in) = std::io::pipe().expect("a pipe the case holds");
+        let mut leader = compio::process::Command::new("cat");
         crate::exec::lead_group(&mut leader);
-        let mut leader = leader
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .expect("cat runs");
-        let _leader_in = leader.stdin.take();
+        let _ = leader.stdin(std::process::Stdio::from(leader_reads));
+        let _ = leader.stdout(std::process::Stdio::null());
+        let (runtime, leader) = crate::capture::spawned(|| leader.spawn()).expect("cat runs");
         let mut member = std::process::Command::new("cat");
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(
@@ -10632,8 +10296,19 @@ mod tests {
             .spawn()
             .expect("the member joins the suite's group");
         let _member_in = member.stdin.take();
-        let (status, timed_out) =
-            wait_bounded(leader, std::time::Duration::from_millis(1)).expect("the wait ends");
+        let (status, timed_out) = crate::capture::drive(
+            &runtime,
+            leader,
+            None,
+            crate::capture::Timing {
+                bound: Some(std::time::Duration::from_millis(1)),
+                term_grace: Some(TERMINATE_GRACE),
+                drain: crate::exec::PIPE_DRAIN_TIMEOUT,
+                end_group: true,
+            },
+            ((Vec::new(), Vec::new()), None),
+        )
+        .expect("the wait ends");
         assert!(timed_out, "{status:?}");
         // A member the kill missed blocks on its held stdin: the profile's own
         // bound fails the case, so this blocking reap is never a hang.
@@ -10688,6 +10363,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "conversion owed (CLOUD-3135): the fifo read becomes a task on the case's runtime"
+    )]
     fn a_suite_that_exits_is_answered_with_its_status_and_its_group_is_ended() {
         // Only unix has the group to end; elsewhere the wait is waited out.
         if !cfg!(unix) {
@@ -10778,6 +10457,10 @@ mod tests {
     /// Driven directly, because the interleaving that leaves a member behind is
     /// Darwin's alone (CLOUD-2514): on Linux the first kill never misses one.
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "conversion owed (CLOUD-3135): the fifo read and the suite become tasks on the case's runtime"
+    )]
     fn a_sweep_ends_what_is_left_in_a_group() {
         // Only unix has the group to sweep.
         if !cfg!(unix) {

@@ -1142,7 +1142,8 @@ fn open(dir: &Path) -> Result<gix::Repository> {
 /// the state root: the pin record of a checkout the sweep never read (#1276). A
 /// repository inside the root (a lap's worktree) is still found below it.
 fn ceiling_dirs() -> Vec<PathBuf> {
-    let mut ceilings: Vec<PathBuf> = std::env::var_os("GIT_CEILING_DIRECTORIES")
+    let mut ceilings: Vec<PathBuf> = batten_base::lap_env::host::var("GIT_CEILING_DIRECTORIES")
+        .map(std::ffi::OsString::from)
         .map_or_default(|raw| std::env::split_paths(&raw).collect());
     if let Ok(root) = crate::state::state_root() {
         ceilings.push(root);
@@ -2326,7 +2327,10 @@ pub fn unstaged(dir: &Path) -> Result<usize> {
 ///
 /// An index file that will not read.
 pub fn current_index(repo: &gix::Repository) -> anyhow::Result<gix::index::File> {
-    if let Some(named) = std::env::var_os("GIT_INDEX_FILE").filter(|value| !value.is_empty()) {
+    if let Some(named) = batten_base::lap_env::host::var("GIT_INDEX_FILE")
+        .map(std::ffi::OsString::from)
+        .filter(|value| !value.is_empty())
+    {
         let named = std::path::PathBuf::from(named);
         let path = if named.is_absolute() {
             named
@@ -6813,67 +6817,36 @@ pub fn prefetch_packs(dir: &Path) -> usize {
     hinted
 }
 
-/// `each` over the UTF-8 text of every blob in `ids`, in parallel, keyed by id
+/// `each` over the UTF-8 text of every blob in `ids`, keyed by id
 /// (CLOUD-2692); an id that does not resolve to UTF-8 text is left out.
 ///
-/// **Inflation is CPU work, so the win is cores**: measured on this repository,
-/// 442 blobs (32 MB) read in 47 ms on one thread and 27 ms on four. Each worker
-/// opens its own repository, because this crate's gix is built without
-/// `parallel` and a `Repository` is not `Sync`; an open costs ~1 ms against a
-/// chunk's tens. `each` runs inside the worker over the borrowed bytes, so no
-/// blob is copied into an owned string and the set is never held at once. A
-/// set too small to repay a thread is read on this one.
+/// ONE OPEN, ONE THREAD, IN ORDER (CLOUD-2692, CLOUD-3135): inflation is CPU
+/// work no runtime overlaps, and the threads that once split it saved 20 ms of
+/// a whole-repository read (442 blobs, 47 ms on one thread, 27 ms on four) for
+/// a thread per worker. `each` runs over the borrowed bytes as each blob is
+/// inflated, so no blob is copied into an owned string and the set is never
+/// held at once; [`prefetch_packs`] keeps the device busy ahead of the reads.
 ///
 /// # Errors
 ///
-/// When a worker cannot open the repository.
-pub fn map_blobs<R: Send>(
+/// When the repository cannot be opened.
+pub fn map_blobs<R>(
     dir: &Path,
     ids: &[&str],
-    each: &(dyn Fn(&str) -> R + Sync),
+    each: &dyn Fn(&str) -> R,
 ) -> Result<BTreeMap<String, R>> {
-    const PER_WORKER: usize = 32;
-    let read = |chunk: &[&str]| -> Result<Vec<(String, R)>> {
-        let repository = open(dir)?;
-        let mut out = Vec::with_capacity(chunk.len());
-        for id in chunk {
-            let Ok(oid) = gix::ObjectId::from_hex(id.as_bytes()) else {
-                continue;
-            };
-            let Ok(object) = repository.find_object(oid) else {
-                continue;
-            };
-            if let Ok(text) = std::str::from_utf8(&object.data) {
-                out.push(((*id).to_owned(), each(text)));
-            }
-        }
-        Ok(out)
-    };
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(ids.len().div_ceil(PER_WORKER))
-        .max(1);
-    if workers == 1 {
-        return Ok(read(ids)?.into_iter().collect());
-    }
-    let chunks: Vec<&[&str]> = ids.chunks(ids.len().div_ceil(workers)).collect();
-    let results: Vec<Result<Vec<(String, R)>>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = chunks
-            .iter()
-            .map(|chunk| scope.spawn(|| read(chunk)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|_| Err(UsageError::raise("a blob reader panicked")))
-            })
-            .collect()
-    });
+    let repository = open(dir)?;
     let mut all = BTreeMap::new();
-    for result in results {
-        all.extend(result?);
+    for id in ids {
+        let Ok(oid) = gix::ObjectId::from_hex(id.as_bytes()) else {
+            continue;
+        };
+        let Ok(object) = repository.find_object(oid) else {
+            continue;
+        };
+        if let Ok(text) = std::str::from_utf8(&object.data) {
+            all.insert((*id).to_owned(), each(text));
+        }
     }
     Ok(all)
 }
@@ -10805,7 +10778,8 @@ mod tests {
         // so a runner that exports them (perf.yml does) is expected to win.
         let spelled = |name: &str, email: &str, role: &str| {
             let var = |field: &str, default: &str| {
-                std::env::var(format!("GIT_{role}_{field}")).unwrap_or_else(|_| default.to_owned())
+                batten_base::lap_env::host::var(&format!("GIT_{role}_{field}"))
+                    .unwrap_or_else(|| default.to_owned())
             };
             format!("{} <{}>", var("NAME", name), var("EMAIL", email))
         };

@@ -38,7 +38,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::path::{Path, PathBuf};
 
@@ -85,8 +84,7 @@ fn repo(name: &str) -> PathBuf {
     // `pushed` is what moves a case off it.
     std::fs::write(dir.join("src/tracked.rs"), "// committed here only\n")
         .expect("write the local change");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: local work"]);
+    crate::common::commit_all(&dir, "chore: local work");
     dir
 }
 
@@ -264,8 +262,7 @@ fn superseded(name: &str) -> PathBuf {
     // AGENTS.md mandates committing early and often, and `key = "head"` makes
     // exactly that void the evidence.
     std::fs::write(dir.join("src/tracked.rs"), "// moved on\n").expect("move the bytes");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: move the head"]);
+    crate::common::commit_all(&dir, "chore: move the head");
     punt(&dir);
     dir
 }
@@ -323,7 +320,7 @@ fn a_superseded_receipt_is_refused_by_the_vendored_registry() {
             .write_all(write_payload("src/tracked.rs").as_bytes())
             .expect("write the payload");
     }
-    let output = child.streamed_wait().expect("collect the verdict");
+    let output = crate::common::finished(child).expect("collect the verdict");
     assert_eq!(
         output.status.code(),
         Some(2),

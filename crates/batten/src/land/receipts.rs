@@ -1389,8 +1389,7 @@ pub const SLOT_ENV: &str = "BATTEN_STORE_SLOT";
 /// and one process takes the same slot on every run.
 #[must_use]
 pub fn first_slot() -> u8 {
-    std::env::var(SLOT_ENV)
-        .ok()
+    batten_base::lap_env::host::var(SLOT_ENV)
         .and_then(|value| value.parse::<u8>().ok())
         // BY WHAT THE PROCESS IS, NOT WHICH PID IT GOT (CLOUD-3078): two steps
         // whose pids shared their low bits took one slot, and which steps did
@@ -1711,8 +1710,8 @@ fn armed() -> Option<std::sync::Arc<Drain>> {
 }
 /// A row was written since the drainer last read the store.
 static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The one drainer thread, while it runs.
-static WORKER: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+/// The one drainer, while it runs.
+static WORKER: crate::exec::Coalesced = crate::exec::Coalesced::new("batten-drain");
 
 /// Set by a process that only answers ([`answer_only`]): it arms no drainer.
 static ANSWER_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1914,22 +1913,7 @@ pub fn wake_leftovers() {
 
 pub fn wake() {
     DIRTY.store(true, std::sync::atomic::Ordering::SeqCst);
-    let Ok(mut worker) = WORKER.lock() else {
-        return;
-    };
-    if worker
-        .as_ref()
-        .is_some_and(|running| !running.is_finished())
-    {
-        return;
-    }
-    if let Some(done) = worker.take() {
-        let _ = done.join();
-    }
-    *worker = std::thread::Builder::new()
-        .name("batten-drain".to_owned())
-        .spawn(drain)
-        .ok();
+    WORKER.wake(drain);
 }
 
 /// Publish until no row was written since the last pass. A failed push leaves
@@ -2050,10 +2034,7 @@ pub fn pull_at_start(root: &Path) -> Option<usize> {
 /// On a normal exit: wait for the drainer, then drain once more here, so a
 /// wake that raced the thread's last check is never lost.
 pub fn join() {
-    let handle = WORKER.lock().ok().and_then(|mut worker| worker.take());
-    if let Some(handle) = handle {
-        let _ = handle.join();
-    }
+    WORKER.join();
     drain();
 }
 

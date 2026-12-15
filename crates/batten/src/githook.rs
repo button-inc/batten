@@ -103,7 +103,7 @@ fn run(name: &str, rest: &[String], err: &mut dyn Write) -> Hooked {
     let Some(run) = declared.get(name) else {
         return Hooked::Exit(ExitCode::Success);
     };
-    let marker = std::env::var(GATE_PID).ok();
+    let marker = batten_base::lap_env::host::var(GATE_PID);
     if marker.as_deref().is_some_and(crate::task::pid_exists) {
         let _ = writeln!(
             err,

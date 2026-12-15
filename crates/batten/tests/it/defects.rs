@@ -37,8 +37,7 @@ fn ledger_repo(name: &str, ledger: Option<&str>) -> PathBuf {
         fixture = fixture.file("defects.jsonl", text);
     }
     let dir = fixture.build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -72,8 +71,7 @@ fn tampered_repo(name: &str) -> PathBuf {
         .file("defects.jsonl", &base)
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::write(
         &dir,
         "defects.jsonl",

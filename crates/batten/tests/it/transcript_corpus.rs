@@ -57,7 +57,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, run_with_stdin, scratch, write};
+use common::{init_repo, run, run_with_stdin, scratch, write};
 
 /// A repository registering the real module against the declared family.
 fn repo(name: &str) -> std::path::PathBuf {
@@ -98,8 +98,7 @@ writer = "mise run transcript-corpus-record"
 "#,
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 

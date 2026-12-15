@@ -50,8 +50,7 @@ impl Graph {
         common::write(&dir, ".gitignore", "bin/\ngraph.log\n");
         common::write(&dir, "batten.toml", &format!("version = 1\n\n{rows}"));
         common::init_repo(&dir);
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-qm", "init"]);
+        crate::common::commit_all(&dir, "init");
         let log = dir.join("graph.log");
         let leash = dir.join("leash");
         common::fifo(&leash);

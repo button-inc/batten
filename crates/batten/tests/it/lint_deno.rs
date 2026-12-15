@@ -94,7 +94,8 @@ impl Repo {
             .split_whitespace()
             .map(|word| word.trim_matches('\'').to_owned())
             .collect();
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let inherited =
+            std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )

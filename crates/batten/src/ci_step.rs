@@ -226,7 +226,9 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
             "ci step: --on maps a code to a value, and needs --verdict to name its key",
         ));
     }
-    if let Some(name) = missing(&request.require_env, |name| std::env::var(name).ok()) {
+    if let Some(name) = missing(&request.require_env, |name| {
+        batten_base::lap_env::host::var(name)
+    }) {
         writeln!(
             err,
             "::error:: ci step: {name} is unset or empty, and this step requires it"
@@ -234,7 +236,7 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
         return Ok(ExitCode::Violation);
     }
     let command = argv(&request.command, &request.arg_env, |name| {
-        std::env::var(name).ok()
+        batten_base::lap_env::host::var(name)
     })?;
     let Some(program) = command.first() else {
         return Err(UsageError::raise("ci step: no command after `--`"));
@@ -271,7 +273,13 @@ pub fn run(request: &StepRequest, out: &mut dyn Write, err: &mut dyn Write) -> R
         crate::durable::replace(path, &stdout)
             .with_context(|| format!("ci step: --save {path}"))?;
     }
-    let runner = |var: &str, text: &str| append_to(std::env::var_os(var), var, text);
+    let runner = |var: &str, text: &str| {
+        append_to(
+            batten_base::lap_env::host::var(var).map(std::ffi::OsString::from),
+            var,
+            text,
+        )
+    };
     if request.outputs {
         let mut lines = String::new();
         for line in stdout.lines().filter(|line| output_line(line)) {

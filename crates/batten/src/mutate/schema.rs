@@ -206,7 +206,7 @@ pub fn prelude_allowing(probes: usize, forbidden: &std::collections::BTreeSet<St
 pub(crate) fn __batten_record(line: std::fmt::Arguments<'_>) {{\n    \
 static REACHED: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();\n    \
 if let Some(file) = REACHED.get_or_init(|| {{\n        \
-let dir = std::env::var_os(\"BATTEN_MUTANT_RECORD\")?;\n        \
+let dir = batten_base::lap_env::host::var(\"BATTEN_MUTANT_RECORD\").map(std::ffi::OsString::from)?;\n        \
 let file = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join(std::process::id().to_string())).ok()?; // stream: probe lines, committed by the case record's done file\n        \
 Some(std::sync::Mutex::new(file))\n    \
 }}) && let Ok(mut file) = file.lock() {{\n        \
@@ -219,7 +219,7 @@ static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u32>
 if let Ok(mut seen) = SEEN.get_or_init(Default::default).lock() && seen.insert(id) {{\n        \
 __batten_record(format_args!(\"{{id}}\"));\n    \
 }}\n    \
-*ACTIVE.get_or_init(|| std::env::var(\"BATTEN_MUTANT\").ok().and_then(|v| v.parse().ok())) \
+*ACTIVE.get_or_init(|| batten_base::lap_env::host::var(\"BATTEN_MUTANT\").and_then(|v| v.parse().ok())) \
 == Some(id)\n}}\n\
 #[doc(hidden)]\n#[allow({allow})]\n\
 pub(crate) fn __batten_fn(id: usize) {{\n    \
@@ -5658,7 +5658,10 @@ fn judge_env(
 /// `mutate_schema` and `step_journal` cases were red under reach and the
 /// judge alike, and every mutant they reached went unjudged.
 fn mirror_trusted(work: &std::path::Path) -> (String, String) {
-    super::trusted_staged(work, std::env::var("MISE_TRUSTED_CONFIG_PATHS").ok())
+    super::trusted_staged(
+        work,
+        batten_base::lap_env::host::var("MISE_TRUSTED_CONFIG_PATHS"),
+    )
 }
 
 /// The directory beside the mirror that holds each judging run's `TMPDIR`.
@@ -6778,9 +6781,13 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
 
 fn record(test: &[String]) -> anyhow::Result<u8> {
     let base = std::path::PathBuf::from(
-        std::env::var_os(REACH).ok_or_else(|| anyhow::anyhow!("no reach directory"))?,
+        batten_base::lap_env::host::var(REACH)
+            .map(std::ffi::OsString::from)
+            .ok_or_else(|| anyhow::anyhow!("no reach directory"))?,
     );
-    let tree = std::env::var_os(TREE_ENV).map(std::path::PathBuf::from);
+    let tree = batten_base::lap_env::host::var(TREE_ENV)
+        .map(std::ffi::OsString::from)
+        .map(std::path::PathBuf::from);
     record_into(&base, test, tree)
 }
 
@@ -7214,33 +7221,20 @@ pub fn in_flight_seals(counts: impl Iterator<Item = usize>, floor: usize) -> Vec
 fn watch(counts: impl Iterator<Item = usize>, floor: usize, mut seal: impl FnMut(usize)) {
     let mut last_seal = 0;
     for finished in counts {
-        if next_seal(finished, last_seal, floor) {
+        if sealing_at(finished, &mut last_seal, floor) {
             seal(finished);
-            last_seal = finished;
         }
     }
 }
 
-/// The finished counts a watcher is fed: `read` each time `ended` waits out
-/// `pause`, and once more when the suite ends (its sender dropped), so a
-/// suite that ends inside one pause is still read at its end, and the
-/// watcher wakes on that end rather than sleeping past it.
-fn polled(
-    mut read: impl FnMut() -> usize,
-    ended: std::sync::mpsc::Receiver<()>,
-    pause: std::time::Duration,
-) -> impl Iterator<Item = usize> {
-    let mut over = false;
-    std::iter::from_fn(move || {
-        if over {
-            return None;
-        }
-        let waited = ended.recv_timeout(pause);
-        if !matches!(waited, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
-            over = true;
-        }
-        Some(read())
-    })
+/// One count of [`watch`]: whether to seal at `finished`, moving `last_seal`
+/// to it when so. The suite's own watcher runs this same step.
+fn sealing_at(finished: usize, last_seal: &mut usize, floor: usize) -> bool {
+    let seal = next_seal(finished, *last_seal, floor);
+    if seal {
+        *last_seal = finished;
+    }
+    seal
 }
 
 /// How long a watcher waits between two reads of the finished count.
@@ -8499,6 +8493,33 @@ fn records_held(base: &std::path::Path) -> usize {
     case_dirs(base).len()
 }
 
+/// The in-flight watcher [`suite_watched`] runs beside its suite: every
+/// [`WATCH_PAUSE`] it recounts the finished records and seals at each count
+/// [`sealing_at`] admits, recording each seal in `sealed_at`. It never ends of
+/// itself; the suite's drive drops it.
+async fn seal_while_running(
+    base: &std::path::Path,
+    in_flight: &InFlight<'_>,
+    sealed_at: &std::sync::Mutex<Vec<usize>>,
+) {
+    let mut last_seal = 0;
+    loop {
+        crate::pr_watch::clock::pause_for(WATCH_PAUSE).await;
+        let finished = done_count(base);
+        if !sealing_at(finished, &mut last_seal, in_flight.floor) {
+            continue;
+        }
+        // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the stage-end seal
+        // takes every record regardless.
+        if seal_leftovers(base).is_ok() {
+            (in_flight.handed)(base, finished);
+            if let Ok(mut sealed) = sealed_at.lock() {
+                sealed.push(finished);
+            }
+        }
+    }
+}
+
 /// One suite run, with the in-flight watcher beside it when one is asked for:
 /// the run's answer, and the finished-record counts the watcher sealed at.
 fn suite_watched(
@@ -8508,36 +8529,19 @@ fn suite_watched(
     env: &[(String, String)],
     in_flight: Option<&InFlight<'_>>,
 ) -> (anyhow::Result<super::Ran>, Vec<usize>) {
-    let (suite_over, ended) = std::sync::mpsc::channel::<()>();
     let sealed_at = std::sync::Mutex::new(Vec::new());
-    let ran = std::thread::scope(|scope| {
-        if let Some(in_flight) = in_flight {
-            let sealed_at = &sealed_at;
-            scope.spawn(move || {
-                let counts = polled(|| done_count(base), ended, WATCH_PAUSE);
-                watch(counts, in_flight.floor, |k| {
-                    // A SEAL THAT FAILS IS NOT AN ERROR OF THE STAGE: the
-                    // stage-end seal takes every record regardless.
-                    if seal_leftovers(base).is_ok() {
-                        (in_flight.handed)(base, k);
-                        if let Ok(mut sealed) = sealed_at.lock() {
-                            sealed.push(k);
-                        }
-                    }
-                });
-            });
-        }
-        let ran = super::spawn_suite(
-            work,
-            super::Program::Cargo,
-            args,
-            env,
-            super::runner_bound(),
-            super::Said::Streamed,
-        );
-        drop(suite_over);
-        ran
+    // THE WATCHER IS A FUTURE ON THE SUITE'S OWN RUNTIME (CLOUD-3135), dropped
+    // when the suite's drive ends: every `WATCH_PAUSE` it recounts the finished
+    // records and seals from `floor` on, never a thread parked beside the run.
+    let watching = in_flight.map(|in_flight| {
+        Box::pin(seal_while_running(base, in_flight, &sealed_at)) as crate::capture::Watching<'_>
     });
+    let ran = super::spawn_suite_beside(
+        (work, super::Program::Cargo, args),
+        env,
+        super::runner_bound(),
+        (super::Said::Streamed, watching),
+    );
     let mut sealed = sealed_at.into_inner().unwrap_or_default();
     // THE REST LEAVES AT THE SUITE'S END (F3): the watcher hands off only from
     // `floor` records, so a run under it (every small suite) published no
@@ -12777,81 +12781,70 @@ fn judge_all(
         ..Journal::default()
     });
     say_stored(judging, todo, &nobody, out);
-    let next = std::sync::atomic::AtomicUsize::new(0);
     let tally = Tally::default();
-    let (sent, decided) = std::sync::mpsc::channel::<(u32, Verdict)>();
     let mut verdicts = Vec::with_capacity(todo.len());
-    std::thread::scope(|scope| {
-        for _ in 0..jobs.max(1) {
-            let sent = sent.clone();
-            let (next, hints, journal, nobody, tally) = (&next, &hints, &journal, &nobody, &tally);
-            scope.spawn(move || {
-                loop {
-                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(&id) = todo.get(at) else { break };
-                    let Some(mutant) = judging.mutants.get(id as usize) else {
-                        break;
-                    };
-                    let reached = judging.reach.get(&id).unwrap_or(nobody);
-                    // A RED CASE REACHING THE SITE IS NEVER RUN, NEVER A KILL
-                    // AND NEVER IN A KEY: only the green cases judge, a stored
-                    // verdict is not reused while one is red, and what is
-                    // journaled is keyed on the cases that decided it.
-                    let (green, red) = split_red(reached, judging.red);
-                    let cases = if red.is_some() { &green } else { reached };
-                    let key = verdict_key(judging.root, mutant, cases, judging.digests);
-                    let reused = key
-                        .as_ref()
-                        .filter(|_| red.is_none())
-                        .and_then(|key| judging.cache.get(key))
-                        .filter(|v| reusable(v));
-                    if reused.is_some() {
-                        tally
-                            .reused
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    let verdict = match reused.map(String::as_str) {
-                        Some("caught") => Verdict::Caught,
-                        Some("missed") => Verdict::Missed,
-                        // A stored `uncovered` needs no arm: its key was taken
-                        // over no reaching case, so the same key reaches none
-                        // now, and `judge` answers it without a run.
-                        _ => {
-                            let judged = judge(judging, id, mutant, cases, hints, journal);
-                            tally.judged(judged);
-                            if red.is_some() {
-                                poisoned(judged.verdict)
-                            } else {
-                                judged.verdict
-                            }
-                        }
-                    };
-                    // EVERY VERDICT, SURVIVORS TOO, the moment it is decided:
-                    // one write per line, so a crash tears at most the last.
-                    // Every decided verdict is reused under an unchanged key
-                    // (`reusable`); a run that erred decided nothing and runs
-                    // again.
-                    if reused.is_none() {
-                        append(
-                            journal,
-                            &journal_line(key.as_deref(), verdict.name(), &mutant.name),
-                        );
-                    }
-                    if sent.send((id, verdict)).is_err() {
-                        break;
-                    }
+    // ONE MUTANT PER WORKER AT A TIME through the workspace's one fan-out
+    // (CLOUD-3135); each verdict arrives here, on this thread, as it is decided.
+    let one = |&id: &u32| -> Option<(u32, Verdict)> {
+        let mutant = judging.mutants.get(id as usize)?;
+        let reached = judging.reach.get(&id).unwrap_or(&nobody);
+        // A RED CASE REACHING THE SITE IS NEVER RUN, NEVER A KILL
+        // AND NEVER IN A KEY: only the green cases judge, a stored
+        // verdict is not reused while one is red, and what is
+        // journaled is keyed on the cases that decided it.
+        let (green, red) = split_red(reached, judging.red);
+        let cases = if red.is_some() { &green } else { reached };
+        let key = verdict_key(judging.root, mutant, cases, judging.digests);
+        let reused = key
+            .as_ref()
+            .filter(|_| red.is_none())
+            .and_then(|key| judging.cache.get(key))
+            .filter(|v| reusable(v));
+        if reused.is_some() {
+            tally
+                .reused
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let verdict = match reused.map(String::as_str) {
+            Some("caught") => Verdict::Caught,
+            Some("missed") => Verdict::Missed,
+            // A stored `uncovered` needs no arm: its key was taken
+            // over no reaching case, so the same key reaches none
+            // now, and `judge` answers it without a run.
+            _ => {
+                let judged = judge(judging, id, mutant, cases, &hints, &journal);
+                tally.judged(judged);
+                if red.is_some() {
+                    poisoned(judged.verdict)
+                } else {
+                    judged.verdict
                 }
-            });
-        }
-        drop(sent);
-        for verdict in decided {
-            verdicts.push(verdict);
-            if verdicts.len() % PROGRESS_EVERY == 0 || verdicts.len() == todo.len() {
-                let judged = format!("mutate schema: judged {}/{}", verdicts.len(), todo.len());
-                let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
-                say_judged(&judged, started, (verdicts.len(), reused), out);
             }
+        };
+        // EVERY VERDICT, SURVIVORS TOO, the moment it is decided:
+        // one write per line, so a crash tears at most the last.
+        // Every decided verdict is reused under an unchanged key
+        // (`reusable`); a run that erred decided nothing and runs
+        // again.
+        if reused.is_none() {
+            append(
+                &journal,
+                &journal_line(key.as_deref(), verdict.name(), &mutant.name),
+            );
         }
+        Some((id, verdict))
+    };
+    batten_fsio::stream::fan_out_arriving(todo, jobs.max(1), &one, &mut |_, decided| {
+        let Some(verdict) = decided else {
+            return false;
+        };
+        verdicts.push(verdict);
+        if verdicts.len() % PROGRESS_EVERY == 0 || verdicts.len() == todo.len() {
+            let judged = format!("mutate schema: judged {}/{}", verdicts.len(), todo.len());
+            let reused = tally.reused.load(std::sync::atomic::Ordering::Relaxed);
+            say_judged(&judged, started, (verdicts.len(), reused), out);
+        }
+        true
     });
     let _ = crate::mutate::progress!(out, "{}", tally.hang_line());
     // THE MUTANTS THIS SWEEP RAN, handed less reused, to a supervising lap
@@ -19009,26 +19002,6 @@ mod tests {
         assert_eq!(sealed, vec![2, 4, 9]);
     }
 
-    /// Fails by: a stopped watcher that ends without one last read, so a suite
-    /// that finished inside one pause is never sealed in flight (CLOUD-2994).
-    #[test]
-    fn a_stopped_poll_reads_once_more() {
-        let reads = std::cell::Cell::new(0);
-        let (suite_over, ended) = std::sync::mpsc::channel::<()>();
-        drop(suite_over);
-        let counts: Vec<usize> = polled(
-            || {
-                reads.set(reads.get() + 1);
-                7
-            },
-            ended,
-            std::time::Duration::from_secs(3600),
-        )
-        .collect();
-        assert_eq!(counts, vec![7]);
-        assert_eq!(reads.get(), 1);
-    }
-
     /// Fails by: a one-function edit sending back a record that never ran the
     /// function, or keeping one that did, or not saying why (CLOUD-2959).
     #[test]
@@ -21054,7 +21027,7 @@ mod tests {
         let built = {
             use crate::capture::Streamed as _;
             std::process::Command::new(
-                std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned()),
+                batten_base::lap_env::host::var("CARGO").unwrap_or_else(|| "cargo".to_owned()),
             )
             .args(["build", "--quiet", "--offline", "--manifest-path"])
             .arg(dir.join("Cargo.toml"))
@@ -21417,38 +21390,23 @@ mod tests {
         assert!(!files.is_empty(), "shard {index} holds files");
         // ONE FILE PER THREAD AT A TIME: each file is independent, and the
         // sweep is the workspace's whole source parsed twice in a debug build.
-        let next = std::sync::atomic::AtomicUsize::new(0);
         let threads = std::thread::available_parallelism().map_or(4, usize::from);
-        let (switched, broken) = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let mut switched = 0;
-                        let mut broken = Vec::new();
-                        while let Some(path) =
-                            files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                        {
-                            let source = std::fs::read_to_string(path).unwrap();
-                            let Some((count, error)) = renders_switched(&source, None) else {
-                                continue;
-                            };
-                            switched += count;
-                            if let Some(error) = error {
-                                broken.push(format!("{}: {error}", path.display()));
-                            }
-                        }
-                        (switched, broken)
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .map(|worker| worker.join().unwrap())
-                .fold((0, Vec::new()), |(total, mut all), (switched, broken)| {
-                    all.extend(broken);
-                    (total + switched, all)
-                })
-        });
+        let each = |path: &std::path::PathBuf| {
+            let source = std::fs::read_to_string(path).unwrap();
+            renders_switched(&source, None).map(|(count, error)| {
+                (
+                    count,
+                    error.map(|error| format!("{}: {error}", path.display())),
+                )
+            })
+        };
+        let (switched, broken) = batten_fsio::stream::fan_out(&files, threads, &each)
+            .into_iter()
+            .filter_map(|done| done.expect("a render panicked"))
+            .fold((0, Vec::new()), |(total, mut all), (count, error)| {
+                all.extend(error);
+                (total + count, all)
+            });
         assert!(
             broken.is_empty(),
             "{} unparsable: {:?}",

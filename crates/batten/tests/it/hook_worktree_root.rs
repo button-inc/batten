@@ -28,7 +28,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -77,7 +76,7 @@ fn hook_from(dir: &Path) -> Output {
         .expect("piped stdin")
         .write_all(banned_payload().as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 /// Whether this run refused the call, read through both channels a host reads.
@@ -96,14 +95,12 @@ fn denied(output: &Output) -> bool {
 /// a sparse checkout that excludes it — has no `batten.toml` to find.
 fn repo_with_bare_worktree(name: &str) -> (PathBuf, PathBuf) {
     let main = Fixture::new(name).file("README.md", "base\n").git().build();
-    git_in(&main, &["add", "-A"]);
-    git_in(&main, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&main, "base");
     // The branch the worktree will sit on, created BEFORE the authority lands,
     // so its tree genuinely lacks the file rather than having it deleted.
     git_in(&main, &["branch", "no-authority"]);
     common::write(&main, "batten.toml", ONE_DENY);
-    git_in(&main, &["add", "-A"]);
-    git_in(&main, &["commit", "-q", "-m", "authority"]);
+    crate::common::commit_all(&main, "authority");
 
     // `scratch` wipes and creates; `git worktree add` wants to create the
     // directory itself, so it is removed again straight away. Going through the
@@ -222,12 +219,10 @@ const DECLARES_NOTHING: &str = "version = 1\n";
 /// must be judged by it from anywhere inside its tree.
 fn worktree_with_its_own_authority(name: &str) -> (PathBuf, PathBuf) {
     let main = Fixture::new(name).file("README.md", "base\n").git().build();
-    git_in(&main, &["add", "-A"]);
-    git_in(&main, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&main, "base");
     git_in(&main, &["branch", "own-authority"]);
     common::write(&main, "batten.toml", ONE_DENY);
-    git_in(&main, &["add", "-A"]);
-    git_in(&main, &["commit", "-q", "-m", "authority"]);
+    crate::common::commit_all(&main, "authority");
 
     let linked = common::scratch(&format!("{name}-linked"));
     let _ = std::fs::remove_dir_all(&linked);
@@ -242,11 +237,7 @@ fn worktree_with_its_own_authority(name: &str) -> (PathBuf, PathBuf) {
         ],
     );
     common::write(&linked, "batten.toml", DECLARES_NOTHING);
-    git_in(&linked, &["add", "-A"]);
-    git_in(
-        &linked,
-        &["commit", "-q", "-m", "the branch's own authority"],
-    );
+    crate::common::commit_all(&linked, "the branch's own authority");
     (main, linked)
 }
 
@@ -323,7 +314,7 @@ fn hook_in_session(dir: &Path, session: &str) -> Output {
         .expect("piped stdin")
         .write_all(payload.as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 #[test]
@@ -492,7 +483,7 @@ fn hook_call(
         .expect("piped stdin")
         .write_all(payload.to_string().as_bytes())
         .expect("write payload");
-    child.streamed_wait().expect("run batten hook")
+    crate::common::finished(child).expect("run batten hook")
 }
 
 fn bash(process_cwd: &Path, cwd: &Path, session: &str, command: &str) -> Output {

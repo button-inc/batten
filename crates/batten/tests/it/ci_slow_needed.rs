@@ -49,13 +49,11 @@ fn repo(name: &str, changed: &str) -> std::path::PathBuf {
         .file("seed.txt", "seed\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["branch", "base"]);
     std::fs::create_dir_all(dir.join(changed).parent().unwrap()).unwrap();
     std::fs::write(dir.join(changed), "moved\n").unwrap();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "work"]);
+    crate::common::commit_all(&dir, "work");
     dir
 }
 

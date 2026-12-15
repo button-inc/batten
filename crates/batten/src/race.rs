@@ -292,7 +292,7 @@ pub fn authored_log(dir: &std::path::Path, base: &str) -> String {
     authored_log_from(
         dir,
         base,
-        std::env::var(crate::speculation::PUBLISHED_AS).ok(),
+        batten_base::lap_env::host::var(crate::speculation::PUBLISHED_AS),
     )
 }
 
@@ -583,11 +583,26 @@ fn collides(found: &[String], claims: &[String]) -> bool {
 /// `Option` and two from a `Look`.
 #[must_use]
 pub fn with_logs(
+    pulls: Vec<Pull>,
+    mine_number: &str,
+    claims: &[String],
+    keys: &dyn Keys,
+    fetch: impl Fn(&str) -> Option<Vec<Commit>>,
+) -> Filled {
+    with_logs_batched(pulls, mine_number, claims, keys, |numbers| {
+        numbers.iter().map(|number| fetch(number)).collect()
+    })
+}
+
+/// [`with_logs`] with every eligible log asked for in one `fetch`, which a
+/// caller answers as one runtime's requests at once, in order (CLOUD-2692).
+#[must_use]
+pub fn with_logs_batched(
     mut pulls: Vec<Pull>,
     mine_number: &str,
     claims: &[String],
     keys: &dyn Keys,
-    fetch: impl Fn(&str) -> Option<Vec<Commit>> + Sync,
+    fetch: impl FnOnce(&[&str]) -> Vec<Option<Vec<Commit>>>,
 ) -> Filled {
     // FETCH A COMPETITOR WHOSE CHEAP READING IS LOAD-BEARING FOR THIS VERDICT,
     // and whose cheap reading could be WRONG. The predicate below is those two
@@ -708,76 +723,14 @@ pub fn with_logs(
     // per pull: the width is the whole of the bound, and spawning per item
     // would make the peak the listing's length. An empty `eligible` spawns
     // nothing and falls through both loops, so it needs no arm of its own.
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    // EACH ANSWER IS PUBLISHED AS IT ARRIVES, never batched per worker, so a
-    // worker that panics keeps the answers it had already sent — returning a
-    // vector per worker lost every one of them.
-    //
-    // THAT NARROWS THE LOSS AND DOES NOT BOUND IT AT ONE FETCH, WHICH IS WHY
-    // THE COUNT IS RETURNED. A worker that unwinds is gone and takes no further
-    // index, so the pool runs one narrower and the loss is its in-flight fetch
-    // plus whatever no surviving worker reaches. Absorbing the panic is still
-    // right — the alternative is one through `verify`'s whole pre-flight — but
-    // absorbing it SILENTLY would leave competitors carrying empty logs for no
-    // reason the forge gave, and the caller would read that as "no races" at
-    // exit 0. So the answers are taken against the eligible set and
-    // [`Filled::unanswered`] carries the difference out, by number.
-    //
-    // A CHANNEL RATHER THAN A `Mutex<Vec<_>>`, which is how this crate already
-    // spells "workers publish answers to the calling thread" — `land::wait`'s
-    // two arms, `collect`, `handler`, `exec`, `mutate`. The accumulators that
-    // are a mutex here are read WHILE their workers still run, which is a
-    // different need. The difference that matters is poison: a mutex adds a
-    // failure mode this function would then have to answer, and no answer to it
-    // is honest when nothing can produce it — dropping a log already fetched
-    // reads a competitor as claiming nothing after a successful round trip, and
-    // recovering pretends the arm was considered. A channel has no such axis.
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<Commit>)>();
-    // THE CALLER'S FORGE FIXTURE, CARRIED (CLOUD-3129): an in-process caller
-    // scopes it to its own thread, and a worker would otherwise answer from
-    // none. `None` in production, where nothing scopes one.
-    let answering = crate::rest::scope();
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..FETCH_WIDTH.min(eligible.len()))
-            .map(|_| {
-                let (next, eligible, fetch) = (&next, &eligible, &fetch);
-                let tx = tx.clone();
-                let answering = answering.clone();
-                scope.spawn(move || {
-                    crate::rest::in_scope(answering, || {
-                        loop {
-                            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&(slot, number)) = eligible.get(at) else {
-                                return;
-                            };
-                            // A `None` IS NOT SENT, so it never counts as an
-                            // answer and the fill comes back incomplete. That is
-                            // the whole of how a failed read reaches the caller.
-                            if let Some(log) = fetch(number) {
-                                drop(tx.send((slot, log)));
-                            }
-                        }
-                    });
-                })
-            })
-            .collect();
-        // JOINED, AND THE RESULT CONSUMED: a scope re-panics for a panicked
-        // thread nobody joined, and `join` is what takes the payload out of the
-        // packet, so this is the line that absorbs it rather than ceremony
-        // around one. Never `unwrap`. Live only where the profile unwinds —
-        // dev and test, which is what `mise run claim-race` builds;
-        // `[profile.dist]` aborts, so a shipped binary never reaches here and
-        // this only has to not make that case worse. The bound on what the
-        // absorption costs is stated above, with the false-green it admits.
-        for handle in handles {
-            drop(handle.join());
-        }
-    });
-    // THIS SENDER IS DROPPED BEFORE THE DRAIN, and the drain is what ends the
-    // iteration: every cloned sender died with its worker inside the scope, so
-    // `rx` runs dry exactly when the last answer has been taken. Holding `tx`
-    // across the loop would hang here forever.
-    drop(tx);
+    // EVERY ELIGIBLE LOG IN ONE FETCH (CLOUD-2692): the reads go out together
+    // on one runtime and come back in order, never a thread per competitor.
+    let numbers: Vec<&str> = eligible.iter().map(|&(_, number)| number).collect();
+    let rx: Vec<(usize, Vec<Commit>)> = eligible
+        .iter()
+        .zip(fetch(&numbers))
+        .filter_map(|(&(slot, _), log)| log.map(|log| (slot, log)))
+        .collect();
     // TAKEN AGAINST THE ELIGIBLE SET, never against the listing: `mine_number`
     // and every competitor a cheap source already answered were deliberately
     // not asked, so reading this off `pulls` would report every ordinary fill
@@ -927,7 +880,8 @@ pub fn repo_slug(root: &std::path::Path) -> Option<String> {
     // fetch, push and delete against `upstream` while this looked up `origin` —
     // resolving the wrong slug, or none, and falling back to the placeholder this
     // function exists to remove (review of #848).
-    let name = std::env::var("LAND_LOCK_REMOTE").unwrap_or_else(|_| String::from("origin"));
+    let name = batten_base::lap_env::host::var("LAND_LOCK_REMOTE")
+        .unwrap_or_else(|| String::from("origin"));
     let remotes = crate::git::remotes(root).ok()?;
     remotes
         .iter()
@@ -1361,7 +1315,7 @@ mod tests {
             authored_log_from(
                 &dir,
                 &base,
-                std::env::var(crate::speculation::PUBLISHED_AS).ok()
+                batten_base::lap_env::host::var(crate::speculation::PUBLISHED_AS)
             ),
             "the public read is the pure one over the environment's value"
         );

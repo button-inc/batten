@@ -121,8 +121,7 @@ fn consumer(name: &str, since: &str) -> (PathBuf, PathBuf) {
     init_repo(&dir);
     write(&dir, "batten.toml", &config(since));
     write(&dir, "policy/reads-the-runs.rego", READS_THE_RUNS);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "declare the query"]);
+    crate::common::commit_all(&dir, "declare the query");
     let forge = scratch(&format!("forge-query-{name}-forge"));
     (dir, forge)
 }

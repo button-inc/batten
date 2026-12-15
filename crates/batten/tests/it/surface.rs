@@ -450,6 +450,10 @@ fn generate_man(command: &str) -> Output {
 /// page order, rendered across the host's cores: one spawn per page is the
 /// cost of asserting over the shipped binary, and serial it was most of each
 /// case's ~28 s.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn rendered_pages() -> Vec<(PathBuf, String, Output)> {
     let pages = committed_pages();
     let lanes = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);

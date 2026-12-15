@@ -76,10 +76,7 @@ static POOL: std::sync::OnceLock<compio::driver::AsyncifyPool> = std::sync::Once
 pub fn runtime() -> io::Result<compio::runtime::Runtime> {
     let mut proactor = compio::driver::ProactorBuilder::new();
     proactor.capacity(16);
-    let pool = POOL
-        .get_or_init(|| proactor.create_or_get_thread_pool())
-        .clone();
-    proactor.reuse_thread_pool(pool);
+    proactor.reuse_thread_pool(pool().clone());
     compio::runtime::RuntimeBuilder::new()
         .with_proactor(proactor)
         .build()
@@ -320,6 +317,90 @@ fn fold<T>(
             ControlFlow::Break(done) => return Ok(done),
         }
     }
+}
+
+/// The process's one blocking pool, shared by every [`runtime`].
+fn pool() -> &'static compio::driver::AsyncifyPool {
+    POOL.get_or_init(|| compio::driver::ProactorBuilder::new().create_or_get_thread_pool())
+}
+
+/// Run `work` on the runtime's blocking pool, never awaited: work a caller
+/// must not wait for, such as removing a dead tree off a case's clock
+/// (CLOUD-3129). `false` when the pool would not take it, so nothing runs.
+pub fn off_clock(work: impl FnOnce() + Send + 'static) -> bool {
+    pool().dispatch(work).is_ok()
+}
+
+/// `each` over every item of `items` on at most `workers` threads, answers in
+/// `items`' order; `None` for an item whose `each` panicked.
+///
+/// THE WORKSPACE'S ONE CPU FAN-OUT (CLOUD-3135): waiting on a child, a pipe or
+/// a clock is a task on [`runtime`], never a thread; only work that computes
+/// is spread here, so no other module spawns a thread of its own.
+pub fn fan_out<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    each: &(dyn Fn(&T) -> R + Sync),
+) -> Vec<Option<R>> {
+    let mut slots: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    fan_out_arriving(items, workers, each, &mut |at, done| {
+        if let Some(slot) = slots.get_mut(at) {
+            *slot = Some(done);
+        }
+        true
+    });
+    slots
+}
+
+/// [`fan_out`], each answer handed to `arrived` on the CALLING thread the
+/// moment its item finishes, with the item's index; `arrived` answering
+/// `false` takes no further item. Arrival order is completion order.
+pub fn fan_out_arriving<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    each: &(dyn Fn(&T) -> R + Sync),
+    arrived: &mut dyn FnMut(usize, R) -> bool,
+) {
+    let workers = workers.clamp(1, items.len().max(1));
+    if workers == 1 {
+        for (at, item) in items.iter().enumerate() {
+            if !arrived(at, each(item)) {
+                return;
+            }
+        }
+        return;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let stopped = std::sync::atomic::AtomicBool::new(false);
+    let (sent, arrivals) = std::sync::mpsc::channel::<(usize, R)>();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the owner: the workspace's one compute fan-out (CLOUD-3135)"
+    )]
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let sent = sent.clone();
+            let (next, stopped) = (&next, &stopped);
+            let _ = scope.spawn(move || {
+                while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(at) else {
+                        break;
+                    };
+                    if sent.send((at, each(item))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sent);
+        for (at, done) in arrivals {
+            if !arrived(at, done) {
+                stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                break;
+            }
+        }
+    });
 }
 
 #[cfg(test)]

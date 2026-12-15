@@ -157,8 +157,7 @@ fn rehearsed_for(row: &batten::config_model::Rule) -> (std::path::PathBuf, Strin
     // COMMITTED, AS THE CHECKOUT'S TREE IS: the scratch is a repository of its
     // own, so the copy is its HEAD and the release move below is the working
     // change a release head makes over it.
-    common::git_in(&scratch, &["add", "-A"]);
-    common::git_in(&scratch, &["commit", "-q", "-m", "the committed tree"]);
+    crate::common::commit_all(&scratch, "the committed tree");
     let next = move_to_next_release(&scratch);
     (scratch, next)
 }

@@ -100,6 +100,10 @@ pub const NTH: &str = "BATTEN_CONFORMANCE_N";
 ///
 /// In a debug build, on a `point` missing from [`POINTS`].
 #[inline]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a stop point is armed by value in process (`stop::arm`); the environment arms it only across a process boundary"
+)]
 pub fn nth(point: &str) {
     #[cfg(debug_assertions)]
     {
@@ -202,6 +206,10 @@ pub fn arm(point: Option<&str>) {
 /// In a debug build, on a `point` missing from [`POINTS`], or with
 /// [`Stopped`] at the point [`arm`] named.
 #[inline]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a stop point is armed by value in process (`stop::arm`); the environment arms it only across a process boundary"
+)]
 pub fn at(point: &str) {
     #[cfg(debug_assertions)]
     {
@@ -251,6 +259,10 @@ pub fn at(point: &str) {
 ///
 /// In a debug build, on a `point` missing from [`POINTS`].
 #[inline]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a stop point is armed by value in process (`stop::arm`); the environment arms it only across a process boundary"
+)]
 pub fn fail(point: &str) -> std::io::Result<()> {
     #[cfg(debug_assertions)]
     {

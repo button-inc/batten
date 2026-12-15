@@ -444,12 +444,12 @@ fn main() {{
     let file = arg("unit=").expect("the row names its unit's file");
     let ledger = std::path::PathBuf::from(arg({ledger:?}).expect("the row names its ledger"));
     let hold = |var: &str| {{
-        if std::env::var(var).ok().as_deref() != Some(step.as_str()) {{
+        if batten_base::lap_env::host::var(var).as_deref() != Some(step.as_str()) {{
             return;
         }}
-        let report = std::env::var_os("CONFORMANCE_REPORT").expect("a hold's report path");
+        let report = batten_base::lap_env::host::var("CONFORMANCE_REPORT").map(std::ffi::OsString::from).expect("a hold's report path");
         std::fs::write(report, format!("{{}}\n", std::process::id())).expect("report the hold");
-        let go = std::env::var_os("CONFORMANCE_GO").expect("a hold's FIFO");
+        let go = batten_base::lap_env::host::var("CONFORMANCE_GO").map(std::ffi::OsString::from).expect("a hold's FIFO");
         let mut line = String::new();
         std::io::BufReader::new(std::fs::File::open(go).expect("open the FIFO"))
             .read_line(&mut line)
@@ -471,7 +471,7 @@ fn main() {{
         );
     }} else if let Some(variable) = file.strip_prefix('$') {{
         assert!(
-            std::env::var_os(variable).is_some(),
+            batten_base::lap_env::host::var(variable).is_some(),
             "the unit depends on {{variable}}, which its row never declared"
         );
         std::fs::read({first:?}).expect("the unit reads its file");
@@ -729,8 +729,7 @@ fn units_into(dir: &Path, ledger: &Path) {
     }
     let rows: String = UNITS.iter().map(|unit| unit_row(unit, ledger)).collect();
     common::write(dir, "batten.toml", &format!("version = 1\n\n{rows}"));
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "the conformance units"]);
+    crate::common::commit_all(dir, "the conformance units");
 }
 
 /// `ran`: the units the ledger says executed, counted from `from` lines on.
@@ -760,7 +759,8 @@ fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) 
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         first
             .map(Path::to_path_buf)
@@ -812,6 +812,64 @@ fn lap_wired_env(
         .expect("run batten")
 }
 
+/// `args` in this process under `dir`'s wiring (CLOUD-2904, the testing
+/// trophy): the environment [`lap_wired_command`] sets, stated as the host
+/// and lap scopes instead of a spawned engine's variables. Only a lap a case
+/// kills mid-unit is a process boundary; every other verb runs here.
+pub(crate) fn wired_in_process(
+    dir: &Path,
+    case: &str,
+    (host, state): (&crate::common::state_host::Host, &Path),
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> Output {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
+    batten::install_process_hooks();
+    let mut hosted = batten_base::lap_env::host::HostEnv::default()
+        .set(
+            batten::session::STATE_REPO_ENV,
+            crate::receipt_publish::STATE_PATH,
+        )
+        .set("SSL_CERT_FILE", host.ca.display().to_string())
+        .set("NO_PROXY", "127.0.0.1")
+        .set("no_proxy", "127.0.0.1")
+        .set("LOCALAPPDATA", state.join("cache").display().to_string())
+        .unset("LAND_VERIFY_RECEIPT")
+        .unset("BATTEN_TASK_PID")
+        .unset("GH_REPO")
+        .unset("CI");
+    for (name, value) in batten::testing::state_pins(state) {
+        hosted = hosted.set(name, value.display().to_string());
+    }
+    let mut published = vec![
+        (MARK.to_owned(), case.to_owned()),
+        (String::from("BATTEN_BIN"), common::batten_exe().to_owned()),
+    ];
+    for (name, value) in envs {
+        hosted = hosted.set(name, *value);
+        published.push(((*name).to_owned(), (*value).to_owned()));
+    }
+    let lap = batten::lap_env::LapEnv {
+        verify: Some(format!("{} step graph run lap", common::batten_exe())),
+        published,
+        ..batten::lap_env::LapEnv::default()
+    };
+    let ran = batten_base::lap_env::host::with_env(hosted, || {
+        batten_base::lap_env::with_env(lap, || common::run_in(dir, args))
+    });
+    Output {
+        #[cfg(unix)]
+        status: std::process::ExitStatus::from_raw(ran.code << 8),
+        #[cfg(windows)]
+        status: std::process::ExitStatus::from_raw(u32::try_from(ran.code).unwrap_or(3)),
+        stdout: ran.out.into_bytes(),
+        stderr: ran.err.into_bytes(),
+    }
+}
+
 /// [`lap_wired_env`]'s command, not yet run, so a case can spawn and hold it.
 pub(crate) fn lap_wired_command(
     dir: &Path,
@@ -837,7 +895,8 @@ pub(crate) fn lap_wired_command(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     let mut command = common::batten();
@@ -1526,8 +1585,7 @@ fn case_a5(case: &Case) -> Outcome {
     // receipt at all, which is not what A5 asks.
     common::git_in(&dir, &["rm", "-q", "b.txt"]);
     common::write(&dir, "b.txt/x", "x\n");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "f-b reads a directory"]);
+    crate::common::commit_all(&dir, "f-b reads a directory");
     let first = lap(&dir, "A5");
     assert!(
         !first.status.success(),
@@ -2189,6 +2247,10 @@ fn case_x12(case: &Case) -> Outcome {
 }
 
 /// E4: ten branches, each one unit different, in ten containers at once.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn ten_branches() -> Outcome {
     let pool = Pool::new("e4");
     let (seed, seed_state) = pool.container();
@@ -2707,6 +2769,10 @@ fn case_f4(case: &Case) -> Outcome {
 // IN PROCESS (CLOUD-2904, the testing trophy), as F4: the store's answer to a
 // change is a library call over a store seeded with every unit's pass, so no
 // 300-test crate is built, laped, traced or run to ask it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn case_f3(case: &Case) -> Outcome {
     use crate::receipt_publish::change_published_over;
     let (big, small) = std::thread::scope(|scope| {
@@ -3073,8 +3139,7 @@ fn rebase_keeps_patches(case: &Case) -> Outcome {
     common::git_in(&dir, &["checkout", "-qb", "topic"]);
     for (path, message) in [("b.txt", "feat: one"), ("c.txt", "feat: two")] {
         common::write(&dir, path, "topic\n");
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-qm", message]);
+        crate::common::commit_all(&dir, message);
     }
     let (judged, said) = check(&dir);
     assert!(judged && said.contains("judged 2 of 2, 0 held"), "{said}");
@@ -3193,8 +3258,7 @@ fn commit_policy(dir: &Path) {
             "{config}\n[commit]\nsubject_pattern = \"^(feat|fix|chore)(\\\\(.+\\\\))?!?: .+\"\n"
         ),
     );
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "chore: a commit convention"]);
+    crate::common::commit_all(dir, "chore: a commit convention");
 }
 
 /// `git push origin <refspec>` from `dir` to `pool`'s loopback origin, whose
@@ -3248,8 +3312,7 @@ fn rewritten_history(case: &Case) -> Outcome {
         ("d.txt", "feat: three"),
     ] {
         common::write(&dir, path, "topic\n");
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-qm", message]);
+        crate::common::commit_all(&dir, message);
         commits.push(common::git_in(&dir, &["rev-parse", "HEAD"]));
     }
     assert_eq!(commits_judged(&dir), Some(3), "the first check judges all");
@@ -3990,7 +4053,7 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
         "# This file is automatically @generated by Cargo.\n# It is not intended for manual editing.\nversion = 4\n\n[[package]]\nname = \"units\"\nversion = \"0.1.0\"\n",
     );
     let mut tests = String::from(
-        "fn unit(n: usize) {\n    use std::io::Write as _;\n    assert!(!units::read(n).is_empty(), \"the unit reads its file\");\n    // F6'S HOLD: the named unit reports its pid on one FIFO and blocks on\n    // another, so a lap can be killed with every other unit passed and this\n    // one open.\n    if std::env::var(\"CONFORMANCE_HOLD_UNIT\").ok() == Some(n.to_string()) {\n        if let (Some(report), Some(go)) = (std::env::var_os(\"CONFORMANCE_REPORT\"), std::env::var_os(\"CONFORMANCE_GO\")) {\n            let _ = std::fs::write(report, std::process::id().to_string());\n            let _ = std::fs::read_to_string(go);\n        }\n    }\n    // THE LEDGER IS THE HARNESS'S, set only by the step's own `env`: the\n    // reach seed runs these cases without it, and a unit that panicked there\n    // left every reach record red, so none was ever held (F3, 7 Dec).\n    let Some(ledger) = std::env::var_os(\"CONFORMANCE_LEDGER\") else { return };\n    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(ledger).expect(\"open the ledger\");\n    writeln!(file, \"u{n}\").expect(\"append to the ledger\");\n}\n",
+        "fn unit(n: usize) {\n    use std::io::Write as _;\n    assert!(!units::read(n).is_empty(), \"the unit reads its file\");\n    // F6'S HOLD: the named unit reports its pid on one FIFO and blocks on\n    // another, so a lap can be killed with every other unit passed and this\n    // one open.\n    if batten_base::lap_env::host::var(\"CONFORMANCE_HOLD_UNIT\") == Some(n.to_string()) {\n        if let (Some(report), Some(go)) = (batten_base::lap_env::host::var(\"CONFORMANCE_REPORT\").map(std::ffi::OsString::from), batten_base::lap_env::host::var(\"CONFORMANCE_GO\").map(std::ffi::OsString::from)) {\n            let _ = std::fs::write(report, std::process::id().to_string());\n            let _ = std::fs::read_to_string(go);\n        }\n    }\n    // THE LEDGER IS THE HARNESS'S, set only by the step's own `env`: the\n    // reach seed runs these cases without it, and a unit that panicked there\n    // left every reach record red, so none was ever held (F3, 7 Dec).\n    let Some(ledger) = batten_base::lap_env::host::var(\"CONFORMANCE_LEDGER\").map(std::ffi::OsString::from) else { return };\n    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(ledger).expect(\"open the ledger\");\n    writeln!(file, \"u{n}\").expect(\"append to the ledger\");\n}\n",
     );
     for unit in 0..units {
         let _ = writeln!(tests, "#[test]\nfn u{unit}() {{ unit({unit}); }}");
@@ -4057,7 +4120,7 @@ fn packages_into(dir: &Path, ledger: &Path) {
             dir,
             &format!("{name}/tests/t.rs"),
             &format!(
-                "#[test]\nfn {name}_t() {{\n    use std::io::Write as _;\n    assert!({name}::value() > 0, \"the package answers\");\n    let Some(ledger) = std::env::var_os(\"CONFORMANCE_LEDGER\") else {{ return }};\n    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(ledger).expect(\"open the ledger\");\n    writeln!(file, \"{name}\").expect(\"append to the ledger\");\n}}\n"
+                "#[test]\nfn {name}_t() {{\n    use std::io::Write as _;\n    assert!({name}::value() > 0, \"the package answers\");\n    let Some(ledger) = batten_base::lap_env::host::var(\"CONFORMANCE_LEDGER\").map(std::ffi::OsString::from) else {{ return }};\n    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(ledger).expect(\"open the ledger\");\n    writeln!(file, \"{name}\").expect(\"append to the ledger\");\n}}\n"
             ),
         );
     };
@@ -4234,6 +4297,10 @@ fn kill_group(pid: u32) {
 /// comes first of that report and the lap's exit: a lap that never reached the
 /// hold panics with its `record` rather than leaving the read blocked.
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn held_or_ended(child: std::process::Child, report: &Path, record: &Path) -> u32 {
     let pid = child.id();
     let (said, heard) = std::sync::mpsc::channel::<Option<String>>();
@@ -4307,6 +4374,10 @@ fn reach_seeded(
     );
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn case_f6(case: &Case) -> Outcome {
     // IN PROCESS (CLOUD-2904, the testing trophy), as F4: a fresh container's
     // lap over a store with one unit left open is a pull and a publish, asked
@@ -6332,7 +6403,8 @@ fn scenario_a2_over(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         [shim, bin]
             .into_iter()
@@ -6590,8 +6662,7 @@ fn target_is_main(dir: &Path) {
 fn red_but_keyed(dir: &Path) {
     common::git_in(dir, &["rm", "-q", UNITS[1].file]);
     common::write(dir, &format!("{}/x", UNITS[1].file), "x\n");
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "f-b reads a directory"]);
+    crate::common::commit_all(dir, "f-b reads a directory");
 }
 
 /// A red lap at H, `f-b` red but keyed ([`red_but_keyed`]), then `change`,
@@ -6679,8 +6750,7 @@ fn ran_exactly(mut outcome: Outcome, units: usize) -> Outcome {
 /// `path` written with `text` in the repository at `dir` and committed.
 fn commit_file(dir: &Path, path: &str, text: &str) {
     common::write(dir, path, text);
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", path]);
+    crate::common::commit_all(dir, path);
 }
 
 /// How many invocations the `rustc` shim's ledger holds.
@@ -6729,11 +6799,11 @@ fn corpus_lines(ids: &[&str]) -> Vec<String> {
 /// Fails by: a named case not answered with exactly one line.
 #[test]
 fn corpus_fixtures() {
-    let named = std::env::var(batten::lap_corpus::CASES_ENV).unwrap_or_default();
+    let named = batten_base::lap_env::host::var(batten::lap_corpus::CASES_ENV).unwrap_or_default();
     let ids: Vec<&str> = named.split_whitespace().collect();
     let lines = corpus_lines(&ids);
     assert_eq!(lines.len(), ids.len(), "one line per named case: {ids:?}");
-    if let Ok(out) = std::env::var(batten::lap_corpus::OUT_ENV) {
+    if let Some(out) = batten_base::lap_env::host::var(batten::lap_corpus::OUT_ENV) {
         std::fs::write(out, lines.join("\n") + "\n").expect("write the fixture lines");
     }
 }
@@ -7233,7 +7303,7 @@ fn main() {{
     let own = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().and_then(|dir| dir.canonicalize().ok()));
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited = std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let rest: Vec<_> = std::env::split_paths(&inherited)
         .filter(|dir| dir.canonicalize().ok() != own)
         .collect();
@@ -7261,7 +7331,8 @@ fn compiles_is_read_from_the_shim_ledger() {
     let root = common::scratch("receipt-conformance-shim");
     let ledger = root.join("compiles");
     let shim = rustc_shim(&root, &ledger);
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     for _ in 0..2 {
@@ -7311,7 +7382,8 @@ fn lap_held_command(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     let mut command = common::batten();
@@ -7464,6 +7536,10 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
 /// Fails by: a recovery lap that fails or repeats a finished unit twice over,
 /// a process surviving the kill, or a hold that blocks a lap it should not.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn every_engine_stop_point_killed_recovers_in_the_same_container() {
     if !cfg!(target_os = "linux") {
         return;
@@ -7573,6 +7649,10 @@ fn runs_until_done(case: &Case, n: u64, bound: u64) -> u64 {
 
 /// One X1 cell at `point`: `None` when the unwired lap never reaches it, else
 /// the units the recovery lap ran.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn x1_cell(point: &str) -> Option<Vec<String>> {
     let (dir, ledger) = fixture(&format!("x1-{point}"));
     let root = dir.parent().expect("the fixture's root").to_path_buf();
@@ -7709,6 +7789,10 @@ fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
 /// A cell asserts the recovery is green, leaves no process, and runs no unit
 /// that had already run; a point no lap reaches measures nothing, so the case
 /// fails unless both K3 cells (a store write every cold lap makes) fired.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn case_x1(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
@@ -7907,6 +7991,10 @@ fn case_x4(case: &Case) -> Outcome {
 /// X2: every engine stop point, killed in a wired container that is then
 /// destroyed, and recovered in a fresh one ([`x2_cell`]), all in parallel. The
 /// case fails unless the K3 cell fired.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn case_x2(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
@@ -7993,6 +8081,10 @@ fn x3_cell(point: &str) -> Option<usize> {
 /// during the recovery" is the same point at each depth; the full 14^3
 /// cross-product is 2,744 fixtures and X1 already covers every point once. The
 /// case fails unless the K3 chain reached depth 3.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn case_x3(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
@@ -8179,6 +8271,10 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
 /// Fails by: a stop that leaves a half-written record the next run trusts, so
 /// a unit is skipped (`ran` short), or a record written twice at one head.
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn record_after_a_stop(case: &Case) -> Outcome {
     let mut outcome = measured(&[]);
     let mut per_step: Option<String> = None;
@@ -8654,15 +8750,18 @@ fn torn_store_refetched(case: &Case) -> Outcome {
 /// that exits before it reaches the stop wakes the reader itself, and its
 /// stderr comes back as the error instead of a hang.
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String> {
     let lap =
         rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid");
     let waiter = {
         let report = report.to_path_buf();
         std::thread::spawn(move || {
-            use batten::capture::StreamedChild as _;
             use std::os::unix::fs::OpenOptionsExt as _;
-            let out = child.streamed_wait();
+            let out = crate::common::finished(child);
             // NON-BLOCKING: with no reader left (the stop was reached and
             // read), the open fails at once rather than waiting for one.
             let _ = std::fs::OpenOptions::new()
@@ -8701,6 +8800,10 @@ fn kill_at_stop(_: std::process::Child, _: &Path) -> Result<(), String> {
 /// 1200 s timeout; a watcher on the lap's pidfd opens the fifo once the lap is
 /// gone, which ends the read empty instead.
 #[cfg(unix)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
     let watched = watch(&lap_pid.to_string());
     let wake = report.to_path_buf();
@@ -8845,6 +8948,10 @@ fn stopped_publish(case: &Case) -> Outcome {
 }
 
 /// X8's race: `one` and a second clone lap at once on branches of their own.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn two_swaps_keep_the_union(
     case: &Case,
     one: &Path,
@@ -9082,8 +9189,7 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
                 );
                 let pid = report_or_exit(child.id(), &report);
                 child.kill().expect("SIGKILL the lap's parent");
-                let out =
-                    batten::capture::StreamedChild::streamed_wait(child).expect("reap the parent");
+                let out = crate::common::finished(child).expect("reap the parent");
                 let pid = pid.unwrap_or_else(|| {
                     panic!("the lap exited before its unit reported: {}", stderr(&out))
                 });
@@ -9146,6 +9252,10 @@ fn leftovers_cleared(_: &Case, _: &[&str]) -> Outcome {
 /// X10: the first lap held at its first unit; the second started beside it
 /// (at the same head for K20, at a new commit for K20b); then the first
 /// released.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn two_laps_at_once(case: &Case) -> Outcome {
     use std::io::Write as _;
     let mut outcome = measured(&[]);
@@ -9178,7 +9288,7 @@ fn two_laps_at_once(case: &Case) -> Outcome {
                 .expect("release the first lap");
             second.join().expect("the second lap")
         });
-        let first = batten::capture::StreamedChild::streamed_wait(first).expect("the first lap");
+        let first = crate::common::finished(first).expect("the first lap");
         let codes = [first.status.code(), second.status.code()];
         let proceeded = codes.iter().filter(|code| **code == Some(0)).count();
         let store = dir.join(".git").join("batten-records").join("units.redb");
@@ -9337,6 +9447,10 @@ fn store_refuses_a_row(_: &Case) -> Outcome {
 /// with nothing unpushed; `manual` counts the kinds that needed more. Then
 /// the local kinds, no file handles and disk full, the same way; a local I/O
 /// error is not replayed here.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn operations_fail(case: &Case) -> Outcome {
     use crate::common::state_host::Fault;
     let mut manual = 0;
@@ -9521,7 +9635,8 @@ fn wired_again(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let inherited =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         [shim, bin]
             .into_iter()
@@ -9738,8 +9853,7 @@ fn partial_source(dir: &Path) {
     for unit in &UNITS {
         common::write(dir, unit.file, &format!("{}\n", unit.file));
     }
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "the conformance units"]);
+    crate::common::commit_all(dir, "the conformance units");
     common::git_in(dir, &["config", "uploadpack.allowFilter", "true"]);
 }
 
@@ -10341,8 +10455,7 @@ fn toy_crate(dir: &Path) -> String {
         "batten.toml",
         &format!("version = 1\n\n{}", mutants_provision()),
     );
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "the toy crate"]);
+    crate::common::commit_all(dir, "the toy crate");
     common::git_in(dir, &["rev-parse", "HEAD"])
         .trim()
         .to_owned()
@@ -10431,8 +10544,7 @@ fn case_b17(case: &Case) -> Outcome {
             "tests/u.rs",
             "use toy::add;\n\n#[test]\nfn adds_again() {\n    assert_eq!(add(1, 1), 2);\n}\n",
         );
-        common::git_in(dir, &["add", "-A"]);
-        common::git_in(dir, &["commit", "-qm", "a new test reaching add"]);
+        crate::common::commit_all(dir, "a new test reaching add");
     };
     // UNINTERRUPTED: the new test's sweep.
     let dir = common::scratch(&own(case, "")).join("toy");
@@ -10503,8 +10615,7 @@ fn case_g4(case: &Case) -> Outcome {
     );
     let commit = |file: &str, subject: &str| {
         common::write(&dir, file, subject);
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-q", "-m", subject]);
+        crate::common::commit_all(&dir, subject);
     };
     commit("base.txt", "chore: base");
     let base = common::git_in(&dir, &["rev-parse", "HEAD"])
@@ -10801,7 +10912,7 @@ fn promise_lap(
     let from = ran(ledger, 0).len();
     let mut vars = vec![(batten::mutate::resume::SEED_ENV, "1")];
     vars.extend_from_slice(envs);
-    let out = lap_wired_env(dir, id, (host, state), &["land", "verify"], &vars);
+    let out = wired_in_process(dir, id, (host, state), &["land", "verify"], &vars);
     let started = started_under(state);
     let mut outcome = measured(&[]);
     for (name, value) in [
@@ -10853,8 +10964,7 @@ fn case_n2(case: &Case) -> Outcome {
             &format!("{unit} again\n"),
         );
     }
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "every unit's file"]);
+    crate::common::commit_all(&dir, "every unit's file");
     // `u9` IS LAST BY NAME of `u0` … `u29`, run serially.
     let last = "9";
     let fifos = common::scratch(&format!("{}-fifos", own(case, "")));

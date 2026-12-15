@@ -1536,6 +1536,10 @@ fn trunk_arm(
 }
 
 /// [`wait_reading`] over the reads and pause `waiting` names.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): the arms become tasks on the step graph's runtime"
+)]
 fn raced(
     (config, roster, trunk): (
         &crate::pr_watch::Config,
@@ -2213,8 +2217,11 @@ pub fn in_this_lap() -> bool {
     *HERE.get_or_init(|| {
         let here = crate::git::store_git_dir(Path::new(".")).ok();
         in_lap_for(
-            std::env::var_os(LAP_PID).is_some(),
-            std::env::var_os(LAP_STORE).as_deref().map(Path::new),
+            batten_base::lap_env::host::var(LAP_PID).is_some(),
+            batten_base::lap_env::host::var(LAP_STORE)
+                .map(std::ffi::OsString::from)
+                .as_deref()
+                .map(Path::new),
             here.as_deref(),
         )
     })
@@ -3194,6 +3201,10 @@ fn trunk_watched<'a>(
 /// speaking. A watcher that cannot reach the forge answers could-not-look and
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): the race's arms become tasks on the step graph's runtime"
+)]
 pub fn verify_raced(
     root: &Path,
     branch: &str,
@@ -3852,6 +3863,10 @@ const READ_STOP_SECS: f64 = 1.0 / 128.0;
 /// thread of its own; an abandoned one ends at its own bound, its answer unread.
 /// `None`, a read that could not look, when the race ended first or the thread
 /// would not start.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): the trunk read becomes a task bounded by `clock::within`"
+)]
 fn read_until_stopped(
     trunk: &crate::main_watch::Config,
     etag: Option<&str>,

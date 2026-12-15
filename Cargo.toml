@@ -103,6 +103,10 @@ zombie_processes = "forbid"
 unused_result_ok = "deny"
 
 [workspace.dependencies]
+# Scripted git fixtures, built once per script and reused across cases (the
+# testing trophy): a conformance case copies a cached repository instead of
+# re-running its git setup.
+gix-testtools = { version = "0.23", default-features = false }
 anyhow = "1"
 # The canonical content-address hash (CLOUD-1364), beside `sha2` rather than in
 # place of it. The 83 SHA-256 sites across 13 files keep their identities: the
@@ -201,6 +205,9 @@ compio = { version = "0.19", default-features = false, features = [
   "polling",
   # The disk watcher's 1 ms floor (CLOUD-2782): pulls only `compio-runtime/time`.
   "time",
+  # A child's pipes driven as tasks on one runtime, never a thread per pipe
+  # (CLOUD-2692): `compio-process` takes a std child's pipes without `unsafe`.
+  "process",
 ] }
 # CURRENT-THREAD ONLY, and `clippy.toml` already refuses the multi-thread builder
 # (CLOUD-747): measured out of tree, current-thread costs +0.14ms over

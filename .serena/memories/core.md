@@ -89,6 +89,15 @@ process boundary itself (argv, exit codes, signals, stdout framing), each such
 call marked `// PROCESS-BOUNDARY: <reason>`. `binary_spawn_ratchet` counts every
 other spawn and only lets the count fall (CLOUD-2904; `rules/rust.md`).
 
+**In process is half of it; the other half is the seam** (CLOUD-3135).
+Every true external boundary — the engine, the host environment, git setup,
+HTTP, byte streams, a child command, time — has an in-memory form a case uses
+instead, listed with the "never" for each in `rules/rust.md`'s seam table:
+`lap_env::host::with_env`, `common::commit_all` / `gix-testtools` scripted
+fixtures, `fetch::stand_in`, compio's `&[u8]`/`Cursor` impls, the `exec`
+runner seam, an event the case controls. Before writing or speeding a case,
+read that table: a slow case is a missing seam, never load.
+
 `crates/batten/tests/pointer_only.rs` — non-negotiable rule 4 given an exit code
 (CLOUD-92). A corpus in which every byte a check can read is a distinct canary,
 crossed with a **census over every leaf verb of `surface::SURFACE`**, asserted

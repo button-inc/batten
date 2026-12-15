@@ -45,8 +45,7 @@ fn repo(name: &str) -> (PathBuf, String) {
     common::write(&dir, "src/lib.rs", BASE);
     common::write(&dir, ".gitignore", "target/\nCargo.lock\n");
     common::init_repo(&dir);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "base"]);
+    crate::common::commit_all(&dir, "base");
     let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
     (dir, base)
 }
@@ -54,8 +53,7 @@ fn repo(name: &str) -> (PathBuf, String) {
 /// Commit `lib` as HEAD.
 fn head(dir: &Path, lib: &str) {
     common::write(dir, "src/lib.rs", lib);
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "head"]);
+    crate::common::commit_all(dir, "head");
 }
 
 fn data_dir(dir: &Path) -> PathBuf {
@@ -503,8 +501,7 @@ fn moved_to_b(dir: &Path, body: &str, returns: &str) {
         "src/lib.rs",
         &ITEMS_LIB.replace("assert_eq!(crate::a::value(), 1);", body),
     );
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "head"]);
+    crate::common::commit_all(dir, "head");
 }
 
 /// Fails by: a path respelled at a moved item's new home read as a modified
@@ -561,8 +558,7 @@ fn two_crates(name: &str) -> (PathBuf, String) {
     common::write(&dir, "two/src/testing.rs", "pub fn other() {}\n");
     common::write(&dir, ".gitignore", "target/\nCargo.lock\n");
     common::init_repo(&dir);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "base"]);
+    crate::common::commit_all(&dir, "base");
     let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
     (dir, base)
 }
@@ -661,8 +657,7 @@ fn uncut(name: &str) -> (PathBuf, String) {
     );
     common::write(&dir, ".gitignore", "target/\nCargo.lock\n");
     common::init_repo(&dir);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "base"]);
+    crate::common::commit_all(&dir, "base");
     let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
     (dir, base)
 }
@@ -690,8 +685,7 @@ fn cut(dir: &Path, git: &str, other: &str) {
     common::write(dir, "two/src/lib.rs", "pub mod git;\n");
     common::write(dir, "two/src/git.rs", git);
     common::write(dir, "one/src/other.rs", other);
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "cut"]);
+    crate::common::commit_all(dir, "cut");
 }
 
 /// Fails by: a test the cut moved reads as modified, since `run` is declared
@@ -752,8 +746,7 @@ fn a_checked_test(name: &str) -> (PathBuf, String) {
         "pub fn two() -> u32 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn checked() {\n        assert_eq!(super::two(), 2);\n        assert!(super::two() > 1);\n    }\n}\n",
     );
     common::init_repo(&dir);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "base"]);
+    crate::common::commit_all(&dir, "base");
     let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
     (dir, base)
 }
@@ -770,8 +763,7 @@ fn moved_with(dir: &Path, body: &str) {
         "src/cases.rs",
         &format!("#[test]\nfn checked() {{\n{body}}}\n"),
     );
-    common::git_in(dir, &["add", "-A"]);
-    common::git_in(dir, &["commit", "-qm", "moved"]);
+    crate::common::commit_all(dir, "moved");
 }
 
 /// Fails by: a test moved to another file with one of its assertions traded

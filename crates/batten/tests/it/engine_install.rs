@@ -1538,7 +1538,6 @@ mod repair {
     // the case measures the update's wiring and not a compile.
 
     use crate::common;
-    use batten::capture::StreamedChild as _;
 
     use std::path::{Path, PathBuf};
     use std::process::Output;
@@ -1643,7 +1642,7 @@ mod repair {
             .unwrap()
             .write_all(stdin.as_bytes())
             .unwrap();
-        child.streamed_wait().expect("wait for batten")
+        crate::common::finished(child).expect("wait for batten")
     }
 
     fn text(output: &Output) -> String {
@@ -2204,6 +2203,10 @@ mod repair {
 
     /// A loopback HTTP host answering every request with `body`, on a thread
     /// that ends with the test process. The lock's one reachable URL.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+    )]
     fn serve(body: Vec<u8>) -> u16 {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -2236,7 +2239,8 @@ mod repair {
     /// into its own `bin`: the directory it came from may also hold a `batten`
     /// the repair would install over.
     fn host_mise() -> PathBuf {
-        std::env::var_os("PATH")
+        batten_base::lap_env::host::var("PATH")
+            .map(std::ffi::OsString::from)
             .iter()
             .flat_map(std::env::split_paths)
             .map(|dir| dir.join("mise"))
@@ -2337,9 +2341,7 @@ mod repair {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        common::spawn_copy(&mut command)
-            .streamed_wait()
-            .expect("wait for the repair")
+        common::finished(common::spawn_copy(&mut command)).expect("wait for the repair")
     }
 
     /// CLOUD-2881: THE FLOOR'S LOCKED REPAIR, EXECUTED. Over a source pin the

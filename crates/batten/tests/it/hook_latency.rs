@@ -113,8 +113,7 @@ fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
     fs::copy(common::at_root(MODULE), repo.join(MODULE)).expect("install committed module");
     common::write(&repo, "src/a.rs", "fn main() {}\n");
     common::init_repo(&repo);
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&repo, "chore: base");
     let shims = root.join("shims");
     fs::create_dir_all(&shims).expect("shim dir");
     let log = root.join("spawns.log");
@@ -137,7 +136,8 @@ fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
 /// `args` in `repo` with the shims first on `PATH` and `home` as the state
 /// home, output discarded.
 fn shimmed(repo: &Path, shims: &Path, home: &Path, args: &[&str]) -> common::Batten {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
     let mut dirs = vec![shims.to_path_buf()];
     dirs.extend(std::env::split_paths(&path));
     let mut command = common::batten();

@@ -494,50 +494,12 @@ pub fn arm(root: &Path, branch: &str, undo: &str, bet_head: &str) {
         }
     });
     #[cfg(unix)]
-    watch_signals();
+    crate::exec::unwind_on_terminating_signals();
 }
 
 /// The bet settled, so a signal has nothing left to unwind.
 pub fn disarm() {
     crate::exec::clear_on_terminate();
-}
-
-/// Watch for a terminating signal while a bet is armed.
-///
-/// [`crate::exec`]'s forwarder also runs the unwind on its own re-raise; this
-/// covers every moment it is not running a child (a fetch, a lease read, a wait
-/// on CI), and runs the unwind AT the signal rather than after a child's grace.
-/// It re-raises only when no forwarder owns the re-raise, so a child group still
-/// gets its full grace. The slot is taken once, whichever path reaches it first.
-/// Installed once per process; an unarmed signal finds the slot empty and takes
-/// the default action. A registration that fails is retried by the next arm
-/// rather than remembered as installed.
-#[cfg(unix)]
-fn watch_signals() {
-    static WATCHING: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
-    let Ok(mut installed) = WATCHING.lock() else {
-        return;
-    };
-    if *installed {
-        return;
-    }
-    // The forwarder's own set: a signal `exec` would forward is one this
-    // process can be stopped by mid-bet.
-    let Ok(mut signals) = signal_hook::iterator::Signals::new(crate::exec::FORWARDED) else {
-        return;
-    };
-    *installed = true;
-    // EVERY signal, not the first: a registration outlives its iterator, so a
-    // watcher that stopped after one would leave the next SIGTERM ignored.
-    std::thread::spawn(move || {
-        for signal in signals.forever() {
-            if crate::exec::forwarding() {
-                crate::exec::run_on_terminate();
-            } else {
-                let _ = crate::exec::terminate(signal);
-            }
-        }
-    });
 }
 
 /// Adopt a bet this process did not place.

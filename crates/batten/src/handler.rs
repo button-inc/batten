@@ -93,9 +93,9 @@ use crate::config_check::handler::HandlerExt as _;
 #[cfg(test)]
 use crate::hook::EventExt as _;
 use regex::Regex;
-use std::io::Read;
+
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -129,14 +129,6 @@ pub const VIOLATION_EXIT: i32 = 1;
 /// tight enough that a hung one does not hold a turn open. A handler that
 /// genuinely needs longer says so; what it may not do is decline to have a bound.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How often the parent checks whether a bounded handler has exited.
-///
-/// A poll rather than a blocking wait with a deadline, because the standard
-/// library offers no timed wait and the alternative is a reaper thread per
-/// handler. Ten milliseconds is below the resolution anything here reports, and
-/// costs one syscall per tick against a child that is usually already gone.
-const POLL: Duration = Duration::from_millis(10);
 
 /// How long the parent waits for a drained pipe to reach EOF after the child is
 /// done, before taking what arrived and abandoning the reader.
@@ -698,166 +690,54 @@ fn run_one(root: &Path, handler: &Handler, payload: &Payload) -> Outcome {
     // THE SAME RESOLUTION EVERY SPAWNING KIND GETS (CLOUD-617). A handler is a
     // program a config names, so it meets Windows' two refusals as a `command`
     // row does.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this IS the dispatch — a handler is a declared program and running it is the module's whole purpose (CLOUD-898)"
-    )]
-    let spawned = crate::rules::spawn_resolving(Some(root), program, |program, extra| {
-        let mut builder = Command::new(program);
-        builder
-            .args(extra)
-            .args(args)
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // ITS OWN GROUP, so the bound reaches what the handler started
-        // (CLOUD-2059). Killing the direct child alone left `sh -c "sleep …"`'s
-        // `sleep` running under init: measured on the musl leg, a step bounded at
-        // 300ms left a `sleep 3600` for the runner's cleanup to find.
-        crate::exec::lead_group(&mut builder);
-        builder.spawn()
+    let spawned = crate::capture::spawned(|| {
+        crate::rules::spawn_resolving(Some(root), program, |program, extra| {
+            let mut builder = compio::process::Command::new(program);
+            builder.args(extra).args(args).current_dir(root);
+            let _ = builder.stdin(Stdio::piped());
+            let _ = builder.stdout(Stdio::piped());
+            let _ = builder.stderr(Stdio::piped());
+            crate::exec::lead_group(&mut builder);
+            builder.spawn()
+        })
     });
-    let Ok(mut child) = spawned else {
+    let Ok((runtime, child)) = spawned else {
         return Outcome::Broke(Violation::NotSpawnable);
     };
-    // THE DEADLINE IS ARMED BEFORE ANY PIPE I/O, AND EVERY PIPE GETS ITS OWN
-    // THREAD. Both halves are one requirement — the parent must never block on a
-    // pipe the CHILD controls — and §7's "a handler that hangs is killed at its
-    // bound and the turn still ends" is false without them, which is the whole
-    // argument for the door.
-    //
-    // Doing this serially on one thread was wrong twice, and only the second was
-    // bounded:
-    //
-    //   * writing the payload BEFORE arming the deadline blocks forever once it
-    //     exceeds the pipe buffer (64 KiB on Linux, less on macOS) and the
-    //     handler does not read stdin. A hook envelope carries the host's raw
-    //     JSON, so a large `Write` or `NotebookEdit` body reaches that size. No
-    //     bound was running yet, so nothing killed the child: a permanent wedge,
-    //     which is exactly what a declared timeout exists to make impossible.
-    //   * reading stdout and stderr only AFTER the child exits deadlocks the
-    //     pair — the handler blocks writing to a pipe nobody drains, the parent
-    //     blocks waiting for an exit that needs that write to finish. The
-    //     deadline does fire here, so the cost is a full-timeout stall and a lost
-    //     verdict rather than a hang.
-    //
-    // `exec.rs` already resolved this and says so in its own module docs ("Each
-    // pipe is drained on its own thread. Reading them in sequence would…"), so
-    // this is that answer reused rather than a new one — and it is the same
-    // reason `rules/rust.md` admits those drains: one thread per pipe for
-    // CORRECTNESS, not for speed, which is why no measurement is owed for it.
-    //
-    // The write still CLOSES the pipe when it finishes, which stays load-bearing:
-    // a handler reading stdin to EOF hangs against a pipe nobody closes, the
-    // defect `stop-guard` met and papered over with `timeout 1s cat`. Dropping
-    // the handle at the end of the closure is that close.
+    // ONE RUNTIME, NO THREAD PER PIPE (CLOUD-2692): the payload is written, and
+    // both outputs read, as tasks beside the wait, so a handler that fills a
+    // pipe before reading its stdin cannot deadlock the call. The DEADLINE
+    // kills the handler's group, an orphaned grandchild holding a pipe with it,
+    // and the drain after any exit is bounded, keeping what arrived.
     let bound = handler.timeout();
-    let deadline = Instant::now() + bound;
-    // The pump owns the stdin handle and drops it at EOF, which is the close.
-    let feed = child
-        .stdin
-        .take()
-        .zip(payload.reader().ok())
-        .map(|(stdin, source)| crate::stream::spawn_pump(source, vec![Box::new(stdin)]));
-    let (out_buf, out_done) = drain(child.stdout.take());
-    let (err_buf, err_done) = drain(child.stderr.take());
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) => {}
-            Err(_) => break None,
-        }
-        if Instant::now() >= deadline {
-            // The GROUP first, then the leader killed and reaped: leaving a
-            // zombie would leak a process per timed-out handler for the life of
-            // the hook process, and leaving the group would leak its children
-            // for as long as they run.
-            #[cfg(unix)]
-            if let Some(pgid) = i32::try_from(child.id())
-                .ok()
-                .and_then(rustix::process::Pid::from_raw)
-            {
-                crate::exec::signal_group(pgid, rustix::process::Signal::KILL);
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            timed_out = true;
-            break None;
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the interval of a poll, never the wait itself: the loop exits on `try_wait` \
-                      reporting the child reaped, and its outer bound is the `deadline` the caller \
-                      declared — `POLL` only says how often to look (CLOUD-1177)"
-        )]
-        std::thread::sleep(POLL);
+    let feed = match payload {
+        Payload::Text(text) => crate::capture::Feed::Bytes(text.clone().into_bytes()),
+        Payload::Spooled(path) => crate::capture::Feed::File(path.clone()),
     };
-    // COLLECTED UNDER A DEADLINE, NEVER BY `join`, and this is the half a first
-    // attempt got wrong: `join` requires the thread to FINISH, so it reinstates
-    // the unbounded wait one layer down. Killing the child does not necessarily
-    // close its pipes — `sh -c "sleep 30"` spawns `sleep` as its own child, which
-    // inherits the write ends, so `SIGKILL` to the shell leaves an orphan holding
-    // stdout open and the read blocks until that orphan exits. Measured: a 300ms
-    // declared bound returned in 30.12s.
-    //
-    // `exec.rs` states the rule this violates, on its own `seen` buffer: "a return
-    // value is only readable by a join that completes, so a deadline over a
-    // returned `Vec` could only ever store nothing." So the buffer is SHARED and
-    // the wait is bounded, exactly as `PIPE_DRAIN_TIMEOUT` does there — what
-    // arrived is read, and a thread still blocked on an orphan's pipe is
-    // abandoned rather than waited for.
-    //
-    // The orphan itself is a cost, stated rather than hidden: it outlives the call
-    // and is reaped by init. Killing the process GROUP would collect it, which is
-    // what `exec.rs::group_at_spawn` exists for, and is the right follow-up; it is
-    // not what keeps the bound honest, and the bound is this module's promise.
-    let grace = DRAIN_GRACE;
-    for pumping in [out_done, err_done].into_iter().flatten().chain(feed) {
-        let _ = pumping.finished(grace);
-    }
-    let stdout = taken(&out_buf);
-    let stderr = taken(&err_buf);
-    if timed_out {
+    let Ok(drained) = crate::capture::drained_within(
+        &runtime,
+        child,
+        Some(feed),
+        crate::capture::Timing {
+            bound: Some(bound),
+            term_grace: None,
+            drain: DRAIN_GRACE,
+            end_group: false,
+        },
+    ) else {
+        return Outcome::Broke(Violation::NotSpawnable);
+    };
+    if drained.timed_out {
         return Outcome::Broke(Violation::TimedOut(bound));
     }
-    let Some(status) = status else {
-        return Outcome::Broke(Violation::NotSpawnable);
-    };
+    let status = drained.output.status;
+    let stdout = String::from_utf8_lossy(&drained.output.stdout)
+        .trim()
+        .to_owned();
+    let stderr = String::from_utf8_lossy(&drained.output.stderr)
+        .trim()
+        .to_owned();
     interpret(status.code(), &stdout, &stderr)
-}
-
-/// Drain one child stream into a buffer the caller can read WITHOUT waiting
-/// for the pump to finish ([`crate::stream::spawn_pump`]).
-///
-/// The shared buffer is the whole point: a handler's pipe can outlive the
-/// handler — an orphaned grandchild keeps the write end open past a `SIGKILL`
-/// to its parent — so the caller must be able to take what arrived and walk
-/// away. An absent stream drains nothing and has no pump to wait for.
-fn drain(
-    stream: Option<impl Read + Send + 'static>,
-) -> (
-    crate::stream::Shared<Vec<u8>>,
-    Option<crate::stream::Pumping>,
-) {
-    let buffer = crate::stream::Shared::new(Vec::new());
-    let pumping =
-        stream.map(|stream| crate::stream::spawn_pump(stream, vec![Box::new(buffer.clone())]));
-    (buffer, pumping)
-}
-
-/// Read a drained buffer as a string, lossily.
-///
-/// Lossy rather than refusing on invalid UTF-8: a handler emitting a stray byte
-/// has a formatting problem, and turning that into "could not look" would
-/// discard an otherwise usable verdict over an encoding detail.
-///
-/// A poisoned lock reads as empty for the same reason — the only writer is the
-/// drain thread above, so a poisoning means that thread panicked and there is no
-/// verdict to recover either way.
-fn taken(buffer: &crate::stream::Shared<Vec<u8>>) -> String {
-    String::from_utf8_lossy(&buffer.bytes()).trim().to_owned()
 }
 
 /// Read one handler's exit code and streams under the contract.

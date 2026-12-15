@@ -72,8 +72,7 @@ fn seeded_with(name: &str, lib: &str) -> std::path::PathBuf {
          slow-timeout = { period = \"300ms\", terminate-after = 2 }\n",
     );
     common::write(&repo, "src/lib.rs", lib);
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&repo, "seed");
     repo
 }
 
@@ -337,8 +336,8 @@ fn a_file_no_traced_case_reads_moves_no_key() {
 /// at no exact point. The stopper then panics, saying so, instead of killing.
 const STOPPER: &str = "    #[test]\n    fn zz_stop() {\n\
         assert_eq!(super::five(), 5);\n\
-        if std::env::var_os(\"BATTEN_FIXTURE_STOP\").is_none() {\n            return;\n        }\n\
-        let mine = std::path::PathBuf::from(std::env::var_os(\"BATTEN_MUTANT_RECORD\").unwrap());\n\
+        if batten_base::lap_env::host::var(\"BATTEN_FIXTURE_STOP\").is_none() {\n            return;\n        }\n\
+        let mine = std::path::PathBuf::from(batten_base::lap_env::host::var(\"BATTEN_MUTANT_RECORD\").map(std::ffi::OsString::from).unwrap());\n\
         for entry in std::fs::read_dir(mine.parent().unwrap()).unwrap() {\n\
             let dir = entry.unwrap().path();\n\
             if dir != mine && dir.join(\"case\").is_file() {\n\
@@ -536,11 +535,11 @@ pub fn sneak() -> u8 {\n    1\n}\n\
 pub fn three() -> u8 {\n    3\n}\n\
 #[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(2, 3), 5);\n    }\n\
     #[test]\n    fn envy() {\n        let _ = super::add(1, 1) + super::sneak();\n\
-        assert!(std::env::var_os(\"BATTEN_MUTANT\").is_none(), \"red under the judge\");\n    }\n\
+        assert!(batten_base::lap_env::host::var(\"BATTEN_MUTANT\").is_none(), \"red under the judge\");\n    }\n\
     #[test]\n    fn intree() {\n        assert_eq!(super::three(), 3);\n\
-        if std::env::var_os(\"BATTEN_MUTANT\").is_some() {\n\
+        if batten_base::lap_env::host::var(\"BATTEN_MUTANT\").is_some() {\n\
             let tree = std::fs::canonicalize(env!(\"CARGO_MANIFEST_DIR\")).unwrap();\n\
-            let fixtures = std::env::var_os(\"BATTEN_TEST_TMPDIR\").expect(\"a fixture root\");\n\
+            let fixtures = batten_base::lap_env::host::var(\"BATTEN_TEST_TMPDIR\").map(std::ffi::OsString::from).expect(\"a fixture root\");\n\
             let fixtures = std::fs::canonicalize(fixtures).unwrap();\n\
             assert!(fixtures.starts_with(&tree), \"{} outside {}\", fixtures.display(), tree.display());\n\
             let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();\n\
@@ -1237,6 +1236,10 @@ fn sweep_killed_on(
 
 /// [`sweep_killed_on`], killed on the first line `kill` answers true for,
 /// each line handed to it in the order said.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn sweep_killed_when(
     repo: &std::path::Path,
     file: &str,
@@ -1618,6 +1621,10 @@ fn reach_record_prints_a_line_per_phase() {
 /// the hand-off's floor ignored, `handed` not called after a seal, the stop
 /// flag never set (the join hangs), or the default floor read as 0 or 1.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn an_in_flight_seal_is_made_and_handed_off_during_the_suite() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let run = |name: &str, floor: Option<&str>| {

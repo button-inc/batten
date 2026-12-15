@@ -33,7 +33,6 @@
 // ported: "git-hook.bats::the gate's exit status is the hook's" crates/batten/tests/it/git_hook.rs subject:.claude/hooks/git-hook.sh
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -133,7 +132,7 @@ impl Dispatch {
             .unwrap()
             .write_all(stdin.as_bytes())
             .unwrap();
-        child.streamed_wait().expect("the link exits")
+        crate::common::finished(child).expect("the link exits")
     }
 
     fn recorded(&self) -> String {

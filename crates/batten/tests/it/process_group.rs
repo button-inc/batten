@@ -22,7 +22,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::StreamedChild as _;
 
 use std::fs;
 use std::os::unix::process::ExitStatusExt as _;
@@ -386,7 +385,7 @@ fn a_second_signal_escalates_instead_of_being_swallowed() {
     );
     signal(batten.id(), "TERM");
 
-    let output = batten.streamed_wait().expect("batten exits");
+    let output = crate::common::finished(batten).expect("batten exits");
     // The tree still dies whole on the escalation: its pipe reaches EOF.
     assert!(grandchild > 0, "the grandchild said its pid");
     await_tree_gone(life);
@@ -866,6 +865,10 @@ fn a_surviving_grandchild_cannot_hang_exec() {
 /// IN PROCESS (CLOUD-2904): the clean path's teardown is the library's, and
 /// the drain's notices come back as data rather than off the binary's stderr.
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn an_owned_tree_ends_with_its_child_on_a_clean_exit() {
     // LEAN (CLOUD-2904): in process, ownership forced, so only a root.
     let dir = Fixture::lean("pgroup-clean-exit").build();
@@ -1055,6 +1058,10 @@ fn build_tree(dir: &Path, life: &Path, leash: &Note, sync: &Note, ready: &Note) 
 /// waits before escalating is `GROUP_GRACE`, which `exec`'s own unit case
 /// holds at five seconds or more; waiting it out here proved nothing more and
 /// cost each case five seconds.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
+)]
 fn the_tree_dies_whole_on(name: &str, nested: bool) {
     let case = format!(
         "pgroup-tree-{name}-{}",

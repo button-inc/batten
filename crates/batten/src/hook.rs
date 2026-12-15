@@ -489,8 +489,7 @@ impl HarnessExt for Harness {
         match self {
             // Measured 2 Dec: the variable is `cse_` plus a suffix, and tool
             // calls name the same session `session_` plus that suffix.
-            Harness::ClaudeCode => std::env::var("CLAUDE_CODE_REMOTE_SESSION_ID")
-                .ok()
+            Harness::ClaudeCode => batten_base::lap_env::host::var("CLAUDE_CODE_REMOTE_SESSION_ID")
                 .and_then(|id| {
                     id.strip_prefix("cse_")
                         .map(|rest| format!("session_{rest}"))
@@ -2230,7 +2229,7 @@ pub type EnvRead = dyn Fn(&str) -> Option<std::ffi::OsString>;
 
 /// The process environment, as an [`EnvRead`].
 pub(crate) fn process_env(key: &str) -> Option<std::ffi::OsString> {
-    std::env::var_os(key)
+    batten_base::lap_env::host::var(key).map(std::ffi::OsString::from)
 }
 
 /// [`user_config_path`] over an injected environment.
@@ -23111,8 +23110,8 @@ deny contains "refused by themodule" if {
         assert_eq!(
             background_ceiling(Harness::ClaudeCode),
             Some(background_max(
-                std::env::var("BASH_MAX_TIMEOUT_MS").ok().as_deref(),
-                std::env::var("BASH_DEFAULT_TIMEOUT_MS").ok().as_deref(),
+                batten_base::lap_env::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
+                batten_base::lap_env::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
             ))
         );
         // The host's floor, whatever its two variables say.

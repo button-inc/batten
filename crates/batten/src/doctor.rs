@@ -3149,8 +3149,13 @@ fn transcript_evidence(
     let Some(session) = stream.session.as_deref() else {
         return TaskEvidence::Unknown;
     };
-    let expected =
-        crate::transcript::tasks_dir(template, session, std::env::var_os("HOME").as_deref());
+    let expected = crate::transcript::tasks_dir(
+        template,
+        session,
+        batten_base::lap_env::host::var("HOME")
+            .map(std::ffi::OsString::from)
+            .as_deref(),
+    );
     if expected != target.to_string_lossy() {
         return TaskEvidence::Unknown;
     }
@@ -3451,7 +3456,7 @@ mod tests {
         assert!(
             command_program_resolves(&dir, "sh"),
             "a program PATH resolves is reachable: {:?}",
-            std::env::var_os("PATH")
+            batten_base::lap_env::host::var("PATH").map(std::ffi::OsString::from)
         );
 
         // NEITHER, so the check still names something. A probe that answered

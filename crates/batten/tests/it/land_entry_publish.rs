@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::common::{git_in, init_repo, scratch};
-use batten::capture::StreamedChild as _;
 use batten::land::{self, EntryPublish};
 
 const REMOTE: &str = "https://forge.invalid/owner/repo";
@@ -36,7 +35,7 @@ fn git_with(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
         .spawn()
         .expect("start git");
     child.stdin.take().unwrap().write_all(input).unwrap();
-    let output = child.streamed_wait().unwrap();
+    let output = crate::common::finished(child).unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",

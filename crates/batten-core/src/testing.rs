@@ -130,10 +130,10 @@ static UNDER_NEXTEST: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock
 /// home the environment names explicitly, as a case's pinned child has, is
 /// honoured, so this moves only a process that would have used the default.
 fn nextest_data_dir() -> Option<PathBuf> {
-    let id = std::env::var("NEXTEST_RUN_ID")
-        .ok()
-        .filter(|id| !id.is_empty())?;
-    if std::env::var_os("XDG_DATA_HOME").is_some() || std::env::var_os("APPDATA").is_some() {
+    let id = batten_base::lap_env::host::var("NEXTEST_RUN_ID").filter(|id| !id.is_empty())?;
+    if batten_base::lap_env::host::var("XDG_DATA_HOME").is_some()
+        || batten_base::lap_env::host::var("APPDATA").is_some()
+    {
         return None;
     }
     let run: String = id.chars().take(8).collect();

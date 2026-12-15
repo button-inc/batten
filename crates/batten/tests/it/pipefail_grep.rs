@@ -36,7 +36,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stdout};
+use common::{Fixture, run, stdout};
 
 /// The committed `[[pattern]]` rows the module reads, by id, as TOML.
 ///
@@ -91,8 +91,7 @@ fn pipefail_repo(name: &str, program: &str) -> PathBuf {
         "policy/pipefail-grep.rego",
         &std::fs::read_to_string(common::at_root("policy/pipefail-grep.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
