@@ -17,14 +17,30 @@ pub struct Input {
     scoped: Option<String>,
     /// The boot time a caller scoped, as `BATTEN_BOOT_TIME` set to it would.
     boot: Option<String>,
+    /// The free-space readings and temp directory a caller scoped, as
+    /// `TARGET_PRUNE_FREE_MB` and `TMPDIR` set to them would.
+    disk: Option<(String, std::path::PathBuf)>,
 }
 
 impl Input {
     /// The input a run reads: `scoped` where a caller handed one, else the
     /// process's own stdin.
     #[must_use]
-    pub const fn new(scoped: Option<String>, boot: Option<String>) -> Self {
-        Self { scoped, boot }
+    pub const fn new(
+        scoped: Option<String>,
+        boot: Option<String>,
+        disk: Option<(String, std::path::PathBuf)>,
+    ) -> Self {
+        Self { scoped, boot, disk }
+    }
+
+    /// The free-space readings and temp directory a caller scoped
+    /// (`Entry::with_disk`), if any.
+    #[must_use]
+    pub fn disk(&self) -> Option<(&str, &std::path::Path)> {
+        self.disk
+            .as_ref()
+            .map(|(free, temp)| (free.as_str(), temp.as_path()))
     }
 
     /// The boot time a caller scoped (`Entry::with_boot_time`), if any: the

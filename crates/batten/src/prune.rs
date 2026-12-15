@@ -131,55 +131,6 @@ impl PruneExt for Prune {
 /// every single-valued caller meaning exactly what it meant before.
 const FREE_MB_VAR: &str = "TARGET_PRUNE_FREE_MB";
 
-thread_local! {
-    /// The readings [`with_free_mb`] scoped to this thread, if any.
-    static FREE: std::cell::RefCell<Option<(String, Option<std::path::PathBuf>)>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Run `body` with the free-space readings `free` declared on this thread, as
-/// `TARGET_PRUNE_FREE_MB` set to `free` would (CLOUD-3129): the crate forbids the
-/// `unsafe` `set_var` needs, so an in-process caller scopes the value instead.
-/// Thread-scoped, as `reclaim::with_boot_time` is, and restored on the way out.
-#[doc(hidden)]
-pub fn with_free_mb<T>(free: &str, body: impl FnOnce() -> T) -> T {
-    with_free_mb_in(free, None, body)
-}
-
-/// [`with_free_mb`] with the temp directory a collection reads named too.
-///
-/// AN IN-PROCESS CASE OWNS ITS SCRATCH (CLOUD-2904): read from the process,
-/// the temp directory is the suite's shared one, and a pass reaped another
-/// run's dead scratch root there and counted it, so a case asserting its own
-/// units read 3 for 2 whenever a killed run had left one. One scope with the
-/// readings, never a second thread-local.
-#[doc(hidden)]
-pub fn with_free_mb_in<T>(
-    free: &str,
-    temp: Option<&std::path::Path>,
-    body: impl FnOnce() -> T,
-) -> T {
-    /// Puts the scope it replaced back when dropped.
-    struct Restore(Option<(String, Option<std::path::PathBuf>)>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            FREE.with(|free| free.replace(self.0.take()));
-        }
-    }
-    let _restore = Restore(FREE.with(|scoped| {
-        scoped.replace(Some((
-            free.to_owned(),
-            temp.map(std::path::Path::to_path_buf),
-        )))
-    }));
-    body()
-}
-
-/// The temp directory [`with_free_mb_in`] scoped to this thread, if any.
-pub(crate) fn scoped_temp() -> Option<std::path::PathBuf> {
-    FREE.with(|free| free.borrow().as_ref().and_then(|(_, temp)| temp.clone()))
-}
-
 /// The free-space readings one run takes, in the order it takes them.
 ///
 /// A struct rather than a function called twice, because "how many readings have
@@ -195,9 +146,11 @@ struct Readings {
 
 impl Readings {
     /// Read the declaration, or defer to the volume.
-    fn declare() -> Result<Self> {
-        let scoped = FREE.with(|free| free.borrow().as_ref().map(|(free, _)| free.clone()));
-        let Some(raw) = scoped.or_else(|| std::env::var(FREE_MB_VAR).ok()) else {
+    fn declare(scoped: Option<&str>) -> Result<Self> {
+        let Some(raw) = scoped
+            .map(str::to_owned)
+            .or_else(|| std::env::var(FREE_MB_VAR).ok())
+        else {
             return Ok(Readings {
                 declared: None,
                 taken: 0,
@@ -1036,8 +989,11 @@ fn is_executable(meta: &std::fs::Metadata) -> bool {
 /// # Errors
 ///
 /// A `TARGET_PRUNE_FREE_MB` that is not a comma-separated list of numbers.
-pub fn sampler(path: PathBuf) -> Result<impl FnMut() -> Result<u64> + Send> {
-    let mut readings = Readings::declare()?;
+pub fn sampler(
+    path: PathBuf,
+    declared: Option<&str>,
+) -> Result<impl FnMut() -> Result<u64> + Send> {
+    let mut readings = Readings::declare(declared)?;
     Ok(move || readings.take(&path))
 }
 

@@ -337,6 +337,9 @@ pub struct Entry {
     /// The boot time a library caller scoped ([`Entry::with_boot_time`]); `None`
     /// reads `BATTEN_BOOT_TIME`, then `/proc/stat`.
     boot_time: Option<String>,
+    /// The free-space readings and temp directory a library caller scoped
+    /// ([`Entry::with_disk`]); `None` reads the volume and `TMPDIR`.
+    disk: Option<(String, std::path::PathBuf)>,
 }
 
 impl Entry {
@@ -358,6 +361,7 @@ impl Entry {
             followed: cli::Followed::decided(),
             stdin: None,
             boot_time: None,
+            disk: None,
         }
     }
 
@@ -375,6 +379,15 @@ impl Entry {
     #[doc(hidden)]
     pub fn with_boot_time(mut self, boot: &str) -> Self {
         self.boot_time = Some(boot.to_owned());
+        self
+    }
+
+    /// This entry with `free` as the free-space readings a prune takes and
+    /// `temp` as its temp directory, as `TARGET_PRUNE_FREE_MB` and `TMPDIR` set
+    /// to them would (CLOUD-3129), passed as values (CLOUD-3135).
+    #[doc(hidden)]
+    pub fn with_disk(mut self, free: &str, temp: &Path) -> Self {
+        self.disk = Some((free.to_owned(), temp.to_path_buf()));
         self
     }
 
@@ -586,6 +599,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             followed: cli::Followed::decided(),
             stdin: None,
             boot_time: None,
+            disk: None,
         }),
         Followed::Nothing => Entered::Parse(Entry {
             pinned: None,
@@ -593,6 +607,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             followed: cli::Followed::decided(),
             stdin: None,
             boot_time: None,
+            disk: None,
         }),
     })
 }
@@ -675,8 +690,9 @@ pub fn run(
         followed: _,
         stdin,
         boot_time,
+        disk,
     } = entry;
-    let mut input = input::Input::new(stdin, boot_time);
+    let mut input = input::Input::new(stdin, boot_time, disk);
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
         // subcommand listing (a usage error, exit 1) before parse returns. Kept
@@ -728,7 +744,7 @@ pub fn run(
         // derived read-only allowlist by construction rather than by good
         // behaviour.
         Some(Command::Mcp { command }) => run_mcp(&mut input, &command, &overrides, out, err),
-        Some(Command::Target { command }) => run_target(&command, &overrides, mode, err),
+        Some(Command::Target { command }) => run_target(&input, &command, &overrides, mode, err),
         Some(Command::Hook {
             harness,
             instant,
@@ -6206,6 +6222,7 @@ fn file_and_report(
 
 /// `batten target prune` (CLOUD-1030).
 fn run_target(
+    input: &input::Input,
     command: &cli::TargetCommand,
     overrides: &Overrides,
     mode: Mode,
@@ -6320,7 +6337,7 @@ fn run_target(
     {
         let _ = std::fs::remove_file(git_dir.join("batten-prune").join("laps.json"));
     }
-    collect_on_demand(here, &declared, mode, err)
+    collect_on_demand(input.disk(), here, &declared, mode, err)
 }
 
 /// ONE FORCED COLLECTION (CLOUD-2198): superseded units, then least recently
@@ -6333,15 +6350,25 @@ fn run_target(
 ///
 /// Free space that cannot be read is could-not-look.
 fn collect_on_demand(
+    disk: Option<(&str, &Path)>,
     here: &Path,
     declared: &crate::config_model::Prune,
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let mut free = prune::sampler(here.join(&declared.root))?;
+    let mut free = prune::sampler(here.join(&declared.root), disk.map(|(free, _)| free))?;
     let now = free()?;
     let kept = collect::engine_kept();
-    let collected = collect::collect_toward_max(here, declared, &kept, now, &mut free, None, true);
+    let temp = disk.map_or_else(std::env::temp_dir, |(_, temp)| temp.to_path_buf());
+    let collected = collect::collect_toward_max_in(
+        here,
+        declared,
+        &kept,
+        now,
+        &mut free,
+        (None, true, None),
+        &temp,
+    );
     let Some(done) = collected else {
         return Ok(ExitCode::Success);
     };
@@ -15645,7 +15672,7 @@ fn room_for_a_lap(owner: &Path, out: &mut dyn Write) -> Result<()> {
         .as_ref()
         .and_then(crate::config_model::Prune::free_band)
         .unwrap_or(crate::prune::DEFAULT_FREE_BAND);
-    let Ok(mut free) = crate::prune::sampler(owner.to_path_buf()) else {
+    let Ok(mut free) = crate::prune::sampler(owner.to_path_buf(), None) else {
         return Ok(());
     };
     let Ok(before) = free() else {
@@ -17454,7 +17481,7 @@ fn disk_watcher<'a>(
     config: Option<&'a crate::config_model::Prune>,
 ) -> Option<disk_watch::DiskWatch<'a>> {
     let config = config.filter(|config| config.free_band().is_some())?;
-    let free_mb = prune::sampler(root.join(&config.root)).ok()?;
+    let free_mb = prune::sampler(root.join(&config.root), None).ok()?;
     Some(disk_watch::DiskWatch {
         repo: root.to_path_buf(),
         config,
@@ -17666,7 +17693,7 @@ fn guard_compile(rustc_args: &[std::ffi::OsString]) {
     else {
         return;
     };
-    let Ok(mut free) = prune::sampler(out_dir.clone()) else {
+    let Ok(mut free) = prune::sampler(out_dir.clone(), None) else {
         return;
     };
     // The FLOOR, not the target: between the two there is nothing to do, and
@@ -17851,7 +17878,7 @@ fn lap_disk_floor(root: &Path) -> u64 {
 
 /// The free MiB on the volume holding `path`, or `None` where it cannot be read.
 fn volume_free_mb(path: &Path) -> Option<u64> {
-    crate::prune::sampler(path.to_path_buf())
+    crate::prune::sampler(path.to_path_buf(), None)
         .ok()
         .and_then(|mut free| free().ok())
 }
@@ -22152,7 +22179,7 @@ fn disk_admits(root: &Path, step: &str, err: &mut dyn Write) -> Result<bool> {
     let Some((min, _)) = prune.free_band() else {
         return Ok(true);
     };
-    let Ok(mut free) = prune::sampler(root.join(&prune.root)) else {
+    let Ok(mut free) = prune::sampler(root.join(&prune.root), None) else {
         return Ok(true);
     };
     let Ok(now) = free() else {
@@ -33850,7 +33877,7 @@ fn collect_before_admitting(
     if band.is_none() && !trace {
         return;
     }
-    let Ok(mut free) = prune::sampler(repo.join(root)) else {
+    let Ok(mut free) = prune::sampler(repo.join(root), None) else {
         return;
     };
     let before = if trace { free().unwrap_or(0) } else { 0 };

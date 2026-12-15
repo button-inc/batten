@@ -6396,6 +6396,12 @@ pub(crate) fn run_in_with_boot_time(dir: &Path, args: &[&str], boot: &str) -> Ra
     run_in_entry(dir, args, batten::Entry::in_process().with_boot_time(boot))
 }
 
+/// [`run_in`] with a prune's free-space readings answering `free` and its temp
+/// directory `temp`, as `TARGET_PRUNE_FREE_MB` and `TMPDIR` set to them would.
+pub(crate) fn run_in_with_disk(dir: &Path, args: &[&str], (free, temp): (&str, &Path)) -> Ran {
+    run_in_entry(dir, args, batten::Entry::in_process().with_disk(free, temp))
+}
+
 /// Every process below `pid`, read from `/proc`, deepest last.
 #[cfg(unix)]
 pub(crate) fn descendants(pid: i32) -> Vec<i32> {

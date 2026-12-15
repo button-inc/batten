@@ -6812,7 +6812,7 @@ impl Machine {
     /// The temp volume's free space cannot be read.
     pub fn probe(floor_mb: u64) -> Result<Self> {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        let free_mb = crate::prune::sampler(std::env::temp_dir())?()?;
+        let free_mb = crate::prune::sampler(std::env::temp_dir(), None)?()?;
         let meminfo =
             crate::fsio::stream::bounded_text("/proc/meminfo", crate::fsio::stream::PROC_BOUND)
                 .unwrap_or_default();
@@ -7273,7 +7273,7 @@ pub fn job_count(machine: Machine, cost: JobCost) -> Option<usize> {
 ///
 /// The volume's free space cannot be read.
 pub fn disk_short(at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>> {
-    let free_mb = crate::prune::sampler(at.to_path_buf())?()?;
+    let free_mb = crate::prune::sampler(at.to_path_buf(), None)?()?;
     let headroom = free_mb.saturating_sub(floor_mb);
     let one = Machine {
         cores: 1,

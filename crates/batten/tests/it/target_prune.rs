@@ -203,8 +203,8 @@ fn sized(deps: &Path, stem: &str, hash: &str, kind: &str, age_seconds: u64, byte
 
 /// Run `target prune` in `dir` with the readings `free` declares.
 ///
-/// IN PROCESS (CLOUD-3129): the readings are scoped through
-/// `prune::with_free_mb` where the spawned run set `TARGET_PRUNE_FREE_MB`.
+/// IN PROCESS (CLOUD-3129): the readings and temp directory ride on the entry
+/// (`Entry::with_disk`) where the spawned run set `TARGET_PRUNE_FREE_MB`.
 fn prune(dir: &Path, free: &str, args: &[&str]) -> Pruned {
     let command_line: Vec<&str> = ["target", "prune"]
         .into_iter()
@@ -212,8 +212,7 @@ fn prune(dir: &Path, free: &str, args: &[&str]) -> Pruned {
         .collect();
     let temp = dir.join("tmp");
     std::fs::create_dir_all(&temp).expect("the fixture's own temp directory");
-    let ran =
-        batten::prune::with_free_mb_in(free, Some(&temp), || common::run_in(dir, &command_line));
+    let ran = common::run_in_with_disk(dir, &command_line, (free, &temp));
     Pruned {
         status: Status(ran.code),
         out: ran.out,
