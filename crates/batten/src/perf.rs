@@ -945,7 +945,7 @@ pub fn keep_as_base(perf_dir: &Path, key: &str, head_bin: &Path, keep: &str) -> 
 
 /// Whether the `built-for` marker names `key`.
 fn marked_for(perf_dir: &Path, key: &str) -> bool {
-    crate::fsio::read_to_string(built_for(perf_dir, key)).is_ok_and(|text| text == key)
+    crate::fsio::stream::holds(built_for(perf_dir, key), key.as_bytes())
 }
 
 /// The marker a base build writes beside its binary, naming the key it was
@@ -1107,7 +1107,8 @@ fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Re
     let marker = target_dir.map(|dir| dir.join(LAST_ARM));
     let mut cleaned = false;
     if let Some(marker) = &marker {
-        let last = crate::fsio::read_to_string(marker).ok();
+        let last =
+            crate::fsio::stream::bounded_text(marker, crate::fsio::stream::RECORD_BOUND).ok();
         if switches_arm(last.as_deref(), what) {
             let clean = clean_args(profile, dir);
             if !run(dir, Tool::Cargo, &clean, &env, None)?.success() {

@@ -27,6 +27,15 @@ use std::path::Path;
 /// The most one chunk reads: bounded, so a large file costs memory in chunks.
 pub const CHUNK: usize = 64 * 1024;
 
+/// The most a procfs record the engine reads holds: `/proc/<pid>/stat`,
+/// `/proc/<pid>/cmdline`, `/proc/self/mounts`. One process's or one system's
+/// line or short table, read with [`bounded_text`] against it (CLOUD-3134).
+pub const PROC_BOUND: usize = 1024 * 1024;
+
+/// The most one of the engine's own small records holds (a pid, a key, a
+/// marker, a stamp), where a caller names no tighter bound of its own.
+pub const RECORD_BOUND: usize = 64 * 1024;
+
 /// How a [`Stream`] reaches the file.
 enum Source {
     /// A completion-based read on a runtime scoped to this stream.

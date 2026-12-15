@@ -3040,7 +3040,11 @@ impl Local {
     /// would resurrect the assumption the tab exists to remove.
     #[must_use]
     pub fn poisoned(&self) -> Option<(String, String)> {
-        let record = crate::fsio::read_to_string(self.dir.join("poisoned")).ok()?;
+        let record = crate::fsio::stream::bounded_text(
+            self.dir.join("poisoned"),
+            crate::fsio::stream::RECORD_BOUND,
+        )
+        .ok()?;
         // Neither half can be empty: the record is trimmed first, so a tab it
         // still carries has a non-blank byte on each side of it.
         let (tracking, at) = record.trim().split_once('\t')?;
@@ -3314,8 +3318,11 @@ impl Progress {
 /// be inventing the finding.
 #[must_use]
 pub fn progress_of(git_dir: &std::path::Path, pid: u32) -> Option<Progress> {
-    let text =
-        crate::fsio::read_to_string(git_dir.join("batten-tasks").join(pid.to_string())).ok()?;
+    let text = crate::fsio::stream::bounded_text(
+        git_dir.join("batten-tasks").join(pid.to_string()),
+        crate::fsio::stream::RECORD_BOUND,
+    )
+    .ok()?;
     let field = |name: &str| -> i64 {
         text.lines()
             .find_map(|line| line.strip_prefix(&format!("{name}: ")))

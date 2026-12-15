@@ -1529,10 +1529,11 @@ fn group_holds(pgid: u32, pipes: &[Option<u64>]) -> bool {
     };
     table.filter_map(Result::ok).any(|entry| {
         let dir = entry.path();
-        let in_group = std::fs::read_to_string(dir.join("stat"))
-            .ok()
-            .and_then(|stat| stat_group(&stat))
-            .is_some_and(|group| group == pgid);
+        let in_group =
+            crate::fsio::stream::bounded_text(dir.join("stat"), crate::fsio::stream::PROC_BOUND)
+                .ok()
+                .and_then(|stat| stat_group(&stat))
+                .is_some_and(|group| group == pgid);
         in_group
             && std::fs::read_dir(dir.join("fd")).is_ok_and(|fds| {
                 fds.filter_map(Result::ok).any(|fd| {
@@ -2322,7 +2323,11 @@ pub(crate) fn recorded_group(
         .ok()?
         .join("exec")
         .join(format!("group.{supervisor}"));
-    let pgid = std::fs::read_to_string(&path).ok()?.trim().parse().ok()?;
+    let pgid = crate::fsio::stream::bounded_text(&path, crate::fsio::stream::RECORD_BOUND)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
     Some((path, pgid))
 }
 
@@ -2538,9 +2543,17 @@ pub const LAP_MEMORY_HEADROOM: u64 = 4 << 30;
 /// The machine's memory, in bytes, from `/proc/meminfo`'s `MemTotal`.
 #[cfg(target_os = "linux")]
 fn mem_total_bytes() -> Option<u64> {
-    let text = crate::fsio::read_to_string("/proc/meminfo").ok()?;
-    text.lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))
+    // FOLDED TO THE ONE LINE IT ASKS FOR (CLOUD-3134), then stopped.
+    let total = crate::fsio::stream::fold_lines("/proc/meminfo", None, |_, line| {
+        match line.strip_prefix("MemTotal:") {
+            Some(rest) => std::ops::ControlFlow::Break(Some(rest.to_owned())),
+            None => std::ops::ControlFlow::Continue(None),
+        }
+    })
+    .ok()
+    .flatten();
+    total
+        .as_deref()
         .and_then(|rest| rest.trim().strip_suffix("kB"))
         .and_then(|kb| kb.trim().parse::<u64>().ok())
         .map(|kb| kb * 1024)
@@ -2591,7 +2604,9 @@ pub fn cap_lap_memory(
 /// hybrid host, or the root of a pure-v2 one.
 #[cfg(target_os = "linux")]
 fn cgroup2_mount() -> Option<std::path::PathBuf> {
-    let mounts = std::fs::read_to_string("/proc/self/mounts").ok()?;
+    let mounts =
+        crate::fsio::stream::bounded_text("/proc/self/mounts", crate::fsio::stream::PROC_BOUND)
+            .ok()?;
     mounts.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
         let (_, at, kind) = (fields.next()?, fields.next()?, fields.next()?);
@@ -2690,7 +2705,11 @@ fn ancestors(me: rustix::process::Pid) -> Vec<rustix::process::Pid> {
 /// `pid`'s parent, from the field after the state in `/proc/<pid>/stat`.
 #[cfg(target_os = "linux")]
 fn parent_of(pid: rustix::process::Pid) -> Option<rustix::process::Pid> {
-    let body = std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
+    let body = crate::fsio::stream::bounded_text(
+        format!("/proc/{}/stat", pid.as_raw_nonzero()),
+        crate::fsio::stream::PROC_BOUND,
+    )
+    .ok()?;
     let raw: i32 = body
         .get(body.rfind(')')? + 1..)?
         .split_whitespace()

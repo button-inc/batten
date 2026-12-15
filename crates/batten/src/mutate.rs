@@ -1953,11 +1953,17 @@ impl Staged {
             }
             // THE TREE'S DIGEST, read off the bytes the stage reads anyway: the
             // unmutated tree every control runs against ([`control_key`]).
-            let bytes = crate::fsio::read(&from)
-                .with_context(|| format!("mutate: could not stage {path}"))?;
+            // HASHED AS IT STREAMS (CLOUD-3134): the file is never held whole.
+            let mut file = blake3::Hasher::new();
+            crate::stream::pump(
+                crate::fsio::stream::open(&from)
+                    .with_context(|| format!("mutate: could not stage {path}"))?,
+                &mut [&mut file],
+            )
+            .with_context(|| format!("mutate: could not stage {path}"))?;
             tree.update(path.as_bytes());
             tree.update(&[0]);
-            tree.update(blake3::hash(&bytes).as_bytes());
+            tree.update(file.finalize().as_bytes());
             let to = dir.join(path);
             // COPIED ONLY WHERE THE BYTES DIFFER, and this is an economy with a
             // correctness argument rather than a shortcut. A declared suite can
@@ -1966,7 +1972,7 @@ impl Staged {
             // every sweep, which is what makes a Rust-tier gate affordable at
             // all. The staged bytes are still exactly the tracked bytes; the
             // only thing preserved is the timestamp of a file nothing changed.
-            if crate::fsio::read(&to).is_ok_and(|there| there == bytes) {
+            if crate::fsio::stream::same_contents(&from, &to) {
                 continue;
             }
             if let Some(parent) = to.parent() {
@@ -2082,8 +2088,9 @@ impl Staged {
 /// and restoring it made cargo see a changed source on every row and rebuild
 /// inside the timed run. Leaving identical bytes untouched keeps the tree warm.
 fn copy_if_changed(from: &Path, to: &Path) -> std::io::Result<()> {
-    let wanted = crate::fsio::read(from)?;
-    if crate::fsio::read(to).is_ok_and(|have| have == wanted) {
+    // COMPARED CHUNK BY CHUNK (CLOUD-3134); an unreadable source still errors.
+    drop(crate::fsio::stream::open(from)?);
+    if crate::fsio::stream::same_contents(from, to) {
         return Ok(());
     }
     std::fs::copy(from, to).map(|_| ())
@@ -3973,9 +3980,11 @@ const NEXTEST_CONFIG: &str = ".config/nextest.toml";
 /// what the row is about.
 fn harness_config(root: &Path, dir: &Path) -> Option<PathBuf> {
     let original = root.join(NEXTEST_CONFIG);
-    let staged = crate::fsio::read(dir.join(NEXTEST_CONFIG)).ok()?;
-    let unmutated = crate::fsio::read(&original).ok()?;
-    (staged != unmutated).then_some(original)
+    // Both must be readable, then compared chunk by chunk (CLOUD-3134).
+    let staged = dir.join(NEXTEST_CONFIG);
+    drop(crate::fsio::stream::open(&staged).ok()?);
+    drop(crate::fsio::stream::open(&original).ok()?);
+    (!crate::fsio::stream::same_contents(&staged, &original)).then_some(original)
 }
 
 /// Where each harness runs and what it is handed: the working directory and
@@ -5681,8 +5690,11 @@ impl Prebuilt {
 /// `it` target, `src/x.rs` in the library): the deepest such directory wins.
 /// `None` where nothing matches, and the filter then runs unscoped.
 fn suite_binary(metadata: &Path, staged: &Path, suite: &str) -> Option<String> {
-    let text = crate::fsio::read_to_string(metadata).ok()?;
-    let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+    // PARSED AS IT ARRIVES (CLOUD-3134): `cargo metadata` runs to megabytes.
+    let doc: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+        crate::fsio::stream::open(metadata).ok()?,
+    ))
+    .ok()?;
     let canonical = crate::git::canonical(staged);
     let suite = Path::new(suite);
     let mut best: Option<(usize, String)> = None;
@@ -5876,9 +5888,9 @@ fn embedded_paths(
 /// The crate names of every integration test target the recorded `cargo
 /// metadata` lists, as rustc names their dep-info (`-` read as `_`).
 fn test_crates(metadata: &Path) -> std::collections::BTreeSet<String> {
-    let doc: serde_json::Value = crate::fsio::read_to_string(metadata)
+    let doc: serde_json::Value = crate::fsio::stream::open(metadata)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|stream| serde_json::from_reader(std::io::BufReader::new(stream)).ok())
         .unwrap_or_default();
     doc["packages"]
         .as_array()
@@ -6758,9 +6770,13 @@ impl Machine {
     pub fn probe(floor_mb: u64) -> Result<Self> {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let free_mb = crate::prune::sampler(std::env::temp_dir())?()?;
-        let meminfo = crate::fsio::read_to_string("/proc/meminfo").unwrap_or_default();
+        let meminfo =
+            crate::fsio::stream::bounded_text("/proc/meminfo", crate::fsio::stream::PROC_BOUND)
+                .unwrap_or_default();
         let available = mem_available_mb(&meminfo);
-        let own = crate::fsio::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        let own =
+            crate::fsio::stream::bounded_text("/proc/self/cgroup", crate::fsio::stream::PROC_BOUND)
+                .unwrap_or_default();
         let cgroup = cgroup_remaining_mb(Path::new("/sys/fs/cgroup"), &own);
         let memory_mb = match (available, cgroup) {
             (Some(a), Some(c)) => a.min(c),

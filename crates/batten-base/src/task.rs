@@ -473,7 +473,10 @@ pub enum Signal {
 /// entry: the registry records what registered, and inventing a record here
 /// would let a half-wired task look fully wired.
 pub fn push(git_dir: &Path, pid: &str, signal: Signal, value: &str, now: u64) {
-    let Ok(body) = crate::fsio::read_to_string(entry_path(git_dir, pid)) else {
+    let Ok(body) = crate::fsio::stream::bounded_text(
+        entry_path(git_dir, pid),
+        crate::fsio::stream::RECORD_BOUND,
+    ) else {
         return;
     };
     let mut entry = Entry::parse(&body);
@@ -497,7 +500,7 @@ pub fn push(git_dir: &Path, pid: &str, signal: Signal, value: &str, now: u64) {
 /// One field of one record, or `None` where nothing registered under that pid.
 #[must_use]
 pub fn read_field(git_dir: &Path, pid: &str, name: &str) -> Option<String> {
-    crate::fsio::read_to_string(entry_path(git_dir, pid))
+    crate::fsio::stream::bounded_text(entry_path(git_dir, pid), crate::fsio::stream::RECORD_BOUND)
         .ok()
         .map(|body| Entry::field(&body, name))
 }
@@ -590,7 +593,8 @@ fn task_alive(entry: &Entry) -> bool {
 /// state, field 3, is `Z` (zombie) or `X` (dead). `false` where the file is
 /// unreadable (off Linux, or the pid is gone), which [`pid_exists`] decides.
 fn exited(pid: &str) -> bool {
-    crate::fsio::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| exited_in(&stat))
+    crate::fsio::stream::bounded_text(format!("/proc/{pid}/stat"), crate::fsio::stream::PROC_BOUND)
+        .is_ok_and(|stat| exited_in(&stat))
 }
 
 /// Whether a `/proc/<pid>/stat` text's state field names an exited process.
@@ -609,7 +613,11 @@ fn exited_in(stat: &str) -> bool {
 /// whole line would miscount for a program named `a) b`.
 #[must_use]
 pub fn process_start(pid: &str) -> Option<String> {
-    let stat = crate::fsio::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let stat = crate::fsio::stream::bounded_text(
+        format!("/proc/{pid}/stat"),
+        crate::fsio::stream::PROC_BOUND,
+    )
+    .ok()?;
     let (_, rest) = stat.rsplit_once(')')?;
     // `rest` starts at field 3 (state), so field 22 is the twentieth word.
     rest.split_whitespace().nth(19).map(str::to_owned)
@@ -1252,7 +1260,9 @@ fn may_reclaim_at(lock: &Path, first: Option<&str>, second: Option<&str>) -> boo
 /// from the one that stamped it. A lock with no stamp (written before this
 /// field, or off Linux) is never read as recycled.
 fn recycled(lock: &Path, pid: &str) -> bool {
-    let Ok(stamped) = crate::fsio::read_to_string(lock.join("start")) else {
+    let Ok(stamped) =
+        crate::fsio::stream::bounded_text(lock.join("start"), crate::fsio::stream::RECORD_BOUND)
+    else {
         return false;
     };
     let stamped = stamped.trim();
@@ -1286,7 +1296,9 @@ fn take(lock: &Path, pid: &str) -> bool {
 
 /// Who the lock says holds it, or `None` where it says nothing readable.
 fn holder_of(lock: &Path) -> Option<String> {
-    let raw = crate::fsio::read_to_string(lock.join("pid")).ok()?;
+    let raw =
+        crate::fsio::stream::bounded_text(lock.join("pid"), crate::fsio::stream::RECORD_BOUND)
+            .ok()?;
     let holder = raw.trim().to_owned();
     (!holder.is_empty()).then_some(holder)
 }
