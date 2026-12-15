@@ -2670,41 +2670,29 @@ fn case_f2(case: &Case) -> Outcome {
 // imported: A1's, A2's, B2's and E2's counters do not move with it.
 // The remote entries are seeded on the store host's refs directly,
 // after the pull, so the measured lap is the one that meets them.
+//
+// IN PROCESS (CLOUD-2904, the testing trophy): what a lap asks of the stores,
+// asked of the library over a seeded pair and over an empty one. A1's, A2's,
+// B2's and E2's counters are functions of those answers (a key that hits,
+// the rows waiting to publish, the pushes a publish takes, the rows a pull
+// brings), and their lap orchestration is each case's own; so the size of
+// the store moves a counter only by moving an answer, and each is compared.
 fn case_f4(case: &Case) -> Outcome {
-    // A1 AND B2 AS THEY RUN THEMSELVES, wired, over the seeded store, so
-    // `compiles` and `pushed` are measured rather than missing.
-    let mut outcome = wired_again("f4-a1", |dir, _| seed_store(dir), |_| {});
-    if !states_hold(&outcome, &["A1"]) {
+    use crate::receipt_publish::store_answers;
+    let mut outcome = measured(&[]);
+    let empty = store_answers(&own(case, "-empty"), &|_| {}, &|_| {});
+    let seeded = store_answers(&own(case, "-seeded"), &seed_store, &seed_remote);
+    let expected = crate::receipt_publish::StoreAnswers {
+        hit: true,
+        unexported: 2,
+        pushes: empty.pushes.max(1),
+        pulled: true,
+    };
+    if empty != expected || seeded != empty {
         outcome.broken.insert(String::from("behaviour"));
         outcome
             .counters
-            .insert(String::from("a1"), format!("{:?}", outcome.counters));
-    }
-    let changed = wired_again(
-        "f4-b2",
-        |dir, _| seed_store(dir),
-        |dir| commit_file(dir, "a.txt", "an edit\n"),
-    );
-    if !states_hold(&changed, &["B2"]) {
-        outcome.broken.insert(String::from("behaviour"));
-        outcome
-            .counters
-            .insert(String::from("b2"), format!("{:?}", changed.counters));
-    }
-    let fresh = scenario_a2_over(case, &[], ("", &[]), |_, _| {}, seed_both);
-    if !states_hold(&fresh, &["A1", "A2"]) {
-        outcome.broken.insert(String::from("behaviour"));
-        outcome
-            .counters
-            .insert(String::from("fresh"), format!("{:?}", fresh.counters));
-    }
-    let branched = off_target_over(case, true, ("", &[]), seed_both);
-    if !states_hold(&branched, &["E2"]) || !branched.broken.is_empty() {
-        outcome.broken.insert(String::from("behaviour"));
-        outcome.counters.insert(
-            String::from("branched"),
-            format!("{:?} broke {:?}", branched.counters, branched.broken),
-        );
+            .insert(String::from("answers"), format!("{empty:?} -> {seeded:?}"));
     }
     outcome
 }
@@ -3839,6 +3827,9 @@ fn seed_store(dir: &Path) {
             std::fs::remove_file(&building).unwrap_or_default();
             seed_into(&building);
             std::fs::rename(&building, &path).expect("publish the template");
+            // THE BUILDER'S LENGTH SIDECAR GOES WITH IT: left behind, one
+            // stayed per build.
+            std::fs::remove_file(building.with_extension("redb.len")).unwrap_or_default();
             // ONE TEMPLATE KEPT: a store edit names a new one, and the old
             // file, 130 MB, would otherwise stay on disk for good.
             for stale in std::fs::read_dir(&root).into_iter().flatten().flatten() {
@@ -3879,23 +3870,25 @@ fn seed_into(path: &Path) {
         branch: branch.to_owned(),
         minter: NO_ORIGIN.to_owned(),
     };
-    for table in [STEP, STEP_AT_COMMIT] {
-        let mut chunk = Vec::new();
-        for branch in 0..SEED_BRANCHES {
-            let name = format!("seed/{branch}");
-            for index in 0..per {
-                let mut key = [0_u8; 16];
-                key[..8].copy_from_slice(&(branch as u64).to_be_bytes());
-                key[8..].copy_from_slice(&(index as u64).to_be_bytes());
-                chunk.extend(encode_row(&row(
-                    key.to_vec(),
-                    b"seeded".to_vec(),
-                    "seed",
-                    "seed",
-                    &name,
-                )));
-            }
+    // ONE CHUNK FOR BOTH TABLES: they hold the same rows, so building it twice
+    // was a second 2 s of the template's cost.
+    let mut chunk = Vec::new();
+    for branch in 0..SEED_BRANCHES {
+        let name = format!("seed/{branch}");
+        for index in 0..per {
+            let mut key = [0_u8; 16];
+            key[..8].copy_from_slice(&(branch as u64).to_be_bytes());
+            key[8..].copy_from_slice(&(index as u64).to_be_bytes());
+            chunk.extend(encode_row(&row(
+                key.to_vec(),
+                b"seeded".to_vec(),
+                "seed",
+                "seed",
+                &name,
+            )));
         }
+    }
+    for table in [STEP, STEP_AT_COMMIT] {
         units.import(table, &chunk).expect("seed the store");
     }
     let mut groups = Vec::new();
@@ -4767,26 +4760,6 @@ fn case_f7(_: &Case) -> Outcome {
 
 /// The published entries F4's store host holds that no pull has imported.
 const SEED_REMOTE: usize = 10_000;
-
-/// F4's two seeds at once: the container's own store ([`seed_store`]) and
-/// the host's ([`seed_remote`]).
-fn seed_both(dir: &Path, state_git: &Path) {
-    seed_store(dir);
-    // THE SEEDED STORE HOLDS WHAT IT WAS SEEDED WITH, AND NOTHING THIS CLONE
-    // PULLED: the template replaces the store a pull filled, so the clone's
-    // pulled markers would claim rows it no longer holds, and every lap
-    // after would skip the slots carrying them. A clone that never pulled
-    // into this store has none.
-    for reference in common::git_in(
-        dir,
-        &["for-each-ref", "--format=%(refname)", "refs/batten/pulled/"],
-    )
-    .lines()
-    {
-        common::git_in(dir, &["update-ref", "-d", reference]);
-    }
-    seed_remote(state_git);
-}
 
 /// [`SEED_REMOTE`] receipts published on the host's state repository and
 /// never pulled: one commit on slot `0f`, laid out as `publish` lays rows

@@ -1731,6 +1731,69 @@ pub(crate) fn pulled_into_clones(
         .collect()
 }
 
+/// What a lap asks of its store and of the host's, read off one container
+/// pair (conformance F4): whether the fixture's keys answer, how many rows
+/// wait to publish, how many pushes the publish took, and whether a second
+/// container's pull brings the fixture's rows.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StoreAnswers {
+    pub(crate) hit: bool,
+    pub(crate) unexported: usize,
+    pub(crate) pushes: usize,
+    pub(crate) pulled: bool,
+}
+
+/// [`StoreAnswers`] in process (conformance F4): a writer clone puts the
+/// fixture's two rows into its store, publishes them, and a second clone
+/// pulls. `seed_local` fills a clone's own store first (given the clone);
+/// `seed_remote` the host's (given the bare repository). The store's size is
+/// the case's variable, so with both seeds no-ops this is the baseline the
+/// seeded answers must equal.
+pub(crate) fn store_answers(
+    case: &str,
+    seed_local: &dyn Fn(&Path),
+    seed_remote: &dyn Fn(&Path),
+) -> StoreAnswers {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let bare = state_repo(case);
+    seed_remote(&bare);
+    let pushes = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&pushes);
+    stand_up(bare, move |call| {
+        if call.url.ends_with("/git-receive-pack") {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let one = first_clone(case);
+    let two = second_clone(case, &one);
+    let open = |dir: &Path| {
+        seed_local(dir);
+        let path = batten::record::units_path(dir).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        batten_facts::unit_store::open(&path).unwrap()
+    };
+    let step = batten_facts::unit_store::STEP;
+    let writer = open(&one);
+    writer.put(step, b"fixture-a", b"value-a", "c1").unwrap();
+    writer.put(step, b"fixture-b", b"value-b", "c1").unwrap();
+    let hit = [&b"fixture-a"[..], b"fixture-b"]
+        .iter()
+        .all(|key| writer.get(step, key).unwrap().is_some());
+    let unexported = writer.unexported(step).unwrap().len();
+    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    let reader = open(&two);
+    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("pull");
+    let pulled = [&b"fixture-a"[..], b"fixture-b"]
+        .iter()
+        .all(|key| reader.get(step, key).unwrap().is_some());
+    StoreAnswers {
+        hit,
+        unexported,
+        pushes: pushes.load(Ordering::SeqCst),
+        pulled,
+    }
+}
+
 /// A ROW THE STORE REFUSES IS DROPPED AND COUNTED, AND THE REST PUBLISH
 /// (conformance X13), in process: the batch is refused, split, and the refused
 /// row alone is marked exported, while the other reaches the store.
