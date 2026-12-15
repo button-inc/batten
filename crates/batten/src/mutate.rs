@@ -2816,7 +2816,7 @@ impl Deadline {
         let thread = std::thread::spawn(move || {
             // Where no runtime can be built, the clock's sliced blocking face
             // serves the bound, and the join waits out at most one slice.
-            let lapsed = if let Ok(runtime) = crate::fsio::runtime() {
+            let lapsed = if let Ok(runtime) = crate::fsio::stream::runtime() {
                 runtime.block_on(lapsed(bound, &held))
             } else {
                 lapsed_blocking(bound, &held.flag)

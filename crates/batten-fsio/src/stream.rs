@@ -68,6 +68,30 @@ impl std::fmt::Debug for Stream {
     }
 }
 
+/// The one blocking pool every completion runtime in this process shares
+/// (15 Dec): built per runtime, each read's runtime started a worker whose
+/// 24 MB stack was mapped and unmapped again, ten in one journaled case.
+static POOL: std::sync::OnceLock<compio::driver::AsyncifyPool> = std::sync::OnceLock::new();
+
+/// A completion runtime sized for the sequential reads this crate makes: a
+/// small ring and the process's shared pool, never a 1,024-entry ring and a
+/// pool of its own per call.
+///
+/// # Errors
+///
+/// No runtime can be built here; the caller reads blocking.
+pub fn runtime() -> io::Result<compio::runtime::Runtime> {
+    let mut proactor = compio::driver::ProactorBuilder::new();
+    proactor.capacity(16);
+    let pool = POOL
+        .get_or_init(|| proactor.create_or_get_thread_pool())
+        .clone();
+    proactor.reuse_thread_pool(pool);
+    compio::runtime::RuntimeBuilder::new()
+        .with_proactor(proactor)
+        .build()
+}
+
 /// Open `path` for a streamed read.
 ///
 /// # Errors
@@ -75,7 +99,7 @@ impl std::fmt::Debug for Stream {
 /// The file cannot be opened.
 pub fn open(path: impl AsRef<Path>) -> io::Result<Stream> {
     let path = path.as_ref();
-    let source = match crate::runtime() {
+    let source = match runtime() {
         Ok(runtime) => {
             let file = runtime.block_on(compio::fs::File::open(path))?;
             Source::Completion { runtime, file }
