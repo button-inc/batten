@@ -1935,6 +1935,28 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
     }
 }
 
+/// Publish `dir`'s unexported rows to a store that applies the push and never
+/// answers it (conformance X5 at K11, in process): the store holds the rows,
+/// and the clone, having no reply, marks none exported.
+pub(crate) fn published_unanswered(case: &str, dir: &Path) {
+    let bare = state_repo(case);
+    let served = bare.clone();
+    batten::fetch::stand_in(Box::new(move |calls| {
+        let answered: Vec<batten::fetch::Response> =
+            calls.iter().map(|call| serve(&served, call)).collect();
+        if calls
+            .iter()
+            .any(|call| call.url.ends_with("/git-receive-pack"))
+        {
+            anyhow::bail!("the store applied the push and its reply never came");
+        }
+        Ok(answered)
+    }));
+    let path = batten::record::units_path(dir).unwrap();
+    let units = batten_facts::unit_store::open(&path).unwrap();
+    let _ = receipts::publish_rows(REMOTE, &dir.join(".git"), &units, 1);
+}
+
 /// Every row path the state repository's refs hold, as `<ref> <path>`.
 fn rows_of(bare: &Path) -> std::collections::BTreeSet<String> {
     git_in(bare, &["for-each-ref", "--format=%(refname)"])

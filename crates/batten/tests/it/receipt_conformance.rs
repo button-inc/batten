@@ -2512,62 +2512,31 @@ fn case_x5(_: &Case) -> Outcome {
     unreachable!("case_x5 holds a unix process boundary")
 }
 
-/// X5 at K11: the lap's push lands at the store and its reply never comes,
-/// so the receipt is pushed and the step has not exited; the lap is killed
-/// there. The next lap then runs nothing (A1), and so does the one after.
+/// X5 at K11: the step's push lands at the store and its reply never comes,
+/// so the receipt is pushed and nothing was marked exported. The next run then
+/// runs nothing (A1), and so does the one after.
+///
+/// IN PROCESS (CLOUD-2904, the testing trophy): the point is state, the store
+/// holding the push and the clone holding no reply, so it is reached by library
+/// calls, never by spawning a lap and killing it there.
 #[cfg(unix)]
 fn k11_resumes_as_uninterrupted(name: &str) -> String {
-    use crate::common::state_host::{Fault, https_host};
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    let wired = |label: &str| {
-        let name = format!("{name}-{label}");
-        let origin = state_repo(&format!("{name}-origin"));
-        let state_git = state_repo(&name);
-        let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
-        let one = wired_clone(&name, &host);
-        let ledger = one.with_file_name("ledger-k11");
-        units_into(&one, &ledger);
-        let state = common::scratch(&format!("{name}-state")).join("state");
-        (host, one, ledger, state)
-    };
-    let mark = format!("{name}-{}", std::process::id());
-    // THE LAST PUSH IS K11: the first is the record written owed at the
-    // step's start, before any unit runs, and the second carries the receipt
-    // (measured 15 Dec: an uninterrupted lap of the fixture pushes exactly
-    // these two). A control lap counting them each run cost a quarter of the
-    // case. A lap that pushes fewer never meets the wait and the case is
-    // killed at its bound; one that pushes more is held at a push before its
-    // receipt's, and the resume below reads that as a unit run again.
-    let pushes = 2;
-    let (host, one, ledger, state) = wired("held");
-    for _ in 1..pushes {
-        host.fault_on("git-receive-pack", Fault::Answer);
-    }
-    host.fault_on("git-receive-pack", Fault::ApplyNeverAnswer);
-    let mut child = lap_wired_command(&one, &mark, (&host, &state), &["land", "verify"], &[])
-        .spawn()
-        .expect("start the lap");
-    host.await_applied("git-receive-pack", pushes);
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
+    let (dir, ledger) = fixture(name);
+    let step = |dir: &Path| common::run_in(dir, &["step", "run", "f-a"]);
+    let first = step(&dir);
+    crate::receipt_publish::published_unanswered(name, &dir);
     let from = ran(&ledger, 0).len();
-    let next = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
+    let next = step(&dir);
     let next_ran = ran(&ledger, from).len();
     let from = ran(&ledger, 0).len();
-    let after = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
+    let after = step(&dir);
     let after_ran = ran(&ledger, from).len();
-    if next.status.success() && after.status.success() && next_ran == 0 && after_ran == 0 {
+    if first.code == 0 && next.code == 0 && after.code == 0 && next_ran == 0 && after_ran == 0 {
         String::from("ok")
     } else {
         format!(
-            "next {:?} ran {next_ran}, after {:?} ran {after_ran}: {}",
-            next.status.code(),
-            after.status.code(),
-            stderr(&next)
-                .lines()
-                .filter(|line| line.contains("deny") || line.contains("error"))
-                .collect::<Vec<_>>()
-                .join(" | ")
+            "first {} next {} ran {next_ran}, after {} ran {after_ran}: {}",
+            first.code, next.code, after.code, next.err
         )
     }
 }
