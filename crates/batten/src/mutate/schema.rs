@@ -90,6 +90,21 @@ impl Sources {
     }
 }
 
+/// Feed `path`'s bytes into `hasher` as a stream, never held whole
+/// (CLOUD-3134). False when the file cannot be opened or read: the caller
+/// decides what an absent file means to its key.
+fn stream_into(hasher: &mut blake3::Hasher, path: &std::path::Path) -> bool {
+    crate::fsio::stream::open(path)
+        .and_then(|file| crate::stream::pump(file, &mut [hasher]))
+        .is_ok()
+}
+
+/// The streamed digest of `path`, or `None` when it cannot be read.
+fn file_digest(path: &std::path::Path) -> Option<blake3::Hash> {
+    let mut hasher = blake3::Hasher::new();
+    stream_into(&mut hasher, path).then(|| hasher.finalize())
+}
+
 impl std::ops::Deref for Sources {
     type Target = std::path::Path;
     fn deref(&self) -> &std::path::Path {
@@ -4154,12 +4169,12 @@ pub fn write_schema(
                 .filter(|file| file.starts_with(dir.as_str())),
         );
         for file in files {
-            if let Ok(bytes) = crate::fsio::read(root.join(&file)) {
+            if let Some(digest) = file_digest(&root.join(&file)) {
                 schema
                     .items
                     .entry(String::new())
                     .or_default()
-                    .insert(format!("build:{file}:{}", blake3::hash(&bytes).to_hex()));
+                    .insert(format!("build:{file}:{}", digest.to_hex()));
             }
         }
     }
@@ -4921,8 +4936,8 @@ impl Reuse {
 
 /// The binary ids a nextest `binaries-only` document lists: the keys of its
 /// `rust-binaries`. `None` when it is not such a document.
-fn reuse_ids(document: &str) -> Option<BTreeSet<String>> {
-    let parsed: serde_json::Value = serde_json::from_str(document).ok()?;
+fn reuse_ids(document: impl std::io::Read) -> Option<BTreeSet<String>> {
+    let parsed: serde_json::Value = serde_json::from_reader(document).ok()?;
     Some(
         parsed
             .get("rust-binaries")?
@@ -4962,8 +4977,10 @@ const PACKED_BUILT: &str = "built.json";
 /// a reused run needs from it, relative to it: each test binary, and each
 /// binary a case launches through `CARGO_BIN_EXE_*`. `None` when the document
 /// cannot be read or names a binary outside that target.
-fn packed_paths(document: &str) -> Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> {
-    let parsed: serde_json::Value = serde_json::from_str(document).ok()?;
+fn packed_paths(
+    document: impl std::io::Read,
+) -> Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> {
+    let parsed: serde_json::Value = serde_json::from_reader(document).ok()?;
     let meta = parsed.get("rust-build-meta")?;
     let target = std::path::PathBuf::from(meta.get("target-directory")?.as_str()?);
     let mut files = BTreeSet::new();
@@ -5006,7 +5023,7 @@ fn pack(
     document: &str,
     (tree, known, built): (&str, &Known, &std::collections::BTreeMap<String, String>),
 ) -> Option<()> {
-    let (target, files) = packed_paths(document)?;
+    let (target, files) = packed_paths(document.as_bytes())?;
     let dir = state.join("reuse");
     let into = dir.join(PACKED);
     let _ = std::fs::remove_dir_all(&into);
@@ -5042,8 +5059,9 @@ fn restore(state: &std::path::Path, tree: &str) -> Option<Reuse> {
         return None;
     }
     let binaries = dir.join("binaries.json");
-    let document = crate::fsio::read_to_string(&binaries).ok()?;
-    let (target, files) = packed_paths(&document)?;
+    let ids = reuse_ids(crate::fsio::stream::open(&binaries).ok()?)?;
+    let document = crate::fsio::stream::open(&binaries).ok()?;
+    let (target, files) = packed_paths(document)?;
     for file in &files {
         let to = target.join(file);
         std::fs::create_dir_all(to.parent()?).ok()?;
@@ -5058,7 +5076,7 @@ fn restore(state: &std::path::Path, tree: &str) -> Option<Reuse> {
     Some(Reuse {
         binaries,
         metadata,
-        ids: reuse_ids(&document)?,
+        ids,
     })
 }
 
@@ -5367,7 +5385,7 @@ fn record_reuse_with(
     list.extend(cargo_dirs(target));
     let binaries = dir.join("binaries.json");
     let listed = document(&list, &binaries)?;
-    let ids = reuse_ids(&listed)?;
+    let ids = reuse_ids(listed.as_bytes())?;
     let metadata = dir.join("cargo-metadata.json");
     document(
         &["metadata", "--format-version", "1", "--no-deps"].map(String::from),
@@ -7575,45 +7593,57 @@ fn unopened(
     index: &Index<'_>,
     candidates: &[(std::path::PathBuf, Case, Carried, bool)],
 ) -> BTreeSet<Case> {
-    let (Ok(names), Ok(table)) = (
-        crate::fsio::read_to_string(base.join(NAMES)),
-        crate::fsio::read_to_string(base.join(TABLE)),
+    // BOTH FILES FOLDED AS THEY STREAM (CLOUD-3134): the names first, then
+    // the table keeping only the names a candidate asks after.
+    type ByDigest = std::collections::BTreeMap<(Case, String), BTreeSet<String>>;
+    let Ok(by_digest) = crate::fsio::stream::fold_lines(
+        base.join(NAMES),
+        ByDigest::new(),
+        |mut by_digest, line| {
+            let mut parts = line.split('\t');
+            if let (Some(name), Some(case), Some(binary), Some(digest), None) = (
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+                parts.next(),
+            ) {
+                by_digest
+                    .entry(((case.to_owned(), binary.to_owned()), digest.to_owned()))
+                    .or_default()
+                    .insert(name.to_owned());
+            }
+            std::ops::ControlFlow::Continue(by_digest)
+        },
     ) else {
         return BTreeSet::new();
     };
-    let mut by_digest: std::collections::BTreeMap<(Case, &str), BTreeSet<&str>> =
-        std::collections::BTreeMap::new();
-    for line in names.lines() {
-        let mut parts = line.split('\t');
-        if let (Some(name), Some(case), Some(binary), Some(digest), None) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) {
-            by_digest
-                .entry(((case.to_owned(), binary.to_owned()), digest))
-                .or_default()
-                .insert(name);
-        }
-    }
-    let sealed: std::collections::BTreeMap<&str, &str> = table
-        .lines()
-        .filter_map(|line| line.split_once('\t'))
-        .collect();
-    let held: Vec<(&Case, &BTreeSet<&str>)> = candidates
+    let held: Vec<(&Case, &BTreeSet<String>)> = candidates
         .iter()
         .filter_map(|(_, case, record, _)| {
             by_digest
-                .get(&(case.clone(), record.digest.as_str()))
+                .get(&(case.clone(), record.digest.clone()))
                 .map(|names| (case, names))
         })
         .collect();
     let wanted: BTreeSet<String> = held
         .iter()
-        .flat_map(|(_, names)| names.iter().map(|name| (*name).to_owned()))
+        .flat_map(|(_, names)| names.iter().cloned())
         .collect();
+    let Ok(sealed) = crate::fsio::stream::fold_lines(
+        base.join(TABLE),
+        std::collections::BTreeMap::<String, String>::new(),
+        |mut sealed, line| {
+            if let Some((name, value)) = line.split_once('\t')
+                && wanted.contains(name)
+            {
+                sealed.insert(name.to_owned(), value.to_owned());
+            }
+            std::ops::ControlFlow::Continue(sealed)
+        },
+    ) else {
+        return BTreeSet::new();
+    };
     let now = (index.values)(&wanted);
     held.into_iter()
         .filter(|(_, names)| {
@@ -7621,7 +7651,7 @@ fn unopened(
             names.iter().all(|name| {
                 sealed
                     .get(name)
-                    .is_some_and(|was| now.get(*name).is_some_and(|is| is == was))
+                    .is_some_and(|was| now.get(name).is_some_and(|is| is == was))
             })
         })
         .map(|(case, _)| case.clone())
@@ -11179,9 +11209,9 @@ fn key_callers(
     test_crate: Option<&TestCrate>,
 ) {
     for file in case_sources(package_dirs, name, binary) {
-        if let Ok(bytes) = crate::fsio::read(root.join(&file)) {
+        if let Ok(stream) = crate::fsio::stream::open(root.join(&file)) {
             hasher.update(format!("\x14{file}\x1f").as_bytes());
-            hasher.update(&bytes);
+            drop(crate::stream::pump(stream, &mut [&mut *hasher]));
         }
     }
     if let Some(test_crate) = test_crate {
@@ -13024,7 +13054,7 @@ fn unprobe_key(root: &std::path::Path, file: &str) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(file.as_bytes());
     hasher.update(b"\x1f");
-    hasher.update(&crate::fsio::read(root.join(file)).unwrap_or_default());
+    stream_into(&mut hasher, &root.join(file));
     format!("unprobe-{}", hasher.finalize().to_hex())
 }
 
@@ -13460,8 +13490,14 @@ fn handback_verdict(
     unobserved: bool,
 ) -> &'static str {
     let listed = |file: &str| {
-        crate::fsio::read_to_string(output.join("mutants.out").join(file))
-            .is_ok_and(|text| text.lines().any(|line| line.trim() == name))
+        crate::fsio::stream::fold_lines(output.join("mutants.out").join(file), false, |_, line| {
+            if line.trim() == name {
+                std::ops::ControlFlow::Break(true)
+            } else {
+                std::ops::ControlFlow::Continue(false)
+            }
+        })
+        .unwrap_or(false)
     };
     if listed("unviable.txt") {
         "unviable"
@@ -13682,14 +13718,16 @@ fn say_siblings(
 ) -> std::io::Result<()> {
     let siblings: BTreeSet<String> = ["caught", "missed", "timeout", "unviable"]
         .iter()
-        .filter_map(|outcome| {
-            crate::fsio::read_to_string(output.join("mutants.out").join(format!("{outcome}.txt")))
-                .ok()
-        })
-        .flat_map(|text| {
-            text.lines()
-                .map(|line| line.trim().to_owned())
-                .collect::<Vec<_>>()
+        .flat_map(|outcome| {
+            crate::fsio::stream::fold_lines(
+                output.join("mutants.out").join(format!("{outcome}.txt")),
+                Vec::new(),
+                |mut names, line| {
+                    names.push(line.trim().to_owned());
+                    std::ops::ControlFlow::Continue(names)
+                },
+            )
+            .unwrap_or_default()
         })
         .filter(|name| !name.is_empty() && name != target)
         .collect();
@@ -14626,7 +14664,7 @@ fn built_outputs(
                 let name = file.strip_prefix(&out).unwrap_or(&file);
                 hasher.update(name.as_os_str().as_encoded_bytes());
                 hasher.update(&[0]);
-                hasher.update(&std::fs::read(&file).unwrap_or_default());
+                stream_into(&mut hasher, &file);
                 hasher.update(&[0]);
             }
         }
@@ -15221,9 +15259,7 @@ fn case_own_text(
     for file in case_sources(dirs, &case.0, &case.1) {
         hasher.update(file.as_bytes());
         hasher.update(b"\x1f");
-        if let Ok(bytes) = crate::fsio::read(root.join(&file)) {
-            hasher.update(&bytes);
-        }
+        stream_into(&mut hasher, &root.join(&file));
         hasher.update(b"\x1e");
     }
     hasher.finalize().to_hex().to_string()
@@ -29299,14 +29335,18 @@ pub fn repo() -> u8 {{ scratch() }}
     fn the_recorded_binaries_are_the_documents_rust_binaries() {
         let document = r#"{"rust-build-meta":{},"rust-binaries":{"batten":{"binary-id":"batten"},"batten::cli":{"binary-id":"batten::cli"}}}"#;
         assert_eq!(
-            reuse_ids(document),
+            reuse_ids(document.as_bytes()),
             Some(BTreeSet::from([
                 String::from("batten"),
                 String::from("batten::cli")
             ]))
         );
-        assert_eq!(reuse_ids("not json"), None);
-        assert_eq!(reuse_ids("{}"), None, "no `rust-binaries` is no record");
+        assert_eq!(reuse_ids("not json".as_bytes()), None);
+        assert_eq!(
+            reuse_ids("{}".as_bytes()),
+            None,
+            "no `rust-binaries` is no record"
+        );
     }
 
     /// The originals are shown to the judging only where every run of it
@@ -29747,7 +29787,7 @@ pub fn repo() -> u8 {{ scratch() }}
     #[test]
     fn the_packed_binaries_are_the_tests_and_what_they_launch() {
         let document = r#"{"rust-build-meta":{"target-directory":"/t","non-test-binaries":{"batten":[{"name":"batten","kind":"bin","path":"debug/batten"}]}},"rust-binaries":{"batten":{"binary-path":"/t/debug/deps/batten-1"},"batten::it":{"binary-path":"/t/debug/deps/it-2"}}}"#;
-        let (target, files) = packed_paths(document).unwrap();
+        let (target, files) = packed_paths(document.as_bytes()).unwrap();
         assert_eq!(target, std::path::PathBuf::from("/t"));
         assert_eq!(
             files,
@@ -29755,8 +29795,8 @@ pub fn repo() -> u8 {{ scratch() }}
                 .map(std::path::PathBuf::from)
         );
         let outside = r#"{"rust-build-meta":{"target-directory":"/t"},"rust-binaries":{"x":{"binary-path":"/elsewhere/x-1"}}}"#;
-        assert_eq!(packed_paths(outside), None);
-        assert_eq!(packed_paths("not json"), None);
+        assert_eq!(packed_paths(outside.as_bytes()), None);
+        assert_eq!(packed_paths("not json".as_bytes()), None);
     }
 
     /// A packed build is put back and reused only over the rendered tree it
