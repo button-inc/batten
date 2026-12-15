@@ -1389,24 +1389,26 @@ struct Opens(
     BTreeMap<WalkKey, (gix::discover::repository::Path, gix::sec::Trust)>,
 );
 
-thread_local! {
-    /// How many repositories this thread has opened (CLOUD-2904): every
-    /// `gix` open in this module passes [`counted`].
-    static OPENED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
+/// How many repositories this process has opened (CLOUD-2904): every `gix`
+/// open in this module passes [`counted`]. A test build's count alone: a
+/// production build counts nothing, and no value is ambient to a thread
+/// (CLOUD-3135). nextest runs one case to a process, so the count is the case's.
+#[cfg(any(test, feature = "seam"))]
+static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Count one repository open on this thread, and hand its result back.
 fn counted<T>(opened: T) -> T {
-    let _ = OPENED.try_with(|count| count.set(count.get() + 1));
+    #[cfg(any(test, feature = "seam"))]
+    OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     opened
 }
 
-/// How many repositories this thread has opened through this module
-/// (CLOUD-2904): the seam a case counts duplicated opens at.
+/// How many repositories this process has opened through this module
+/// (CLOUD-2904): the count a case reads duplicated opens from.
 #[cfg(any(test, feature = "seam"))]
 #[must_use]
-pub fn opens_on_this_thread() -> u64 {
-    OPENED.try_with(std::cell::Cell::get).unwrap_or(0)
+pub fn opens_in_this_process() -> u64 {
+    OPENED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// An upward walk's whole input: the canonical start and the canonical
@@ -8733,11 +8735,10 @@ fn index_stat(absolute: &Path, _metadata: &std::fs::Metadata) -> Option<gix::ind
     gix::index::entry::Stat::from_fs(&on_disk).ok()
 }
 
+/// How many worktree files [`entry_diverges`] hashed in this process: a test
+/// build's count alone, never a value ambient to a thread (CLOUD-3135).
 #[cfg(test)]
-thread_local! {
-    /// How many worktree files [`entry_diverges`] hashed on this thread.
-    static HASHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+static HASHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The index entries a declaration can select, by sorted range (CLOUD-2904):
 /// each spec's literal leading directory bounds the paths it can match, so
@@ -8881,7 +8882,7 @@ fn entry_diverges(
         return true;
     };
     #[cfg(test)]
-    HASHED.with(|count| count.set(count.get() + 1));
+    HASHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let Ok(hashed) = gix::objs::compute_hash(hash, gix::object::Kind::Blob, &content) else {
         return true;
     };
@@ -10449,11 +10450,14 @@ mod tests {
             .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(10))
             .unwrap();
         let read = |dir: &Path| {
-            let before = HASHED.with(std::cell::Cell::get);
+            let before = HASHED.load(std::sync::atomic::Ordering::Relaxed);
             let diverged = index_facts(dir, &["*".to_owned()]).unwrap()["*"]
                 .diverged
                 .clone();
-            (HASHED.with(std::cell::Cell::get) - before, diverged)
+            (
+                HASHED.load(std::sync::atomic::Ordering::Relaxed) - before,
+                diverged,
+            )
         };
         let first = read(&dir);
         let second = read(&dir);
