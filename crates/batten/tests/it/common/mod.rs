@@ -6387,6 +6387,7 @@ pub(crate) fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: &str) -> Ran {
 }
 
 /// Every process below `pid`, read from `/proc`, deepest last.
+#[cfg(unix)]
 pub(crate) fn descendants(pid: i32) -> Vec<i32> {
     let parent_of = |of: i32| -> Option<i32> {
         let stat = std::fs::read_to_string(format!("/proc/{of}/stat")).ok()?;

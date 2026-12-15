@@ -1272,6 +1272,8 @@ fn sweep_killed_when(
             // group is no less killed by a restart.
             #[cfg(unix)]
             let _ = common::kill_tree(pid);
+            #[cfg(not(unix))]
+            let _ = pid;
             killed = true;
         }
     }

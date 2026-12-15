@@ -1649,6 +1649,13 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
 /// rule declines any push carrying one row's value is published two rows,
 /// one refused. Answers `(dropped, unpushed, accepted_on_store,
 /// refused_on_store)`, read off the writer and a reader that pulls after.
+/// [`store_refuses_a_row`] off its platform: its refusal is a unix hook script,
+/// so no case reaches this; it keeps every caller compiling.
+#[cfg(not(unix))]
+pub(crate) fn store_refuses_a_row(_: &str) -> (usize, usize, bool, bool) {
+    unreachable!("store_refuses_a_row refuses through a unix hook script")
+}
+
 #[cfg(unix)]
 pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1800,9 +1807,13 @@ pub(crate) fn store_answers(
 ///
 /// Fails by: a refused batch dropping every row with it, a refused row left
 /// unexported (held for every later batch), or the accepted row never pushed.
-#[cfg(unix)]
 #[test]
 fn a_row_the_store_refuses_is_dropped_and_the_rest_publish() {
+    // The store's refusal is a unix hook script; off unix the case has nothing
+    // to refuse with, and its call still compiles (`cfg!`, CLOUD-1148).
+    if !cfg!(unix) {
+        return;
+    }
     let (dropped, unpushed, accepted, refused) = store_refuses_a_row("store-refuses-a-row");
     assert_eq!(
         unpushed, 0,

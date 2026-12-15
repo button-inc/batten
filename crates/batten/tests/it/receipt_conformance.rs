@@ -10209,7 +10209,8 @@ fn base_facts(clone: &Path, lapped: &str) -> BaseFacts {
 /// [`UNITS`]' files at one commit, `main` there, the lapped tip H.
 fn partial_source(dir: &Path) {
     std::fs::create_dir_all(dir).expect("the source");
-    common::git_in(dir, &["init", "-q", "-b", "main"]);
+    common::init_repo(dir);
+    common::git_in(dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
     for unit in &UNITS {
         common::write(dir, unit.file, &format!("{}\n", unit.file));
     }
