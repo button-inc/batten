@@ -2403,6 +2403,35 @@ impl FileScope {
     }
 }
 
+/// [`FileScope::module_at`] for `node`, built from its parent's memoized path
+/// and its own segment, so each node of one walk is labelled once (15 Dec).
+/// Asked afresh per token parent, every block holding items re-ranked itself
+/// over its whole outer item ([`block_label`]): 70% of rendering one large
+/// file, and the `tree-gates` sweep shard over it ran 8 s of its 10 s.
+fn module_memo(node: &SyntaxNode, place: &FileScope, modules: &mut Modules) -> String {
+    if let Some(known) = modules.get(node) {
+        return known.clone();
+    }
+    let base = node.parent().map_or_else(
+        || place.module_at(None),
+        |parent| module_memo(&parent, place, modules),
+    );
+    let own = if node.kind() == SyntaxKind::ITEM_LIST {
+        node.parent()
+            .and_then(ast::Module::cast)
+            .and_then(|module| Some(ast::HasName::name(&module)?.text().to_string()))
+    } else {
+        holds_items(node).then(|| block_label(node))
+    };
+    let path = match own {
+        Some(segment) if base.is_empty() => segment,
+        Some(segment) => format!("{base}::{segment}"),
+        None => base,
+    };
+    modules.insert(node.clone(), path.clone());
+    path
+}
+
 /// Whether `node` is a block holding an item or a `use`: a scope of its own.
 fn holds_items(node: &SyntaxNode) -> bool {
     node.kind() == SyntaxKind::STMT_LIST
@@ -3032,12 +3061,7 @@ fn token_mentions(
             .any(|node| matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF));
     let module = token.parent().map_or_else(
         || place.module_at(None),
-        |parent| {
-            modules
-                .entry(parent)
-                .or_insert_with_key(|parent| place.module_at(Some(parent)))
-                .clone()
-        },
+        |parent| module_memo(&parent, place, modules),
     );
     let scope = (!unscoped).then(|| {
         // A METHOD CALL REACHES ITS MODULE'S `use`S, AND EVERY MENTION ITS
