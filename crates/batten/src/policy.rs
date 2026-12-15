@@ -2557,10 +2557,30 @@ fn answer(bundle: &Bundle, input: &str, rules: &[&str]) -> Option<Answer> {
     record_execution(bundle);
     match &bundle.evaluator {
         Evaluator::Interpreted { engine, .. } => {
+            // ONLY THE RULES ASKED FOR (CLOUD-3143), each at its own entry
+            // point, as the bytecode answers. Querying `data.batten` evaluated
+            // every rule of every package, the module's own `test_*` cases
+            // included, each re-running the module over its fixture: 215-253 ms
+            // a call against bytecode's 0.15-0.7 ms over the same 369-byte
+            // input (`ci-parity`, 76 tests, measured 15 Dec). A rule its package
+            // does not define is an empty query, so it is absent, as before; a
+            // fault is still an error, so still could-not-look.
             let mut engine = engine.clone();
             engine.set_input_json(input).ok()?;
-            let results = engine.eval_query(PACKAGE_QUERY.to_owned(), false).ok()?;
-            Some(Answer::of(&results))
+            let mut members = BTreeMap::new();
+            for package in &bundle.packages {
+                for rule in rules {
+                    let results = engine.eval_query(entry_point(package, rule), false).ok()?;
+                    if let Some(value) = results
+                        .result
+                        .first()
+                        .and_then(|result| result.expressions.first())
+                    {
+                        members.insert((package.clone(), (*rule).to_owned()), value.value.clone());
+                    }
+                }
+            }
+            Some(Answer::Members(members))
         }
         Evaluator::Compiled(compiled, _) => {
             if !Answers::open() {
