@@ -1865,6 +1865,76 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
     change
 }
 
+/// What a fresh container's lap asks of the store once it has pulled
+/// (conformance F6): the units it does not hold, and the bytes its own pull
+/// and its one publish read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FreshLap {
+    /// Units the pulled store does not hold: the ones the lap must run.
+    pub(crate) keys: usize,
+    /// Response bytes the lap's pull and publish read, the first pull not counted.
+    pub(crate) bytes_read: usize,
+}
+
+/// [`FreshLap`] in process (conformance F6): a store holding `units - 1`
+/// units' published passes, the last unit left open as a killed lap leaves
+/// it; a fresh clone pulls (not counted), then laps: pulls again, and
+/// publishes the open unit's pass.
+///
+/// IN PROCESS (CLOUD-2904, the testing trophy), as F4's [`store_answers`]:
+/// no fixture crate is built or killed to leave one unit open.
+pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
+    use std::sync::{Arc, Mutex};
+    let bare = state_repo(case);
+    let read: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
+    let counted = Arc::clone(&read);
+    let served = bare.clone();
+    batten::fetch::stand_in(Box::new(move |calls| {
+        Ok(calls
+            .iter()
+            .map(|call| {
+                let response = serve(&served, call);
+                if let Ok(mut open) = counted.lock()
+                    && let Some(bytes) = open.as_mut()
+                {
+                    *bytes += response.body.len();
+                }
+                response
+            })
+            .collect())
+    }));
+    let open = |dir: &Path| {
+        let path = batten::record::units_path(dir).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        batten_facts::unit_store::open(&path).unwrap()
+    };
+    let step = batten_facts::unit_store::STEP;
+    let one = first_clone(case);
+    let writer = open(&one);
+    for unit in 1..units {
+        let key = format!("unit-{unit}");
+        writer.put(step, key.as_bytes(), b"pass", "c1").unwrap();
+    }
+    receipts::publish_rows(REMOTE, &one.join(".git"), &writer, 1).expect("publish the base");
+    let two = second_clone(case, &one);
+    let reader = open(&two);
+    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("the fresh pull");
+    let keys = (0..units)
+        .filter(|unit| {
+            let key = format!("unit-{unit}");
+            reader.get(step, key.as_bytes()).unwrap().is_none()
+        })
+        .count();
+    *read.lock().unwrap() = Some(0);
+    receipts::pull_rows(REMOTE, &two.join(".git"), &reader).expect("the lap's pull");
+    reader.put(step, b"unit-0", b"pass", "c2").unwrap();
+    receipts::publish_rows(REMOTE, &two.join(".git"), &reader, 2).expect("the open unit");
+    FreshLap {
+        keys,
+        bytes_read: read.lock().unwrap().take().unwrap_or_default(),
+    }
+}
+
 /// Every row path the state repository's refs hold, as `<ref> <path>`.
 fn rows_of(bare: &Path) -> std::collections::BTreeSet<String> {
     git_in(bare, &["for-each-ref", "--format=%(refname)"])

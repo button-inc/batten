@@ -3969,7 +3969,6 @@ fn seed_into(path: &Path) {
 
 /// How far F3's store traffic may stand from B2's, in bytes either way: one
 /// push round, independent of the unit count.
-#[cfg(unix)]
 const TRAFFIC_BOUND: u64 = 1024;
 
 /// The units F3's journaled step holds: one test case each.
@@ -4050,148 +4049,6 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
         "batten.toml",
         &format!("{config}{row}{}", mutants_provision()),
     );
-}
-
-/// One wired container over a journaled step of `units`: a green lap, unit
-/// 0's file changed, a measured lap. Its outcome and the store traffic the
-/// measured lap made.
-/// Every blob the state repository's refs hold: `<ref> <path> <size>` per row.
-fn state_rows(state_git: &Path) -> BTreeSet<String> {
-    let refs = common::git_in(state_git, &["for-each-ref", "--format=%(refname)"]);
-    refs.lines()
-        .flat_map(|reference| {
-            common::git_in(state_git, &["ls-tree", "-r", "-l", reference])
-                .lines()
-                .map(|line| {
-                    let (meta, path) = line.split_once('\t').unwrap_or((line, ""));
-                    let size = meta.split_whitespace().nth(3).unwrap_or("-");
-                    format!("{reference} {path} {size}")
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-#[allow(clippy::print_stderr)]
-fn journaled_lap(
-    case: &Case,
-    units: usize,
-    suffix: &str,
-) -> (Outcome, crate::common::state_host::Traffic) {
-    use crate::common::state_host::https_host;
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    let name = own(case, suffix);
-    let state_git = state_repo(&name);
-    let host = https_host(
-        &name,
-        vec![
-            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
-            (STATE_PATH, state_git.clone()),
-        ],
-    );
-    let dir = wired_clone(&name, &host);
-    let ledger = dir.with_file_name(format!("ledger-{}", case.id));
-    journaled_into(&dir, &ledger, units);
-    let state = common::scratch(&format!("{name}-state")).join("state");
-    // ONE SEED, THE HARNESS'S, BETWEEN THE LAPS: a real `land lap` holds the
-    // land singleton, so the seed its end requests defers until it is gone.
-    // These laps are `land verify`, which holds none, and the engine's own
-    // detached seed raced the measured lap (F3 read ran=1 and ran=300 on one
-    // tree). Marked nested, a lap requests no seed of its own.
-    let no_seed = [(batten::mutate::resume::SEED_ENV, "1")];
-    let verify = ["land", "verify"];
-    let first = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
-    if suffix == "-small" {
-        for line in stderr(&first).lines() {
-            eprintln!("FIRST {line}");
-        }
-    }
-    assert!(
-        first.status.success(),
-        "{:?}\n{}{}",
-        first.status.code(),
-        stdout(&first),
-        stderr(&first)
-    );
-    // THE SEED BETWEEN THE LAPS, as the loop has it: a passing journaled run
-    // seeds the reach of the cases it passed once its lap releases the land
-    // lock (`resume::request_seed`), and only a later lap can hold them.
-    let seeded = crate::receipt_conformance_traced::seed_reach(&dir, &case.id, (&host, &state));
-    assert!(
-        seeded.status.success(),
-        "the seed: {}{}",
-        stdout(&seeded),
-        stderr(&seeded)
-    );
-    // THE SEED'S COUNTS ARE NOT THE STAGE'S (#1276, 10 Dec): reported under
-    // the stage it inherited, its mutants read as `ledger test:cargo
-    // receipts=105 reused=103 run=2` in 14 laps that ran 12809 cases.
-    let as_stage = crate::receipt_conformance_traced::seed_counts_as(&dir, "f-u");
-    assert!(
-        as_stage.is_empty(),
-        "the seed reported as f-u: {as_stage:?}"
-    );
-    commit_file(&dir, "units/u/0.txt", "changed\n");
-    let from = ran(&ledger, 0).len();
-    let before = host.traffic();
-    let requests_before = host.requests().len();
-    let pushed_before = state_rows(&state_git);
-    let out = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
-    let after = host.traffic();
-    // EACH ROUND TRIP BY ITS TARGET (CLOUD-3114): a count of rounds that
-    // differs between the two sizes names which service and repository the
-    // extra ones went to, not only how many there were.
-    let requests = host.requests();
-    let traffic = crate::common::state_host::Traffic {
-        rpc: after.rpc - before.rpc,
-        bytes_read: after.bytes_read - before.bytes_read,
-        bytes_written: after.bytes_written - before.bytes_written,
-    };
-    let mut outcome = measure(&out, &ledger, from);
-    outcome.counters.insert(
-        String::from("requests"),
-        requests[requests_before.min(requests.len())..].join(" | "),
-    );
-    // WHAT THE MEASURED LAP PUSHED (F3's bytes_written): each path the state
-    // repository gained or changed, with its size, so a write that grows with
-    // the unit count names itself.
-    let pushed: Vec<String> = state_rows(&state_git)
-        .into_iter()
-        .filter(|row| !pushed_before.contains(row))
-        .collect();
-    outcome
-        .counters
-        .insert(String::from("pushed_rows"), pushed.join(" | "));
-    // WHERE THE SEED'S PASSES WENT (CLOUD-2959): what it keyed, and what the
-    // measured lap's selection held of them.
-    let note = |text: &str, needle: &str| {
-        text.lines()
-            .filter(|line| line.contains(needle))
-            .collect::<Vec<_>>()
-            .join(" | ")
-    };
-    outcome.counters.insert(
-        String::from("seed_keyed"),
-        note(&format!("{}{}", stdout(&seeded), stderr(&seeded)), ""),
-    );
-    // THE STEP'S OWN STDERR IS BEHIND ITS HANDLE: its selection line is read
-    // where the lap's graph line points.
-    let captured: String = stderr(&out)
-        .lines()
-        .filter(|line| line.contains("step graph: ") && line.contains(" f-u "))
-        .filter_map(|line| line.split("stderr:").nth(1))
-        .filter_map(|rest| rest.split([',', ' ']).next())
-        .filter_map(|handle| find_file(&state, &format!("stderr-{handle}")))
-        .map(|file| std::fs::read_to_string(file).unwrap_or_default())
-        .collect();
-    outcome.counters.insert(
-        String::from("selection"),
-        note(
-            &format!("{}{}{captured}", stdout(&out), stderr(&out)),
-            "batten note",
-        ),
-    );
-    (outcome, traffic)
 }
 
 /// G5's workspace written into `dir`: package `a`, package `b` depending on
@@ -4391,15 +4248,6 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
     (ran(&ledger, from), notes)
 }
 
-/// How many case passes the state repository at `state_git` holds.
-#[cfg(unix)]
-fn case_passes(state_git: &Path) -> usize {
-    state_rows(state_git)
-        .iter()
-        .filter(|row| row.contains(" test_case/"))
-        .count()
-}
-
 /// SIGKILL to the process group `pid` leads, as a reclaimed container's lap
 /// dies: no handler runs and nothing is flushed.
 #[cfg(unix)]
@@ -4485,118 +4333,29 @@ fn reach_seeded(
     );
 }
 
-#[cfg(unix)]
 fn case_f6(case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
-    use std::os::unix::process::CommandExt as _;
-    let name = own(case, "");
-    let state_git = state_repo(&name);
-    let host = https_host(
-        &name,
-        vec![
-            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
-            (STATE_PATH, state_git.clone()),
-        ],
-    );
-    let one = wired_clone(&name, &host);
-    let ledger = one.with_file_name(format!("ledger-{}", case.id));
-    journaled_into(&one, &ledger, JOURNALED_UNITS);
-    let states = (
-        common::scratch(&format!("{name}-state-1")).join("state"),
-        common::scratch(&format!("{name}-state-2")).join("state"),
-    );
-    seeded_base(&one, &case.id, (&host, &states.0));
-    // EVERY UNIT'S OWN FILE CHANGES IN ONE COMMIT: each case's reach is the
-    // same sites, so each is keyed by what they read now, and all 300 run.
-    // (An edit to the code every case reaches moves the sites themselves, and
-    // no case can be keyed until its reach is recorded again.)
-    for unit in 0..JOURNALED_UNITS {
-        common::write(
-            &one,
-            &format!("units/u/{unit}.txt"),
-            &format!("{unit} again\n"),
-        );
-    }
-    common::git_in(&one, &["add", "-A"]);
-    common::git_in(&one, &["commit", "-qm", "every unit's file"]);
-    let base_passes = case_passes(&state_git);
-    // SERIAL, SO THE LAST UNIT BY NAME STARTS AFTER EVERY OTHER HAS PASSED:
-    // nextest runs `u0`, `u1`, `u10` … `u99` in that order, and each case's
-    // process waits for its own push before it exits.
-    let last = "99";
-    let fifos = common::scratch(&format!("{name}-fifos"));
-    let (report, go) = (fifos.join("report"), fifos.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
-    let (report_at, go_at) = (report.display().to_string(), go.display().to_string());
-    let record = fifos.join("lap.stderr");
-    let mut command = lap_wired_command(
-        &one,
-        &case.id,
-        (&host, &states.0),
-        &["land", "verify"],
-        &[
-            (batten::mutate::resume::SEED_ENV, "1"),
-            ("NEXTEST_TEST_THREADS", "1"),
-            ("CONFORMANCE_HOLD_UNIT", last),
-            ("CONFORMANCE_REPORT", &report_at),
-            ("CONFORMANCE_GO", &go_at),
-        ],
-    );
-    command
-        .process_group(0)
-        .stderr(std::fs::File::create(&record).expect("create the lap record"));
-    let pid = held_or_ended(command.spawn().expect("start the lap"), &report, &record);
-    kill_group(pid);
-    let mut outcome = measured(&[]);
-    outcome.counters.insert(
-        String::from("published"),
-        (case_passes(&state_git) - base_passes).to_string(),
-    );
-    let two = wired_second(&format!("{name}-fresh"), &one, &host);
-    let pulled = lap_wired(&two, &case.id, (&host, &states.1), &["receipt", "pull"]);
-    assert!(pulled.status.success(), "{}", stderr(&pulled));
-    let from = ran(&ledger, 0).len();
-    let before = host.traffic();
-    let out = lap_wired_env(
-        &two,
-        &case.id,
-        (&host, &states.1),
-        &["land", "verify"],
-        &[(batten::mutate::resume::SEED_ENV, "1")],
-    );
-    let read = host.traffic().bytes_read - before.bytes_read;
-    let measured = measure(&out, &ledger, from);
-    // B2'S TRAFFIC, as F3 takes it: the same change over two units.
-    let (_, small) = journaled_lap(case, 2, "-small");
-    outcome
-        .counters
-        .insert(String::from("bytes_read"), read.to_string());
-    outcome.counters.insert(
-        String::from("small_bytes_read"),
-        small.bytes_read.to_string(),
-    );
-    if read.abs_diff(small.bytes_read) > TRAFFIC_BOUND {
-        outcome.broken.insert(String::from("bytes_read"));
-    }
-    outcome.counters.extend(measured.counters);
-    outcome.broken.extend(measured.broken);
-    let units = ran(&ledger, from);
-    outcome
-        .counters
-        .insert(String::from("units"), units.join(","));
-    if units != [format!("u{last}")] {
+    // IN PROCESS (CLOUD-2904, the testing trophy), as F4: a fresh container's
+    // lap over a store with one unit left open is a pull and a publish, asked
+    // of the library at 300 units and at 2.
+    use crate::receipt_publish::fresh_lap_over;
+    let (big, small) = std::thread::scope(|scope| {
+        let small = scope.spawn(|| fresh_lap_over(&own(case, "-small"), 2));
+        let big = fresh_lap_over(&own(case, "-big"), JOURNALED_UNITS);
+        (big, small.join().expect("the small store"))
+    });
+    let mut outcome = measured(&[
+        ("keys", &big.keys.to_string()),
+        ("bytes_read", &big.bytes_read.to_string()),
+    ]);
+    if big.bytes_read.abs_diff(small.bytes_read)
+        > usize::try_from(TRAFFIC_BOUND).unwrap_or(usize::MAX)
+    {
         outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("fresh"), format!("{small:?} -> {big:?}"));
     }
     outcome
-}
-
-/// [`case_f6`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(unix))]
-fn case_f6(_: &Case) -> Outcome {
-    unreachable!("case_f6 holds a unix process boundary")
 }
 
 /// F7: the reach seed a green lap leaves is killed with every case recorded
