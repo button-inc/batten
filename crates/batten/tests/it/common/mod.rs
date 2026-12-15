@@ -6359,11 +6359,15 @@ impl Said for Ran {
 /// UNLIKE [`run`], it reads THIS process's environment: a case whose verb reads
 /// a variable the spawned helpers scrub ([`case_scrubbed`]) stays on [`run`].
 pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
+    run_in_entry(dir, args, batten::Entry::in_process())
+}
+
+/// [`run_in`] under `entry`, its stdin among what it carries.
+fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
     let command_line: Vec<std::ffi::OsString> = std::iter::once("batten")
         .chain(args.iter().copied())
         .map(std::ffi::OsString::from)
         .collect();
-    let entry = batten::Entry::in_process();
     let cli = match batten::cli::try_parse(entry.followed(), &command_line) {
         Ok(cli) => cli,
         Err(refused) => {
@@ -6383,7 +6387,7 @@ pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
 /// [`run_in`] with `stdin` piped to the verb, as [`run_with_stdin`] pipes it:
 /// the verb reads it through `batten::input`, scoped to this thread.
 pub(crate) fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: &str) -> Ran {
-    batten::input::with_stdin(stdin, || run_in(dir, args))
+    run_in_entry(dir, args, batten::Entry::in_process().with_stdin(stdin))
 }
 
 /// Every process below `pid`, read from `/proc`, deepest last.

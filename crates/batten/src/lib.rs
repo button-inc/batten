@@ -331,6 +331,9 @@ pub struct Entry {
     opens: Option<git::OpenScope>,
     /// The proof [`cli::try_parse`] takes, made here and nowhere else.
     followed: cli::Followed,
+    /// The stdin a library caller scoped ([`Entry::with_stdin`]); `None` reads
+    /// the process's own.
+    stdin: Option<String>,
 }
 
 impl Entry {
@@ -350,7 +353,17 @@ impl Entry {
             pinned: None,
             opens: None,
             followed: cli::Followed::decided(),
+            stdin: None,
         }
+    }
+
+    /// This entry with `text` as the run's stdin, as a pipe carrying `text`
+    /// would (CLOUD-3129): the in-process caller's input, passed to each verb
+    /// as a value, never scoped to a thread (CLOUD-3135).
+    #[doc(hidden)]
+    pub fn with_stdin(mut self, text: &str) -> Self {
+        self.stdin = Some(text.to_owned());
+        self
     }
 
     /// When this build refused the argv — an argument, a subcommand, `--help`
@@ -559,11 +572,13 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             pinned: Some(target),
             opens,
             followed: cli::Followed::decided(),
+            stdin: None,
         }),
         Followed::Nothing => Entered::Parse(Entry {
             pinned: None,
             opens,
             followed: cli::Followed::decided(),
+            stdin: None,
         }),
     })
 }
@@ -644,7 +659,9 @@ pub fn run(
         pinned,
         opens: _opens,
         followed: _,
+        stdin,
     } = entry;
+    let mut input = input::Input::new(stdin);
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
         // subcommand listing (a usage error, exit 1) before parse returns. Kept
@@ -695,7 +712,7 @@ pub fn run(
         // unclassified in `SURFACE` for that reason, so it is excluded from §5's
         // derived read-only allowlist by construction rather than by good
         // behaviour.
-        Some(Command::Mcp { command }) => run_mcp(&command, &overrides, out, err),
+        Some(Command::Mcp { command }) => run_mcp(&mut input, &command, &overrides, out, err),
         Some(Command::Target { command }) => run_target(&command, &overrides, mode, err),
         Some(Command::Hook {
             harness,
@@ -721,7 +738,9 @@ pub fn run(
         // whole point is that it costs less than the `jq` process it replaces.
         // `run_hook` loads policy only past its cheap refusals for the same
         // reason; this has no policy to load at all.
-        Some(Command::HookField { harness, field }) => run_hook_field(harness, field, out),
+        Some(Command::HookField { harness, field }) => {
+            run_hook_field(&mut input, harness, field, out)
+        }
         // The receipt verbs read their own git facts; the §8 config chain does
         // not apply — a receipt records policy (as a digest), it never resolves it.
         Some(Command::Receipt { command }) => run_receipt(command, &overrides, mode, out, err),
@@ -763,9 +782,11 @@ pub fn run(
         Some(Command::Worktree { command }) => match command {
             WorktreeCommand::Status { json } => run_worktree_status(json, &overrides, out),
         },
-        Some(Command::Override { command }) => run_override(command, &overrides, out, err),
+        Some(Command::Override { command }) => {
+            run_override(&mut input, command, &overrides, out, err)
+        }
         Some(Command::Semver { command }) => run_semver(command, mode, out, err),
-        Some(Command::Perf { command }) => run_perf(command, &overrides, out, err),
+        Some(Command::Perf { command }) => run_perf(&mut input, command, &overrides, out, err),
         Some(Command::Mutate { command, gates }) => run_mutate(command, &gates, out, err),
         // The landing lease (CLOUD-1274). Every arm reaches the network, which
         // is why nothing on the `check` or `hook` surface may reach this module —
@@ -787,12 +808,18 @@ pub fn run(
         // The refinement gate and the pull-time claim (CLOUD-1121). Both read
         // the payload the caller supplies — or, under `--issue`, the one the
         // engine already captured, which is the whole point of the row.
-        Some(Command::Ready { command }) => run_ready(command, mode, &overrides, out, err),
+        Some(Command::Ready { command }) => {
+            run_ready(&mut input, command, mode, &overrides, out, err)
+        }
         // The board sweep (CLOUD-186, CLOUD-1127). Judges a payload rather than
         // a tree, so it takes no config chain and no root: the evidence is what
         // the caller supplies, and the verdict is the predicate's alone.
-        Some(Command::Landed { command }) => run_landed(command, mode, &overrides, out, err),
-        Some(Command::Claim { command }) => run_claim(command, mode, &overrides, out, err),
+        Some(Command::Landed { command }) => {
+            run_landed(&mut input, command, mode, &overrides, out, err)
+        }
+        Some(Command::Claim { command }) => {
+            run_claim(&mut input, command, mode, &overrides, out, err)
+        }
         Some(Command::Session { command }) => run_session(&command, mode, &overrides, out, err),
         // The adopted runner's surface contract (CLOUD-947). No config chain and
         // no rule set: the subject is the pinned binary's own answer about
@@ -801,8 +828,8 @@ pub fn run(
         Some(Command::Hk { command }) => run_hk(command, mode, out, err),
         // The green verdict (CLOUD-1143). Reads a reading, never the network:
         // the fetch stays with the poller that already holds the body.
-        Some(Command::Checks { command }) => run_checks(command, out, err),
-        Some(Command::Pr { command }) => run_pr(command, &overrides, mode, out, err),
+        Some(Command::Checks { command }) => run_checks(&mut input, command, out, err),
+        Some(Command::Pr { command }) => run_pr(&mut input, command, &overrides, mode, out, err),
         // The task registry (CLOUD-425). No config chain: the store is the git
         // dir's, and no key could layer over "what is running right now".
         Some(Command::Task { command }) => run_task(command, out, err),
@@ -810,7 +837,7 @@ pub fn run(
         // reason: the lock is the git dir's, and no config key could layer over
         // "is a second one of these already running here".
         Some(Command::Singleton { command }) => run_singleton(command, out, err),
-        Some(Command::Review { command }) => run_review(command, out, err),
+        Some(Command::Review { command }) => run_review(&mut input, command, out, err),
         // The ledger is a committed file the consumer declares; the §8 config
         // chain supplies its path and taxonomy and nothing else layers.
         Some(Command::Defects { command }) => match command {
@@ -827,12 +854,14 @@ pub fn run(
                 &overrides,
                 out,
             ),
-            DefectsCommand::Add { dry_run } => run_defects_add(dry_run, mode, &overrides, err),
+            DefectsCommand::Add { dry_run } => {
+                run_defects_add(&mut input, dry_run, mode, &overrides, err)
+            }
         },
         // The corpus is stdin's and nothing else (CLOUD-324); the §8 chain
         // supplies one ceiling and no second source of records.
         Some(Command::Design { command }) => match command {
-            DesignCommand::Audit { json } => run_design_audit(json, &overrides, out),
+            DesignCommand::Audit { json } => run_design_audit(&mut input, json, &overrides, out),
         },
         Some(Command::Startup { session: true, .. }) => run_session_setup(&overrides),
         // THE DISPATCH IS `startup --repair` (CLOUD-2840), the spelling every
@@ -1055,8 +1084,10 @@ pub fn run(
                 issues,
                 cites,
                 refs,
-            } => run_board_check(&issues, cites, refs, &overrides, out, err),
-            cli::BoardCommand::Sweep { issues } => run_board_sweep(&issues, &overrides, out, err),
+            } => run_board_check(&mut input, &issues, cites, refs, &overrides, out, err),
+            cli::BoardCommand::Sweep { issues } => {
+                run_board_sweep(&mut input, &issues, &overrides, out, err)
+            }
         },
         // The census is the one foundation verb that answers today: the §8 chain
         // supplies the declaration, and the tree is the WORKING TREE's — the
@@ -1111,9 +1142,15 @@ pub fn run(
             }
         },
         Some(Command::Forge { command }) => match command {
-            cli::ForgeCommand::Intake { event, from } => {
-                run_forge_intake(event, from.as_deref(), mode, &overrides, out, err)
-            }
+            cli::ForgeCommand::Intake { event, from } => run_forge_intake(
+                &mut input,
+                event,
+                from.as_deref(),
+                mode,
+                &overrides,
+                out,
+                err,
+            ),
             cli::ForgeCommand::Poll { every } => {
                 run_forge_poll(every.as_deref(), mode, &overrides, out, err)
             }
@@ -1133,6 +1170,7 @@ pub fn run(
 /// its refusal is recorded in the findings store instead, and its faults are
 /// a stderr pointer.
 fn run_forge_intake(
+    input: &mut input::Input,
     event: Option<String>,
     from: Option<&str>,
     mode: Mode,
@@ -1157,7 +1195,7 @@ fn run_forge_intake(
         Ok(if wake { ExitCode::Success } else { code })
     };
     let mut raw = String::new();
-    if input::read_into(&mut raw).is_err() {
+    if input.read_into(&mut raw).is_err() {
         return fault(ExitCode::Usage, "stdin is not text", err);
     }
     let parsed = if wake {
@@ -3802,7 +3840,12 @@ fn release_report(
 /// contract: plain prints **nothing** (§6, and the acceptance's own wording),
 /// while `-J` emits its document unconditionally, because JSON that is sometimes
 /// absent is unparseable.
-fn run_design_audit(json: bool, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_design_audit(
+    input: &mut input::Input,
+    json: bool,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let config = resolve::resolve(Path::new("."), overrides)?;
     // `[design]` is authority-only, so there is no local layer to clamp against
     // today; the tighten-only call is the semantics, stated where it applies.
@@ -3812,7 +3855,7 @@ fn run_design_audit(json: bool, overrides: &Overrides, out: &mut dyn Write) -> R
     );
 
     let mut raw = String::new();
-    input::read_into(&mut raw)?;
+    input.read_into(&mut raw)?;
     // A malformed corpus is exit 1, never 2: the policy verdict is reserved for
     // a claim about the evidence, and "this is not the format" is a claim about
     // the invocation.
@@ -4661,6 +4704,7 @@ fn run_defects_query(
 /// import safe to re-run; the same id with different content is refused, because
 /// that is a revision and revisions append with `supersedes`.
 fn run_defects_add(
+    input: &mut input::Input,
     dry_run: bool,
     mode: Mode,
     overrides: &Overrides,
@@ -4669,7 +4713,7 @@ fn run_defects_add(
     let (declared, path) = declared_ledger(overrides)?;
 
     let mut raw = String::new();
-    input::read_into(&mut raw)?;
+    input.read_into(&mut raw)?;
     let incoming = defects::parse(&raw)?;
     if incoming.is_empty() {
         return Err(UsageError::raise(
@@ -5496,6 +5540,7 @@ fn provisioned_binary(binary: &str, overrides: &Overrides) -> Option<PathBuf> {
 /// refused a call the network dropped. A malformed `params` is exit `1`, because
 /// that is a statement about the invocation.
 fn run_mcp(
+    input: &mut input::Input,
     command: &cli::McpCommand,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -5525,6 +5570,7 @@ fn run_mcp(
     } = command
     {
         return run_mcp_grant(
+            input,
             &McpGrantRequest {
                 tool: tool.as_deref(),
                 guard: *guard,
@@ -5858,6 +5904,7 @@ fn mcp_settings(repo: &Path, given: Option<&str>) -> PathBuf {
 /// `--guard`, where every degradation is silence at exit 0: a pre-tool handler
 /// that could not look must neither grant nor refuse.
 fn run_mcp_grant(
+    input: &mut input::Input,
     request: &McpGrantRequest<'_>,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -5883,7 +5930,7 @@ fn run_mcp_grant(
     let ask = if request.guard {
         // UNREADABLE STDIN IS SILENCE, never a refusal of the event: the payload
         // is the host's, and a guard that could not read it has nothing to apply.
-        let _ = input::read_into(&mut stdin);
+        let _ = input.read_into(&mut stdin);
         mcp_grant::Ask::Guard
     } else if request.aliases {
         mcp_grant::Ask::Aliases
@@ -6783,6 +6830,7 @@ fn evidence_file(path: &str, what: &str) -> Result<Vec<(String, Option<String>)>
 }
 
 fn run_landed(
+    input: &mut input::Input,
     command: LandedCommand,
     mode: Mode,
     overrides: &Overrides,
@@ -6796,10 +6844,13 @@ fn run_landed(
             landed_by,
             declined,
         } => run_landed_check(
-            claimed.as_deref(),
-            merged_prs.as_deref(),
-            landed_by.as_deref(),
-            declined.as_deref(),
+            input,
+            (
+                claimed.as_deref(),
+                merged_prs.as_deref(),
+                landed_by.as_deref(),
+                declined.as_deref(),
+            ),
             mode,
             overrides,
             err,
@@ -6813,6 +6864,7 @@ fn run_landed(
             max_idle_days,
             gather,
         } => run_landed_abandoned(
+            input,
             overrides,
             &AbandonAsk {
                 claimed: claimed.as_deref(),
@@ -7017,10 +7069,13 @@ fn remote_branches(root: &Path) -> std::result::Result<std::collections::BTreeSe
 /// never looked at has shipped here twice, and both times the silence was
 /// byte-identical to a pass.
 fn run_landed_check(
-    claimed: Option<&str>,
-    merged_prs: Option<&str>,
-    landed_by: Option<&str>,
-    declined: Option<&str>,
+    input: &mut input::Input,
+    (claimed, merged_prs, landed_by, declined): (
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+        Option<&str>,
+    ),
     mode: Mode,
     overrides: &Overrides,
     err: &mut dyn Write,
@@ -7041,7 +7096,7 @@ fn run_landed_check(
     };
 
     let mut payload = String::new();
-    input::read_into(&mut payload)?;
+    input.read_into(&mut payload)?;
     if payload.trim().is_empty() {
         return Err(UsageError::raise(
             "landed: stdin is empty; expected get_issue payloads".to_owned(),
@@ -7252,6 +7307,7 @@ fn abandon_evidence(
 /// or when a row whose verdict needs a key does not carry it. Every one is exit
 /// 2: a sweep that could not look must never render as a clean column.
 fn run_landed_abandoned(
+    input: &mut input::Input,
     overrides: &Overrides,
     ask: &AbandonAsk<'_>,
     mode: Mode,
@@ -7298,7 +7354,7 @@ fn run_landed_abandoned(
     };
 
     let mut payload = String::new();
-    input::read_into(&mut payload)?;
+    input.read_into(&mut payload)?;
     if payload.trim().is_empty() {
         return Err(UsageError::raise(
             "landed: stdin is empty; expected get_issue payloads".to_owned(),
@@ -7414,6 +7470,7 @@ fn render_drain(
 }
 
 fn run_ready(
+    input: &mut input::Input,
     command: ReadyCommand,
     mode: Mode,
     overrides: &Overrides,
@@ -7433,9 +7490,9 @@ fn run_ready(
         // effects — a capture lookup, a receipt — need a repository, and each says
         // so at its own site.
         ReadyCommand::Lint { issue, json } => run_ready_lint(
+            &ready_payload(input, &board_root(), issue.as_deref())?,
             &board_root(),
             &board_grammar(overrides)?,
-            issue.as_deref(),
             json,
             mode,
             out,
@@ -7532,6 +7589,7 @@ fn checks_green_fetch(
 }
 
 fn run_checks(
+    input: &mut input::Input,
     command: ChecksCommand,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -7553,7 +7611,7 @@ fn run_checks(
         }
     } else {
         let mut raw = String::new();
-        input::read_into(&mut raw)?;
+        input.read_into(&mut raw)?;
         // `--repo` QUALIFIES A FETCH. Beside a piped reading it would be a
         // repository nobody reads, which a caller could take for a scope. Refused
         // AFTER the pipe is drained, so a writer is never cut off mid-reading.
@@ -8250,6 +8308,7 @@ fn run_task(command: TaskCommand, out: &mut dyn Write, err: &mut dyn Write) -> R
 /// flags. `0` recorded; `2` refused with its pointer, writing nothing; `1` no
 /// claim to record it under.
 fn run_review(
+    input: &mut input::Input,
     command: crate::cli::ReviewCommand,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -8263,7 +8322,7 @@ fn run_review(
         return Ok(ExitCode::Usage);
     };
     let mut raw = String::new();
-    input::read_into(&mut raw)?;
+    input.read_into(&mut raw)?;
     match subagent_report::submit(&store, &raw) {
         Ok(written) => {
             writeln!(out, "{written}")?;
@@ -8398,6 +8457,7 @@ fn run_record_decide(
 /// `[tasks.pr-unsubscribed]` under CLOUD-843). The mechanism is
 /// [`unsubscribe`]'s; `check`'s decision is the consumer's rule.
 fn run_pr_unsubscribed(
+    input: &mut input::Input,
     request: &cli::UnsubscribedRequest,
     overrides: &Overrides,
     mode: Mode,
@@ -8421,7 +8481,7 @@ fn run_pr_unsubscribed(
         unsubscribe::Verb::Drop => unsubscribe::drop_subscription(&git_dir, &host, pr, out),
         unsubscribe::Verb::Record => {
             let mut answer = String::new();
-            input::read_into(&mut answer)?;
+            input.read_into(&mut answer)?;
             unsubscribe::record(&git_dir, &host, pr, &answer, out, err)
         }
         unsubscribe::Verb::Check => {
@@ -8442,6 +8502,7 @@ fn run_pr_unsubscribed(
 }
 
 fn run_pr(
+    input: &mut input::Input,
     command: PrCommand,
     overrides: &Overrides,
     mode: Mode,
@@ -8456,7 +8517,7 @@ fn run_pr(
             PrCommand::Ensure { pr } => return run_pr_ensure(&pr, overrides, mode, err),
             PrCommand::Closes { pr } => return run_pr_closes(&pr, overrides, mode, err),
             PrCommand::Unsubscribed(request) => {
-                return run_pr_unsubscribed(&request, overrides, mode, out, err);
+                return run_pr_unsubscribed(input, &request, overrides, mode, out, err);
             }
             PrCommand::Watch {
                 sha,
@@ -8968,6 +9029,7 @@ struct ClaimKeysAsk<'a> {
 /// "no claim" as "do not judge", because a guard that guesses is one that blocks
 /// correct work. Outside a git repository the same applies.
 fn run_claim_keys(
+    input: &mut input::Input,
     repo: &Path,
     ask: &ClaimKeysAsk<'_>,
     overrides: &resolve::Overrides,
@@ -9024,10 +9086,10 @@ fn run_claim_keys(
     // command being guarded, or the pull request body being judged. OPTIONAL — a
     // caller with nothing to add closes stdin and the branch and commit sources
     // still answer, so this must never block on an interactive terminal.
-    let body = if input::is_terminal() {
+    let body = if input.is_terminal() {
         String::new()
     } else {
-        input::read_to_string().unwrap_or_default()
+        input.read_to_string().unwrap_or_default()
     };
     for key in race::claimed_from(
         &branch,
@@ -9789,6 +9851,7 @@ fn board_grammar(overrides: &Overrides) -> Result<ready::Grammar> {
 /// read, or when the consumer has not declared the vocabulary the asked question
 /// needs.
 fn run_board_check(
+    input: &mut input::Input,
     issues: &[String],
     cites: bool,
     refs: bool,
@@ -9798,7 +9861,7 @@ fn run_board_check(
 ) -> Result<ExitCode> {
     let text = if issues.is_empty() {
         let mut raw = String::new();
-        input::read_into(&mut raw)?;
+        input.read_into(&mut raw)?;
         raw
     } else {
         board_check_payloads(&board_root(), issues)?
@@ -9882,6 +9945,7 @@ fn board_check_payloads(root: &Path, issues: &[String]) -> Result<String> {
 }
 
 fn run_claim(
+    input: &mut input::Input,
     command: ClaimCommand,
     mode: Mode,
     overrides: &Overrides,
@@ -9904,9 +9968,9 @@ fn run_claim(
                 branch_keys: Vec::new(),
             };
             run_claim_check(
+                input,
                 &board_root(),
-                &board_grammar(overrides)?,
-                &board_columns(overrides)?,
+                (&board_grammar(overrides)?, &board_columns(overrides)?),
                 &ClaimAsk {
                     request: &request,
                     adopt,
@@ -9928,6 +9992,7 @@ fn run_claim(
             closing_only,
             refs_first_only,
         } => run_claim_keys(
+            input,
             Path::new("."),
             &ClaimKeysAsk {
                 branch: branch.as_deref(),
@@ -9971,16 +10036,15 @@ fn run_claim(
 /// [`UsageError`] when the payload cannot be read, when `--issue` resolves
 /// nothing, or when the workspace version the §6 arrows depend on is unreadable.
 fn run_ready_lint(
+    payload: &ready::Payload,
     repo: &Path,
     grammar: &ready::Grammar,
-    issue: Option<&str>,
     json: bool,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let payload = ready_payload(repo, issue)?;
-    let report = ready::lint(grammar, &payload, repo)?;
+    let report = ready::lint(grammar, payload, repo)?;
 
     // THE DERIVED FACTS GO OUT FIRST, BEFORE ANY VERDICT (CLOUD-806), and the
     // position is the whole of their correctness. They are properties of the
@@ -10092,10 +10156,14 @@ fn run_ready_lint(
 /// easy implementation keeps reading stdin regardless, and on an empty one it
 /// then reports `no-ready-block` — a verdict about the store wearing the costume
 /// of a verdict about the issue.
-fn ready_payload(repo: &Path, issue: Option<&str>) -> Result<ready::Payload> {
+fn ready_payload(
+    input: &mut input::Input,
+    repo: &Path,
+    issue: Option<&str>,
+) -> Result<ready::Payload> {
     let Some(key) = issue else {
         let mut body = String::new();
-        input::read_into(&mut body)?;
+        input.read_into(&mut body)?;
         return ready::Payload::parse(&parse_json(&body)?);
     };
     // `get_issue` AND `save_issue`, newest wins (CLOUD-1118): a lint run straight
@@ -10148,6 +10216,7 @@ fn parse_json(text: &str) -> Result<serde_json::Value> {
 /// payload set, and a key the store holds no read for — each could-not-look
 /// about the INPUT, before any gate runs.
 fn run_board_sweep(
+    input: &mut input::Input,
     issues: &[String],
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -10164,7 +10233,7 @@ fn run_board_sweep(
     let root = board_root();
     let text = if issues.is_empty() {
         let mut raw = String::new();
-        input::read_into(&mut raw)?;
+        input.read_into(&mut raw)?;
         raw
     } else {
         stored_payloads(&root, issues)?
@@ -10331,9 +10400,9 @@ fn record_decided_mechanisms(
 }
 
 fn run_claim_check(
+    input: &mut input::Input,
     repo: &Path,
-    grammar: &ready::Grammar,
-    columns: &board::Columns,
+    (grammar, columns): (&ready::Grammar, &board::Columns),
     ask: &ClaimAsk<'_>,
     mode: Mode,
     out: &mut dyn Write,
@@ -10363,7 +10432,7 @@ fn run_claim_check(
             adopt_from,
             json,
         },
-        &|| claim_payloads(repo, issue),
+        &mut || claim_payloads(input, repo, issue),
         mode,
         out,
         err,
@@ -10389,7 +10458,7 @@ pub fn claim_check_on(
     columns: &board::Columns,
     request: &claim::Request,
     how: ClaimMode<'_>,
-    payloads: &dyn Fn() -> Result<Vec<claim::Issue>>,
+    payloads: &mut dyn FnMut() -> Result<Vec<claim::Issue>>,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -10723,7 +10792,11 @@ fn run_claim_adopt(
 ///
 /// Accepts either a JSON array or a single object, so a caller can pipe what the
 /// tracker returned without reshaping it.
-fn claim_payloads(repo: &Path, issue: Option<&str>) -> Result<Vec<claim::Issue>> {
+fn claim_payloads(
+    input: &mut input::Input,
+    repo: &Path,
+    issue: Option<&str>,
+) -> Result<Vec<claim::Issue>> {
     let text = if let Some(key) = issue {
         let tools = [READ_TOOL.to_owned(), WRITE_TOOL.to_owned()];
         let selector = capture::Selector {
@@ -10744,7 +10817,7 @@ fn claim_payloads(repo: &Path, issue: Option<&str>) -> Result<Vec<claim::Issue>>
         })?
     } else {
         let mut body = String::new();
-        input::read_into(&mut body)?;
+        input.read_into(&mut body)?;
         body
     };
     claim_issues(&text)
@@ -12103,6 +12176,7 @@ fn run_policy_hooks(json: bool, overrides: &Overrides, out: &mut dyn Write) -> R
 /// line per verb, and a verb whose arm is a nested destructure stops it being
 /// readable as a table.
 fn run_override(
+    input: &mut input::Input,
     command: OverrideCommand,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -12116,6 +12190,7 @@ fn run_override(
             verdict,
             subject,
         } => run_override_request(
+            input,
             &rule,
             &verdict,
             &admission::subject_as_bound(&subject),
@@ -12742,6 +12817,7 @@ fn anchor_among(
 /// Returns a [`error::UsageError`] for an unknown class or a class that declares
 /// no override route, and an internal error when the store cannot be written.
 fn run_override_request(
+    input: &mut input::Input,
     rule: &str,
     token: &str,
     subject: &str,
@@ -12804,7 +12880,7 @@ fn run_override_request(
     let subject = bound.as_str();
 
     let mut raw = String::new();
-    if input::read_into(&mut raw).is_err() {
+    if input.read_into(&mut raw).is_err() {
         raw.clear();
     }
     let answers = parse_answers(&raw);
@@ -13212,6 +13288,7 @@ fn commit_policy(overrides: &Overrides) -> Result<crate::config_model::Commit> {
 /// still how the noise floor is re-measured: a skip prints its one human line and
 /// answers `Success`, and only a could-not-look is non-zero.
 fn run_perf(
+    input: &mut input::Input,
     command: cli::PerfCommand,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -13265,9 +13342,9 @@ fn run_perf(
                 )?;
                 return Ok(ExitCode::Violation);
             }
-            let mut input = String::new();
-            input::read_into(&mut input)?;
-            match perf::record_series(root, &input) {
+            let mut text = String::new();
+            input.read_into(&mut text)?;
+            match perf::record_series(root, &text) {
                 Ok(pointer) => {
                     writeln!(out, "{pointer}")?;
                     Ok(ExitCode::Success)
@@ -13279,9 +13356,9 @@ fn run_perf(
             }
         }
         cli::PerfCommand::Compare => {
-            let mut input = String::new();
-            input::read_into(&mut input)?;
-            report_comparison(perf::compare(&input), out, err)
+            let mut text = String::new();
+            input.read_into(&mut text)?;
+            report_comparison(perf::compare(&text), out, err)
         }
         cli::PerfCommand::Gate { null } => {
             match perf::gate(root, perf::Options { null }) {
@@ -23486,12 +23563,13 @@ const UNDECODABLE_PAYLOAD: &str =
 ///
 /// Exit is always `Success`: this renders no verdict, so it has none to signal.
 fn run_hook_field(
+    input: &mut input::Input,
     harness: crate::config_model::Harness,
     field: crate::config_model::Field,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let mut raw = String::new();
-    if input::read_into(&mut raw).is_err() {
+    if input.read_into(&mut raw).is_err() {
         return Ok(ExitCode::Success);
     }
     if let Some(value) = hook::field(harness, &raw, field) {
