@@ -2431,7 +2431,29 @@ fn case_x11(_: &Case) -> Outcome {
 // lap would have left: `f-b` alone, then a lap that runs nothing.
 #[cfg(unix)]
 fn case_x5(case: &Case) -> Outcome {
-    let k11 = own(case, "-k11");
+    let mut outcome = x5_k12(case);
+    let k11 = x5_k11(case);
+    outcome.counters.extend(k11.counters);
+    outcome.broken.extend(k11.broken);
+    outcome
+}
+
+/// X5 at K11, one part of the case (CLOUD-2904): judged alone, it shares no
+/// fixture with K12.
+#[cfg(unix)]
+fn x5_k11(case: &Case) -> Outcome {
+    let mut outcome = measured(&[]);
+    let k11 = k11_resumes_as_uninterrupted(&own(case, "-k11"));
+    outcome.counters.insert(String::from("k11"), k11.clone());
+    if k11 != "ok" {
+        outcome.broken.insert(String::from("behaviour"));
+    }
+    outcome
+}
+
+/// X5 at K12, the other part.
+#[cfg(unix)]
+fn x5_k12(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let root = dir.parent().expect("the fixture's root").to_path_buf();
     let (report, go) = (root.join("report"), root.join("go"));
@@ -2464,12 +2486,23 @@ fn case_x5(case: &Case) -> Outcome {
     if !resumed.status.success() || resumed_ran != ["f-b"] || procs_left(&case) != 0 {
         outcome.broken.insert(String::from("behaviour"));
     }
-    let k11 = k11_resumes_as_uninterrupted(&k11);
-    outcome.counters.insert(String::from("k11"), k11.clone());
-    if k11 != "ok" {
-        outcome.broken.insert(String::from("behaviour"));
-    }
     outcome
+}
+
+/// X5 in its parts, each judged as the whole case is (CLOUD-2904).
+#[cfg(unix)]
+mod case_x5 {
+    use super::{judge_run, x5_k11, x5_k12};
+
+    #[test]
+    fn k11_pushed_and_killed() {
+        judge_run("X5", x5_k11);
+    }
+
+    #[test]
+    fn k12_killed_between_steps() {
+        judge_run("X5", x5_k12);
+    }
 }
 
 /// [`case_x5`] off its platform: its subject, a held or killed process, is
@@ -2499,17 +2532,13 @@ fn k11_resumes_as_uninterrupted(name: &str) -> String {
     };
     let mark = format!("{name}-{}", std::process::id());
     // THE LAST PUSH IS K11: the first is the record written owed at the
-    // step's start, before any unit runs. An uninterrupted lap counts them.
-    let (control, dir, _, state) = wired("control");
-    let _ = lap_wired(&dir, &mark, (&control, &state), &["land", "verify"]);
-    let pushes = control
-        .requests()
-        .iter()
-        .filter(|target| target.ends_with("git-receive-pack"))
-        .count();
-    if pushes == 0 {
-        return String::from("an uninterrupted lap pushed nothing");
-    }
+    // step's start, before any unit runs, and the second carries the receipt
+    // (measured 15 Dec: an uninterrupted lap of the fixture pushes exactly
+    // these two). A control lap counting them each run cost a quarter of the
+    // case. A lap that pushes fewer never meets the wait and the case is
+    // killed at its bound; one that pushes more is held at a push before its
+    // receipt's, and the resume below reads that as a unit run again.
+    let pushes = 2;
     let (host, one, ledger, state) = wired("held");
     for _ in 1..pushes {
         host.fault_on("git-receive-pack", Fault::Answer);
@@ -10494,7 +10523,6 @@ cases! {
     t1 => "T1", case_t1;
     x11 => "X11", case_x11;
     r4 => "R4", case_x11;
-    x5 => "X5", case_x5;
     t2 => "T2", case_t2;
     t3 => "T3", case_t2;
     t4 => "T4", case_t4;
@@ -10551,6 +10579,7 @@ cases! {
     "X9", case_x9;
     "X8", case_x8;
     "P4", case_p4;
+    "X5", case_x5;
 }
 
 /// P4's two halves, each judged as the whole case is (CLOUD-2904).

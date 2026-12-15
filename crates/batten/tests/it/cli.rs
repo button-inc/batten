@@ -4084,7 +4084,6 @@ census_slots!(allow_census_row, super::allow_census_row);
 /// [`the_committed_shape_rules_fire_on_every_banned_shape`] holds the group
 /// count within [`CENSUS_SLOTS`].
 fn shape_census_group(slot: usize) {
-    let root = common::committed_repo().to_path_buf();
     // THE ARM IS READ OFF THE ROW, never written into the case — the same
     // discipline `census_gaps` already applies to the SITE, and for the same
     // reason: a case naming its own arm would keep passing after the authority
@@ -4100,7 +4099,13 @@ fn shape_census_group(slot: usize) {
         .collect();
     let judge = |case: &ShapeCase| {
         let dir = match case.site {
-            CensusSite::Checkout => root.clone(),
+            // THE COMMITTED AUTHORITY IN A REPOSITORY OF ITS OWN (CLOUD-2904):
+            // judged in process by this build, the checkout's own engine pin
+            // would refuse every call; a spawned census followed that pin, so
+            // it judged the rows with the pinned engine and never this one.
+            CensusSite::Checkout => {
+                common::committed_policy_repo(&format!("shape-census-checkout-{slot}"), "", "work")
+            }
             CensusSite::Keyless => keyless_committed_config_fixture(case.rule),
             CensusSite::Manifest => manifest_committed_config_fixture(case.rule),
             CensusSite::Marked => marked_committed_config_fixture(case.rule),
@@ -4122,9 +4127,18 @@ fn shape_census_group(slot: usize) {
             } => claude_spawn_payload(tool, &prompt.repeat(*repeat)),
         };
         let promoted = promoted_rows.contains(case.rule);
-        let output = run_hook_in_promoted(&dir, "exit-code", &payload, promoted);
+        // IN PROCESS (CLOUD-2904, the testing trophy): the census asserts what
+        // the committed rules decide for each banned shape, which is the
+        // library's decision; the binary's own contract stays with the
+        // `adjudicate` cases that spawn it.
+        let flags: &[&str] = if promoted {
+            &["--harness", "exit-code", "--fail-on-warning"]
+        } else {
+            &["--harness", "exit-code"]
+        };
+        let (code, _, stderr) = common::adjudicate_as(&dir, flags, &payload);
         assert_eq!(
-            output.status.code(),
+            code,
             Some(2),
             "the committed policy must still refuse {:?}{}",
             case.call.describe(),
@@ -4134,7 +4148,6 @@ fn shape_census_group(slot: usize) {
                 ""
             }
         );
-        let stderr = String::from_utf8_lossy(&output.stderr);
         // The rule id is still the engine's own attribution and is still what
         // this census reads; CLOUD-1286 took the `Refused by` framing off it,
         // and the id ENDS the head, which is why this is an `ends_with` rather

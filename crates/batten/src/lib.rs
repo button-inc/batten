@@ -24463,6 +24463,24 @@ pub fn adjudicate_payload(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    adjudicate_payload_promoted(harness, instant, false, payload, out, err)
+}
+
+/// [`adjudicate_payload`] with `--fail-on-warning` given or not, as the
+/// verb's global flag sets it: `promoted` judges a `warn` row as blocking
+/// (CLOUD-2904: the shape census reaches a `warn` row's refusal in process).
+///
+/// # Errors
+///
+/// As [`adjudicate_payload`].
+pub fn adjudicate_payload_promoted(
+    harness: crate::config_model::Harness,
+    instant: std::time::SystemTime,
+    promoted: bool,
+    payload: &str,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let _memos = hook_call_memos(harness);
     hook::bind_harness(harness);
     let mode = Mode::default();
@@ -24486,11 +24504,15 @@ pub fn adjudicate_payload(
     let Some((raw, envelope, spilled, _spool)) = decode_payload(harness, read, mode, err)? else {
         return Ok(ExitCode::Success);
     };
+    let overrides = Overrides {
+        fail_on_warning: promoted,
+        ..Overrides::default()
+    };
     dispatch_envelope(
         harness,
         instant,
         mode,
-        &Overrides::default(),
+        &overrides,
         HookInput {
             raw: &raw,
             envelope,

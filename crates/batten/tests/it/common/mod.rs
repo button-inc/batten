@@ -5599,8 +5599,15 @@ pub(crate) fn adjudicate_under(
 ) -> (Option<i32>, String, String) {
     let mut harness = batten::config_model::Harness::ExitCode;
     let mut instant = std::time::SystemTime::now();
+    let mut promoted = false;
     let mut words = flags.iter();
     while let Some(flag) = words.next() {
+        // `--fail-on-warning` is the one switch, the global flag a spawned
+        // census case passed before the verb.
+        if *flag == "--fail-on-warning" {
+            promoted = true;
+            continue;
+        }
         let value = words.next().expect("a flag carries its value");
         match *flag {
             "--harness" => {
@@ -5628,7 +5635,7 @@ pub(crate) fn adjudicate_under(
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
     let answered = batten_base::lap_env::host::with_env(env, || {
-        batten::adjudicate_payload(harness, instant, payload, &mut out, &mut err)
+        batten::adjudicate_payload_promoted(harness, instant, promoted, payload, &mut out, &mut err)
     });
     let code = match answered {
         Ok(code) => code.code(),
