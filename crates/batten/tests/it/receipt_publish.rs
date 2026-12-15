@@ -1801,6 +1801,83 @@ pub(crate) fn store_answers(
     }
 }
 
+/// What one changed unit's publish cost the store (conformance F3).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ChangePublished {
+    /// Round trips the publish made.
+    pub(crate) rpc: usize,
+    /// Request bytes the publish sent.
+    pub(crate) bytes_written: usize,
+    /// Response bytes the publish read.
+    pub(crate) bytes_read: usize,
+    /// The kind (leading path segment) of each row the publish added.
+    pub(crate) kinds: std::collections::BTreeSet<String>,
+}
+
+/// [`ChangePublished`] in process (conformance F3): a store that already holds
+/// `held` units' published passes, as a lap over that many units leaves it,
+/// takes one changed unit's new pass, and only that publish is counted.
+///
+/// IN PROCESS (CLOUD-2904, the testing trophy), as F4's [`store_answers`]: what
+/// a lap asks of the store as its unit count grows is a library answer over a
+/// seeded store, and no fixture crate is built or run for it.
+pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished {
+    use std::sync::{Arc, Mutex};
+    let bare = state_repo(case);
+    let tally: Arc<Mutex<Option<ChangePublished>>> = Arc::new(Mutex::new(None));
+    let counted = Arc::clone(&tally);
+    let served = bare.clone();
+    batten::fetch::stand_in(Box::new(move |calls| {
+        Ok(calls
+            .iter()
+            .map(|call| {
+                let response = serve(&served, call);
+                if let Ok(mut open) = counted.lock()
+                    && let Some(change) = open.as_mut()
+                {
+                    change.rpc += 1;
+                    change.bytes_written += call.body.map_or(0, <[u8]>::len);
+                    change.bytes_read += response.body.len();
+                }
+                response
+            })
+            .collect())
+    }));
+    let one = first_clone(case);
+    let path = batten::record::units_path(&one).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let units = batten_facts::unit_store::open(&path).unwrap();
+    let step = batten_facts::unit_store::STEP;
+    for unit in 0..held {
+        let key = format!("unit-{unit}");
+        units.put(step, key.as_bytes(), b"pass", "c1").unwrap();
+    }
+    receipts::publish_rows(REMOTE, &one.join(".git"), &units, 1).expect("publish the base");
+    let before = rows_of(&bare);
+    *tally.lock().unwrap() = Some(ChangePublished::default());
+    units.put(step, b"unit-0-changed", b"pass", "c2").unwrap();
+    receipts::publish_rows(REMOTE, &one.join(".git"), &units, 2).expect("publish the change");
+    let mut change = tally.lock().unwrap().take().unwrap_or_default();
+    change.kinds = rows_of(&bare)
+        .difference(&before)
+        .map(|row| row.split(['/', ' ']).next().unwrap_or_default().to_owned())
+        .collect();
+    change
+}
+
+/// Every row path the state repository's refs hold, as `<ref> <path>`.
+fn rows_of(bare: &Path) -> std::collections::BTreeSet<String> {
+    git_in(bare, &["for-each-ref", "--format=%(refname)"])
+        .lines()
+        .flat_map(|reference| {
+            git_in(bare, &["ls-tree", "-r", "--name-only", reference])
+                .lines()
+                .map(|path| format!("{path} {reference}"))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// A ROW THE STORE REFUSES IS DROPPED AND COUNTED, AND THE REST PUBLISH
 /// (conformance X13), in process: the batch is refused, split, and the refused
 /// row alone is marked exported, while the other reaches the store.

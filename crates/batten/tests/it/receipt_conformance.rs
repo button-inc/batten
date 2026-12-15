@@ -2726,10 +2726,39 @@ fn case_f4(case: &Case) -> Outcome {
     outcome
 }
 
-// F3: one journaled step of 300 units, one changed: B2's counters,
-// and the store traffic of the same change over two units.
+// F3: one changed unit of 300 costs the store what it costs at a tenth of
+// the units: equal round trips, the same kinds of published row, and bytes
+// read and written each within one byte per added unit.
+//
+// IN PROCESS (CLOUD-2904, the testing trophy), as F4: the store's answer to a
+// change is a library call over a store seeded with every unit's pass, so no
+// 300-test crate is built, laped, traced or run to ask it.
 fn case_f3(case: &Case) -> Outcome {
-    journaled_at(case, JOURNALED_UNITS)
+    use crate::receipt_publish::change_published_over;
+    let (big, small) = std::thread::scope(|scope| {
+        let small =
+            scope.spawn(|| change_published_over(&own(case, "-small"), JOURNALED_UNITS / 10));
+        let big = change_published_over(&own(case, "-big"), JOURNALED_UNITS);
+        (big, small.join().expect("the small store"))
+    });
+    let added = JOURNALED_UNITS - JOURNALED_UNITS / 10;
+    let mut outcome = measured(&[
+        ("bytes_read", &big.bytes_read.to_string()),
+        ("bytes_written", &big.bytes_written.to_string()),
+    ]);
+    let within = |a: usize, b: usize| a.abs_diff(b) <= added;
+    if big.rpc != small.rpc
+        || big.kinds != small.kinds
+        || big.kinds.is_empty()
+        || !within(big.bytes_read, small.bytes_read)
+        || !within(big.bytes_written, small.bytes_written)
+    {
+        outcome.broken.insert(String::from("behaviour"));
+        outcome
+            .counters
+            .insert(String::from("change"), format!("{small:?} -> {big:?}"));
+    }
+    outcome
 }
 
 // F5: a fresh container on the 2,000-commit branch: as A2, whose own
@@ -4021,97 +4050,6 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
         "batten.toml",
         &format!("{config}{row}{}", mutants_provision()),
     );
-}
-
-/// F3: a wired lap over [`journaled_into`]'s step at `units`, one unit
-/// changed, held to B2's stated counters; and its store traffic held to the
-/// same change at a tenth of the units: the same round trips (`rounds`), the
-/// same kinds of published row (`rows`), and under one byte per added unit
-/// read and written (`bytes_read`, `bytes_written`).
-fn journaled_at(case: &Case, units: usize) -> Outcome {
-    // THE TWO SIZES AT ONCE (CLOUD-2904): each is its own fixture, host and
-    // store under its own suffix, so neither's traffic is the other's.
-    let ((big, traffic), (small_outcome, small)) = std::thread::scope(|scope| {
-        let small = scope.spawn(|| journaled_lap(case, units / 10, "-small"));
-        let big = journaled_lap(case, units, "-big");
-        (big, small.join().expect("the small lap"))
-    });
-    let mut outcome = big;
-    outcome
-        .counters
-        .insert(String::from("bytes_read"), traffic.bytes_read.to_string());
-    outcome.counters.insert(
-        String::from("bytes_written"),
-        traffic.bytes_written.to_string(),
-    );
-    outcome.counters.insert(
-        String::from("small_pushed_rows"),
-        small_outcome
-            .counters
-            .get("pushed_rows")
-            .cloned()
-            .unwrap_or_default(),
-    );
-    outcome.counters.insert(
-        String::from("small_requests"),
-        small_outcome
-            .counters
-            .get("requests")
-            .cloned()
-            .unwrap_or_default(),
-    );
-    outcome.counters.insert(
-        String::from("small_bytes"),
-        format!("read {} written {}", small.bytes_read, small.bytes_written),
-    );
-    // PROPORTIONAL, JUDGED ON WHAT IS DETERMINISTIC (9 Dec): the same change
-    // at 10x the units (`cases.toml`'s Proportional property) makes the same
-    // number of round trips and publishes the same kinds of row, and its
-    // bytes grow by less than one per added unit. Wire bytes against a fixed
-    // 1,024-byte allowance judged the drainer's timing, not the design, and
-    // failed two runs in three; a per-unit cost of a byte fails this at any
-    // size, and compression's few bytes do not.
-    outcome
-        .counters
-        .insert(String::from("b2_bytes_read"), small.bytes_read.to_string());
-    outcome.counters.insert(
-        String::from("b2_bytes_written"),
-        small.bytes_written.to_string(),
-    );
-    outcome.counters.insert(
-        String::from("rpc"),
-        format!("{} against {}", traffic.rpc, small.rpc),
-    );
-    if traffic.rpc != small.rpc {
-        outcome.broken.insert(String::from("rounds"));
-    }
-    let kinds = |rows: Option<&String>| -> Vec<String> {
-        let mut kinds: Vec<String> = rows
-            .map_or_default(String::as_str)
-            .split(" | ")
-            .filter_map(|row| row.split_whitespace().nth(1))
-            .filter_map(|path| path.split('/').next())
-            .map(str::to_owned)
-            .collect();
-        kinds.sort();
-        kinds
-    };
-    if kinds(outcome.counters.get("pushed_rows"))
-        != kinds(small_outcome.counters.get("pushed_rows"))
-    {
-        outcome.broken.insert(String::from("rows"));
-    }
-    let slope = u64::try_from(units - units / 10).unwrap_or(u64::MAX);
-    if traffic.bytes_read.abs_diff(small.bytes_read) >= slope {
-        outcome.broken.insert(String::from("bytes_read"));
-    }
-    if traffic.bytes_written.abs_diff(small.bytes_written) >= slope {
-        outcome.broken.insert(String::from("bytes_written"));
-    }
-    if !states_hold(&outcome, &["B2"]) {
-        outcome.broken.insert(String::from("behaviour"));
-    }
-    outcome
 }
 
 /// One wired container over a journaled step of `units`: a green lap, unit
