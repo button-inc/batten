@@ -1203,30 +1203,6 @@ fn uncoloured(line: &str) -> String {
     out
 }
 
-/// Every process below `pid`, read from `/proc`, deepest last.
-fn descendants(pid: i32) -> Vec<i32> {
-    let parent_of = |of: i32| -> Option<i32> {
-        let stat = std::fs::read_to_string(format!("/proc/{of}/stat")).ok()?;
-        let after = stat.rsplit_once(')')?.1;
-        after.split_whitespace().nth(1)?.parse().ok()
-    };
-    let all: Vec<i32> = std::fs::read_dir("/proc")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        .collect();
-    let mut found = vec![pid];
-    let mut at = 0;
-    while at < found.len() {
-        let here = found[at];
-        found.extend(all.iter().filter(|child| parent_of(**child) == Some(here)));
-        at += 1;
-    }
-    found.remove(0);
-    found
-}
-
 /// The schema sweep over `file` in `repo`, `SIGKILL`ed with every process
 /// below it, as a worker restart kills them, on the first line holding `at`
 /// once a line holding `after` has been said (at once where `after` is
@@ -1294,46 +1270,8 @@ fn sweep_killed_when(
         if !killed && kill(&line) {
             // EVERY PROCESS BELOW IT, STOPPED FIRST: a run that sets its own
             // group is no less killed by a restart.
-            #[cfg(not(unix))]
-            let tree = vec![pid];
-            // UNIX ONLY, INSIDE THE BODY: `rustix` is a `cfg(unix)` dependency,
-            // and every case calling this returns early off Linux.
             #[cfg(unix)]
-            {
-                // STOPPED UNTIL NONE IS NEW (CLOUD-2904): one snapshot let a
-                // case forked between it and the STOP run on, finish after
-                // the kill, and read as finished where the relaunch saw it
-                // unsealed (`finished: 3` against `2 finished before`). A
-                // stopped process forks nothing, so the walk ends.
-                let mut stopped = std::collections::BTreeSet::new();
-                loop {
-                    let fresh: Vec<i32> = std::iter::once(pid)
-                        .chain(descendants(pid))
-                        .filter(|each| !stopped.contains(each))
-                        .collect();
-                    if fresh.is_empty() {
-                        break;
-                    }
-                    for each in fresh {
-                        if let Some(target) = rustix::process::Pid::from_raw(each) {
-                            let _ = rustix::process::kill_process(
-                                target,
-                                rustix::process::Signal::STOP,
-                            );
-                        }
-                        stopped.insert(each);
-                    }
-                }
-                let tree: Vec<i32> = stopped.into_iter().collect();
-                for each in &tree {
-                    if let Some(target) = rustix::process::Pid::from_raw(*each) {
-                        let _ =
-                            rustix::process::kill_process(target, rustix::process::Signal::KILL);
-                    }
-                }
-            }
-            #[cfg(not(unix))]
-            drop(tree);
+            let _ = common::kill_tree(pid);
             killed = true;
         }
     }

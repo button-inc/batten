@@ -8728,9 +8728,10 @@ fn record_after_a_stop(case: &Case) -> Outcome {
                 format!(
                     "ran_all={ran_all} ran_none={ran_none} none={none} \
                      wrote_as_owed={wrote_as_owed} next_records={next_records:?} \
-                     left_open={left_open} steps={steps} at_kill={:?} after_next={:?}",
+                     left_open={left_open} steps={steps} at_kill={:?} after_next={:?} lines={:?}",
                     next.counters.get("at_kill"),
-                    next.counters.get("after_next")
+                    next.counters.get("after_next"),
+                    next.counters.get("record_lines")
                 ),
             );
         }
@@ -8784,7 +8785,10 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
         let mut child = lap_held(&dir, &mark, (unit, false), (&report, &go), None, None, envs);
         let pid = std::fs::read_to_string(&report).expect("the stop reports");
         let pidfd = watch(&pid);
-        child.kill().expect("SIGKILL the lap at its stop");
+        // THE WHOLE TREE, NEVER THE LAP AND ITS UNIT ALONE (CLOUD-2904): the
+        // step process between them outlived the kill and closed its record,
+        // so the next run wrote one record of two (`records=0` for the step).
+        let _ = common::kill_tree(i32::try_from(child.id()).expect("a pid"));
         child.wait().expect("reap the lap");
         let _ = rustix::process::kill_process(
             rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
@@ -8816,7 +8820,20 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
         let at_head = records_at_head();
         let left_open = at_head.len();
         let from = ran(&ledger, 0).len();
-        let mut next = measure(&lap(&dir, &mark), &ledger, from);
+        let next_out = lap(&dir, &mark);
+        let mut next = measure(&next_out, &ledger, from);
+        // WHICH LINE COUNTED WHICH RECORD (CLOUD-2904): both records closed
+        // after a K6 next run that said `records=1`.
+        next.counters.insert(
+            String::from("record_lines"),
+            stderr(&next_out)
+                .lines()
+                .filter(|line| {
+                    line.contains("records=") || line.contains("f-a") || line.contains("f-b")
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+        );
         next.counters
             .insert(String::from("at_kill"), at_head.join(" "));
         next.counters

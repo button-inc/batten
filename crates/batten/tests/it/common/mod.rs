@@ -6385,3 +6385,61 @@ pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
 pub(crate) fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: &str) -> Ran {
     batten::input::with_stdin(stdin, || run_in(dir, args))
 }
+
+/// Every process below `pid`, read from `/proc`, deepest last.
+pub(crate) fn descendants(pid: i32) -> Vec<i32> {
+    let parent_of = |of: i32| -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{of}/stat")).ok()?;
+        let after = stat.rsplit_once(')')?.1;
+        after.split_whitespace().nth(1)?.parse().ok()
+    };
+    let all: Vec<i32> = std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect();
+    let mut found = vec![pid];
+    let mut at = 0;
+    while at < found.len() {
+        let here = found[at];
+        found.extend(all.iter().filter(|child| parent_of(**child) == Some(here)));
+        at += 1;
+    }
+    found.remove(0);
+    found
+}
+
+/// `SIGKILL` `pid` and every process below it, as a worker restart does, once
+/// each is stopped.
+///
+/// STOPPED UNTIL NONE IS NEW (CLOUD-2904): one snapshot of the tree let a
+/// process forked between it and the signal run on past the kill: a case
+/// finished and was counted as finished (`mutate_schema`), and a step process
+/// between a lap and its held unit closed its record after the kill (X6b K6).
+/// A stopped process forks nothing, so the walk ends. Returns the pids killed.
+#[cfg(unix)]
+pub(crate) fn kill_tree(pid: i32) -> Vec<i32> {
+    let mut stopped = std::collections::BTreeSet::new();
+    loop {
+        let fresh: Vec<i32> = std::iter::once(pid)
+            .chain(descendants(pid))
+            .filter(|each| !stopped.contains(each))
+            .collect();
+        if fresh.is_empty() {
+            break;
+        }
+        for each in fresh {
+            if let Some(target) = rustix::process::Pid::from_raw(each) {
+                let _ = rustix::process::kill_process(target, rustix::process::Signal::STOP);
+            }
+            stopped.insert(each);
+        }
+    }
+    for each in &stopped {
+        if let Some(target) = rustix::process::Pid::from_raw(*each) {
+            let _ = rustix::process::kill_process(target, rustix::process::Signal::KILL);
+        }
+    }
+    stopped.into_iter().collect()
+}
