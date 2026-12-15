@@ -3838,7 +3838,8 @@ fn same_stream(first: impl std::io::Read, second: impl std::io::Read) -> bool {
 
 /// Write `text` to `path` only if it differs, keeping an unchanged file's time.
 fn write_if_changed(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
-    if crate::fsio::read_to_string(path).ok().as_deref() != Some(text) {
+    // STREAMED, AND STOPPED AT THE FIRST CHUNK THAT DIFFERS (CLOUD-3134).
+    if !crate::fsio::stream::holds(path, text.as_bytes()) {
         crate::durable::replace(path, text)?;
     }
     Ok(())
@@ -5148,8 +5149,10 @@ fn listed_cases(
     }
     let out = state.join("reach-cases.json");
     cargo_document(work, &list, &out)?;
-    let document: serde_json::Value =
-        serde_json::from_str(&crate::fsio::read_to_string(&out).ok()?).ok()?;
+    let document: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+        crate::fsio::stream::open(&out).ok()?,
+    ))
+    .ok()?;
     let mut cases = BTreeSet::new();
     for (binary, suite) in document.get("rust-suites")?.as_object()? {
         for name in suite.get("testcases")?.as_object()?.keys() {
@@ -6496,7 +6499,7 @@ fn journaled_kill(verdict: Verdict, killed_by: Option<&Case>) -> Option<&Case> {
 /// Whether the reach record under `base` was sealed by a finished run over
 /// the tree `inputs` digests.
 fn sealed_over(base: &std::path::Path, inputs: &str) -> bool {
-    crate::fsio::read_to_string(base.join(SEALED)).is_ok_and(|held| held == inputs)
+    crate::fsio::stream::holds(base.join(SEALED), inputs.as_bytes())
 }
 
 /// [`carry_forward`], or under CI (`ci`) every restored record cleared and
@@ -6721,7 +6724,7 @@ fn record_into(
     CaseRecord::at(&dir).drop_all();
     std::fs::create_dir_all(&dir)?;
     crate::durable::replace(dir.join("case"), format!("{name}\t{binary}"))?;
-    if let Ok(over) = crate::fsio::read_to_string(base.join(TREE)) {
+    if let Ok(over) = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND) {
         crate::durable::replace(dir.join(OVER), over)?;
     }
     let cwd = std::env::current_dir()?;
@@ -7159,7 +7162,7 @@ fn done_count(base: &std::path::Path) -> usize {
 /// unfinished one and one over another tree are left out.
 #[must_use]
 pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let tree = crate::fsio::read_to_string(base.join(TREE)).ok();
+    let tree = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND).ok();
     let mut records: Vec<std::path::PathBuf> = case_dirs(base)
         .into_iter()
         .filter(|dir| {
@@ -7211,6 +7214,10 @@ fn store_failures(base: &std::path::Path, red: &Red) -> anyhow::Result<()> {
 
 /// The file naming the schema tree a reach directory is being recorded over.
 const TREE: &str = "tree";
+
+/// The most a digest record (`TREE`) holds: one hex digest and its newline,
+/// with room to spare. Read streamed and bounded by it (CLOUD-3134), never whole.
+const DIGEST_BOUND: usize = 256;
 
 /// The file a sealed case record holds ([`seal_reach`]): its dependency
 /// digest (`D`), the functions it executed by digest (`F`), the sites it
@@ -7656,12 +7663,14 @@ fn carry_indexed(
 ) -> anyhow::Result<(usize, usize, Reasons)> {
     let mut reasons = Reasons::new();
     std::fs::create_dir_all(base)?;
-    let same_tree = crate::fsio::read_to_string(base.join(TREE)).is_ok_and(|held| held == inputs);
-    let listed: BTreeSet<String> = crate::fsio::read_to_string(base.join(LISTED))
-        .unwrap_or_default()
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let same_tree = crate::fsio::stream::holds(base.join(TREE), inputs.as_bytes());
+    // A LINE RECORD, FOLDED AS IT ARRIVES (CLOUD-3134).
+    let listed: BTreeSet<String> =
+        crate::fsio::stream::fold_lines(base.join(LISTED), BTreeSet::new(), |mut listed, line| {
+            listed.insert(line.to_owned());
+            std::ops::ControlFlow::Continue(listed)
+        })
+        .unwrap_or_default();
     let (fresh_fns, fresh_files, fresh_unplaced) = fresh_sites(identity, &listed)?;
     let functions = ids_by_value(identity.probes.iter().enumerate());
     let mut candidates: Vec<(std::path::PathBuf, Case, Carried, bool)> = Vec::new();
@@ -8224,10 +8233,11 @@ fn keep_leftovers(state: &std::path::Path, out: &mut dyn std::io::Write) -> anyh
 ///
 /// The context does not parse, or a record cannot be read or written.
 fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
-    let Ok(text) = crate::fsio::read_to_string(base.join(CONTEXT)) else {
+    // PARSED AS IT ARRIVES (CLOUD-3134), never read whole first.
+    let Ok(stream) = crate::fsio::stream::open(base.join(CONTEXT)) else {
         return Ok((0, 0));
     };
-    let context: SealContext = serde_json::from_str(&text)?;
+    let context: SealContext = serde_json::from_reader(std::io::BufReader::new(stream))?;
     // SEALED OVER THE TREE IT NAMES OR NOT AT ALL (CLOUD-2904): a digest
     // taken over a snapshot another run has since replaced keys the record to
     // a tree it never ran on.
@@ -8238,7 +8248,7 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     // AND ONLY A RECORD MADE OVER THAT TREE (round 4 #11): one an earlier
     // run left names another tree in its `OVER`, and sealed under this
     // context it would key a run it never made.
-    let tree = crate::fsio::read_to_string(base.join(TREE)).ok();
+    let tree = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND).ok();
     let mut dirs = Vec::new();
     for dir in case_dirs(base) {
         if finished_passing(&dir)
@@ -15005,9 +15015,9 @@ impl DigestMemo {
             key: key.to_owned(),
             ..Self::default()
         };
-        let kept: Option<(String, Vec<MemoEntry>)> = crate::fsio::read_to_string(file)
+        let kept: Option<(String, Vec<MemoEntry>)> = crate::fsio::stream::open(file)
             .ok()
-            .and_then(|text| serde_json::from_str(&text).ok());
+            .and_then(|stream| serde_json::from_reader(std::io::BufReader::new(stream)).ok());
         if let Some((held_key, entries)) = kept
             && held_key == key
         {
@@ -15636,8 +15646,8 @@ impl Format {
     /// was written or it does not parse.
     #[must_use]
     pub fn load(base: &std::path::Path, key: &str) -> Option<Self> {
-        let text = crate::fsio::read_to_string(base.join(format!("format-{key}.json"))).ok()?;
-        let format: Self = serde_json::from_str(&text).ok()?;
+        let stream = crate::fsio::stream::open(base.join(format!("format-{key}.json"))).ok()?;
+        let format: Self = serde_json::from_reader(std::io::BufReader::new(stream)).ok()?;
         (format.key() == key).then_some(format)
     }
 
@@ -16685,7 +16695,7 @@ pub struct Sealed {
 ///
 /// A record that cannot be removed.
 pub fn prune_unreadable(base: &std::path::Path) -> anyhow::Result<usize> {
-    let over = crate::fsio::read_to_string(base.join(TREE)).ok();
+    let over = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND).ok();
     let mut pruned = 0;
     for dir in case_dirs(base) {
         let record = CaseRecord::at(&dir);
@@ -16786,7 +16796,7 @@ pub fn seal_tested_with(
     format: &Format,
     index: Option<&DependencyIndex>,
 ) -> anyhow::Result<(usize, usize)> {
-    let Ok(over) = crate::fsio::read_to_string(base.join(TREE)) else {
+    let Ok(over) = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND) else {
         return Ok((0, 0));
     };
     let mut todo: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();

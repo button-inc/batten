@@ -138,6 +138,35 @@ pub fn holds(path: impl AsRef<Path>, expected: &[u8]) -> bool {
     }
 }
 
+/// The text of a file whose whole value is the answer (a digest, a short
+/// record), streamed and BOUNDED: a file larger than `limit` bytes is an error,
+/// never read whole. The bound is the caller's statement of what the file can
+/// hold, so memory stays bounded by it rather than by whatever is on disk.
+///
+/// # Errors
+///
+/// The file cannot be opened or read, holds more than `limit` bytes, or is not
+/// UTF-8.
+pub fn bounded_text(path: impl AsRef<Path>, limit: usize) -> io::Result<String> {
+    let mut stream = open(path)?;
+    let mut out = Vec::new();
+    let mut chunk = vec![0_u8; CHUNK.min(limit.saturating_add(1)).max(1)];
+    loop {
+        let count = stream.read(&mut chunk)?;
+        if count == 0 {
+            return String::from_utf8(out)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+        }
+        if out.len() + count > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("holds more than its {limit}-byte bound"),
+            ));
+        }
+        out.extend_from_slice(&chunk[..count]);
+    }
+}
+
 /// Fold the lines of the file at `path`, each without its line ending, as they
 /// arrive: `step` answers `Break` to stop reading once its answer is known.
 ///
@@ -220,6 +249,15 @@ mod tests {
         changed[CHUNK + 2] ^= 1;
         assert!(!holds(&path, &changed));
         assert!(!holds(path.with_file_name("absent"), b""));
+    }
+
+    /// Fails by: a bounded read that accepts a file past its bound, or cuts
+    /// one at or under it.
+    #[test]
+    fn bounded_text_refuses_past_its_bound() {
+        let path = scratch("bounded", b"0123456789");
+        assert_eq!(bounded_text(&path, 10).expect("at the bound"), "0123456789");
+        assert!(bounded_text(&path, 9).is_err());
     }
 
     /// Fails by: a fold that reads past its `Break`, keeps line endings, or

@@ -169,6 +169,11 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+
+/// The most one of git's own one-line files holds: `HEAD`, a loose ref, `commondir`,
+/// `gitdir`, a `.git` file. Each names one ref, id or path; read streamed and
+/// bounded by it (CLOUD-3134), never whole and unbounded.
+const GIT_RECORD_BOUND: usize = 4096;
 use serde::Serialize;
 
 use crate::error::UsageError;
@@ -486,9 +491,10 @@ pub fn clear_dead_leftovers(git_dir: &Path) -> Vec<String> {
         if !name.starts_with("batten-lap") {
             continue;
         }
-        let checkout = std::fs::read_to_string(entry.path().join("gitdir"))
-            .ok()
-            .map(|line| PathBuf::from(line.trim()));
+        let checkout =
+            crate::fsio::stream::bounded_text(entry.path().join("gitdir"), GIT_RECORD_BOUND)
+                .ok()
+                .map(|line| PathBuf::from(line.trim()));
         if checkout.is_some_and(|gitdir| !gitdir.exists())
             && std::fs::remove_dir_all(entry.path()).is_ok()
         {
@@ -2714,8 +2720,8 @@ pub fn current_branch(dir: &Path) -> Result<Option<String>> {
     // `HEAD` OFF ITS FILE (CLOUD-3126): a `refs/heads/` link is the branch, an
     // unborn one included, as `head()` names it; a bare object id is detached.
     // Anything else opens, as before.
-    if let Some(head) =
-        git_dir_off_files(dir).and_then(|own| crate::fsio::read_to_string(own.join("HEAD")).ok())
+    if let Some(head) = git_dir_off_files(dir)
+        .and_then(|own| crate::fsio::stream::bounded_text(own.join("HEAD"), GIT_RECORD_BOUND).ok())
     {
         let head = head.trim();
         if let Some(branch) = head.strip_prefix("ref: refs/heads/") {
@@ -3939,7 +3945,7 @@ fn git_dir_off_files(dir: &Path) -> Option<PathBuf> {
     let named = if dot.is_dir() {
         dot
     } else {
-        let text = crate::fsio::read_to_string(&dot).ok()?;
+        let text = crate::fsio::stream::bounded_text(&dot, GIT_RECORD_BOUND).ok()?;
         let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
         if named.is_absolute() {
             named
@@ -3980,7 +3986,7 @@ pub fn remote_names_off_files(dir: &Path) -> Option<Vec<String>> {
 /// The common git directory of the own git directory `own`, off the files: the
 /// directory its `commondir` names, else `own` itself (CLOUD-3126).
 fn common_dir_off_files(own: &Path) -> PathBuf {
-    crate::fsio::read_to_string(own.join("commondir"))
+    crate::fsio::stream::bounded_text(own.join("commondir"), GIT_RECORD_BOUND)
         .ok()
         .map_or_else(
             || own.to_path_buf(),
@@ -4017,7 +4023,9 @@ fn ref_off_files(own: &Path, name: &str) -> Option<String> {
                 .iter()
                 .any(|prefix| name.starts_with(prefix));
         let base = if per_worktree { own } else { common.as_path() };
-        match crate::fsio::read_to_string(base.join(&name)) {
+        // A LOOSE REF IS ONE LINE, read bounded; `packed-refs` is folded and
+        // stopped at the ref it names (CLOUD-3134), never read whole.
+        match crate::fsio::stream::bounded_text(base.join(&name), GIT_RECORD_BOUND) {
             Ok(text) => {
                 let text = text.trim();
                 if let Some(next) = text.strip_prefix("ref:") {
@@ -4028,11 +4036,18 @@ fn ref_off_files(own: &Path, name: &str) -> Option<String> {
             }
             Err(_) if per_worktree => return None,
             Err(_) => {
-                let packed = crate::fsio::read_to_string(common.join("packed-refs")).ok()?;
-                return packed.lines().find_map(|line| {
-                    let (id, named) = line.split_once(' ')?;
-                    (named == name && is_object_id(id)).then(|| id.to_owned())
-                });
+                return crate::fsio::stream::fold_lines(
+                    common.join("packed-refs"),
+                    None,
+                    |_, line| match line.split_once(' ') {
+                        Some((id, named)) if named == name && is_object_id(id) => {
+                            std::ops::ControlFlow::Break(Some(id.to_owned()))
+                        }
+                        _ => std::ops::ControlFlow::Continue(None),
+                    },
+                )
+                .ok()
+                .flatten();
             }
         }
     }
