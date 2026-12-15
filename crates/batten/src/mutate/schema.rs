@@ -14540,7 +14540,35 @@ fn copy_tree(
     listed_over: &str,
 ) -> anyhow::Result<std::path::PathBuf> {
     sync(root, work, &package_sources(root, mutants))?;
+    plain_rustc(work)?;
     snapshot_as_listed(root, state, listed_over)
+}
+
+/// The schema tree's cargo config without its `rustc-workspace-wrapper`
+/// (15 Dec): the repository makes `clippy-driver` every workspace crate's
+/// compiler, so the rendered schema, whose probes stand before a function's own
+/// items and whose prelude follows a crate's `mod tests`, failed clippy's style
+/// and pedantic lints in every crate that had such a function, and no reach seed
+/// sealed for two days. A schema build is a build: clippy's verdicts are the
+/// lint step's, never the mutant run's.
+///
+/// # Errors
+///
+/// The config exists and cannot be read or rewritten.
+fn plain_rustc(work: &std::path::Path) -> anyhow::Result<()> {
+    let config = work.join(".cargo").join("config.toml");
+    let Ok(text) = crate::fsio::stream::bounded_text(&config, CASE_RECORD_BOUND) else {
+        return Ok(());
+    };
+    let kept: String = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("rustc-workspace-wrapper"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    if kept != text {
+        crate::durable::replace(&config, kept)?;
+    }
+    Ok(())
 }
 
 /// A tree's non-Rust digest ([`resource_digest`]) and content ids

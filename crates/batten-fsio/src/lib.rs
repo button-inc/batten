@@ -31,6 +31,30 @@ pub mod stream;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The one blocking pool every completion runtime in this process shares
+/// (15 Dec): built per runtime, each read's runtime started a worker whose
+/// 24 MB stack was mapped and unmapped again, ten in one journaled case.
+static POOL: std::sync::OnceLock<compio::driver::AsyncifyPool> = std::sync::OnceLock::new();
+
+/// A completion runtime sized for the sequential reads this crate makes: a
+/// small ring and the process's shared pool, never a 1,024-entry ring and a
+/// pool of its own per call.
+///
+/// # Errors
+///
+/// No runtime can be built here; the caller reads blocking.
+pub fn runtime() -> io::Result<compio::runtime::Runtime> {
+    let mut proactor = compio::driver::ProactorBuilder::new();
+    proactor.capacity(16);
+    let pool = POOL
+        .get_or_init(|| proactor.create_or_get_thread_pool())
+        .clone();
+    proactor.reuse_thread_pool(pool);
+    compio::runtime::RuntimeBuilder::new()
+        .with_proactor(proactor)
+        .build()
+}
+
 /// One file's text. See the module doc for why a lone read is synchronous.
 ///
 /// # Errors
@@ -88,7 +112,7 @@ pub fn same_bytes(left: &Path, right: &Path) -> bool {
 /// order. `None` is a file that could not be read.
 #[must_use]
 pub fn read_many(files: &[(PathBuf, u64)]) -> Vec<Option<Vec<u8>>> {
-    let Ok(runtime) = compio::runtime::Runtime::new() else {
+    let Ok(runtime) = runtime() else {
         return files
             .iter()
             .map(|(path, _)| std::fs::read(path).ok())

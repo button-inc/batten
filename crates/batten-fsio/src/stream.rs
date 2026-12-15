@@ -75,7 +75,7 @@ impl std::fmt::Debug for Stream {
 /// The file cannot be opened.
 pub fn open(path: impl AsRef<Path>) -> io::Result<Stream> {
     let path = path.as_ref();
-    let source = match compio::runtime::Runtime::new() {
+    let source = match crate::runtime() {
         Ok(runtime) => {
             let file = runtime.block_on(compio::fs::File::open(path))?;
             Source::Completion { runtime, file }

@@ -2477,12 +2477,18 @@ fn spawn_command(
         std::process::id(),
         CAPTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    fs::create_dir_all(&capture).with_context(|| {
-        format!(
-            "mutate: could not create the capture directory {}",
-            capture.display()
-        )
-    })?;
+    // ONLY A CAPTURE HAS A DIRECTORY (15 Dec): a streamed child writes to this
+    // process's stderr and leaves nothing to read back, and the create and
+    // remove of an empty one were ~5 ms of every journaled case's ~25 ms
+    // wrapper, 300 times over in one F6 lap.
+    if !matches!(said, Said::Streamed) {
+        fs::create_dir_all(&capture).with_context(|| {
+            format!(
+                "mutate: could not create the capture directory {}",
+                capture.display()
+            )
+        })?;
+    }
     let out_path = capture.join("stdout");
     let err_path = capture.join("stderr");
     match said {
@@ -2810,7 +2816,7 @@ impl Deadline {
         let thread = std::thread::spawn(move || {
             // Where no runtime can be built, the clock's sliced blocking face
             // serves the bound, and the join waits out at most one slice.
-            let lapsed = if let Ok(runtime) = compio::runtime::Runtime::new() {
+            let lapsed = if let Ok(runtime) = crate::fsio::runtime() {
                 runtime.block_on(lapsed(bound, &held))
             } else {
                 lapsed_blocking(bound, &held.flag)
