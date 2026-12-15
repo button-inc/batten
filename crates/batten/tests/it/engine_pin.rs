@@ -265,8 +265,7 @@ fn run_on_path(
     path: &[&Path],
     guard: Option<&Path>,
 ) -> Output {
-    let inherited =
-        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
     let joined = std::env::join_paths(
         path.iter()
             .map(|dir| dir.to_path_buf())
@@ -1024,8 +1023,8 @@ fn the_version_is_the_identity_of_the_tree_it_was_built_from() {
         marker: None,
         line: Some(
             identity::line(
-                batten_base::lap_env::host::var(identity::BUILD_PR).as_deref(),
-                batten_base::lap_env::host::var("GITHUB_REF").as_deref(),
+                batten_base::host::var(identity::BUILD_PR).as_deref(),
+                batten_base::host::var("GITHUB_REF").as_deref(),
                 branch.as_deref(),
             )
             .unwrap(),

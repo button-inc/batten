@@ -18,7 +18,7 @@ use crate::hook::HarnessExt as _;
 use crate::prune::PruneExt as _;
 use crate::rules::RuleExt as _;
 use crate::rules::RuleKindExt as _;
-use batten_base::lap_env::host;
+use batten_base::host;
 // `token_enum!` lives in `batten-facts` with `error::Native`, the first enum
 // declared through it (CLOUD-2789); `crate::config_model::NativeGate` and `lint` declare
 // through it here. Moving the crate's other hand-kept tokened enums onto it is
@@ -8200,20 +8200,12 @@ const WAKE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 /// exit notice starts the next turn, and the call's description names the
 /// plan's next step.
 fn task_wake() -> Result<ExitCode> {
-    let runtime = anyhow::Context::context(
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build(),
-        "task wake: no runtime",
-    )?;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the delay IS the verb (operator ruling, 8 Dec): `WAKE_AFTER` bounds it, and its end is the notice that starts the next turn"
-    )]
-    // THE SLEEP IS BUILT INSIDE THE RUNTIME: `tokio::time::sleep` reads the
-    // current reactor where it is called, and outside `block_on` there is none
-    // (measured: it panicked "there is no reactor running").
-    runtime.block_on(async { tokio::time::sleep(WAKE_AFTER).await });
+    let runtime =
+        anyhow::Context::context(batten_fsio::stream::runtime(), "task wake: no runtime")?;
+    // THE DELAY IS THE VERB (operator ruling, 8 Dec): `WAKE_AFTER` bounds it,
+    // and its end is the notice that starts the next turn. Served by the
+    // crate's one clock on the call's compio runtime (CLOUD-3135).
+    runtime.block_on(crate::pr_watch::clock::pause_for(WAKE_AFTER));
     // THE REMINDER IS THE PLAN'S, NOT THE CALLER'S (operator, 8 Dec: "remind
     // you of the next step in your plan"): the first `[open]` step of the plan
     // `BATTEN_PLAN` names, printed where the woken turn reads it.
@@ -43283,7 +43275,7 @@ mod mcp_log_root_tests {
     /// working directory's own files as the host's connection logs.
     #[test]
     fn the_log_root_is_the_project_keyed_tree_under_home() {
-        let home = batten_base::lap_env::host::var("HOME")
+        let home = batten_base::host::var("HOME")
             .map(std::ffi::OsString::from)
             .expect("the suite runs with a HOME");
         let project = std::env::current_dir().expect("a working directory");

@@ -175,7 +175,7 @@ fn a_measurement_builds_the_repository_it_was_asked_about() {
     make_executable(&stub);
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(
-            &batten_base::lap_env::host::var("PATH")
+            &batten_base::host::var("PATH")
                 .map(std::ffi::OsString::from)
                 .unwrap(),
         )),

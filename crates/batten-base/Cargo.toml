@@ -25,14 +25,12 @@ batten-fsio = { path = "../batten-fsio", version = "=0.0.225" }
 # them, because `macos-link-check` walks ACTIVATED edges from the workspace
 # members.
 http-body-util.workspace = true
+compio.workspace = true
+cyper-core.workspace = true
 hyper.workspace = true
-hyper-rustls.workspace = true
-hyper-util.workspace = true
 rustls.workspace = true
 rustls-graviola.workspace = true
 rustls-pki-types.workspace = true
-tokio.workspace = true
-tower-service.workspace = true
 webpki-roots.workspace = true
 imara-diff.workspace = true
 # `codemod`'s Rust backend (CLOUD-1580) and `module_graph`'s reader of it.
@@ -57,6 +55,10 @@ seam = []
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+[dev-dependencies]
+# The connect bound's case listens with a zero backlog, which `std` cannot ask.
+rustix = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true

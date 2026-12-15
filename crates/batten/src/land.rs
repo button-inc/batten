@@ -2217,8 +2217,8 @@ pub fn in_this_lap() -> bool {
     *HERE.get_or_init(|| {
         let here = crate::git::store_git_dir(Path::new(".")).ok();
         in_lap_for(
-            batten_base::lap_env::host::var(LAP_PID).is_some(),
-            batten_base::lap_env::host::var(LAP_STORE)
+            batten_base::host::var(LAP_PID).is_some(),
+            batten_base::host::var(LAP_STORE)
                 .map(std::ffi::OsString::from)
                 .as_deref()
                 .map(Path::new),
@@ -3201,10 +3201,6 @@ fn trunk_watched<'a>(
 /// speaking. A watcher that cannot reach the forge answers could-not-look and
 /// simply never wins, which leaves the gate's verdict standing: the fail-open
 /// direction, because a forge this lap cannot read is not evidence the base moved.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): the race's arms become tasks on the step graph's runtime"
-)]
 pub fn verify_raced(
     root: &Path,
     branch: &str,
@@ -3240,10 +3236,9 @@ pub fn verify_raced(
     // gate was actually stopped, and a lap that reclaimed nothing spent the
     // minutes anyway. Reported rather than inferred from the verdict.
     let (cancelled, reclaimed_rx) = std::sync::mpsc::channel();
-    let stop = std::sync::atomic::AtomicBool::new(false);
-    let stop = &stop;
-    let bell = Bell::default();
-    let bell = &bell;
+    // SHARED WITH THE GATE'S POOL JOB, which outlives no borrow (CLOUD-3135).
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let bell = std::sync::Arc::new(Bell::default());
 
     // THE STALL ARM'S FIRST READING, taken before the gate starts, so a step
     // that announces before the arm's first beat still reads as a move.
@@ -3258,73 +3253,84 @@ pub fn verify_raced(
     // decision reads the host's `MISE_TASK_PGID_MANAGED`, and a thread sees no
     // scope it was not handed, so an in-process caller stating its environment
     // had the gate decide on its harness's instead.
-    let host = batten_base::lap_env::host::current();
-    let raced = std::thread::scope(|scope| {
-        let to_race = tx.clone();
-        let gate_forge = forge.clone();
-        drop(scope.spawn(move || {
-            crate::rest::in_scope(gate_forge, || {
-                let run = || verify_in_scope(lap, (root, branch), gate, boundary, ceiling);
-                let answer = match host {
-                    Some(env) => batten_base::lap_env::host::with_env(env, run),
-                    None => run(),
-                };
-                // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that finished
-                // as an arm fired answers only if it got there first. Set before the
-                // send, so the arms' next flag read ends them.
-                let already = stop.swap(true, std::sync::atomic::Ordering::Relaxed);
-                bell.ring();
-                if !already {
-                    drop(to_race.send(Raced::Gate(answer)));
-                }
-            });
-        }));
-
+    let host = batten_base::host::current();
+    // THE GATE IS THE RUNTIME POOL'S ONE BLOCKING JOB AND EACH ARM A TASK
+    // (CLOUD-3135): the arms race it on this thread's runtime, woken by the
+    // bell, never a scope of threads polling a flag.
+    let runtime = batten_fsio::stream::runtime().context("land: build the race's runtime")?;
+    let raced = runtime.block_on(async {
+        let gate_job = gate_on_pool(
+            (root, branch, gate),
+            (boundary, ceiling),
+            (lap, host, forge.clone()),
+            (
+                std::sync::Arc::clone(&stop),
+                std::sync::Arc::clone(&bell),
+                tx.clone(),
+            ),
+        );
         let arms = Arms {
             raced: tx.clone(),
             cancelled,
-            stop,
-            bell,
+            stop: &stop,
+            bell: &bell,
         };
         let owner = owner.as_path();
-        if let Some(stall) = stall {
-            let stalls = arms.clone();
-            let stall_forge = forge.clone();
-            drop(scope.spawn(move || {
-                crate::rest::in_scope(stall_forge, || stall_arm(owner, stall, seed, &stalls));
-            }));
+        let stalling = async {
+            if let Some(stall) = stall {
+                stall_arm(owner, stall, seed, &arms).await;
+            }
+        };
+        let elapsed = || started.elapsed();
+        let tracking = format!("refs/remotes/origin/{branch}");
+        let started_tip = lap_start_tip(root, owner, &tracking);
+        // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
+        // restarted on a push, and nothing said whether the arm had a tip to
+        // compare or returned at once.
+        record_watch(owner, branch, started_tip.as_deref(), &tracking);
+        let branch_moved = || branch_moved_since(owner, branch, &tracking, started_tip.as_ref());
+        let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| -> Pending<'_, _> {
+            Box::pin(read_until_rung(
+                (trunk.clone(), etag.map(str::to_owned)),
+                (&bell, forge.clone()),
+                &crate::main_watch::read,
+            ))
+        };
+        let pause = |seconds: f64| -> Pending<'_, ()> { Box::pin(pause_on(&bell, seconds)) };
+        let seam = Watcher {
+            read: &read,
+            elapsed: &elapsed,
+            pause: &pause,
+            branch_moved: &branch_moved,
+            watch_branch: started_tip.is_some(),
+        };
+        {
+            let watching = watch_arm(owner, watched.as_ref(), &seam, &arms);
+            // EVERY ARM ENDS BEFORE THE ANSWER IS READ, as the scope joined them.
+            let mut gate_job = std::pin::pin!(gate_job);
+            let mut stalling = std::pin::pin!(stalling);
+            let mut watching = std::pin::pin!(watching);
+            let mut ended = [false; 3];
+            std::future::poll_fn(|cx| {
+                use std::future::Future as _;
+                if !ended[0] {
+                    ended[0] = gate_job.as_mut().poll(cx).is_ready();
+                }
+                if !ended[1] {
+                    ended[1] = stalling.as_mut().poll(cx).is_ready();
+                }
+                if !ended[2] {
+                    ended[2] = watching.as_mut().poll(cx).is_ready();
+                }
+                if ended.iter().all(|done| *done) {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
         }
-        drop(scope.spawn(move || {
-            crate::rest::in_scope(forge, || {
-                let elapsed = || started.elapsed();
-                let tracking = format!("refs/remotes/origin/{branch}");
-                let started_tip = lap_start_tip(root, owner, &tracking);
-                // WHAT THE WATCHER ARMED ON IS RECORDED (8 Dec): two laps never
-                // restarted on a push, and nothing said whether the arm had a tip
-                // to compare or returned at once.
-                record_watch(owner, branch, started_tip.as_deref(), &tracking);
-                let branch_moved =
-                    || branch_moved_since(owner, branch, &tracking, started_tip.as_ref());
-                let read = |trunk: &crate::main_watch::Config, etag: Option<&str>| {
-                    read_until_stopped(trunk, etag, stop, &crate::main_watch::read)
-                };
-                let rung = bell.listen();
-                let pause = |seconds: f64, stop: &std::sync::atomic::AtomicBool| {
-                    if !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        pause_on(&rung, seconds);
-                    }
-                };
-                let seam = Watcher {
-                    read: &read,
-                    elapsed: &elapsed,
-                    pause: &pause,
-                    branch_moved: &branch_moved,
-                    watch_branch: started_tip.is_some(),
-                };
-                watch_arm(owner, watched.as_ref(), &seam, &arms);
-            });
-        }));
-
+        drop(arms);
         drop(tx);
         rx.recv().ok()
     });
@@ -3344,6 +3350,53 @@ pub fn verify_raced(
         },
         raced,
     )
+}
+
+/// The race's gate as the runtime pool's one blocking job (CLOUD-3135): its
+/// arguments owned, the caller's forge and host scopes re-entered on the pool,
+/// and its answer sent only if it claims the race first.
+fn gate_on_pool(
+    (root, branch, gate): (&Path, &str, Gate<'_>),
+    (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
+    (lap, host, gate_forge): (
+        Option<crate::lap_env::LapEnv>,
+        Option<batten_base::host::HostEnv>,
+        Option<std::path::PathBuf>,
+    ),
+    (stop, bell, to_race): (
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::sync::Arc<Bell>,
+        std::sync::mpsc::Sender<Raced>,
+    ),
+) -> compio::runtime::JoinHandle<()> {
+    let (root, branch) = (root.to_path_buf(), branch.to_owned());
+    let (command, published, environment) = (
+        gate.command.to_vec(),
+        gate.published.to_vec(),
+        gate.environment.to_vec(),
+    );
+    let (boundary, ceiling) = (boundary.clone(), ceiling.cloned());
+    compio::runtime::spawn_blocking(move || {
+        crate::rest::in_scope(gate_forge, || {
+            let gate = Gate {
+                command: &command,
+                published: &published,
+                environment: &environment,
+            };
+            let run = || verify_in_scope(lap, (&root, &branch), gate, &boundary, ceiling.as_ref());
+            let answer = match host {
+                Some(env) => batten_base::host::with_env(env, run),
+                None => run(),
+            };
+            // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that
+            // finished as an arm fired answers only if it got there first.
+            let already = stop.swap(true, std::sync::atomic::Ordering::Relaxed);
+            bell.ring();
+            if !already {
+                drop(to_race.send(Raced::Gate(answer)));
+            }
+        });
+    })
 }
 
 /// What [`settle_race`] needs from the lap that raced, bundled so its signature
@@ -3694,47 +3747,57 @@ struct Arms<'a> {
 }
 
 /// The race's stop, rung once: every arm's pause ends the moment it rings
-/// (CLOUD-3126).
+/// (CLOUD-3126), from whichever thread rings it.
 ///
-/// THE FLAG ALONE WAS POLLED: an arm paused in `pr_watch::pause_until` looked
-/// at it every 1/128 s, and the race joins every arm, so each lap's verify paid
-/// up to 8 ms after its gate had answered — 63-67 ms a lap against 71-79 ms,
-/// measured by shortening that slice. Each arm listens on a channel of its own,
-/// and ringing drops every sender, so each `recv_timeout` returns at once. A
-/// listener that arrives after the ring is handed a channel already closed.
+/// A WAKER LIST, NEVER A POLL (CLOUD-3135): an arm's pause is a future racing
+/// the clock against [`Bell::rung`], and a ring wakes every one parked on it,
+/// so the race ends when the gate answers rather than at an arm's next look.
 #[derive(Default)]
-struct Bell(std::sync::Mutex<(bool, Vec<std::sync::mpsc::Sender<()>>)>);
+struct Bell(std::sync::Mutex<(bool, Vec<std::task::Waker>)>);
 
 impl Bell {
-    /// A channel this bell's ring closes; closed already if it has rung.
-    fn listen(&self) -> std::sync::mpsc::Receiver<()> {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        if let Ok(mut held) = self.0.lock()
-            && !held.0
-        {
-            held.1.push(sender);
-        }
-        receiver
+    /// Ready once this bell has rung; pending, and woken by the ring, before.
+    fn rung(&self) -> impl std::future::Future<Output = ()> + '_ {
+        std::future::poll_fn(move |cx| {
+            let Ok(mut held) = self.0.lock() else {
+                return std::task::Poll::Ready(());
+            };
+            if held.0 {
+                return std::task::Poll::Ready(());
+            }
+            held.1.push(cx.waker().clone());
+            std::task::Poll::Pending
+        })
     }
 
-    /// Ring: every listener's pause ends, now and from here on.
+    /// Ring: every pause ends, now and from here on.
     fn ring(&self) {
         if let Ok(mut held) = self.0.lock() {
             held.0 = true;
-            held.1.clear();
+            for waker in held.1.drain(..) {
+                waker.wake();
+            }
         }
     }
 }
 
-/// Wait `seconds` on `bell`, ending at once when it rings or has rung. A
-/// non-finite or non-positive wait returns at once, as `pause_until`'s does.
-fn pause_on(bell: &std::sync::mpsc::Receiver<()>, seconds: f64) {
+/// Wait `seconds`, ending at once when `bell` rings or has rung. A non-finite
+/// or non-positive wait returns at once, as `pause_until`'s does.
+async fn pause_on(bell: &Bell, seconds: f64) {
     if !(seconds.is_finite() && seconds > 0.0) {
         return;
     }
-    // A RING IS A DISCONNECT, an answer is never sent: either way the wait ends.
-    let _ = bell.recv_timeout(std::time::Duration::from_secs_f64(seconds));
+    let _ =
+        crate::pr_watch::clock::within(std::time::Duration::from_secs_f64(seconds), bell.rung())
+            .await;
 }
+
+/// A future an arm's seam answers with, borrowing what the race lends it.
+type Pending<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
+
+/// The watcher arm's read of the trunk ref, as a future the race polls.
+type TrunkRead<'a> = dyn Fn(&crate::main_watch::Config, Option<&str>) -> Pending<'a, Option<crate::rest::Answer>>
+    + 'a;
 
 /// The watcher arm's read, its clock and its pause: the forge, the time since
 /// the gate started and the crate's one sanctioned delay in production.
@@ -3745,11 +3808,11 @@ fn pause_on(bell: &std::sync::mpsc::Receiver<()>, seconds: f64) {
 /// refuses.
 struct Watcher<'a> {
     /// One conditional read of the trunk ref.
-    read: &'a dyn Fn(&crate::main_watch::Config, Option<&str>) -> Option<crate::rest::Answer>,
+    read: &'a TrunkRead<'a>,
     /// The time since the gate started.
     elapsed: &'a dyn Fn() -> std::time::Duration,
-    /// The wait before the next read, abandoned when the flag is raised.
-    pause: &'a dyn Fn(f64, &std::sync::atomic::AtomicBool),
+    /// The wait before the next read, ended when the race is decided.
+    pause: &'a dyn Fn(f64) -> Pending<'a, ()>,
     /// The branch's newer pushed tip, once one replaced the tip this lap
     /// started from (plan G3): the lap stops and the loop laps the new head.
     branch_moved: &'a dyn Fn() -> Option<String>,
@@ -3792,7 +3855,7 @@ fn lap_start_tip(lap: &Path, owner: &Path, tracking: &str) -> Option<String> {
 ///
 /// Lifted out whole for `clippy::too_many_lines`, the remedy `lib.rs` takes for
 /// the same lint — it is one nameable step, the arm that is not the gate.
-fn watch_arm(
+async fn watch_arm(
     root: &Path,
     watched: Option<&(&crate::main_watch::Config, String)>,
     seam: &Watcher<'_>,
@@ -3816,7 +3879,7 @@ fn watch_arm(
         };
         if let Some((trunk, replayed_onto)) = watched {
             if (seam.elapsed)() >= next_poll {
-                let answer = (seam.read)(trunk, poll.etag());
+                let answer = (seam.read)(trunk, poll.etag()).await;
                 let interval = poll.absorb(answer.as_ref(), trunk.interval);
                 if let Some(base) = poll.moved(replayed_onto) {
                     // THE KILL IS THE POINT. Without it this arm wins the race
@@ -3845,13 +3908,40 @@ fn watch_arm(
         if !pause.is_finite() {
             return;
         }
-        (seam.pause)(pause, arms.stop);
+        (seam.pause)(pause).await;
     }
 }
 
 /// How often a trunk read in flight looks at the race's stop flag: the slice
 /// `pr_watch::pause_until` checks its own stop flag at.
+#[cfg(test)]
 const READ_STOP_SECS: f64 = 1.0 / 128.0;
+
+/// `read` over `trunk` on the runtime's blocking pool, abandoned once `bell`
+/// rings (9 Dec, crash-only; CLOUD-3135): the arm's own read, a task racing the
+/// ring, so a decided race never waits on the forge. The caller's forge scope
+/// goes with the read to the pool (CLOUD-3126).
+async fn read_until_rung(
+    (trunk, etag): (crate::main_watch::Config, Option<String>),
+    (bell, scope): (&Bell, Option<std::path::PathBuf>),
+    read: &'static (
+                 dyn Fn(&crate::main_watch::Config, Option<&str>) -> Option<crate::rest::Answer>
+                     + Sync
+             ),
+) -> Option<crate::rest::Answer> {
+    let mut reading = std::pin::pin!(compio::runtime::spawn_blocking(move || {
+        crate::rest::in_scope(scope, || read(&trunk, etag.as_deref()))
+    }));
+    let mut rung = std::pin::pin!(bell.rung());
+    std::future::poll_fn(|cx| {
+        use std::future::Future as _;
+        if let std::task::Poll::Ready(read) = reading.as_mut().poll(cx) {
+            return std::task::Poll::Ready(read.ok().flatten());
+        }
+        rung.as_mut().poll(cx).map(|()| None)
+    })
+    .await
+}
 
 /// `read` over `trunk`, abandoned once `stop` is set (9 Dec, crash-only).
 ///
@@ -3859,14 +3949,11 @@ const READ_STOP_SECS: f64 = 1.0 / 128.0;
 /// arm, and a trunk read in flight is bounded only by the fetch's one-minute
 /// total, so a gate that had answered held its lap for up to a minute per lap,
 /// and a fixture with no forge never finished (`a_lap_over_a_dirty_checkout_
-/// runs_and_keeps_the_edit`, backtraced at `land.rs:3465`). The read runs on a
-/// thread of its own; an abandoned one ends at its own bound, its answer unread.
-/// `None`, a read that could not look, when the race ended first or the thread
-/// would not start.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): the trunk read becomes a task bounded by `clock::within`"
-)]
+/// runs_and_keeps_the_edit`, backtraced at `land.rs:3465`). The read runs on
+/// the runtime's blocking pool; an abandoned one ends at its own bound, its
+/// answer unread. `None`, a read that could not look, when the race ended
+/// first or no runtime could be built.
+#[cfg(test)]
 fn read_until_stopped(
     trunk: &crate::main_watch::Config,
     etag: Option<&str>,
@@ -3876,34 +3963,31 @@ fn read_until_stopped(
                      + Sync
              ),
 ) -> Option<crate::rest::Answer> {
-    let (send, answer) = std::sync::mpsc::channel();
     let (trunk, etag) = (trunk.clone(), etag.map(str::to_owned));
-    // THE CALLER'S FORGE SCOPE GOES WITH THE READ (CLOUD-3126): a thread sees
-    // no scope it was not handed, so a lap run in process under a fixture sent
-    // its trunk read to the network. `None` in production, as `in_scope` says.
+    // THE CALLER'S FORGE SCOPE GOES WITH THE READ (CLOUD-3126): the read runs
+    // on the runtime's pool, which sees no scope it was not handed, so a lap
+    // run in process under a fixture sent its trunk read to the network.
+    // `None` in production, as `in_scope` says.
     let scope = crate::rest::scope();
-    std::thread::Builder::new()
-        .name("trunk-read".to_owned())
-        .spawn(move || {
-            let answer = crate::rest::in_scope(scope, || read(&trunk, etag.as_deref()));
-            drop(send.send(answer));
-        })
-        .ok()?;
-    // THE ANSWER WAKES THE WAIT (CLOUD-3126). This slept a 100 ms slice and
-    // only then looked for the answer, so a trunk read that answered in a
-    // millisecond still cost every lap up to 100 ms: a lap with nothing to do
-    // measured 107-125 ms in process. The bound is the stop flag's cadence and
-    // nothing else; the answer ends it the moment it is sent.
-    loop {
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
-            return None;
+    let runtime = batten_fsio::stream::runtime().ok()?;
+    // THE READ IS THE RUNTIME POOL'S, ITS WAIT A TASK (CLOUD-3135), never a
+    // thread of its own: the answer ends the wait the moment it lands, and the
+    // stop flag is read at its cadence. An abandoned read ends at its own
+    // bound on the pool, its answer unread.
+    runtime.block_on(async move {
+        let mut reading = std::pin::pin!(compio::runtime::spawn_blocking(move || {
+            crate::rest::in_scope(scope, || read(&trunk, etag.as_deref()))
+        }));
+        loop {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return None;
+            }
+            let slice = std::time::Duration::from_secs_f64(READ_STOP_SECS);
+            if let Some(done) = crate::pr_watch::clock::within(slice, reading.as_mut()).await {
+                return done.ok().flatten();
+            }
         }
-        match answer.recv_timeout(std::time::Duration::from_secs_f64(READ_STOP_SECS)) {
-            Ok(read) => return read,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
+    })
 }
 
 /// An arm winning the race: claim it, name the winner, then cancel the gate's
@@ -3937,8 +4021,7 @@ fn win(root: &Path, arms: &Arms<'_>, raced: Raced) {
 /// not evidence this one is wedged. The pause is the crate's one sanctioned
 /// delay, bounded by the gate through `stop`, so this arm never outlives the
 /// gate it watches.
-fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
-    let bell = arms.bell.listen();
+async fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
     let mut run = seed;
     // THE RED SLOT HAS ITS OWN CADENCE (CLOUD-2253 C12). It was read once a
     // beat, so a red step stopped the gate up to a whole beat — 30 s by
@@ -3972,7 +4055,7 @@ fn stall_arm(root: &Path, stall: &Stall, seed: Option<Still>, arms: &Arms<'_>) {
             }
         }
         tick_of_beat = next_tick(tick_of_beat, ticks);
-        pause_on(&bell, tick.as_secs_f64());
+        pause_on(arms.bell, tick.as_secs_f64()).await;
     }
 }
 
@@ -6095,7 +6178,9 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
         };
-        stall_arm(&stall.git_dir, &stall, None, &arms);
+        batten_fsio::stream::runtime()
+            .expect("a runtime")
+            .block_on(stall_arm(&stall.git_dir, &stall, None, &arms));
         drop(arms);
         let disk = won.try_iter().find_map(|answer| match answer {
             Raced::Disk(free, floor) => Some((free, floor)),
@@ -6124,22 +6209,25 @@ mod forge_tests {
     fn watching(case: &str, trunks: &[&str], watched: bool) -> (Option<String>, Vec<f64>) {
         let trunk = trunk_at(9);
         let asked = std::cell::Cell::new(0_usize);
-        let read = |_: &crate::main_watch::Config, _: Option<&str>| {
+        let read = |_: &crate::main_watch::Config, _: Option<&str>| -> Pending<'_, _> {
             let sha = trunks[asked.get().min(trunks.len() - 1)];
             asked.set(asked.get() + 1);
-            Some(reading(&format!(r#"{{"object":{{"sha":"{sha}"}}}}"#)))
+            Box::pin(std::future::ready(Some(reading(&format!(
+                r#"{{"object":{{"sha":"{sha}"}}}}"#
+            )))))
         };
         let clock = std::cell::Cell::new(0.0_f64);
         let elapsed = || std::time::Duration::from_secs_f64(clock.get());
         let paused = std::cell::RefCell::new(Vec::new());
-        let pause = |seconds: f64, stop: &std::sync::atomic::AtomicBool| {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let pause = |seconds: f64| -> Pending<'_, ()> {
             paused.borrow_mut().push(seconds);
             clock.set(clock.get() + seconds);
             if paused.borrow().len() >= 5 {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
+            Box::pin(std::future::ready(()))
         };
-        let stop = std::sync::atomic::AtomicBool::new(false);
         let (raced, won) = std::sync::mpsc::channel();
         let (cancelled, _reclaimed) = std::sync::mpsc::channel();
         let arms = Arms {
@@ -6149,18 +6237,20 @@ mod forge_tests {
             bell: &Bell::default(),
         };
         let pair = (&trunk, String::from(BASE));
-        watch_arm(
-            &crate::scratch::scratch(case),
-            watched.then_some(&pair),
-            &Watcher {
-                read: &read,
-                elapsed: &elapsed,
-                pause: &pause,
-                branch_moved: &|| None,
-                watch_branch: false,
-            },
-            &arms,
-        );
+        batten_fsio::stream::runtime()
+            .expect("a runtime")
+            .block_on(watch_arm(
+                &crate::scratch::scratch(case),
+                watched.then_some(&pair),
+                &Watcher {
+                    read: &read,
+                    elapsed: &elapsed,
+                    pause: &pause,
+                    branch_moved: &|| None,
+                    watch_branch: false,
+                },
+                &arms,
+            ));
         drop(arms);
         let moved = won.try_iter().find_map(|answer| match answer {
             Raced::Moved(base) => Some(base),
@@ -6181,11 +6271,14 @@ mod forge_tests {
             polls.set(polls.get() + 1);
             (polls.get() >= 3).then(|| String::from("feedface"))
         };
-        let read = |_: &crate::main_watch::Config, _: Option<&str>| None;
+        let read = |_: &crate::main_watch::Config, _: Option<&str>| -> Pending<'_, _> {
+            Box::pin(std::future::ready(None))
+        };
         let elapsed = || std::time::Duration::ZERO;
         let paused = std::cell::RefCell::new(Vec::new());
-        let pause = |seconds: f64, _: &std::sync::atomic::AtomicBool| {
+        let pause = |seconds: f64| -> Pending<'_, ()> {
             paused.borrow_mut().push(seconds);
+            Box::pin(std::future::ready(()))
         };
         let stop = std::sync::atomic::AtomicBool::new(false);
         let (raced, won) = std::sync::mpsc::channel();
@@ -6196,18 +6289,20 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
         };
-        watch_arm(
-            &crate::scratch::scratch("land-watch-branch"),
-            None,
-            &Watcher {
-                read: &read,
-                elapsed: &elapsed,
-                pause: &pause,
-                branch_moved: &branch_moved,
-                watch_branch: true,
-            },
-            &arms,
-        );
+        batten_fsio::stream::runtime()
+            .expect("a runtime")
+            .block_on(watch_arm(
+                &crate::scratch::scratch("land-watch-branch"),
+                None,
+                &Watcher {
+                    read: &read,
+                    elapsed: &elapsed,
+                    pause: &pause,
+                    branch_moved: &branch_moved,
+                    watch_branch: true,
+                },
+                &arms,
+            ));
         drop(arms);
         let moved = won.try_iter().find_map(|answer| match answer {
             Raced::Moved(tip) => Some(tip),

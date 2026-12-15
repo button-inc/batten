@@ -261,7 +261,7 @@ impl Repo {
     /// `batten <args>` in the fixture, its `bin/` first on `PATH`, the cache on.
     pub(crate) fn batten(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let inherited =
-            std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
+            std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )
@@ -2354,9 +2354,8 @@ mod killed_run {
             command: &[&str],
             env: &[(String, String)],
         ) -> common::Batten {
-            let inherited = std::ffi::OsString::from(
-                batten_base::lap_env::host::var("PATH").unwrap_or_default(),
-            );
+            let inherited =
+                std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
             let path = std::env::join_paths(
                 std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
             )

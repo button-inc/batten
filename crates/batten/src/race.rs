@@ -292,7 +292,7 @@ pub fn authored_log(dir: &std::path::Path, base: &str) -> String {
     authored_log_from(
         dir,
         base,
-        batten_base::lap_env::host::var(crate::speculation::PUBLISHED_AS),
+        batten_base::host::var(crate::speculation::PUBLISHED_AS),
     )
 }
 
@@ -880,8 +880,7 @@ pub fn repo_slug(root: &std::path::Path) -> Option<String> {
     // fetch, push and delete against `upstream` while this looked up `origin` —
     // resolving the wrong slug, or none, and falling back to the placeholder this
     // function exists to remove (review of #848).
-    let name = batten_base::lap_env::host::var("LAND_LOCK_REMOTE")
-        .unwrap_or_else(|| String::from("origin"));
+    let name = batten_base::host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
     let remotes = crate::git::remotes(root).ok()?;
     remotes
         .iter()
@@ -1315,7 +1314,7 @@ mod tests {
             authored_log_from(
                 &dir,
                 &base,
-                batten_base::lap_env::host::var(crate::speculation::PUBLISHED_AS)
+                batten_base::host::var(crate::speculation::PUBLISHED_AS)
             ),
             "the public read is the pure one over the environment's value"
         );

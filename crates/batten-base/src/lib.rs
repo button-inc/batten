@@ -41,6 +41,7 @@ pub mod fast_forward;
 pub mod fetch;
 pub mod forge;
 pub mod graph;
+pub mod host;
 pub mod landed;
 pub mod lap_env;
 pub mod low_water;

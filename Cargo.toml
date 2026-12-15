@@ -156,25 +156,12 @@ crc32fast = "1"
 # variant -- so it cannot be switched off from here while reqwest is in the
 # graph. Dropping below reqwest is what makes the verifier and the provider
 # CALLER CHOICES instead of features, which is the whole of why this links.
+# hyper over a compio socket (CLOUD-3135): `cyper-core`'s stream adapter,
+# executor and timer alone, never `cyper`'s client, whose `rustls` feature
+# forces `rustls-platform-verifier` (`security-framework` on macOS, CLOUD-745).
+cyper-core = { version = "0.9", default-features = false }
 hyper = { version = "1", default-features = false, features = ["client", "http1", "http2"] }
-hyper-util = { version = "0.1", default-features = false, features = [
-  "client-legacy",
-  "http1",
-  "http2",
-  "tokio",
-] }
-hyper-rustls = { version = "0.27", default-features = false, features = [
-  "http1",
-  "http2",
-  "webpki-tokio",
-  "tls12",
-] }
 http-body-util = "0.1"
-# The connector trait `hyper-rustls` wraps. Already in the closure through
-# `hyper-util`'s own client-legacy feature, so naming it directly adds no node --
-# it is what lets `fetch.rs` supply a CONNECT-tunnelling connector rather than
-# `HttpConnector` bare, which is how a proxied environment is reached at all.
-tower-service = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 # The certificate type, for reading the CA bundle an operator names in
 # `SSL_CERT_FILE`. Already in the closure under `webpki-roots`; the `pem` feature
@@ -196,7 +183,7 @@ webpki-roots = "1"
 # regular files) when the ring cannot be set up or lacks an opcode it needs,
 # seccomp `EPERM` and `io_uring_disabled` included (read in compio-driver
 # 0.10.0's `DriverType::suggest` and `fusion::Driver::new`); Windows gets IOCP,
-# macOS a pool. Tokio stays the network runtime.
+# macOS a pool. The network runs here too (CLOUD-3135): one IO stack.
 compio = { version = "0.19", default-features = false, features = [
   "runtime",
   "fs",
@@ -208,21 +195,16 @@ compio = { version = "0.19", default-features = false, features = [
   # A child's pipes driven as tasks on one runtime, never a thread per pipe
   # (CLOUD-2692): `compio-process` takes a std child's pipes without `unsafe`.
   "process",
+  # The network on the same runtime as files and children (CLOUD-3135): a
+  # socket and its TLS session are tasks of the call's runtime, never tokio's.
+  "net",
+  "rustls",
 ] }
 # CURRENT-THREAD ONLY, and `clippy.toml` already refuses the multi-thread builder
 # (CLOUD-747): measured out of tree, current-thread costs +0.14ms over
 # constructing none where multi-thread costs +1.68ms and grows a worker per core,
 # for a workload that is one call's IO with nothing to steal.
-tokio = { version = "1", default-features = false, features = [
-  "rt",
-  "net",
-  "time",
-  # The CONNECT handshake reads and writes the proxy's response by hand, one
-  # byte at a time, because over-reading the header would swallow the first TLS
-  # record. `io-util` is those two extension traits and nothing else -- notably
-  # NOT `rt-multi-thread` or `signal`, which `spawn_census.rs` holds off.
-  "io-util",
-] }
+
 # `env`: a flag whose env equivalent is applied by clap rather than layered by
 # the §8 resolver (`--config-from`) needs Arg::env (CLOUD-31).
 clap = { version = "4", features = ["derive", "env"] }

@@ -36,6 +36,7 @@
 # fails the moment either banned feature is enabled, pointing here as the row that
 # must then lose its `allow-invalid` and be shown to fire.
 disallowed-types = [
+  { path = "compio::process::Command", reason = "a spawn is a spawn on any runtime (CLOUD-3135): converting a site to compio must not take it out of the inventory. Annotate as `std::process::Command` sites are, and prefer the compiled-in alternative over any program" },
   { path = "std::process::Command", reason = "a spawn is an inventory row (CLOUD-320); annotate the site with #[expect(clippy::disallowed_types, reason = \"...\")] stating the verdict" },
   { path = "tokio::signal::unix::Signal", reason = "signals are signal-hook's, one registry: mise's supervisor uses the same crate, so both ends of the pgroup protocol are implemented against one set of semantics (CLOUD-427, CLOUD-747)", allow-invalid = true },
   { path = "tokio::signal::unix::SignalKind", reason = "the other half of the signal-hook ban above (CLOUD-747)", allow-invalid = true },
@@ -97,11 +98,11 @@ disallowed-types = [
 # the asymmetry in both directions.
 disallowed-methods = [
   # ONE READ OF THE HOST (CLOUD-2904, CLOUD-3135): a variable is read through
-  # `lap_env::host::var`, which answers a scope an in-process caller stated
+  # `host::var`, which answers a scope an in-process caller stated
   # before the process environment. A direct read skipped the scope, so a lap
   # run in process read the real host and ran every unit.
-  { path = "std::env::var", reason = "read through `batten_base::lap_env::host::var`, which answers a stated scope first" },
-  { path = "std::env::var_os", reason = "read through `batten_base::lap_env::host::var`, which answers a stated scope first" },
+  { path = "std::env::var", reason = "read through `batten_base::host::var`, which answers a stated scope first" },
+  { path = "std::env::var_os", reason = "read through `batten_base::host::var`, which answers a stated scope first" },
   # ONE RULE INTERFACE (CLOUD-2633): a line the agent reads comes off a declared
   # verdict, through `Advice::finding`. `Advice::rendered` takes text its caller
   # already rendered, and a call site that formats its own prose there skips the
@@ -127,7 +128,7 @@ disallowed-methods = [
   { path = "std::process::Child::wait_with_output", reason = "every child stream goes through `capture::drained_within` (CLOUD-2692): its pipes are tasks of one completion runtime, never a thread each" },
   { path = "std::io::copy", reason = "the one copy loop is `batten::stream::pump` (#1276): it flushes each chunk to every sink before the next read, which `io::copy` does not" },
   { path = "std::thread::sleep", reason = "a delay is an inventory row (CLOUD-1177): a poll bounded by a real terminal state is legitimate, a timer standing in for an exit condition is not. Annotate the site with #[expect(clippy::disallowed_methods, reason = \"...\")] naming the bound the delay comes from, in backticks" },
-  { path = "tokio::time::sleep", reason = "the async half of the same inventory (CLOUD-1177); it RESOLVES today, because the workspace tokio entry enables `time`" },
+  { path = "tokio::time::sleep", reason = "the async half of the same inventory (CLOUD-1177); it RESOLVES today, because the workspace tokio entry enables `time`", allow-invalid = true },
   # compio's timers resolve since the disk watcher enabled its `time` feature
   # (CLOUD-2782); the one use is `pr_watch::clock`, the crate's one clock.
   { path = "compio::time::sleep", reason = "the compio half of the same inventory (CLOUD-1177, CLOUD-2782): wait on `pr_watch::clock`, the crate's one clock" },
@@ -211,10 +212,10 @@ disallowed-methods = [
   { path = "std::os::unix::net::UnixStream::set_write_timeout", reason = "a timed write is a timed wait (CLOUD-1177, CLOUD-2789): annotate the site naming the bound", allow-invalid = true },
   { path = "std::os::unix::net::UnixDatagram::set_read_timeout", reason = "a timed read is a timed wait (CLOUD-1177, CLOUD-2789): annotate the site naming the bound", allow-invalid = true },
   { path = "std::os::unix::net::UnixDatagram::set_write_timeout", reason = "a timed write is a timed wait (CLOUD-1177, CLOUD-2789): annotate the site naming the bound", allow-invalid = true },
-  { path = "tokio::time::timeout_at", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): await the future, or annotate the site naming the bound" },
-  { path = "tokio::time::sleep_until", reason = "the async half of the sleep inventory (CLOUD-1177); it RESOLVES today, because the workspace tokio entry enables `time`" },
-  { path = "tokio::time::interval", reason = "a ticker is a timer standing in for an event (CLOUD-1177, CLOUD-2789)" },
-  { path = "tokio::time::interval_at", reason = "a ticker is a timer standing in for an event (CLOUD-1177, CLOUD-2789)" },
+  { path = "tokio::time::timeout_at", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): await the future, or annotate the site naming the bound", allow-invalid = true },
+  { path = "tokio::time::sleep_until", reason = "the async half of the sleep inventory (CLOUD-1177); it RESOLVES today, because the workspace tokio entry enables `time`", allow-invalid = true },
+  { path = "tokio::time::interval", reason = "a ticker is a timer standing in for an event (CLOUD-1177, CLOUD-2789)", allow-invalid = true },
+  { path = "tokio::time::interval_at", reason = "a ticker is a timer standing in for an event (CLOUD-1177, CLOUD-2789)", allow-invalid = true },
   { path = "compio::time::timeout", reason = "the compio half of the timed-wait inventory (CLOUD-1177, CLOUD-2789): wait on the event, or on `pr_watch::clock`, the crate's one clock" },
   { path = "compio::time::timeout_at", reason = "the compio half of the timed-wait inventory (CLOUD-1177, CLOUD-2789): wait on the event, or on `pr_watch::clock`, the crate's one clock" },
   { path = "hyper_util::client::legacy::connect::HttpConnector::set_happy_eyeballs_timeout", reason = "a timed connect is a timed wait (CLOUD-1177, CLOUD-2789): annotate the site naming the bound", allow-invalid = true },

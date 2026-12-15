@@ -415,8 +415,8 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
     // setup failure rather than measuring against the wrong base.
     // SET ONLY, NEVER COMPUTED: `step::env_var` falls back to a lap base
     // computed from the process's working directory, which is not `repo`.
-    let set = crate::exec::published_var(BASE_REF_VAR)
-        .or_else(|| batten_base::lap_env::host::var(BASE_REF_VAR));
+    let set =
+        crate::exec::published_var(BASE_REF_VAR).or_else(|| batten_base::host::var(BASE_REF_VAR));
     let base_ref = match set {
         Some(named) if !named.trim().is_empty() => named,
         _ => trunk(repo, "perf-pair")?.tracking,
@@ -504,12 +504,12 @@ fn trunk(repo: &Path, verb: &str) -> Result<crate::worktree::Trunk> {
 }
 
 fn env_or(var: &str, fallback: &str) -> String {
-    batten_base::lap_env::host::var(var).unwrap_or_else(|| fallback.to_owned())
+    batten_base::host::var(var).unwrap_or_else(|| fallback.to_owned())
 }
 
 /// Whether a program resolves on PATH.
 fn which(program: &str) -> Option<PathBuf> {
-    let path = batten_base::lap_env::host::var("PATH").map(std::ffi::OsString::from)?;
+    let path = batten_base::host::var("PATH").map(std::ffi::OsString::from)?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
@@ -1960,17 +1960,15 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
 /// the data home: `MISE_DATA_DIR`, else the XDG (or Windows) data home's
 /// `mise`, else `~/.local/share/mise`.
 fn mise_data_dir() -> Option<String> {
-    if let Some(dir) =
-        batten_base::lap_env::host::var("MISE_DATA_DIR").map(std::ffi::OsString::from)
-    {
+    if let Some(dir) = batten_base::host::var("MISE_DATA_DIR").map(std::ffi::OsString::from) {
         return Some(dir.to_string_lossy().into_owned());
     }
     let home = ["XDG_DATA_HOME", "LOCALAPPDATA"]
         .into_iter()
-        .find_map(batten_base::lap_env::host::var)
+        .find_map(batten_base::host::var)
         .map(PathBuf::from)
         .or_else(|| {
-            batten_base::lap_env::host::var("HOME")
+            batten_base::host::var("HOME")
                 .map(std::ffi::OsString::from)
                 .map(|home| PathBuf::from(home).join(".local/share"))
         })?;
@@ -2205,7 +2203,7 @@ const RUNNER_VAR: &str = "BENCH_RUNNER";
 /// A checkout whose branch cannot be resolved, or with no trunk to compare it to.
 pub fn on_trunk(repo: &Path) -> Result<Option<String>> {
     // `$BENCH_TRUNK`, else the declared trunk's short name (CLOUD-2188).
-    let trunk = match batten_base::lap_env::host::var(TRUNK_VAR) {
+    let trunk = match batten_base::host::var(TRUNK_VAR) {
         Some(named) => named,
         None => trunk(repo, "perf record")?.short,
     };
@@ -2254,8 +2252,8 @@ pub fn record_series(repo: &Path, records: &str) -> Result<String> {
 
     let commit = crate::git::head_commit(repo)?;
     let metric = env_or(METRIC_VAR, "wall-clock");
-    let runner = batten_base::lap_env::host::var(RUNNER_VAR)
-        .unwrap_or_else(|| String::from("unknown-runner"));
+    let runner =
+        batten_base::host::var(RUNNER_VAR).unwrap_or_else(|| String::from("unknown-runner"));
     let note = format!("metric={metric} runner={runner}\n{}", body.join("\n"));
 
     crate::git::append_note(repo, NOTES_REF, &commit, &note)?;
@@ -3029,8 +3027,7 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
 /// false green this repository keeps re-meeting.
 pub fn compare(input: &str) -> Result<Comparison> {
     let records = parse_pairs(input)?;
-    let threshold =
-        threshold_from(batten_base::lap_env::host::var(REGRESSION_RATIO_VAR).as_deref());
+    let threshold = threshold_from(batten_base::host::var(REGRESSION_RATIO_VAR).as_deref());
 
     let heads: Vec<&Paired> = records.iter().filter(|row| row.arm == "head").collect();
     if heads.is_empty() {
@@ -3625,10 +3622,10 @@ fn release_binary(repo: &Path) -> Result<PathBuf> {
     // override still wins, and stays repo-relative as it always was.
     release_binary_in(
         repo,
-        batten_base::lap_env::host::var(BIN_VAR)
+        batten_base::host::var(BIN_VAR)
             .map(std::ffi::OsString::from)
             .as_deref(),
-        batten_base::lap_env::host::var("CARGO_TARGET_DIR")
+        batten_base::host::var("CARGO_TARGET_DIR")
             .map(std::ffi::OsString::from)
             .as_deref(),
     )
@@ -5379,7 +5376,7 @@ mod tests {
         assert_eq!(env_or("BATTEN_PERF_CASE_NEVER_SET", "fallback"), "fallback");
         assert_eq!(
             Some(env_or("PATH", "fallback")),
-            batten_base::lap_env::host::var("PATH")
+            batten_base::host::var("PATH")
         );
         assert_eq!(which("batten-perf-case-no-such-program"), None);
         if cfg!(unix) {
@@ -6381,7 +6378,7 @@ mod tests {
     #[test]
     fn mise_s_data_directory_is_the_one_its_environment_names() {
         let found = mise_data_dir();
-        match batten_base::lap_env::host::var("MISE_DATA_DIR") {
+        match batten_base::host::var("MISE_DATA_DIR") {
             Some(dir) => assert_eq!(found, Some(dir)),
             None => assert!(
                 found
@@ -6400,7 +6397,7 @@ mod tests {
     fn a_named_data_home_always_yields_mise_s_directory() {
         let named = ["MISE_DATA_DIR", "XDG_DATA_HOME", "LOCALAPPDATA", "HOME"]
             .into_iter()
-            .any(|name| batten_base::lap_env::host::var(name).is_some());
+            .any(|name| batten_base::host::var(name).is_some());
         assert!(named, "the suite runs with HOME set");
         let found = mise_data_dir();
         assert!(

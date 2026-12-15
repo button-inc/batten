@@ -351,7 +351,7 @@ fn the_tmpdir_reader_tells_a_read_from_a_mention() {
         concat!("env!(\"CARGO_TARGET_", "TMPDIR\")"),
         concat!("std::env::var(\"CARGO_TARGET_", "TMPDIR\")"),
         concat!(
-            "batten_base::lap_env::host::var(\"CARGO_TARGET_",
+            "std::env::var(\"CARGO_TARGET_",
             "TMPDIR\").map(std::ffi::OsString::from)"
         ),
     ] {
@@ -505,7 +505,7 @@ fn a_reaped_wait_holds() {
         return;
     }
     let lock = std::path::PathBuf::from(
-        batten_base::lap_env::host::var(REAPED_LOCK)
+        batten_base::host::var(REAPED_LOCK)
             .map(std::ffi::OsString::from)
             .expect("the lock"),
     );
@@ -530,7 +530,7 @@ fn this_process_never_resolves_the_real_data_home() {
     // NO SILENT EXIT (`silent_skip`): a data home the environment names
     // explicitly is the one it chose, and any other must be the run's own.
     assert!(
-        batten_base::lap_env::host::var("NEXTEST_RUN_ID").is_some(),
+        batten_base::host::var("NEXTEST_RUN_ID").is_some(),
         "the suite runs under nextest, which gives each test process its own data home"
     );
     let resolved = batten::state::data_dir().expect("a data directory");

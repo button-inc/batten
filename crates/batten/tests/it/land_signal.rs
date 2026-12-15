@@ -120,13 +120,13 @@ fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -
 #[test]
 #[ignore = "the child the cases below spawn; it arms over the repository they name"]
 fn armed_child() {
-    let dir = batten_base::lap_env::host::var(CHILD)
-        .expect("spawned by a case below, which names the repository");
-    let undo = batten_base::lap_env::host::var(UNDO).expect("the head to unwind to");
+    let dir =
+        batten_base::host::var(CHILD).expect("spawned by a case below, which names the repository");
+    let undo = batten_base::host::var(UNDO).expect("the head to unwind to");
     let dir = Path::new(&dir);
     let bet_head = batten::git::head_commit(dir).expect("the bet's head");
     speculation::arm(dir, "work", &undo, &bet_head);
-    if batten_base::lap_env::host::var(SETTLED).is_some() {
+    if batten_base::host::var(SETTLED).is_some() {
         speculation::disarm();
     }
     // The parent's pipe, unbuffered by libtest under `--nocapture`.

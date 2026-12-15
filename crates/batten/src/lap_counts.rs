@@ -397,12 +397,12 @@ pub fn write(git_dir: &Path, pid: &str, step: &str, shard: &str, field: Field, n
 /// names none.
 pub fn to_supervisor(step: Option<&str>, field: Field, n: u64) {
     let Some(pid) =
-        batten_base::lap_env::host::var(crate::step::TASK_PID).filter(|pid| !pid.trim().is_empty())
+        batten_base::host::var(crate::step::TASK_PID).filter(|pid| !pid.trim().is_empty())
     else {
         return;
     };
     let step = step.map_or_else(
-        || batten_base::lap_env::host::var(STEP).unwrap_or_else(|| "-".to_owned()),
+        || batten_base::host::var(STEP).unwrap_or_else(|| "-".to_owned()),
         str::to_owned,
     );
     // A REACH SEED REPORTS UNDER ITS OWN NAME (#1276, 10 Dec): it inherits the
@@ -410,12 +410,12 @@ pub fn to_supervisor(step: Option<&str>, field: Field, n: u64) {
     // stage's row: `ledger test:cargo receipts=105 reused=103 run=2` in 14
     // laps whose stage ran 12809 cases. Conformance F3 reads the seed's
     // counts under the stage's name and fails on any.
-    let step = if batten_base::lap_env::host::var(batten_facts::unit_store::SEED_ENV).is_some() {
+    let step = if batten_base::host::var(batten_facts::unit_store::SEED_ENV).is_some() {
         format!("{step}:seed")
     } else {
         step
     };
-    let shard = batten_base::lap_env::host::var(SHARD)
+    let shard = batten_base::host::var(SHARD)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "-".to_owned());
     let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {

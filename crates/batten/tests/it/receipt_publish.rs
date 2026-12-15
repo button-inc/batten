@@ -797,8 +797,7 @@ fn in_container_naming(
     state_repo: &str,
     args: &[&str],
 ) -> std::process::Output {
-    let inherited =
-        std::ffi::OsString::from(batten_base::lap_env::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         std::iter::once(repo.join("bin")).chain(std::env::split_paths(&inherited)),
     )

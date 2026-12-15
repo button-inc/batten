@@ -570,10 +570,6 @@ fn installed_from(slot: &std::sync::OnceLock<Spawner>) -> std::io::Result<Spawne
 
 /// As the helper: block for the lock named by the argv, exit 0 once held, and
 /// exit 3 the moment stdin closes. `None` when this process is not a helper.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): the helper process watches its stdin on a thread beside its blocking `flock`"
-)]
 pub fn helped(args: impl Iterator<Item = OsString>) -> Option<std::process::ExitCode> {
     let args: Vec<OsString> = args.skip(1).collect();
     if args.first().and_then(|arg| arg.to_str()) != Some(HELPER_ARG) {
@@ -591,30 +587,71 @@ pub fn helped(args: impl Iterator<Item = OsString>) -> Option<std::process::Exit
         return Some(std::process::ExitCode::from(2));
     };
     // THE WAITER'S HAND ON THIS PROCESS: it holds the only write end of this
-    // stdin, and closing it is its stop, its return or its death.
-    drop(std::thread::spawn(|| {
-        use std::io::Read as _;
-        let mut stdin = std::io::stdin();
-        let mut byte = [0_u8; 1];
-        while matches!(stdin.read(&mut byte), Ok(read) if read > 0) {}
-        std::process::exit(3);
-    }));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "blocks by design: this one-purpose helper's whole job is to block in the \
-                  lock call, ended by an event and never by time: the holder's release, or its \
-                  waiter closing `stdin` on its `Stop`, return or death; the waiter names the \
-                  wait before it asks the helper"
-    )]
-    let locked = match mode {
-        Mode::Exclusive => file.lock(),
-        Mode::Shared => file.lock_shared(),
+    // stdin, and closing it is its stop, its return or its death. The lock is
+    // the runtime pool's job and the hang-up a readiness the runtime awaits
+    // (CLOUD-3135): whichever comes first decides, with no thread of our own.
+    let Ok(locked) = lock_or_hang_up(file, mode) else {
+        return Some(std::process::ExitCode::from(3));
     };
     Some(std::process::ExitCode::from(if locked.is_ok() {
         0
     } else {
         2
     }))
+}
+
+/// The waiter hung up stdin before the lock was taken.
+struct HungUp;
+
+/// `file` locked in `mode`, or [`HungUp`] once stdin reads EOF first: the
+/// waiter closed it on its `Stop`, its return or its death. The lock blocks on
+/// the runtime's pool; the hang-up is stdin reading ready on the runtime.
+fn lock_or_hang_up(file: File, mode: Mode) -> Result<std::io::Result<()>, HungUp> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "blocks by design, on the runtime's pool: this one-purpose helper's whole job \
+                  is the lock call, ended by an event and never by time: the holder's release, \
+                  or its waiter hanging up stdin"
+    )]
+    let lock = move || match mode {
+        Mode::Exclusive => file.lock(),
+        Mode::Shared => file.lock_shared(),
+    };
+    let Ok(runtime) = batten_fsio::stream::runtime() else {
+        return Ok(lock());
+    };
+    runtime.block_on(async move {
+        let mut locking = std::pin::pin!(compio::runtime::spawn_blocking(lock));
+        #[cfg(unix)]
+        if let Some(stdin) = rustix::io::dup(rustix::stdio::stdin())
+            .ok()
+            .and_then(|fd| compio::runtime::fd::PollFd::new(fd).ok())
+        {
+            let mut hang_up = std::pin::pin!(async move {
+                // DATA IS NOT A HANG-UP: only EOF, or a read that fails, ends
+                // the wait; the waiter never writes, so this turns once.
+                let mut byte = [0_u8; 1];
+                while stdin.read_ready().await.is_ok()
+                    && matches!(rustix::io::read(&stdin, &mut byte), Ok(read) if read > 0)
+                {
+                }
+            });
+            return std::future::poll_fn(|cx| {
+                if let std::task::Poll::Ready(locked) =
+                    std::future::Future::poll(locking.as_mut(), cx)
+                {
+                    return std::task::Poll::Ready(Ok(locked.unwrap_or_else(|_| {
+                        Err(std::io::Error::other("the lock call panicked"))
+                    })));
+                }
+                std::future::Future::poll(hang_up.as_mut(), cx).map(|()| Err(HungUp))
+            })
+            .await;
+        }
+        Ok(locking
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::other("the lock call panicked"))))
+    })
 }
 
 /// One running helper: reaped, and its stdin closed, on every way out.

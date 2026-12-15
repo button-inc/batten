@@ -731,7 +731,7 @@ pub const LOCAL_ENV: &str = "BATTEN_ENGINE";
 /// names (CLOUD-2903) — never another release: a release pin is a published
 /// engine's name, and running another under it is the skew this check refuses.
 pub(crate) fn runs_local() -> bool {
-    batten_base::lap_env::host::var(LOCAL_ENV)
+    batten_base::host::var(LOCAL_ENV)
         .map(std::ffi::OsString::from)
         .is_some_and(|value| value == "local")
 }
@@ -824,7 +824,7 @@ pub fn own_build(root: &Path) -> Option<PathBuf> {
 pub fn release_build(root: &Path) -> PathBuf {
     release_build_in(
         root,
-        batten_base::lap_env::host::var("CARGO_TARGET_DIR")
+        batten_base::host::var("CARGO_TARGET_DIR")
             .map(std::ffi::OsString::from)
             .as_deref(),
     )
@@ -972,7 +972,7 @@ pub fn source_engine(root: &Path, digest: &str) -> Option<PathBuf> {
         |exe| {
             install_targets(
                 &exe,
-                batten_base::lap_env::host::var("PATH")
+                batten_base::host::var("PATH")
                     .map(std::ffi::OsString::from)
                     .as_deref(),
                 root,

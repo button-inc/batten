@@ -1103,11 +1103,11 @@ fn cargo_entities(
             "could not read cargo metadata, so supplier and originator are unknown for every cargo component",
         );
     };
-    let home = batten_base::lap_env::host::var("CARGO_HOME")
+    let home = batten_base::host::var("CARGO_HOME")
         .map(std::ffi::OsString::from)
         .map_or_else(
             || {
-                batten_base::lap_env::host::var("HOME")
+                batten_base::host::var("HOME")
                     .map(std::ffi::OsString::from)
                     .map_or_default(|home| PathBuf::from(home).join(".cargo"))
             },

@@ -345,7 +345,7 @@ impl GroupDecision {
     fn observe(opt_in: bool) -> Self {
         Self::decide(
             opt_in,
-            batten_base::lap_env::host::var(TASK_PGID_MANAGED_ENV).is_some(),
+            batten_base::host::var(TASK_PGID_MANAGED_ENV).is_some(),
             is_session_leader(),
         )
     }
@@ -1134,6 +1134,57 @@ struct Outcome {
     received: Option<i32>,
 }
 
+/// A command's scripted answer: what a case's runner says the command exited
+/// with and wrote, standing in for its spawn (CLOUD-3135, the testing trophy).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answered {
+    /// The code the command reports.
+    pub exit: i32,
+    /// What it wrote to stdout.
+    pub stdout: Vec<u8>,
+    /// What it wrote to stderr.
+    pub stderr: Vec<u8>,
+}
+
+/// A case's runner: the answer for an argv it scripts, `None` to spawn it.
+type Runner = std::sync::Arc<dyn Fn(&[String]) -> Option<Answered> + Send + Sync>;
+
+/// The runner [`with_runner`] installed in this process, if any.
+static RUNNER: std::sync::Mutex<Option<Runner>> = std::sync::Mutex::new(None);
+
+/// Run `body` with `runner` answering each command it scripts, in place of a
+/// spawn: THE CHILD-COMMAND SEAM (CLOUD-3135). A case asks the engine what it
+/// does with a command's exit and output without building or running the
+/// command; one the runner answers `None` for still spawns. The previous runner
+/// is restored on the way out, unwinding included.
+pub fn with_runner<T>(
+    runner: impl Fn(&[String]) -> Option<Answered> + Send + Sync + 'static,
+    body: impl FnOnce() -> T,
+) -> T {
+    /// Puts the runner it replaced back when dropped.
+    struct Restore(Option<Runner>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Ok(mut slot) = RUNNER.lock() {
+                *slot = self.0.take();
+            }
+        }
+    }
+    let _restore = Restore(
+        RUNNER
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.replace(std::sync::Arc::new(runner))),
+    );
+    body()
+}
+
+/// The installed runner's answer for `command`, if it scripts one.
+fn answered(command: &[String]) -> Option<Answered> {
+    let runner = RUNNER.lock().ok().and_then(|slot| slot.clone())?;
+    runner(command)
+}
+
 /// One command's line in the record: pointers, and nothing that is not a pointer.
 #[derive(Debug, Serialize)]
 struct CommandRecord<'a> {
@@ -1275,6 +1326,10 @@ impl Record<'_> {
 /// ONE FUNCTION ON EVERY PLATFORM (#1276): it only decides, and [`lead_group`]
 /// is the no-op where there are no groups, so a second cfg arm was a second
 /// escape in the spawn census for a body that did nothing.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
+)]
 fn group_at_spawn(builder: &mut compio::process::Command, decision: GroupDecision) {
     if decision.groups() {
         lead_group(builder);
@@ -1293,6 +1348,10 @@ fn group_at_spawn(builder: &mut compio::process::Command, decision: GroupDecisio
 /// ONE FUNCTION, THE PLATFORM SPLIT INSIDE IT (#1276): where there are no process
 /// groups it leaves the builder alone, and a cfg twin carried a second escape in
 /// the spawn census for that empty body.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
+)]
 pub(crate) fn lead_group(builder: &mut compio::process::Command) {
     #[cfg(unix)]
     {
@@ -2458,6 +2517,10 @@ pub fn env_matches(name: &str, pattern: &str) -> bool {
 }
 
 /// [`keep_env_only`]'s filter on one child's builder; nothing where unset.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
+)]
 fn keep_only_declared(builder: &mut compio::process::Command) {
     let Some(patterns) = ENV_ONLY.get() else {
         return;
@@ -2889,7 +2952,7 @@ pub(crate) fn end_with_starter() {
         // THE LAP'S OWNER, when a `land` exported one: watched like an
         // ancestor, and already gone means this process was started by an
         // orphaned fan after the lap died, so it ends before doing anything.
-        if let Some(owner) = batten_base::lap_env::host::var(LAP_PID)
+        if let Some(owner) = batten_base::host::var(LAP_PID)
             .and_then(|raw| raw.trim().parse::<i32>().ok())
             .and_then(rustix::process::Pid::from_raw)
         {
@@ -3422,6 +3485,10 @@ fn piped_through(
 /// [`piped_through`] with the child's whole exit status, so a caller can tell a
 /// child a signal ended from one that never spawned (CLOUD-3038): `None` here is
 /// only a spawn or wait that failed.
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
+)]
 fn piped_through_status(
     root: &Path,
     resolve_root: Option<&Path>,
@@ -3905,7 +3972,7 @@ pub(crate) fn classify_bounded(
         wants_group(settings),
         // THROUGH THE HOST SEAM (CLOUD-2904): an in-process caller states the
         // environment it means, rather than inheriting its harness's marker.
-        batten_base::lap_env::host::var(TASK_PGID_MANAGED_ENV).is_some(),
+        batten_base::host::var(TASK_PGID_MANAGED_ENV).is_some(),
         is_session_leader(),
     );
     // NO SECOND OBSERVATION (CLOUD-427, `the_decision_is_observed_exactly_once_
@@ -4115,6 +4182,10 @@ fn launched<C: Launched>(
     Ok((forwarding, child, reaper))
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
+)]
 fn spawn_child(
     tools_root: &Path,
     program: &str,
@@ -4134,7 +4205,7 @@ fn spawn_child(
         // THE CALLER'S STATED HOST REACHES THE CHILD (CLOUD-2904): a scope
         // answers only this process's reads, so a gate spawned under an
         // in-process lap read the real host's state home and saw no reach.
-        for (name, value) in batten_base::lap_env::host::overrides() {
+        for (name, value) in batten_base::host::overrides() {
             match value {
                 Some(value) => {
                     builder.env(name, value);
@@ -4164,6 +4235,37 @@ fn spawn_child(
     }
 }
 
+/// A scripted command's [`Outcome`]: `ran`'s bytes sealed under the key a
+/// spawned run of the same position takes, and its exit as reported.
+fn answered_outcome(
+    repo_root: &Path,
+    (run, index): (u64, usize),
+    ran: Answered,
+) -> Result<Outcome> {
+    let key = format!("{}.{run}.{index}", std::process::id());
+    let captures = [
+        capture::Spool::open(repo_root, capture::LiveStream::STDOUT, &key)?.seal(
+            repo_root,
+            Stream::Stdout,
+            &ran.stdout,
+        )?,
+        capture::Spool::open(repo_root, capture::LiveStream::STDERR, &key)?.seal(
+            repo_root,
+            Stream::Stderr,
+            &ran.stderr,
+        )?,
+    ];
+    Ok(Outcome {
+        index,
+        exit: ran.exit,
+        out_bytes: ran.stdout,
+        err_bytes: ran.stderr,
+        captures,
+        notices: Vec::new(),
+        received: None,
+    })
+}
+
 /// Run one command: spawn it, tee it, capture it, and report nothing.
 ///
 /// Everything that used to be the whole of `run_in_with`, minus the reporting.
@@ -4188,6 +4290,11 @@ async fn run_one(
             "exec: no command given — write `batten exec -- <cmd> [args…]`",
         ));
     };
+    // A SCRIPTED COMMAND IS ANSWERED, NEVER SPAWNED (CLOUD-3135): its bytes are
+    // sealed as a run's would be, so the record and the report read the same.
+    if let Some(ran) = answered(command) {
+        return answered_outcome(repo_root, (run, index), ran);
+    }
 
     // THE SAME RESOLUTION EVERY SPAWNING KIND GETS (CLOUD-617). `exec` runs
     // whatever a consumer names, which on Windows is the widest exposure to the
@@ -5452,6 +5559,52 @@ mod tests {
     /// Fails by: a piped child's code, stdout or stdin going astray, or
     /// stderr being folded in where the caller dropped it, folded with a
     /// doubled or missing separator, or folded when it said nothing.
+    /// A scripted command is answered and never spawned: its exit is the run's
+    /// code, its bytes are captured, and a command it does not script spawns.
+    ///
+    /// Fails by: the runner consulted and ignored (the run spawns a program that
+    /// does not exist and fails), its exit dropped for 0, or its stdout not
+    /// reaching the report.
+    #[test]
+    fn a_scripted_command_is_answered_and_never_spawned() {
+        let root = crate::scratch::scratch("exec-scripted");
+        crate::gitwrite::commit_paths(&root, &[], "base").expect("a repository");
+        let scripted = [
+            String::from("no-such-program-anywhere"),
+            String::from("--go"),
+        ];
+        let mut report = Vec::new();
+        let carried = |ran: Result<ExitCode>| {
+            ran.err().and_then(|error| {
+                error
+                    .downcast_ref::<crate::error::Passthrough>()
+                    .map(|code| code.0)
+            })
+        };
+        let ran = with_runner(
+            |command: &[String]| {
+                (command.first().map(String::as_str) == Some("no-such-program-anywhere")).then(
+                    || Answered {
+                        exit: 7,
+                        stdout: b"scripted out\n".to_vec(),
+                        stderr: Vec::new(),
+                    },
+                )
+            },
+            || run_in_with(&root, &scripted, &[], &ExecConfig::DEFAULT, &mut report),
+        );
+        assert_eq!(carried(ran), Some(7), "the scripted exit is the run's code");
+        let unscripted = with_runner(
+            |_: &[String]| None,
+            || run_in_with(&root, &scripted, &[], &ExecConfig::DEFAULT, &mut Vec::new()),
+        );
+        assert_eq!(
+            carried(unscripted),
+            None,
+            "an unscripted command spawns, and this one is absent, so nothing carries a code"
+        );
+    }
+
     #[test]
     fn a_piped_child_answers_its_code_and_stdout_and_keeps_stderr_only_when_asked() {
         let root = crate::scratch::scratch("exec-piped-argv");

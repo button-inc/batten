@@ -399,8 +399,8 @@ fn a_checkout_that_cannot_be_judged_is_not_reported_as_an_unverified_head() {
     // created. The lane keeps runs on one machine apart and the pid keeps the
     // processes within a lane apart; both are needed, since a lane is reused.
     // Found in review.
-    let lane = batten_base::lap_env::host::var("BATTEN_TEST_SCRATCH_LANE")
-        .unwrap_or_else(|| String::from("0"));
+    let lane =
+        batten_base::host::var("BATTEN_TEST_SCRATCH_LANE").unwrap_or_else(|| String::from("0"));
     let dir = crate::common::outside_tmp().join(format!(
         "batten-receipt-verified-not-a-repo-{lane}-{}",
         std::process::id()

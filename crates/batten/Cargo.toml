@@ -105,19 +105,15 @@ anyhow.workspace = true
 # Measured -- it reported clean with these lines absent.
 http-body-util.workspace = true
 hyper.workspace = true
-hyper-rustls.workspace = true
-hyper-util.workspace = true
 rustls.workspace = true
 rustls-graviola.workspace = true
 rustls-pki-types.workspace = true
-tokio.workspace = true
 compio.workspace = true
 batten-base = { path = "../batten-base", version = "=0.0.225" }
 batten-core = { path = "../batten-core", version = "=0.0.225" }
 batten-facts = { path = "../batten-facts", version = "=0.0.225" }
 batten-fsio = { path = "../batten-fsio", version = "=0.0.225" }
 batten-stream = { path = "../batten-stream", version = "=0.0.225" }
-tower-service.workspace = true
 webpki-roots.workspace = true
 clap.workspace = true
 clap_complete.workspace = true

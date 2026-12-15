@@ -206,7 +206,7 @@ pub fn prelude_allowing(probes: usize, forbidden: &std::collections::BTreeSet<St
 pub(crate) fn __batten_record(line: std::fmt::Arguments<'_>) {{\n    \
 static REACHED: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();\n    \
 if let Some(file) = REACHED.get_or_init(|| {{\n        \
-let dir = batten_base::lap_env::host::var(\"BATTEN_MUTANT_RECORD\").map(std::ffi::OsString::from)?;\n        \
+let dir = std::env::var(\"BATTEN_MUTANT_RECORD\").ok().map(std::ffi::OsString::from)?;\n        \
 let file = std::fs::OpenOptions::new().create(true).append(true).open(std::path::Path::new(&dir).join(std::process::id().to_string())).ok()?; // stream: probe lines, committed by the case record's done file\n        \
 Some(std::sync::Mutex::new(file))\n    \
 }}) && let Ok(mut file) = file.lock() {{\n        \
@@ -219,7 +219,7 @@ static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u32>
 if let Ok(mut seen) = SEEN.get_or_init(Default::default).lock() && seen.insert(id) {{\n        \
 __batten_record(format_args!(\"{{id}}\"));\n    \
 }}\n    \
-*ACTIVE.get_or_init(|| batten_base::lap_env::host::var(\"BATTEN_MUTANT\").and_then(|v| v.parse().ok())) \
+*ACTIVE.get_or_init(|| std::env::var(\"BATTEN_MUTANT\").ok().and_then(|v| v.parse().ok())) \
 == Some(id)\n}}\n\
 #[doc(hidden)]\n#[allow({allow})]\n\
 pub(crate) fn __batten_fn(id: usize) {{\n    \
@@ -5658,10 +5658,7 @@ fn judge_env(
 /// `mutate_schema` and `step_journal` cases were red under reach and the
 /// judge alike, and every mutant they reached went unjudged.
 fn mirror_trusted(work: &std::path::Path) -> (String, String) {
-    super::trusted_staged(
-        work,
-        batten_base::lap_env::host::var("MISE_TRUSTED_CONFIG_PATHS"),
-    )
+    super::trusted_staged(work, batten_base::host::var("MISE_TRUSTED_CONFIG_PATHS"))
 }
 
 /// The directory beside the mirror that holds each judging run's `TMPDIR`.
@@ -6781,11 +6778,11 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
 
 fn record(test: &[String]) -> anyhow::Result<u8> {
     let base = std::path::PathBuf::from(
-        batten_base::lap_env::host::var(REACH)
+        batten_base::host::var(REACH)
             .map(std::ffi::OsString::from)
             .ok_or_else(|| anyhow::anyhow!("no reach directory"))?,
     );
-    let tree = batten_base::lap_env::host::var(TREE_ENV)
+    let tree = batten_base::host::var(TREE_ENV)
         .map(std::ffi::OsString::from)
         .map(std::path::PathBuf::from);
     record_into(&base, test, tree)
@@ -21027,7 +21024,7 @@ mod tests {
         let built = {
             use crate::capture::Streamed as _;
             std::process::Command::new(
-                batten_base::lap_env::host::var("CARGO").unwrap_or_else(|| "cargo".to_owned()),
+                batten_base::host::var("CARGO").unwrap_or_else(|| "cargo".to_owned()),
             )
             .args(["build", "--quiet", "--offline", "--manifest-path"])
             .arg(dir.join("Cargo.toml"))

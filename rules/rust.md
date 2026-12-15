@@ -28,7 +28,7 @@ These load when you touch Rust; they do not need to be in context otherwise.
   | Boundary             | In a case                                                                                                                                       | Never                                                                                             |
   | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
   | the engine           | the library in process (`common::run_in`, `land_verify_in`, `wired_in_process`)                                                                 | `common::batten()` for a lap a case does not kill                                                 |
-  | the host environment | a stated scope: `lap_env::host::with_env` / `lap_env::with_env`                                                                                 | `std::env::set_var`, or a spawned engine to carry variables                                       |
+  | the host environment | a stated scope: `host::with_env` / `lap_env::with_env`                                                                                          | `std::env::set_var`, or a spawned engine to carry variables                                       |
   | git setup            | `common::commit_all` and `gitwrite` in process; a shared repository shape is a `gix-testtools` scripted fixture, built once and copied per case | `git add` + `git commit` per case (1,797 `git` calls measured)                                    |
   | HTTP / the forge     | `fetch::stand_in` answering each call from memory                                                                                               | a real TLS host (`https_host`) for a call whose transport is not the subject                      |
   | byte streams         | compio's own in-memory impls: `AsyncRead for &[u8]`, `Cursor<Vec<u8>>`, `compio::io::util::{null, repeat}`                                      | a pipe or a file standing in for bytes                                                            |
@@ -36,7 +36,7 @@ These load when you touch Rust; they do not need to be in context otherwise.
   | time                 | an event the case controls                                                                                                                      | `sleep N` in a fixture command                                                                    |
 
   **The engine side holds the seam, so the case can use it.** A host read goes
-  through `lap_env::host::var` (clippy bans `std::env::var`/`var_os`): a
+  through `host::var` (clippy bans `std::env::var`/`var_os`): a
   direct read skips the scope, so an in-process lap read the real host —
   measured, `MUTANT_PHASE` read straight from the process left an in-process
   seed with no reach phase. A child's environment takes the stated scope
@@ -118,14 +118,17 @@ Two principles govern the engine:
   and nothing is computed twice in one call. A fact, a projection, a render or
   a parse is acquired on first read and shared through the call. No
   per-thread content cache stands in for passing the one value down.
-- **100% async stream processing.** Input is consumed as a stream, not read
-  whole. Concurrency is async tasks, not a thread per pipe. **The runtime is
-  chosen by IO class (CLOUD-2692, operator ruling 2026-11-11, recorded at
-  `Cargo.toml` `compio`):** file IO is completion-based on compio (io_uring on
-  Linux with a polling fallback, IOCP on Windows, a pool on macOS), because
-  tokio's file IO is a blocking pool; the network is tokio. Each runtime is
-  current-thread and scoped to its own call, so the two divide the work and
-  never compete.
+- **100% async stream processing, on one IO stack: compio** (CLOUD-3135,
+  superseding CLOUD-2692's split by IO class). Input is consumed as a stream,
+  not read whole — a file, a pipe and a response body alike; a body is never
+  collected to a `Vec` before its consumer reads it. Concurrency is async
+  tasks, not a thread per pipe. Files, children and the network run on compio
+  (io_uring on Linux with a polling fallback, IOCP on Windows, a pool on
+  macOS): the socket, the CONNECT tunnel and the TLS session are tasks of the
+  call's runtime, hyper riding them through `cyper-core`'s adapter. **Tokio
+  is refused**: `tests/ambient_authority.rs` keeps it, `hyper-util`,
+  `hyper-rustls` and `tokio-rustls` out of the shipped closure, so a second
+  IO stack is a red gate, not a review comment.
 - **A thread has two owners and no other home (CLOUD-3135), and clippy bans
   every spelling** (`thread::spawn`, `thread::scope`, `Builder::spawn`,
   `Builder::spawn_scoped`). A wait — on a child, a pipe, a file, a pidfd, a

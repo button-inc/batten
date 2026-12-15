@@ -103,7 +103,7 @@ fn a_second_process_deciding_the_module_compiles_nothing() {
 #[ignore = "a child process of a_second_process_deciding_the_module_compiles_nothing"]
 fn child_loads_the_module() {
     let root = std::path::PathBuf::from(
-        batten_base::lap_env::host::var(ROOT)
+        batten_base::host::var(ROOT)
             .map(std::ffi::OsString::from)
             .expect("the parent names the fixture root"),
     );

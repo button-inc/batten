@@ -639,7 +639,7 @@ pub fn run(
     ask: &Ask<'_>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let lap = Lap::from_vars(root, &|name| batten_base::lap_env::host::var(name));
+    let lap = Lap::from_vars(root, &|name| batten_base::host::var(name));
     run_from(root, ask, &lap, out)
 }
 

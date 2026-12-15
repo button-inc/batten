@@ -24,14 +24,18 @@
 //!   replaced sets neither, so a hung server hangs the caller forever today. In
 //!   process that sharpens, because a hung future is harder to interrupt than a
 //!   hung child.
-//! * **Buffer, then hand back.** The body is read to a `Vec` and returned; this
-//!   module never writes a file. That keeps `provision`'s verify-before-write
-//!   order available to its caller, which the obvious streaming idiom destroys
-//!   silently.
-//! * **A scoped runtime, never `#[tokio::main]`.** One current-thread runtime is
-//!   built for the request and dropped with it, so no verb carries a runtime it
-//!   did not ask for and the mediated path constructs none at all — CLOUD-689's
-//!   100 ms per-call ceiling is untouched because `hook` never reaches here.
+//! * **A body is a stream, and today's `Vec` is the conversion owed**
+//!   (CLOUD-3135). [`Response::body`] still collects the whole body before its
+//!   caller reads a byte; the target is a lazy body its consumer reads as it
+//!   arrives — a JSON reply decoded from the stream, an artifact hashed as it
+//!   lands in a temp file and renamed into place only once it verifies, which
+//!   keeps `provision`'s verify-before-write without holding the bytes.
+//! * **One compio runtime, never tokio's.** The socket, the CONNECT tunnel and
+//!   the TLS session are tasks of the call's current-thread compio runtime
+//!   (`batten_fsio::stream::runtime`), hyper riding them through `cyper-core`,
+//!   so no verb carries a second IO stack and the mediated path constructs
+//!   none at all — CLOUD-689's 100 ms per-call ceiling is untouched because
+//!   `hook` never reaches here.
 //! * **A status is a typed value.** `curl` reports a 404 body as a successful
 //!   fetch, which then digests as a checksum *mismatch* — reporting a tampered
 //!   artifact for a missing one. A status code that travels as a number cannot
@@ -41,8 +45,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http_body_util::BodyExt as _;
-use hyper_util::client::legacy::Client;
-use hyper_util::rt::TokioExecutor;
 
 use crate::Result;
 use crate::error::UsageError;
@@ -57,13 +59,6 @@ const TOTAL_TIMEOUT: Duration = Duration::from_mins(1);
 /// How long to wait for the connection alone.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How long the runtime is given to wind down once the verdict is in.
-///
-/// Short on purpose: by the time this runs the answer is already decided, and
-/// what is being waited on is a connection pool tidying up after a request
-/// nobody is reading any more.
-const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-
 /// THE FETCH'S BOUNDS, ONE INVENTORY ROW (CLOUD-1177, CLOUD-2789): every
 /// timed wait this module makes, in the three faces it needs, under the one
 /// exemption `waiver add refused` counts — the shape `pr_watch::clock` set.
@@ -73,25 +68,17 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 mod bound {
     use std::time::Duration;
 
-    /// Cap a connect at `within`.
-    pub(super) fn connect(
-        connector: &mut hyper_util::client::legacy::connect::HttpConnector,
-        within: Duration,
-    ) {
-        connector.set_connect_timeout(Some(within));
-    }
-
-    /// Await `work`, or its expiry at `within`.
+    /// Await `work`, or its expiry at `within`: the connect and the whole
+    /// exchange alike, on the call's compio runtime (CLOUD-3135).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the fetch's one timed wait: a host that never answers has no event to wait on"
+    )]
     pub(super) async fn total<F: std::future::Future>(
         within: Duration,
         work: F,
-    ) -> Result<F::Output, tokio::time::error::Elapsed> {
-        tokio::time::timeout(within, work).await
-    }
-
-    /// Tear `runtime` down, giving its background work `grace` to end.
-    pub(super) fn drain(runtime: tokio::runtime::Runtime, grace: Duration) {
-        runtime.shutdown_timeout(grace);
+    ) -> Result<F::Output, compio::time::Elapsed> {
+        compio::time::timeout(within, work).await
     }
 }
 
@@ -120,7 +107,7 @@ const TIMEOUT_OVERRIDE: &str = "BATTEN_FETCH_TIMEOUT_MS";
 /// usage error about a timeout knob would turn a typo somewhere in an
 /// operator's shell into a failed provision.
 fn bounds() -> (Duration, Duration) {
-    bounds_from(crate::lap_env::host::var(TIMEOUT_OVERRIDE).as_deref())
+    bounds_from(crate::host::var(TIMEOUT_OVERRIDE).as_deref())
 }
 
 /// The decision [`bounds`] makes, over a value rather than over the process
@@ -217,7 +204,7 @@ fn tls_config() -> Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    if let Some(path) = crate::lap_env::host::var(CA_BUNDLE).filter(|at| !at.trim().is_empty()) {
+    if let Some(path) = crate::host::var(CA_BUNDLE).filter(|at| !at.trim().is_empty()) {
         use rustls_pki_types::pem::PemObject as _;
 
         for certificate in
@@ -288,9 +275,7 @@ pub fn get(url: &str, headers: &[(String, String)]) -> Result<Response> {
 ///
 /// As [`get`], or the bound passed first.
 pub fn get_within(url: &str, headers: &[(String, String)], within: Duration) -> Result<Response> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let runtime = batten_fsio::stream::runtime()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let call = Call {
         url,
@@ -301,12 +286,10 @@ pub fn get_within(url: &str, headers: &[(String, String)], within: Duration) -> 
         delete: false,
         credentials: &[],
     };
-    let answer = runtime
-        .block_on(bound::total(within, exchange(&call)))
+    runtime
+        .block_on(bound::total(within, Box::pin(exchange(&call))))
         .map_err(|_| anyhow::anyhow!("fetch: {url} did not answer within {within:?}"))
-        .and_then(|answer| answer);
-    bound::drain(runtime, SHUTDOWN_TIMEOUT);
-    answer
+        .and_then(|answer| answer)
 }
 
 /// [`get`], refusing a proxy even where the environment names one.
@@ -481,14 +464,12 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
     // affordable: `initialize`, the initialized notification and the call itself
     // are three requests, and building a runtime per request would pay the
     // construction cost three times for one logical exchange.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let runtime = batten_fsio::stream::runtime()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let answer = runtime.block_on(async {
         let mut answers = Vec::with_capacity(calls.len());
         for call in calls {
-            answers.push(exchange(call).await?);
+            answers.push(Box::pin(exchange(call)).await?);
         }
         Ok(answers)
     });
@@ -499,7 +480,6 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
     // decided. What licenses cutting it short is `provision`'s own invariant:
     // this module writes no file and takes no lock, so there is nothing a
     // half-finished task could leave behind.
-    bound::drain(runtime, SHUTDOWN_TIMEOUT);
     answer
 }
 
@@ -528,9 +508,7 @@ pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
     }) {
         return Ok(answers);
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let runtime = batten_fsio::stream::runtime()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let answers = runtime.block_on(async {
         let mut pending: Vec<_> = calls
@@ -560,7 +538,6 @@ pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
         .await;
         done.into_iter().flatten().collect::<Vec<_>>()
     });
-    bound::drain(runtime, SHUTDOWN_TIMEOUT);
     Ok(answers)
 }
 
@@ -605,13 +582,13 @@ const MAX_REDIRECTS: u8 = 10;
 fn proxy_for(host: &str) -> Option<hyper::Uri> {
     let no_proxy = ["no_proxy", "NO_PROXY"]
         .into_iter()
-        .find_map(crate::lap_env::host::var);
+        .find_map(crate::host::var);
     if bypassed(host, no_proxy.as_deref()) {
         return None;
     }
     ["https_proxy", "HTTPS_PROXY"]
         .into_iter()
-        .find_map(crate::lap_env::host::var)
+        .find_map(crate::host::var)
         .filter(|raw| !raw.trim().is_empty())
         .and_then(|raw| raw.trim().parse().ok())
 }
@@ -689,86 +666,76 @@ fn bypassed(host: &str, no_proxy: Option<&str>) -> bool {
     })
 }
 
-/// A TCP connector that opens a `CONNECT` tunnel when a proxy applies.
-///
-/// **A tunnel, never a rewrite**, and that distinction is the security
-/// property: the proxy is asked to carry bytes to `host:port` and the TLS
-/// handshake then happens end to end inside it, so the transport above this is
-/// unchanged and `https_only` still means what it says. Where the proxy
-/// re-terminates anyway, it presents its own certificate and [`CA_BUNDLE`] is
-/// what makes that verifiable — an operator's explicit decision rather than
-/// something this connector waves through.
-#[derive(Clone)]
-struct Tunnelled {
-    inner: hyper_util::client::legacy::connect::HttpConnector,
+/// A TLS session to `uri`'s host on the call's compio runtime, through the
+/// proxy `proxy` names when one does (CLOUD-3135): the socket, the CONNECT
+/// tunnel and the handshake are tasks of one runtime, never tokio's.
+async fn dialled(
+    uri: &hyper::Uri,
     proxy: Option<hyper::Uri>,
-}
-
-impl tower_service::Service<hyper::Uri> for Tunnelled {
-    type Response = hyper_util::rt::TokioIo<tokio::net::TcpStream>;
-    type Error = Box<dyn std::error::Error + Send + Sync>;
-    type Future = std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = std::result::Result<Self::Response, Self::Error>>
-                + Send,
-        >,
-    >;
-
-    fn poll_ready(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
-        tower_service::Service::poll_ready(&mut self.inner, cx).map_err(Into::into)
+    connect_timeout: Duration,
+) -> std::result::Result<
+    cyper_core::HyperStream<compio::net::TcpStream>,
+    Box<dyn std::error::Error + Send + Sync>,
+> {
+    let host = uri.host().ok_or("fetch: the URL names no host")?.to_owned();
+    let port = uri.port_u16().unwrap_or(443);
+    let dial = match &proxy {
+        Some(proxy) => (
+            proxy
+                .host()
+                .ok_or("fetch: the proxy names no host")?
+                .to_owned(),
+            proxy.port_u16().unwrap_or(80),
+        ),
+        None => (host.clone(), port),
+    };
+    let mut stream = bound::total(connect_timeout, compio::net::TcpStream::connect(dial))
+        .await
+        .map_err(|_| {
+            format!(
+                "fetch: the connect timed out after {}ms",
+                connect_timeout.as_millis()
+            )
+        })??;
+    if proxy.is_some() {
+        tunnel(&mut stream, &format!("{host}:{port}")).await?;
     }
-
-    fn call(&mut self, destination: hyper::Uri) -> Self::Future {
-        let Some(proxy) = self.proxy.clone() else {
-            let connecting = tower_service::Service::call(&mut self.inner, destination);
-            return Box::pin(async move { connecting.await.map_err(Into::into) });
-        };
-        // Read the destination BEFORE dialing, so a URL with no host fails as a
-        // request rather than as a tunnel the proxy refuses.
-        let authority = destination
-            .host()
-            .map(|host| format!("{host}:{}", destination.port_u16().unwrap_or(443)));
-        let connecting = tower_service::Service::call(&mut self.inner, proxy);
-        Box::pin(async move {
-            let authority = authority
-                .ok_or_else(|| -> Self::Error { "fetch: the URL names no host".into() })?;
-            let stream = connecting.await?;
-            tunnel(stream.into_inner(), &authority).await
-        })
-    }
+    let mut config = tls_config()?;
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let session = compio::tls::TlsConnector::from(Arc::new(config))
+        .connect(&host, stream)
+        .await?;
+    Ok(cyper_core::HyperStream::new_tls(session))
 }
 
 /// Ask an open proxy connection to carry bytes to `authority`.
 async fn tunnel(
-    mut stream: tokio::net::TcpStream,
+    stream: &mut compio::net::TcpStream,
     authority: &str,
-) -> std::result::Result<
-    hyper_util::rt::TokioIo<tokio::net::TcpStream>,
-    Box<dyn std::error::Error + Send + Sync>,
-> {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use compio::io::{AsyncRead as _, AsyncWriteExt as _};
 
-    stream
-        .write_all(format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes())
-        .await?;
+    let compio::BufResult(sent, _) = stream
+        .write_all(
+            format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").into_bytes(),
+        )
+        .await;
+    sent?;
 
     // ONE BYTE AT A TIME, and it is not an oversight. The bytes after the blank
     // line belong to the TLS handshake above this, so a buffered read that
     // over-ran the header would swallow the first record and the handshake would
     // fail with something that looks nothing like its cause.
     let mut head = Vec::new();
-    let mut byte = [0_u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
         if head.len() > PROXY_HEAD_LIMIT {
             return Err("fetch: the proxy sent no usable CONNECT response".into());
         }
-        if stream.read(&mut byte).await? == 0 {
+        let compio::BufResult(read, byte) = stream.read(Vec::with_capacity(1)).await;
+        if read? == 0 {
             return Err("fetch: the proxy closed the connection during CONNECT".into());
         }
-        head.push(byte[0]);
+        head.extend_from_slice(&byte);
     }
 
     // Pointer-only: the status the proxy gave, never its body. A proxy refusal
@@ -784,7 +751,27 @@ async fn tunnel(
         )
         .into());
     }
-    Ok(hyper_util::rt::TokioIo::new(stream))
+    Ok(())
+}
+
+/// One request over `io`, on the HTTP version its TLS session negotiated.
+async fn sent(
+    io: cyper_core::HyperStream<compio::net::TcpStream>,
+    request: hyper::Request<http_body_util::Full<hyper::body::Bytes>>,
+) -> std::result::Result<hyper::Response<hyper::body::Incoming>, hyper::Error> {
+    if io.negotiated_alpn().as_deref() == Some(b"h2".as_slice()) {
+        let (mut sender, connection) =
+            hyper::client::conn::http2::Builder::new(cyper_core::CompioExecutor)
+                .timer(cyper_core::CompioTimer)
+                .handshake(io)
+                .await?;
+        compio::runtime::spawn(connection).detach();
+        sender.send_request(request).await
+    } else {
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await?;
+        compio::runtime::spawn(connection).detach();
+        sender.send_request(request).await
+    }
 }
 
 /// How much of a proxy's CONNECT response is read before giving up on it.
@@ -821,13 +808,13 @@ async fn exchange(call: &Call<'_>) -> Result<Response> {
     let mut path: Vec<String> = Vec::new();
     for _hop in 0..=MAX_REDIRECTS {
         let carried = carried_to(call.headers, call.url, &path, call.credentials);
-        let (answer, location) = one_exchange(
+        let (answer, location) = Box::pin(one_exchange(
             &target,
             &carried,
             call.body,
             call.direct,
             (call.patch, call.delete),
-        )
+        ))
         .await?;
         let Some(next) = redirect_target(&target, answer.status, location.as_deref())? else {
             return Ok(answer);
@@ -1018,28 +1005,21 @@ async fn one_exchange(
     let uri: hyper::Uri = url
         .parse()
         .map_err(|_| UsageError::raise("fetch: the URL will not parse".to_owned()))?;
-    let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
-    connector.enforce_http(false);
-    bound::connect(&mut connector, connect_timeout);
-    let https = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_tls_config(tls_config()?)
-        .https_only()
-        .enable_http1()
-        .enable_http2()
-        .wrap_connector(Tunnelled {
-            inner: connector,
-            // A DECLARED DIRECT CALL IS NOT AN OVERRIDE OF `NO_PROXY` — it is a
-            // call whose subject is the route. `proxy_for` stays the one
-            // authority for every caller that wants the ambient answer.
-            proxy: if direct {
-                None
-            } else {
-                proxy_for(uri.host().unwrap_or_default())
-            },
-        });
-    let client: Client<_, http_body_util::Full<hyper::body::Bytes>> =
-        Client::builder(TokioExecutor::new()).build(https);
+    // A DECLARED DIRECT CALL IS NOT AN OVERRIDE OF `NO_PROXY` — it is a call
+    // whose subject is the route. `proxy_for` stays the one authority for every
+    // caller that wants the ambient answer.
+    let proxy = if direct {
+        None
+    } else {
+        proxy_for(uri.host().unwrap_or_default())
+    };
+    // HTTPS ONLY, BY CONSTRUCTION: every session is TLS, so a plain-HTTP URL
+    // fails its handshake rather than being sent in the clear.
+    if uri.scheme_str() != Some("https") {
+        return Err(anyhow::anyhow!("fetch: only https is fetched"));
+    }
 
+    let uri_for_dial = uri.clone();
     let mut request = hyper::Request::builder()
         .uri(uri)
         .method(method_for(body, (patch, delete)));
@@ -1055,13 +1035,20 @@ async fn one_exchange(
     // The TOTAL bound, over connect plus exchange plus body. The connect timeout
     // above bounds only the first of the three, and a server that accepts and
     // then says nothing is exactly the case this one exists for.
-    let answer = bound::total(total_timeout, client.request(request))
+    let exchange = async {
+        let io = dialled(&uri_for_dial, proxy, connect_timeout)
+            .await
+            .map_err(|err| anyhow::anyhow!("fetch: the request failed: {err}"))?;
+        sent(io, request)
+            .await
+            .map_err(|err| anyhow::anyhow!("fetch: the request failed: {err}"))
+    };
+    let answer = bound::total(total_timeout, Box::pin(exchange))
         .await
         // THE BOUND THAT FIRED, NAMED (CLOUD-2789): a count, so pointer-only,
         // and what lets a case tell an override the fetch honoured from one it
         // ignored by the cause alone, with no clock of its own.
-        .map_err(|_| anyhow::anyhow!("fetch: timed out after {}ms", total_timeout.as_millis()))?
-        .map_err(|err| anyhow::anyhow!("fetch: the request failed: {err}"))?;
+        .map_err(|_| anyhow::anyhow!("fetch: timed out after {}ms", total_timeout.as_millis()))??;
 
     let location = answer
         .headers()
@@ -1228,17 +1215,13 @@ mod tests {
             let _ = conn.write_all(&reply);
             asked
         });
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap_or_else(|err| panic!("runtime: {err}"));
+        let runtime = batten_fsio::stream::runtime().unwrap_or_else(|err| panic!("runtime: {err}"));
         let outcome = runtime.block_on(async {
-            let stream = tokio::net::TcpStream::connect(at)
+            let mut stream = compio::net::TcpStream::connect(at)
                 .await
                 .unwrap_or_else(|err| panic!("connect: {err}"));
-            tunnel(stream, "example.com:443")
+            tunnel(&mut stream, "example.com:443")
                 .await
-                .map(|_| ())
                 .map_err(|err| err.to_string())
         });
         let asked = proxy
@@ -1263,47 +1246,31 @@ mod tests {
             // connect is left to hang for the bound to end.
             return;
         }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap_or_else(|err| panic!("runtime: {err}"));
-        let outcome = runtime.block_on(async {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap_or_else(|err| panic!("{err}"));
-            socket
-                .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-                .unwrap_or_else(|err| panic!("bind: {err}"));
-            let listener = socket
-                .listen(0)
-                .unwrap_or_else(|err| panic!("listen: {err}"));
-            let at = listener.local_addr().unwrap_or_else(|err| panic!("{err}"));
-            // The one connection a zero backlog queues, never accepted.
-            let _queued = tokio::net::TcpStream::connect(at)
-                .await
-                .unwrap_or_else(|err| panic!("connect: {err}"));
-            let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
-            bound::connect(&mut connector, Duration::from_millis(50));
-            let uri: hyper::Uri = format!("http://{at}/")
-                .parse()
-                .unwrap_or_else(|err| panic!("{err}"));
-            tower_service::Service::call(&mut connector, uri).await
-        });
-        let Err(err) = outcome else {
-            panic!("a connect to a full queue completed");
-        };
-        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&err);
-        let mut expired = false;
-        while let Some(at) = cause {
-            // `io::Error` hides the error it wraps from `source`, so it is read.
-            expired |= at.is::<tokio::time::error::Elapsed>()
-                || at
-                    .downcast_ref::<std::io::Error>()
-                    .and_then(std::io::Error::get_ref)
-                    .is_some_and(
-                        <dyn std::error::Error + Send + Sync>::is::<tokio::time::error::Elapsed>,
-                    );
-            cause = at.source();
-        }
-        assert!(expired, "the bound's expiry is the cause: {err:?}");
+        // A ZERO BACKLOG, queued full by one connection never accepted: Linux
+        // then drops the next SYN, so nothing but the bound ends that connect.
+        let listener = rustix::net::socket(
+            rustix::net::AddressFamily::INET,
+            rustix::net::SocketType::STREAM,
+            None,
+        )
+        .unwrap_or_else(|err| panic!("socket: {err}"));
+        rustix::net::bind(&listener, &std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+            .unwrap_or_else(|err| panic!("bind: {err}"));
+        rustix::net::listen(&listener, 0).unwrap_or_else(|err| panic!("listen: {err}"));
+        let at: std::net::SocketAddr = rustix::net::getsockname(&listener)
+            .ok()
+            .and_then(|address| address.try_into().ok())
+            .unwrap_or_else(|| panic!("the listener has an address"));
+        let _queued = std::net::TcpStream::connect(at).unwrap_or_else(|err| panic!("{err}"));
+        let runtime = batten_fsio::stream::runtime().unwrap_or_else(|err| panic!("runtime: {err}"));
+        let outcome = runtime.block_on(bound::total(
+            Duration::from_millis(50),
+            compio::net::TcpStream::connect(at),
+        ));
+        assert!(
+            outcome.is_err(),
+            "the bound's expiry ends a connect nobody answers"
+        );
     }
 
     /// A head of exactly `len` bytes answering `status`.

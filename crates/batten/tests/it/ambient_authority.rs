@@ -58,6 +58,13 @@ use common::{Fixture, at_root, rust_sources, stderr};
 /// through a second stack, and `fetch.rs` is the one adapter that reaches it at
 /// all.
 const AMBIENT_CRATES: &[&str] = &[
+    // TOKIO AND ITS HTTP GLUE ARE BACK ON THE LIST (CLOUD-3135): the network
+    // is compio's now, on the same runtime as files and children, so a tokio
+    // runtime anywhere in the shipped closure is a second IO stack.
+    "tokio",
+    "hyper-util",
+    "hyper-rustls",
+    "tokio-rustls",
     "reqwest",
     "ureq",
     "curl",

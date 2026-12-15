@@ -1647,7 +1647,7 @@ mod tests {
     /// The slug `GH_REPO` declares, which outranks any remote, so a runner
     /// that sets it is answered too.
     fn declared_repo() -> Option<String> {
-        batten_base::lap_env::host::var("GH_REPO").filter(|declared| !declared.trim().is_empty())
+        batten_base::host::var("GH_REPO").filter(|declared| !declared.trim().is_empty())
     }
 
     /// A clone whose `origin` names `o/r` with `main` its default branch:

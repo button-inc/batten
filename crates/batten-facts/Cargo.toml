@@ -27,6 +27,9 @@ proc-macro2.workspace = true
 # lives where the parse does.
 ra_ap_syntax.workspace = true
 batten-fsio = { path = "../batten-fsio", version = "=0.0.225" }
+# The lock helper races its blocking `flock` against its waiter's hang-up on
+# one runtime (CLOUD-3135).
+compio.workspace = true
 blake3.workspace = true
 redb.workspace = true
 crc32fast.workspace = true

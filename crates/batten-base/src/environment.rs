@@ -70,7 +70,7 @@ const DISPOSABLE: &str = "disposable";
 /// neither, and each repairs only as its environment licenses.
 #[must_use]
 pub fn disposable(signal: Option<HostSignal>, marker: Option<&std::path::Path>) -> bool {
-    let read = |key: &str| crate::lap_env::host::var(key);
+    let read = |key: &str| crate::host::var(key);
     disposable_with(signal, marker, &read)
 }
 
@@ -151,7 +151,7 @@ impl Host {
 /// detected, on the owner's instruction.)
 #[must_use]
 pub fn host(signal: Option<HostSignal>) -> Host {
-    let read = |key: &str| crate::lap_env::host::var(key);
+    let read = |key: &str| crate::host::var(key);
     host_of(signal, &read)
 }
 
@@ -182,18 +182,14 @@ mod tests {
     #[test]
     fn the_host_read_answers_each_way_and_names_its_token() {
         let claude: Option<HostSignal> = Some(("CLAUDE_CODE_REMOTE", "true"));
-        let remote = crate::lap_env::host::HostEnv::default()
+        let remote = crate::host::HostEnv::default()
             .unset(KEY)
             .set("CLAUDE_CODE_REMOTE", "true");
-        let local = crate::lap_env::host::HostEnv::default()
+        let local = crate::host::HostEnv::default()
             .unset(KEY)
             .unset("CLAUDE_CODE_REMOTE");
-        assert!(crate::lap_env::host::with_env(remote, || disposable(
-            claude, None
-        )));
-        assert!(!crate::lap_env::host::with_env(local, || disposable(
-            claude, None
-        )));
+        assert!(crate::host::with_env(remote, || disposable(claude, None)));
+        assert!(!crate::host::with_env(local, || disposable(claude, None)));
         let stated = |key: &str| (key == "CLAUDE_CODE_REMOTE").then(|| "true".to_owned());
         assert!(disposable_with(claude, None, &stated));
         assert!(!disposable_with(claude, None, &|_| None));

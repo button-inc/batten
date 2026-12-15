@@ -949,8 +949,8 @@ fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
     // managing parent (`batten step run`, mise) the harness carries
     // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
     // there is no group of its own to cancel.
-    let verified = batten_base::lap_env::host::with_env(
-        batten_base::lap_env::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
+    let verified = batten_base::host::with_env(
+        batten_base::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
         || {
             batten::land::verify(
                 &repo,
@@ -1026,8 +1026,8 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
     // managing parent (`batten step run`, mise) the harness carries
     // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
     // there is no group of its own to cancel.
-    let verified = batten_base::lap_env::host::with_env(
-        batten_base::lap_env::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
+    let verified = batten_base::host::with_env(
+        batten_base::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
         || {
             batten::land::verify_raced(
                 &repo,

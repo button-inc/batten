@@ -149,7 +149,7 @@ impl Collected {
 #[must_use]
 pub fn tracing() -> bool {
     asks_trace(
-        batten_base::lap_env::host::var("BATTEN_DISK_TRACE")
+        batten_base::host::var("BATTEN_DISK_TRACE")
             .map(std::ffi::OsString::from)
             .as_deref(),
     )
@@ -206,7 +206,7 @@ pub enum Kept {
 pub fn engine_kept() -> Vec<Kept> {
     let table = processes().unwrap_or_default();
     let running = std::env::current_exe().ok();
-    let installed = batten_base::lap_env::host::var("PATH")
+    let installed = batten_base::host::var("PATH")
         .map(std::ffi::OsString::from)
         .and_then(|path| {
             std::env::split_paths(&path)
@@ -3204,7 +3204,7 @@ mod tests {
         assert_eq!(
             super::tracing(),
             super::asks_trace(
-                batten_base::lap_env::host::var("BATTEN_DISK_TRACE")
+                batten_base::host::var("BATTEN_DISK_TRACE")
                     .map(std::ffi::OsString::from)
                     .as_deref()
             ),

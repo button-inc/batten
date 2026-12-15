@@ -354,7 +354,7 @@ pub(crate) fn bypassed() -> bool {
 /// no journal answers either (CLOUD-2850). [`BYPASS`] switches off the receipt
 /// alone and keeps the journals, which a fixture needs to drive them.
 pub(crate) fn under_ci() -> bool {
-    under_ci_in(|name| batten_base::lap_env::host::var(name).map(std::ffi::OsString::from))
+    under_ci_in(|name| batten_base::host::var(name).map(std::ffi::OsString::from))
 }
 
 /// [`under_ci`], the environment read through `var`: `CI` set to something,
@@ -365,7 +365,7 @@ pub(crate) fn under_ci_in(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> b
 
 /// Whether `name` is set to something.
 fn set(name: &str) -> bool {
-    batten_base::lap_env::host::var(name)
+    batten_base::host::var(name)
         .map(std::ffi::OsString::from)
         .is_some_and(|value| !value.is_empty())
 }
@@ -388,7 +388,7 @@ pub(crate) fn advanced(what: &str) {
 /// One push to the record of the task exported in [`TASK_PID`]. Best-effort,
 /// like every bookkeeping write: no supervisor, or no repository, is a no-op.
 fn push_to_supervisor(signal: crate::task::Signal, value: &str) {
-    let Some(pid) = batten_base::lap_env::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
+    let Some(pid) = batten_base::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
     let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
@@ -542,7 +542,7 @@ pub const HOST_OVERRIDE_ENV: &str = "BATTEN_HOST_TRIPLE_OVERRIDE";
 /// nothing, as [`scheme`] reads nothing.
 fn host() -> String {
     if cfg!(debug_assertions)
-        && let Some(triple) = batten_base::lap_env::host::var(HOST_OVERRIDE_ENV)
+        && let Some(triple) = batten_base::host::var(HOST_OVERRIDE_ENV)
     {
         return triple;
     }
@@ -582,7 +582,7 @@ pub const SCHEME: u32 = 6;
 pub fn scheme() -> u32 {
     #[cfg(debug_assertions)]
     {
-        let raise = batten_base::lap_env::host::var(SCHEME_RAISE_ENV)
+        let raise = batten_base::host::var(SCHEME_RAISE_ENV)
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(0);
         SCHEME.saturating_add(raise)
@@ -2012,11 +2012,11 @@ struct ToolchainLine {
 /// declared `inputs`, never named here (non-negotiable rule 1). `None`, and the line spawns as
 /// before, where the pin names no channel or no installed toolchain matches it.
 fn toolchain_line(root: &Path, tool: &[String]) -> Option<ToolchainLine> {
-    let rustup = batten_base::lap_env::host::var("RUSTUP_HOME")
+    let rustup = batten_base::host::var("RUSTUP_HOME")
         .map(std::ffi::OsString::from)
         .map_or_else(
             || {
-                batten_base::lap_env::host::var("HOME")
+                batten_base::host::var("HOME")
                     .map(std::ffi::OsString::from)
                     .map(|home| PathBuf::from(home).join(".rustup"))
             },
@@ -2130,7 +2130,7 @@ use crate::exec::LAP_BASE;
 /// never read. `land` and CI still set it, and a set value wins.
 #[must_use]
 pub fn env_var(name: &str) -> Option<String> {
-    let set = crate::exec::published_var(name).or_else(|| batten_base::lap_env::host::var(name));
+    let set = crate::exec::published_var(name).or_else(|| batten_base::host::var(name));
     if name == HOST_VAR {
         return set.or_else(|| Some(HOST.to_owned()));
     }
@@ -2151,7 +2151,7 @@ pub const HOST_VAR: &str = "BATTEN_HOST";
 /// else with the declared trunk's tracking ref; `None` when none resolves.
 #[must_use]
 pub fn computed_lap_base(root: &Path) -> Option<String> {
-    let against = batten_base::lap_env::host::var("BATTEN_SPEC_BASE")
+    let against = batten_base::host::var("BATTEN_SPEC_BASE")
         .filter(|value| !value.is_empty())
         .or_else(|| {
             crate::worktree::declared_trunk(root)
@@ -2246,7 +2246,7 @@ fn running_engine(first: &Path) -> bool {
         first == other || batten_core::git::canonical(first) == batten_core::git::canonical(other)
     };
     std::env::current_exe().is_ok_and(|exe| same(&exe))
-        || batten_base::lap_env::host::var("BATTEN_BIN")
+        || batten_base::host::var("BATTEN_BIN")
             .map(std::ffi::OsString::from)
             .is_some_and(|bin| same(Path::new(&bin)))
 }
@@ -4799,7 +4799,7 @@ pub const RED: &str = "step-red";
 /// File that `step` was answered red under the task exported in [`TASK_PID`].
 /// Best-effort, like every supervisor write: no supervisor is a no-op.
 fn red_to_supervisor(step: &str) {
-    let Some(pid) = batten_base::lap_env::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
+    let Some(pid) = batten_base::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
     let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
@@ -4969,7 +4969,7 @@ fn cover_gaps<'a>(
 ///
 /// `out` or `err` cannot be written.
 pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let var = |name: &str| batten_base::lap_env::host::var(name).unwrap_or_default();
+    let var = |name: &str| batten_base::host::var(name).unwrap_or_default();
     let (roster, proof, exempt) = (var(ROSTER_VAR), var(PROOF_VAR), var(EXEMPT_VAR));
     let roster = listed(&roster);
     if roster.is_empty() {
@@ -5372,7 +5372,7 @@ pub const DISK_WATCHED: &str = "BATTEN_DISK_WATCHED";
 /// watcher collects.
 #[must_use]
 pub fn watched_by_an_outer_step(root: &Path) -> bool {
-    batten_base::lap_env::host::var(DISK_WATCHED)
+    batten_base::host::var(DISK_WATCHED)
         .map(std::ffi::OsString::from)
         .is_some_and(|watched| {
             match (std::fs::canonicalize(&watched), std::fs::canonicalize(root)) {
@@ -6033,7 +6033,7 @@ pub const LAP_SHARE_ENV: &str = "BATTEN_LAP_SHARE";
 
 /// This lap's share `(k, n)`, from [`LAP_SHARE_ENV`].
 fn lap_share() -> Option<(u64, u64)> {
-    let value = batten_base::lap_env::host::var(LAP_SHARE_ENV)?;
+    let value = batten_base::host::var(LAP_SHARE_ENV)?;
     let (share, of) = value.split_once('/')?;
     let (share, of): (u64, u64) = (share.parse().ok()?, of.parse().ok()?);
     (share < of).then_some((share, of))
@@ -6753,7 +6753,7 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
         .iter()
         .filter_map(|setting| setting.env)
     {
-        let value = batten_base::lap_env::host::var(name).map(std::ffi::OsString::from);
+        let value = batten_base::host::var(name).map(std::ffi::OsString::from);
         frame(
             &mut hasher,
             name,
