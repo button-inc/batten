@@ -8728,7 +8728,9 @@ fn record_after_a_stop(case: &Case) -> Outcome {
                 format!(
                     "ran_all={ran_all} ran_none={ran_none} none={none} \
                      wrote_as_owed={wrote_as_owed} next_records={next_records:?} \
-                     left_open={left_open} steps={steps}"
+                     left_open={left_open} steps={steps} at_kill={:?} after_next={:?}",
+                    next.counters.get("at_kill"),
+                    next.counters.get("after_next")
                 ),
             );
         }
@@ -8793,16 +8795,32 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
         // the next run closes each once, and `records` must be exactly that.
         let head = common::git_in(&dir, &["rev-parse", "HEAD"]);
         let store = dir.join(".git").join("batten-records").join("units.redb");
-        let left_open = batten_facts::unit_store::open(&store).map_or(0, |units| {
-            units
-                .scan(batten_facts::unit_store::STEP_AT_COMMIT)
-                .unwrap_or_default()
-                .iter()
-                .filter(|row| String::from_utf8_lossy(&row.key).contains(head.trim()))
-                .count()
-        });
+        // OPEN AND CLOSED APART (CLOUD-2904): a K6 failure read `left_open=1`
+        // with one record owed by the next run, and nothing said which kind.
+        let records_at_head = || -> Vec<String> {
+            batten_facts::unit_store::open(&store).map_or(Vec::new(), |units| {
+                units
+                    .scan(batten_facts::unit_store::STEP_AT_COMMIT)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|row| String::from_utf8_lossy(&row.key).contains(head.trim()))
+                    .map(|row| {
+                        let owed = String::from_utf8_lossy(&row.value).contains("\nowed 1\n");
+                        let step = String::from_utf8_lossy(&row.key);
+                        let step = step.split('\0').next().unwrap_or_default().to_owned();
+                        format!("{step}:{}", if owed { "open" } else { "closed" })
+                    })
+                    .collect()
+            })
+        };
+        let at_head = records_at_head();
+        let left_open = at_head.len();
         let from = ran(&ledger, 0).len();
-        let next = measure(&lap(&dir, &mark), &ledger, from);
+        let mut next = measure(&lap(&dir, &mark), &ledger, from);
+        next.counters
+            .insert(String::from("at_kill"), at_head.join(" "));
+        next.counters
+            .insert(String::from("after_next"), records_at_head().join(" "));
         let from = ran(&ledger, 0).len();
         let after = measure(&lap(&dir, &mark), &ledger, from);
         (next, after, left_open)
