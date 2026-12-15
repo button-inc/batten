@@ -616,6 +616,10 @@ fn is_launcher(path: &Path) -> bool {
 
 /// The interpreter a launcher's first line names, or `None` for anything that
 /// is not a launcher. The one reader of [`launcher`]'s `#!` line.
+/// The longest shebang line a launcher check reads: the kernel's own limit is
+/// far below it, so a longer first line is no launcher's.
+const SHEBANG_BOUND: usize = 4096;
+
 fn launcher_interpreter(bytes: &[u8]) -> Option<&str> {
     let first = bytes.split(|byte| *byte == b'\n').next()?;
     let (interpreter, verb) = std::str::from_utf8(first)
@@ -1159,7 +1163,8 @@ struct Launch {
 /// not apply, and answering `false` there would make every ordinary linked
 /// binary permanently stale.
 fn relaunches_a_present_interpreter(linked: &Path) -> bool {
-    let Ok(bytes) = crate::fsio::read(linked) else {
+    // THE SHEBANG LINE ALONE (CLOUD-3134): a linked binary is never read whole.
+    let Ok(bytes) = crate::fsio::stream::first_line(linked, SHEBANG_BOUND) else {
         // Unreadable is not this predicate's finding: the `is_file` check above
         // already answered presence, and a read failure here is a permissions or
         // races question that re-linking would not fix.
@@ -1190,14 +1195,11 @@ fn links_a_launcher(entry: &Provision) -> bool {
 /// [`LAUNCHER_VERB`]. Unreadable answers `false`; presence was answered by the
 /// caller, and re-linking does not fix a permissions failure.
 fn is_a_launcher(linked: &Path) -> bool {
-    let Ok(bytes) = crate::fsio::read(linked) else {
+    // THE SHEBANG LINE ALONE (CLOUD-3134).
+    let Ok(first) = crate::fsio::stream::first_line(linked, SHEBANG_BOUND) else {
         return false;
     };
-    let first = bytes
-        .split(|byte| *byte == b'\n')
-        .next()
-        .unwrap_or_default();
-    std::str::from_utf8(first)
+    std::str::from_utf8(&first)
         .ok()
         .and_then(|line| line.strip_prefix("#!"))
         .and_then(|shebang| shebang.rsplit_once(' '))

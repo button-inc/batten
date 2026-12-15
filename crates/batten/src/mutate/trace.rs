@@ -86,7 +86,8 @@ pub(crate) fn refused(traced: bool, record: Option<&Path>) -> bool {
 /// a sweep run inside another sweep's reach (the schema's own suite does this)
 /// records untraced rather than spawning a tracer that cannot attach.
 pub(crate) fn traced_already() -> bool {
-    crate::fsio::read_to_string("/proc/self/status").is_ok_and(|status| traced_in(&status))
+    crate::fsio::stream::bounded_text("/proc/self/status", crate::fsio::stream::PROC_BOUND)
+        .is_ok_and(|status| traced_in(&status))
 }
 
 /// Whether a `/proc/<pid>/status` text names a tracer: its `TracerPid` is set

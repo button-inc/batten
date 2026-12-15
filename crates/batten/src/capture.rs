@@ -971,7 +971,7 @@ pub fn store_in_as(
         && existing
             .metadata()
             .is_ok_and(|meta| meta.len() == bytes.len() as u64)
-        && std::fs::read(&path).is_ok_and(|have| have == bytes)
+        && crate::fsio::stream::holds(&path, bytes)
     {
         persist
             .sync(&existing)
@@ -1862,8 +1862,8 @@ pub fn write_view_index(
 #[must_use]
 pub fn view_field(repo_root: &Path, digest: &str, pointer: &str) -> Option<Vec<u8>> {
     let dir = captures_dir(repo_root).ok()?.join("views");
-    let raw = crate::fsio::read(dir.join(format!("{digest}.json"))).ok()?;
-    let document: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let raw = crate::fsio::stream::open(dir.join(format!("{digest}.json"))).ok()?;
+    let document: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(raw)).ok()?;
     let field = document["fields"]
         .as_array()?
         .iter()

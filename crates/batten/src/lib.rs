@@ -2600,7 +2600,7 @@ fn install_wanted(
             let bytes = release_bytes(&tag, &exe, repository)?;
             let fence = root.unwrap_or_else(|| exe.with_file_name(""));
             for target in engine::install_targets(&exe, path.as_deref(), &fence) {
-                if crate::fsio::read(&target).ok().as_deref() == Some(bytes.as_slice()) {
+                if crate::fsio::stream::holds(&target, &bytes) {
                     continue;
                 }
                 durable::replace(&target, &bytes)?;

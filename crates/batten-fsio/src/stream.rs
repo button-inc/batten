@@ -147,6 +147,32 @@ pub fn holds(path: impl AsRef<Path>, expected: &[u8]) -> bool {
     }
 }
 
+/// The bytes of the file at `path` before its first newline, read chunk by
+/// chunk and stopped there: a binary of megabytes costs one chunk. A first
+/// line longer than `limit` bytes is cut at `limit`, never read on.
+///
+/// # Errors
+///
+/// The file cannot be opened or read.
+pub fn first_line(path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<u8>> {
+    let mut stream = open(path)?;
+    let mut out = Vec::new();
+    let mut chunk = vec![0_u8; CHUNK.min(limit.max(1))];
+    while out.len() < limit {
+        let count = stream.read(&mut chunk)?;
+        if count == 0 {
+            break;
+        }
+        if let Some(end) = chunk[..count].iter().position(|byte| *byte == b'\n') {
+            out.extend_from_slice(&chunk[..end]);
+            break;
+        }
+        out.extend_from_slice(&chunk[..count]);
+    }
+    out.truncate(limit);
+    Ok(out)
+}
+
 /// Whether the file at `path` begins with `prefix`, reading no more than the
 /// prefix's own length. An unreadable file begins with nothing.
 #[must_use]
@@ -368,6 +394,21 @@ mod tests {
         })
         .expect("fold");
         assert_eq!(held, ["one\r", "two"]);
+    }
+
+    /// Fails by: a first line read past its newline, or past its limit.
+    #[test]
+    fn first_line_stops_at_its_newline_and_limit() {
+        let mut text = b"#!/bin/sh provision-exec\n".to_vec();
+        text.extend(std::iter::repeat_n(b'x', CHUNK * 2));
+        let path = scratch("first", &text);
+        assert_eq!(
+            first_line(&path, 4096).expect("read"),
+            b"#!/bin/sh provision-exec"
+        );
+        assert_eq!(first_line(&path, 4).expect("read"), b"#!/b");
+        let bare = scratch("first-bare", b"no newline");
+        assert_eq!(first_line(&bare, 4096).expect("read"), b"no newline");
     }
 
     /// Fails by: a prefix check that passes a shorter file or a differing
