@@ -2698,8 +2698,17 @@ fn family(rules: &[&str]) -> BTreeSet<String> {
     wanted
 }
 
-thread_local! {
-    static ANSWERS: std::cell::RefCell<Option<Answers>> = const { std::cell::RefCell::new(None) };
+/// The per-call answer memo [`answer_scope`] opens: the process's, never a
+/// thread's (CLOUD-3135). A pure cache keyed by input text and program, so a
+/// scope overlapping another on a second thread loses hits, never an answer.
+static ANSWERS: std::sync::Mutex<Option<Answers>> = std::sync::Mutex::new(None);
+
+/// `body` over the memo, under its lock.
+fn with_answers<R>(body: impl FnOnce(&mut Option<Answers>) -> R) -> R {
+    let mut held = ANSWERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    body(&mut held)
 }
 
 /// Every bytecode evaluation this process has run — a counter, never a clock,
@@ -2721,22 +2730,22 @@ impl Drop for AnswerScope {
     fn drop(&mut self) {
         // Closed, not freed, for `HookLoadScope`'s reason: the call's answers
         // are returned to the system whole when the process exits behind it.
-        ANSWERS.with(|cell| std::mem::forget(cell.borrow_mut().take()));
+        with_answers(|cell| std::mem::forget(cell.take()));
     }
 }
 
 /// Open the per-call answer memo for the life of the returned guard.
 #[must_use]
 pub fn answer_scope() -> AnswerScope {
-    ANSWERS.with(|cell| {
-        *cell.borrow_mut() = Some(Answers { inputs: Vec::new() });
+    with_answers(|cell| {
+        *cell = Some(Answers { inputs: Vec::new() });
     });
     AnswerScope
 }
 
 impl Answers {
     fn open() -> bool {
-        ANSWERS.with(|cell| cell.borrow().is_some())
+        with_answers(|cell| cell.is_some())
     }
 
     /// Which of the held inputs `input` is.
@@ -2746,9 +2755,8 @@ impl Answers {
 
     /// `input` parsed, once per distinct text within the scope.
     fn parsed(input: &str) -> Option<regorus::Value> {
-        ANSWERS.with(|cell| {
-            let mut borrowed = cell.borrow_mut();
-            let answers = borrowed.as_mut()?;
+        with_answers(|cell| {
+            let answers = cell.as_mut()?;
             if let Some(at) = answers.input_at(input) {
                 return Some(answers.inputs[at].1.clone());
             }
@@ -2767,9 +2775,8 @@ impl Answers {
         input: &str,
         read: impl FnOnce(&Evaluated) -> R,
     ) -> Option<R> {
-        ANSWERS.with(|cell| {
-            let borrowed = cell.borrow();
-            let answers = borrowed.as_ref()?;
+        with_answers(|cell| {
+            let answers = cell.as_ref()?;
             let at = answers.input_at(input)?;
             let (_, evaluated) = answers.inputs[at]
                 .2
@@ -2781,8 +2788,8 @@ impl Answers {
 
     /// Hold `compiled`'s evaluation over `input`, which [`Answers::parsed`] holds.
     fn keep(compiled: &std::sync::Arc<Compiled>, input: &str, evaluated: Evaluated) {
-        ANSWERS.with(|cell| {
-            if let Some(answers) = cell.borrow_mut().as_mut()
+        with_answers(|cell| {
+            if let Some(answers) = cell.as_mut()
                 && let Some(at) = answers.input_at(input)
             {
                 let held = &mut answers.inputs[at].2;

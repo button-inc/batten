@@ -923,14 +923,12 @@ pub fn pause_until(seconds: f64, stop: &std::sync::atomic::AtomicBool) {
               stop flag (CLOUD-1177, CLOUD-497, CLOUD-2782)"
 )]
 pub mod clock {
-    // HOW MANY WAITS THIS THREAD HAS SERVED, for a case to assert the pause
+    // HOW MANY WAITS THIS PROCESS HAS SERVED, for a case to assert the pause
     // went through the clock without reading the clock itself (CLOUD-2789).
-    // Per thread, because a hold blocks the thread that asked for it, so a
-    // case running beside another cannot see that one's holds.
+    // The process's, never a thread's (CLOUD-3135): nextest runs one case to a
+    // process, so the count is the case's.
     #[cfg(test)]
-    thread_local! {
-        pub(crate) static HELD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
+    pub(crate) static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
     /// Wait `duration` on the current compio runtime.
     pub async fn pause_for(duration: std::time::Duration) {
@@ -940,7 +938,7 @@ pub mod clock {
     /// Wait `duration` on `runtime`, or on the thread where none could be built.
     pub fn hold(duration: std::time::Duration, runtime: Option<&compio::runtime::Runtime>) {
         #[cfg(test)]
-        HELD.with(|held| held.set(held.get() + 1));
+        HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match runtime {
             Some(runtime) => runtime.block_on(pause_for(duration)),
             None => std::thread::sleep(duration),
@@ -1025,7 +1023,7 @@ mod tests {
 
     /// The holds this thread has served through [`clock::hold`].
     fn held() -> u32 {
-        clock::HELD.with(std::cell::Cell::get)
+        clock::HELD.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The real pause serves its wait through the crate's one clock, and a
