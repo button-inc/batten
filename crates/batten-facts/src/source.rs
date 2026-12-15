@@ -96,23 +96,23 @@ pub fn rust_parse(
     source: &str,
     edition: ra_ap_syntax::Edition,
 ) -> ra_ap_syntax::Parse<ra_ap_syntax::SourceFile> {
-    PARSES.with(|parses| parses.set(parses.get() + 1));
+    PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     ra_ap_syntax::SourceFile::parse(source, edition)
 }
 
-thread_local! {
-    static PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+/// Every [`rust_parse`] this process has made: a count, never a value ambient
+/// to a thread (CLOUD-3135).
+static PARSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// How many sources this thread has parsed ([`rust_parse`]).
+/// How many sources this process has parsed ([`rust_parse`]).
 ///
 /// COUNTED, NEVER TIMED (CLOUD-2904): a cache over parsed files is proven by
 /// a second pass over an unchanged tree parsing nothing, which a count states
-/// exactly and a clock only suggests. Per thread, so a parallel test sees its
-/// own parses alone.
+/// exactly and a clock only suggests. nextest runs one case to a process, so
+/// a case reads its own parses.
 #[must_use]
 pub fn parses() -> usize {
-    PARSES.with(std::cell::Cell::get)
+    PARSES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// [`rust_parse`] in the shape a fact producer wants: the tree, or
@@ -129,31 +129,34 @@ pub fn rust_tree(
     // asks for its tree; acquired back to back, the second ask is the same
     // text, and parsing it again measured 14% of `policy test`. One entry, so
     // the memo holds one tree and never grows with the tree it walks. The tree
-    // is immutable, and a clone shares it.
+    // is immutable, and its green tree is shared across threads: the memo is
+    // the process's, never a thread's (CLOUD-3135), and a hit rebuilds the
+    // tree over the same green nodes.
     type Last = Option<(
         String,
         ra_ap_syntax::Edition,
-        crate::facts::Look<ra_ap_syntax::SourceFile>,
+        ra_ap_syntax::Parse<ra_ap_syntax::SourceFile>,
     )>;
-    thread_local! {
-        static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new(None) };
-    }
-    let hit = LAST.with(|last| {
-        last.borrow()
+    static LAST: std::sync::Mutex<Last> = std::sync::Mutex::new(None);
+    let look = |parse: &ra_ap_syntax::Parse<ra_ap_syntax::SourceFile>| {
+        if parse.errors().is_empty() {
+            crate::facts::Look::Is(parse.tree())
+        } else {
+            crate::facts::Look::CouldNotLook
+        }
+    };
+    if let Ok(last) = LAST.lock()
+        && let Some((_, _, parse)) = last
             .as_ref()
             .filter(|(text, parsed_as, _)| *parsed_as == edition && text == source)
-            .map(|(_, _, tree)| tree.clone())
-    });
-    if let Some(tree) = hit {
-        return tree;
+    {
+        return look(parse);
     }
     let parse = rust_parse(source, edition);
-    let tree = if parse.errors().is_empty() {
-        crate::facts::Look::Is(parse.tree())
-    } else {
-        crate::facts::Look::CouldNotLook
-    };
-    LAST.with(|last| *last.borrow_mut() = Some((source.to_owned(), edition, tree.clone())));
+    let tree = look(&parse);
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some((source.to_owned(), edition, parse));
+    }
     tree
 }
 
