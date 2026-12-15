@@ -1294,18 +1294,37 @@ fn sweep_killed_when(
         if !killed && kill(&line) {
             // EVERY PROCESS BELOW IT, STOPPED FIRST: a run that sets its own
             // group is no less killed by a restart.
-            let mut tree = descendants(pid);
-            tree.insert(0, pid);
+            #[cfg(not(unix))]
+            let tree = vec![pid];
             // UNIX ONLY, INSIDE THE BODY: `rustix` is a `cfg(unix)` dependency,
             // and every case calling this returns early off Linux.
             #[cfg(unix)]
             {
-                for each in &tree {
-                    if let Some(target) = rustix::process::Pid::from_raw(*each) {
-                        let _ =
-                            rustix::process::kill_process(target, rustix::process::Signal::STOP);
+                // STOPPED UNTIL NONE IS NEW (CLOUD-2904): one snapshot let a
+                // case forked between it and the STOP run on, finish after
+                // the kill, and read as finished where the relaunch saw it
+                // unsealed (`finished: 3` against `2 finished before`). A
+                // stopped process forks nothing, so the walk ends.
+                let mut stopped = std::collections::BTreeSet::new();
+                loop {
+                    let fresh: Vec<i32> = std::iter::once(pid)
+                        .chain(descendants(pid))
+                        .filter(|each| !stopped.contains(each))
+                        .collect();
+                    if fresh.is_empty() {
+                        break;
+                    }
+                    for each in fresh {
+                        if let Some(target) = rustix::process::Pid::from_raw(each) {
+                            let _ = rustix::process::kill_process(
+                                target,
+                                rustix::process::Signal::STOP,
+                            );
+                        }
+                        stopped.insert(each);
                     }
                 }
+                let tree: Vec<i32> = stopped.into_iter().collect();
                 for each in &tree {
                     if let Some(target) = rustix::process::Pid::from_raw(*each) {
                         let _ =
