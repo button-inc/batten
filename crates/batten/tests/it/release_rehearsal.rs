@@ -51,13 +51,21 @@ use crate::common;
 /// The release paths this case moves, as they appear in a row's declarations.
 const MOVED: [&str; 3] = ["Cargo.toml", "Cargo.lock", "batten.toml"];
 
-/// Every tracked file of the checkout at `root`, copied under `scratch`.
-fn copy_tracked(root: &Path, scratch: &Path) {
+/// Every tracked file of the checkout at `root` under `scratch`: copied whole
+/// where `keep` takes it, written empty where it does not.
+fn copy_tracked(root: &Path, scratch: &Path, keep: &dyn Fn(&str) -> bool) {
     // From the index, unquoted: plain `ls-files` C-quotes a path with unusual
     // bytes, which would read as missing below and drop out unseen.
     for path in batten::git::tracked_paths(root).expect("the tracked set") {
         let to = scratch.join(&path);
         fs::create_dir_all(to.parent().expect("a tracked file has a parent")).expect("scratch dir");
+        if !keep(&path) {
+            // A path deleted in the working tree stays absent here too.
+            if root.join(&path).exists() {
+                fs::write(&to, "").expect("an empty tracked placeholder");
+            }
+            continue;
+        }
         match fs::copy(root.join(&path), &to) {
             Ok(_) => {}
             // A tracked path deleted in the working tree is not part of the
@@ -103,46 +111,56 @@ fn move_to_next_release(scratch: &Path) -> String {
     next
 }
 
-/// The tree one release ahead, and the version it moved to: built ONCE PER
-/// NEXTEST RUN (CLOUD-2904) and read by every slot, since every slot rehearses
-/// the same tree and a row only reads it. Built in a directory of this
-/// process's own and renamed into place, so a slot never reads a half-built
-/// tree; a process that loses the rename reads the winner's.
-fn rehearsed() -> (std::path::PathBuf, String) {
-    let run =
-        std::env::var("NEXTEST_RUN_ID").unwrap_or_else(|_| format!("pid-{}", std::process::id()));
-    let shared = common::scratch_parent()
-        .parent()
-        .expect("the target directory")
-        .join("release-rehearsal")
-        .join(&run);
-    // THE MOVED MANIFEST NAMES THE VERSION, and a published tree is whole:
-    // it is only ever renamed into place.
-    let next_of = |tree: &Path| {
-        let manifest = fs::read_to_string(tree.join("Cargo.toml")).ok()?;
-        batten::release_path::version_of(&manifest)
-    };
-    if let Some(next) = next_of(&shared) {
-        return (shared, next);
-    }
+/// The paths the release move reads, whatever the row: `bump`'s inputs.
+const RELEASE_INPUTS: [&str; 4] = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "batten.toml",
+    "crates/batten/CHANGELOG.md",
+];
+
+/// `row`'s rehearsal, one release ahead, and the version it moved to: a
+/// repository holding what the row DECLARES it reads, and no other file.
+///
+/// THE ROW'S OWN INPUTS, NOT THE WHOLE TREE (CLOUD-2904, the testing trophy):
+/// a module reads only `input`, and a tree row's documents and lines are
+/// collected from the tracked files its `sources`, `documents` and
+/// `line_sources` match. Those, the modules under `policy/` and the release
+/// move's own inputs are copied whole. Every other tracked path is written
+/// EMPTY, because the tree's listing is an input too (`input.tree.tracked`:
+/// `ci-parity` asks whether `.github/dependabot.yml` exists; `missing` names a
+/// tracked path absent on disk) while no input carries such a file's bytes.
+fn rehearsed_for(row: &batten::config_model::Rule) -> (std::path::PathBuf, String) {
     let root = common::at_root(".")
         .canonicalize()
         .expect("this checkout is where the manifest says it is");
-    let scratch = common::scratch_repo("release-rehearsal");
-    copy_tracked(&root, &scratch);
-    // COMMITTED, AS THE CHECKOUT'S TREE IS (CLOUD-2904): the scratch is a
-    // repository of its own, so the copy is its HEAD and the release move below
-    // is the working change a release head makes over it.
+    let patterns: Vec<&String> = row
+        .sources
+        .iter()
+        .chain(&row.documents)
+        .chain(&row.line_sources)
+        .collect();
+    let read = |path: &str| {
+        path.starts_with("policy/")
+            || RELEASE_INPUTS.contains(&path)
+            || patterns
+                .iter()
+                .any(|pattern| batten::selector::glob_match(pattern, path))
+    };
+    let name: String = row
+        .id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let scratch = common::scratch_repo(&format!("release-rehearsal-{name}"));
+    copy_tracked(&root, &scratch, &read);
+    // COMMITTED, AS THE CHECKOUT'S TREE IS: the scratch is a repository of its
+    // own, so the copy is its HEAD and the release move below is the working
+    // change a release head makes over it.
     common::git_in(&scratch, &["add", "-A"]);
     common::git_in(&scratch, &["commit", "-q", "-m", "the committed tree"]);
     let next = move_to_next_release(&scratch);
-    fs::create_dir_all(shared.parent().expect("the runs' directory")).expect("the runs' directory");
-    if fs::rename(&scratch, &shared).is_err() {
-        // ANOTHER SLOT PUBLISHED FIRST: read its tree, which is this one.
-        let _ = fs::remove_dir_all(&scratch);
-    }
-    assert_eq!(next_of(&shared).as_deref(), Some(next.as_str()));
-    (shared, next)
+    (scratch, next)
 }
 
 /// The committed config, and the rows this case rehearses, in declaration
@@ -198,8 +216,8 @@ fn clean_one_release_ahead(slot: usize) {
     let Some(row) = selected.into_iter().nth(slot) else {
         return;
     };
+    let (scratch, next) = rehearsed_for(&row);
     let selected = [row];
-    let (scratch, next) = rehearsed();
     let scan = rules::run_static_over(
         &selected,
         config.provisions(),
