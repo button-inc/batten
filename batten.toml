@@ -20019,19 +20019,9 @@ run = [
   "cargo run --quiet -p batten --example tree_gates && exec env INSTA_UPDATE=no BATTEN_ENGINE=local cargo nextest run -p batten --lib --test it --no-tests=fail --run-ignored only -E 'test(/over_the_tree($|::)/)'",
   "tree-gates",
 ]
-inputs = [
-  "crates",
-  "Cargo.toml",
-  "Cargo.lock",
-  "batten.toml",
-  "policy",
-  "mise.toml",
-  "mise-tasks",
-  ".github/workflows",
-  "hk.pkl",
-  "install.sh",
-  "action.yml",
-]
+# THE WHOLE TREE, as `test:cargo`'s: its sweeps read every tracked file (the
+# vendored crate, fixtures, memories), and the list it had read 974 outside.
+inputs = ["."]
 tools = [
   ["batten", "step", "config", "--raw"],
   ["rustc", "-vV"],
