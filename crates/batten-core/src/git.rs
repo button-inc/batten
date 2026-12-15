@@ -174,6 +174,9 @@ use anyhow::{Result, bail};
 /// `gitdir`, a `.git` file. Each names one ref, id or path; read streamed and
 /// bounded by it (CLOUD-3134), never whole and unbounded.
 pub const GIT_RECORD_BOUND: usize = 4096;
+
+/// The most a pending commit message may hold before it is refused as no message.
+const MESSAGE_BOUND: usize = 1024 * 1024;
 use serde::Serialize;
 
 use crate::error::UsageError;
@@ -3789,9 +3792,12 @@ pub fn objects_missing(source: &Path, local: &Path, tip: &str) -> Result<Vec<Raw
 /// Raises a [`UsageError`] (exit `1`) when the message cannot be parsed.
 pub fn message_trailers(dir: &Path, message: &Path) -> Result<Vec<String>> {
     let _ = dir;
-    let body = crate::fsio::read(message).map_err(|_| {
-        UsageError::raise("could not parse the pending message's trailers".to_owned())
-    })?;
+    // A COMMIT MESSAGE IS A RECORD, read under a bound (CLOUD-3134).
+    let body = crate::fsio::stream::bounded_text(message, MESSAGE_BOUND)
+        .map(String::into_bytes)
+        .map_err(|_| {
+            UsageError::raise("could not parse the pending message's trailers".to_owned())
+        })?;
     // The SAME parser `commit_record` reads a committed message with, which is
     // what the `interpret-trailers` shell-out bought and what would otherwise be
     // re-derived here: where a trailer block starts is git's rule, and a second

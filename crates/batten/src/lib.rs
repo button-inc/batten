@@ -2768,7 +2768,9 @@ fn install_source(root: &Path, want: &str, out: &mut dyn Write) -> Result<ExitCo
     };
     // EACH COPY STREAMS FROM THE BUILD (CLOUD-3134): the binary is never held whole.
     for target in behind {
-        durable::replace_from(&target, crate::fsio::stream::open(&source)?)?;
+        durable::replace_with(&target, |file| {
+            crate::stream::pump(crate::fsio::stream::open(&source)?, &mut [file])
+        })?;
         engine::stamp(&target, &digest)?;
         writeln!(out, "{}", target.display())?;
     }

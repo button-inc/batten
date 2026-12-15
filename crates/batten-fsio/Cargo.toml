@@ -16,7 +16,6 @@ authors.workspace = true
 # whichever crate the code lives in.
 
 [dependencies]
-batten-stream = { path = "../batten-stream", version = "=0.0.225" }
 compio.workspace = true
 
 [lints]

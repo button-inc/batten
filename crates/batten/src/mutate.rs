@@ -2115,17 +2115,21 @@ const MANIFEST: &str = ".mutate-staged";
 /// a build nothing asked it to judge. The manifest touches exactly the paths a
 /// run put there and never looks at anything else.
 fn reconcile(dir: &Path, tracked: &std::collections::BTreeSet<String>) -> Result<()> {
-    let previous = crate::fsio::read_to_string(dir.join(MANIFEST)).unwrap_or_default();
-    for path in previous.lines() {
+    // THE OLD MANIFEST FOLDED AS IT STREAMS (CLOUD-3134); the first path that
+    // will not clear stops the read and is the error.
+    let cleared = crate::fsio::stream::fold_lines(dir.join(MANIFEST), Ok(()), |_, path| {
         if path.is_empty() || tracked.contains(path) {
-            continue;
+            return std::ops::ControlFlow::Continue(Ok(()));
         }
         let stale = dir.join(path);
-        if stale.is_file() {
-            std::fs::remove_file(&stale)
-                .with_context(|| format!("mutate: could not clear {path}"))?;
+        match stale.is_file().then(|| std::fs::remove_file(&stale)) {
+            Some(Err(why)) => std::ops::ControlFlow::Break(
+                Err(why).with_context(|| format!("mutate: could not clear {path}")),
+            ),
+            _ => std::ops::ControlFlow::Continue(Ok(())),
         }
-    }
+    });
+    cleared.unwrap_or(Ok(()))?;
     let manifest: Vec<&str> = tracked.iter().map(String::as_str).collect();
     crate::durable::replace(dir.join(MANIFEST), manifest.join("\n"))
         .context("mutate: could not record what was staged")?;
@@ -3186,6 +3190,15 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
                 if let Some(suite) = &suite {
                     let _ =
                         rustix::process::pidfd_send_signal(suite, rustix::process::Signal::TERM);
+                }
+                // AND EVERY GROUP THIS PROCESS LEADS (15 Dec): a recorder's case
+                // leads a group of its own, so exiting alone left it running
+                // under the lap's subreaper, holding the step lock it inherited,
+                // and every later `test:cargo` waited on that lock for good.
+                let live = LIVE_SUITES.lock().map_or_default(|live| live.clone());
+                for leader in &live {
+                    kill_group(*leader);
+                    sweep_group(*leader);
                 }
                 std::process::exit(crate::ExitCode::Internal.code())
             });
@@ -4928,14 +4941,20 @@ fn kept(run: &Selection) -> bool {
 /// subject restored, so it is [`Staged::tree`] and the subject's bytes as
 /// restored from `root`, which a change under the sweep is keyed by too.
 fn control_key(root: &Path, staged: &Staged, suite: &Suite, row: &Row) -> String {
-    let subject = crate::fsio::read(root.join(&row.source)).unwrap_or_default();
+    // THE SUBJECT'S DIGEST STREAMED (CLOUD-3134): an unreadable source digests
+    // as the empty file, as the whole read's default did.
+    let mut subject = blake3::Hasher::new();
+    if let Ok(source) = crate::fsio::stream::open(root.join(&row.source)) {
+        drop(crate::stream::pump(source, &mut [&mut subject]));
+    }
+    let subject = subject.finalize();
     let mut key = blake3::Hasher::new();
     for field in [
         staged.tree.as_bytes(),
         format!("{suite:?}").as_bytes(),
         row.want.as_bytes(),
         row.source.as_bytes(),
-        blake3::hash(&subject).as_bytes(),
+        subject.as_bytes(),
     ] {
         key.update(field);
         key.update(&[0]);
@@ -5055,10 +5074,27 @@ fn record_dir(root: &Path) -> PathBuf {
 /// edit to the suite keeps the row it already saw caught. The source is keyed
 /// whole: its rows are comments in it.
 fn row_key(root: &Path, gate: &Gate, row: &Row) -> String {
-    let mut material = row.script.clone().into_bytes();
-    material.push(0);
-    material.extend(crate::fsio::read(root.join(&row.source)).unwrap_or_default());
-    material.push(0);
+    use sha2::Digest as _;
+    /// The hasher as a pump sink.
+    struct Fed<'h>(&'h mut sha2::Sha256);
+    impl std::io::Write for Fed<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    // ONE HASHER FED AS EACH PART ARRIVES (CLOUD-3134): the source streams in,
+    // never held whole, and the digest is the same bytes in the same order.
+    let mut material = sha2::Sha256::new();
+    material.update(row.script.as_bytes());
+    material.update([0]);
+    if let Ok(source) = crate::fsio::stream::open(root.join(&row.source)) {
+        drop(crate::stream::pump(source, &mut [&mut Fed(&mut material)]));
+    }
+    material.update([0]);
     // AND THE CODE THE SUITE RUNS (#1276, lap 22): a verdict, caught or
     // survived alike, is reused only while nothing it depends on can have
     // changed, and the engine a case compiles is one of those. Left out, a
@@ -5066,23 +5102,23 @@ fn row_key(root: &Path, gate: &Gate, row: &Row) -> String {
     // changed, `mutant-sweep` stayed red, and `mutant-changed` (the reach run)
     // never ran behind it. The tree's source digest until a case's own reach
     // record can narrow it; a digest that cannot be taken keys nothing reused.
-    material.extend(engine_source(root).as_bytes());
-    material.push(0);
+    material.update(engine_source(root).as_bytes());
+    material.update([0]);
     if let Some(suite) = gate.suite_for(row).filter(|_| !judged_by_module(root, row)) {
         let path = suite.path();
         let text = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
-        material.extend(crate::git::without_comments(path, &text).into_bytes());
+        material.update(crate::git::without_comments(path, &text).into_bytes());
         // AND EVERY FILE ITS CASE CAN LIVE IN (#1276): a case weakened in a
         // sibling module must not keep the catch recorded against the suite.
         for path in case_files(root, suite, &row.want) {
             let text = crate::fsio::read_to_string(root.join(&path)).unwrap_or_default();
-            material.push(0);
-            material.extend(path.as_bytes());
-            material.push(0);
-            material.extend(crate::git::without_comments(&path, &text).into_bytes());
+            material.update([0]);
+            material.update(path.as_bytes());
+            material.update([0]);
+            material.update(crate::git::without_comments(&path, &text).into_bytes());
         }
     }
-    crate::digest::sha256_hex(&material)
+    crate::digest::hex(&material.finalize())
 }
 
 /// The source digest of the code at `root` ([`crate::engine::digest`]), taken
@@ -5856,12 +5892,13 @@ fn embedded_paths(
         if crates.is_some_and(|crates| !name.is_some_and(|name| crates.contains(name))) {
             continue;
         }
-        let text = crate::fsio::read_to_string(&path).unwrap_or_default();
-        for line in text.lines() {
+        // DEP-INFO FOLDED AS IT STREAMS (CLOUD-3134).
+        let _ = crate::fsio::stream::fold_lines(&path, (), |(), line| {
             if let Some(input) = line.strip_suffix(':') {
                 found.extend(relative(&input.replace("\\ ", " ")));
             }
-        }
+            std::ops::ControlFlow::Continue(())
+        });
     }
     let build = target.join("debug").join("build");
     let scripts = if crates.is_none() {
@@ -5874,13 +5911,13 @@ fn embedded_paths(
         Vec::new()
     };
     for entry in scripts {
-        let text = crate::fsio::read_to_string(entry.path().join("output")).unwrap_or_default();
-        for line in text.lines() {
+        let _ = crate::fsio::stream::fold_lines(entry.path().join("output"), (), |(), line| {
             let watched = line
                 .strip_prefix("cargo:rerun-if-changed=")
                 .or_else(|| line.strip_prefix("cargo::rerun-if-changed="));
             found.extend(watched.and_then(relative));
-        }
+            std::ops::ControlFlow::Continue(())
+        });
     }
     found.into_iter().collect()
 }
@@ -6851,7 +6888,7 @@ fn cgroup_remaining_mb(root: &Path, own: &str) -> Option<u64> {
 /// mostly active, and the kernel reclaims it before it kills.
 fn cgroup_level_mb(dir: &Path, v2: bool) -> Option<u64> {
     let read = |name: &str| -> Option<String> {
-        crate::fsio::read_to_string(dir.join(name))
+        crate::fsio::stream::bounded_text(dir.join(name), crate::fsio::stream::PROC_BOUND)
             .ok()
             .map(|text| text.trim().to_owned())
     };

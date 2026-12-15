@@ -4134,6 +4134,7 @@ fn state_rows(state_git: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+#[allow(clippy::print_stderr)]
 fn journaled_lap(
     case: &Case,
     units: usize,
@@ -4162,6 +4163,11 @@ fn journaled_lap(
     let no_seed = [(batten::mutate::resume::SEED_ENV, "1")];
     let verify = ["land", "verify"];
     let first = lap_wired_env(&dir, &case.id, (&host, &state), &verify, &no_seed);
+    if suffix == "-small" {
+        for line in stderr(&first).lines() {
+            eprintln!("FIRST {line}");
+        }
+    }
     assert!(
         first.status.success(),
         "{:?}\n{}{}",
@@ -8711,7 +8717,7 @@ fn record_after_a_stop(case: &Case) -> Outcome {
                 format!(
                     "ran_all={ran_all} ran_none={ran_none} none={none} \
                      wrote_as_owed={wrote_as_owed} next_records={next_records:?} \
-                     left_open={left_open}"
+                     left_open={left_open} steps={steps}"
                 ),
             );
         }

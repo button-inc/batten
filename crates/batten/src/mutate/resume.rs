@@ -421,7 +421,7 @@ fn built_digest(state: &Path, program: &str) -> Option<String> {
     let cache = state
         .join(DIGESTS)
         .join(blake3::hash(program.as_bytes()).to_hex().as_str());
-    if let Ok(text) = crate::fsio::read_to_string(&cache)
+    if let Ok(text) = crate::fsio::stream::bounded_text(&cache, RECORD_BOUND)
         && let Some(digest) = text.strip_prefix(&stamp)
         && !digest.is_empty()
     {
@@ -453,11 +453,17 @@ fn artifact_lines(artifacts: &std::collections::BTreeMap<String, String>) -> Str
 /// its file name; `None` where the file or the binary is absent.
 fn archived_digest(state: &Path, program: &str) -> Option<String> {
     let name = Path::new(program).file_name()?.to_str()?;
-    let text = std::fs::read_to_string(state.join(ARTIFACT)).ok()?;
-    text.lines()
-        .filter_map(|line| line.split_once('\t'))
-        .find(|(file, _)| *file == name)
-        .map(|(_, digest)| digest.to_owned())
+    // THE FIRST MATCHING LINE ENDS THE READ (CLOUD-3134).
+    crate::fsio::stream::fold_lines(state.join(ARTIFACT), None, |_, line| {
+        match line.split_once('\t') {
+            Some((file, digest)) if file == name => {
+                std::ops::ControlFlow::Break(Some(digest.to_owned()))
+            }
+            _ => std::ops::ControlFlow::Continue(None),
+        }
+    })
+    .ok()
+    .flatten()
 }
 
 /// [`build_inputs`] without the Rust files: the key of a run whose cases are

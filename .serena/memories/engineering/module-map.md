@@ -83,7 +83,7 @@ row here, so a new module lands with its line.
 - `lap_env.rs` (crate `batten-base`) — the environment settings a land lap reads, through one thread-scoped seam a case can set without `set_var`, as `rest.rs` scopes its fixture (CLOUD-3126).
 - `fetch.rs` (crate `batten-base`) — one HTTPS request, in process (CLOUD-745).
 - `graph.rs` (crate `batten-base`) — the bounded, call-by-need walk (CLOUD-1866).
-- `module_graph.rs` (crate `batten-base`) — the crate's own module graph read off the syntax tree, and its measures (largest component, propagation cost, impl and shim censuses), which `modules metrics` prints and `modules ratchet` holds to `modules.lock` until the `rust-quality` preset's Decoupling Level gate replaces it (CLOUD-2789, CLOUD-2821).
+- `module_graph.rs` (crate `batten-base`) — the crate's module graph off the syntax tree and its measures, which `modules metrics` prints and `modules ratchet` holds to `modules.lock` (CLOUD-2789, CLOUD-2821).
 - `crate_cut.rs` (crate `batten-base`) — `batten modules cut`: moves a closed set of crate-root modules into a new sibling package, respelling every path on the lossless token stream and leaving no re-export shim; an open set is refused site by site. The `rust` preset's remedy (CLOUD-2812).
 - `traversal.rs` (crate `batten-base`) — the `[[traversal]]` table (CLOUD-1866): a walk DECLARED in `batten.toml` rather than written into a module, because which field carries an edge is a consumer's vocabulary (rule 1) and declaring it bounds it.
 - `coupling.rs` (crate `batten-facts`) — the `coupling` fact: M-score, Decoupling Level, propagation cost and largest cycle over a file-level `uses` graph, head and base, which the `rust-quality` preset gates (M-score and cycle only; CLOUD-2821).
@@ -182,6 +182,7 @@ row here, so a new module lands with its line.
 - `pattern.rs` (crate `batten-base`) — the `[[pattern]]` table (CLOUD-885): named regular expressions a policy module references by id, never writes inline.
 - `pinned.rs` — the programs the project's pin puts on `PATH` (CLOUD-1028), and the record that lets a mediated call read them.
 - `signer_posture.rs` (crate `batten-core`) — whether a git signing configuration names a key anyone can verify (CLOUD-669, CLOUD-1717).
+- `stream.rs` (crate `batten-fsio`) — lazy reads (CLOUD-3134): open, bound or fold a file; never load it whole.
 - `durable.rs` (crate `batten-fsio`) — the ONE place this crate mutates a file (CLOUD-1919): `append` is one `write(2)` plus `fsync`, and `replace` is temp, `fsync`, `rename`, then a directory `fsync`; `create_empty` and `open_handle` too (CLOUD-2361).
 - `unit_store.rs` (crate `batten-facts`) — the one embedded store for unit results (CLOUD-2979): redb, `MultiWriter`, one table per kind.
 - `cache.rs` (crate `batten-facts`) — the ONE cross-process cache mechanism (CLOUD-2315): content keys through `identity::cache_key`, the binary named by its build ID, self-validating entries, a `CACHEDIR.TAG` directory partitioned per binary.

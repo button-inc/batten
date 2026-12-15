@@ -1034,14 +1034,6 @@ opt-level = 2
 [profile.dev.package.redb]
 debug-assertions = false
 
-# THE UNIT STORE OPTIMISED IN TESTS (CLOUD-2904, conformance F4): F4's fixture
-# is a store of 2,000,000 rows, built once and kept as a template, and at
-# opt-level 0 its import alone took 4.8 s a table, so the template was never
-# finished inside the 10 s case kill and every run rebuilt it. Unlike the
-# `batten` crate measured below, `batten-facts` is one small leaf crate.
-[profile.dev.package.batten-facts]
-opt-level = 2
-
 # THE POLICY ENGINE AT FULL OPTIMISATION (CLOUD-2904): every policy case is
 # regorus's interpreter loop. One profile for every build, so no second compile.
 # And without its debug assertions, for redb's reason above: with them on, every

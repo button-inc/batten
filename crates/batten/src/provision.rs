@@ -521,7 +521,11 @@ fn claimable(dir: &Path, entry: &Provision, cache_root: &Path) -> bool {
 /// The path is compared as the record wrote it, lossily, so a link path that is
 /// not UTF-8 still matches its own record.
 fn vouched_stamp(linked: &Path, entry: &Provision, cache_root: &Path) -> Option<String> {
-    let record = fs::read_to_string(link_record(cache_root, entry)).ok()?;
+    let record = crate::fsio::stream::bounded_text(
+        link_record(cache_root, entry),
+        crate::fsio::stream::RECORD_BOUND,
+    )
+    .ok()?;
     let mut lines = record.lines();
     if lines.next() != Some(&*linked.to_string_lossy()) {
         return None;

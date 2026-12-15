@@ -297,23 +297,21 @@ pub fn replace_as(
     Ok(())
 }
 
-/// [`replace`] filled from a reader as it streams, never holding the whole
-/// contents (CLOUD-3134): a binary copied into place passes through in chunks.
+/// [`replace`] whose new contents `writer` writes into the temp file, so a caller
+/// can stream them in and never hold them whole (CLOUD-3134).
 ///
 /// # Errors
 ///
-/// As [`replace`], and any error reading `contents`.
-pub fn replace_from(
+/// As [`replace`], and any error `writer` returns.
+pub fn replace_with(
     path: impl AsRef<Path>,
-    mut contents: impl std::io::Read,
+    writer: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let target = resolve(path.as_ref());
     let directory = directory_of(&target);
     let temp = temp_beside(&target);
-    let written = write_temp_with(&temp, &target, Persist::Synced, |file| {
-        batten_stream::pump(&mut contents, &mut [file])
-    })
-    .and_then(|()| std::fs::rename(&temp, &target));
+    let written = write_temp_with(&temp, &target, Persist::Synced, writer)
+        .and_then(|()| std::fs::rename(&temp, &target));
     if let Err(err) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(err);

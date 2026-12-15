@@ -438,7 +438,9 @@ pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
         {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) =
+            crate::fsio::stream::bounded_text(&path, RECEIPT_BOUND).map(String::into_bytes)
+        else {
             continue;
         };
         let Ok(statement) = serde_json::from_slice::<crate::receipt::Statement>(&bytes) else {
@@ -459,7 +461,9 @@ pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
         if !plain(&name) {
             continue;
         }
-        if let Ok(bytes) = std::fs::read(&path) {
+        if let Ok(bytes) =
+            crate::fsio::stream::bounded_text(&path, RECEIPT_BOUND).map(String::into_bytes)
+        {
             held.insert(name, bytes);
         }
     }
@@ -481,7 +485,8 @@ pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
     }
     for (name, path) in files(compat_dir) {
         if carried_compat(&name, &claim)
-            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok(bytes) =
+                crate::fsio::stream::bounded_text(&path, RECEIPT_BOUND).map(String::into_bytes)
         {
             set.insert(format!("{COMPAT}/{name}"), bytes);
         }
@@ -2661,6 +2666,10 @@ const SEALED: &str = "sealed";
 /// one digest or commit id and its newline. Read streamed and bounded by it
 /// (CLOUD-3134), never whole and unbounded.
 const DIGEST_RECORD_BOUND: usize = 4096;
+
+/// The most one carried receipt, override or compat record may hold (CLOUD-3134):
+/// each is one small JSON statement, so a larger file is not one and is skipped.
+const RECEIPT_BOUND: usize = 1024 * 1024;
 /// The largest part a reach archive is cut into.
 const PART_BYTES: usize = 48 << 20;
 

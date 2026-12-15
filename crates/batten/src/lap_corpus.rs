@@ -488,7 +488,9 @@ pub fn held_ratchets(root: &Path) -> BTreeMap<String, Ratchet> {
         .filter_map(|entry| {
             let entry = entry.ok()?;
             let name = entry.file_name().to_str()?.to_owned();
-            let text = crate::fsio::read_to_string(entry.path()).ok()?;
+            let text =
+                crate::fsio::stream::bounded_text(entry.path(), crate::fsio::stream::RECORD_BOUND)
+                    .ok()?;
             Some((name, parse_ratchet(&text)))
         })
         .collect()
@@ -696,7 +698,7 @@ pub fn run_lap(
     if ask.write {
         for (stage, seen) in &observed {
             let path = ratchet_path(root, stage);
-            let held = crate::fsio::read_to_string(&path)
+            let held = crate::fsio::stream::bounded_text(&path, crate::fsio::stream::RECORD_BOUND)
                 .ok()
                 .map(|text| parse_ratchet(&text));
             if let Some(dir) = path.parent() {
@@ -709,7 +711,10 @@ pub fn run_lap(
     }
     let mut regressions = Vec::new();
     for (stage, seen) in &observed {
-        let Ok(text) = crate::fsio::read_to_string(ratchet_path(root, stage)) else {
+        let Ok(text) = crate::fsio::stream::bounded_text(
+            ratchet_path(root, stage),
+            crate::fsio::stream::RECORD_BOUND,
+        ) else {
             continue;
         };
         for (metric, held, now) in regressed(&parse_ratchet(&text), seen) {

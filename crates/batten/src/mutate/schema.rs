@@ -5102,7 +5102,7 @@ fn prebuilt(
     known: &Known,
 ) -> anyhow::Result<Option<Built>> {
     let dir = state.join("reuse");
-    let Ok(packed) = crate::fsio::read_to_string(dir.join(PACKED_TREE)) else {
+    let Ok(packed) = crate::fsio::stream::bounded_text(dir.join(PACKED_TREE), DIGEST_BOUND) else {
         return Ok(None);
     };
     let recorded: Option<Known> = CaseRecord::at(&dir)
@@ -6948,7 +6948,7 @@ impl<'a> CaseRecord<'a> {
     /// there or it cannot be read.
     fn read(self, name: &str) -> Option<String> {
         if self.dir.is_dir() {
-            return crate::fsio::read_to_string(self.dir.join(name)).ok();
+            return crate::fsio::stream::bounded_text(self.dir.join(name), CASE_RECORD_BOUND).ok();
         }
         String::from_utf8(row_of(self.dir)?.remove(name)?).ok()
     }
@@ -6962,7 +6962,8 @@ impl<'a> CaseRecord<'a> {
                 .filter_map(Result::ok)
                 .filter_map(|entry| {
                     let name = entry.file_name().into_string().ok()?;
-                    let text = crate::fsio::read_to_string(entry.path()).unwrap_or_default();
+                    let text = crate::fsio::stream::bounded_text(entry.path(), CASE_RECORD_BOUND)
+                        .unwrap_or_default();
                     Some((name, text))
                 })
                 .collect();
@@ -7291,6 +7292,10 @@ const TREE: &str = "tree";
 /// The most a digest record (`TREE`) holds: one hex digest and its newline,
 /// with room to spare. Read streamed and bounded by it (CLOUD-3134), never whole.
 const DIGEST_BOUND: usize = 256;
+
+/// The most one file of a case record may hold (CLOUD-3134): each is one small
+/// record of a case's run, so a larger one is no record.
+const CASE_RECORD_BOUND: usize = 1024 * 1024;
 
 /// The file a sealed case record holds ([`seal_reach`]): its dependency
 /// digest (`D`), the functions it executed by digest (`F`), the sites it

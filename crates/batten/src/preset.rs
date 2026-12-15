@@ -101,8 +101,11 @@ pub fn read_overlay(dir: Option<&Path>, relative: &str) -> Overlaid {
         let _ = crate::durable::replace(std::path::PathBuf::from(receipt), "");
         return Overlaid::Mutated(text);
     }
-    let targeted = crate::fsio::read_to_string(dir.join(OVERLAY_TARGET))
-        .is_ok_and(|named| named.trim() == relative);
+    let targeted = crate::fsio::stream::bounded_text(
+        dir.join(OVERLAY_TARGET),
+        crate::fsio::stream::RECORD_BOUND,
+    )
+    .is_ok_and(|named| named.trim() == relative);
     if targeted {
         Overlaid::Unreadable(copy)
     } else {
