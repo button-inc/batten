@@ -4942,8 +4942,19 @@ fn held_store_call(id: &str) -> Outcome {
         || common::git_in(&state_git, &["for-each-ref", "--format=%(refname)"])
             .lines()
             .any(|name| name.starts_with("refs/heads/"));
-    if !still || !named || procs_left(&case) != 0 || again.status.code() != Some(0) || !landed {
+    let left = procs_left(&case);
+    if !still || !named || left != 0 || again.status.code() != Some(0) || !landed {
         outcome.broken.insert(String::from("behaviour"));
+        // WHICH CONDITION BROKE (CLOUD-2904): under a lap's load T3 failed
+        // with no counter, so nothing said which of the five it was.
+        outcome.counters.insert(
+            String::from("failed_on"),
+            format!(
+                "still={still} named={named} last={:?} left={left} again={:?} landed={landed}",
+                lap_record_last(&one),
+                again.status.code()
+            ),
+        );
     }
     outcome
 }
