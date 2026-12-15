@@ -1697,3 +1697,102 @@ fn a_row_the_store_refuses_is_dropped_and_the_rest_publish() {
     assert!(!refused, "the refused row does not");
     assert_eq!(dropped, 1, "one row is dropped");
 }
+
+/// What a wave of concurrent writers did to one store.
+pub(crate) struct Wave {
+    /// Writers whose publish answered `Ok`.
+    pub(crate) green: usize,
+    /// Pushes the store received during the wave.
+    pub(crate) pushes: usize,
+    /// Rows a reader pulls after the wave.
+    pub(crate) readable: usize,
+}
+
+/// The P4 scenario in process (conformance P4): `writers` publish one row
+/// each at once, from threads of their own, to a store that has no slot yet
+/// or, when `existing`, one a first writer already made. The store is the
+/// boundary; each publish is a library call.
+pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool) -> Wave {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let bare = state_repo(case);
+    let pushes = std::sync::Arc::new(AtomicUsize::new(0));
+    let serve_counted = |bare: PathBuf, pushes: std::sync::Arc<AtomicUsize>| {
+        stand_up(bare, move |call| {
+            if call.url.ends_with("/git-receive-pack") {
+                pushes.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    };
+    let one = first_clone(case);
+    let git = one.join(".git");
+    let step = batten_facts::unit_store::STEP;
+    if existing {
+        serve_counted(bare.clone(), pushes.clone());
+        let first = units_at(case, "first");
+        first.put(step, b"key-first", b"value-first", "c0").unwrap();
+        receipts::publish_rows(REMOTE, &git, &first, 1).expect("the first publish");
+    }
+    let before = pushes.load(Ordering::Relaxed);
+    let green = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..writers)
+            .map(|n| {
+                let (bare, pushes, git) = (bare.clone(), pushes.clone(), git.clone());
+                scope.spawn(move || {
+                    // THE STAND-IN IS PER THREAD: each writer serves the one
+                    // store through its own.
+                    serve_counted(bare, pushes);
+                    let units = units_at(case, &format!("w{n}"));
+                    let key = format!("key-{n}");
+                    units.put(step, key.as_bytes(), b"value", "c1").unwrap();
+                    receipts::publish_rows(REMOTE, &git, &units, 2).is_ok()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| usize::from(handle.join().expect("a writer")))
+            .sum()
+    });
+    serve_counted(bare, pushes.clone());
+    let reader = units_at(case, "reader");
+    let readable = receipts::pull_rows(REMOTE, &git, &reader).expect("pull");
+    Wave {
+        green,
+        pushes: pushes.load(Ordering::Relaxed) - before,
+        readable,
+    }
+}
+
+/// THIRTY-TWO WRITERS AT ONCE ALL LAND, WITHIN THE DECLARED BOUND
+/// (conformance P4), to a store with no slot yet and to one already made:
+/// every writer's publish answers `Ok`, every row is readable after, and no
+/// writer pushes more than a slot per attempt allows.
+///
+/// Fails by: a lost swap read as a failure, a writer's row overwritten by
+/// another's swap, or a retry loop past `SLOTS` per writer.
+#[test]
+fn thirty_two_writers_at_once_all_land_within_the_bound() {
+    const WRITERS: usize = 32;
+    let bound = WRITERS * usize::from(receipts::SLOTS);
+    for existing in [false, true] {
+        let wave = writers_publish_at_once(
+            &format!("p4-{}", if existing { "existing" } else { "new" }),
+            WRITERS,
+            existing,
+        );
+        assert_eq!(
+            wave.green, WRITERS,
+            "every writer lands (existing: {existing})"
+        );
+        assert!(
+            wave.readable >= WRITERS,
+            "every row is readable: {} (existing: {existing})",
+            wave.readable
+        );
+        assert!(
+            wave.pushes <= bound,
+            "{} pushes past the bound {bound} (existing: {existing})",
+            wave.pushes
+        );
+    }
+}

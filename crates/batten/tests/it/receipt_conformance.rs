@@ -5805,112 +5805,23 @@ impl Pool {
 /// test of its own (CLOUD-2904), under names of its own so the two never
 /// share a host or a store.
 fn scenario_p4(existing: bool) -> Outcome {
-    use crate::common::state_host::https_host;
-    use crate::receipt_publish::{
-        ORIGIN_PATH, STATE_PATH, record as mint, state_repo, wired_clone,
-    };
+    // IN PROCESS (#1276): the store is the boundary and each writer's publish a
+    // library call from a thread of its own, as `receipt_publish` holds it. A
+    // process per writer, after 64 mints, reached the same publishes.
     const WRITERS: usize = 32;
     let half = if existing { "existing" } else { "new" };
-    let case = format!("p4-{half}-{}", std::process::id());
-    let origin = state_repo(&format!("scenario-p4-{half}-origin"));
-    let state_git = state_repo(&format!("scenario-p4-{half}"));
-    let host = https_host(
-        &format!("scenario-p4-{half}"),
-        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
+    let wave = crate::receipt_publish::writers_publish_at_once(
+        &format!("scenario-p4-{half}-{}", std::process::id()),
+        WRITERS,
+        existing,
     );
-    // THE WRITERS' SETUP AT ONCE (CLOUD-2904): each clones into, and later
-    // mints in, a directory and a state of its own, so no writer's setup reads
-    // another's. The concurrent publish below is the case's subject and is
-    // unchanged; the 32 clones and 64 mints before it ran one after another.
-    // ONE CLONE, COPIED (CLOUD-2904): every writer starts as the same wired
-    // clone, so the first is built and the rest are file copies of it, each in
-    // a directory and a state of its own; what each publishes is its own
-    // commit, made below.
-    let template = wired_clone(&format!("scenario-p4-{half}-w0"), &host);
-    let writers: Vec<(PathBuf, PathBuf)> = (0..WRITERS)
-        .map(|n| {
-            let dir = if n == 0 {
-                template.clone()
-            } else {
-                let dir = common::scratch(&format!("scenario-p4-{half}-w{n}")).join("one");
-                common::copy_tree(&template, &dir);
-                dir
-            };
-            let state = common::scratch(&format!("scenario-p4-{half}-w{n}-state")).join("state");
-            (dir, state)
-        })
-        .collect();
-    // EVERY ROW ACROSS THE SLOTS THE STORE HOLDS, by path: listed by the
-    // refs that exist, so a store with no slot yet holds none.
-    let rows = |bare: &Path| -> usize {
-        let slots = common::git_in(
-            bare,
-            &[
-                "for-each-ref",
-                "--format=%(refname)",
-                "refs/heads/batten/store/",
-            ],
-        );
-        let mut paths = BTreeSet::new();
-        for name in slots.lines() {
-            let listed = common::git_in(bare, &["ls-tree", "-r", "--name-only", name]);
-            paths.extend(listed.lines().map(str::to_owned));
-        }
-        paths.len()
-    };
-    let mut broken = false;
-    // AN EXISTING STORE: one writer publishes alone first, so the measured
-    // wave meets a store with its slots already made.
-    if existing {
-        use batten::capture::StreamedChild as _;
-        let (dir, state) = &writers[0];
-        commit_file(dir, "own.txt", "the store's first receipt\n");
-        mint(dir, state, "verify");
-        let first = publish_spawned(dir, &case, (&host, state))
-            .streamed_wait()
-            .expect("reap the first publish");
-        assert!(first.status.success(), "{}", stderr(&first));
-    }
-    {
-        let wave = usize::from(existing);
-        std::thread::scope(|scope| {
-            for (n, (dir, state)) in writers.iter().enumerate() {
-                scope.spawn(move || {
-                    commit_file(dir, "own.txt", &format!("writer {n}, wave {wave}\n"));
-                    mint(dir, state, "verify");
-                });
-            }
-        });
-        let before = rows(&state_git);
-        let receive = |host: &crate::common::state_host::Host| {
-            host.requests()
-                .iter()
-                .filter(|target| target.ends_with("/git-receive-pack"))
-                .count()
-        };
-        let pushes = receive(&host);
-        let children: Vec<std::process::Child> = writers
-            .iter()
-            .map(|(dir, state)| publish_spawned(dir, &case, (&host, state)))
-            .collect();
-        let outputs: Vec<Output> = children
-            .into_iter()
-            .map(|child| {
-                use batten::capture::StreamedChild as _;
-                child.streamed_wait().expect("reap a writer")
-            })
-            .collect();
-        let green = outputs.iter().filter(|out| out.status.success()).count();
-        // A WRITER'S DECLARED BOUND: a slot per attempt for its rows, and
-        // `CAS_TRIES` swaps each on its branch's receipt ref and the mutate ref.
-        let bound = WRITERS
-            * (usize::from(batten::land::receipts::SLOTS) + 2 * batten::land::receipts::CAS_TRIES);
-        broken |= green != WRITERS
-            || receive(&host) - pushes > bound
-            || rows(&state_git) < before + WRITERS;
-    }
-    let mut outcome = measured(&[]);
-    if broken {
+    let bound = WRITERS * usize::from(batten::land::receipts::SLOTS);
+    let mut outcome = measured(&[
+        ("green", &wave.green.to_string()),
+        ("pushes", &wave.pushes.to_string()),
+        ("readable", &wave.readable.to_string()),
+    ]);
+    if wave.green != WRITERS || wave.pushes > bound || wave.readable < WRITERS {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
