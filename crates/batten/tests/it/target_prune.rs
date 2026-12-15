@@ -210,7 +210,10 @@ fn prune(dir: &Path, free: &str, args: &[&str]) -> Pruned {
         .into_iter()
         .chain(args.iter().copied())
         .collect();
-    let ran = batten::prune::with_free_mb(free, || common::run_in(dir, &command_line));
+    let temp = dir.join("tmp");
+    std::fs::create_dir_all(&temp).expect("the fixture's own temp directory");
+    let ran =
+        batten::prune::with_free_mb_in(free, Some(&temp), || common::run_in(dir, &command_line));
     Pruned {
         status: Status(ran.code),
         out: ran.out,

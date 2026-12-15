@@ -2140,7 +2140,7 @@ pub fn collect_toward_max(
         free,
         free_mb,
         (deadline, wait, None),
-        &std::env::temp_dir(),
+        &crate::prune::scoped_temp().unwrap_or_else(std::env::temp_dir),
     )
 }
 
