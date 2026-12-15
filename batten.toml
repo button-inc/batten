@@ -22726,9 +22726,14 @@ id = "sbom-check"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "sbom", "--record"]
-# KEEPS `.` AS hk-drift DOES (8 Dec, step 1): the SBOM inventories the shipped
-# tree; the lap traced 1,766 reads outside the two entries listed before.
+# THE SHIPPED TREE, LESS WHAT NO CATALOGER READS (CLOUD-3143): the lap traced
+# 1,766 reads outside the two entries listed before, so the tree stays the input;
+# but a read is not a dependency. syft keys its 964 packages and 33 owned files
+# off manifests, lockfiles and workflows, and editing a `.rs`, a `.rego` and a
+# `.md` left both lists identical (measured 15 Dec), so a source-only change no
+# longer reruns the inventory.
 inputs = ["."]
+exclude = ["*.rs", "*.rego", "*.md"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
@@ -23174,9 +23179,14 @@ id = "ntia-sbom"
 group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "sbom", "--conformance"]
-# KEEPS `.` AS hk-drift DOES (8 Dec, step 1): the SBOM inventories the shipped
-# tree; the lap traced 1,786 reads outside the seven entries listed before.
+# THE SHIPPED TREE, LESS WHAT NO CATALOGER READS (CLOUD-3143): the lap traced
+# 1,786 reads outside the seven entries listed before, so the tree stays the input;
+# but a read is not a dependency. syft keys its 964 packages and 33 owned files
+# off manifests, lockfiles and workflows, and editing a `.rs`, a `.rego` and a
+# `.md` left both lists identical (measured 15 Dec), so a source-only change no
+# longer reruns the inventory.
 inputs = ["."]
+exclude = ["*.rs", "*.rego", "*.md"]
 tools = [["batten", "step", "config"]]
 
 [[step]]

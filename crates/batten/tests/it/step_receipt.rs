@@ -3761,11 +3761,11 @@ const WHOLE_TREE: [(&str, &str); 23] = [
     ),
     (
         "sbom-check",
-        "the SBOM inventories the shipped tree: the lap traced 1,766 reads outside the two entries it once declared (8 Dec)",
+        "the SBOM inventories the shipped tree: the lap traced 1,766 reads outside the two entries it once declared (8 Dec); `.rs`, `.rego` and `.md` are excluded, which no cataloger reads (15 Dec)",
     ),
     (
         "ntia-sbom",
-        "the SBOM inventories the shipped tree: the lap traced 1,786 reads outside the seven entries it once declared (8 Dec)",
+        "the SBOM inventories the shipped tree: the lap traced 1,786 reads outside the seven entries it once declared (8 Dec); `.rs`, `.rego` and `.md` are excluded, which no cataloger reads (15 Dec)",
     ),
     (
         "ntia-check",
