@@ -444,15 +444,19 @@ fn waits_over_the_tree() {
 fn test_code_lines(source: &str) -> std::collections::BTreeSet<usize> {
     use ra_ap_syntax::AstNode as _;
     let file = ra_ap_syntax::SourceFile::parse(source, ra_ap_syntax::Edition::Edition2024).tree();
+    // ONE PASS OVER THE TEXT (15 Dec): the attributes arrive in source order,
+    // so the newlines are counted forward from the last one, never again from
+    // the file's start for each: 28% of the whole-tree sweep was that recount.
+    let (mut at, mut line) = (0, 1);
     file.syntax()
         .descendants()
         .filter_map(ra_ap_syntax::ast::Attr::cast)
         .filter(|attr| batten_base::module_graph::cfg_test(attr.syntax()))
         .map(|attr| {
-            source[..usize::from(attr.syntax().text_range().start())]
-                .matches('\n')
-                .count()
-                + 1
+            let start = usize::from(attr.syntax().text_range().start());
+            line += source[at..start].matches('\n').count();
+            at = start;
+            line
         })
         .collect()
 }
@@ -512,11 +516,24 @@ fn test_code_carries_no_time_wait_verdict() {
 fn test_code_verdicts(sources: &[(PathBuf, String)]) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
     for (path, source) in sources {
+        // PARSED ONLY WHERE AN ANSWER CAN BE (15 Dec): an attribute naming the
+        // lint spells its last segment, so a file without it holds none, and
+        // the test-code reading is taken only once a verdict stands to judge.
+        let Some((_, lint_name)) = LINT.rsplit_once("::") else {
+            continue;
+        };
+        if !source.contains(lint_name) {
+            continue;
+        }
         let tests = under_tests(path);
-        let in_test = test_code_lines(source);
+        let mut in_test = None;
         for found in batten::codemod::lint_attributes(source, batten::codemod::Edition::E2024, LINT)
         {
-            if tests || in_test.contains(&found.line) {
+            if tests
+                || in_test
+                    .get_or_insert_with(|| test_code_lines(source))
+                    .contains(&found.line)
+            {
                 problems.push(format!("{}:{} {}", path.display(), found.line, found.level));
             }
         }
