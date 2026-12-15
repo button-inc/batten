@@ -329,6 +329,7 @@ dependencies = [
 name = "batten-fsio"
 version = "0.0.225"
 dependencies = [
+ "batten-stream",
  "compio",
 ]
 

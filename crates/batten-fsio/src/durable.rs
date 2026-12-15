@@ -297,6 +297,31 @@ pub fn replace_as(
     Ok(())
 }
 
+/// [`replace`] filled from a reader as it streams, never holding the whole
+/// contents (CLOUD-3134): a binary copied into place passes through in chunks.
+///
+/// # Errors
+///
+/// As [`replace`], and any error reading `contents`.
+pub fn replace_from(
+    path: impl AsRef<Path>,
+    mut contents: impl std::io::Read,
+) -> std::io::Result<()> {
+    let target = resolve(path.as_ref());
+    let directory = directory_of(&target);
+    let temp = temp_beside(&target);
+    let written = write_temp_with(&temp, &target, Persist::Synced, |file| {
+        batten_stream::pump(&mut contents, &mut [file])
+    })
+    .and_then(|()| std::fs::rename(&temp, &target));
+    if let Err(err) = written {
+        let _ = std::fs::remove_file(&temp);
+        return Err(err);
+    }
+    Persist::Synced.sync_dir(&directory);
+    Ok(())
+}
+
 /// Create `path` holding `contents` only if nothing is there yet: `true` when
 /// this call created it, `false` when it already existed (CLOUD-2145).
 ///
@@ -444,6 +469,17 @@ fn write_temp_as(
     contents: &[u8],
     persist: Persist,
 ) -> std::io::Result<()> {
+    write_temp_with(temp, target, persist, |file| file.write_all(contents))
+}
+
+/// Create `temp` with `target`'s permission bits, fill it through `writer`, and
+/// sync it at `persist`.
+fn write_temp_with(
+    temp: &Path,
+    target: &Path,
+    persist: Persist,
+    writer: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -451,7 +487,7 @@ fn write_temp_as(
     if let Ok(existing) = std::fs::metadata(target) {
         file.set_permissions(existing.permissions())?;
     }
-    file.write_all(contents)?;
+    writer(&mut file)?;
     persist.sync(&file)
 }
 

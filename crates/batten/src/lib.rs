@@ -2738,8 +2738,8 @@ fn install_source(root: &Path, want: &str, out: &mut dyn Write) -> Result<ExitCo
     }
     // A CURRENT RUNNING BINARY IS COPIED, NOT REBUILT: it is the pinned engine
     // already, by its stamp, and a build would be the same bytes slower.
-    let (bytes, digest) = if engine::running_stamp().as_deref() == Some(want) {
-        (crate::fsio::read(&binary)?, want.to_owned())
+    let (source, digest) = if engine::running_stamp().as_deref() == Some(want) {
+        (binary.clone(), want.to_owned())
     } else {
         let build: Vec<String> = ["cargo", "build", "--release", "-p", "batten"]
             .iter()
@@ -2764,10 +2764,11 @@ fn install_source(root: &Path, want: &str, out: &mut dyn Write) -> Result<ExitCo
         // cargo was told to put it and the follow looked under `target/`.
         // `checkout_build` is deliberately NOT the other end — it reads no
         // environment, because its callers ask about somebody else's tree.
-        (crate::fsio::read(engine::release_build(root))?, digest)
+        (engine::release_build(root), digest)
     };
+    // EACH COPY STREAMS FROM THE BUILD (CLOUD-3134): the binary is never held whole.
     for target in behind {
-        durable::replace(&target, &bytes)?;
+        durable::replace_from(&target, crate::fsio::stream::open(&source)?)?;
         engine::stamp(&target, &digest)?;
         writeln!(out, "{}", target.display())?;
     }

@@ -2278,7 +2278,13 @@ pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     for entry in entries {
         let path = entry?.path();
         if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            put_pass_took(state, name, &std::fs::read(&path).unwrap_or_default())?;
+            put_pass_took(
+                state,
+                name,
+                crate::fsio::stream::bounded_text(&path, RECORD_BOUND)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            )?;
             std::fs::remove_file(&path)?;
             promoted += 1;
         }
@@ -2457,7 +2463,13 @@ pub fn promote_pending(state: &Path, stood: bool) -> Result<usize> {
     for entry in entries {
         let path = entry?.path();
         if stood && let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-            put_pass_took(state, name, &std::fs::read(&path).unwrap_or_default())?;
+            put_pass_took(
+                state,
+                name,
+                crate::fsio::stream::bounded_text(&path, RECORD_BOUND)
+                    .unwrap_or_default()
+                    .as_bytes(),
+            )?;
             promoted += 1;
         }
     }
@@ -3241,7 +3253,10 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
             note_replayed(state, program, test, took);
         }
     };
-    if let Some(took) = std::fs::read(&marker).ok().as_deref().and_then(took_of) {
+    if let Some(took) = crate::fsio::stream::bounded_text(&marker, RECORD_BOUND)
+        .ok()
+        .and_then(|text| took_of(text.as_bytes()))
+    {
         replayed(took);
         if let Some(state) = state {
             note_ran(state, program, test, took);
@@ -3359,7 +3374,7 @@ fn replayed_times(state: &Path) -> std::collections::BTreeMap<(String, String), 
         .into_iter()
         .flatten()
         .filter_map(|entry| {
-            let text = crate::fsio::read_to_string(entry.ok()?.path()).ok()?;
+            let text = crate::fsio::stream::bounded_text(entry.ok()?.path(), RECORD_BOUND).ok()?;
             let mut lines = text.splitn(3, '\n');
             let (binary, name) = (lines.next()?, lines.next()?);
             let took = took_of(lines.next()?.as_bytes())?;
@@ -3416,8 +3431,11 @@ fn ran_times(state: &Path) -> std::collections::BTreeMap<String, u64> {
         .flatten()
         .filter_map(|entry| {
             let entry = entry.ok()?;
-            let text = crate::fsio::read_to_string(entry.path()).ok()?;
-            let took = took_of(text.lines().last()?.as_bytes())?;
+            let last = crate::fsio::stream::fold_lines(entry.path(), String::new(), |_, line| {
+                std::ops::ControlFlow::Continue(line.to_owned())
+            })
+            .ok()?;
+            let took = took_of(last.as_bytes())?;
             Some((entry.file_name().to_str()?.to_owned(), took))
         })
         .collect()
