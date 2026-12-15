@@ -4235,36 +4235,78 @@ pub fn subjects_in_range(dir: &Path, base: &str, head: &str) -> Result<Vec<Commi
 /// "not ignored", which makes the path judgeable, so an unreadable ignore
 /// surface must never quietly produce one.
 pub fn check_ignore(dir: &Path, path: &str) -> Result<bool> {
-    // THE WORKTREE'S OWN ROOT, never the common dir's parent: a linked worktree
-    // (a lap tree) holds files the owner checkout does not, and a `foo/` rule
-    // matches only where `foo` is a directory HERE (10 Dec, `dist:lap:build`).
-    let root = worktree_root(dir)?;
-    let refusal = || UsageError::raise("cannot read the repository's ignore rules".to_owned());
-    let mut builder = ignore::gitignore::GitignoreBuilder::new(&root);
-    // Root-down, so a `.gitignore` nearer the path overrides a farther one:
-    // `ignore`'s builder takes later additions as higher precedence.
-    //
-    // ONLY THE COMPONENTS BELOW THE ROOT (CLOUD-3129). An absolute `path` (the
-    // hook's write target always is) began with `/`, and pushing that RESET
-    // `walked` to the filesystem root, so the walk read every `.gitignore` from
-    // `/` down to the target: eleven reads and matcher additions a call where
-    // two were the tree's, and files above the repository git never applies.
-    let below = Path::new(path)
-        .strip_prefix(&root)
-        .unwrap_or(Path::new(path));
-    let mut walked = root.clone();
-    builder.add(walked.join(".gitignore"));
-    for component in below.parent().into_iter().flatten() {
-        walked.push(component);
-        builder.add(walked.join(".gitignore"));
+    Ignores::at(dir)?.ignored(path)
+}
+
+/// [`check_ignore`] over many paths of one worktree: the root found once, and
+/// each directory's matcher built once (CLOUD-2904). Asked path by path, a
+/// traced case's every read ran repository discovery and re-read each
+/// `.gitignore` from the root down, ~10% of a journaled lap.
+#[derive(Debug)]
+pub struct Ignores {
+    root: PathBuf,
+    by_dir: std::collections::HashMap<PathBuf, ignore::gitignore::Gitignore>,
+}
+
+impl Ignores {
+    /// The ignore rules of the worktree holding `dir`.
+    ///
+    /// # Errors
+    ///
+    /// A [`UsageError`] where `dir` is in no repository.
+    pub fn at(dir: &Path) -> Result<Self> {
+        // THE WORKTREE'S OWN ROOT, never the common dir's parent: a linked worktree
+        // (a lap tree) holds files the owner checkout does not, and a `foo/` rule
+        // matches only where `foo` is a directory HERE (10 Dec, `dist:lap:build`).
+        Ok(Self {
+            root: worktree_root(dir)?,
+            by_dir: std::collections::HashMap::new(),
+        })
     }
-    let matcher = builder.build().map_err(|_| refusal())?;
-    // A path is judged as a FILE unless the caller's own path says otherwise; the
-    // matcher needs to know, because a `foo/` rule matches a directory only.
-    let is_dir = root.join(path).is_dir();
-    Ok(matcher
-        .matched_path_or_any_parents(path, is_dir)
-        .is_ignore())
+
+    /// Whether `path` is ignored, as [`check_ignore`] judges it.
+    ///
+    /// # Errors
+    ///
+    /// A [`UsageError`] where the rules will not build.
+    pub fn ignored(&mut self, path: &str) -> Result<bool> {
+        let root = &self.root;
+        // ONLY THE COMPONENTS BELOW THE ROOT (CLOUD-3129). An absolute `path` (the
+        // hook's write target always is) began with `/`, and pushing that RESET
+        // `walked` to the filesystem root, so the walk read every `.gitignore` from
+        // `/` down to the target: eleven reads and matcher additions a call where
+        // two were the tree's, and files above the repository git never applies.
+        let parent = Path::new(path)
+            .strip_prefix(root)
+            .unwrap_or(Path::new(path))
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        if !self.by_dir.contains_key(&parent) {
+            let refusal =
+                || UsageError::raise("cannot read the repository's ignore rules".to_owned());
+            let mut builder = ignore::gitignore::GitignoreBuilder::new(root);
+            // Root-down, so a `.gitignore` nearer the path overrides a farther one:
+            // `ignore`'s builder takes later additions as higher precedence.
+            let mut walked = root.clone();
+            builder.add(walked.join(".gitignore"));
+            for component in &parent {
+                walked.push(component);
+                builder.add(walked.join(".gitignore"));
+            }
+            let matcher = builder.build().map_err(|_| refusal())?;
+            self.by_dir.insert(parent.clone(), matcher);
+        }
+        let Some(matcher) = self.by_dir.get(&parent) else {
+            return Ok(false);
+        };
+        // A path is judged as a FILE unless the caller's own path says otherwise; the
+        // matcher needs to know, because a `foo/` rule matches a directory only.
+        let is_dir = root.join(path).is_dir();
+        Ok(matcher
+            .matched_path_or_any_parents(path, is_dir)
+            .is_ignore())
+    }
 }
 
 /// The commit `HEAD` points at, as a full SHA.

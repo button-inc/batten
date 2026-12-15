@@ -5679,10 +5679,13 @@ fn keep_observed(at: &ObservedAt, accessed: &[(std::path::PathBuf, crate::mutate
     } = at;
     let root = root.path();
     let mut cache = BTreeMap::new();
+    let mut rules = crate::git::Ignores::at(root).ok();
     let mut ignored = |path: &str| {
-        *cache
-            .entry(path.to_owned())
-            .or_insert_with(|| crate::git::check_ignore(root, path).unwrap_or(false))
+        *cache.entry(path.to_owned()).or_insert_with(|| {
+            rules
+                .as_mut()
+                .is_some_and(|rules| rules.ignored(path).unwrap_or(false))
+        })
     };
     if let Some(body) = observed_set(material, root, accessed, &mut ignored) {
         let _ = crate::record::keyed_write(git_dir, OBSERVED, &key_of(fixed_part(material)), &body);
@@ -5751,10 +5754,13 @@ fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
         return (Linted::Unread, None);
     };
     let mut cache = BTreeMap::new();
+    let mut rules = crate::git::Ignores::at(&root).ok();
     let mut ignored = |path: &str| {
-        *cache
-            .entry(path.to_owned())
-            .or_insert_with(|| crate::git::check_ignore(&root, path).unwrap_or(false))
+        *cache.entry(path.to_owned()).or_insert_with(|| {
+            rules
+                .as_mut()
+                .is_some_and(|rules| rules.ignored(path).unwrap_or(false))
+        })
     };
     let declaration = Declaration {
         root: &root,
