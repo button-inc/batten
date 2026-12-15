@@ -8032,31 +8032,24 @@ fn case_x14(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("scenario"));
         return outcome;
     }
-    for n in start + 1..=start + 4 {
-        let (dir, _) = fixture(&own(case, &format!("-n{n}")));
-        let bound = work.div_ceil(n - start) + 1;
-        let mut runs = 0;
-        loop {
-            runs += 1;
-            let count = dir.parent().expect("root").join(format!("count-{runs}"));
-            let count_s = count.to_str().expect("utf-8").to_owned();
-            // HELD AT THE NEXT WRITE, uncommitted: `n` writes are durable, the
-            // run stopped after exactly `n` (N1 holds before its commit).
-            let nth = (n + 1).to_string();
-            let stopped = held_run(
-                &dir,
-                &tag,
-                &format!("n{n}-{runs}"),
-                &[
-                    (batten_facts::stop::STOP, "N1"),
-                    (batten_facts::stop::COUNT, &count_s),
-                    (batten_facts::stop::NTH, &nth),
-                ],
-            );
-            if !stopped || runs > bound {
-                break;
-            }
-        }
+    // EVERY `n` AT ONCE (CLOUD-2904), as X6b runs its stop points: each `n`
+    // builds a fixture of its own and shares nothing with another, so running
+    // them side by side changes no count; they are judged below in order.
+    let tag = &tag;
+    let counted: Vec<(u64, u64, u64)> = std::thread::scope(|scope| {
+        (start + 1..=start + 4)
+            .map(|n| {
+                scope.spawn(move || {
+                    let bound = work.div_ceil(n - start) + 1;
+                    (n, bound, runs_until_done(case, tag, n, bound))
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|run| run.join().expect("an n"))
+            .collect()
+    });
+    for (n, bound, runs) in counted {
         outcome
             .counters
             .insert(format!("runs_n{n}"), runs.to_string());
@@ -8065,6 +8058,37 @@ fn case_x14(case: &Case) -> Outcome {
         }
     }
     outcome
+}
+
+/// X14's runs at `n`: each stopped after exactly `n` recorded operations,
+/// until one completes or the count passes its bound.
+fn runs_until_done(case: &Case, tag: &str, n: u64, bound: u64) -> u64 {
+    // A TAG OF ITS OWN: a stop kills every process its tag marks, and run
+    // side by side, a shared tag killed every other `n`'s lap too.
+    let tag = format!("{tag}-n{n}");
+    let (dir, _) = fixture(&own(case, &format!("-n{n}")));
+    let mut runs = 0;
+    loop {
+        runs += 1;
+        let count = dir.parent().expect("root").join(format!("count-{runs}"));
+        let count_s = count.to_str().expect("utf-8").to_owned();
+        // HELD AT THE NEXT WRITE, uncommitted: `n` writes are durable, the
+        // run stopped after exactly `n` (N1 holds before its commit).
+        let nth = (n + 1).to_string();
+        let stopped = held_run(
+            &dir,
+            &tag,
+            &format!("n{n}-{runs}"),
+            &[
+                (batten_facts::stop::STOP, "N1"),
+                (batten_facts::stop::COUNT, &count_s),
+                (batten_facts::stop::NTH, &nth),
+            ],
+        );
+        if !stopped || runs > bound {
+            return runs;
+        }
+    }
 }
 
 /// One X1 cell at `point`: `None` when the unwired lap never reaches it, else
