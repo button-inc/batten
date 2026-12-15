@@ -7200,6 +7200,16 @@ fn next_seal(finished: usize, last_seal: usize, floor: usize) -> bool {
     finished >= floor && finished > last_seal && finished >= 2 * last_seal
 }
 
+/// The finished counts a reach watcher seals at, fed `counts` in turn with
+/// its first seal at `floor`: the same [`watch`] the suite's watcher runs,
+/// answering where the seals land (conformance F7, in process).
+#[must_use]
+pub fn in_flight_seals(counts: impl Iterator<Item = usize>, floor: usize) -> Vec<usize> {
+    let mut sealed = Vec::new();
+    watch(counts, floor, |k| sealed.push(k));
+    sealed
+}
+
 /// Seal on each of `counts` that [`next_seal`] admits, calling `seal` with it.
 fn watch(counts: impl Iterator<Item = usize>, floor: usize, mut seal: impl FnMut(usize)) {
     let mut last_seal = 0;
