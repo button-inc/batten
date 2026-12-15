@@ -9981,76 +9981,9 @@ fn wired_again(
     outcome
 }
 
-/// Which of `compared` differ between `full` and `other`, and what `other`
-/// broke on: the name of an E11 comparison that failed.
-fn differing(compared: &[&str], full: &Outcome, other: &Outcome) -> String {
-    let moved: Vec<String> = compared
-        .iter()
-        .filter(|name| full.counters.get(**name) != other.counters.get(**name))
-        .map(|name| {
-            format!(
-                "{name} {:?}->{:?}",
-                full.counters.get(*name),
-                other.counters.get(*name)
-            )
-        })
-        .collect();
-    format!("{} broke {:?}", moved.join(", "), other.broken)
-}
-
-/// E11's E3 sweep: a branch off an unlapped target commit runs both units,
-/// in a full, a depth-1 and a blobless clone alike.
-fn e3_partial(compared: &[&str], outcome: &mut Outcome) {
-    // E3 the same way: a branch off an unlapped target commit runs both.
-    let (full, others) = three_ways(&|label, how| unlapped_target((&format!("-{label}"), how)));
-    for (label, other) in others {
-        let label = format!("-{label}");
-        if compared
-            .iter()
-            .any(|name| full.counters.get(*name) != other.counters.get(*name))
-            || !other.broken.is_empty()
-        {
-            outcome.broken.insert(String::from("behaviour"));
-            outcome
-                .counters
-                .insert(format!("e3{label}"), differing(compared, &full, &other));
-        }
-    }
-}
-
-/// E11's E1, E2, A2, E3 and D4: each run as a full, a depth-1 and a blobless second
-/// container; the counters compared (`ran`, `keys`, `diffs`, `diff_base`, `records`)
-/// must agree across the three.
-/// D4 the same way: the whole rebase flow inside a partial clone, run as D4
-/// itself (its flow branches on its id), under E11's own labels.
-fn d4_partial(compared: &[&str], outcome: &mut Outcome) {
-    let cases = cases();
-    let d4 = cases
-        .case
-        .iter()
-        .find(|row| row.id == "D4")
-        .expect("the D4 case");
-    let (full, others) = three_ways(&|label, how| {
-        rebased_onto_lapped_target_as(d4, (&format!("-e11-{label}"), how))
-    });
-    for (label, other) in others {
-        let label = format!("-e11-{label}");
-        if compared
-            .iter()
-            .any(|name| full.counters.get(*name) != other.counters.get(*name))
-            || other.broken != full.broken
-        {
-            outcome.broken.insert(String::from("behaviour"));
-            outcome
-                .counters
-                .insert(format!("d4{label}"), differing(compared, &full, &other));
-        }
-    }
-}
-
 /// The parts E11 is judged in, one test each (CLOUD-2904): every part builds
-/// fixtures of its own and shares nothing with another, so judging them apart
-/// changes no counter, and the case holds exactly when every part does.
+/// repositories of its own and shares nothing with another, so the case holds
+/// exactly when every part does.
 #[derive(Clone, Copy)]
 enum E11 {
     /// E1 (`false`) or E2 (`true`).
@@ -10080,145 +10013,208 @@ fn partial_clones(case: &Case) -> Outcome {
     outcome
 }
 
-/// One part of E11.
-fn partial_clones_part(case: &Case, part: E11) -> Outcome {
-    let mut outcome = measured(&[]);
-    match part {
-        E11::OffTarget(change) => off_target_partial(case, change, &mut outcome),
-        E11::Pulled => pulled_partial(case, &mut outcome),
-        E11::Rebased => d4_partial(&COMPARED, &mut outcome),
-        E11::Moved => e3_partial(&COMPARED, &mut outcome),
-    }
-    outcome
-}
-
-/// The counters E11 compares across a full clone and a partial one.
-const COMPARED: [&str; 5] = ["ran", "keys", "diffs", "diff_base", "records"];
-
 /// The partial clone kinds E11 runs beside a full clone.
 const CLONE_KINDS: [(&str, &[&str]); 2] = [
     ("depth", &["--depth", "1"]),
     ("blobless", &["--filter=blob:none"]),
 ];
 
-/// `run` as a full clone and as each partial kind, all at once (CLOUD-2904):
-/// each builds its own fixture under a suffix of its own and shares nothing
-/// with another, so running them side by side changes no counter. The full
-/// clone's outcome, then each partial kind's under its label.
-fn three_ways(
-    run: &(dyn Fn(&str, &[&str]) -> Outcome + Sync),
-) -> (Outcome, Vec<(&'static str, Outcome)>) {
-    std::thread::scope(|scope| {
-        let full = scope.spawn(|| run("full", &[]));
-        let others: Vec<_> = CLONE_KINDS
-            .iter()
-            .map(|&(label, how)| (label, scope.spawn(move || run(label, how))))
-            .collect();
-        (
-            full.join().expect("a scenario"),
-            others
-                .into_iter()
-                .map(|(label, handle)| (label, handle.join().expect("a scenario")))
-                .collect(),
-        )
-    })
+/// One part of E11, IN PROCESS (CLOUD-2904, the testing trophy): the clone is
+/// the boundary, git's own, and what a lap reads off it is asked of the
+/// library directly. A lap's `ran`, `keys`, `diffs` and `diff_base` are
+/// functions of the git facts its base comparison reads ([`base_facts`]),
+/// and its `records` of the rows a pull brings ([`pulled_into_clone`]); the
+/// lap orchestration over a full clone is E1–E3, A2, D4 and F5's own. So a
+/// partial clone changes a counter only by changing one of these facts, and
+/// each is compared against the full clone's, which is in turn held to the
+/// scenario's expected paths, so a fact that answered nothing would fail.
+///
+/// [`pulled_into_clone`]: crate::receipt_publish::pulled_into_clone
+fn partial_clones_part(case: &Case, part: E11) -> Outcome {
+    let mut outcome = measured(&[]);
+    match part {
+        E11::Pulled => pulled_partial(case, &mut outcome),
+        flow => {
+            let name = match flow {
+                E11::OffTarget(false) => "e1",
+                E11::OffTarget(true) => "e2",
+                E11::Rebased => "d4",
+                _ => "e3",
+            };
+            let source = common::scratch(&own(case, &format!("-{name}-source"))).join("source");
+            partial_source(&source);
+            let facts = |label: &str, how: &[&str]| {
+                let clone = common::scratch(&own(case, &format!("-{name}-{label}"))).join("clone");
+                clone_as(&source, &clone, how);
+                let (lapped, expected) = partial_flow(&clone, flow);
+                let facts = base_facts(&clone, &lapped);
+                (facts, expected)
+            };
+            let (full, expected) = facts("full", &[]);
+            if full.changed != Some(expected.clone()) {
+                outcome.broken.insert(String::from("behaviour"));
+                outcome.counters.insert(
+                    format!("{name}_full"),
+                    format!("{:?} expected {expected:?}", full.changed),
+                );
+            }
+            for (label, how) in CLONE_KINDS {
+                let (other, _) = facts(label, how);
+                if other != full {
+                    outcome.broken.insert(String::from("behaviour"));
+                    outcome
+                        .counters
+                        .insert(format!("{name}_{label}"), format!("{full:?} -> {other:?}"));
+                }
+            }
+        }
+    }
+    outcome
 }
 
-/// E1 (`change` false) or E2 (`change` true) in each clone kind: its counters
-/// equal the full clone's, and it breaks nothing.
-fn off_target_partial(case: &Case, change: bool, outcome: &mut Outcome) {
-    let (full, others) = three_ways(&|label, how| {
-        off_target_over(
-            case,
-            change,
-            (&format!("-{label}-{change}"), how),
-            |_, _| {},
-        )
-    });
-    for (label, other) in others {
-        if COMPARED
-            .iter()
-            .any(|name| full.counters.get(*name) != other.counters.get(*name))
-            || !other.broken.is_empty()
-        {
-            outcome.broken.insert(String::from("behaviour"));
-            outcome.counters.insert(
-                format!("off_target_{label}_{change}"),
-                differing(&COMPARED, &full, &other),
-            );
-        }
+/// What a lap's base comparison reads off a clone (`step::base_answer`): the
+/// landing target, how many of the branch's commits are on it, how many first
+/// parents the target walk reaches from the merge base, and the paths changed
+/// from the lapped tree to `HEAD`'s. Counts, not ids: each clone commits its
+/// own flow, so its commit ids are its own.
+#[derive(Debug, PartialEq, Eq)]
+struct BaseFacts {
+    target: Option<String>,
+    branch: Option<usize>,
+    walk: Option<usize>,
+    changed: Option<BTreeSet<String>>,
+}
+
+/// [`BaseFacts`] in `clone`, against the tree a lap recorded, `lapped`.
+fn base_facts(clone: &Path, lapped: &str) -> BaseFacts {
+    use batten::git;
+    let head = git::head_commit(clone).expect("a head");
+    let target = batten::worktree::land_target(clone, None).ok().flatten();
+    let branch = target
+        .as_deref()
+        .and_then(|target| git::commits_in_range(clone, target, &head).ok())
+        .map(|commits| commits.len());
+    let walk = target
+        .as_deref()
+        .and_then(|target| git::merge_base(clone, target).ok().flatten())
+        .and_then(|start| git::first_parents(clone, &start, 64).ok())
+        .map(|parents| parents.len());
+    let inputs: Vec<String> = UNITS.iter().map(|unit| unit.file.to_owned()).collect();
+    let changed = git::tree_of(clone, &head)
+        .ok()
+        .and_then(|tree| git::paths_changed_in(clone, lapped, &tree, &inputs).ok());
+    BaseFacts {
+        target,
+        branch,
+        walk,
+        changed,
     }
 }
 
-/// A2 and F5 in each clone kind: a fresh container at H after a pull, on the
-/// fixture's own branch and on the 2,000-commit one, runs nothing, and the
-/// 2,000-commit one fetches no more objects than the fixture's own.
+/// The source repository every clone of a flow is made from, built at `dir`:
+/// [`UNITS`]' files at one commit, `main` there, the lapped tip H.
+fn partial_source(dir: &Path) {
+    std::fs::create_dir_all(dir).expect("the source");
+    common::git_in(dir, &["init", "-q", "-b", "main"]);
+    for unit in &UNITS {
+        common::write(dir, unit.file, &format!("{}\n", unit.file));
+    }
+    common::git_in(dir, &["add", "-A"]);
+    common::git_in(dir, &["commit", "-qm", "the conformance units"]);
+    common::git_in(dir, &["config", "uploadpack.allowFilter", "true"]);
+}
+
+/// `source` cloned to `clone` with `how` (empty for a full clone).
+fn clone_as(source: &Path, clone: &Path, how: &[&str]) {
+    let url = format!("file://{}", source.display());
+    let mut args = vec!["clone", "-q"];
+    args.extend_from_slice(how);
+    args.extend([url.as_str(), clone.to_str().expect("a UTF-8 path")]);
+    common::git_in(source, &args);
+}
+
+/// A flow played in `clone` as its container plays it, after the clone, so
+/// what the container itself committed is in its own store whatever the
+/// clone kind: the tree its lap recorded, and the paths `HEAD` must differ
+/// from it by.
+fn partial_flow(clone: &Path, flow: E11) -> (String, BTreeSet<String>) {
+    let tree = || common::git_in(clone, &["rev-parse", "HEAD^{tree}"]);
+    let paths = |files: &[&str]| files.iter().map(|&file| file.to_owned()).collect();
+    let target_moves = || {
+        common::git_in(clone, &["checkout", "-q", "main"]);
+        commit_file(clone, UNITS[1].file, "moved on the target\n");
+        common::git_in(clone, &["update-ref", "refs/remotes/origin/main", "main"]);
+    };
+    match flow {
+        // E1 and E2: a branch cut at the lapped tip changes nothing, or `f-a`.
+        E11::OffTarget(change) => {
+            let lapped = tree();
+            common::git_in(clone, &["checkout", "-q", "-b", "feature"]);
+            if !change {
+                return (lapped, BTreeSet::new());
+            }
+            commit_file(clone, UNITS[0].file, "changed on the branch\n");
+            (lapped, paths(&[UNITS[0].file]))
+        }
+        // E3: the target moves past the lapped tip by `f-b`; a branch cut
+        // there changes `f-a`, so both differ.
+        E11::Moved => {
+            let lapped = tree();
+            target_moves();
+            common::git_in(clone, &["checkout", "-q", "-b", "feature"]);
+            commit_file(clone, UNITS[0].file, "changed on the branch\n");
+            (lapped, paths(&[UNITS[0].file, UNITS[1].file]))
+        }
+        // D4: a branch lapped with `f-a` changed, the target moved by `f-b`,
+        // the branch rebased onto it: only `f-b` differs from the lap.
+        E11::Rebased => {
+            common::git_in(clone, &["checkout", "-q", "-b", "topic"]);
+            commit_file(clone, UNITS[0].file, "changed on the branch\n");
+            let lapped = tree();
+            target_moves();
+            common::git_in(clone, &["checkout", "-q", "topic"]);
+            common::git_in(clone, &["rebase", "-q", "main"]);
+            (lapped, paths(&[UNITS[1].file]))
+        }
+        E11::Pulled => unreachable!("the pull part plays no flow"),
+    }
+}
+
+/// A2 and F5 in each clone kind, in process: a pull brings every published row
+/// into a partial clone as into a full one, and a clone of the 2,000-commit
+/// history fetches no more objects than one of the fixture's own (the row's
+/// constant plus `Δ` = 0).
 fn pulled_partial(case: &Case, outcome: &mut Outcome) {
-    type Extend = Option<fn(&Path, &Path)>;
-    let rows: [(&str, Extend); 2] = [("a2", None), ("f5", Some(scale_into))];
-    let pulled: Vec<_> = std::thread::scope(|scope| {
-        let handles: Vec<_> = rows
-            .into_iter()
-            .map(|(row, extend)| {
-                (
-                    row,
-                    scope.spawn(move || {
-                        three_ways(&|label, how| {
-                            scenario_a2_over(
-                                case,
-                                &[],
-                                (&format!("-{row}-{label}"), how),
-                                |dir, ledger| {
-                                    if let Some(extend) = extend {
-                                        extend(dir, ledger);
-                                    }
-                                },
-                                |_, _| {},
-                            )
-                        })
-                    }),
-                )
-            })
+    use crate::receipt_publish::pulled_into_clones;
+    let mut objects = BTreeMap::new();
+    for (row, scaled) in [("a2", false), ("f5", true)] {
+        let source = common::scratch(&own(case, &format!("-{row}-source"))).join("source");
+        partial_source(&source);
+        if scaled {
+            history(&source, SCALE_COMMITS);
+        }
+        let kinds: Vec<&[&str]> = std::iter::once(&[][..])
+            .chain(CLONE_KINDS.iter().map(|&(_, how)| how))
             .collect();
-        handles
-            .into_iter()
-            .map(|(row, handle)| (row, handle.join().expect("a scenario")))
-            .collect()
-    });
-    for (row, (full, others)) in pulled {
-        for (label, other) in others {
-            let label = format!("-{label}");
-            outcome.counters.insert(
-                format!("objects_{row}{label}"),
-                other.counters.get("objects").cloned().unwrap_or_default(),
-            );
-            if COMPARED
-                .iter()
-                .any(|name| full.counters.get(*name) != other.counters.get(*name))
-            {
+        let pulled = pulled_into_clones(&own(case, &format!("-{row}")), &source, &kinds);
+        let full = pulled[0].0;
+        for ((label, _), &(rows, fetched)) in CLONE_KINDS.iter().zip(&pulled[1..]) {
+            if rows != full || full != 2 {
                 outcome.broken.insert(String::from("behaviour"));
                 outcome
                     .counters
-                    .insert(format!("{row}{label}"), differing(&COMPARED, &full, &other));
+                    .insert(format!("records_{row}_{label}"), format!("{full}->{rows}"));
             }
+            objects.insert((row, *label), fetched);
         }
     }
-    // OBJECTS FETCHED ARE THE ROW'S CONSTANT PLUS `Δ`: A2 and F5 sit at H
-    // after a pull (`Δ` = 0), so a partial clone of the 2,000-commit branch
-    // fetches no more than one of the fixture's own. A count that grew with
-    // history (measured 7 Dec: 5 and 5 in both clone kinds) breaks it.
-    for label in ["-depth", "-blobless"] {
-        let objects = |row: &str| {
-            outcome
-                .counters
-                .get(&format!("objects_{row}{label}"))
-                .and_then(|count| count.parse::<u64>().ok())
-        };
-        match (objects("a2"), objects("f5")) {
-            (Some(fixture), Some(scaled)) if scaled <= fixture => {}
-            _ => {
-                outcome.broken.insert(String::from("behaviour"));
-            }
+    for (label, _) in CLONE_KINDS {
+        outcome.counters.insert(
+            format!("objects_{label}"),
+            format!("{:?}", (objects[&("a2", label)], objects[&("f5", label)])),
+        );
+        if objects[&("f5", label)] > objects[&("a2", label)] {
+            outcome.broken.insert(String::from("behaviour"));
         }
     }
 }

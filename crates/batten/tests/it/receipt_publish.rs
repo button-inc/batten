@@ -1679,6 +1679,58 @@ pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
     (dropped, unpushed, accepted, refused)
 }
 
+/// The objects a repository's store holds, loose and packed.
+fn objects_in(repo: &Path) -> u64 {
+    git_in(repo, &["count-objects", "-v"])
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("count: ")
+                .or_else(|| line.strip_prefix("in-pack: "))
+        })
+        .filter_map(|count| count.parse::<u64>().ok())
+        .sum()
+}
+
+/// E11's pull in process (conformance E11, A2 and F5): two rows published
+/// from `source` to a store of `case`'s own, then pulled into a clone of
+/// `source` made each way in `kinds` (empty arguments for a full clone). The
+/// clone is the boundary, git's own; the publish and each pull are library
+/// calls. Answers, per kind, the rows pulled and the objects the pull brought
+/// into the clone.
+pub(crate) fn pulled_into_clones(
+    case: &str,
+    source: &Path,
+    kinds: &[&[&str]],
+) -> Vec<(usize, u64)> {
+    stand_up(state_repo(case), |_| {});
+    let writer = units_at(case, "writer");
+    let step = batten_facts::unit_store::STEP;
+    writer.put(step, b"key-a", b"value-a", "c1").unwrap();
+    writer.put(step, b"key-b", b"value-b", "c1").unwrap();
+    receipts::publish_rows(REMOTE, &source.join(".git"), &writer, 1).expect("publish");
+    git_in(source, &["config", "uploadpack.allowFilter", "true"]);
+    let url = format!("file://{}", source.display());
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(index, how)| {
+            let clone = scratch(&format!("{case}-clone-{index}")).join("clone");
+            let mut args = vec!["clone", "-q"];
+            args.extend_from_slice(how);
+            args.extend([url.as_str(), clone.to_str().unwrap()]);
+            git_in(source, &args);
+            let before = objects_in(&clone);
+            let reader = units_at(case, &format!("reader-{index}"));
+            receipts::pull_rows(REMOTE, &clone.join(".git"), &reader).expect("pull");
+            let pulled = [&b"key-a"[..], b"key-b"]
+                .iter()
+                .filter(|key| reader.get(step, key).unwrap().is_some())
+                .count();
+            (pulled, objects_in(&clone).saturating_sub(before))
+        })
+        .collect()
+}
+
 /// A ROW THE STORE REFUSES IS DROPPED AND COUNTED, AND THE REST PUBLISH
 /// (conformance X13), in process: the batch is refused, split, and the refused
 /// row alone is marked exported, while the other reaches the store.
