@@ -100,6 +100,12 @@ pub fn state_root() -> Result<PathBuf> {
 ///
 /// Returns an error when the platform's base directories cannot be resolved.
 pub fn data_dir() -> Result<PathBuf> {
+    // A SCOPED DATA HOME FIRST (#1276): an in-process lap given its own state,
+    // as a spawned one is by its environment, reads and writes there; outside
+    // a scope this is the process's environment, as `os_data_dir` reads it.
+    if let Some(Some(scoped)) = batten_base::lap_env::host::scoped("XDG_DATA_HOME") {
+        return Ok(PathBuf::from(scoped));
+    }
     if let Some(contained) = crate::testing::contained_data_dir() {
         return Ok(contained.to_path_buf());
     }

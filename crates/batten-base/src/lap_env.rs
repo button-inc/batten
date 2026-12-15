@@ -89,33 +89,30 @@ impl LapEnv {
 /// it starts, so the scope reaches work the lap runs off its own thread.
 #[must_use]
 pub fn current() -> Option<LapEnv> {
-    SCOPED.with(|scoped| scoped.borrow().clone())
+    SCOPED.lock().ok().and_then(|scoped| scoped.clone())
 }
 
 /// The scoped [`LapEnv`]'s [`LapEnv::published`] pairs; none outside a scope,
 /// where the gate inherits this process's environment as it always has.
 #[must_use]
 pub fn published() -> Vec<(String, String)> {
-    SCOPED.with(|scoped| {
+    SCOPED.lock().ok().map_or_else(Vec::new, |scoped| {
         scoped
-            .borrow()
             .as_ref()
             .map_or_else(Vec::new, |env| env.published.clone())
     })
 }
 
-thread_local! {
-    /// The settings [`with_env`] scoped to this thread, if any.
-    static SCOPED: std::cell::RefCell<Option<LapEnv>> = const { std::cell::RefCell::new(None) };
-}
+/// The settings [`with_env`] scoped to this process, if any: one lap runs in a
+/// process, so a worker thread or a resumed task reads the scope its caller set.
+static SCOPED: std::sync::Mutex<Option<LapEnv>> = std::sync::Mutex::new(None);
 
 /// The setting `name`: the scoped [`LapEnv`]'s where one is scoped to this
 /// thread and `name` is one of the lap's, else the environment's.
 #[must_use]
 pub fn var(name: &str) -> Option<String> {
-    let scoped = SCOPED.with(|scoped| {
+    let scoped = SCOPED.lock().ok().and_then(|scoped| {
         scoped
-            .borrow()
             .as_ref()
             .and_then(|env| env.get(name).map(|held| held.map(str::to_owned)))
     });
@@ -132,10 +129,17 @@ pub fn with_env<T>(env: LapEnv, body: impl FnOnce() -> T) -> T {
     struct Restore(Option<LapEnv>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            SCOPED.with(|scoped| scoped.replace(self.0.take()));
+            if let Ok(mut scoped) = SCOPED.lock() {
+                *scoped = self.0.take();
+            }
         }
     }
-    let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(env))));
+    let _restore = Restore(
+        SCOPED
+            .lock()
+            .ok()
+            .and_then(|mut scoped| scoped.replace(env)),
+    );
     body()
 }
 
@@ -154,7 +158,6 @@ pub mod host {
     //! answers [`var`] with its value, or with unset, and every other name reads the
     //! environment, as the binary always has.
 
-    use std::cell::RefCell;
     use std::collections::BTreeMap;
 
     /// Names this scope answers, each `Some(value)` or `None` for unset.
@@ -177,28 +180,24 @@ pub mod host {
         }
     }
 
-    thread_local! {
-        /// The scope [`with_env`] installed on this thread, if any.
-        static SCOPED: RefCell<Option<HostEnv>> = const { RefCell::new(None) };
-    }
+    /// The scope [`with_env`] installed in this process, if any.
+    static SCOPED: std::sync::Mutex<Option<HostEnv>> = std::sync::Mutex::new(None);
 
     /// The scoped answer for `name`: `Some(answer)` where the scope names it,
     /// `None` where no scope does.
     #[must_use]
     pub fn scoped(name: &str) -> Option<Option<String>> {
-        SCOPED.with(|scoped| {
-            scoped
-                .borrow()
-                .as_ref()
-                .and_then(|env| env.0.get(name).cloned())
-        })
+        SCOPED
+            .lock()
+            .ok()
+            .and_then(|scoped| scoped.as_ref().and_then(|env| env.0.get(name).cloned()))
     }
 
     /// This thread's scope, if any: what a caller hands a thread it spawns, so
     /// the work it moves there reads the host as the caller does (CLOUD-2904).
     #[must_use]
     pub fn current() -> Option<HostEnv> {
-        SCOPED.with(|scoped| scoped.borrow().clone())
+        SCOPED.lock().ok().and_then(|scoped| scoped.clone())
     }
 
     /// `$name`, as the scope answers it, else as the environment holds it.
@@ -214,10 +213,17 @@ pub mod host {
         struct Restore(Option<HostEnv>);
         impl Drop for Restore {
             fn drop(&mut self) {
-                SCOPED.with(|scoped| scoped.replace(self.0.take()));
+                if let Ok(mut scoped) = SCOPED.lock() {
+                    *scoped = self.0.take();
+                }
             }
         }
-        let _restore = Restore(SCOPED.with(|scoped| scoped.replace(Some(env))));
+        let _restore = Restore(
+            SCOPED
+                .lock()
+                .ok()
+                .and_then(|mut scoped| scoped.replace(env)),
+        );
         body()
     }
 

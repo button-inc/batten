@@ -199,19 +199,26 @@ pub(crate) const PROCESS_PREFIX: &str = "p";
 /// directory then outlives the process, until its whole run is reaped.
 pub(crate) const FAILED_MARK: &str = ".failed";
 
-/// The marker beside a run's lock that the process sweeping finished runs for
-/// it creates: at most one sweep per run.
+/// The marker beside a run's lock that a sweep of finished runs FINISHED for
+/// it: from then on the run sweeps no more.
 pub(crate) const RUN_SWEEP: &str = ".swept";
 
-/// Whether this process is the one that sweeps finished runs for `run` under
-/// `parent`: the first to create the run's [`RUN_SWEEP`] marker. Every later
-/// process of the run, and every case after the first, answers `false`.
-pub(crate) fn claims_run_sweep(parent: &Path, run: &str) -> bool {
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(parent.join(format!("{run}{RUN_SWEEP}")))
-        .is_ok()
+/// Whether a sweep of finished runs has finished for `run` under `parent`.
+///
+/// FINISHED, NEVER MERELY CLAIMED (#1276): the marker was taken when a sweep
+/// started, on a thread off the case's clock, and the case's process exited
+/// in milliseconds, long before a gigabyte of ended runs was removed; every
+/// later process of the run saw the marker and swept nothing, and 143 ended
+/// runs held 11 GB. Until a sweep finishes, each process of the run starts
+/// one; two at once are safe, as each takes an ended run's lock exclusively.
+pub(crate) fn run_swept(parent: &Path, run: &str) -> bool {
+    parent.join(format!("{run}{RUN_SWEEP}")).exists()
+}
+
+/// [`reap_finished`], then the run's [`RUN_SWEEP`] marker.
+pub(crate) fn reap_and_mark(parent: &Path, run: &str) {
+    reap_finished(parent, run);
+    let _ = fs::File::create(parent.join(format!("{run}{RUN_SWEEP}")));
 }
 
 /// A test thread's own scratch, removed when that thread ends (CLOUD-2904).
@@ -407,10 +414,10 @@ fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
         // not wait on it; a process exiting mid-reap leaves the rest to the next.
         // ONCE PER RUN, NOT PER CASE: the first process of the run to claim the
         // sweep reaps the finished runs; every other case skips it.
-        if claims_run_sweep(&parent, &run) {
+        if !run_swept(&parent, &run) {
             let parent = parent.clone();
             let run = run.clone();
-            std::thread::spawn(move || reap_finished(&parent, &run));
+            std::thread::spawn(move || reap_and_mark(&parent, &run));
         }
         let dir = parent.join(&run);
         fs::create_dir_all(&dir).expect("create this run's scratch");

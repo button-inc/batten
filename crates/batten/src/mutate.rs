@@ -2250,6 +2250,21 @@ impl Program<'_> {
     }
 }
 
+/// The batten binary an in-process case named as this engine's own image
+/// ([`run_as`]).
+static IMAGE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Name `image` as the binary this engine wraps and records cases with, from
+/// now on in this process: a case that runs a sweep in-process is a test
+/// binary, not batten, and a case run through it would run the test binary.
+/// Set once per process, first value wins; like
+/// [`crate::testing::contain_state`] it reads no environment variable and the
+/// binary never calls it.
+#[doc(hidden)]
+pub fn run_as(image: &Path) {
+    let _ = IMAGE.set(image.to_path_buf());
+}
+
 /// The image this process runs, named so it still reads after cargo replaced
 /// the file it was started from (CLOUD-2886): on Linux the kernel's own
 /// `/proc/self/exe`, which opens the running inode even once `current_exe()`
@@ -2264,6 +2279,9 @@ impl Program<'_> {
 ///
 /// Neither name can be had for the running image.
 fn running_image() -> std::io::Result<std::path::PathBuf> {
+    if let Some(named) = IMAGE.get() {
+        return Ok(named.clone());
+    }
     let own = Path::new("/proc/self/exe");
     if own.exists() {
         Ok(own.to_path_buf())
@@ -3482,11 +3500,9 @@ impl Overlay {
 }
 
 #[cfg(test)]
-thread_local! {
-    /// The variables [`with_overlay_vars`] scoped to this thread.
-    static OVERLAY_VARS: std::cell::RefCell<Option<Vec<(&'static str, &'static str)>>> =
-        const { std::cell::RefCell::new(None) };
-}
+/// The variables [`with_overlay_vars`] scoped to this process.
+static OVERLAY_VARS: std::sync::Mutex<Option<Vec<(&'static str, &'static str)>>> =
+    std::sync::Mutex::new(None);
 
 /// Run `body` with [`Overlay::declared`] answered from `vars` on this thread,
 /// as the environment would answer it: THE ENVIRONMENT'S OWN SEAM, REACHABLE
@@ -3499,10 +3515,17 @@ fn with_overlay_vars<T>(vars: &[(&'static str, &'static str)], body: impl FnOnce
     struct Restore(Option<Vec<(&'static str, &'static str)>>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            OVERLAY_VARS.with(|scoped| scoped.replace(self.0.take()));
+            if let Ok(mut scoped) = OVERLAY_VARS.lock() {
+                *scoped = self.0.take();
+            }
         }
     }
-    let _restore = Restore(OVERLAY_VARS.with(|scoped| scoped.replace(Some(vars.to_vec()))));
+    let _restore = Restore(
+        OVERLAY_VARS
+            .lock()
+            .ok()
+            .and_then(|mut scoped| scoped.replace(vars.to_vec())),
+    );
     body()
 }
 
@@ -3510,7 +3533,7 @@ fn with_overlay_vars<T>(vars: &[(&'static str, &'static str)], body: impl FnOnce
 /// else the environment.
 fn overlay_var(name: &str) -> Option<String> {
     #[cfg(test)]
-    if let Some(vars) = OVERLAY_VARS.with(|scoped| scoped.borrow().clone()) {
+    if let Some(vars) = OVERLAY_VARS.lock().ok().and_then(|scoped| scoped.clone()) {
         return vars
             .iter()
             .find(|(key, _)| *key == name)

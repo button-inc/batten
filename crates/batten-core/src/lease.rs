@@ -3921,7 +3921,7 @@ fn fetch_advertised(
             .iter()
             .any(|capability| capability == "filter"))
     .then_some("blob:none");
-    let body = upload_pack_request(want, &haves, filter)?;
+    let body = upload_pack_request_with(want, &haves, filter)?;
     let responses = fetch::spend(&[Call {
         url: &format!(
             "{}/{}",
@@ -4102,7 +4102,14 @@ const HAVE_WINDOW: usize = 256;
 /// protocol — a second `want` carrying them again is a malformed request. No
 /// sideband is asked for, so the pack arrives raw rather than multiplexed, which
 /// is what lets the reader find it by scanning past the framed section.
-fn upload_pack_request(want: &str, haves: &[String], filter: Option<&str>) -> Result<Vec<u8>> {
+#[cfg(test)]
+fn upload_pack_request(want: &str, haves: &[String]) -> Result<Vec<u8>> {
+    upload_pack_request_with(want, haves, None)
+}
+
+/// [`upload_pack_request`] with a `filter` spec, where the pull asks for
+/// trees without blobs.
+fn upload_pack_request_with(want: &str, haves: &[String], filter: Option<&str>) -> Result<Vec<u8>> {
     upload_pack_request_many(&[want], haves, filter)
 }
 
@@ -6233,8 +6240,7 @@ mod tests {
     /// `have` or the closing `done`.
     #[test]
     fn an_upload_pack_request_wants_then_haves_then_is_done() {
-        let request =
-            upload_pack_request(&"a".repeat(40), &["b".repeat(40)], None).expect("a request");
+        let request = upload_pack_request(&"a".repeat(40), &["b".repeat(40)]).expect("a request");
         let mut expected =
             pktline(&format!("want {} no-progress ofs-delta\n", "a".repeat(40))).expect("want");
         expected.extend_from_slice(FLUSH);

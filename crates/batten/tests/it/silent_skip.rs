@@ -49,6 +49,11 @@ fn no_case_returns_before_it_asserts() {
 fn tally(sources: &[(String, String)]) -> (usize, usize, Vec<String>) {
     let (mut cases, mut guarded, mut offenders) = (0, 0, Vec::new());
     for (relative, source) in sources {
+        // LAZY BEFORE THE PARSE: a case is a `#[test]` or `#[rstest]` item, so a
+        // file that spells no `test` has none to walk and is never parsed.
+        if !source.contains("test") {
+            continue;
+        }
         let found = skip_census(&syn::parse_file(source).expect("every crate source parses"));
         cases += found.cases;
         guarded += found.guarded;

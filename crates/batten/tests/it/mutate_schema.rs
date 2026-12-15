@@ -629,26 +629,39 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
     );
     common::git_in(&repo, &["commit", "-qam", "one case at a time"]);
     let file = listing("mutate-schema-killed-listing");
-    let sweep = |stop: bool| {
+    let stopped = || {
         let mut command = common::batten();
         command
             .args(["__mutate-schema", &file, "2"])
-            .current_dir(&repo);
-        if stop {
-            command.env("BATTEN_FIXTURE_STOP", "1");
-        }
+            .current_dir(&repo)
+            .env("BATTEN_FIXTURE_STOP", "1");
         let output = command.streamed_output().expect("run batten");
         let said = common::stdout(&output);
         (output.status.code(), said, common::stderr(&output))
     };
-    let (code, first, err) = sweep(false);
+    let in_process = || {
+        batten::mutate::run_as(std::path::Path::new(common::batten_exe()));
+        let mut said = Vec::new();
+        let code = batten::mutate::schema::swept_in(
+            &repo,
+            (&file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
+            &mut said,
+        );
+        batten_facts::unit_store::forget_all_shared();
+        (
+            Some(i32::from(code)),
+            String::from_utf8_lossy(&said).into_owned(),
+            String::new(),
+        )
+    };
+    let (code, first, err) = in_process();
     assert_eq!(code, Some(2), "{first}\n{err}");
     assert!(first.contains(COUNTS), "{first}\n{err}");
     // The head moves under `adds` (it runs `five`), and the stopper fires once
     // `adds` has re-recorded and the two carried cases have been skipped.
     let edited = lib.replace("    5\n}", "    4 + 1\n}");
     common::write(&repo, "src/lib.rs", &edited);
-    let (code, killed, err) = sweep(true);
+    let (code, killed, err) = stopped();
     assert!(
         !format!("{killed}{err}").contains("a case still running beside the stopper"),
         "the cases ran side by side: {killed}\n{err}"
@@ -662,7 +675,7 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
     // And moves again, by nothing any case runs.
     let grown = format!("{edited}pub fn helper(x: u8) -> u8 {{\n    x\n}}\n");
     common::write(&repo, "src/lib.rs", &grown);
-    let (code, third, err) = sweep(false);
+    let (code, third, err) = in_process();
     assert_eq!(code, Some(2), "{third}\n{err}");
     for line in [
         "sealed 1 case(s) a stopped run finished",
@@ -1289,10 +1302,35 @@ fn sweep_killed_when(
 /// kill, and what the relaunch said.
 fn killed_and_relaunched(name: &str, point: (&str, &str)) -> (AtKill, String) {
     let (repo, file) = one_case_at_a_time(name);
-    let (killed, before) = sweep_killed_on(&repo, &file, point);
+    let (killed, before) = match point {
+        ("", at) if at.starts_with("stage ") => stopped_at(&repo, &file, at),
+        _ => sweep_killed_on(&repo, &file, point),
+    };
     assert!(killed, "the sweep never said {point:?}:\n{before}");
     let durable = at_kill(&repo);
     (durable, relaunched(&repo, &file))
+}
+
+/// The fixture sweep over `file` in `repo`, run in this process and stopped
+/// where it says `at` (`stage <name> took`): whether it stopped there, and
+/// what it said before.
+fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
+    let stage = at.strip_suffix(" took").expect("a stage line ends in took");
+    batten::mutate::run_as(std::path::Path::new(common::batten_exe()));
+    batten_facts::stop::arm(Some(stage));
+    let mut said = Vec::new();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        batten::mutate::schema::swept_in(
+            repo,
+            (file, 2, batten::mutate::schema::REACH_PUBLISH_FLOOR),
+            &mut said,
+        )
+    }));
+    batten_facts::stop::arm(None);
+    batten_facts::unit_store::forget_all_shared();
+    let stopped =
+        ended.is_err_and(|why| why.downcast_ref::<batten_facts::stop::Stopped>().is_some());
+    (stopped, String::from_utf8_lossy(&said).into_owned())
 }
 
 /// [`seeded`] under `name`, its cases run one at a time so a kill lands at

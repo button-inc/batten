@@ -99,7 +99,17 @@ pub fn parse_btime(stat: &str) -> Option<String> {
 /// # Errors
 ///
 /// [`BootUnreadable`] as above.
-pub fn boot_time(scoped: Option<&str>) -> std::result::Result<String, BootUnreadable> {
+pub fn boot_time() -> std::result::Result<String, BootUnreadable> {
+    boot_time_in(None)
+}
+
+/// [`boot_time`], or `scoped` where a caller names the boot it runs under
+/// (an in-process case's [`crate::Entry::with_boot_time`]).
+///
+/// # Errors
+///
+/// As [`boot_time`].
+pub fn boot_time_in(scoped: Option<&str>) -> std::result::Result<String, BootUnreadable> {
     if let Some(value) = scoped {
         return parse_override(value).ok_or(BootUnreadable::Malformed);
     }
@@ -248,7 +258,16 @@ fn now() -> u64 {
 /// A [`UsageError`] when the kind is neither `h` nor `x`, or the reason is not
 /// one word — a reason with a space would fold back as a record with extra
 /// fields, and one with a newline as two records.
-pub fn run_note(boot: Option<&str>, kind: &str, reason: Option<&str>) -> Result<ExitCode> {
+pub fn run_note(kind: &str, reason: Option<&str>) -> Result<ExitCode> {
+    run_note_in(None, kind, reason)
+}
+
+/// [`run_note`] under `boot` where a caller names it.
+///
+/// # Errors
+///
+/// As [`run_note`].
+pub fn run_note_in(boot: Option<&str>, kind: &str, reason: Option<&str>) -> Result<ExitCode> {
     if !matches!(kind, "h" | "x") {
         return Err(UsageError::raise(format!(
             "record census note: the kind is h or x, not {kind:?}"
@@ -260,7 +279,7 @@ pub fn run_note(boot: Option<&str>, kind: &str, reason: Option<&str>) -> Result<
             "record census note: the reason is one word",
         )));
     }
-    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time(boot)) else {
+    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time_in(boot)) else {
         return Ok(ExitCode::Success);
     };
     let epoch = now();
@@ -291,7 +310,7 @@ fn record_boot(git_dir: &Path, boot: &str) -> Option<()> {
 /// Never: could-not-look is exit 3 on stderr, and a store that cannot be
 /// written is exit 0 for [`run_note`]'s reason.
 pub fn run_record_boot(boot: Option<&str>, err: &mut dyn Write) -> Result<ExitCode> {
-    let Ok(boot) = boot_time(boot) else {
+    let Ok(boot) = boot_time_in(boot) else {
         writeln!(
             err,
             "batten: record census: cannot read this container's boot time — not recording it"
@@ -318,7 +337,7 @@ enum Reading {
 }
 
 fn read_boundary(boot: Option<&str>) -> Reading {
-    let Ok(boot) = boot_time(boot) else {
+    let Ok(boot) = boot_time_in(boot) else {
         return Reading::CannotLook(String::from(
             "cannot read this container's boot time — cannot say what the last replacement \
              interrupted",
@@ -422,7 +441,7 @@ fn marked_for(mark: &Path, boot: &str) -> bool {
 }
 
 fn run_report_once(boot: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
-    if let (Ok(boot), Some(git_dir)) = (boot_time(boot), git_dir()) {
+    if let (Ok(boot), Some(git_dir)) = (boot_time_in(boot), git_dir()) {
         let _ = record_boot(&git_dir, &boot);
     }
     let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary(boot) else {
@@ -492,7 +511,7 @@ pub fn run(
 ) -> Result<ExitCode> {
     match command {
         crate::cli::RecordCensusCommand::Note { kind, reason } => {
-            run_note(boot, &kind, reason.as_deref())
+            run_note_in(boot, &kind, reason.as_deref())
         }
         crate::cli::RecordCensusCommand::RecordBoot => run_record_boot(boot, err),
         crate::cli::RecordCensusCommand::Report { once } => run_report(boot, once, out, err),
@@ -620,7 +639,7 @@ mod tests {
     fn this_hosts_boot_time_is_digits() {
         // Off Linux there is no `/proc/stat`, and the honest answer is
         // could-not-look rather than a guess.
-        let boot = boot_time(None);
+        let boot = boot_time();
         if cfg!(target_os = "linux") {
             let boot = boot.expect("a linux host reads its boot time");
             assert!(
@@ -665,8 +684,8 @@ mod tests {
     /// rather than refused. Each refusal returns before anything is written.
     #[test]
     fn a_malformed_note_is_refused_before_it_is_written() {
-        assert!(run_note(None, "q", None).is_err());
-        assert!(run_note(None, "h", Some("two words")).is_err());
+        assert!(run_note("q", None).is_err());
+        assert!(run_note("h", Some("two words")).is_err());
     }
 
     #[test]

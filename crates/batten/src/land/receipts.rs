@@ -1691,14 +1691,24 @@ fn publish_entries(
     }
 }
 
-/// What the drainer publishes from and to, set once per process by [`arm`].
+/// What the drainer publishes from and to, set by [`arm`]: one clone and its
+/// state remote at a time.
 struct Drain {
     remote: String,
     repo: std::path::PathBuf,
     units: std::sync::Arc<batten_facts::unit_store::Units>,
 }
 
-static DRAIN: std::sync::OnceLock<Drain> = std::sync::OnceLock::new();
+/// The armed drain. RE-ARMED WHEN THE CLONE OR ITS REMOTE CHANGES (#1276): a
+/// `OnceLock` kept the first lap's, so a second lap in the same process (an
+/// in-process lap, CLOUD-2904) pushed the first clone's rows to the first
+/// lap's host and never its own.
+static DRAIN: std::sync::Mutex<Option<std::sync::Arc<Drain>>> = std::sync::Mutex::new(None);
+
+/// The armed drain, if any.
+fn armed() -> Option<std::sync::Arc<Drain>> {
+    DRAIN.lock().ok().and_then(|held| held.clone())
+}
 /// A row was written since the drainer last read the store.
 static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The one drainer thread, while it runs.
@@ -1712,8 +1722,24 @@ static ANSWER_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// every earlier process included (52M of its instructions). Its own rows stay
 /// unexported in the local store, and the next publishing process's start
 /// pushes them as leftovers, as it does a killed process's.
-pub fn answer_only() {
+///
+/// SCOPED TO THE CHECK (#1276): the flag held for the process's life, so a
+/// lap run in process (CLOUD-2904) whose graph asked one `step check` armed
+/// no drainer for any lap after it, and their rows never left.
+#[must_use = "the check answers only while the guard lives"]
+pub fn answer_only() -> AnswerOnly {
     ANSWER_ONLY.store(true, std::sync::atomic::Ordering::SeqCst);
+    AnswerOnly
+}
+
+/// [`answer_only`]'s scope: dropped, the process publishes again.
+#[derive(Debug)]
+pub struct AnswerOnly;
+
+impl Drop for AnswerOnly {
+    fn drop(&mut self) {
+        ANSWER_ONLY.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Arm publish-on-write for the store at `root` (CLOUD-1544): the store's
@@ -1730,9 +1756,7 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     // does. Measured: 174 pushes in a lap's first 130 s while no unit had run,
     // every one from the session's own hook processes.
     let lapping = lapping(in_lap(), crate::lap_tree::live_target(root).is_some());
-    if DRAIN.get().is_some()
-        || !arms_here(lapping, EXPORTS.load(std::sync::atomic::Ordering::SeqCst))
-    {
+    if !arms_here(lapping, EXPORTS.load(std::sync::atomic::Ordering::SeqCst)) {
         return;
     }
     let value = batten_base::lap_env::host::var(crate::session::STATE_REPO_ENV);
@@ -1746,13 +1770,21 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     let Ok(repo) = crate::git::store_git_dir(root) else {
         return;
     };
-    let drain = Drain {
-        remote,
-        repo,
-        units: std::sync::Arc::clone(units),
-    };
-    if DRAIN.set(drain).is_err() {
-        return;
+    {
+        let Ok(mut held) = DRAIN.lock() else {
+            return;
+        };
+        if held
+            .as_ref()
+            .is_some_and(|drain| drain.remote == remote && drain.repo == repo)
+        {
+            return;
+        }
+        *held = Some(std::sync::Arc::new(Drain {
+            remote,
+            repo,
+            units: std::sync::Arc::clone(units),
+        }));
     }
     units.on_put(wake_written);
     // WHAT A KILLED PROCESS LEFT goes first, as one push of every row the
@@ -1903,7 +1935,7 @@ pub fn wake() {
 /// Publish until no row was written since the last pass. A failed push leaves
 /// its rows unexported, for the next wake or the next process's start.
 fn drain() {
-    let Some(drain) = DRAIN.get() else {
+    let Some(drain) = armed() else {
         return;
     };
     // ONE PUSH PER WRITE, IN ORDER (CLOUD-3078): a pass that pushed whatever
@@ -1918,7 +1950,12 @@ fn drain() {
                 Ok(moved) => {
                     PUSHED.fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
                 }
-                Err(_) => LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst),
+                Err(why) => {
+                    if let Ok(mut last) = LAST_FAILURE.lock() {
+                        *last = Some(format!("{why:#}"));
+                    }
+                    LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
             }
         };
         if LEFTOVERS.swap(false, std::sync::atomic::Ordering::SeqCst) {
@@ -1938,10 +1975,21 @@ fn drain() {
 /// lap beside a shard pool drops what the pool has receipted. How many rows
 /// arrived; `0` where nothing is armed or the store cannot be read, which
 /// leaves the miss a miss.
+#[must_use]
 pub fn refresh() -> usize {
-    DRAIN.get().map_or(0, |drain| {
+    armed().map_or(0, |drain| {
         pull_rows(&drain.remote, &drain.repo, &drain.units).unwrap_or(0)
     })
+}
+
+/// Why this process's last failed push failed: what a lap refused for rows
+/// that never left says beside its count, so the refusal names its cause.
+static LAST_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// [`LAST_FAILURE`], where a push has failed in this process.
+#[must_use]
+pub fn last_push_failure() -> Option<String> {
+    LAST_FAILURE.lock().ok().and_then(|last| last.clone())
 }
 
 /// Rows this process's drainer pushed, pass by pass: what tells the drop
@@ -1957,7 +2005,7 @@ static DROPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 /// state repository prints none.
 #[must_use]
 pub fn pushed_line() -> Option<String> {
-    DRAIN.get().map(|_| {
+    armed().map(|_| {
         // `unpushed` (conformance T4, T5): rows still unexported after the
         // last drain, so a lap whose store never answered says how many of
         // its receipts wait in the local store for the next start.
@@ -2444,7 +2492,7 @@ fn replace_slot(
 /// Step receipts still unexported in the armed store, the `unpushed`
 /// counter (conformance T4): one per unit a lap ran and could not push.
 fn unexported_receipts() -> usize {
-    DRAIN.get().map_or(0, |drain| {
+    armed().map_or(0, |drain| {
         drain
             .units
             .unexported(batten_facts::unit_store::STEP)
@@ -2466,7 +2514,7 @@ fn unexported_receipts() -> usize {
 /// Rows still unexported in the armed store; `0` where nothing is armed.
 #[must_use]
 pub fn unexported_count() -> usize {
-    DRAIN.get().map_or(0, |drain| {
+    armed().map_or(0, |drain| {
         batten_facts::unit_store::TABLES
             .iter()
             .map(|table| {

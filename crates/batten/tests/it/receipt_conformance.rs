@@ -2176,8 +2176,13 @@ fn case_x12(case: &Case) -> Outcome {
     let control = stopped_push(case, "control", None);
     let mut outcome = measured(&[]);
     for (label, fault) in [("k21", Fault::ApplyDropReply), ("k22", Fault::ApplyInPart)] {
-        if stopped_push(case, label, Some(fault)) != control {
+        let held = stopped_push(case, label, Some(fault));
+        if held != control {
             outcome.broken.insert(String::from("behaviour"));
+            outcome.counters.insert(
+                format!("{label}-differs"),
+                format!("{} against {}", held.join(","), control.join(",")),
+            );
         }
     }
     outcome
@@ -8511,14 +8516,20 @@ fn stopped_push(
     let one = wired_clone(&name, &host);
     let ledger = one.with_file_name(format!("ledger-{label}"));
     units_into(&one, &ledger);
-    let state = common::scratch(&format!("{name}-state")).join("state");
     let mark = format!("{name}-{}", std::process::id());
     if let Some(fault) = fault {
         host.fault_on("/git-receive-pack", fault);
     }
+    let state = common::scratch(&format!("{name}-state")).join("state");
     let _ = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
     let again = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
-    assert!(again.status.success(), "{label}: {}", stderr(&again));
+    assert!(
+        again.status.success(),
+        "{label}: {:?}\n{}\n{}",
+        again.status,
+        stdout(&again),
+        stderr(&again)
+    );
     let refs = common::git_in(&state_git, &["for-each-ref", "--format=%(refname)"]);
     // UNIQUE PATHS PER TABLE: a row a retry pushes into a second slot is the
     // same row, so it is one entry; what a table holds is how many distinct
@@ -8531,10 +8542,14 @@ fn stopped_push(
             tables.entry(table).or_default().insert(path.to_owned());
         }
     }
-    tables
+    let mut held: Vec<String> = tables
         .into_iter()
         .map(|(table, rows)| format!("{table}={}", rows.len()))
-        .collect()
+        .collect();
+    if held.is_empty() {
+        held.push(format!("lap: {}", stderr(&again)));
+    }
+    held
 }
 
 /// E1, E2: one container laps the target tip and publishes; a fresh container
@@ -9330,8 +9345,7 @@ fn operations_fail(case: &Case) -> Outcome {
     std::thread::scope(|scope| {
         // THE REMOTE KINDS AT ONCE (CLOUD-2904): each builds its own host,
         // clone and state under a name of its own, and its laps are processes
-        // with their own environment, so no kind reads another's. Each kind's
-        // verdict is the same.
+        // with their own environment, so no kind reads another's.
         let remotes: Vec<_> = [
             ("fail", Fault::Fail),
             ("rate", Fault::RateLimited),
@@ -9384,9 +9398,9 @@ fn remote_kind(case: &Case, label: &str, fault: crate::common::state_host::Fault
         let one = wired_clone(&name, &host);
         let ledger = one.with_file_name(format!("ledger-{label}"));
         units_into(&one, &ledger);
-        let state = common::scratch(&format!("{name}-state")).join("state");
         host.fault_on("git-upload-pack", fault);
         host.fault_on("/git-receive-pack", fault);
+        let state = common::scratch(&format!("{name}-state")).join("state");
         let _ = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
         let again = lap_wired(&one, &name, (&host, &state), &["land", "verify"]);
         (

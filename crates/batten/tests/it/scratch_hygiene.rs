@@ -614,13 +614,19 @@ fn a_cases_teardown_touches_only_its_own_scratch() {
     assert!(sibling.exists() && failed.exists(), "and nothing else");
     let parent = crate::common::target_tmp().join("sweep-claim");
     std::fs::create_dir_all(&parent).expect("a scratch parent");
+    // AN ENDED RUN BESIDE IT, its lock free: what the sweep must remove.
+    let ended = parent.join("run-ended");
+    std::fs::create_dir_all(ended.join("state")).expect("an ended run");
+    std::fs::write(parent.join("run-ended.lock"), "").expect("its lock");
     assert!(
-        crate::common::claims_run_sweep(&parent, "run-x"),
-        "the run's first process claims the sweep"
+        !crate::common::run_swept(&parent, "run-x"),
+        "a run no sweep has finished for sweeps"
     );
+    crate::common::reap_and_mark(&parent, "run-x");
+    assert!(!ended.exists(), "the sweep removed the ended run");
     assert!(
-        !crate::common::claims_run_sweep(&parent, "run-x"),
-        "every later one skips it"
+        crate::common::run_swept(&parent, "run-x"),
+        "once a sweep finished, every later process skips it"
     );
 }
 

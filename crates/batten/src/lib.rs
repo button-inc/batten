@@ -13773,6 +13773,9 @@ fn run_land_verify_verb(
     // T4), as a lap's is: counted after that last pass.
     if let Some(line) = unexported_verdict(&verdict, land::receipts::unexported_count()) {
         writeln!(err, "{line}")?;
+        if let Some(why) = land::receipts::last_push_failure() {
+            writeln!(err, "receipts last push failed: {why}")?;
+        }
         return Ok(ExitCode::Violation);
     }
     verdict
@@ -14779,11 +14782,9 @@ fn gate_copy_attested(
 }
 
 #[cfg(test)]
-thread_local! {
-    /// A case that hands the lap a binary which cannot answer `--version` (this
-    /// test process) answers its attestation here instead; only this thread's.
-    static ATTESTED_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+/// A case that hands the lap a binary which cannot answer `--version` (this
+/// test process) answers its attestation here instead; this process's.
+static ATTESTED_FOR_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether `binary` says it was built from the tree whose source digest is
 /// `digest` (CLOUD-2971): its `--version` identity carries a build digest that
@@ -14791,7 +14792,7 @@ thread_local! {
 /// binary that will not answer attests nothing.
 fn attests(root: &Path, binary: &Path, digest: &str) -> bool {
     #[cfg(test)]
-    if ATTESTED_FOR_TEST.with(std::cell::Cell::get) {
+    if ATTESTED_FOR_TEST.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
     // THE BINARY ANSWERS AS ITSELF (CLOUD-2232, `BATTEN_ENGINE=local`): run in
@@ -21693,7 +21694,7 @@ fn mutate_cargo_env(err: &mut dyn Write) -> Result<Option<MutateCargoEnv>> {
 fn run_mutate_cargo(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // THE REACH SEED IS DETACHED ON PURPOSE (CLOUD-2842): it outlives the step
     // that spawned it, so it is dispatched before the orphan watch below.
-    if std::env::var_os(mutate::resume::SEED_ENV).is_some() {
+    if batten_base::lap_env::host::var(mutate::resume::SEED_ENV).is_some() {
         return run_reach_seed(root, out, err);
     }
     // AN ORPHANED SWEEP ENDS ITSELF (CLOUD-2854), its suites and its lock too.
@@ -25941,10 +25942,10 @@ fn config_for_dispatch(
     envelope: &hook::Envelope,
     out: &mut dyn Write,
     err: &mut dyn Write,
-) -> Result<Result<(std::rc::Rc<HookConfig>, bool), ExitCode>> {
+) -> Result<Result<(std::sync::Arc<HookConfig>, bool), ExitCode>> {
     match handoff {
         Some(handoff) => hook_config_or_floor(overrides, harness, envelope, handoff, out, err),
-        None => Ok(Ok((std::rc::Rc::new(nothing_to_judge(harness)), false))),
+        None => Ok(Ok((std::sync::Arc::new(nothing_to_judge(harness)), false))),
     }
 }
 
@@ -25965,7 +25966,7 @@ fn hook_config_or_floor(
     handoff: Handoff<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
-) -> Result<Result<(std::rc::Rc<HookConfig>, bool), ExitCode>> {
+) -> Result<Result<(std::sync::Arc<HookConfig>, bool), ExitCode>> {
     match load_hook_config(overrides, harness) {
         Ok(loaded) => Ok(Ok((loaded, false))),
         // EVERY LOAD FAULT, NOT ONLY A PARSE FAILURE (CLOUD-1917). This arm
@@ -25989,7 +25990,7 @@ fn hook_config_or_floor(
                 // repair write reach the file that is faulting — the
                 // protected gate is not SUPPRESSED here, it has no table.
                 Ok(Ok((
-                    std::rc::Rc::new((hook::Policy::declaring_nothing(harness), None)),
+                    std::sync::Arc::new((hook::Policy::declaring_nothing(harness), None)),
                     true,
                 )))
             } else {
@@ -31785,10 +31786,7 @@ fn watchdog_stop(
     }
     // Newest first, so the predicate's first match per task is its latest crash.
     unspoken.sort_by_key(|entry| std::cmp::Reverse(entry.started()));
-    let Some(boot) = reclaim::boot_time(None)
-        .ok()
-        .and_then(|boot| boot.parse().ok())
-    else {
+    let Some(boot) = reclaim::boot_time().ok().and_then(|boot| boot.parse().ok()) else {
         return (None, None);
     };
     let mut live: Vec<String> = running.into_iter().map(|entry| entry.task).collect();
@@ -33943,15 +33941,13 @@ fn capture_budget() -> Option<crate::config_model::CaptureConfig> {
     }
     let answer = capture_budget_at(hook_session_home());
     HookLoads::keep_capture(answer.clone());
-    CAPTURE_PARSES.with(|count| count.set(count.get() + 1));
+    CAPTURE_PARSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     answer
 }
 
-thread_local! {
-    /// How many times this thread parsed the authority for the capture bound:
-    /// what a case reads to hold the parse to once per call.
-    static CAPTURE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+/// How many times this process parsed the authority for the capture bound:
+/// what a case reads to hold the parse to once per call.
+static CAPTURE_PARSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The `[capture]` table the authority at `root` declares, read as
 /// [`capture_budget`] reads the home's.
@@ -34222,7 +34218,7 @@ fn load_policy_tables(overrides: &Overrides) -> Result<SharedPolicy> {
 
 /// A policy a hook call already loaded, shared rather than cloned: what a
 /// reader of its declared tables borrows.
-struct SharedPolicy(std::rc::Rc<HookConfig>);
+struct SharedPolicy(std::sync::Arc<HookConfig>);
 
 impl std::ops::Deref for SharedPolicy {
     type Target = hook::Policy;
@@ -34239,7 +34235,7 @@ impl std::ops::Deref for SharedPolicy {
 fn load_hook_config(
     overrides: &Overrides,
     harness: crate::config_model::Harness,
-) -> Result<std::rc::Rc<HookConfig>> {
+) -> Result<std::sync::Arc<HookConfig>> {
     let here = hook_authority_root();
     // THE FLAG IS CONSULTED BEFORE THE FILE (CLOUD-719). The zero-config
     // short-circuit below is correct in its own right — `batten hook` runs in
@@ -34259,7 +34255,7 @@ fn load_hook_config(
     // and the mode modules alone load, so auto mode grants and plan mode refuses
     // writes wherever the session's shell happens to stand.
     if overrides.config_from.is_none() && !here.join(crate::config_model::CONFIG_FILE).exists() {
-        return Ok(std::rc::Rc::new((
+        return Ok(std::sync::Arc::new((
             hook::Policy::mode_default(harness)?,
             None,
         )));
@@ -34275,7 +34271,7 @@ fn load_hook_config(
         overrides.config_from.as_deref(),
         &|server| mcp_answers(&resolved, here, server),
     )?;
-    let loaded = std::rc::Rc::new((policy, resolved.prune.clone()));
+    let loaded = std::sync::Arc::new((policy, resolved.prune.clone()));
     HookLoads::keep(here, overrides, harness, &loaded);
     Ok(loaded)
 }
@@ -34304,12 +34300,12 @@ fn load_hook_config(
 /// [`hook_table`] reading it too that was most of the heap a warm call
 /// allocated (dhat, CLOUD-2315).
 struct HookLoads {
-    resolved: Vec<((PathBuf, Overrides), std::rc::Rc<resolve::Resolved>)>,
+    resolved: Vec<((PathBuf, Overrides), std::sync::Arc<resolve::Resolved>)>,
     /// Behind an `Rc` for the resolve's reason: a recall deep-cloned the whole
     /// policy, and a `PostToolUse` recalled it three times.
     loaded: Vec<(
         (PathBuf, Overrides, crate::config_model::Harness),
-        std::rc::Rc<HookConfig>,
+        std::sync::Arc<HookConfig>,
     )>,
     /// [`capture_budget`]'s answer, once it has been read in this scope.
     capture: CaptureRead,
@@ -34328,9 +34324,16 @@ enum CaptureRead {
     Read(Option<crate::config_model::CaptureConfig>),
 }
 
-thread_local! {
-    static HOOK_LOADS: std::cell::RefCell<Option<HookLoads>> =
-        const { std::cell::RefCell::new(None) };
+/// The open hook call's memo: one hook call runs in a process, so the memo is
+/// the process's, and a thread the call hands work to reads the same one.
+static HOOK_LOADS: std::sync::Mutex<Option<HookLoads>> = std::sync::Mutex::new(None);
+
+/// Run `body` over the hook call's memo, held for that call alone.
+fn with_loads<T>(body: impl FnOnce(&mut Option<HookLoads>) -> T) -> T {
+    let mut held = HOOK_LOADS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    body(&mut held)
 }
 
 /// The guard [`HookLoads::scope`] returns: the memo dies with it.
@@ -34343,7 +34346,7 @@ impl Drop for HookLoadScope {
         // config to free them element by element was ~2% of a warm call's
         // instructions (callgrind, 2026-11-16) spent on memory the exit returns
         // whole. The memo is still gone: nothing can read it after this.
-        HOOK_LOADS.with(|cell| std::mem::forget(cell.borrow_mut().take()));
+        with_loads(|cell| std::mem::forget(cell.take()));
     }
 }
 
@@ -34355,8 +34358,8 @@ impl HookLoads {
     }
 
     fn open(harness: Option<crate::config_model::Harness>) -> HookLoadScope {
-        HOOK_LOADS.with(|cell| {
-            *cell.borrow_mut() = Some(Self {
+        with_loads(|cell| {
+            *cell = Some(Self {
                 resolved: Vec::new(),
                 loaded: Vec::new(),
                 capture: CaptureRead::Unread,
@@ -34368,23 +34371,22 @@ impl HookLoads {
 
     /// The harness the open scope is for, if it was opened for one.
     fn harness() -> Option<crate::config_model::Harness> {
-        HOOK_LOADS.with(|cell| cell.borrow().as_ref().and_then(|loads| loads.harness))
+        with_loads(|cell| cell.as_ref().and_then(|loads| loads.harness))
     }
 
     /// The capture bound as this scope holds it; [`CaptureRead::Unread`]
     /// outside a scope.
     fn capture() -> CaptureRead {
-        HOOK_LOADS.with(|cell| {
-            cell.borrow()
-                .as_ref()
+        with_loads(|cell| {
+            cell.as_ref()
                 .map_or(CaptureRead::Unread, |loads| loads.capture.clone())
         })
     }
 
     /// Keep the capture bound for the rest of the scope; outside one, nothing.
     fn keep_capture(answer: Option<crate::config_model::CaptureConfig>) {
-        HOOK_LOADS.with(|cell| {
-            if let Some(loads) = cell.borrow_mut().as_mut() {
+        with_loads(|cell| {
+            if let Some(loads) = cell.as_mut() {
                 loads.capture = CaptureRead::Read(answer);
             }
         });
@@ -34394,55 +34396,55 @@ impl HookLoads {
         here: &Path,
         overrides: &Overrides,
         harness: crate::config_model::Harness,
-    ) -> Option<std::rc::Rc<HookConfig>> {
-        HOOK_LOADS.with(|cell| {
-            cell.borrow().as_ref().and_then(|loads| {
+    ) -> Option<std::sync::Arc<HookConfig>> {
+        with_loads(|cell| {
+            cell.as_ref().and_then(|loads| {
                 loads
                     .loaded
                     .iter()
                     .find(|((root, held, host), _)| {
                         root == here && held == overrides && *host == harness
                     })
-                    .map(|(_, loaded)| std::rc::Rc::clone(loaded))
+                    .map(|(_, loaded)| std::sync::Arc::clone(loaded))
             })
         })
     }
 
     /// Any policy this scope loaded for `here` under `overrides`, whichever
     /// harness it was loaded for: [`load_policy_tables`]'s reading.
-    fn recall_any(here: &Path, overrides: &Overrides) -> Option<std::rc::Rc<HookConfig>> {
-        HOOK_LOADS.with(|cell| {
-            cell.borrow().as_ref().and_then(|loads| {
+    fn recall_any(here: &Path, overrides: &Overrides) -> Option<std::sync::Arc<HookConfig>> {
+        with_loads(|cell| {
+            cell.as_ref().and_then(|loads| {
                 loads
                     .loaded
                     .iter()
                     .find(|((root, held, _), _)| root == here && held == overrides)
-                    .map(|(_, loaded)| std::rc::Rc::clone(loaded))
+                    .map(|(_, loaded)| std::sync::Arc::clone(loaded))
             })
         })
     }
 
     /// The resolve of `here` under `overrides`: the one this scope already
     /// holds, else a fresh one, kept for the rest of the scope.
-    fn resolve(here: &Path, overrides: &Overrides) -> Result<std::rc::Rc<resolve::Resolved>> {
-        let held = HOOK_LOADS.with(|cell| {
-            cell.borrow().as_ref().and_then(|loads| {
+    fn resolve(here: &Path, overrides: &Overrides) -> Result<std::sync::Arc<resolve::Resolved>> {
+        let held = with_loads(|cell| {
+            cell.as_ref().and_then(|loads| {
                 loads
                     .resolved
                     .iter()
                     .find(|((root, held), _)| root == here && held == overrides)
-                    .map(|(_, resolved)| std::rc::Rc::clone(resolved))
+                    .map(|(_, resolved)| std::sync::Arc::clone(resolved))
             })
         });
         if let Some(resolved) = held {
             return Ok(resolved);
         }
-        let resolved = std::rc::Rc::new(resolve::resolve(here, overrides)?);
-        HOOK_LOADS.with(|cell| {
-            if let Some(loads) = cell.borrow_mut().as_mut() {
+        let resolved = std::sync::Arc::new(resolve::resolve(here, overrides)?);
+        with_loads(|cell| {
+            if let Some(loads) = cell.as_mut() {
                 loads.resolved.push((
                     (here.to_path_buf(), overrides.clone()),
-                    std::rc::Rc::clone(&resolved),
+                    std::sync::Arc::clone(&resolved),
                 ));
             }
         });
@@ -34453,13 +34455,13 @@ impl HookLoads {
         here: &Path,
         overrides: &Overrides,
         harness: crate::config_model::Harness,
-        loaded: &std::rc::Rc<HookConfig>,
+        loaded: &std::sync::Arc<HookConfig>,
     ) {
-        HOOK_LOADS.with(|cell| {
-            if let Some(loads) = cell.borrow_mut().as_mut() {
+        with_loads(|cell| {
+            if let Some(loads) = cell.as_mut() {
                 loads.loaded.push((
                     (here.to_path_buf(), overrides.clone(), harness),
-                    std::rc::Rc::clone(loaded),
+                    std::sync::Arc::clone(loaded),
                 ));
             }
         });
@@ -41334,7 +41336,7 @@ mod tests {
         if let Ok(mut cell) = super::LAP_ENGINE.lock() {
             *cell = Some((exe.clone(), digest));
         }
-        super::ATTESTED_FOR_TEST.with(|cell| cell.set(true));
+        super::ATTESTED_FOR_TEST.store(true, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
             super::lap_engine(root),
             Some((handed.clone(), super::EngineUse::Reused))
@@ -41351,7 +41353,7 @@ mod tests {
             super::gate_engine(root).is_empty(),
             "no lap engine publishes nothing, so the inherited pin stands"
         );
-        super::ATTESTED_FOR_TEST.with(|cell| cell.set(false));
+        super::ATTESTED_FOR_TEST.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// A LAP NOTHING SEEDED RUNS THE ENGINE ITS TREE BUILDS (CLOUD-2904): the
@@ -41889,7 +41891,7 @@ mod tests {
     /// parsing the whole authority again — a third of the call on a large one.
     #[test]
     fn a_post_tool_call_reads_the_capture_bound_once() {
-        let parses = || CAPTURE_PARSES.with(std::cell::Cell::get);
+        let parses = || CAPTURE_PARSES.load(std::sync::atomic::Ordering::Relaxed);
         let _scope = HookLoads::open(None);
         let before = parses();
         let first = capture_budget();

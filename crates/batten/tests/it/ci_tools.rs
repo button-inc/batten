@@ -1185,6 +1185,20 @@ fn required_tools() -> (BTreeSet<String>, Vec<(String, PathBuf)>) {
     let mut spawned = Vec::new();
     for path in common::rust_sources() {
         let source = std::fs::read_to_string(&path).unwrap();
+        // LAZY BEFORE THE PARSE: the census counts only `require_tool`,
+        // `require_bin`, `Command::new` and a `which` literal, so a file that
+        // spells none of them has nothing to count and is never parsed.
+        if ![
+            "require_tool",
+            "require_bin",
+            "Command",
+            concat!("whi", "ch"),
+        ]
+        .iter()
+        .any(|needle| source.contains(needle))
+        {
+            continue;
+        }
         let found = batten::testing::require_census(
             &syn::parse_file(&source).expect("every crate source parses"),
         );

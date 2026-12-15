@@ -810,7 +810,13 @@ pub fn wrap(
     prune_others(&bins, &journal)?;
     std::fs::create_dir_all(&journal)?;
     let config = state.join("nextest.toml");
-    let wrapper = pinned_wrapper(state, &std::env::current_exe()?, &super::running_image()?)?;
+    let image = super::running_image()?;
+    let exe = if image.starts_with("/proc") {
+        std::env::current_exe()?
+    } else {
+        image.clone()
+    };
+    let wrapper = pinned_wrapper(state, &exe, &image)?;
     crate::durable::replace(
         &config,
         config_text(config_root, &wrapper, &journal, (skip, unwrapped))?,

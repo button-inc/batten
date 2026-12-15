@@ -2784,11 +2784,12 @@ fn evaluate_due(
 ) -> Vec<Evaluated> {
     let one = |rule: &Rule| {
         let started = std::time::Instant::now();
-        let (files_before, bytes_before) = thread_reads();
+        let reads = Reads::default();
         let mut findings = Vec::new();
         let mut classes = BTreeMap::new();
-        let outcome = isolate(|| run_rule(rule, root, inputs, &mut findings, &mut classes));
-        let (files_after, bytes_after) = thread_reads();
+        let outcome =
+            isolate(|| run_rule(rule, root, inputs, (&mut findings, &reads), &mut classes));
+        let (files_read, bytes_read) = reads.get();
         Evaluated {
             findings,
             classes,
@@ -2796,8 +2797,8 @@ fn evaluate_due(
             cost: RuleCost {
                 rule: rule.id.clone(),
                 elapsed: started.elapsed(),
-                files_read: files_after.saturating_sub(files_before),
-                bytes_read: bytes_after.saturating_sub(bytes_before),
+                files_read,
+                bytes_read,
             },
         }
     };
@@ -3153,7 +3154,7 @@ fn run_rule(
     rule: &Rule,
     root: &Path,
     inputs: &RunInputs<'_>,
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
     // See [`Scan::classes`]. Threaded because it is the same
     // kind and the same one place the fact exists (CLOUD-1120).
     classes: &mut BTreeMap<String, String>,
@@ -3189,7 +3190,7 @@ fn run_rule(
         if rule.severity() == RuleSeverity::Allow {
             return Ok(Some(NotObserved::RuleSkipped));
         }
-        return reference_rule(rule, root, inputs, findings);
+        return reference_rule(rule, root, inputs, (findings, reads));
     }
     let Some(glob) = rule.glob.as_deref() else {
         // Unreachable for a tree-scoped kind, whose census requires `glob`.
@@ -3236,7 +3237,7 @@ fn run_rule(
     // deletion this kind exists to catch. Skipping there would make the gate
     // silent in exactly its worst case.
     if rule.kind == RuleKind::Ratchet {
-        ratchet_rule(rule, root, glob, inputs.files, &matched, findings)?;
+        ratchet_rule(rule, root, glob, inputs.files, &matched, (findings, reads))?;
         return Ok(None);
     }
 
@@ -3249,11 +3250,11 @@ fn run_rule(
         return Ok(Some(NotObserved::RuleSkipped));
     }
     match rule.kind {
-        RuleKind::Forbid => forbid_in_files(rule, root, &matched, findings)?,
+        RuleKind::Forbid => forbid_in_files(rule, root, &matched, (findings, reads))?,
         RuleKind::Command => command_rule(rule, root, &matched, findings)?,
         RuleKind::Document => {
             for path in matched {
-                document_in_file(rule, root, path, inputs.derived, findings)?;
+                document_in_file(rule, root, path, inputs.derived, (findings, reads))?;
             }
         }
         RuleKind::Secrets => {
@@ -3494,21 +3495,27 @@ static BYTES_READ: AtomicUsize = AtomicUsize::new(0);
 fn count_read(bytes: usize) {
     FILES_READ.fetch_add(1, Ordering::Relaxed);
     BYTES_READ.fetch_add(bytes, Ordering::Relaxed);
-    THREAD_READS.with(|reads| {
-        let (files, total) = reads.get();
-        reads.set((files + 1, total + bytes));
-    });
 }
 
-thread_local! {
-    /// This thread's share of [`FILES_READ`] and [`BYTES_READ`]: what a rule's
-    /// census reads as its delta once rules run side by side (#1276).
-    static THREAD_READS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-}
+/// One rule's share of [`FILES_READ`] and [`BYTES_READ`], handed to every read
+/// it makes: its census once rules run side by side (#1276), carried as a value
+/// so the count follows the rule, not the thread it happens to run on
+/// (CLOUD-3135).
+#[derive(Debug, Default)]
+pub(crate) struct Reads(std::cell::Cell<(usize, usize)>);
 
-/// The files and bytes this thread has read on a rule's behalf.
-fn thread_reads() -> (usize, usize) {
-    THREAD_READS.with(std::cell::Cell::get)
+impl Reads {
+    /// Count one read of `bytes` bytes, in this rule's share and the totals.
+    fn count(&self, bytes: usize) {
+        count_read(bytes);
+        let (files, total) = self.0.get();
+        self.0.set((files + 1, total + bytes));
+    }
+
+    /// The files and bytes this rule has read.
+    fn get(&self) -> (usize, usize) {
+        self.0.get()
+    }
 }
 
 /// How many files this process has read on a rule's behalf.
@@ -3582,7 +3589,19 @@ pub fn rule_costs() -> Vec<RuleCost> {
 /// [`NotAcquired::UnknownFormat`] and costs no I/O.
 pub(crate) fn acquire(root: &Path, rel_path: &str, want: Option<Want>) -> Acquired {
     let mut read = None;
-    acquire_reading(root, rel_path, want, &mut read)
+    acquire_reading(root, rel_path, want, (&mut read, None))
+}
+
+/// [`acquire`], counted in `reads` where a rule is judged: a read a rule
+/// makes, in its own census.
+fn acquire_counted(
+    root: &Path,
+    rel_path: &str,
+    want: Option<Want>,
+    reads: Option<&Reads>,
+) -> Acquired {
+    let mut read = None;
+    acquire_reading(root, rel_path, want, (&mut read, reads))
 }
 
 /// [`acquire`], reading the file into `read` only where it holds nothing yet,
@@ -3593,7 +3612,10 @@ fn acquire_reading(
     root: &Path,
     rel_path: &str,
     want: Option<Want>,
-    read: &mut Option<Result<Vec<u8>, std::io::ErrorKind>>,
+    (read, reads): (
+        &mut Option<Result<Vec<u8>, std::io::ErrorKind>>,
+        Option<&Reads>,
+    ),
 ) -> Acquired {
     let Some(want) = want else {
         // Before any I/O, deliberately: an extension this build cannot parse is
@@ -3642,7 +3664,10 @@ fn acquire_reading(
     // `UnknownFormat` arm above stays uncounted for the reason stated there — it
     // is decided before any I/O — which is the same asymmetry `DOCUMENTS_ACQUIRED`
     // is placed for.
-    count_read(bytes.len());
+    match reads {
+        Some(reads) => reads.count(bytes.len()),
+        None => count_read(bytes.len()),
+    }
     let Ok(text) = String::from_utf8(bytes) else {
         return Acquired::No(NotAcquired::Unreadable);
     };
@@ -4224,7 +4249,7 @@ pub(crate) fn acquire_declared(
         // file names, and a refusal that printed it would put the shape of a
         // private tree into an error message.
         refuse_over_budget(cache.len(), READ_BUDGET)?;
-        let acquired = acquire_reading(root, &key.0, want_for(&key.0, key.1), &mut read.1);
+        let acquired = acquire_reading(root, &key.0, want_for(&key.0, key.1), (&mut read.1, None));
         cache.insert(key, acquired);
     }
     Ok(cache)
@@ -6951,7 +6976,7 @@ fn ratchet_rule(
     glob: &str,
     files: &[String],
     matched: &[&String],
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<()> {
     // An `allow` row is configured off. Checked here rather than inherited from
     // the caller's guard, because the ratchet path returns before it.
@@ -7014,7 +7039,7 @@ fn ratchet_rule(
         // report a ratchet as cheaper than a forbid merely because its bytes came
         // from git. Counting it in `git.rs` would also point that module at this
         // one, which the layering table declares the wrong way round.
-        count_read(text.len());
+        reads.count(text.len());
         base_counts.insert(path.to_owned(), tally(text));
         // Held only for the columns that read it: a ratchet with neither
         // `retires_with` nor `conserves` must not start buffering the base
@@ -7037,7 +7062,7 @@ fn ratchet_rule(
     let mut working_declared: BTreeSet<&str> = BTreeSet::new();
     for path in matched {
         let text = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
-        count_read(text.len());
+        reads.count(text.len());
         let count = tally(&text);
         working_count += count;
         working_counts.insert(path.as_str(), count);
@@ -7090,7 +7115,7 @@ fn ratchet_rule(
         &base_counts,
         &base_text,
         &subjects,
-        findings,
+        (findings, reads),
     );
 
     // PER FILE, NO AGGREGATE (CLOUD-2663): each path is judged on its own base
@@ -7632,7 +7657,11 @@ struct Mapping<'a> {
 /// nothing rather than failing the scan: it cannot be a successor a mapping
 /// names, and a mapping that could not be read reports through the unmapped
 /// cases it fails to claim — which is the refusing direction.
-fn claimed_cases(root: &Path, conserves: &Conserves, files: &[String]) -> ClaimedCases {
+fn claimed_cases(
+    root: &Path,
+    conserves: &Conserves,
+    (files, reads): (&[String], &Reads),
+) -> ClaimedCases {
     let Ok(selector) = Selector::new(&conserves.declared_in) else {
         // Unreachable: `validate_conserves` compiled this at load. Reached only
         // by a caller that skipped validation, and the safe reading is "no arms",
@@ -7657,7 +7686,7 @@ fn claimed_cases(root: &Path, conserves: &Conserves, files: &[String]) -> Claime
         let Ok(text) = crate::fsio::read_to_string(root.join(path)) else {
             continue;
         };
-        count_read(text.len());
+        reads.count(text.len());
         for (index, line) in text.lines().enumerate() {
             let trimmed = line.trim_start();
             for &(arm, token) in &arms {
@@ -8041,7 +8070,7 @@ fn conserve_case_names(
     base_counts: &BTreeMap<String, usize>,
     base_text: &BTreeMap<String, String>,
     subjects: &SubjectFacts,
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> MappedLedger {
     let mut fully_mapped = MappedLedger::default();
     let Some(conserves) = rule.conserves.as_ref() else {
@@ -8056,13 +8085,13 @@ fn conserve_case_names(
         };
         let claimed = match arms.as_ref() {
             Some(claimed) => claimed,
-            None => arms.insert(claimed_cases(root, conserves, files)),
+            None => arms.insert(claimed_cases(root, conserves, (files, reads))),
         };
         // The head copy, if the file survived. A PARTIAL deletion owes a mapping
         // for the cases it dropped and nothing for the ones still standing, so
         // the surviving names have to be read rather than assumed absent.
         let survivors = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
-        count_read(survivors.len());
+        reads.count(survivors.len());
         let mapping = Mapping {
             conserves,
             claimed,
@@ -9313,7 +9342,7 @@ fn forbid_in_files(
     rule: &Rule,
     root: &Path,
     paths: &[&String],
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<()> {
     // Compiled once per RULE, never per file and never per line.
     //
@@ -9335,7 +9364,7 @@ fn forbid_in_files(
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err.into()),
         };
-        count_read(contents.len());
+        reads.count(contents.len());
         let Ok(text) = String::from_utf8(contents) else {
             continue;
         };
@@ -9396,7 +9425,7 @@ fn document_in_file(
     root: &Path,
     rel_path: &str,
     derived: &BTreeMap<String, crate::facts::Look<String>>,
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<()> {
     // `validate` has already refused a row missing either column, so both are
     // defence in depth on the same reading `forbid_in_file` applies.
@@ -9428,7 +9457,7 @@ fn document_in_file(
     // `Ok(())`, but EACCES/EISDIR is now a could-not-look FINDING rather than
     // `Err` → exit 3. A gate that cannot look reports; it does not abort the
     // run it was one row of.
-    let outcome = acquire(root, rel_path, Some(Want::Parsed(format)));
+    let outcome = acquire_counted(root, rel_path, Some(Want::Parsed(format)), Some(reads));
     // One arm per acquisition outcome, wildcard-free, so a new `NotAcquired`
     // cause or a new `Acquired` shape has to be decided here rather than
     // defaulting to silence. Two of the arms report the same reason today for
@@ -9546,7 +9575,7 @@ fn reference_rule(
     rule: &Rule,
     root: &Path,
     inputs: &RunInputs<'_>,
-    findings: &mut Vec<Finding>,
+    (findings, reads): (&mut Vec<Finding>, &Reads),
 ) -> anyhow::Result<Option<NotObserved>> {
     use crate::register::{self, Built, Refusal, Witness};
     let Some(cites) = rule.cites.as_ref() else {
@@ -9555,6 +9584,7 @@ fn reference_rule(
     let register_inputs = RegisterInputs {
         files: inputs.files,
         patterns: &inputs.tables.patterns,
+        reads: Some(reads),
     };
     let build = |id: &str| -> anyhow::Result<Built> {
         let declared = inputs
@@ -9669,7 +9699,9 @@ fn gather_citations(
             })?;
         let column = cites.column.unwrap_or(1).saturating_sub(1);
         for path in register_paths(declared, register_inputs)? {
-            let Acquired::Lines(lines) = acquire(root, &path, Some(Want::Lines)) else {
+            let Acquired::Lines(lines) =
+                acquire_counted(root, &path, Some(Want::Lines), register_inputs.reads)
+            else {
                 continue;
             };
             for (line, row) in register::keyed_rows(&declared.source, &lines) {
@@ -9692,7 +9724,9 @@ fn gather_citations(
         if let Some(pattern) = rule.regex.as_deref() {
             let re = regex::Regex::new(pattern)?;
             for path in matched {
-                let Acquired::Lines(lines) = acquire(root, path, Some(Want::Lines)) else {
+                let Acquired::Lines(lines) =
+                    acquire_counted(root, path, Some(Want::Lines), register_inputs.reads)
+                else {
                     continue;
                 };
                 for (index, text) in lines.iter().enumerate() {
@@ -9706,7 +9740,12 @@ fn gather_citations(
             }
         } else if let (Some(format), Some(node)) = (rule.format, rule.node.as_deref()) {
             for path in matched {
-                match acquire(root, path, Some(Want::Parsed(format))) {
+                match acquire_counted(
+                    root,
+                    path,
+                    Some(Want::Parsed(format)),
+                    register_inputs.reads,
+                ) {
                     Acquired::Parsed(doc) => {
                         for value in register::scalars(&doc, node) {
                             push_tokens(&mut citations, cites, path, None, &value);
@@ -9762,6 +9801,8 @@ fn push_tokens(
 struct RegisterInputs<'a> {
     files: &'a [String],
     patterns: &'a crate::pattern::CompiledPatterns,
+    /// The rule whose census these reads count, where one is judged.
+    reads: Option<&'a Reads>,
 }
 
 /// Every tracked path one of `declared`'s globs selects, unioned, in order.
@@ -9793,17 +9834,20 @@ fn build_register(
     let mut docs: Vec<(String, Option<crate::facts::Node>)> = Vec::new();
     for path in &paths {
         match &declared.source {
-            Source::Table { .. } => match acquire(root, path, Some(Want::Lines)) {
-                Acquired::Lines(text) => lines.push((path.clone(), text)),
-                _ => {
-                    return Ok(crate::register::Built::CouldNotLook { at: path.clone() });
+            Source::Table { .. } => {
+                match acquire_counted(root, path, Some(Want::Lines), inputs.reads) {
+                    Acquired::Lines(text) => lines.push((path.clone(), text)),
+                    _ => {
+                        return Ok(crate::register::Built::CouldNotLook { at: path.clone() });
+                    }
                 }
-            },
+            }
             Source::Documents { .. } => {
-                let parsed = match acquire(
+                let parsed = match acquire_counted(
                     root,
                     path,
                     Some(Want::Parsed(crate::facts::Format::Markdown)),
+                    inputs.reads,
                 ) {
                     Acquired::Parsed(node) => Some(node),
                     _ => None,
@@ -9849,7 +9893,11 @@ fn walk_traversals(
     if vocabulary.traversals.is_empty() {
         return Ok(serde_json::Value::Null);
     }
-    let inputs_for_registers = RegisterInputs { files, patterns };
+    let inputs_for_registers = RegisterInputs {
+        files,
+        patterns,
+        reads: None,
+    };
     // Every register a walk names, as a terminal or as an edge target, built
     // ONCE. One set rather than two branches: cargo-mutants showed each
     // branch could be broken while the other covered for it.
@@ -10480,7 +10528,7 @@ mod tests {
             "// carried: \"two.bats::the shared title\" ledger.rs\n",
         );
         let files = vec!["ledger.rs".to_owned()];
-        let claimed = claimed_cases(&root, &conserves, &files);
+        let claimed = claimed_cases(&root, &conserves, (&files, &super::Reads::default()));
         let mapping = Mapping {
             conserves: &conserves,
             claimed: &claimed,
@@ -10568,7 +10616,7 @@ mod tests {
             declared_in: "crates/batten/tests/**/*.rs".to_owned(),
         };
         let files = crate_paths();
-        let claimed = claimed_cases(root, &conserves, &files);
+        let claimed = claimed_cases(root, &conserves, (&files, &super::Reads::default()));
 
         for case in RETIRED_CONTRACT_DRIFT_CASES {
             let claims = claimed.claims.get(case).map_or(&[][..], Vec::as_slice);
@@ -17736,7 +17784,11 @@ violation contains {
         let dir = temp_dir("rules-claimed-cases");
         write(&dir, "ledger.rs", "\n// carried: \"one\" kept.rs\n");
         let conserves = ledger_vocabulary();
-        let claimed = claimed_cases(&dir, &conserves, &[String::from("ledger.rs")]);
+        let claimed = claimed_cases(
+            &dir,
+            &conserves,
+            (&[String::from("ledger.rs")], &super::Reads::default()),
+        );
         let lines: Vec<usize> = claimed.claims["one"]
             .iter()
             .map(|claim| claim.line)
@@ -17999,8 +18051,13 @@ violation contains {
         let dir = temp_dir("rules-forbid-vanished");
         let absent = String::from("absent.rs");
         let mut findings = Vec::new();
-        forbid_in_files(&forbid("f", "*.rs", "x"), &dir, &[&absent], &mut findings)
-            .expect("a vanished path is not an error");
+        forbid_in_files(
+            &forbid("f", "*.rs", "x"),
+            &dir,
+            &[&absent],
+            (&mut findings, &super::Reads::default()),
+        )
+        .expect("a vanished path is not an error");
         assert!(findings.is_empty());
     }
 
@@ -18022,7 +18079,14 @@ violation contains {
         };
         let found = |path: &str| {
             let mut findings = Vec::new();
-            document_in_file(&rule, &dir, path, &BTreeMap::new(), &mut findings).expect("reads");
+            document_in_file(
+                &rule,
+                &dir,
+                path,
+                &BTreeMap::new(),
+                (&mut findings, &super::Reads::default()),
+            )
+            .expect("reads");
             findings.len()
         };
         assert_eq!(found("same.json"), 0);
@@ -18114,7 +18178,12 @@ violation contains {
         };
         let mut findings = Vec::new();
         assert!(matches!(
-            reference_rule(&regex_reference(), &dir, &inputs, &mut findings),
+            reference_rule(
+                &regex_reference(),
+                &dir,
+                &inputs,
+                (&mut findings, &super::Reads::default()),
+            ),
             Ok(None)
         ));
         let at: Vec<(String, Option<usize>)> = findings
@@ -18127,13 +18196,24 @@ violation contains {
             ..regex_reference()
         };
         assert!(matches!(
-            reference_rule(&uncited, &dir, &inputs, &mut Vec::new()),
+            reference_rule(
+                &uncited,
+                &dir,
+                &inputs,
+                (&mut Vec::new(), &super::Reads::default()),
+            ),
             Ok(Some(NotObserved::RuleSkipped))
         ));
         // `run_rule` reaches it for a deny row and skips an `allow` one.
         let (mut found, mut classes) = (Vec::new(), BTreeMap::new());
         assert!(matches!(
-            run_rule(&regex_reference(), &dir, &inputs, &mut found, &mut classes),
+            run_rule(
+                &regex_reference(),
+                &dir,
+                &inputs,
+                (&mut found, &super::Reads::default()),
+                &mut classes,
+            ),
             Ok(None)
         ));
         let allowed = Rule {
@@ -18141,7 +18221,13 @@ violation contains {
             ..regex_reference()
         };
         assert!(matches!(
-            run_rule(&allowed, &dir, &inputs, &mut Vec::new(), &mut classes),
+            run_rule(
+                &allowed,
+                &dir,
+                &inputs,
+                (&mut Vec::new(), &super::Reads::default()),
+                &mut classes,
+            ),
             Ok(Some(NotObserved::RuleSkipped))
         ));
     }
@@ -18179,6 +18265,7 @@ violation contains {
         let register_inputs = RegisterInputs {
             files: &files,
             patterns: &tables.patterns,
+            reads: None,
         };
         let gather = |rule: &Rule| {
             let mut findings = Vec::new();
@@ -18248,6 +18335,7 @@ violation contains {
         let inputs = RegisterInputs {
             files: &files,
             patterns: &patterns,
+            reads: None,
         };
         let globbed = crate::register::DeclaredRegister {
             paths: vec![String::from("*.md")],
@@ -18275,6 +18363,7 @@ violation contains {
             &RegisterInputs {
                 files: &doc_files,
                 patterns: &patterns,
+                reads: None,
             },
         )
         .expect("builds");
@@ -18370,7 +18459,7 @@ violation contains {
             &forbid("f", "*.rs", "TODO"),
             &dir,
             &inputs,
-            &mut findings,
+            (&mut findings, &super::Reads::default()),
             &mut classes,
         )
         .expect("runs");

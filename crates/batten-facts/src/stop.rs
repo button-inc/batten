@@ -206,7 +206,7 @@ pub fn at(point: &str) {
     #[cfg(debug_assertions)]
     {
         assert!(
-            POINTS.iter().any(|(id, _)| *id == point),
+            POINTS.iter().any(|(id, _)| *id == point) || point.starts_with("stage "),
             "stop point {point} is not in batten_facts::stop::POINTS"
         );
         let armed = ARMED

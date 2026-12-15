@@ -10115,7 +10115,7 @@ pub fn case_digests<'c>(
             continue;
         }
         let mut derive = || {
-            CASE_DERIVATIONS.with(|count| count.set(count.get() + 1));
+            CASE_DERIVATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut hasher = blake3::Hasher::new();
             // THE SET OF WHAT IT RAN, NEVER THE PROBE-ID SEQUENCE (CLOUD-2904): a
             // probe id is a function's position in the tree, so a function moved
@@ -10269,15 +10269,13 @@ struct CrateRead {
     crate_held: bool,
 }
 
-thread_local! {
-    /// How many case digests this thread derived ([`case_digests`]), rather
-    /// than took from a store: what a memo's test counts, never times.
-    static CASE_DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// Of those, how many had an entry kept under their key whose crate
-    /// reads no longer held ([`CaseKeys::holds`]): a derivation the key alone
-    /// did not owe.
-    static CASE_UNHELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+/// How many case digests this process derived ([`case_digests`]), rather
+/// than took from a store: what a memo's test counts, never times.
+static CASE_DERIVATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Of those, how many had an entry kept under their key whose crate
+/// reads no longer held ([`CaseKeys::holds`]): a derivation the key alone
+/// did not owe.
+static CASE_UNHELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Say how many case digests were derived since `(derived, unheld)` were
 /// counted, and how many of those had an entry kept under their key.
@@ -10305,14 +10303,14 @@ fn derived_said(
 /// How many kept case entries this thread found under their key but did not
 /// hold ([`CASE_UNHELD`]).
 fn case_unheld() -> usize {
-    CASE_UNHELD.with(std::cell::Cell::get)
+    CASE_UNHELD.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// How many case digests this thread has derived ([`CASE_DERIVATIONS`]):
+/// How many case digests this process has derived ([`CASE_DERIVATIONS`]):
 /// what a carry over a store must not pay, counted, never timed.
 #[must_use]
 pub fn case_derivations() -> usize {
-    CASE_DERIVATIONS.with(std::cell::Cell::get)
+    CASE_DERIVATIONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What a case's digest is a function of, taken without deriving it
@@ -10496,7 +10494,7 @@ impl<'k> CaseKeys<'k> {
             .filter(|held| {
                 let holds = self.holds(&held.read, case, depends, shared);
                 if !holds {
-                    CASE_UNHELD.with(|count| count.set(count.get() + 1));
+                    CASE_UNHELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 holds
             })
@@ -12641,6 +12639,21 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
         .get(3)
         .and_then(|f| f.parse().ok())
         .unwrap_or(REACH_PUBLISH_FLOOR);
+    Some(std::process::ExitCode::from(swept_in(
+        std::path::Path::new("."),
+        (path, jobs, floor),
+        &mut std::io::stdout(),
+    )))
+}
+
+/// The fixture sweep of `__mutate-schema` over the listing at `path`, run in
+/// `dir` and said to `out`: its exit code. The process verb and an in-process
+/// case share it, so a stop point reaches the same sweep either way.
+pub fn swept_in(
+    dir: &std::path::Path,
+    (path, jobs, floor): (&str, usize, usize),
+    out: &mut dyn std::io::Write,
+) -> u8 {
     let handed = std::sync::atomic::AtomicUsize::new(0);
     let count = |_: &std::path::Path, _: usize| {
         handed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -12649,9 +12662,8 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
         floor,
         handed: &count,
     };
-    let mut out = std::io::stdout();
     // THE WORKTREE, NEVER THE REPOSITORY'S ROOT (task #31).
-    let swept = crate::git::WorktreeRoot::at(std::path::Path::new(".")).and_then(|tree| {
+    let swept = crate::git::WorktreeRoot::at(dir).and_then(|tree| {
         let listed_over = super::cover::source_digest(tree.path())?;
         let mutants = listing(&crate::fsio::read_to_string(path)?)?;
         sweep(
@@ -12667,17 +12679,14 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
             ),
             None,
             Some(&in_flight),
-            &mut out,
+            out,
         )
     });
     let n = handed.load(std::sync::atomic::Ordering::SeqCst);
     if n > 0 {
-        let _ = crate::mutate::progress!(
-            &mut out as &mut dyn std::io::Write,
-            "mutate schema: reach handed {n} in-flight seal(s)"
-        );
+        let _ = crate::mutate::progress!(out, "mutate schema: reach handed {n} in-flight seal(s)");
     }
-    let code = match swept {
+    match swept {
         Ok(swept) => swept.code,
         Err(why) => {
             let _ = std::io::Write::write_fmt(
@@ -12686,8 +12695,7 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
             );
             3
         }
-    };
-    Some(std::process::ExitCode::from(code))
+    }
 }
 
 /// What judging a mutant reads, shared by every worker.
@@ -14516,6 +14524,7 @@ fn stage_took(
         "mutate schema: stage {stage} took {:.1}s",
         since.elapsed().as_secs_f64()
     )?;
+    batten_facts::stop::at(&format!("stage {stage}"));
     Ok(std::time::Instant::now())
 }
 
@@ -16469,33 +16478,36 @@ pub fn tree_ids_digest(resources: &std::collections::BTreeMap<String, String>) -
 /// attribute). Collected only inside [`collecting_parts`].
 pub type Parts = Vec<(String, String)>;
 
-thread_local! {
-    static PART_LOG: std::cell::RefCell<Option<std::collections::BTreeMap<Case, Parts>>> =
-        const { std::cell::RefCell::new(None) };
-}
+/// The parts [`collecting_parts`] gathers, while it runs.
+static PART_LOG: std::sync::Mutex<Option<std::collections::BTreeMap<Case, Parts>>> =
+    std::sync::Mutex::new(None);
 
 /// Run `body`, collecting each case's [`Parts`] its digests are taken with.
 pub fn collecting_parts<T>(
     body: impl FnOnce() -> T,
 ) -> (T, std::collections::BTreeMap<Case, Parts>) {
-    PART_LOG.with(|parts| *parts.borrow_mut() = Some(std::collections::BTreeMap::new()));
+    if let Ok(mut parts) = PART_LOG.lock() {
+        *parts = Some(std::collections::BTreeMap::new());
+    }
     let out = body();
     let parts = PART_LOG
-        .with(|parts| parts.borrow_mut().take())
+        .lock()
+        .ok()
+        .and_then(|mut parts| parts.take())
         .unwrap_or_default();
     (out, parts)
 }
 
 /// Note `case`'s prefix after component `name`, where parts are collected.
 fn note_part(case: &Case, name: &'static str, hasher: &blake3::Hasher) {
-    PART_LOG.with(|parts| {
-        if let Some(parts) = parts.borrow_mut().as_mut() {
-            parts.entry(case.clone()).or_default().push((
-                name.to_owned(),
-                hasher.clone().finalize().to_hex().to_string(),
-            ));
-        }
-    });
+    if let Ok(mut parts) = PART_LOG.lock()
+        && let Some(parts) = parts.as_mut()
+    {
+        parts.entry(case.clone()).or_default().push((
+            name.to_owned(),
+            hasher.clone().finalize().to_hex().to_string(),
+        ));
+    }
 }
 
 /// [`Parts`] as a record stores them: one `name\tprefix` line each.

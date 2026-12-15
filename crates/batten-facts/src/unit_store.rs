@@ -337,6 +337,14 @@ pub fn forget_shared(path: &Path) {
     }
 }
 
+/// Forget every store this process opened through [`open_shared`], so a
+/// process launched after an in-process run opens them afresh.
+pub fn forget_all_shared() {
+    if let Ok(mut shared) = SHARED.lock() {
+        shared.clear();
+    }
+}
+
 /// The unit store a reach directory holds for its own case records
 /// (CLOUD-2979): one `reach` row per finished case, keyed by the case's
 /// directory name, so the directory travels whole with its records.

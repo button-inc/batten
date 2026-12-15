@@ -1135,9 +1135,19 @@ fn open(dir: &Path) -> Result<gix::Repository> {
 ///
 /// This is not `gix::discover`'s `_with_environment_overrides`, which re-admits
 /// the redirecting variables too. Only the ceiling is read, and only here.
+///
+/// **BATTEN'S OWN STATE ROOT IS ALWAYS A CEILING.** What batten stages there —
+/// a sweep's pristine copy, its case directories — is a copy of a tree, never a
+/// checkout, and a walk out of it found whatever repository happened to enclose
+/// the state root: the pin record of a checkout the sweep never read (#1276). A
+/// repository inside the root (a lap's worktree) is still found below it.
 fn ceiling_dirs() -> Vec<PathBuf> {
-    std::env::var_os("GIT_CEILING_DIRECTORIES")
-        .map_or_default(|raw| std::env::split_paths(&raw).collect())
+    let mut ceilings: Vec<PathBuf> = std::env::var_os("GIT_CEILING_DIRECTORIES")
+        .map_or_default(|raw| std::env::split_paths(&raw).collect());
+    if let Ok(root) = crate::state::state_root() {
+        ceilings.push(root);
+    }
+    ceilings
 }
 
 /// [`open`], with the discovery ceilings supplied rather than read.
