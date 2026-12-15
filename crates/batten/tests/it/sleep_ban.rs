@@ -577,6 +577,10 @@ fn sleep_children(source: &str) -> Vec<usize> {
     use ra_ap_syntax::AstNode as _;
     use ra_ap_syntax::ast;
 
+    // LAZY: a sleep child spells its program, so a file that never does is not parsed.
+    if !source.contains("sleep") {
+        return Vec::new();
+    }
     let file = ra_ap_syntax::SourceFile::parse(source, ra_ap_syntax::Edition::Edition2024).tree();
     let line_of = |node: &ra_ap_syntax::SyntaxNode| {
         source[..usize::from(node.text_range().start())]
@@ -837,6 +841,10 @@ fn bounded_waits(source: &str) -> Vec<(usize, &'static str)> {
 
     const METHODS: [&str; 3] = ["recv_timeout", "shutdown_timeout", "set_connect_timeout"];
     const TIMEOUT: &str = "time::timeout";
+    // LAZY: every call this reads ends in `timeout`; a file without it is not parsed.
+    if !source.contains("timeout") {
+        return Vec::new();
+    }
     let file = ra_ap_syntax::SourceFile::parse(source, ra_ap_syntax::Edition::Edition2024).tree();
     let line_of = |node: &ra_ap_syntax::SyntaxNode| {
         source[..usize::from(node.text_range().start())]
