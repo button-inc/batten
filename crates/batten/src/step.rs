@@ -3833,9 +3833,14 @@ fn over_archive(
 fn extract_dir(from: &Path, archive: &Path) -> Option<std::path::PathBuf> {
     let name = archive.parent()?.file_name()?;
     let root = crate::git::worktree_root(from).ok()?;
+    // ONE EXTRACTION PER RUN (15 Dec): steps sharing one archive shared its
+    // directory, so the run that ended first removed the binaries another was
+    // still running, and `test:reference-coverage` and `test:skill-contract`
+    // were killed (137) the lap the removal shipped.
     let dir = crate::lap_tree::cache_root(&root)
         .join("nextest-extract")
-        .join(name);
+        .join(name)
+        .join(std::process::id().to_string());
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }
