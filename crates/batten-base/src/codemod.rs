@@ -249,6 +249,88 @@ pub fn lint_escapes(source: &str, edition: Edition, lint: &str) -> usize {
         .count()
 }
 
+/// `source` with every item compiled only under test blanked: each item an
+/// outer `#[cfg(test)]` (or a `cfg` whose list names `test` outside a `not`)
+/// is on, and the whole file under an inner one. Blanked to spaces with every
+/// newline kept, so a line number in the result is the same line in `source`.
+///
+/// A RATCHET'S PRODUCTION MEASURE (CLOUD-3134). A count over all of `src/`
+/// summed production and test-module sites, so a site moved out of a test into
+/// production code left the count where it was. Read off the parsed syntax
+/// tree, as [`lint_escapes`] is, so a `cfg(test)` in a string or a comment
+/// blanks nothing.
+#[must_use]
+pub fn production_text(source: &str, edition: Edition) -> String {
+    let file = batten_facts::source::rust_parse(source, edition.parser()).syntax_node();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    // EVERY ATTRIBUTE NODE, read off its own non-trivia tokens: the parser
+    // gives `cfg` a meta node of its own, so a token-tree match (as
+    // `lint_attributes` makes) never sees one. A comment or a string is no
+    // attribute node, so neither blanks anything.
+    for attr in file.descendants().filter_map(ast::Attr::cast) {
+        let tokens: Vec<String> = attr
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+            .filter(|token| !token.kind().is_trivia())
+            .map(|token| token.text().to_owned())
+            .collect();
+        // `#` `[` `cfg` `(` … or `#` `!` `[` `cfg` `(` …
+        let start = usize::from(tokens.get(1).is_some_and(|token| token == "!"));
+        if tokens.get(start + 2).map(String::as_str) != Some("cfg") {
+            continue;
+        }
+        if !names_test(&tokens[start + 3..]) {
+            continue;
+        }
+        // The attribute's owner: an outer attribute's item, or the file an
+        // inner one opens.
+        let Some(owner) = attr.syntax().parent() else {
+            continue;
+        };
+        let range = owner.text_range();
+        ranges.push(usize::from(range.start())..usize::from(range.end()));
+    }
+    let mut out: Vec<u8> = source.as_bytes().to_vec();
+    for range in ranges {
+        for byte in out.get_mut(range).into_iter().flatten() {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    }
+    // Only ASCII spaces replaced bytes, and only whole items' byte ranges, so
+    // the result stays UTF-8: a multi-byte character is blanked whole or not at
+    // all, since an item boundary never falls inside one.
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// Whether a `cfg` attribute's list names `test` outside a `not(..)`: `test`,
+/// `all(test, ..)` and `any(test, ..)` do; `not(test)` does not.
+fn names_test(tokens: &[String]) -> bool {
+    let mut negated_depth: Vec<usize> = Vec::new();
+    let mut depth = 0_usize;
+    for (at, token) in tokens.iter().enumerate() {
+        match token.as_str() {
+            "(" => {
+                depth += 1;
+                if at > 0 && tokens[at - 1] == "not" {
+                    negated_depth.push(depth);
+                }
+            }
+            ")" => {
+                if negated_depth.last() == Some(&depth) {
+                    negated_depth.pop();
+                }
+                depth = depth.saturating_sub(1);
+            }
+            "test" if negated_depth.is_empty() => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// A lint-level attribute naming a lint, as [`lint_attributes`] finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LintAttribute {
@@ -861,4 +943,45 @@ fn slug(id: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod production_tests {
+    use super::{Edition, production_text};
+
+    /// The count a ratchet's production measure takes of `needle`.
+    fn counted(source: &str, needle: &str) -> usize {
+        production_text(source, Edition::E2024)
+            .matches(needle)
+            .count()
+    }
+
+    /// Fails by: a test module's site still counted, or a site moved from it
+    /// into production code leaving the count where it was (CLOUD-3134).
+    #[test]
+    fn a_site_moved_out_of_a_test_module_is_counted() {
+        let in_test = "fn run() {}\n#[cfg(test)]\nmod tests {\n    fn t() { slurp(); }\n}\n";
+        let in_production = "fn run() { slurp(); }\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n";
+        assert_eq!(counted(in_test, "slurp("), 0);
+        assert_eq!(counted(in_production, "slurp("), 1);
+    }
+
+    /// Fails by: `not(test)` blanked as test code, or `all(test, ..)` kept.
+    #[test]
+    fn only_a_cfg_naming_test_outside_not_blanks() {
+        let source =
+            "#[cfg(not(test))]\nfn live() { a(); }\n#[cfg(all(test, unix))]\nfn probe() { a(); }\n";
+        assert_eq!(counted(source, "a()"), 1);
+    }
+
+    /// Fails by: a `cfg(test)` spelled in a string or comment blanking code,
+    /// or a blanked line shifting the lines after it.
+    #[test]
+    fn text_is_not_an_attribute_and_lines_hold() {
+        let source = "// #[cfg(test)]\nfn a() { let s = \"#[cfg(test)]\"; slurp(); }\n";
+        assert_eq!(counted(source, "slurp()"), 1);
+        let blanked = production_text("#[cfg(test)]\nfn t() {\n}\nfn keep() {}\n", Edition::E2024);
+        assert_eq!(blanked.lines().count(), 4);
+        assert_eq!(blanked.lines().nth(3), Some("fn keep() {}"));
+    }
 }

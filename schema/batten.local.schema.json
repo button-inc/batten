@@ -192,6 +192,11 @@
           "description": "How many attributes in a Rust file escape the lint [`Rule::pattern`]\nnames: each `#[expect(..)]` or `#[allow(..)]` whose list carries it, read\noff the parsed syntax tree by [`crate::codemod::lint_escapes`] (#1276).\n\n**A RATCHET'S FILE MEASURE, never a call ceiling.** Counted over a glob\nagainst a base, it makes an inventory of escapes (a spawn census) a\nnumber that may only fall: whatever `main` carries is the baseline, so\nno site needs approving, and a branch that adds one has to retire one.",
           "type": "string",
           "const": "lint_escapes"
+        },
+        {
+          "description": "How many times a Rust file's PRODUCTION code matches the row's `regex`:\nevery item compiled only under test blanked first, by\n[`crate::codemod::production_text`] (CLOUD-3134).\n\n**A RATCHET'S FILE MEASURE, never a call ceiling.** A plain count over\n`src/` summed production and test-module sites, so a site moved out of a\ntest into production code left the count where it was: the ratchet\npassed the very change it exists to refuse.",
+          "type": "string",
+          "const": "production_matches"
         }
       ]
     },

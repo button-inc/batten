@@ -1,0 +1,242 @@
+//! Streamed reads (CLOUD-3134, `rules/rust.md` "Governing principles").
+//!
+//! # Why
+//!
+//! A whole-file read is eager work the owner's ruling forbids: input is consumed
+//! as a stream, and nothing is read that the decision does not need. A caller
+//! here reads in bounded chunks, and stops as soon as its answer is known: a
+//! comparison at the first differing chunk, a line fold at the line it wanted.
+//!
+//! # How
+//!
+//! Each [`Stream`] owns a current-thread compio runtime scoped to the one read,
+//! as the ruling's IO-class split asks (file IO is completion-based on compio):
+//! `io_uring` on Linux, IOCP on Windows, a pool on macOS. Each chunk is one
+//! `read_at` of at most [`CHUNK`] bytes, so memory is bounded by the chunk, never
+//! by the file. Where no runtime can be built the chunks are read through
+//! `std::fs`, as [`crate::read_many`] falls back.
+//!
+//! # Effect
+//!
+//! Reads only.
+
+use std::io::{self, Read};
+use std::ops::ControlFlow;
+use std::path::Path;
+
+/// The most one chunk reads: bounded, so a large file costs memory in chunks.
+pub const CHUNK: usize = 64 * 1024;
+
+/// How a [`Stream`] reaches the file.
+enum Source {
+    /// A completion-based read on a runtime scoped to this stream.
+    Completion {
+        runtime: compio::runtime::Runtime,
+        file: compio::fs::File,
+    },
+    /// The fallback where no runtime can be built.
+    Blocking(std::fs::File),
+}
+
+/// A file read in bounded chunks, as a [`Read`]: a streamed parser
+/// (`serde_json::from_reader`, a line reader) consumes it as it arrives.
+pub struct Stream {
+    source: Source,
+    at: u64,
+    buffer: Vec<u8>,
+}
+
+impl std::fmt::Debug for Stream {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let how = match self.source {
+            Source::Completion { .. } => "completion",
+            Source::Blocking(_) => "blocking",
+        };
+        out.debug_struct("Stream")
+            .field("source", &how)
+            .field("at", &self.at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Open `path` for a streamed read.
+///
+/// # Errors
+///
+/// The file cannot be opened.
+pub fn open(path: impl AsRef<Path>) -> io::Result<Stream> {
+    let path = path.as_ref();
+    let source = match compio::runtime::Runtime::new() {
+        Ok(runtime) => {
+            let file = runtime.block_on(compio::fs::File::open(path))?;
+            Source::Completion { runtime, file }
+        }
+        Err(_) => Source::Blocking(std::fs::File::open(path)?),
+    };
+    Ok(Stream {
+        source,
+        at: 0,
+        buffer: Vec::with_capacity(CHUNK),
+    })
+}
+
+impl Read for Stream {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let want = out.len().min(CHUNK);
+        if want == 0 {
+            return Ok(0);
+        }
+        let read = match &mut self.source {
+            Source::Completion { runtime, file } => {
+                use compio::buf::IntoInner as _;
+                use compio::io::AsyncReadAt as _;
+                let mut buffer = std::mem::take(&mut self.buffer);
+                buffer.clear();
+                buffer.reserve(want);
+                let at = self.at;
+                let compio::BufResult(read, back) = runtime.block_on(async {
+                    let limited = compio::buf::IoBuf::slice(buffer, ..want);
+                    let compio::BufResult(read, slice) = file.read_at(limited, at).await;
+                    compio::BufResult(read, slice.into_inner())
+                });
+                let count = read?;
+                out[..count].copy_from_slice(&back[..count]);
+                self.buffer = back;
+                count
+            }
+            Source::Blocking(file) => {
+                use std::io::{Seek as _, SeekFrom};
+                file.seek(SeekFrom::Start(self.at))?;
+                file.read(&mut out[..want])?
+            }
+        };
+        self.at += u64::try_from(read).unwrap_or(u64::MAX);
+        Ok(read)
+    }
+}
+
+/// Whether the file at `path` holds exactly `expected`, read chunk by chunk and
+/// stopped at the first chunk that differs. An unreadable file holds nothing.
+#[must_use]
+pub fn holds(path: impl AsRef<Path>, expected: &[u8]) -> bool {
+    let Ok(mut stream) = open(path) else {
+        return false;
+    };
+    let mut chunk = vec![0_u8; CHUNK];
+    let mut rest = expected;
+    loop {
+        let Ok(count) = stream.read(&mut chunk) else {
+            return false;
+        };
+        if count == 0 {
+            return rest.is_empty();
+        }
+        if count > rest.len() || chunk[..count] != rest[..count] {
+            return false;
+        }
+        rest = &rest[count..];
+    }
+}
+
+/// Fold the lines of the file at `path`, each without its line ending, as they
+/// arrive: `step` answers `Break` to stop reading once its answer is known.
+///
+/// # Errors
+///
+/// The file cannot be opened or read, or a line is not UTF-8.
+pub fn fold_lines<T>(
+    path: impl AsRef<Path>,
+    init: T,
+    mut step: impl FnMut(T, &str) -> ControlFlow<T, T>,
+) -> io::Result<T> {
+    use std::io::BufRead as _;
+    let mut reader = io::BufReader::with_capacity(CHUNK, open(path)?);
+    let mut line = String::new();
+    let mut acc = init;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(acc);
+        }
+        let trimmed = line.strip_suffix('\n').unwrap_or(&line);
+        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        match step(acc, trimmed) {
+            ControlFlow::Continue(next) => acc = next,
+            ControlFlow::Break(done) => return Ok(done),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::cast_possible_truncation,
+    reason = "test setup panics on failure, and a byte pattern is `n % 251`"
+)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str, text: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fsio-stream-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let path = dir.join("file");
+        std::fs::write(&path, text).expect("write");
+        path
+    }
+
+    /// Every byte a stream yields, drained a buffer at a time.
+    fn drained(mut stream: Stream) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        loop {
+            let count = stream.read(&mut buffer).expect("read");
+            if count == 0 {
+                return out;
+            }
+            out.extend_from_slice(&buffer[..count]);
+        }
+    }
+
+    /// Fails by: a stream that drops or repeats bytes across chunk boundaries.
+    #[test]
+    fn a_stream_reads_every_byte_across_chunks() {
+        let text: Vec<u8> = (0..(CHUNK * 2 + 17)).map(|n| (n % 251) as u8).collect();
+        let path = scratch("bytes", &text);
+        assert_eq!(drained(open(&path).expect("open")), text);
+    }
+
+    /// Fails by: a comparison that passes a prefix, a longer file, or a
+    /// differing chunk past the first.
+    #[test]
+    fn holds_is_exact() {
+        let text: Vec<u8> = (0..(CHUNK + 5)).map(|n| (n % 7) as u8).collect();
+        let path = scratch("holds", &text);
+        assert!(holds(&path, &text));
+        assert!(!holds(&path, &text[..text.len() - 1]));
+        let mut longer = text.clone();
+        longer.push(0);
+        assert!(!holds(&path, &longer));
+        let mut changed = text.clone();
+        changed[CHUNK + 2] ^= 1;
+        assert!(!holds(&path, &changed));
+        assert!(!holds(path.with_file_name("absent"), b""));
+    }
+
+    /// Fails by: a fold that reads past its `Break`, keeps line endings, or
+    /// drops a last line with no newline.
+    #[test]
+    fn fold_lines_stops_and_strips() {
+        let path = scratch("lines", b"one\r\ntwo\nthree");
+        let all = fold_lines(&path, Vec::new(), |mut seen, line| {
+            seen.push(line.to_owned());
+            ControlFlow::Continue(seen)
+        })
+        .expect("fold");
+        assert_eq!(all, ["one", "two", "three"]);
+        let first = fold_lines(&path, String::new(), |_, line| {
+            ControlFlow::Break(line.to_owned())
+        })
+        .expect("fold");
+        assert_eq!(first, "one");
+    }
+}

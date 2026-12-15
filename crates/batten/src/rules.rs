@@ -6333,9 +6333,17 @@ fn ratchet_tally(rule: &Rule) -> anyhow::Result<impl Fn(&str) -> usize + Sync + 
         .pattern
         .as_deref()
         .filter(|_| rule.counts == Some(CeilingUnit::LintEscapes));
+    // Or the regex over the file's PRODUCTION code (CLOUD-3134): every item
+    // compiled only under test blanked first, so a site moved out of a test
+    // module into production raises the count.
+    let production = rule.counts == Some(CeilingUnit::ProductionMatches);
     Ok(move |text: &str| {
         if let Some(lint) = lint {
             return crate::codemod::lint_escapes(text, crate::codemod::Edition::E2024, lint);
+        }
+        if production && let Some(expression) = &expression {
+            let kept = crate::codemod::production_text(text, crate::codemod::Edition::E2024);
+            return expression.find_iter(&kept).count();
         }
         match (&expression, rule.pattern.as_deref()) {
             (Some(expression), _) => expression.find_iter(text).count(),

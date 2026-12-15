@@ -1415,10 +1415,13 @@ impl RuleExt for Rule {
         }
         // A lint count measures a file, not a call: it has nothing to read on an
         // envelope.
-        if self.counts == Some(CeilingUnit::LintEscapes) {
+        if matches!(
+            self.counts,
+            Some(CeilingUnit::LintEscapes | CeilingUnit::ProductionMatches)
+        ) {
             return Err(UsageError::raise(format!(
-                "rule {}: `lint_escapes` is a ratchet's file measure; a per-call ceiling \
-                 counts `tokens` or `tracked_artifacts`",
+                "rule {}: `lint_escapes` and `production_matches` are a ratchet's file \
+                 measures; a per-call ceiling counts `tokens` or `tracked_artifacts`",
                 self.id
             )));
         }
@@ -2337,9 +2340,22 @@ impl RuleExt for Rule {
                 }
                 return Ok(());
             }
+            // A PRODUCTION COUNT IS A REGEX'S, over the file with its test
+            // items blanked (CLOUD-3134): the expression is its token.
+            if unit == CeilingUnit::ProductionMatches {
+                if self.regex.is_none() || self.pattern.is_some() {
+                    return Err(UsageError::raise(format!(
+                        "rule {}: `counts = \"production_matches\"` counts its `regex` \
+                         outside `#[cfg(test)]` items, and takes no `pattern`",
+                        self.id
+                    )));
+                }
+                return Ok(());
+            }
             if unit != CeilingUnit::Tokens {
                 return Err(UsageError::raise(format!(
-                    "rule {}: a ratchet counts `tokens`, `lint_escapes` or a literal; \
+                    "rule {}: a ratchet counts `tokens`, `lint_escapes`, \
+                     `production_matches` or a literal; \
                      `counts = {unit:?}` measures a call, not a file",
                     self.id
                 )));

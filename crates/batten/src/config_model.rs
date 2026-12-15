@@ -3304,6 +3304,15 @@ pub enum CeilingUnit {
     /// number that may only fall: whatever `main` carries is the baseline, so
     /// no site needs approving, and a branch that adds one has to retire one.
     LintEscapes,
+    /// How many times a Rust file's PRODUCTION code matches the row's `regex`:
+    /// every item compiled only under test blanked first, by
+    /// [`crate::codemod::production_text`] (CLOUD-3134).
+    ///
+    /// **A RATCHET'S FILE MEASURE, never a call ceiling.** A plain count over
+    /// `src/` summed production and test-module sites, so a site moved out of a
+    /// test into production code left the count where it was: the ratchet
+    /// passed the very change it exists to refuse.
+    ProductionMatches,
 }
 
 /// An event a call raises, which the engine resolves on every route it knows
