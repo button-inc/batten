@@ -9642,8 +9642,35 @@ fn wired_again(
     let from = ran(&pool.ledger, 0).len();
     let compiled_before = shim_lines(&compiles);
     let before = store_rows(&pool.state_git);
+    let records_before = step_records(&dir);
     let again = lap_wired_env(&dir, &tag, (&pool.host, &state), &verify, &envs);
     let mut outcome = measure(&again, &pool.ledger, from);
+    // WHICH RECORD THE SECOND LAP WROTE, AND WHY (CLOUD-2904): F1 under a
+    // lap's load read `records=56` at one head with nothing changed, and a
+    // record is written again only where a field differs, so each changed
+    // step names the lines that moved.
+    let moved: Vec<String> = step_records(&dir)
+        .into_iter()
+        .filter_map(|(key, after)| {
+            let was = records_before.get(&key)?;
+            (was != &after).then(|| {
+                let lines: Vec<&str> = after
+                    .lines()
+                    .filter(|line| !was.lines().any(|old| old == *line))
+                    .collect();
+                format!(
+                    "{}: {}",
+                    key.split('\0').next().unwrap_or_default(),
+                    lines.join(";")
+                )
+            })
+        })
+        .collect();
+    if !moved.is_empty() {
+        outcome
+            .counters
+            .insert(String::from("moved_records"), moved.join(" | "));
+    }
     outcome.counters.insert(
         String::from("compiles"),
         (shim_lines(&compiles) - compiled_before).to_string(),
@@ -9653,6 +9680,27 @@ fn wired_again(
         .counters
         .insert(String::from("pushed"), gained.to_string());
     outcome
+}
+
+/// Every step-at-commit record in `dir`'s unit store, by key, as text.
+fn step_records(dir: &Path) -> BTreeMap<String, String> {
+    let store = dir.join(".git").join("batten-records").join("units.redb");
+    batten_facts::unit_store::open(&store).map_or_else(
+        |_| BTreeMap::new(),
+        |units| {
+            units
+                .scan(batten_facts::unit_store::STEP_AT_COMMIT)
+                .unwrap_or_default()
+                .iter()
+                .map(|row| {
+                    (
+                        String::from_utf8_lossy(&row.key).into_owned(),
+                        String::from_utf8_lossy(&row.value).into_owned(),
+                    )
+                })
+                .collect()
+        },
+    )
 }
 
 /// The parts E11 is judged in, one test each (CLOUD-2904): every part builds
