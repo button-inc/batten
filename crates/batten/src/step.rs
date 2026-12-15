@@ -3152,6 +3152,12 @@ fn run_step_once(
         err,
     );
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Ran, 1);
+    // THE EXTRACTION ENDS WITH ITS RUN (15 Dec): every run re-extracts with
+    // `--extract-overwrite`, so a kept copy is never read again, and fourteen
+    // suites' 2.7 GB copies left the lap volume under its 2 GB floor.
+    if let Some(dir) = archive.and_then(|archive| extract_dir(Path::new("."), archive)) {
+        drop(std::fs::remove_dir_all(dir));
+    }
     // THE RUN'S DEPENDENCY PASSES OUTLIVE IT only over a tree that stood for
     // the whole of it; an economy either way, so its failure is swallowed.
     if let Some((_, root)) = &journaled {
