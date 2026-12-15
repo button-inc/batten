@@ -2441,7 +2441,34 @@ pub(crate) fn end_own_lap_cgroup() {
             std::thread::yield_now();
         }
         if let Some(name) = leaf.file_name() {
-            let _ = std::fs::remove_dir(Path::new("/sys/fs/cgroup/memory").join(name));
+            // OUT OF THE v1 TWIN FIRST (15 Dec): this process was still its
+            // member, so the `rmdir` failed busy on every lap and 2,355 empty
+            // twins stood under the memory controller.
+            let v1 = Path::new("/sys/fs/cgroup/memory");
+            let _ = std::fs::write(v1.join("cgroup.procs"), std::process::id().to_string()); // stream: kernel control
+            let _ = std::fs::remove_dir(v1.join(name));
+        }
+    }
+}
+
+/// Remove every v1 memory twin whose lap is dead (15 Dec): the start's sweep
+/// reaches only the v2 leaves it can list, so a twin whose leaf was already
+/// gone stood forever.
+#[cfg(target_os = "linux")]
+fn sweep_dead_v1_twins() {
+    let Ok(entries) = std::fs::read_dir("/sys/fs/cgroup/memory") else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some((_, owner)) = name
+            .strip_prefix("batten-lap-")
+            .and_then(|rest| rest.rsplit_once('-'))
+        else {
+            continue;
+        };
+        if !Path::new(&format!("/proc/{owner}")).exists() {
+            let _ = std::fs::remove_dir(entry.path());
         }
     }
 }
@@ -2475,6 +2502,7 @@ pub fn enter_lap_cgroup(root: &Path) -> Boundary {
         let canonical = crate::git::canonical(root);
         let clone = blake3::hash(canonical.as_os_str().as_encoded_bytes()).to_hex();
         let prefix = format!("batten-lap-{}-", &clone[..16]);
+        sweep_dead_v1_twins();
         if let Ok(entries) = std::fs::read_dir(&mount) {
             for entry in entries.filter_map(Result::ok) {
                 // ANY DEAD LAP'S LEAF, NOT ONLY THIS CLONE'S: its owner is gone,
