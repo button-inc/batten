@@ -3885,17 +3885,23 @@ mod dependency_key_tests {
             serde_json::to_string(&format).unwrap(),
         )
         .unwrap();
-        let index = schema::dependency_index(&root, &format).unwrap();
+        let index = schema::dependency_index(&schema::Sources::new(&root), &format).unwrap();
         let functions: BTreeSet<String> = ["kept", "helper"]
             .iter()
             .flat_map(|name| index.digests_of(name))
             .collect();
         let case = (String::from("tests::kept"), String::from("fix"));
         let cases = [(case.clone(), (functions.clone(), None))].into();
-        let tested = schema::test_digests(&root, &index, &format.dirs, &cases, &resources)
-            .remove(&case)
-            .flatten()
-            .expect("the case's selection digest");
+        let tested = schema::test_digests(
+            &schema::Sources::new(&root),
+            &index,
+            &format.dirs,
+            &cases,
+            &resources,
+        )
+        .remove(&case)
+        .flatten()
+        .expect("the case's selection digest");
         // AND THE RECORD NAMES WHO SEALED IT (CLOUD-2904, 23719d843): one naming
         // none is never carried, so it is no held case either.
         let depends: String = std::iter::once(String::from("Dd\n"))

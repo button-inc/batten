@@ -1344,7 +1344,8 @@ pub fn held_census_over(
         let keyed = keyed_resources(resources, &format);
         // THE CENSUS OF A TREE AND FORMAT ONCE PER MACHINE (CLOUD-2904), kept
         // whole with its parts ([`schema::census_over`]).
-        let (now, parts) = schema::census_over(root, index, &format, &cases, &keyed)?;
+        let (now, parts) =
+            schema::census_over(&schema::Sources::new(root), index, &format, &cases, &keyed)?;
         lines.extend(census_lines(&records, &now, &parts));
         keyed_moved += judge_sealed(
             &records,

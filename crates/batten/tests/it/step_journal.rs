@@ -256,7 +256,8 @@ fn seed_selected_reading(
     };
     // THE TREE IS TAKEN FIRST: a repository's index reads what is committed.
     let resources = ids(repo);
-    let index = schema::dependency_index(repo, &format).expect("index the fixture");
+    let index =
+        schema::dependency_index(&schema::Sources::new(repo), &format).expect("index the fixture");
     common::write(base, "tree", "seed");
     for (case, function, read) in [
         ("uses_alpha", "alpha", ""),
@@ -284,7 +285,14 @@ fn seed_selected_reading(
         common::write(&dir, "depends", &depends);
     }
     assert_eq!(
-        schema::seal_tested_with(base, repo, &resources, &format, Some(&index)).expect("seal"),
+        schema::seal_tested_with(
+            base,
+            &schema::Sources::new(repo),
+            &resources,
+            &format,
+            Some(&index)
+        )
+        .expect("seal"),
         (3, 3),
         "every recorded case takes a selection digest"
     );
