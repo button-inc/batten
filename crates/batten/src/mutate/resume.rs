@@ -2254,6 +2254,58 @@ fn stood(started: Option<&str>, now: Option<&str>) -> bool {
     started.is_some() && started == now
 }
 
+/// What [`stood_digest`] last read: each keyed path's and each of its
+/// directories' stat, and the tree's digest they stood for.
+type TreeMemo = (
+    Vec<(std::path::PathBuf, Option<(u64, std::time::SystemTime)>)>,
+    String,
+);
+
+static TREE_MEMO: std::sync::Mutex<Option<TreeMemo>> = std::sync::Mutex::new(None);
+
+/// The tree's [`schema::tree_ids_digest`], read whole only when a stat moved.
+///
+/// ONE TREE READ PER CHANGE, NEVER ONE PER PASS (CLOUD-2904): the promoter
+/// woke once a case and re-read every file's id to learn the tree still
+/// stood, 300 whole-tree reads over F6's 300 serial cases. Every path the
+/// last read keyed, and every directory above one (a created or removed file
+/// moves its directory's mtime), is stat'd; any difference reads again.
+fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
+    let root = tree.path();
+    let stat = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path)
+            .ok()
+            .and_then(|meta| Some((meta.len(), meta.modified().ok()?)))
+    };
+    if let Ok(memo) = TREE_MEMO.lock()
+        && let Some((stats, digest)) = memo.as_ref()
+        && stats.iter().all(|(path, was)| stat(path) == *was)
+    {
+        return Some(digest.clone());
+    }
+    let ids = schema::resource_ids(tree).ok()?;
+    let digest = schema::tree_ids_digest(&ids);
+    let mut paths: std::collections::BTreeSet<std::path::PathBuf> =
+        std::collections::BTreeSet::new();
+    for path in ids.keys() {
+        let mut at = root.join(path);
+        paths.insert(at.clone());
+        while at.pop() && at.starts_with(root) {
+            if !paths.insert(at.clone()) {
+                break;
+            }
+        }
+    }
+    let stats = paths.into_iter().map(|path| {
+        let was = stat(&path);
+        (path, was)
+    });
+    if let Ok(mut memo) = TREE_MEMO.lock() {
+        *memo = Some((stats.collect(), digest.clone()));
+    }
+    Some(digest)
+}
+
 /// The passes a journaled run in the checkout at `root` has left pending so far,
 /// moved to the store while the tree the run started on still stands: each
 /// pending pass on its own, and the directory kept for the cases still running.
@@ -2271,9 +2323,7 @@ pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
         return Ok(0);
     };
     let started = crate::fsio::stream::bounded_text(state.join(RUN), RECORD_BOUND).ok();
-    let now = schema::resource_ids(tree)
-        .map(|ids| schema::tree_ids_digest(&ids))
-        .ok();
+    let now = stood_digest(tree);
     if !stood(started.as_deref(), now.as_deref()) {
         return Ok(0);
     }
