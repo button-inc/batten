@@ -103,6 +103,19 @@ pub const NTH: &str = "BATTEN_CONFORMANCE_N";
 pub fn nth(point: &str) {
     #[cfg(debug_assertions)]
     {
+        let stop = ARMED_NTH.lock().ok().and_then(|mut armed| {
+            let (named, target, seen) = armed.as_mut()?;
+            (named == point).then(|| {
+                *seen += 1;
+                *seen == *target
+            })
+        });
+        if let Some(stop) = stop {
+            if stop {
+                std::panic::panic_any(Stopped(point.to_owned()));
+            }
+            return;
+        }
         if std::env::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }
@@ -126,6 +139,33 @@ pub fn nth(point: &str) {
     {
         let _ = point;
     }
+}
+
+/// The counted point a library caller armed in this process ([`arm_nth`]):
+/// the point, the call to stop at, and the calls seen so far.
+#[cfg(debug_assertions)]
+static ARMED_NTH: std::sync::Mutex<Option<(String, u64, u64)>> = std::sync::Mutex::new(None);
+
+/// Arm [`nth`]`(point)` in this process to unwind with [`Stopped`] at its
+/// `target`th call (conformance X14, in process): the counted twin of [`arm`].
+/// A `target` no run reaches counts without stopping, and [`seen`] answers
+/// how many calls were made. `None` disarms.
+#[cfg(debug_assertions)]
+pub fn arm_nth(armed: Option<(&str, u64)>) {
+    if let Ok(mut held) = ARMED_NTH.lock() {
+        *held = armed.map(|(point, target)| (point.to_owned(), target, 0));
+    }
+}
+
+/// How many calls the point [`arm_nth`] armed has seen; 0 when none is armed.
+#[cfg(debug_assertions)]
+#[must_use]
+pub fn seen() -> u64 {
+    ARMED_NTH
+        .lock()
+        .ok()
+        .and_then(|held| held.as_ref().map(|(_, _, seen)| *seen))
+        .unwrap_or(0)
 }
 
 /// The point a library caller armed in this process ([`arm`]), if any.

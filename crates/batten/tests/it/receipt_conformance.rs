@@ -7488,81 +7488,30 @@ fn every_engine_stop_point_killed_recovers_in_the_same_container() {
     );
 }
 
-/// One lap of `dir` with the engine's stop seam set by `seam` (pairs added to
-/// STOP/REPORT/GO): `true` when a process reached the point and the whole run
-/// was killed there, `false` when the lap exited first (asserted green).
-fn held_run(dir: &Path, case: &str, label: &str, seam: &[(&str, &str)]) -> bool {
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (
-        root.join(format!("report-{label}")),
-        root.join(format!("go-{label}")),
-    );
-    common::fifo(&report);
-    common::fifo(&go);
-    let (unit_report, unit_go) = (root.join("unit-report"), root.join("unit-go"));
-    let (report_s, go_s) = (
-        report.to_str().expect("utf-8").to_owned(),
-        go.to_str().expect("utf-8").to_owned(),
-    );
-    let mut envs = vec![
-        (batten_facts::stop::REPORT, report_s.as_str()),
-        (batten_facts::stop::GO, go_s.as_str()),
-    ];
-    envs.extend_from_slice(seam);
-    let mut child = lap_held(
-        dir,
-        case,
-        ("no-such-unit", false),
-        (&unit_report, &unit_go),
-        None,
-        None,
-        &envs,
-    );
-    // A POINT NEVER REACHED must not hang the reader: once the lap exits, a
-    // writer opens and closes the fifo, and the empty read says so.
-    let closer = {
-        let report = report.clone();
-        std::thread::spawn(move || {
-            let status = child.wait().expect("reap the lap");
-            drop(std::fs::OpenOptions::new().write(true).open(&report));
-            status
-        })
-    };
-    let pid = std::fs::read_to_string(&report).expect("read the report fifo");
-    if pid.trim().is_empty() {
-        let status = closer.join().expect("the closer");
-        assert!(status.success(), "{label}: an unheld lap is green");
-        return false;
-    }
-    let held = watch(&pid);
-    kill_marked(case);
-    // THE CLOSER'S WRITE-OPEN NEEDS A READER: the pid is already read, so a
-    // second read is its partner, ending when the closer closes.
-    let _ = std::fs::read_to_string(&report);
-    let _ = closer.join().expect("the closer");
-    await_gone(&held);
-    true
+/// The store writes one uninterrupted lap of `dir` makes, counted by `N1`.
+fn writes_of(dir: &Path) -> u64 {
+    batten_facts::stop::arm_nth(Some(("N1", u64::MAX)));
+    in_process_lap(dir);
+    let writes = batten_facts::stop::seen();
+    batten_facts::stop::arm_nth(None);
+    writes
 }
 
-/// The store writes one uninterrupted lap of `dir` makes, counted by `N1`.
-fn writes_of(dir: &Path, case: &str, label: &str) -> u64 {
-    let count = dir
-        .parent()
-        .expect("the fixture's root")
-        .join(format!("count-{label}"));
-    let count_s = count.to_str().expect("utf-8").to_owned();
-    let reached = held_run(
-        dir,
-        case,
-        label,
-        &[
-            (batten_facts::stop::STOP, "N1"),
-            (batten_facts::stop::COUNT, &count_s),
-            (batten_facts::stop::NTH, "0"),
-        ],
-    );
-    assert!(!reached, "{label}: n=0 never holds");
-    std::fs::metadata(&count).map_or(0, |meta| meta.len())
+/// One lap over the fixture in process (CLOUD-2904, the testing trophy): each
+/// unit's step run as a library call, in turn, and the store this process
+/// opened released after, as a lap's exit releases it. `true` when every step
+/// ran to its end, `false` when an armed point stopped one.
+fn in_process_lap(dir: &Path) -> bool {
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for unit in &UNITS {
+            common::run_in(dir, &["step", "run", unit.step]);
+        }
+    }))
+    .is_ok();
+    if let Ok(path) = batten::record::units_path(dir) {
+        batten_facts::unit_store::forget_shared(&path);
+    }
+    ended
 }
 
 // X14: every run stopped after exactly `n` store writes, for each `n` above
@@ -7573,31 +7522,21 @@ fn case_x14(case: &Case) -> Outcome {
         return measured(&[]);
     }
     let (probe, _) = fixture(&own(case, "-probe"));
-    let tag = format!("x14-{}", std::process::id());
-    let work = writes_of(&probe, &tag, "cold");
-    let start = writes_of(&probe, &tag, "warm");
+    let work = writes_of(&probe);
+    let start = writes_of(&probe);
     let mut outcome = measured(&[("work", &work.to_string()), ("s", &start.to_string())]);
     if work <= start {
         outcome.broken.insert(String::from("scenario"));
         return outcome;
     }
-    // EVERY `n` AT ONCE (CLOUD-2904), as X6b runs its stop points: each `n`
-    // builds a fixture of its own and shares nothing with another, so running
-    // them side by side changes no count; they are judged below in order.
-    let tag = &tag;
-    let counted: Vec<(u64, u64, u64)> = std::thread::scope(|scope| {
-        (start + 1..=start + 4)
-            .map(|n| {
-                scope.spawn(move || {
-                    let bound = work.div_ceil(n - start) + 1;
-                    (n, bound, runs_until_done(case, tag, n, bound))
-                })
-            })
-            .collect::<Vec<_>>()
-            .into_iter()
-            .map(|run| run.join().expect("an n"))
-            .collect()
-    });
+    // EACH `n` IN TURN, IN PROCESS (CLOUD-2904): a run stops at its armed
+    // write in this process, so two `n` at once would stop each other.
+    let counted: Vec<(u64, u64, u64)> = (start + 1..=start + 4)
+        .map(|n| {
+            let bound = work.div_ceil(n - start) + 1;
+            (n, bound, runs_until_done(case, n, bound))
+        })
+        .collect();
     for (n, bound, runs) in counted {
         outcome
             .counters
@@ -7611,29 +7550,16 @@ fn case_x14(case: &Case) -> Outcome {
 
 /// X14's runs at `n`: each stopped after exactly `n` recorded operations,
 /// until one completes or the count passes its bound.
-fn runs_until_done(case: &Case, tag: &str, n: u64, bound: u64) -> u64 {
-    // A TAG OF ITS OWN: a stop kills every process its tag marks, and run
-    // side by side, a shared tag killed every other `n`'s lap too.
-    let tag = format!("{tag}-n{n}");
+fn runs_until_done(case: &Case, n: u64, bound: u64) -> u64 {
     let (dir, _) = fixture(&own(case, &format!("-n{n}")));
     let mut runs = 0;
     loop {
         runs += 1;
-        let count = dir.parent().expect("root").join(format!("count-{runs}"));
-        let count_s = count.to_str().expect("utf-8").to_owned();
-        // HELD AT THE NEXT WRITE, uncommitted: `n` writes are durable, the
-        // run stopped after exactly `n` (N1 holds before its commit).
-        let nth = (n + 1).to_string();
-        let stopped = held_run(
-            &dir,
-            &tag,
-            &format!("n{n}-{runs}"),
-            &[
-                (batten_facts::stop::STOP, "N1"),
-                (batten_facts::stop::COUNT, &count_s),
-                (batten_facts::stop::NTH, &nth),
-            ],
-        );
+        // STOPPED AT THE NEXT WRITE, uncommitted: `n` writes are durable and
+        // the run stops after exactly `n` (N1 stops before its commit).
+        batten_facts::stop::arm_nth(Some(("N1", n + 1)));
+        let stopped = !in_process_lap(&dir);
+        batten_facts::stop::arm_nth(None);
         if !stopped || runs > bound {
             return runs;
         }
