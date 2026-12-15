@@ -38,11 +38,6 @@ pub const RECORD_BOUND: usize = 64 * 1024;
 
 /// How a [`Stream`] reaches the file.
 enum Source {
-    /// A completion-based read on a runtime scoped to this stream.
-    Completion {
-        runtime: compio::runtime::Runtime,
-        file: compio::fs::File,
-    },
     /// The fallback where no runtime can be built.
     Blocking(std::fs::File),
 }
@@ -52,13 +47,11 @@ enum Source {
 pub struct Stream {
     source: Source,
     at: u64,
-    buffer: Vec<u8>,
 }
 
 impl std::fmt::Debug for Stream {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let how = match self.source {
-            Source::Completion { .. } => "completion",
             Source::Blocking(_) => "blocking",
         };
         out.debug_struct("Stream")
@@ -98,19 +91,13 @@ pub fn runtime() -> io::Result<compio::runtime::Runtime> {
 ///
 /// The file cannot be opened.
 pub fn open(path: impl AsRef<Path>) -> io::Result<Stream> {
-    let path = path.as_ref();
-    let source = match runtime() {
-        Ok(runtime) => {
-            let file = runtime.block_on(compio::fs::File::open(path))?;
-            Source::Completion { runtime, file }
-        }
-        Err(_) => Source::Blocking(std::fs::File::open(path)?),
-    };
-    Ok(Stream {
-        source,
-        at: 0,
-        buffer: Vec::with_capacity(CHUNK),
-    })
+    // A STREAM HOLDS NO RING OF ITS OWN (15 Dec): an io_uring per open, freed
+    // by the kernel later and charged to the lap's memory cgroup, was ~12 GB of
+    // kernel memory beside ~600 MB of processes, and the lap was OOM-killed four
+    // times in a row. A stream is one sequential read, which a ring cannot
+    // speed up; the batched reads (`read_many`) keep one runtime per batch.
+    let source = Source::Blocking(std::fs::File::open(path.as_ref())?);
+    Ok(Stream { source, at: 0 })
 }
 
 impl Read for Stream {
@@ -120,23 +107,6 @@ impl Read for Stream {
             return Ok(0);
         }
         let read = match &mut self.source {
-            Source::Completion { runtime, file } => {
-                use compio::buf::IntoInner as _;
-                use compio::io::AsyncReadAt as _;
-                let mut buffer = std::mem::take(&mut self.buffer);
-                buffer.clear();
-                buffer.reserve(want);
-                let at = self.at;
-                let compio::BufResult(read, back) = runtime.block_on(async {
-                    let limited = compio::buf::IoBuf::slice(buffer, ..want);
-                    let compio::BufResult(read, slice) = file.read_at(limited, at).await;
-                    compio::BufResult(read, slice.into_inner())
-                });
-                let count = read?;
-                out[..count].copy_from_slice(&back[..count]);
-                self.buffer = back;
-                count
-            }
             Source::Blocking(file) => {
                 use std::io::{Seek as _, SeekFrom};
                 file.seek(SeekFrom::Start(self.at))?;
