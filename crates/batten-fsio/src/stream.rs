@@ -138,6 +138,44 @@ pub fn holds(path: impl AsRef<Path>, expected: &[u8]) -> bool {
     }
 }
 
+/// Whether two files hold the same bytes, compared chunk by chunk and stopped
+/// at the first chunk that differs. Two unreadable files compare equal, as two
+/// failed whole reads did (`None == None`); one readable and one not differ.
+#[must_use]
+pub fn same_contents(left: impl AsRef<Path>, right: impl AsRef<Path>) -> bool {
+    /// Fill `buffer` from `stream` up to its length or the end: the count.
+    fn fill(stream: &mut Stream, buffer: &mut [u8]) -> Option<usize> {
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match stream.read(&mut buffer[filled..]) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(_) => return None,
+            }
+        }
+        Some(filled)
+    }
+    match (open(left), open(right)) {
+        (Ok(mut left), Ok(mut right)) => {
+            let (mut one, mut two) = (vec![0_u8; CHUNK], vec![0_u8; CHUNK]);
+            loop {
+                let (Some(a), Some(b)) = (fill(&mut left, &mut one), fill(&mut right, &mut two))
+                else {
+                    return false;
+                };
+                if a != b || one[..a] != two[..b] {
+                    return false;
+                }
+                if a == 0 {
+                    return true;
+                }
+            }
+        }
+        (Err(_), Err(_)) => true,
+        _ => false,
+    }
+}
+
 /// The text of a file whose whole value is the answer (a digest, a short
 /// record), streamed and BOUNDED: a file larger than `limit` bytes is an error,
 /// never read whole. The bound is the caller's statement of what the file can
@@ -249,6 +287,24 @@ mod tests {
         changed[CHUNK + 2] ^= 1;
         assert!(!holds(&path, &changed));
         assert!(!holds(path.with_file_name("absent"), b""));
+    }
+
+    /// Fails by: files differing past the first chunk read as the same, a
+    /// prefix read as the same, or two absent files read as different.
+    #[test]
+    fn same_contents_compares_every_chunk() {
+        let text: Vec<u8> = (0..(CHUNK + 9)).map(|n| (n % 13) as u8).collect();
+        let (one, two) = (scratch("same-a", &text), scratch("same-b", &text));
+        assert!(same_contents(&one, &two));
+        let mut changed = text.clone();
+        changed[CHUNK + 4] ^= 1;
+        let three = scratch("same-c", &changed);
+        assert!(!same_contents(&one, &three));
+        let four = scratch("same-d", &text[..CHUNK]);
+        assert!(!same_contents(&one, &four));
+        let absent = one.with_file_name("absent");
+        assert!(same_contents(&absent, absent.with_file_name("absent-too")));
+        assert!(!same_contents(&one, &absent));
     }
 
     /// Fails by: a bounded read that accepts a file past its bound, or cuts

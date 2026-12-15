@@ -5184,7 +5184,7 @@ fn step_lock_ending(
             .ok()
     };
     for _ in 0..LOCK_ROUNDS {
-        let holder = std::fs::read_to_string(&path)
+        let holder = crate::fsio::stream::bounded_text(&path, 64)
             .ok()
             .and_then(|body| body.trim().parse::<u32>().ok());
         let live = holder.filter(|pid| process_alive(*pid));
@@ -5297,11 +5297,13 @@ fn remove_dead_traces(git_dir: &Path, digest: &str) {
 /// signalled.
 fn process_alive(pid: u32) -> bool {
     if cfg!(target_os = "linux") {
-        return std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|body| {
-            body.rfind(')')
-                .and_then(|end| body[end + 1..].split_whitespace().next())
-                .is_some_and(|state| state != "Z")
-        });
+        return crate::fsio::stream::bounded_text(format!("/proc/{pid}/stat"), 4096).is_ok_and(
+            |body| {
+                body.rfind(')')
+                    .and_then(|end| body[end + 1..].split_whitespace().next())
+                    .is_some_and(|state| state != "Z")
+            },
+        );
     }
     #[cfg(unix)]
     {

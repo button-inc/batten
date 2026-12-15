@@ -1802,9 +1802,11 @@ pub fn link_worktree(common: &Path, top: &Path, name: &str) -> Result<std::path:
 /// A worktree with no readable `.git` file or admin directory, or a removal the
 /// filesystem refuses.
 pub fn unlink_worktree(worktree: &Path) -> Result<(std::path::PathBuf, Option<String>)> {
-    let pointer = crate::fsio::read_to_string(worktree.join(".git")).map_err(|err| {
-        anyhow::anyhow!("worktree: {} has no .git file: {err}", worktree.display())
-    })?;
+    let pointer =
+        crate::fsio::stream::bounded_text(worktree.join(".git"), crate::git::GIT_RECORD_BOUND)
+            .map_err(|err| {
+                anyhow::anyhow!("worktree: {} has no .git file: {err}", worktree.display())
+            })?;
     let admin = std::path::PathBuf::from(
         pointer
             .trim()
@@ -1812,16 +1814,18 @@ pub fn unlink_worktree(worktree: &Path) -> Result<(std::path::PathBuf, Option<St
             .ok_or_else(|| anyhow::anyhow!("worktree: .git is not a gitdir pointer"))?
             .trim(),
     );
-    let commondir = crate::fsio::read_to_string(admin.join("commondir"))
-        .map_err(|err| anyhow::anyhow!("worktree: no commondir: {err}"))?;
+    let commondir =
+        crate::fsio::stream::bounded_text(admin.join("commondir"), crate::git::GIT_RECORD_BOUND)
+            .map_err(|err| anyhow::anyhow!("worktree: no commondir: {err}"))?;
     let common = crate::git::canonical(&admin.join(commondir.trim()));
-    let branch = crate::fsio::read_to_string(admin.join("HEAD"))
-        .ok()
-        .and_then(|head| {
-            head.trim()
-                .strip_prefix("ref:")
-                .map(|named| named.trim().to_owned())
-        });
+    let branch =
+        crate::fsio::stream::bounded_text(admin.join("HEAD"), crate::git::GIT_RECORD_BOUND)
+            .ok()
+            .and_then(|head| {
+                head.trim()
+                    .strip_prefix("ref:")
+                    .map(|named| named.trim().to_owned())
+            });
     std::fs::remove_dir_all(worktree)
         .map_err(|err| anyhow::anyhow!("worktree: directory will not remove: {err}"))?;
     std::fs::remove_dir_all(&admin)
@@ -1922,8 +1926,9 @@ pub fn link_detached(common: &Path, dir: &Path, commit: &str, id: &str) -> Resul
 /// resolve, or a write that fails.
 pub fn move_detached(common: &Path, id: &str, commit: &str) -> Result<()> {
     let admin = common.join("worktrees").join(id);
-    let gitdir = crate::fsio::read_to_string(admin.join("gitdir"))
-        .map_err(|err| anyhow::anyhow!("worktree: {id} has no gitdir: {err}"))?;
+    let gitdir =
+        crate::fsio::stream::bounded_text(admin.join("gitdir"), crate::git::GIT_RECORD_BOUND)
+            .map_err(|err| anyhow::anyhow!("worktree: {id} has no gitdir: {err}"))?;
     let dir = Path::new(gitdir.trim())
         .parent()
         .ok_or_else(|| anyhow::anyhow!("worktree: {id}'s gitdir has no parent"))?
@@ -1989,8 +1994,9 @@ pub fn prune_worktrees(common: &Path, id: &str) -> Result<bool> {
     if !admin.is_dir() || admin.join("locked").exists() {
         return Ok(false);
     }
-    let alive = crate::fsio::read_to_string(admin.join("gitdir"))
-        .is_ok_and(|gitdir| Path::new(gitdir.trim()).exists());
+    let alive =
+        crate::fsio::stream::bounded_text(admin.join("gitdir"), crate::git::GIT_RECORD_BOUND)
+            .is_ok_and(|gitdir| Path::new(gitdir.trim()).exists());
     if alive {
         return Ok(false);
     }

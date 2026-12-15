@@ -2656,6 +2656,11 @@ const REACH: &str = "reach";
 const REACH_DIR: &str = "reach";
 /// The file a finished reach run writes, holding the tree digest it sealed.
 const SEALED: &str = "sealed";
+
+/// The most a reach digest record holds (`sealed`, `tree`, the merged mark):
+/// one digest or commit id and its newline. Read streamed and bounded by it
+/// (CLOUD-3134), never whole and unbounded.
+const DIGEST_RECORD_BOUND: usize = 4096;
 /// The largest part a reach archive is cut into.
 const PART_BYTES: usize = 48 << 20;
 
@@ -2900,7 +2905,8 @@ fn chunk_within(text: &str, limit: usize) -> Vec<(String, Vec<u8>)> {
 /// A record that will not archive.
 fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
     let dir = mutate.join(REACH_DIR);
-    let Ok(sealed) = std::fs::read_to_string(dir.join(SEALED)) else {
+    let Ok(sealed) = crate::fsio::stream::bounded_text(dir.join(SEALED), DIGEST_RECORD_BOUND)
+    else {
         return Ok(None);
     };
     let sealed = sealed.trim().to_owned();
@@ -2910,7 +2916,8 @@ fn sealed_archive(mutate: &Path) -> Result<Option<(String, Vec<u8>)>> {
     let archive = tarred(&dir, std::slice::from_ref(&dir))?;
     // MOVED WHILE READ: a sweep that re-sealed under this read made a mixed
     // archive. Left for the next step end, which reads it whole.
-    let after = std::fs::read_to_string(dir.join(SEALED)).unwrap_or_default();
+    let after = crate::fsio::stream::bounded_text(dir.join(SEALED), DIGEST_RECORD_BOUND)
+        .unwrap_or_default();
     Ok((after.trim() == sealed).then_some((sealed, archive)))
 }
 
@@ -3076,7 +3083,8 @@ pub fn publish_reach_in_flight(
     producer: &str,
     seconds: i64,
 ) -> Result<Moved> {
-    let tree = std::fs::read_to_string(reach.join("tree")).unwrap_or_default();
+    let tree = crate::fsio::stream::bounded_text(reach.join("tree"), DIGEST_RECORD_BOUND)
+        .unwrap_or_default();
     let tree = tree.trim();
     publish_with(
         remote,
@@ -3116,7 +3124,9 @@ pub fn mutate_additions(
     if !fresh.is_empty() {
         added.extend(chunk(&fresh));
     }
-    let sealed = std::fs::read_to_string(mutate.join(REACH_DIR).join(SEALED)).unwrap_or_default();
+    let sealed =
+        crate::fsio::stream::bounded_text(mutate.join(REACH_DIR).join(SEALED), DIGEST_RECORD_BOUND)
+            .unwrap_or_default();
     let sealed = sealed.trim();
     // A WHOLE ARCHIVE ONLY (CLOUD-2994): an in-flight partial of the same
     // digest never stands for the stage's whole record.
@@ -3361,7 +3371,7 @@ fn unpack_reach(set: &BTreeMap<String, Vec<u8>>, mutate: &Path) -> Result<usize>
     // unchanged store untarred all of it — 72,721 file operations, 58.1 s of
     // a 91.4 s `receipt pull` — and merged none (`reach 0`).
     let merged_mark = mutate.join(REACH_MERGED);
-    let held = std::fs::read_to_string(&merged_mark).ok();
+    let held = crate::fsio::stream::bounded_text(&merged_mark, DIGEST_RECORD_BOUND).ok();
     if already_merged(held.as_deref(), &newest.id) {
         return Ok(0);
     }

@@ -1227,7 +1227,7 @@ fn place_tree(
     after: &BTreeMap<String, String>,
 ) -> Result<()> {
     let marker = state.join(TREE_ID);
-    let recorded = crate::fsio::read_to_string(&marker).ok();
+    let recorded = crate::fsio::stream::bounded_text(&marker, 4096).ok();
     if tree.is_dir() && recorded.as_deref().map(str::trim_end) == Some(head) {
         return restore(tree, after);
     }
@@ -1293,7 +1293,7 @@ fn sync_tree(from: &Path, to: &Path) -> Result<()> {
     let (wanted, held) = (files(from)?, files(to)?);
     for relative in &wanted {
         let (source, target) = (from.join(relative), to.join(relative));
-        if std::fs::read(&source).ok() == std::fs::read(&target).ok() {
+        if crate::fsio::stream::same_contents(&source, &target) {
             continue;
         }
         if let Some(parent) = target.parent() {
@@ -1314,7 +1314,7 @@ fn sync_tree(from: &Path, to: &Path) -> Result<()> {
 fn restore(tree: &Path, after: &BTreeMap<String, String>) -> Result<()> {
     for (path, text) in after {
         let at = tree.join(path);
-        if crate::fsio::read_to_string(&at).ok().as_deref() != Some(text.as_str()) {
+        if !crate::fsio::stream::holds(&at, text.as_bytes()) {
             crate::durable::replace(&at, text)
                 .with_context(|| format!("test replay: restore {path}"))?;
         }
@@ -2106,12 +2106,15 @@ pub(crate) fn summary(line: &str) -> bool {
 /// PASSED 170 lines past a failing case's inner summary, read as named nowhere,
 /// and the whole replay could not look.
 pub(crate) fn attempts(output: &str) -> impl Iterator<Item = (&str, &str)> {
-    let lines: Vec<&str> = output.lines().collect();
-    let end = lines
-        .iter()
-        .rposition(|line| summary(line))
-        .unwrap_or(lines.len());
-    lines.into_iter().take(end).filter_map(attempt)
+    // TWO PASSES OVER THE BORROWED TEXT, NOTHING COLLECTED (CLOUD-3134): the
+    // last summary's line, then every attempt before it.
+    let end = output
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| summary(line))
+        .last()
+        .map_or(usize::MAX, |(at, _)| at);
+    output.lines().take(end).filter_map(attempt)
 }
 /// What `cargo` prints when rustc refused the crate: a base body HEAD's code
 /// cannot compile, as opposed to a build that never reached rustc.
@@ -2189,8 +2192,10 @@ fn said(outcome: Option<&(i32, String)>) -> String {
     let Some((code, output)) = outcome else {
         return String::from("it could not be spawned");
     };
-    let lines: Vec<&str> = output.lines().collect();
-    let tail = lines[lines.len().saturating_sub(8)..].join("\n");
+    // THE LAST EIGHT LINES, HELD ALONE (CLOUD-3134): never every line first.
+    let mut tail: Vec<&str> = output.lines().rev().take(8).collect();
+    tail.reverse();
+    let tail = tail.join("\n");
     format!("exit {code}\n{tail}")
 }
 
