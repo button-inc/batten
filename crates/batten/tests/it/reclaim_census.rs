@@ -138,11 +138,13 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
     };
     std::env::set_current_dir(dir).expect("enter the fixture");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let run = || batten::record::run(command, &batten::Overrides::default(), &mut out, &mut err);
-    let answered = match boot {
-        Some(boot) => batten::reclaim::with_boot_time(boot, run),
-        None => run(),
-    };
+    let answered = batten::record::run(
+        command,
+        &batten::Overrides::default(),
+        boot,
+        &mut out,
+        &mut err,
+    );
     common::Ran::of(answered, &out, &err)
 }
 

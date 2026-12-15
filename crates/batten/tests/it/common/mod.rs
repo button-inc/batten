@@ -6390,6 +6390,12 @@ pub(crate) fn run_in_with_stdin(dir: &Path, args: &[&str], stdin: &str) -> Ran {
     run_in_entry(dir, args, batten::Entry::in_process().with_stdin(stdin))
 }
 
+/// [`run_in`] with the container's boot time answering `boot`, as
+/// `BATTEN_BOOT_TIME` set to `boot` would.
+pub(crate) fn run_in_with_boot_time(dir: &Path, args: &[&str], boot: &str) -> Ran {
+    run_in_entry(dir, args, batten::Entry::in_process().with_boot_time(boot))
+}
+
 /// Every process below `pid`, read from `/proc`, deepest last.
 #[cfg(unix)]
 pub(crate) fn descendants(pid: i32) -> Vec<i32> {

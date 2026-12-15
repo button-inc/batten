@@ -86,28 +86,6 @@ pub fn parse_btime(stat: &str) -> Option<String> {
     })
 }
 
-thread_local! {
-    /// The boot time [`with_boot_time`] scoped to this thread, if any.
-    static BOOT: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Run `body` with [`boot_time`] answering `boot` on this thread, as
-/// `BATTEN_BOOT_TIME` set to `boot` would (CLOUD-3129): the crate forbids the
-/// `unsafe` `set_var` needs, so an in-process caller scopes the value instead.
-/// Thread-scoped, as `rest::with_fixture` is, and restored on the way out.
-#[doc(hidden)]
-pub fn with_boot_time<T>(boot: &str, body: impl FnOnce() -> T) -> T {
-    /// Puts the scope it replaced back when dropped.
-    struct Restore(Option<String>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            BOOT.with(|boot| boot.replace(self.0.take()));
-        }
-    }
-    let _restore = Restore(BOOT.with(|scoped| scoped.replace(Some(boot.to_owned()))));
-    body()
-}
-
 /// This container's boot time, as the decimal seconds the stores key on.
 ///
 /// `BATTEN_BOOT_TIME` first, and when it is SET it is the answer or the refusal:
@@ -121,9 +99,9 @@ pub fn with_boot_time<T>(boot: &str, body: impl FnOnce() -> T) -> T {
 /// # Errors
 ///
 /// [`BootUnreadable`] as above.
-pub fn boot_time() -> std::result::Result<String, BootUnreadable> {
-    if let Some(value) = BOOT.with(|boot| boot.borrow().clone()) {
-        return parse_override(&value).ok_or(BootUnreadable::Malformed);
+pub fn boot_time(scoped: Option<&str>) -> std::result::Result<String, BootUnreadable> {
+    if let Some(value) = scoped {
+        return parse_override(value).ok_or(BootUnreadable::Malformed);
     }
     if let Some(value) = std::env::var_os(BOOT_TIME_ENV) {
         let value = value.to_str().and_then(parse_override);
@@ -270,7 +248,7 @@ fn now() -> u64 {
 /// A [`UsageError`] when the kind is neither `h` nor `x`, or the reason is not
 /// one word — a reason with a space would fold back as a record with extra
 /// fields, and one with a newline as two records.
-pub fn run_note(kind: &str, reason: Option<&str>) -> Result<ExitCode> {
+pub fn run_note(boot: Option<&str>, kind: &str, reason: Option<&str>) -> Result<ExitCode> {
     if !matches!(kind, "h" | "x") {
         return Err(UsageError::raise(format!(
             "record census note: the kind is h or x, not {kind:?}"
@@ -282,7 +260,7 @@ pub fn run_note(kind: &str, reason: Option<&str>) -> Result<ExitCode> {
             "record census note: the reason is one word",
         )));
     }
-    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time()) else {
+    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time(boot)) else {
         return Ok(ExitCode::Success);
     };
     let epoch = now();
@@ -312,8 +290,8 @@ fn record_boot(git_dir: &Path, boot: &str) -> Option<()> {
 ///
 /// Never: could-not-look is exit 3 on stderr, and a store that cannot be
 /// written is exit 0 for [`run_note`]'s reason.
-pub fn run_record_boot(err: &mut dyn Write) -> Result<ExitCode> {
-    let Ok(boot) = boot_time() else {
+pub fn run_record_boot(boot: Option<&str>, err: &mut dyn Write) -> Result<ExitCode> {
+    let Ok(boot) = boot_time(boot) else {
         writeln!(
             err,
             "batten: record census: cannot read this container's boot time — not recording it"
@@ -339,8 +317,8 @@ enum Reading {
     CannotLook(String),
 }
 
-fn read_boundary() -> Reading {
-    let Ok(boot) = boot_time() else {
+fn read_boundary(boot: Option<&str>) -> Reading {
+    let Ok(boot) = boot_time(boot) else {
         return Reading::CannotLook(String::from(
             "cannot read this container's boot time — cannot say what the last replacement \
              interrupted",
@@ -399,11 +377,16 @@ fn in_flight(epoch: &str, prev: &str, boot: &str) -> String {
 /// # Errors
 ///
 /// When stdout or stderr cannot be written.
-pub fn run_report(once: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_report(
+    boot: Option<&str>,
+    once: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     if once {
-        return run_report_once(out);
+        return run_report_once(boot, out);
     }
-    match read_boundary() {
+    match read_boundary(boot) {
         Reading::Judged(Verdict::Active(epoch), prev, boot) => {
             writeln!(out, "{}", in_flight(&epoch, &prev, &boot))?;
             Ok(ExitCode::combine(1, 0))
@@ -438,11 +421,11 @@ fn marked_for(mark: &Path, boot: &str) -> bool {
     seen.trim_end() == boot
 }
 
-fn run_report_once(out: &mut dyn Write) -> Result<ExitCode> {
-    if let (Ok(boot), Some(git_dir)) = (boot_time(), git_dir()) {
+fn run_report_once(boot: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
+    if let (Ok(boot), Some(git_dir)) = (boot_time(boot), git_dir()) {
         let _ = record_boot(&git_dir, &boot);
     }
-    let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary() else {
+    let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary(boot) else {
         return Ok(ExitCode::Success);
     };
     let mark = git_dir().map(|git_dir| store(&git_dir, BEATS).join(MARK));
@@ -503,15 +486,16 @@ pub fn run_tally(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
 /// As the chosen arm.
 pub fn run(
     command: crate::cli::RecordCensusCommand,
+    boot: Option<&str>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match command {
         crate::cli::RecordCensusCommand::Note { kind, reason } => {
-            run_note(&kind, reason.as_deref())
+            run_note(boot, &kind, reason.as_deref())
         }
-        crate::cli::RecordCensusCommand::RecordBoot => run_record_boot(err),
-        crate::cli::RecordCensusCommand::Report { once } => run_report(once, out, err),
+        crate::cli::RecordCensusCommand::RecordBoot => run_record_boot(boot, err),
+        crate::cli::RecordCensusCommand::Report { once } => run_report(boot, once, out, err),
         crate::cli::RecordCensusCommand::Tally => run_tally(out, err),
     }
 }
@@ -636,7 +620,7 @@ mod tests {
     fn this_hosts_boot_time_is_digits() {
         // Off Linux there is no `/proc/stat`, and the honest answer is
         // could-not-look rather than a guess.
-        let boot = boot_time();
+        let boot = boot_time(None);
         if cfg!(target_os = "linux") {
             let boot = boot.expect("a linux host reads its boot time");
             assert!(
@@ -681,8 +665,8 @@ mod tests {
     /// rather than refused. Each refusal returns before anything is written.
     #[test]
     fn a_malformed_note_is_refused_before_it_is_written() {
-        assert!(run_note("q", None).is_err());
-        assert!(run_note("h", Some("two words")).is_err());
+        assert!(run_note(None, "q", None).is_err());
+        assert!(run_note(None, "h", Some("two words")).is_err());
     }
 
     #[test]

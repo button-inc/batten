@@ -15,14 +15,23 @@
 pub struct Input {
     /// The text a caller scoped, taken by the first read.
     scoped: Option<String>,
+    /// The boot time a caller scoped, as `BATTEN_BOOT_TIME` set to it would.
+    boot: Option<String>,
 }
 
 impl Input {
     /// The input a run reads: `scoped` where a caller handed one, else the
     /// process's own stdin.
     #[must_use]
-    pub const fn new(scoped: Option<String>) -> Self {
-        Self { scoped }
+    pub const fn new(scoped: Option<String>, boot: Option<String>) -> Self {
+        Self { scoped, boot }
+    }
+
+    /// The boot time a caller scoped (`Entry::with_boot_time`), if any: the
+    /// in-process caller's `BATTEN_BOOT_TIME` (CLOUD-3129), never a thread's.
+    #[must_use]
+    pub fn boot_time(&self) -> Option<&str> {
+        self.boot.as_deref()
     }
 
     /// Whether stdin is an interactive terminal. A scoped input is a pipe, never

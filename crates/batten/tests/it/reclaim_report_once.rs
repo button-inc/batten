@@ -49,14 +49,14 @@ const NOW: &str = "9000";
 const BEFORE: &str = "500";
 
 /// `batten record census <args>` in `repo` under `boot`, IN PROCESS
-/// (CLOUD-3129): the boot is scoped through `reclaim::with_boot_time` where the
+/// (CLOUD-3129): the boot rides on the entry (`Entry::with_boot_time`) where the
 /// spawned run set `BATTEN_BOOT_TIME`.
 fn census(repo: &Path, boot: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let command_line: Vec<&str> = ["record", "census"]
         .into_iter()
         .chain(args.iter().copied())
         .collect();
-    let ran = batten::reclaim::with_boot_time(boot, || common::run_in(repo, &command_line));
+    let ran = common::run_in_with_boot_time(repo, &command_line, boot);
     (Some(ran.code), ran.out, ran.err)
 }
 

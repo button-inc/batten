@@ -334,6 +334,9 @@ pub struct Entry {
     /// The stdin a library caller scoped ([`Entry::with_stdin`]); `None` reads
     /// the process's own.
     stdin: Option<String>,
+    /// The boot time a library caller scoped ([`Entry::with_boot_time`]); `None`
+    /// reads `BATTEN_BOOT_TIME`, then `/proc/stat`.
+    boot_time: Option<String>,
 }
 
 impl Entry {
@@ -354,6 +357,7 @@ impl Entry {
             opens: None,
             followed: cli::Followed::decided(),
             stdin: None,
+            boot_time: None,
         }
     }
 
@@ -363,6 +367,14 @@ impl Entry {
     #[doc(hidden)]
     pub fn with_stdin(mut self, text: &str) -> Self {
         self.stdin = Some(text.to_owned());
+        self
+    }
+
+    /// This entry with `boot` as the container's boot time, as `BATTEN_BOOT_TIME`
+    /// set to `boot` would (CLOUD-3129), passed as a value (CLOUD-3135).
+    #[doc(hidden)]
+    pub fn with_boot_time(mut self, boot: &str) -> Self {
+        self.boot_time = Some(boot.to_owned());
         self
     }
 
@@ -573,12 +585,14 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
             opens,
             followed: cli::Followed::decided(),
             stdin: None,
+            boot_time: None,
         }),
         Followed::Nothing => Entered::Parse(Entry {
             pinned: None,
             opens,
             followed: cli::Followed::decided(),
             stdin: None,
+            boot_time: None,
         }),
     })
 }
@@ -660,8 +674,9 @@ pub fn run(
         opens: _opens,
         followed: _,
         stdin,
+        boot_time,
     } = entry;
-    let mut input = input::Input::new(stdin);
+    let mut input = input::Input::new(stdin, boot_time);
     match command {
         // Unreachable in practice: `arg_required_else_help` has clap offer the
         // subcommand listing (a usage error, exit 1) before parse returns. Kept
@@ -921,7 +936,9 @@ pub fn run(
                     rules,
                 },
         }) => run_record_decide(&family, &inputs, &rules, mode, &overrides, out, err),
-        Some(Command::Record { command }) => record::run(command, &overrides, out, err),
+        Some(Command::Record { command }) => {
+            record::run(command, &overrides, input.boot_time(), out, err)
+        }
         Some(Command::Ci { command }) => run_ci(&command, &overrides, out, err),
         // `install` is the engine's own contract check; the leaves CLOUD-843
         // retired onto (`sums`, `backfill`) are `release.rs`'s.
@@ -31741,7 +31758,10 @@ fn watchdog_stop(
     }
     // Newest first, so the predicate's first match per task is its latest crash.
     unspoken.sort_by_key(|entry| std::cmp::Reverse(entry.started()));
-    let Some(boot) = reclaim::boot_time().ok().and_then(|boot| boot.parse().ok()) else {
+    let Some(boot) = reclaim::boot_time(None)
+        .ok()
+        .and_then(|boot| boot.parse().ok())
+    else {
         return (None, None);
     };
     let mut live: Vec<String> = running.into_iter().map(|entry| entry.task).collect();

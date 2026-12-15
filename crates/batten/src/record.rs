@@ -837,6 +837,7 @@ fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) ->
 pub fn run(
     command: crate::cli::RecordCommand,
     overrides: &Overrides,
+    boot: Option<&str>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -906,7 +907,9 @@ pub fn run(
             out,
             err,
         ),
-        crate::cli::RecordCommand::Census { command } => crate::reclaim::run(command, out, err),
+        crate::cli::RecordCommand::Census { command } => {
+            crate::reclaim::run(command, boot, out, err)
+        }
         crate::cli::RecordCommand::Release { tag, manifest } => {
             crate::release::run_record(tag.as_deref(), &manifest, err)
         }
