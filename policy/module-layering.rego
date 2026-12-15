@@ -235,6 +235,10 @@ declared_modules := {
 	# read can be batched, streamed or queued in one place. It reaches nothing in
 	# this crate, only `std` and `compio`, so it is a LEAF.
 	"fsio",
+	# `stream` is `fsio`'s own module (CLOUD-3134): the bounded, blocking
+	# reads and the one shared compio runtime. It reaches nothing in the
+	# workspace, only `std` and `compio`, so it is a LEAF as its crate is.
+	"stream",
 	# `mutation_markers` arrived with CLOUD-2253: the Rust tier's build-time
 	# refusal of hand-written mutation markers and a second cargo-mutants argv.
 	# `build.rs` includes it by `#[path]`, so it is compiled outside this crate
