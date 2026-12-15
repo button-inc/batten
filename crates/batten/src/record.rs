@@ -394,8 +394,8 @@ pub(crate) const RECEIPTS: &str = "batten-tools-asked";
 // re-runs a validator whose inputs did not move, and an unkeyed argv replays an
 // answer to a question nobody is asking.
 fn already_clean(record: &Path, receipt: &Path, asked: &str) -> bool {
-    let answered_zero = crate::fsio::read_to_string(record).is_ok_and(|body| body == "exit 0\n");
-    let same_argv = crate::fsio::read_to_string(receipt).is_ok_and(|held| held == asked);
+    let answered_zero = crate::fsio::stream::holds(record, b"exit 0\n");
+    let same_argv = crate::fsio::stream::holds(receipt, asked.as_bytes());
     answered_zero && same_argv
 }
 
@@ -1130,7 +1130,10 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
     // what `.git` and `commondir` state directly. A root they cannot place (a
     // subdirectory, a bare repository) falls back to the discovery below.
     if let Some(git_dir) = git_dir_at(root) {
-        let common = match crate::fsio::read_to_string(git_dir.join("commondir")) {
+        let common = match crate::fsio::stream::bounded_text(
+            git_dir.join("commondir"),
+            crate::git::GIT_RECORD_BOUND,
+        ) {
             Ok(text) => git_dir.join(text.trim_end()),
             Err(_) => git_dir,
         };
@@ -1288,7 +1291,7 @@ fn git_dir_at(root: &Path) -> Option<PathBuf> {
     if dot.is_dir() {
         return Some(dot);
     }
-    let text = crate::fsio::read_to_string(&dot).ok()?;
+    let text = crate::fsio::stream::bounded_text(&dot, crate::git::GIT_RECORD_BOUND).ok()?;
     let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
     Some(if named.is_absolute() {
         named
@@ -1302,7 +1305,10 @@ fn git_dir_at(root: &Path) -> Option<PathBuf> {
 /// `Err` where the file does not settle it, for the repository read.
 fn head_branch(root: &Path) -> std::result::Result<Option<String>, ()> {
     let head = git_dir_at(root)
-        .and_then(|git_dir| crate::fsio::read_to_string(git_dir.join("HEAD")).ok())
+        .and_then(|git_dir| {
+            crate::fsio::stream::bounded_text(git_dir.join("HEAD"), crate::git::GIT_RECORD_BOUND)
+                .ok()
+        })
         .ok_or(())?;
     let head = head.trim_end();
     if let Some(name) = head.strip_prefix("ref: refs/heads/") {
@@ -2431,7 +2437,7 @@ pub(crate) fn clear_kind<'a>(
         // A FAMILY READ OFF THE RAW CONFIG is held to the grammar validation
         // holds it to, so it can never name a path outside the store.
         let path = named_path(verb, &safe_component("record family", family)?)?;
-        if crate::fsio::read_to_string(&path).is_ok_and(|body| body.starts_with(&line)) {
+        if crate::fsio::stream::begins_with(&path, line.as_bytes()) {
             remove_stale(&path)?;
         }
     }

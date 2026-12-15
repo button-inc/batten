@@ -138,6 +138,24 @@ pub fn holds(path: impl AsRef<Path>, expected: &[u8]) -> bool {
     }
 }
 
+/// Whether the file at `path` begins with `prefix`, reading no more than the
+/// prefix's own length. An unreadable file begins with nothing.
+#[must_use]
+pub fn begins_with(path: impl AsRef<Path>, prefix: &[u8]) -> bool {
+    let Ok(mut stream) = open(path) else {
+        return false;
+    };
+    let mut held = vec![0_u8; prefix.len()];
+    let mut filled = 0;
+    while filled < held.len() {
+        match stream.read(&mut held[filled..]) {
+            Ok(0) | Err(_) => return false,
+            Ok(count) => filled += count,
+        }
+    }
+    held == prefix
+}
+
 /// Whether two files hold the same bytes, compared chunk by chunk and stopped
 /// at the first chunk that differs. Two unreadable files compare equal, as two
 /// failed whole reads did (`None == None`); one readable and one not differ.
@@ -214,7 +232,41 @@ pub fn bounded_text(path: impl AsRef<Path>, limit: usize) -> io::Result<String> 
 pub fn fold_lines<T>(
     path: impl AsRef<Path>,
     init: T,
+    step: impl FnMut(T, &str) -> ControlFlow<T, T>,
+) -> io::Result<T> {
+    fold(path, init, step, Lines::All)
+}
+
+/// [`fold_lines`] over only the lines a newline TERMINATES, each with only its
+/// `\n` removed: an unterminated last line is a torn write, never a record, and
+/// is not handed to `step` (a journal's reader, which `lines()` cannot be,
+/// since it yields a torn tail like a whole one).
+///
+/// # Errors
+///
+/// As [`fold_lines`].
+pub fn fold_terminated_lines<T>(
+    path: impl AsRef<Path>,
+    init: T,
+    step: impl FnMut(T, &str) -> ControlFlow<T, T>,
+) -> io::Result<T> {
+    fold(path, init, step, Lines::Terminated)
+}
+
+/// Which lines a fold hands on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lines {
+    /// Every line, `\n` and a `\r` before it removed.
+    All,
+    /// Terminated lines only, only `\n` removed.
+    Terminated,
+}
+
+fn fold<T>(
+    path: impl AsRef<Path>,
+    init: T,
     mut step: impl FnMut(T, &str) -> ControlFlow<T, T>,
+    lines: Lines,
 ) -> io::Result<T> {
     use std::io::BufRead as _;
     let mut reader = io::BufReader::with_capacity(CHUNK, open(path)?);
@@ -225,8 +277,15 @@ pub fn fold_lines<T>(
         if reader.read_line(&mut line)? == 0 {
             return Ok(acc);
         }
+        let terminated = line.ends_with('\n');
+        if lines == Lines::Terminated && !terminated {
+            return Ok(acc);
+        }
         let trimmed = line.strip_suffix('\n').unwrap_or(&line);
-        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        let trimmed = match lines {
+            Lines::All => trimmed.strip_suffix('\r').unwrap_or(trimmed),
+            Lines::Terminated => trimmed,
+        };
         match step(acc, trimmed) {
             ControlFlow::Continue(next) => acc = next,
             ControlFlow::Break(done) => return Ok(done),
@@ -287,6 +346,30 @@ mod tests {
         changed[CHUNK + 2] ^= 1;
         assert!(!holds(&path, &changed));
         assert!(!holds(path.with_file_name("absent"), b""));
+    }
+
+    /// Fails by: a torn last line handed on as a record, or a terminated
+    /// line's `\r` stripped where `split('\n')` kept it.
+    #[test]
+    fn a_terminated_fold_drops_a_torn_tail() {
+        let path = scratch("torn", b"one\r\ntwo\nthr");
+        let held = fold_terminated_lines(&path, Vec::new(), |mut seen, line| {
+            seen.push(line.to_owned());
+            ControlFlow::Continue(seen)
+        })
+        .expect("fold");
+        assert_eq!(held, ["one\r", "two"]);
+    }
+
+    /// Fails by: a prefix check that passes a shorter file or a differing
+    /// prefix.
+    #[test]
+    fn begins_with_is_exact_on_the_prefix() {
+        let path = scratch("prefix", b"exit 0\nmore");
+        assert!(begins_with(&path, b"exit 0\n"));
+        assert!(!begins_with(&path, b"exit 1\n"));
+        assert!(!begins_with(&path, b"exit 0\nmore and more"));
+        assert!(begins_with(&path, b""));
     }
 
     /// Fails by: files differing past the first chunk read as the same, a

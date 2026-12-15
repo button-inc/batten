@@ -201,8 +201,9 @@ fn format_path(store_dir: &Path) -> PathBuf {
 /// Returns an error when the journal directory cannot be created or written.
 pub fn open(store_dir: &Path) -> Result<Access> {
     let path = format_path(store_dir);
-    let format = match crate::fsio::read_to_string(&path) {
-        Ok(text) => serde_json::from_str::<Format>(&text)
+    // PARSED AS IT ARRIVES (CLOUD-3134), never read whole first.
+    let format = match crate::fsio::stream::open(&path) {
+        Ok(stream) => serde_json::from_reader::<_, Format>(std::io::BufReader::new(stream))
             .with_context(|| format!("read the store format {}", path.display()))?,
         Err(_) if legacy_records_exist(store_dir) => Format {
             schema: JOURNAL_SCHEMA,
@@ -546,20 +547,18 @@ pub fn fold_lines(store_dir: &Path) -> Fold {
 
     let mut all = Vec::new();
     for path in paths {
-        let Ok(text) = crate::fsio::read_to_string(&path) else {
+        // Only terminated lines: a torn final record is a crash mid-append, never
+        // a record, and `lines()` yields it like a whole one. Folded as they
+        // arrive (CLOUD-3134), never read whole.
+        let folded = crate::fsio::stream::fold_terminated_lines(&path, (), |(), line| {
+            if !line.is_empty() {
+                all.push(line.to_owned());
+            }
+            std::ops::ControlFlow::Continue(())
+        });
+        if folded.is_err() {
             return Fold::Unreadable(path);
-        };
-        // Only terminated lines. `split('\n')` then dropping the tail is what
-        // distinguishes a whole final record from a torn one; `lines()` cannot,
-        // because it yields an unterminated tail identically to a terminated one.
-        let mut parts: Vec<&str> = text.split('\n').collect();
-        let _torn_or_empty = parts.pop();
-        all.extend(
-            parts
-                .iter()
-                .filter(|line| !line.is_empty())
-                .map(|line| (*line).to_owned()),
-        );
+        }
     }
     if all.is_empty() {
         Fold::Nothing
@@ -611,15 +610,17 @@ fn read_shards(store_dir: &Path) -> Result<Vec<Entry>> {
 
     let mut all = Vec::new();
     for path in paths {
-        let text = crate::fsio::read_to_string(&path)
-            .with_context(|| format!("read the shard {}", path.display()))?;
         // A torn trailing line is dropped rather than failing the merge: the
         // writer will re-append it, and refusing to merge every other shard over
-        // one partial write would make a crash contagious.
-        all.extend(
-            text.lines()
-                .filter_map(|line| serde_json::from_str::<Entry>(line).ok()),
-        );
+        // one partial write would make a crash contagious. Folded as it arrives
+        // (CLOUD-3134).
+        crate::fsio::stream::fold_lines(&path, (), |(), line| {
+            if let Ok(entry) = serde_json::from_str::<Entry>(line) {
+                all.push(entry);
+            }
+            std::ops::ControlFlow::Continue(())
+        })
+        .with_context(|| format!("read the shard {}", path.display()))?;
     }
     // CHRONOLOGICAL, NOT ALPHABETICAL, and the sort is what makes the position
     // `emission::assess` reads mean what it reads it as (CLOUD-1252). Path order
@@ -873,14 +874,20 @@ fn pending_path(store_dir: &Path) -> PathBuf {
 
 /// The entries still waiting for their record; absent or unreadable is none.
 fn read_pending(store_dir: &Path) -> Vec<Entry> {
-    crate::fsio::read_to_string(pending_path(store_dir)).map_or_else(
-        |_| Vec::new(),
-        |text| {
-            text.lines()
-                .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
-                .collect()
-        },
-    )
+    entries_of(&pending_path(store_dir))
+}
+
+/// Every entry a JSON-lines file holds, folded as it arrives (CLOUD-3134); a
+/// line that does not parse, a torn tail included, is no entry, and an
+/// unreadable file holds none.
+fn entries_of(path: &Path) -> Vec<Entry> {
+    crate::fsio::stream::fold_lines(path, Vec::new(), |mut held, line| {
+        if let Ok(entry) = serde_json::from_str::<Entry>(line) {
+            held.push(entry);
+        }
+        std::ops::ControlFlow::Continue(held)
+    })
+    .unwrap_or_default()
 }
 
 /// Publish the pending entries, removing the file when there are none.
@@ -982,12 +989,7 @@ impl Drain {
 /// first-drain case), and an unparseable line is skipped the same way a torn
 /// shard line is. There is no failure a caller could act on differently.
 fn read_merged(store_dir: &Path) -> Vec<Entry> {
-    let Ok(text) = crate::fsio::read_to_string(merged_path(store_dir)) else {
-        return Vec::new();
-    };
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
-        .collect()
+    entries_of(&merged_path(store_dir))
 }
 
 /// The whole merged log, for a reader that holds no cursor and wants none.

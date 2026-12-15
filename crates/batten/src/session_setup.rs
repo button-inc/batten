@@ -63,6 +63,12 @@ const PARENT_PHASE: &str = "parent";
 /// dispatch until a task records it is done.
 const SESSION: &str = "session";
 
+/// The most one of the setup directory's records holds (the session id, a
+/// tab-separated field record): an id or a short line whose whole value is the
+/// answer. Read streamed and bounded by it (CLOUD-3134), never whole and
+/// unbounded.
+const SETUP_RECORD_BOUND: usize = 16 * 1024;
+
 /// `<session>\t<pid>`: the session a task began for, and its pid.
 const BEGAN: &str = "began";
 
@@ -334,7 +340,8 @@ impl State {
 
 /// One tab-separated record file under the setup directory, split.
 fn fields(git_dir: &Path, name: &str) -> Option<Vec<String>> {
-    let body = crate::fsio::read_to_string(dir(git_dir).join(name)).ok()?;
+    let body =
+        crate::fsio::stream::bounded_text(dir(git_dir).join(name), SETUP_RECORD_BOUND).ok()?;
     Some(
         body.trim_end_matches('\n')
             .split('\t')
@@ -347,7 +354,8 @@ fn fields(git_dir: &Path, name: &str) -> Option<Vec<String>> {
 /// dispatched it), then this session's finished or begun task, else none.
 #[must_use]
 pub fn state(git_dir: &Path) -> State {
-    let session = crate::fsio::read_to_string(dir(git_dir).join(SESSION)).unwrap_or_default();
+    let session = crate::fsio::stream::bounded_text(dir(git_dir).join(SESSION), SETUP_RECORD_BOUND)
+        .unwrap_or_default();
     let (running, _) = task::partition(git_dir);
     if let Some(live) = running
         .into_iter()
@@ -376,7 +384,8 @@ pub fn state(git_dir: &Path) -> State {
 /// came after it: the one reading the install gate's hold keys on.
 #[must_use]
 pub fn installed(git_dir: &Path) -> bool {
-    let session = crate::fsio::read_to_string(dir(git_dir).join(SESSION)).unwrap_or_default();
+    let session = crate::fsio::stream::bounded_text(dir(git_dir).join(SESSION), SETUP_RECORD_BOUND)
+        .unwrap_or_default();
     matches!(
         fields(git_dir, INSTALLED).as_deref(),
         Some([ran_for, outcome]) if *ran_for == session && outcome == task::OK
@@ -426,8 +435,8 @@ fn read_parent(git_dir: &Path, steps: &mut dyn Steps) {
 
 /// The `session_id` of the `SessionStart` payload the hook spooled.
 fn spooled_session(git_dir: &Path) -> Option<String> {
-    let raw = crate::fsio::read_to_string(payload_path(git_dir)).ok()?;
-    let payload: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let raw = crate::fsio::stream::open(payload_path(git_dir)).ok()?;
+    let payload: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(raw)).ok()?;
     payload
         .get("session_id")
         .and_then(serde_json::Value::as_str)
@@ -456,8 +465,8 @@ pub fn record_parent(git_dir: &Path, session: &str, payload: &serde_json::Value)
 /// can never yield a `parent` verdict.
 #[must_use]
 pub fn parent_record(git_dir: &Path, session: &str) -> Option<serde_json::Value> {
-    let raw = crate::fsio::read_to_string(dir(git_dir).join(PARENT)).ok()?;
-    let record: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let raw = crate::fsio::stream::open(dir(git_dir).join(PARENT)).ok()?;
+    let record: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(raw)).ok()?;
     (record.get("session").and_then(serde_json::Value::as_str) == Some(session)).then_some(record)
 }
 
@@ -502,7 +511,8 @@ pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dy
     let _ = std::fs::remove_file(dir(git_dir).join(SURFACED));
     task::register(git_dir, TASK, &pid, "start", crate::clock::now_unix());
     // THE SESSION THIS TASK RUNS FOR: the one `SessionStart` last prepared.
-    let session = crate::fsio::read_to_string(dir(git_dir).join(SESSION)).unwrap_or_default();
+    let session = crate::fsio::stream::bounded_text(dir(git_dir).join(SESSION), SETUP_RECORD_BOUND)
+        .unwrap_or_default();
     let _ = std::fs::remove_file(dir(git_dir).join(DONE));
     let _ = std::fs::remove_file(dir(git_dir).join(INSTALLED));
     let _ = crate::durable::replace(dir(git_dir).join(BEGAN), format!("{session}\t{pid}"));

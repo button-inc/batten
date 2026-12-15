@@ -173,7 +173,7 @@ use anyhow::{Result, bail};
 /// The most one of git's own one-line files holds: `HEAD`, a loose ref, `commondir`,
 /// `gitdir`, a `.git` file. Each names one ref, id or path; read streamed and
 /// bounded by it (CLOUD-3134), never whole and unbounded.
-pub(crate) const GIT_RECORD_BOUND: usize = 4096;
+pub const GIT_RECORD_BOUND: usize = 4096;
 use serde::Serialize;
 
 use crate::error::UsageError;
