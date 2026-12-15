@@ -4541,6 +4541,22 @@ fn seeded_base(
         &[(batten::mutate::resume::SEED_ENV, "1")],
     );
     assert!(green.status.success(), "{}", stderr(&green));
+    reach_seeded(one, id, (host, state));
+}
+
+/// The reach seed alone: each unit's reach published, so a lap's cases are
+/// keyed, and no base receipt.
+///
+/// FOR A CASE THAT CHANGES EVERY UNIT (N2, CLOUD-2904): no base receipt can
+/// answer one of its cases, so the green lap [`seeded_base`] runs first built
+/// and ran the crate for nothing, 4.8 s of N2's 11 (measured 15 Dec). A case
+/// whose base must answer (N3, N4, F6) keeps it: without it N4 ran all 30.
+#[cfg(target_os = "linux")]
+fn reach_seeded(
+    one: &std::path::Path,
+    id: &str,
+    (host, state): (&crate::common::state_host::Host, &std::path::Path),
+) {
     let seeded = crate::receipt_conformance_traced::seed_reach(one, id, (host, state));
     assert!(
         seeded.status.success(),
@@ -11228,7 +11244,7 @@ fn case_n1(case: &Case) -> Outcome {
 fn case_n2(case: &Case) -> Outcome {
     use std::os::unix::process::CommandExt as _;
     let (dir, ledger, host, state, _) = promise_fixture(case);
-    seeded_base(&dir, &case.id, (&host, &state));
+    reach_seeded(&dir, &case.id, (&host, &state));
     for unit in 0..PROMISE_UNITS {
         common::write(
             &dir,
@@ -11275,7 +11291,9 @@ fn case_n2(case: &Case) -> Outcome {
     outcome
         .counters
         .insert(String::from("killed_pending"), pending.to_string());
-    if outcome.counters.get("ran") != Some(&owed.to_string()) {
+    // A KILLED LAP THAT PASSED NOTHING PROVES NOTHING: every case is then
+    // owed, and a rerun that held no pass would still run exactly `owed`.
+    if passed == 0 || outcome.counters.get("ran") != Some(&owed.to_string()) {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
