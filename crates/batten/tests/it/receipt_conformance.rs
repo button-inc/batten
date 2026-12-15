@@ -8251,23 +8251,21 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
 fn record_after_a_stop(case: &Case) -> Outcome {
     let mut outcome = measured(&[]);
     let mut per_step: Option<String> = None;
-    // EVERY STOP POINT AT ONCE (CLOUD-2904): each builds a fixture of its own
-    // and shares nothing with another, so running them side by side changes no
-    // counter; they are judged below in K2, K3, K6 order, as they ran.
+    // THE LOCAL POINTS IN TURN, THE PUBLISHED ONES BESIDE THEM (CLOUD-2904): a
+    // local point is armed in this process ([`batten_facts::stop::arm`]), so two
+    // at once would each stop the other's step; reached in process, each is
+    // cheap. K4 and K5 hold their own laps and arm nothing.
     let (local, published) = std::thread::scope(|scope| {
-        let local: Vec<_> = ["K2", "K3", "K6"]
-            .into_iter()
-            .map(|point| (point, scope.spawn(move || stopped_at(case, point))))
-            .collect();
         let published: Vec<_> = ["K4", "K5"]
             .into_iter()
             .map(|point| scope.spawn(move || record_published_after_a_stopped_push(case, point)))
             .collect();
+        let local: Vec<_> = ["K2", "K3", "K6"]
+            .into_iter()
+            .map(|point| (point, stopped_at(case, point)))
+            .collect();
         (
-            local
-                .into_iter()
-                .map(|(point, run)| (point, run.join().expect("a stop point")))
-                .collect::<Vec<_>>(),
+            local,
             published
                 .into_iter()
                 .map(|run| run.join().expect("a stop point"))
@@ -8336,38 +8334,27 @@ fn record_after_a_stop(_: &Case) -> Outcome {
 /// and how many start records the killed lap left open.
 #[cfg(unix)]
 fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
-    use batten_facts::stop::{GO, REPORT, STOP};
     {
         let (dir, ledger) = fixture(&own(case, &format!("-{}", point.to_lowercase())));
-        let root = dir.parent().expect("the fixture's root").to_path_buf();
-        let (report, go) = (root.join("report"), root.join("go"));
-        common::fifo(&report);
-        common::fifo(&go);
         let mark = format!("x6b-{}-{}", point.to_lowercase(), std::process::id());
-        let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
-        let engine = [
-            (STOP, point),
-            (REPORT, report_path.as_ref()),
-            (GO, go_path.as_ref()),
-        ];
-        let (unit, envs): (&str, &[(&str, &str)]) = if point == "K6" {
-            (UNITS[0].step, &[])
-        } else {
-            ("", &engine)
-        };
-        let mut child = lap_held(&dir, &mark, (unit, false), (&report, &go), None, None, envs);
-        let pid = std::fs::read_to_string(&report).expect("the stop reports");
-        let pidfd = watch(&pid);
-        // THE WHOLE TREE, NEVER THE LAP AND ITS UNIT ALONE (CLOUD-2904): the
-        // step process between them outlived the kill and closed its record,
-        // so the next run wrote one record of two (`records=0` for the step).
-        let _ = common::kill_tree(i32::try_from(child.id()).expect("a pid"));
-        child.wait().expect("reap the lap");
-        let _ = rustix::process::kill_process(
-            rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-            rustix::process::Signal::KILL,
+        // THE POINT IS REACHED IN PROCESS (CLOUD-2904, the testing trophy): the
+        // first step runs as a library call with its point armed, and unwinds
+        // there, leaving what a kill there leaves; no lap is held or killed. K6
+        // stops with its start record written and its unit not yet run.
+        batten_facts::stop::arm(Some(point));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            common::run_in(&dir, &["step", "run", UNITS[0].step])
+        }));
+        batten_facts::stop::arm(None);
+        assert!(
+            stopped.is_err(),
+            "{point}: the step reached its armed point"
         );
-        await_gone(&pidfd);
+        // THE STORE THE STOPPED STEP OPENED IS RELEASED, so this case and the next
+        // run each open it as a fresh process would.
+        if let Ok(path) = batten::record::units_path(&dir) {
+            batten_facts::unit_store::forget_shared(&path);
+        }
         // THE START RECORDS THE KILLED LAP LEFT OPEN, counted in its own store:
         // the next run closes each once, and `records` must be exactly that.
         let head = common::git_in(&dir, &["rev-parse", "HEAD"]);

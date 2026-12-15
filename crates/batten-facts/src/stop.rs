@@ -35,6 +35,10 @@ pub const POINTS: &[(&str, &str)] = &[
         "a step's start record, its base found and the record not yet written",
     ),
     (
+        "K6",
+        "a step's run, its start record written owed and its unit not yet run",
+    ),
+    (
         "K3",
         "a unit store `put`, its row written and its transaction not yet committed",
     ),
@@ -124,15 +128,39 @@ pub fn nth(point: &str) {
     }
 }
 
+/// The point a library caller armed in this process ([`arm`]), if any.
+#[cfg(debug_assertions)]
+static ARMED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What [`at`] unwinds with at the point a library caller [`arm`]ed: the
+/// in-process stop, caught where the caller ran the engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stopped(pub String);
+
+/// Arm `point` in this process: the next [`at`] there unwinds with
+/// [`Stopped`], leaving exactly what a kill there would (CLOUD-2904, the
+/// testing trophy). A case reaches its point by a library call and catches
+/// the unwind, where a spawned lap was killed by signal. The process's, never
+/// a thread's (CLOUD-3135); nextest runs one case to a process. `None`
+/// disarms.
+#[cfg(debug_assertions)]
+pub fn arm(point: Option<&str>) {
+    if let Ok(mut armed) = ARMED.lock() {
+        *armed = point.map(str::to_owned);
+    }
+}
+
 /// Hold here when [`STOP`] names `point` in a debug build; return at once
-/// otherwise.
+/// otherwise. Where a library caller [`arm`]ed `point`, unwind with
+/// [`Stopped`] instead.
 ///
 /// A fifo that does not open releases the hold rather than hanging a process
 /// no case is watching: the seam is an instrument, never a gate.
 ///
 /// # Panics
 ///
-/// In a debug build, on a `point` missing from [`POINTS`].
+/// In a debug build, on a `point` missing from [`POINTS`], or with
+/// [`Stopped`] at the point [`arm`] named.
 #[inline]
 pub fn at(point: &str) {
     #[cfg(debug_assertions)]
@@ -141,6 +169,13 @@ pub fn at(point: &str) {
             POINTS.iter().any(|(id, _)| *id == point),
             "stop point {point} is not in batten_facts::stop::POINTS"
         );
+        let armed = ARMED
+            .lock()
+            .is_ok_and(|armed| armed.as_deref() == Some(point));
+        if armed {
+            arm(None);
+            std::panic::panic_any(Stopped(point.to_owned()));
+        }
         if std::env::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }

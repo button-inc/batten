@@ -3263,6 +3263,9 @@ fn before_the_build(
     }
     if let Some(at) = start {
         record_at_start(Path::new("."), (step, args), command, at);
+        // K6 (conformance X6b): a run stopped here owes its unit, its start
+        // record written, so the next run runs the unit and closes it once.
+        batten_facts::stop::at("K6");
     }
     None
 }
