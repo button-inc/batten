@@ -5652,13 +5652,24 @@ pub(crate) fn tree_value(
     let mut projected = project_paths(cache, declared, resolved);
     // `input.tree.shell` (CLOUD-2625): the detector over the declared homes,
     // read off the two maps the loop below moves out.
-    let mut shell = crate::census::tree_fact(
-        &projected.parsed,
-        &projected.read_lines,
-        resolved.git.base_delta.as_ref(),
-        tracked,
-        resolved.shell,
-    );
+    //
+    // ONLY FOR A MODULE THAT READS IT (CLOUD-3143): the detector walks every
+    // declared document and line, and ran for every policy row whether its
+    // module read `shell` or not — 2,398 ms of `job check other`'s 2,549, a
+    // module that never reads it (measured 15 Dec, this branch's build). A
+    // fact is computed on read (`rules/rust.md`, lazy evaluation everywhere).
+    let facts = tree_facts(reads);
+    let mut shell = if facts.contains(&crate::facts::Fact::Shell) {
+        crate::census::tree_fact(
+            &projected.parsed,
+            &projected.read_lines,
+            resolved.git.base_delta.as_ref(),
+            tracked,
+            resolved.shell,
+        )
+    } else {
+        serde_json::Value::Null
+    };
 
     // THE PROJECTION (CLOUD-845), on `hook::call_document`'s shape. Iterating
     // `Fact::ALL` rather than writing keys means a fact the tree surface gains
@@ -5668,7 +5679,7 @@ pub(crate) fn tree_value(
     let mut tree = serde_json::Map::new();
     // ONLY THE KEYS THE MODULE READS (CLOUD-2904), its recorded `reads`; an
     // `Opaque` read set projects every fact the surface resolves.
-    for fact in &tree_facts(reads) {
+    for fact in &facts {
         // Only what this surface CAN resolve, and `resolvable_on` is the
         // predicate rather than an equality — which is the axis as
         // `facts::Surface` documents it: `Hook` is the NARROWEST surface a fact
