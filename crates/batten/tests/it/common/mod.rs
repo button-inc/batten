@@ -4293,6 +4293,12 @@ fn the_token_search_finds_exactly_what_the_line_by_line_form_does() {
 /// (CLOUD-1177) — and two readers are two authorities that can disagree about
 /// what an annotation IS. It is parameterized by the lint for exactly that reason.
 pub(crate) fn annotations_naming(source: &str, lint: &str) -> Vec<(usize, String)> {
+    // LAZY: an attribute naming the lint spells its last segment, so a file
+    // that never does carries none — and is not parsed at all.
+    let name = lint.rsplit_once("::").map_or(lint, |(_, name)| name);
+    if !source.contains(name) {
+        return Vec::new();
+    }
     batten::codemod::lint_attributes(source, batten::codemod::Edition::E2024, lint)
         .into_iter()
         .map(|found| (found.line, found.text))

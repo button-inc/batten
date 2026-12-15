@@ -282,6 +282,9 @@ fn unresolved_delays(sources: &[(String, String)]) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
     for (shown, source) in sources {
         let found = annotations_naming(source, LINT);
+        if found.is_empty() {
+            continue;
+        }
         // The annotation cannot resolve its own bound: a reason naming a token
         // that appears nowhere but inside the reason is prose with backticks.
         let mut elsewhere = source.clone();
