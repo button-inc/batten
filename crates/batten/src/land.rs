@@ -2828,6 +2828,17 @@ pub fn verify(
         .is_some()
         .then(|| graph_groups(command))
         .flatten();
+    // THE SHARED TARGET'S LEASE, TAKEN BEFORE CARGO PLANS (CLOUD-2907): a
+    // checkout build holding it is waited out, and a handover from the checkout
+    // drops the workspace units the two alias, so this gate's cargo rebuilds
+    // them from the lap's sources and never fails for it. Released when the
+    // gate returns, whatever it answered.
+    let lease = crate::lap_tree::is_lap_tree(root)
+        .then(|| crate::lap_tree::lap_target(&crate::lap_tree::owner_of(root)))
+        .filter(|target| target.join("CACHEDIR.TAG").is_file());
+    if let Some(target) = &lease {
+        crate::build_lease::take(target, crate::build_lease::Side::Lap, std::process::id())?;
+    }
     let classified = match in_process {
         Some(groups) => graph_in_process(&started, &groups, &published).map(|(code, bytes)| {
             let found = crate::outputs::hits(environment, crate::capture::Stream::Stderr, &bytes);
@@ -2846,6 +2857,9 @@ pub fn verify(
             (code, found)
         }),
     };
+    if let Some(target) = &lease {
+        let _ = crate::build_lease::release(target, crate::build_lease::Side::Lap);
+    }
     let verified = match classified {
         Ok(ran) => gate_said(head, ran, environment, crate::low_water::read()),
         Err(problem) => return Err(problem.context("land: run the configured verify command")),

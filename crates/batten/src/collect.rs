@@ -661,10 +661,19 @@ const BUILD_PROGRAMS: [&str; 7] = [
 /// free space below `min_free_mb`.
 #[must_use]
 pub fn live_since(trees: &[PathBuf]) -> Option<SystemTime> {
-    match processes() {
+    // A LIVE BUILD LEASE IS A LIVE BUILD (CLOUD-2907): its holder is batten,
+    // not a build program, and between two of its stage's cargo calls no build
+    // program runs, so the process table alone let a pass take the units the
+    // stage's next call reads.
+    let leased = trees
+        .iter()
+        .filter_map(|tree| crate::build_lease::held_since(tree))
+        .min();
+    let building = match processes() {
         Some(table) => earliest_build_start(&table, trees),
         None => Some(SystemTime::UNIX_EPOCH),
-    }
+    };
+    building.into_iter().chain(leased).min()
 }
 
 /// The earliest start among `processes` that are builds: a [`BUILD_PROGRAMS`]
@@ -1762,7 +1771,7 @@ fn matches_of(repo: &Path, pattern: &str) -> Vec<PathBuf> {
 
 /// Whether `pid` names a process that has not exited: its `/proc` entry, or
 /// off Linux whether it can be signalled.
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
         i32::try_from(pid)

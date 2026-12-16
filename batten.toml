@@ -19666,6 +19666,7 @@ inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
   "crates/batten-ambient",
+  "crates/workspace-hack",
   "crates/batten/Cargo.toml",
   "crates/batten-base/Cargo.toml",
   "crates/batten-core/Cargo.toml",
@@ -19793,6 +19794,7 @@ inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
   "crates/batten-ambient",
+  "crates/workspace-hack",
   "crates/batten/tests/fixtures/ci",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21139,6 +21141,7 @@ inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
   "crates/batten-ambient",
+  "crates/workspace-hack",
   "crates/batten/Cargo.toml",
   "crates/batten-base/Cargo.toml",
   "crates/batten-core/Cargo.toml",
@@ -21264,6 +21267,7 @@ inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
   "crates/batten-ambient",
+  "crates/workspace-hack",
   "crates/batten-stream",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21384,6 +21388,7 @@ inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
   "crates/batten-ambient",
+  "crates/workspace-hack",
   "crates/batten-stream",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21504,6 +21509,7 @@ inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
   "crates/batten-ambient",
+  "crates/workspace-hack",
   "crates/batten/tests/fixtures/ci",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21696,6 +21702,25 @@ tools = [
 ]
 
 [[step]]
+id = "hakari"
+group = "ci"
+depends_on = ["config-validator"]
+# ONE FEATURE SET FOR EVERY MEMBER (CLOUD-2907 A1): the workspace-hack names the
+# union of every registry feature any member asks for, so `-p batten`, the suite's
+# `--workspace` and the engine resolve the same units into the one target, and
+# no crate builds twice for a feature difference. A member or dependency change
+# that splits them again fails here, with `cargo hakari generate` as the repair.
+run = ["cargo", "hakari", "verify"]
+inputs = [
+  "Cargo.toml",
+  "Cargo.lock",
+  ".config/hakari.toml",
+  "crates",
+  "vendor/regorus/Cargo.toml",
+]
+tools = [["cargo", "hakari", "--version"], ["cargo", "--version"]]
+
+[[step]]
 id = "deny"
 group = "ci"
 depends_on = ["config-validator"]
@@ -21717,6 +21742,7 @@ inputs = [
   # README, build script and every autodiscovered target, and the trace
   # refused all twelve as undeclared, so `deny` exited 2 with every check ok.
   "crates/batten-ambient",
+  "crates/workspace-hack",
   "crates/batten-core/tests",
   # Target autodiscovery LISTS a member's `tests` and `examples` where they
   # exist, which is a read rather than a probe: the trace refused all four. A

@@ -181,6 +181,7 @@ regex-automata = { version = "0.4", default-features = false, features = [
   "unicode",
   "perf-inline",
 ] }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 # Process-group ownership for `batten exec` (CLOUD-427). Unix-only rather than
 # in the table above because the whole mechanism is: `setpgid`, the four

@@ -41,6 +41,7 @@ serde_json.workspace = true
 struson.workspace = true
 syn.workspace = true
 toml.workspace = true
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 gix-testtools.workspace = true

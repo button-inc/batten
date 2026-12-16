@@ -47,6 +47,7 @@ pub use batten_base::brief;
 pub mod budget;
 pub mod bypass;
 pub use batten_facts::cache;
+pub mod build_lease;
 pub mod capture;
 /// Declared reductions over responses the agent already captured.
 pub mod captured;
@@ -1008,7 +1009,8 @@ pub fn run(
                             return Ok(crate::step::answer_no_files(&step, err));
                         }
                     };
-                    let ran = crate::step::run_selected(&step, &filterset, &command, err);
+                    let ran =
+                        leased(|| crate::step::run_selected(&step, &filterset, &command, err));
                     land::receipts::join_if_written();
                     return ran;
                 }
@@ -1037,7 +1039,7 @@ pub fn run(
                 // step writes is published by the drainer as it is written,
                 // and a step that wrote waits for its rows before it exits,
                 // so its receipt and its record leave together (A6b).
-                let ran = run_step_watched(&step, (&args, shards), &command, err);
+                let ran = leased(|| run_step_watched(&step, (&args, shards), &command, err));
                 land::receipts::join_if_written();
                 ran
             }
@@ -17651,6 +17653,25 @@ pub fn rustc_wrapped(
     // reaches the wrapper without it, and refusing it there broke every build.
     // The compiler's name in `argv[1]` is the whole test; no verb is named so.
     guard_compile(&args[2..]);
+    // THE SHARED TARGET'S LEASE (CLOUD-2907): the lap and the checkout build
+    // one at a time, and a handover drops the workspace units the two alias.
+    // Reached here only by a raw `cargo`, whose plan is already made, so that
+    // one build fails asking for a rerun; a batten entry took the lease first.
+    #[cfg(unix)]
+    if let Some(target) = out_dir(&args[2..]).and_then(|dir| build_lease::target_root(&dir)) {
+        let cargo = rustix::process::getppid()
+            .and_then(|pid| u32::try_from(pid.as_raw_nonzero().get()).ok())
+            .unwrap_or(0);
+        if let Ok(build_lease::Taken::HandedOver) =
+            build_lease::take(&target, build_lease::Side::current(), cargo)
+        {
+            let _ = writeln!(
+                std::io::stderr(),
+                "batten: the shared target was last built by the other side (the lap or the checkout); its workspace units are invalidated, so run the build again"
+            );
+            return Some(std::process::ExitCode::from(101));
+        }
+    }
     // THE DECLARED NEXT WRAPPER, AFTER THE GUARD (CLOUD-2907): the collector
     // stays first for every unit, and a compiler cache sees only the units it
     // can share. A next wrapper that cannot be started is passed over, so a
@@ -17686,6 +17707,37 @@ pub fn rustc_wrapped(
             Some(std::process::ExitCode::from(101))
         }
     }
+}
+
+/// `run` under the shared target's build lease for this process's side
+/// (CLOUD-2907), taken before any cargo it starts plans, and released after: a
+/// step's builds wait out the other side's, and a handover rebuilds the
+/// workspace units silently. A tree with no built target takes no lease.
+fn leased<T>(run: impl FnOnce() -> T) -> T {
+    let target = std::env::current_dir()
+        .ok()
+        .map(|here| crate::lap_tree::cache_root(&here))
+        .filter(|target| target.join("CACHEDIR.TAG").is_file());
+    let side = build_lease::Side::current();
+    let held = target.as_ref().filter(|target| {
+        !matches!(
+            build_lease::take(target, side, std::process::id()),
+            Ok(build_lease::Taken::Joined)
+        )
+    });
+    let ran = run();
+    if let Some(target) = held {
+        let _ = build_lease::release(target, side);
+    }
+    ran
+}
+
+/// The `--out-dir` a rustc call names, if any.
+fn out_dir(args: &[std::ffi::OsString]) -> Option<PathBuf> {
+    args.iter()
+        .position(|arg| arg == "--out-dir")
+        .and_then(|at| args.get(at + 1))
+        .map(PathBuf::from)
 }
 
 /// The variable naming the wrapper [`rustc_wrapped`] hands a shareable unit to

@@ -47,6 +47,7 @@ syn.workspace = true
 toml.workspace = true
 # `config_edit`'s TOML backend (CLOUD-1575).
 toml_edit.workspace = true
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [features]
 # The forge fixtures `rest` and `fetch` stand up for a case (`rest::with_fixture`,

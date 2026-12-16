@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# The vendored regorus declares its own workspace; excluded so a path dependency
+# on it (the workspace-hack's, CLOUD-2907 A1) does not find two roots.
+exclude = ["vendor/regorus"]
 
 [workspace.package]
 version = "0.0.225"

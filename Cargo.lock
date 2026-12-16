@@ -277,6 +277,7 @@ dependencies = [
  "unicode-normalization",
  "webpki-roots",
  "winapi-util",
+ "workspace-hack",
  "x509-cert",
  "yaml-rust2",
  "zip",
@@ -290,6 +291,7 @@ dependencies = [
  "nix",
  "rustix",
  "see",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -321,6 +323,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "webpki-roots",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -331,6 +334,7 @@ dependencies = [
  "batten-ambient",
  "rustfix",
  "serde_json",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -363,6 +367,7 @@ dependencies = [
  "struson",
  "syn 3.0.10",
  "toml",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -389,6 +394,7 @@ dependencies = [
  "syn 3.0.10",
  "toml",
  "unicode-normalization",
+ "workspace-hack",
  "yaml-rust2",
 ]
 
@@ -398,11 +404,15 @@ version = "0.0.225"
 dependencies = [
  "batten-ambient",
  "compio",
+ "workspace-hack",
 ]
 
 [[package]]
 name = "batten-stream"
 version = "0.0.225"
+dependencies = [
+ "workspace-hack",
+]
 
 [[package]]
 name = "bit-set"
@@ -5066,6 +5076,72 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "workspace-hack"
+version = "0.1.0"
+dependencies = [
+ "aho-corasick",
+ "anyhow",
+ "base64 0.23.1",
+ "bpe",
+ "const-oid",
+ "constant_time_eq",
+ "crc32fast",
+ "crossbeam-utils",
+ "digest 0.11.3",
+ "either",
+ "errno",
+ "event-listener",
+ "flate2",
+ "futures-core",
+ "futures-sink",
+ "getrandom 0.4.3",
+ "gix-error",
+ "gix-fs",
+ "gix-lock",
+ "gix-parallel",
+ "gix-tempfile",
+ "gix-utils",
+ "hashbrown 0.14.5",
+ "hashbrown 0.15.5",
+ "hashbrown 0.17.2",
+ "indexmap",
+ "libc",
+ "linux-raw-sys",
+ "memchr",
+ "nix",
+ "num-integer",
+ "num-traits",
+ "object",
+ "parking_lot 0.12.5",
+ "proc-macro2",
+ "quote",
+ "regex",
+ "regex-automata",
+ "regex-syntax",
+ "regorus",
+ "rustix",
+ "scopeguard",
+ "semver",
+ "serde",
+ "serde_core",
+ "serde_json",
+ "signal-hook",
+ "slab",
+ "smallvec",
+ "syn 3.0.10",
+ "tar",
+ "thiserror",
+ "toml_datetime",
+ "toml_parser",
+ "toml_writer",
+ "unicode-normalization",
+ "winapi",
+ "windows-sys 0.61.2",
+ "winnow 1.0.5",
+ "zeroize",
+]
 
 [[package]]
 name = "x509-cert"

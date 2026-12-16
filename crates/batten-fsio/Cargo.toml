@@ -17,6 +17,7 @@ authors.workspace = true
 
 [dependencies]
 compio.workspace = true
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 # Its race tests fan out through the one owner of threads (CLOUD-3135).

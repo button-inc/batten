@@ -730,6 +730,38 @@ checksum = "sha256:4ccf353e484997dd4975361b6433f3b2661f5db614f2b382cddcac7eaa74a
 url = "https://github.com/jdx/hk/releases/download/v1.56.1/hk-x86_64-pc-windows-msvc.zip"
 url_api = "https://api.github.com/repos/jdx/hk/releases/assets/525632118"
 
+[[tools."http:cargo-hakari"]]
+version = "0.9.39"
+backend = "http:cargo-hakari"
+
+[tools."http:cargo-hakari"."platforms.linux-arm64"]
+checksum = "sha256:c92f6c556e84f00da1ea0a26217eea5be3d701f1ee9d24a04066a46b65886fbc"
+url = "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/cargo-hakari-0.9.39-aarch64-unknown-linux-gnu.tar.gz"
+
+[tools."http:cargo-hakari"."platforms.linux-arm64-musl"]
+checksum = "sha256:c92f6c556e84f00da1ea0a26217eea5be3d701f1ee9d24a04066a46b65886fbc"
+url = "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/cargo-hakari-0.9.39-aarch64-unknown-linux-gnu.tar.gz"
+
+[tools."http:cargo-hakari"."platforms.linux-x64"]
+checksum = "sha256:699a3193a9bd1a8d914b970d3f50f3385f24fbd8b1294d0c0ff31fbe7c2c9f48"
+url = "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/cargo-hakari-0.9.39-x86_64-unknown-linux-gnu.tar.gz"
+
+[tools."http:cargo-hakari"."platforms.linux-x64-musl"]
+checksum = "sha256:699a3193a9bd1a8d914b970d3f50f3385f24fbd8b1294d0c0ff31fbe7c2c9f48"
+url = "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/cargo-hakari-0.9.39-x86_64-unknown-linux-gnu.tar.gz"
+
+[tools."http:cargo-hakari"."platforms.macos-arm64"]
+checksum = "sha256:c1f84026b805cc7fb31c271e8b0720abadb8d9416d126c76d6fc50a2a147d7f9"
+url = "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/cargo-hakari-0.9.39-universal-apple-darwin.tar.gz"
+
+[tools."http:cargo-hakari"."platforms.macos-x64"]
+checksum = "sha256:c1f84026b805cc7fb31c271e8b0720abadb8d9416d126c76d6fc50a2a147d7f9"
+url = "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/cargo-hakari-0.9.39-universal-apple-darwin.tar.gz"
+
+[tools."http:cargo-hakari"."platforms.windows-x64"]
+checksum = "sha256:d0a87cf9083c3c956de0bbae2e1fbee4b30ad7f53c81ee7032e21ec3b6b7d3f3"
+url = "https://github.com/guppy-rs/guppy/releases/download/cargo-hakari-0.9.39/cargo-hakari-0.9.39-x86_64-pc-windows-msvc.zip"
+
 [[tools."http:samply"]]
 version = "0.13.1"
 backend = "http:samply"
