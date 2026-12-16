@@ -2002,11 +2002,24 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
     // the process, which an in-process caller cannot set, so the user files are
     // declined and the scope's own read in their place — what a spawn with that
     // `HOME` reads. Unscoped, gix reads the environment as it always has.
-    let Some(home) = batten_ambient::host::scoped("HOME") else {
-        return counted(gix::open(isolated.git_dir())).map_err(|_| refused());
+    // A SCOPED `GIT_CONFIG_GLOBAL` OR `GIT_CONFIG_NOSYSTEM` SCOPES IT TOO
+    // (16 Dec): a case naming only the global file got the process's own
+    // user scope, whose `commit.gpgsign` it never set.
+    let global = batten_ambient::host::scoped("GIT_CONFIG_GLOBAL");
+    let no_system = batten_ambient::host::scoped("GIT_CONFIG_NOSYSTEM");
+    let home = match batten_ambient::host::scoped("HOME") {
+        Some(home) => home,
+        None if global.is_some() || no_system.is_some() => batten_ambient::host::var("HOME"),
+        None => return counted(gix::open(isolated.git_dir())).map_err(|_| refused()),
     };
     let mut permissions = gix::open::Permissions::default();
     permissions.config.user = false;
+    if no_system
+        .flatten()
+        .is_some_and(|value| !value.is_empty() && value != "0" && value != "false")
+    {
+        permissions.config.system = false;
+    }
     let mut repo = counted(gix::open_opts(
         isolated.git_dir(),
         gix::open::Options::default().permissions(permissions),

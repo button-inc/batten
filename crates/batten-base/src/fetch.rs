@@ -458,6 +458,20 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
     {
         return answers;
     }
+    // THE PROCESS'S SHARED STAND-IN TOO ([`stand_in_everywhere`]), as
+    // [`spend_together`] reads it. A sequence is one conversation with one
+    // host, so one declined call sends the whole sequence to the network.
+    #[cfg(any(test, debug_assertions))]
+    if let Some(remote) = STAND_IN_EVERYWHERE
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+    {
+        match remote(calls) {
+            Err(why) if why.is::<Declined>() => {}
+            answered => return answered,
+        }
+    }
     // ONE runtime, current-thread, built here and dropped with the request.
     // `clippy.toml` refuses the multi-thread builder outright (CLOUD-747), and
     // an async `main` would put a runtime under every verb in the binary.

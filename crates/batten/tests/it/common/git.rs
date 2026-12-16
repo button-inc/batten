@@ -594,6 +594,24 @@ impl Git<'_> {
     // -------------------------------------------------------------- config
 
     fn config(&self, tail: &[&str]) -> R<String> {
+        // `--type=bool` NORMALISES A READ as git does: every spelling of true
+        // or false reads `true` or `false`.
+        if let Some(rest) = tail.strip_prefix(&["--type=bool"]) {
+            let read = self.config(rest)?;
+            return match read.trim().to_ascii_lowercase().as_str() {
+                "true" | "yes" | "on" | "1" | "" => Ok(String::from("true")),
+                "false" | "no" | "off" | "0" => Ok(String::from("false")),
+                other => Err(format!("fatal: bad boolean config value '{other}'")),
+            };
+        }
+        // `--global` reads the user scope alone, `GIT_CONFIG_GLOBAL` where set.
+        if let ["--global", "--get", key] | ["--global", key] = tail {
+            return self
+                .global
+                .as_deref()
+                .and_then(|global| config_read(global, key))
+                .ok_or_else(|| format!("config: {key} is not set"));
+        }
         let repo = self.open()?;
         let file = Self::config_file(&repo);
         match tail {
@@ -1734,6 +1752,18 @@ impl Git<'_> {
         }
         for (path, (mode, id, _)) in &index {
             let full = workdir.join(path.to_str_lossy().as_ref());
+            // A GITLINK IS MODIFIED WHEN ITS CHECKOUT'S HEAD MOVED, as git
+            // reads it: the entry names a commit in the nested repository,
+            // never the bytes of a file.
+            if *mode == Mode::COMMIT {
+                let head = gix::open(&full)
+                    .ok()
+                    .and_then(|nested| nested.head_id().ok().map(gix::Id::detach));
+                if head != Some(*id) {
+                    rows.entry(path.clone()).or_insert((' ', 'M', None)).1 = 'M';
+                }
+                continue;
+            }
             let y = match on_disk(&full, *mode, filemode) {
                 None => 'D',
                 Some((m, body)) => {
