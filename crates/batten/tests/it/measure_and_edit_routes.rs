@@ -88,3 +88,33 @@ fn an_in_place_edit_under_an_unread_script_is_refused() {
     let file = said(repo, "sed -i -f x.sed src/x.rs");
     assert!(file.contains("path edit unsafe"), "{file}");
 }
+
+/// A script that writes Rust source is refused; one that only reads it, and
+/// one that writes a non-Rust file, pass. Fails by: the write test dropped (a
+/// read-only census refused), or the Rust test dropped (any write refused).
+#[test]
+fn a_script_writing_rust_source_is_refused() {
+    let repo = repo("rewrite-loose");
+    let writes = said(
+        repo,
+        "python3 -c \"p='src/x.rs';s=open(p).read();open(p,'w').write(s)\"",
+    );
+    assert!(writes.contains("path edit loose"), "{writes}");
+    let reads = said(repo, "python3 -c \"print(open('src/x.rs').read())\"");
+    assert!(!reads.contains("path edit loose"), "{reads}");
+    let other = said(repo, "python3 -c \"open('notes.txt','w').write('x')\"");
+    assert!(!other.contains("path edit loose"), "{other}");
+}
+
+/// `sed -i` and `perl -pi` over a `.rs` file are refused; over a `.md` file
+/// they are not. Fails by: the extension test dropped.
+#[test]
+fn an_in_place_stream_edit_of_rust_source_is_refused() {
+    let repo = repo("stream-loose");
+    let sed = said(repo, "sed -i s/a/b/ src/x.rs");
+    assert!(sed.contains("path edit loose"), "{sed}");
+    let perl = said(repo, "perl -pi -e s/a/b/ src/x.rs");
+    assert!(perl.contains("path edit loose"), "{perl}");
+    let prose = said(repo, "sed -i s/a/b/ README.md");
+    assert!(!prose.contains("path edit loose"), "{prose}");
+}

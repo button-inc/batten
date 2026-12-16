@@ -642,6 +642,17 @@ scope = "mediated_call"
 module = "policy/sed-line-address.rego"
 severity = "deny"
 
+# CLOUD-3135. Rust source rewritten by a script: a regex sees text, not
+# syntax, and rewrote two fixture strings on #1276 without a sound. The route
+# is a codemod recipe (parsed, counted) or the Edit tool (exact, per site).
+[[rule]]
+id = "path edit loose"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's remedy text is the route"
+kind = "policy"
+scope = "mediated_call"
+module = "policy/rust-scripted-rewrite.rego"
+severity = "deny"
+
 # One container is one checkout on one branch, so it has one implementer: the
 # session. CLOUD-1717 measured the alternative (worktree implementers, disk full
 # twice, zero integrable commits); `mem:workflow/agent-fanout` carries it.
@@ -1753,6 +1764,18 @@ regex = '^-[A-Za-z]*i'
 [[pattern]]
 id = "sed-line-address"
 regex = '(^|^--expression=|[;\n{}])\s*[0-9]+(~[0-9]+)?(\s*,\s*[+~]?([0-9]+|\$))?\s*!?\s*[A-Za-z{=]'
+
+# CLOUD-3135, `path edit loose`. A script that names Rust source: a `.rs`
+# path or glob, quoted or bare.
+[[pattern]]
+id = "script-names-rust-source"
+regex = '\.rs\b'
+
+# A script that opens a file to write or writes one: Python's `open(…, 'w')`
+# (or `'a'`, `'r+'`), `.write_text(` and `.write_bytes(`.
+[[pattern]]
+id = "script-writes-a-file"
+regex = '''open\([^)]*,\s*['"](w|a|r\+)['"]|\.write_(text|bytes)\('''
 
 # CLOUD-843's port of `awk-regex-check`. The NAME is a capture rather than the
 # whole match: the module compares full identifiers so that a name which merely
@@ -12274,6 +12297,7 @@ gates = [
   "profile-read-first",
   "profile-stripped",
   "sed-line-address",
+  "rust-scripted-rewrite",
   "one-build-cache",
 ]
 
@@ -15201,6 +15225,28 @@ target = "make the change with the Edit tool, or a sed regex address (`/^exact l
 id = "module read first"
 kind = "document"
 target = "policy/sed-line-address.rego"
+
+[[verdict]]
+id = "path edit loose"
+gloss = "a script rewrites Rust source, matching text where the change is syntax"
+class = """
+A script's regex sees text, not syntax: it rewrites a string literal, a \
+comment and a longer name as readily as the path it aims at, and reports \
+nothing. Measured on #1276: a `python re.sub` respell rewrote two test \
+fixtures' string constants (`fixture_forks.rs`) and the build passed. A \
+codemod recipe parses the file and counts what it rewrote and refused; the \
+Edit tool matches exact text per site and fails loudly when it is absent.
+"""
+
+[[verdict.route]]
+id = "path edit first"
+kind = "command"
+target = "make the change with the Edit tool per site, or as a codemod recipe over the parsed tree (`skills/codemod`), which counts what it rewrote"
+
+[[verdict.route]]
+id = "module read first"
+kind = "document"
+target = "policy/rust-scripted-rewrite.rego"
 
 # A CPU profiler on a stripped binary (`skills/profile`). `release` strips, so
 # callgrind names only addresses: measured on `stop`, 1.8 G instructions under
