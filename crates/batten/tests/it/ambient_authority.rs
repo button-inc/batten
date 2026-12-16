@@ -381,14 +381,17 @@ fn the_boundary_still_reads_a_clock_somewhere() {
 }
 
 /// THE BAN HAS NO WAIVER AND ONE OWNER (CLOUD-3135). Both ambient-authority
-/// lints are `forbid` in the workspace table, which no `#[expect]` lowers, and
-/// every crate but `batten-ambient` inherits that table. A second owner is a
-/// diff to `OWNERS` here, never a waiver written at a call site.
+/// lints are `deny` in the workspace table (`forbid` collides with derive
+/// macros: clap's `ValueEnum` emits `allow(clippy::style)`), and no
+/// `#[expect]` or `#[allow]` of either exists in any crate but
+/// `batten-ambient`, counted off the parsed syntax tree so a fixture's string
+/// is never a waiver. A second owner is a diff to `OWNERS` here, never a
+/// waiver written at a call site.
 ///
-/// Fails by: either lint lowered to `deny` (a waiver works again), or a crate
-/// declaring its own `[lints]` (it opted out of the forbid).
+/// Fails by: either lint lowered below `deny`, a crate declaring its own
+/// `[lints]`, or any waiver of either lint outside the owner.
 #[test]
-fn ambient_authority_is_forbidden_everywhere_but_its_one_owner() {
+fn ambient_authority_is_waived_nowhere_but_its_one_owner() {
     const OWNERS: &[&str] = &["batten-ambient"];
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -400,8 +403,32 @@ fn ambient_authority_is_forbidden_everywhere_but_its_one_owner() {
         .expect("it parses");
     let clippy = &workspace["workspace"]["lints"]["clippy"];
     for lint in ["disallowed_types", "disallowed_methods"] {
-        assert_eq!(clippy[lint].as_str(), Some("forbid"), "{lint}");
+        assert_eq!(clippy[lint].as_str(), Some("deny"), "{lint}");
     }
+    let mut waived = Vec::new();
+    for path in batten::git::tree_files(root).expect("the tracked files") {
+        let owned = OWNERS
+            .iter()
+            .any(|owner| path.starts_with(&format!("crates/{owner}/")));
+        if owned || !path.starts_with("crates/") || !path.ends_with(".rs") {
+            continue;
+        }
+        let Ok(source) = batten::fsio::read_to_string(root.join(&path)) else {
+            continue;
+        };
+        for lint in ["clippy::disallowed_types", "clippy::disallowed_methods"] {
+            let found =
+                batten::codemod::lint_escapes(&source, batten::codemod::Edition::E2024, lint);
+            if found > 0 {
+                waived.push(format!("{path}: {found} waiver(s) of {lint}"));
+            }
+        }
+    }
+    assert!(
+        waived.is_empty(),
+        "ambient authority waived outside its owner:\n{}",
+        waived.join("\n")
+    );
     for entry in std::fs::read_dir(root.join("crates")).expect("the crates") {
         let dir = entry.expect("an entry").path();
         let name = dir

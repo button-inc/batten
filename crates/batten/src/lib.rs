@@ -5833,9 +5833,9 @@ fn run_session(
     // The seen ring decides the watch's ending as it decides the event: an
     // ending already dispatched does not end the next watch (CLOUD-2951).
     watch.ring = Some(dir.join("seen"));
-    // THE CRATE'S ONE CLOCK (`pr_watch::clock`), not a waived sleep: the poll is
+    // THE ONE CLOCK (`batten_ambient::clock`), not a waived sleep: the poll is
     // bounded by each child's terminal state, and could-not-look ends it.
-    let mut wait = |delay| pr_watch::clock::hold(delay, None);
+    let mut wait = |delay| batten_ambient::clock::hold(delay, None);
     let Some((reports, ending)) = session_watch::run(&mut watch, &mut source, &cache, &mut wait)
     else {
         writeln!(

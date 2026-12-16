@@ -77,7 +77,13 @@ expect_used = "warn"
 # `expect_used` errors for exactly this reason. A gate whose verdict depends on
 # which sanctioned invocation ran is not a gate, so this one carries its own
 # severity. `crates/batten/tests/spawn_census.rs` asserts the level.
-disallowed_types = "forbid"
+# DENY, NOT FORBID, AND STILL UNWAIVABLE (CLOUD-3135). `forbid` was tried and
+# collides with derive macros: clap's `ValueEnum` emits `#[allow(clippy::style)]`,
+# a group that holds both `disallowed_*` lints, and rustc refuses it (E0453).
+# What keeps the ban unwaivable instead is
+# `ambient_authority_is_waived_nowhere_but_its_one_owner`, which fails on any
+# `expect`/`allow` of either lint outside `batten-ambient`.
+disallowed_types = "deny"
 # The runtime-shape bound (CLOUD-747) and the delay inventory (CLOUD-1177),
 # denied here for the same reason and configured in the same file.
 #
@@ -88,7 +94,7 @@ disallowed_types = "forbid"
 # joined it. That row resolves in every build and refuses 13 live sites unless
 # each carries its verdict, so this level is load-bearing today rather than
 # written down against a future.
-disallowed_methods = "forbid"
+disallowed_methods = "deny"
 # NO DAEMON, EVER, AND NO SITE MAY OPT OUT (`forbid`, which `#[expect]` cannot
 # lower). A child spawned and never waited for is the shape a detach takes:
 # `singleton detach` ran one, the harness lost sight of it, and a container with
