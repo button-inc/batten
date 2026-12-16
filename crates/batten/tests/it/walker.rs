@@ -28,7 +28,7 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use common::{Fixture, batten, git_in, run, stdout};
+use common::{Fixture, git_in, run, stdout};
 
 /// A `forbid` row reaching every `.rs` file at any depth — the recursive shape
 /// that used to drag in `target/`.
@@ -137,10 +137,7 @@ fn a_run_from_a_subdirectory_matches_a_run_from_the_root() {
         .build();
 
     let root = run(&dir, &["check"]);
-    let nested = batten()
-        .args(["check"])
-        .current_dir(dir.join("crates/deep/src"))
-        .streamed_output()
+    let nested = crate::common::run_in_output(dir.join("crates/deep/src"), ["check"])
         .expect("run batten from a subdirectory");
 
     assert_eq!(root.status.code(), Some(2), "the root run finds it");

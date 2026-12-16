@@ -124,10 +124,7 @@ fn generate_writes_no_file() {
     let dir = common::scratch_outside_tree("surface", "generate-writes-no-file");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
-    let output = batten()
-        .args(["generate", "completions", "--shell", "bash"])
-        .current_dir(&dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(&dir, ["generate", "completions", "--shell", "bash"])
         .expect("run batten generate completions");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(

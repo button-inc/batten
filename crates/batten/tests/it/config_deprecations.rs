@@ -108,10 +108,7 @@ fn derived_schema() -> Vec<u8> {
 
 /// Run `batten config deprecations <against>` in `root`.
 fn deprecations(root: &Path, against: &str) -> (i32, String) {
-    let output = batten()
-        .args(["config", "deprecations", against])
-        .current_dir(root)
-        .streamed_output()
+    let output = crate::common::run_in_output(root, ["config", "deprecations", against])
         .expect("run batten config deprecations");
     let mut said = String::from_utf8_lossy(&output.stdout).into_owned();
     said.push_str(&String::from_utf8_lossy(&output.stderr));

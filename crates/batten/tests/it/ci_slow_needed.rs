@@ -33,7 +33,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{self, Fixture, batten, git_in};
+use crate::common::{self, Fixture, git_in};
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,10 +60,7 @@ fn repo(name: &str, changed: &str) -> std::path::PathBuf {
 #[test]
 fn a_live_path_needs_the_tier_and_is_named() {
     let dir = repo("slow-needed-live", "crates/demo/src/lib.rs");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "base"])
-        .current_dir(&dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(&dir, ["ci", "slow-needed", "--base", "base"])
         .expect("run batten ci slow-needed");
 
     assert_eq!(output.status.code(), Some(0), "the tier is needed");
@@ -79,10 +76,7 @@ fn a_live_path_needs_the_tier_and_is_named() {
 #[test]
 fn an_all_inert_diff_does_not_need_the_tier() {
     let dir = repo("slow-needed-inert", ".serena/memories/core.md");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "base"])
-        .current_dir(&dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(&dir, ["ci", "slow-needed", "--base", "base"])
         .expect("run batten ci slow-needed");
 
     assert_eq!(
@@ -98,10 +92,7 @@ fn an_empty_diff_is_could_not_look_rather_than_a_clean_skip() {
     // comparison did not look — a wrong base, a shallow clone — and answering
     // "skip the tier" there is the failure this refuses.
     let dir = repo("slow-needed-empty", ".serena/memories/core.md");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "HEAD"])
-        .current_dir(&dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(&dir, ["ci", "slow-needed", "--base", "HEAD"])
         .expect("run batten ci slow-needed");
 
     assert_eq!(output.status.code(), Some(3), "could-not-look, not clean");
@@ -114,10 +105,7 @@ fn an_empty_diff_is_could_not_look_rather_than_a_clean_skip() {
 #[test]
 fn a_base_that_does_not_resolve_refuses_rather_than_guessing() {
     let dir = repo("slow-needed-unresolvable", "crates/demo/src/lib.rs");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "no-such-rev"])
-        .current_dir(&dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(&dir, ["ci", "slow-needed", "--base", "no-such-rev"])
         .expect("run batten ci slow-needed");
 
     assert_ne!(
@@ -137,11 +125,11 @@ fn a_base_that_does_not_resolve_refuses_rather_than_guessing() {
 #[test]
 fn a_head_carrying_the_checkouts_tree_answers_the_plain_question() {
     let dir = repo("slow-needed-head-same", "crates/demo/src/lib.rs");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "base", "--head", "HEAD"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten ci slow-needed");
+    let output = crate::common::run_in_output(
+        &dir,
+        ["ci", "slow-needed", "--base", "base", "--head", "HEAD"],
+    )
+    .expect("run batten ci slow-needed");
 
     assert_eq!(
         output.status.code(),
@@ -156,11 +144,11 @@ fn a_head_the_checkout_is_not_standing_on_is_refused_rather_than_answered() {
     // `base` carries a different tree from the checkout by construction: the
     // fixture's second commit changed a file on top of it.
     let dir = repo("slow-needed-head-other", "crates/demo/src/lib.rs");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "base", "--head", "base"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten ci slow-needed");
+    let output = crate::common::run_in_output(
+        &dir,
+        ["ci", "slow-needed", "--base", "base", "--head", "base"],
+    )
+    .expect("run batten ci slow-needed");
 
     assert_eq!(
         output.status.code(),

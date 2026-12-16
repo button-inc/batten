@@ -626,11 +626,8 @@ fn the_hot_path_drops_the_modules_own_cases_and_policy_test_keeps_them() {
 
     // The graded tier: `policy test` compiles the full text, so the module's own
     // cases are still there to run and still pass.
-    let graded = batten()
-        .current_dir(&dir)
-        .args(["policy", "test"])
-        .streamed_output()
-        .expect("run batten policy test");
+    let graded =
+        crate::common::run_in_output(&dir, ["policy", "test"]).expect("run batten policy test");
     let report = String::from_utf8(graded.stdout).expect("stdout is UTF-8");
     assert_eq!(
         graded.status.code(),

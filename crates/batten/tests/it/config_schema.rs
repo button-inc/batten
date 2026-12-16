@@ -221,10 +221,7 @@ fn generate_schema_writes_no_file() {
     let dir = common::scratch_outside_tree("config-schema", "writes-no-file");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
-    let output = batten()
-        .args(["generate", "schema"])
-        .current_dir(&dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(&dir, ["generate", "schema"])
         .expect("run batten generate schema");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -340,6 +337,8 @@ fn every_verb_that_reads_config_reports_a_too_old_build() {
         // program alike, and this case failed that way under `verify` three laps
         // running while passing alone, so the bare `expect` could not tell the
         // two concurrency failures apart.
+        // PROCESS-BOUNDARY: the floor is read by `enter` before any verb
+        // parses, and an in-process run starts past it (`Entry::in_process`).
         let output = batten()
             .args(args)
             .current_dir(&dir)

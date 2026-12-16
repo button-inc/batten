@@ -150,10 +150,7 @@ fn the_boundary_acquires_a_plan_the_module_can_read() {
     );
     common::write(&dir, "policy/hk-plan-required.rego", &module);
     common::init_repo(&dir);
-    let answer = common::batten()
-        .args(["check", "--rule", "plan require missing"])
-        .current_dir(&dir)
-        .streamed_output()
+    let answer = crate::common::run_in_output(&dir, ["check", "--rule", "plan require missing"])
         .expect("run batten check");
     let said = format!(
         "{}{}",

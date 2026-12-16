@@ -1,6 +1,6 @@
 ---
 name: codemod
-description: Migrating many call sites at once with a lossless Rust codemod instead of one edit per site — when a mechanical rewrite spans more than a handful of files, how to drive `crate::codemod` in one pass, what it can and cannot see, and the gate that keeps the migrated form from regrowing. Use when a change is "replace X with Y everywhere", when a count of sites is above ~10, or when about to make the same Edit for the third time.
+description: Migrating many call sites at once with a lossless Rust codemod instead of one edit per site — when a mechanical rewrite spans more than a handful of files, how to drive `crate::codemod` in one pass, what it can and cannot see, and the gate that keeps the migrated form from regrowing. Use whenever a mechanical change has more than 3 sites, counted before the first edit — then it starts as a recipe, never as hand edits or a regex.
 ---
 
 # Codemods: one pass, counted, then gated
@@ -11,12 +11,19 @@ The substrate is `crates/batten-base/src/codemod.rs` (CLOUD-1580): `ra_ap_syntax
 lossless tree, so every byte outside an edit prints back identical, and a file
 the parser rejects is **could-not-look**, never silently skipped.
 
-## When to reach for it
+## When to reach for it — a hard limit, decided first
 
-- The same Edit is about to be made a third time.
-- `Grep` counts more than ~10 sites of one shape.
-- The shape is syntactic: a method name, a call path, an attribute. If the
-  change needs a judgement per site, it is not a codemod.
+- **Count the sites before the first edit. More than 3 is a recipe from the
+  start.** These changes run to dozens and often hundreds of sites (709 binary
+  spawns, 145 `lock_wait` paths, 27 `std::fs` reads on #1276); a recipe does all
+  of them safely in one run and prints its count.
+- Never the sequence hand edits, then a regex when they stall, then a recipe
+  last: every step before the recipe is spent and redone, and a regex's wrong
+  edits snowball (`path edit loose`).
+- No primitive fits? Add it first (step 2), then run the recipe. Scripting
+  around a missing primitive is the regex route by another name.
+- The shape must be syntactic: a method name, a call path, a chain, an
+  attribute. A change that needs a judgement per site is not a codemod.
 
 ## The loop
 

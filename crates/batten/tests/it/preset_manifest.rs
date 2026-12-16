@@ -273,11 +273,7 @@ fn module() -> String {
 
 /// Run the binary at `dir` with `args`; stdout and stderr together.
 fn said_by(dir: &std::path::Path, args: &[&str]) -> String {
-    let ran = common::batten()
-        .current_dir(dir)
-        .args(args)
-        .streamed_output()
-        .expect("run batten");
+    let ran = crate::common::run_in_output(dir, args).expect("run batten");
     format!(
         "{}{}",
         String::from_utf8_lossy(&ran.stdout),

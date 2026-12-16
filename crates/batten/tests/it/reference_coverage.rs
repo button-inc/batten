@@ -301,10 +301,7 @@ fn rendering_the_reference_leaves_nothing_behind_in_the_tree_it_judges() {
     // refuses, and this one has no business leaving an artifact behind at all:
     // `generate markdown` writes to stdout, so there is nothing to clean up.
     let dir = common::scratch_outside_tree("reference-coverage", "render");
-    let output = batten()
-        .args(["generate", "markdown"])
-        .current_dir(&dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(&dir, ["generate", "markdown"])
         .expect("run batten generate markdown");
     assert_eq!(output.status.code(), Some(0));
     assert!(!output.stdout.is_empty(), "the render went to stdout");

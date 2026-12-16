@@ -121,11 +121,7 @@ fn refused_live(dir: &Path, home: &Path, command: &str) -> bool {
 #[test]
 fn a_module_decides_live_as_its_own_cases_say() {
     let (dir, home) = fixture("policy-parity");
-    let tested = common::batten()
-        .current_dir(&dir)
-        .args(["policy", "test"])
-        .streamed_output()
-        .expect("run policy test");
+    let tested = crate::common::run_in_output(&dir, ["policy", "test"]).expect("run policy test");
     assert!(
         String::from_utf8_lossy(&tested.stdout).contains("2 passed, 0 failed"),
         "{}{}",
@@ -161,11 +157,7 @@ fn a_module_outside_the_batten_namespace_is_refused_where_it_is_tested() {
         "policy/probe.rego",
         &MODULE.replace("package batten.probe", "package probe"),
     );
-    let tested = common::batten()
-        .current_dir(&dir)
-        .args(["policy", "test"])
-        .streamed_output()
-        .expect("run policy test");
+    let tested = crate::common::run_in_output(&dir, ["policy", "test"]).expect("run policy test");
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&tested.stdout),

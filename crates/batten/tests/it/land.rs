@@ -177,11 +177,7 @@ fn branch_of(repo: &Path) -> String {
 
 /// `batten check` over the fixture: the exit code and what it said.
 fn check(repo: &Path) -> (i32, String, String) {
-    let output = batten()
-        .args(["check"])
-        .current_dir(repo)
-        .streamed_output()
-        .expect("run batten check");
+    let output = crate::common::run_in_output(repo, ["check"]).expect("run batten check");
     (
         output.status.code().expect("exit code"),
         stdout(&output),
@@ -897,11 +893,9 @@ fn land_verify_beating(
     beats: &str,
     beat_ms: &str,
 ) -> (i32, String) {
-    let registered = batten()
-        .args(["task", "register", "land", task, "verify"])
-        .current_dir(repo)
-        .streamed_output()
-        .expect("register the supervising task");
+    let registered =
+        crate::common::run_in_output(repo, ["task", "register", "land", task, "verify"])
+            .expect("register the supervising task");
     assert!(registered.status.success(), "{}", stderr(&registered));
     // NO INHERITED GROUP OWNER: under `verify` this suite runs inside a mise
     // task that exports `MISE_TASK_PGID_MANAGED`, and a gate that inherits it
@@ -1331,10 +1325,7 @@ fn land_verify_receipted(repo: &Path, gate: &str) -> (i32, String, String) {
 
 /// Record a passing `verify` receipt for the fixture's current HEAD.
 fn record_verify_receipt(repo: &Path) {
-    let output = batten()
-        .args(["receipt", "record", "verify"])
-        .current_dir(repo)
-        .streamed_output()
+    let output = crate::common::run_in_output(repo, ["receipt", "record", "verify"])
         .expect("run batten receipt record");
     assert!(
         output.status.success(),
@@ -1664,8 +1655,14 @@ fn land_ends_when_its_parent_is_killed(
     parent: &mut std::process::Child,
     lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,
 ) {
-    let child = std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", parent.id()))
-        .expect("read the shell's children");
+    // EVERY TASK'S LIST, NOT THE MAIN ONE'S: the parent is a libtest helper,
+    // which forks land from the thread its case runs on.
+    let child: String = std::fs::read_dir(format!("/proc/{}/task", parent.id()))
+        .expect("read the parent's tasks")
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("children")).ok())
+        .collect::<Vec<_>>()
+        .join(" ");
     let land = rustix::process::pidfd_open(
         rustix::process::Pid::from_raw(
             child

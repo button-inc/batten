@@ -418,6 +418,43 @@
           ]
         },
         {
+          "description": "A whole call chain rooted at a zero-argument `<root>()` and ending at\n`.<terminal>(..)`, calling each of `methods` once and nothing else,\nbecomes `to`, each `$<method>` spelled as that method's argument.",
+          "type": "object",
+          "properties": {
+            "methods": {
+              "description": "The methods between root and terminal, each exactly once.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "collapse-chain"
+            },
+            "root": {
+              "description": "The call the chain starts from, by its last path segment.",
+              "type": "string"
+            },
+            "terminal": {
+              "description": "The method that ends the chain.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The replacement, `$<method>` for each method's argument.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "root",
+            "methods",
+            "terminal",
+            "to"
+          ]
+        },
+        {
           "description": "Match chunks named `<chunk_prefix>*` split into one `<case_prefix>_<id>`\nfunction per case and a `<table>` of them.",
           "type": "object",
           "properties": {

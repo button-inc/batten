@@ -289,10 +289,7 @@ fn bench(name: &str, rows: &[(&str, u64)]) -> Bench {
     crate::common::init_main(&repo);
     // Wired on every host's whole surface, as `init` leaves a consumer: a
     // passing session start owes the doctor's wiring check nothing.
-    let wired = common::batten()
-        .current_dir(&repo)
-        .args(["wiring", "register", "--all"])
-        .streamed_output()
+    let wired = crate::common::run_in_output(&repo, ["wiring", "register", "--all"])
         .expect("the binary runs");
     assert_eq!(wired.status.code(), Some(0), "{}", common::stderr(&wired));
 

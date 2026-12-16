@@ -90,10 +90,7 @@ fn out_of(dir: &Path, args: &[&str]) -> String {
 /// writer/reader pair rather than of my guess at their format, which is the same
 /// argument `land.rs`'s tier makes for driving `land::record`.
 fn record(dir: &Path, check: &str) {
-    let output = batten()
-        .args(["receipt", "record", check])
-        .current_dir(dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(dir, ["receipt", "record", check])
         .expect("run batten receipt record");
     assert!(
         output.status.success(),
@@ -103,10 +100,7 @@ fn record(dir: &Path, check: &str) {
 }
 
 fn verified(dir: &Path) -> (i32, String) {
-    let output = batten()
-        .args(["receipt", "verified"])
-        .current_dir(dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(dir, ["receipt", "verified"])
         .expect("run batten receipt verified");
     let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&output.stderr));

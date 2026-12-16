@@ -761,11 +761,11 @@ fn this_repository_is_wired_correctly() {
     // The gate on the real tree, which is the only place the committed tables and
     // the real documents meet. It is also what would catch a `[[rule.external]]`
     // row a module reads and the config stops declaring.
-    let output = batten()
-        .current_dir(common::committed_repo())
-        .args(["check", "--rule", "hook wire missing"])
-        .streamed_output()
-        .expect("run batten check");
+    let output = crate::common::run_in_output(
+        common::committed_repo(),
+        ["check", "--rule", "hook wire missing"],
+    )
+    .expect("run batten check");
     assert!(
         output.status.success(),
         "this repository's own wiring reported: {}",
@@ -783,11 +783,8 @@ fn this_repository_is_wired_correctly() {
 /// diagnosis that never looked at a matcher at all, which is exactly what
 /// `the_same_wiring_without_a_matcher_is_clean` caught when it was written.
 fn diagnosis(repo: &Path) -> String {
-    let output = batten()
-        .current_dir(repo)
-        .args(["doctor", "hooks"])
-        .streamed_output()
-        .expect("run batten doctor hooks");
+    let output =
+        crate::common::run_in_output(repo, ["doctor", "hooks"]).expect("run batten doctor hooks");
     format!("{}{}", stdout(&output), stderr(&output))
 }
 
@@ -967,11 +964,11 @@ fn unregistered(row: &batten_facts::json::Value) -> Vec<batten_facts::json::Valu
 #[test]
 fn a_flat_host_is_generated_flat() {
     let generate = |harness: &str| -> batten_facts::json::Value {
-        let output = common::batten()
-            .current_dir(common::committed_repo())
-            .args(["generate", "hooks", "--harness", harness])
-            .streamed_output()
-            .expect("the binary runs");
+        let output = crate::common::run_in_output(
+            common::committed_repo(),
+            ["generate", "hooks", "--harness", harness],
+        )
+        .expect("the binary runs");
         batten_facts::json::from_slice(&output.stdout).expect("generate hooks parses")
     };
     let cursor = generate("cursor");

@@ -43,10 +43,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
     crate::common::init_main(&dir);
     // Batten is registered on every host's whole surface, as `init` leaves a
     // consumer, so the doctor check behind session start has nothing to owe.
-    let wired = common::batten()
-        .current_dir(&dir)
-        .args(["wiring", "register", "--all"])
-        .streamed_output()
+    let wired = crate::common::run_in_output(&dir, ["wiring", "register", "--all"])
         .expect("the binary runs");
     assert_eq!(wired.status.code(), Some(0), "{}", common::stderr(&wired));
     crate::common::commit_all(&dir, "seed");

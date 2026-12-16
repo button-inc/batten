@@ -15,7 +15,7 @@
 use crate::common;
 
 use batten::surface_table::SURFACE;
-use common::{Fixture, batten};
+use common::Fixture;
 
 /// A fixture declaring one gate, so the gate list is non-empty and the
 /// pointer-only assertion has something real to be pointer-only ABOUT.
@@ -38,10 +38,7 @@ scope = "tree"
 #[test]
 fn the_verb_reports_this_repositorys_gates_as_pointers() {
     let fixture = configured("agent-configured");
-    let output = batten()
-        .args(["show", "agent", "-J"])
-        .current_dir(fixture.path())
-        .streamed_output()
+    let output = crate::common::run_in_output(fixture.path(), ["show", "agent", "-J"])
         .expect("run show agent");
     assert!(output.status.success(), "show agent exits 0");
     let document: batten_facts::json::Value =
@@ -72,10 +69,7 @@ fn the_verb_reports_this_repositorys_gates_as_pointers() {
 fn an_unconfigured_repository_answers_rather_than_failing() {
     // CLOUD-1180 §7(d): a deterministic unavailable state, never an error.
     let fixture = Fixture::new("agent-unconfigured");
-    let output = batten()
-        .args(["show", "agent", "-J"])
-        .current_dir(fixture.path())
-        .streamed_output()
+    let output = crate::common::run_in_output(fixture.path(), ["show", "agent", "-J"])
         .expect("run show agent");
     assert!(
         output.status.success(),
@@ -112,10 +106,7 @@ fn the_document_is_byte_stable_across_two_runs() {
     // CLOUD-1180 §7(a), and §6's general requirement.
     let fixture = configured("agent-stable");
     let run = || {
-        batten()
-            .args(["show", "agent", "-J"])
-            .current_dir(fixture.path())
-            .streamed_output()
+        crate::common::run_in_output(fixture.path(), ["show", "agent", "-J"])
             .expect("run show agent")
             .stdout
     };
@@ -161,11 +152,8 @@ fn the_verb_writes_no_file_and_leaves_the_tree_alone() {
         !before.is_empty(),
         "the fixture is empty, so an unchanged tree would prove nothing"
     );
-    let output = batten()
-        .args(["show", "agent"])
-        .current_dir(fixture.path())
-        .streamed_output()
-        .expect("run show agent");
+    let output =
+        crate::common::run_in_output(fixture.path(), ["show", "agent"]).expect("run show agent");
     assert!(output.status.success());
     assert_eq!(
         before,
@@ -180,10 +168,7 @@ fn the_leaf_is_on_the_derived_read_only_allowlist() {
     // not enough that a writer is absent, since an EMPTY allowlist satisfies
     // that too. So `show agent` must be present.
     let fixture = configured("agent-allowlist");
-    let output = batten()
-        .args(["spec", "--format", "json"])
-        .current_dir(fixture.path())
-        .streamed_output()
+    let output = crate::common::run_in_output(fixture.path(), ["spec", "--format", "json"])
         .expect("run spec");
     let document: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("one JSON document");
@@ -235,10 +220,7 @@ fn a_config_that_will_not_load_is_an_error_and_never_a_zero_gate_document() {
     // Shown able to fail (CLOUD-418): against the `ok()` this replaces, the run
     // exits 0 and the document parses with an empty `gates`.
     let fixture = Fixture::new("agent-unloadable").config("this is not: valid toml [[[");
-    let output = batten()
-        .args(["show", "agent", "-J"])
-        .current_dir(fixture.path())
-        .streamed_output()
+    let output = crate::common::run_in_output(fixture.path(), ["show", "agent", "-J"])
         .expect("run show agent");
 
     assert!(

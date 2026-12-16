@@ -500,7 +500,10 @@ fn this_process_never_resolves_the_real_data_home() {
         "the suite runs under nextest, which gives each test process its own data home"
     );
     let resolved = batten::state::data_dir().expect("a data directory");
-    let suite = crate::common::outside_tmp().join(crate::common::SUITE_TMP);
+    // THE RUN'S OWN DIRECTORY: `outside_tmp` is already
+    // `<temp>/batten-suite/run-<id>`, and joining the suite name again named a
+    // path no data home is ever under.
+    let suite = crate::common::outside_tmp();
     let named = crate::common::named_data_homes();
     assert!(
         resolved.starts_with(&suite) || named.iter().any(|home| resolved.starts_with(home)),

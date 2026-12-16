@@ -68,11 +68,7 @@ fn two_findings(name: &str) -> std::path::PathBuf {
 #[test]
 fn pointer_output_is_frozen() {
     let dir = two_findings("snap-pointers");
-    let output = batten()
-        .arg("check")
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run");
+    let output = crate::common::run_in_output(&dir, ["check"]).expect("run");
     assert_eq!(output.status.code(), Some(2), "the fixture must find both");
     insta::assert_snapshot!(stdout_of(&output));
 }
@@ -81,11 +77,7 @@ fn pointer_output_is_frozen() {
 #[test]
 fn json_output_is_frozen() {
     let dir = two_findings("snap-json");
-    let output = batten()
-        .args(["check", "--json"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run");
+    let output = crate::common::run_in_output(&dir, ["check", "--json"]).expect("run");
     assert_eq!(output.status.code(), Some(2), "the fixture must find both");
     insta::assert_snapshot!(stdout_of(&output));
 }
@@ -98,11 +90,7 @@ fn a_clean_run_is_frozen_as_silent() {
     let dir = common::scratch_repo("snap-clean");
     std::fs::create_dir_all(&dir).expect("create dir");
     std::fs::write(dir.join("batten.toml"), "version = 1\n").expect("write config");
-    let output = batten()
-        .arg("check")
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run");
+    let output = crate::common::run_in_output(&dir, ["check"]).expect("run");
     assert_eq!(output.status.code(), Some(0), "nothing to report");
     insta::assert_snapshot!(stdout_of(&output), @"");
 }

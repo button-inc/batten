@@ -46,7 +46,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{Fixture, batten, git_in};
+use crate::common::{Fixture, git_in};
 
 use std::path::{Path, PathBuf};
 
@@ -88,10 +88,7 @@ fn change(dir: &Path, path: &str, body: &str) {
 
 /// Run the verb and hand back `(code, stdout, stderr)`.
 fn select(dir: &Path, base: &str) -> (Option<i32>, String, String) {
-    let output = batten()
-        .args(["ci", "suites", "--base", base])
-        .current_dir(dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(dir, ["ci", "suites", "--base", base])
         .expect("run batten ci suites");
     (
         output.status.code(),

@@ -283,11 +283,8 @@ fn doctor_json_carries_the_same_epoch_the_verb_prints() {
     // diagnosis.
     let dir = repo("epoch-doctor-join", "version = 1\n", &[]);
     let printed = value(&epoch(&dir));
-    let output = batten()
-        .args(["doctor", "--json"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten doctor");
+    let output =
+        crate::common::run_in_output(&dir, ["doctor", "--json"]).expect("run batten doctor");
     let report: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert_eq!(report["config_epoch"], printed);
@@ -304,11 +301,8 @@ fn doctor_omits_the_epoch_when_the_surface_cannot_be_read() {
         .join("doctor-no-epoch");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create dir");
-    let output = batten()
-        .args(["doctor", "--json"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten doctor");
+    let output =
+        crate::common::run_in_output(&dir, ["doctor", "--json"]).expect("run batten doctor");
     assert_eq!(output.status.code(), Some(1));
     let report: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
@@ -320,11 +314,8 @@ fn this_repositorys_own_epoch_is_computable() {
     // Consumer #1: Batten's own `[epoch] tracked` list is a worked example of
     // the feature, in the config the feature reads — so it has to work.
     let root = common::committed_repo().to_path_buf();
-    let output = batten()
-        .args(["config", "epoch"])
-        .current_dir(&root)
-        .streamed_output()
-        .expect("run batten config epoch");
+    let output =
+        crate::common::run_in_output(&root, ["config", "epoch"]).expect("run batten config epoch");
     assert_eq!(
         output.status.code(),
         Some(0),

@@ -155,7 +155,12 @@ its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`*
    **Mutation is cargo-mutants**; a `#MUTANT` row is for non-Rust sources only.
    **Testing trophy**: mostly integration — the library's interface called
    in-process over a fixture, the binary only at the process boundary — DRY: one
-   fast case per behaviour.
+   fast case per behaviour. **Every external boundary is a typed in-memory fake**:
+   the suite tool via `schema::with_suite`, HTTP via `fetch::stand_in`, git via
+   `gitwrite`/gix-testtools, env via `host::with_env`, bytes via compio's in-memory
+   impls. A slow or red case is fixed by its fixture — name its subject, fake the
+   rest — never by profiling, caching or time-bumping real setup, a shell script or
+   an argv match (`rules/rust.md` seam table; `real_tool_count_only_ratchets_down`).
 3. **Gates decide, never estimate** — a command and an exit code over an object,
    never the gated model's verdict. _(house-style §5; `mem:doctrine/model-verdict`.)_
 4. **Output is a pointer, never the payload** — a count, `path:line`, or boolean,

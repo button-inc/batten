@@ -30,7 +30,7 @@ use crate::common;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use common::{batten, init_repo, scratch, stderr, stdout, write};
+use common::{init_repo, scratch, stderr, stdout, write};
 
 /// The repository root, whose committed `batten.toml` is under test.
 fn root() -> PathBuf {
@@ -227,11 +227,7 @@ fn applying_a_linked_entry_puts_the_binary_where_a_bare_name_resolves() {
         dest.to_str().expect("the scratch path is UTF-8"),
         b"#!/bin/sh\nexit 0\n",
     );
-    let out = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .streamed_output()
-        .expect("the binary runs");
+    let out = crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -268,22 +264,16 @@ fn a_warm_cache_whose_link_vanished_is_relinked_rather_than_reported_fresh() {
     let landed = dest.join("probe");
 
     // First apply: cold cache, so this is the path that already worked.
-    let first = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .streamed_output()
-        .expect("the binary runs");
+    let first =
+        crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert!(landed.is_file(), "the cold apply links");
 
     // Now the link is gone and the cache is not. This is the state a second
     // container boot arrives in.
     std::fs::remove_file(&landed).expect("the link is removed");
-    let status = batten()
-        .current_dir(&dir)
-        .args(["provision", "status"])
-        .streamed_output()
-        .expect("the binary runs");
+    let status =
+        crate::common::run_in_output(&dir, ["provision", "status"]).expect("the binary runs");
     assert_ne!(
         status.status.code(),
         Some(0),
@@ -292,11 +282,8 @@ fn a_warm_cache_whose_link_vanished_is_relinked_rather_than_reported_fresh() {
         stdout(&status)
     );
 
-    let second = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .streamed_output()
-        .expect("the binary runs");
+    let second =
+        crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
     assert!(
         landed.is_file(),
@@ -349,11 +336,7 @@ fn status_from_a_checkout_build_still_judges_the_link() {
             )
             .expect("declare an environment row");
     }
-    let warm = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .output()
-        .expect("the binary runs");
+    let warm = crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_eq!(warm.status.code(), Some(0), "{}", stderr(&warm));
     let landed = dest.join("probe");
     assert!(landed.is_file(), "the installed engine links");
@@ -424,11 +407,7 @@ fn a_relative_link_destination_is_refused_rather_than_resolved() {
     // directory, the same manifest would install to different places depending
     // on who ran it — a PATH entry nobody can predict, which is worse than none.
     let (dir, _artifact) = linked_fixture("provision-link-relative", "bin", b"x\n");
-    let out = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .streamed_output()
-        .expect("the binary runs");
+    let out = crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_ne!(out.status.code(), Some(0));
     let said = format!("{}{}", stdout(&out), stderr(&out));
     assert!(

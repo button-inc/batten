@@ -2952,9 +2952,18 @@ pub fn interleave(
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(errno) => return Err(errno.into()),
         }
+        // ONLY THE PIPES POLL CALLED READY ARE READ (16 Dec): a blocking read of
+        // a quiet stderr while stdout filled its 64 KiB pipe left the child
+        // blocked writing and this read waiting on it, for good: `generate
+        // schema`'s 530 KB document hung the reader.
+        let mut ready = fds.iter().map(|fd| !fd.revents().is_empty());
+        let ready: Vec<bool> = open
+            .iter()
+            .map(|(_, fd, _)| fd.is_some() && ready.next().unwrap_or(false))
+            .collect();
         drop(fds);
-        for (stream, fd, pending) in &mut open {
-            let Some(readable) = fd.as_ref() else {
+        for ((stream, fd, pending), ready) in open.iter_mut().zip(ready) {
+            let Some(readable) = fd.as_ref().filter(|_| ready) else {
                 continue;
             };
             match rustix::io::read(readable, &mut chunk) {
@@ -3833,6 +3842,33 @@ pub fn prune(repo_root: &Path) -> Result<usize> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A STREAM PAST ITS PIPE'S CAPACITY BESIDE A QUIET ONE drains to the end:
+    /// the writer holds the quiet pipe open until the loud one is written, as
+    /// a child writing a 530 KB document holds its stderr.
+    ///
+    /// Fails by: `interleave` reading a pipe `poll` did not call ready, which
+    /// blocks on the quiet pipe while the writer blocks on the full one.
+    #[cfg(unix)]
+    #[test]
+    fn a_full_pipe_beside_a_quiet_one_drains_to_the_end() {
+        use std::io::Write as _;
+        const LOUD: usize = 256 * 1024;
+        let (out, mut out_writer) = std::io::pipe().expect("a pipe");
+        let (err, err_writer) = std::io::pipe().expect("a pipe");
+        let (wrote, log) = batten_ambient::thread::both(
+            move || {
+                let wrote = out_writer.write_all(&vec![b'x'; LOUD]);
+                drop(out_writer);
+                drop(err_writer);
+                wrote
+            },
+            || interleave(out, err, |_, _| false),
+        );
+        wrote.expect("the loud stream is written");
+        assert_eq!(log.expect("drained").of(Stream::Stdout).len(), LOUD);
+    }
+
     #[cfg(test)]
     /// Fails by: a leaf per array element named, a third key kept, or a range,
     /// byte or token count taken from one leaf instead of summed.

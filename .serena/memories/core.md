@@ -99,9 +99,11 @@ Every true external boundary — the engine, the host environment, git setup,
 HTTP, byte streams, a child command, time — has an in-memory form a case uses
 instead, listed with the "never" for each in `rules/rust.md`'s seam table:
 `host::with_env`, `common::commit_all` / `gix-testtools` scripted
-fixtures, `fetch::stand_in`, compio's `&[u8]`/`Cursor` impls, the `exec`
-runner seam, an event the case controls. Before writing or speeding a case,
-read that table: a slow case is a missing seam, never load.
+fixtures, `fetch::stand_in`, compio's `&[u8]`/`Cursor` impls, the typed
+`Suite` fake for cargo/nextest/cargo-mutants, an event the case controls.
+Before writing or speeding a case, read that table: a slow case is a missing
+seam, never load, and its fix is the fixture, never a profile, a cached real
+run, a shell script, an argv match or a timeout.
 
 `crates/batten/tests/pointer_only.rs` — non-negotiable rule 4 given an exit code
 (CLOUD-92). A corpus in which every byte a check can read is a distinct canary,

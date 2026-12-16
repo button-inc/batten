@@ -276,11 +276,7 @@ fn an_undeclared_hook_name_exits_zero_and_runs_nothing() {
 #[test]
 fn an_unknown_hook_git_key_refuses_the_config() {
     let fixture = Dispatch::new("unknown-key", &[("pre-comit", "typo")]);
-    let output = common::batten()
-        .current_dir(&fixture.dir)
-        .arg("check")
-        .streamed_output()
-        .expect("the binary runs");
+    let output = crate::common::run_in_output(&fixture.dir, ["check"]).expect("the binary runs");
     assert_eq!(output.status.code(), Some(1));
     assert!(
         common::stderr(&output).contains("pre-comit"),

@@ -6325,6 +6325,49 @@ pub(crate) fn run_in(dir: &Path, args: &[&str]) -> Ran {
     run_in_entry(dir, args, batten::Entry::in_process())
 }
 
+/// [`run_in`] answered as the spawned binary's [`Output`] answered it, so a
+/// case moved in-process by the `binary-spawns-in-process` recipe keeps every
+/// use of its result (`.status.success()`, [`stdout`], [`stderr`]) unchanged
+/// (CLOUD-2904, the testing trophy).
+///
+/// AN `io::Result`, AS THE SPAWN'S `streamed_output()` WAS: every converted
+/// site's `.expect(..)` stays as written.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the spawn it replaces returned io::Result, so every converted site keeps its `.expect`"
+)]
+pub(crate) fn run_in_output<I>(dir: impl AsRef<Path>, args: I) -> std::io::Result<Output>
+where
+    I: IntoIterator,
+    I::Item: AsRef<std::ffi::OsStr>,
+{
+    let owned: Vec<String> = args
+        .into_iter()
+        .map(|arg| arg.as_ref().to_string_lossy().into_owned())
+        .collect();
+    let borrowed: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let ran = run_in(dir.as_ref(), &borrowed);
+    Ok(Output {
+        status: exit_status(ran.code),
+        stdout: ran.out.into_bytes(),
+        stderr: ran.err.into_bytes(),
+    })
+}
+
+/// An [`std::process::ExitStatus`] that exited `code`.
+fn exit_status(code: i32) -> std::process::ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        std::process::ExitStatus::from_raw((code & 0xff) << 8)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt as _;
+        std::process::ExitStatus::from_raw(u32::try_from(code).unwrap_or(1))
+    }
+}
+
 /// [`run_in`] under `entry`, its stdin among what it carries.
 fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
     let command_line: Vec<std::ffi::OsString> = std::iter::once("batten")
@@ -6333,6 +6376,14 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
         .collect();
     let cli = match batten::cli::try_parse(entry.followed(), &command_line) {
         Ok(cli) => cli,
+        // `--help` AND `--version` ARE AN ANSWER ON STDOUT, as `main` maps them.
+        Err(refused) if !refused.use_stderr() => {
+            return Ran {
+                code: batten::exit::ExitCode::Success.code(),
+                out: refused.render().to_string(),
+                err: String::new(),
+            };
+        }
         Err(refused) => {
             return Ran {
                 code: batten::exit::ExitCode::Usage.code(),
@@ -6513,11 +6564,16 @@ const HELPER_PID_TO: &str = "BATTEN_TEST_HELPER_PID_TO";
 const HELPER_HOLD: &str = "BATTEN_TEST_HELPER_HOLD";
 
 /// `child` carrying `argv` for its helper to run.
+/// What joins a helper's argv in [`HELPER_ARGV`].
+const HELPER_SEP: &str = "\u{1f}";
+
 fn with_argv(mut child: std::process::Command, argv: &[&std::ffi::OsStr]) -> std::process::Command {
     let mut joined = std::ffi::OsString::new();
     for (at, arg) in argv.iter().enumerate() {
         if at > 0 {
-            joined.push("\0");
+            // THE UNIT SEPARATOR, NEVER NUL: an environment value cannot hold
+            // a NUL byte, and the spawn refused it ("nul byte found").
+            joined.push(HELPER_SEP);
         }
         joined.push(arg);
     }
@@ -6528,7 +6584,7 @@ fn with_argv(mut child: std::process::Command, argv: &[&std::ffi::OsStr]) -> std
 /// The argv its case handed this helper.
 fn helper_argv() -> std::process::Command {
     let joined = batten_ambient::host::var(HELPER_ARGV).expect("an argv");
-    let mut parts = joined.split('\0');
+    let mut parts = joined.split(HELPER_SEP);
     let mut command = batten_ambient::process::declared(parts.next().expect("a program"));
     let _ = command.args(parts);
     command

@@ -1063,6 +1063,43 @@ expression: stdout_of(&output)
       ]
     },
     {
+      "path": "codemod",
+      "id": "codemod",
+      "about": "Codemods: the recipes enabled presets ship and `[[codemod]]` rows declare",
+      "effect": "unclassified",
+      "data_channel": false,
+      "flags": [],
+      "subcommands": [
+        {
+          "path": "codemod list",
+          "id": "codemod.list",
+          "about": "Each available recipe and how many files it would rewrite, with nothing written",
+          "effect": "read",
+          "data_channel": false,
+          "flags": [],
+          "subcommands": []
+        },
+        {
+          "path": "codemod run",
+          "id": "codemod.run",
+          "about": "Apply one recipe to this tree: only files holding its literals are parsed and rewritten",
+          "effect": "write",
+          "data_channel": false,
+          "flags": [
+            {
+              "name": "name",
+              "short": null,
+              "long": null,
+              "takes_value": true,
+              "positional": true,
+              "help": "The recipe: `<preset>/<name>` for a preset's, or a `[[codemod]]` row's name"
+            }
+          ],
+          "subcommands": []
+        }
+      ]
+    },
+    {
       "path": "commit",
       "id": "commit",
       "about": "The shape a commit must take here: what its subject may say",
@@ -6103,6 +6140,10 @@ expression: stdout_of(&output)
     {
       "id": "claim.race",
       "path": "claim race"
+    },
+    {
+      "id": "codemod.list",
+      "path": "codemod list"
     },
     {
       "id": "commit",

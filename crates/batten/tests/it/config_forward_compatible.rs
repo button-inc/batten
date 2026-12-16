@@ -39,7 +39,7 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{batten, run_with_stdin, scratch_repo};
+use common::{run_with_stdin, scratch_repo};
 
 /// A `shape` row that refuses `rm`, spelled the way the matcher accepts.
 const GOOD: &str = r#"
@@ -121,11 +121,8 @@ fn the_dropped_row_is_named_rather_than_silently_discarded() {
         "config-forward-named",
         &format!("{GOOD}{FROM_A_NEWER_SCHEMA}"),
     );
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -153,11 +150,8 @@ fn a_config_this_build_understands_reports_nothing_dropped() {
         "the good row decides: {stdout}"
     );
 
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     // BOTH CHANNELS, because the report is written to stderr: asserting only
     // stdout here made this half unable to fail, which review caught. The
     // sibling case above reads both for the same reason.
@@ -218,11 +212,8 @@ fn two_dropped_rows_in_one_section_report_distinct_pointers() {
         "config-forward-two",
         &format!("{}{}", row("first"), row("second")),
     );
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         said.contains("redirect #0") && said.contains("redirect #1"),
@@ -344,11 +335,8 @@ reason = "an ordinary row whose pattern contains a triple quote"
         "a row after the quoting one must still be enforced: {stdout}"
     );
 
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         said.contains("newer-schema-row"),
@@ -423,11 +411,8 @@ fn a_key_in_a_plain_section_costs_the_key_not_the_file() {
         "a rule beside an unreadable section key must still enforce: {stdout}"
     );
 
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         said.contains("ready") && said.contains("from_a_newer_schema"),
@@ -448,11 +433,8 @@ fn the_rest_of_the_section_still_applies() {
              prose_dialect_required_from = \"2026-01-01T00:00:00Z\"\n"
         ),
     );
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let shown = String::from_utf8_lossy(&out.stdout).into_owned();
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     // `config show` emits the table's resolved KEY COUNT, not its values, and
@@ -502,11 +484,8 @@ fn a_multi_line_value_is_not_cut_in_half_by_an_equals_inside_it() {
         "the good row still decides: {stdout}"
     );
 
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let shown = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
         shown.contains("ready 1"),
@@ -540,11 +519,8 @@ fn a_bracketed_line_inside_an_array_is_not_read_as_a_header() {
         "the row after the array must still decide: {stdout}"
     );
 
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         !said.contains("good-row") && !said.contains("second-row"),
@@ -596,11 +572,8 @@ fn a_newer_key_in_the_local_override_costs_the_row_not_the_resolution() {
         "the committed row still decides: {stdout}"
     );
 
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         said.contains("local-newer-row"),
@@ -631,11 +604,8 @@ fn the_report_never_tells_the_reader_to_install_an_older_release() {
     )
     .unwrap();
 
-    let out = batten()
-        .args(["config", "show"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten config show");
+    let out =
+        crate::common::run_in_output(&dir, ["config", "show"]).expect("run batten config show");
     let said = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         said.contains("newer-schema-row"),

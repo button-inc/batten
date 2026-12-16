@@ -2991,11 +2991,7 @@ fn cheaper_than_keyed(case: &Case) -> Outcome {
     }
     drop(units);
     let costs = |dir: &Path| {
-        let out = common::batten()
-            .args(["step", "costs"])
-            .current_dir(dir)
-            .streamed_output()
-            .expect("run step costs");
+        let out = crate::common::run_in_output(dir, ["step", "costs"]).expect("run step costs");
         (out.status.code(), stdout(&out))
     };
     let mut outcome = Outcome {
@@ -3122,10 +3118,7 @@ fn rebase_keeps_patches(case: &Case) -> Outcome {
     let (dir, _) = fixture(&own(case, ""));
     commit_policy(&dir);
     let check = |dir: &Path| {
-        let out = common::batten()
-            .current_dir(dir)
-            .args(["commit", "check", "main..HEAD"])
-            .output()
+        let out = crate::common::run_in_output(dir, ["commit", "check", "main..HEAD"])
             .expect("run batten commit check");
         (out.status.success(), stderr(&out))
     };
@@ -3271,10 +3264,7 @@ fn push_to_origin(pool: &Pool, dir: &Path, refspec: &str) {
 /// The count `commit check main..HEAD` judged in `dir`, from its own
 /// `judged <J> of <N>, <H> held` line, or `None` when it failed or said none.
 fn commits_judged(dir: &Path) -> Option<usize> {
-    let out = common::batten()
-        .current_dir(dir)
-        .args(["commit", "check", "main..HEAD"])
-        .output()
+    let out = crate::common::run_in_output(dir, ["commit", "check", "main..HEAD"])
         .expect("run batten commit check");
     let said = stderr(&out);
     let judged = said.split("judged ").nth(1)?.split_whitespace().next()?;
@@ -4042,7 +4032,7 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
     // the killed lap's capture, `u98,u99` re-run).
     let row = format!(
         "[[step]]\nid = \"fixture-unit\"\ngroup = \"lap\"\njournal = \"nextest\"\n\
-         run = [\"env\", \"CONFORMANCE_LEDGER={}\", \"CARGO_TARGET_DIR={}\", \"cargo\", \
+         run = [\"env\", \"CONFORMANCE_LEDGER=../../{}\", \"CARGO_TARGET_DIR=../units-target\", \"cargo\", \
          \"nextest\", \"run\", \"--manifest-path\", \"units/Cargo.toml\", \"--no-tests=fail\"]\n\
          inputs = [\"Cargo.toml\", \"Cargo.lock\", \"units\", \".cargo\"]\n\
          tools = [[\"cargo\", \"--version\"], [\"batten\", \"step\", \"env\", \
@@ -4050,8 +4040,17 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
          \"--exclude\", \"CONFORMANCE_GO\", \"--exclude\", \"NEXTEST_TEST_THREADS\", \"--\", \
          \"RUST*\", \"CARGO_*\", \"CI\", \"CONFORMANCE_HOLD_UNIT\", \"CONFORMANCE_REPORT\", \
          \"CONFORMANCE_GO\", \"NEXTEST_TEST_THREADS\"]]\n\n",
-        ledger.display(),
-        dir.with_file_name("units-target").display()
+        // RELATIVE, SO THE COMMITTED TREE IS THE SAME ON EVERY RUN (CLOUD-2904):
+        // an absolute scratch path here made each run's tree unique, so a
+        // reach seed could never be built once and reused. The ledger is read
+        // by a unit, whose working directory is `units/`; the target by the
+        // step, at the root. Both sit beside the checkout.
+        ledger.file_name().expect("the ledger's name").display(),
+    );
+    assert_eq!(
+        ledger.parent(),
+        dir.parent(),
+        "the ledger sits beside the checkout, where the relative path names it"
     );
     // THE REACH SEED RUNS `mutate cargo` (F3): it refuses where no
     // cargo-mutants `[[provision]]` row is declared, as the toy crate's is.
@@ -4223,12 +4222,10 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
     let verify = ["land", "verify"];
     let first = lap_wired_env(&one, name, (&host, &states.0), &verify, &no_seed);
     assert!(first.status.success(), "{}", stderr(&first));
-    let seeded = crate::receipt_conformance_traced::seed_reach(&one, name, (&host, &states.0));
-    std::fs::write(
-        "/tmp/claude-0/s/811728994509/scratchpad/seed-probe.txt",
-        format!("OUT\n{}\nERR\n{}", stdout(&seeded), stderr(&seeded)),
-    )
-    .expect("probe");
+    let seeded = batten::mutate::schema::with_suite(
+        crate::receipt_conformance_traced::PromiseSuite { units },
+        || crate::receipt_conformance_traced::seed_reach(&one, name, (&host, &states.0)),
+    );
     assert!(
         seeded.status.success(),
         "{}{}",
@@ -4342,7 +4339,14 @@ fn reach_seeded(
     id: &str,
     (host, state): (&crate::common::state_host::Host, &std::path::Path),
 ) {
-    let seeded = crate::receipt_conformance_traced::seed_reach(one, id, (host, state));
+    // THE SUITE FAKED AT ITS BOUNDARY (CLOUD-3135): the seed is setup, and its
+    // cargo-mutants, compile, listing and traced run cost 9.35 s of N2's 11.9.
+    let seeded = batten::mutate::schema::with_suite(
+        crate::receipt_conformance_traced::PromiseSuite {
+            units: PROMISE_UNITS,
+        },
+        || crate::receipt_conformance_traced::seed_reach(one, id, (host, state)),
+    );
     assert!(
         seeded.status.success(),
         "{}{}",
@@ -5818,10 +5822,7 @@ fn revoked_build(case: &Case) -> Outcome {
                 .find_map(|row| minted_by(&row.minter).map(str::to_owned))
         })
         .unwrap_or_default();
-    let revoked = common::batten()
-        .args(["receipt", "revoke", &build])
-        .current_dir(&dir)
-        .streamed_output()
+    let revoked = crate::common::run_in_output(&dir, ["receipt", "revoke", &build])
         .expect("run receipt revoke");
     let from = ran(&ledger, 0).len();
     let mut outcome = measure(&lap(&dir, case.id.as_str()), &ledger, from);
@@ -10526,10 +10527,7 @@ fn case_g4(case: &Case) -> Outcome {
     commit("base.txt", "chore: base");
     let base = crate::common::head(&dir).trim().to_owned();
     let check = || {
-        common::batten()
-            .current_dir(&dir)
-            .args(["commit", "check", &format!("{base}..HEAD")])
-            .output()
+        crate::common::run_in_output(&dir, ["commit", "check", &format!("{base}..HEAD")])
             .expect("run batten")
     };
     for (file, subject) in [("a", "feat: one"), ("b", "feat: two"), ("c", "feat: three")] {

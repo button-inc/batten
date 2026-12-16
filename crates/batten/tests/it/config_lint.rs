@@ -674,9 +674,17 @@ fn a_pin_below_another_key_is_invalid_and_still_loads() {
     // The pin heads the file, after only `version`: below any other key the file
     // is refused by name and line, never by a load error, so the engine that
     // must read the pin to follow it still can.
+    // THE BUILD UNDER TEST'S OWN SOURCE DIGEST (#1276, batten pins batten): a
+    // release pin names an engine this tree build is not, and the binary
+    // following it exited 3 before the lint ran.
     let pin = format!(
-        "engine = {{ release = \"v{}\" }}\n",
-        env!("CARGO_PKG_VERSION")
+        "engine = {{ source = \"{}\" }}\n",
+        // WHAT THE SPAWNED BINARY ANSWERS: its stamp beside it, else the digest
+        // it baked (`engine::running_stamp`). The test binary's own baked
+        // digest is not it once the engine is stamped.
+        batten::engine::stamp_of(Path::new(common::batten_exe()))
+            .or_else(|| batten::engine::built_digest().map(str::to_owned))
+            .expect("the engine under test answers a source pin")
     );
     let dir = repo_with_config(
         "lint-pin-buried",
@@ -847,10 +855,7 @@ fn the_smell_ids_are_the_same_names_the_check_delta_uses() {
     assert!(linted.contains("strictness-lowered"), "got: {linted}");
 
     // The same run through `check` names the same two keys.
-    let checked = batten()
-        .args(["check", "--config-from", "origin/main"])
-        .current_dir(&repo)
-        .streamed_output()
+    let checked = crate::common::run_in_output(&repo, ["check", "--config-from", "origin/main"])
         .expect("run batten check");
     let checked = String::from_utf8_lossy(&checked.stdout);
     assert!(

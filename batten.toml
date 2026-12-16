@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "bb53a02bfd4b107ff11da1c4c403f9994d9f077580bfcc88a55e1fb4a0b82edb" }
+engine = { source = "abb420297fa133b9152c2a946ec37c2da5f33c53a6156503fed28046ccbd1165" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -654,7 +654,6 @@ kind = "policy"
 scope = "mediated_call"
 module = "policy/rust-scripted-rewrite.rego"
 severity = "warn"
-
 # One container is one checkout on one branch, so it has one implementer: the
 # session. CLOUD-1717 measured the alternative (worktree implementers, disk full
 # twice, zero integrable commits); `mem:workflow/agent-fanout` carries it.
@@ -15199,18 +15198,28 @@ target = "policy/sed-line-address.rego"
 id = "path edit loose"
 gloss = "a script rewrites Rust source, matching text where the change is syntax"
 class = """
-A script's regex sees text, not syntax: it rewrites a string literal, a \
-comment and a longer name as readily as the path it aims at, and reports \
-nothing. Measured on #1276: a `python re.sub` respell rewrote two test \
-fixtures' string constants (`fixture_forks.rs`) and the build passed. A \
-codemod recipe parses the file and counts what it rewrote and refused; the \
-Edit tool matches exact text per site and fails loudly when it is absent.
+COUNT THE SITES FIRST; MORE THAN 3 IS A CODEMOD FROM THE START. These \
+changes run to dozens and often hundreds of sites (709 binary spawns, 145 \
+`batten_facts::lock_wait` paths, 27 `std::fs` reads on #1276), and a recipe \
+does all of them safely in one run. The failure this names is the sequence \
+hand edits, then a regex when they stall, then a recipe last or never: every \
+step before the recipe is spent and redone. \
+A scripted rewrite looks like one cheap call and is the dearest route: its \
+regex sees text, not syntax, so each run leaves wrong edits (a string \
+literal, a comment, a longer name rewritten; a site in another shape \
+missed) that are found only by a build or a later failure, then re-scripted, \
+and the redo leaves its own. The effort snowballs: on #1276 a `python \
+re.sub` respell rewrote two fixture strings (`fixture_forks.rs`) with the \
+build green, and was paid for again when found. A codemod recipe is one \
+`batten codemod run` over the parsed tree: its decoy fixtures refuse a wrong \
+rewrite before any file is written, and it prints `rewrote N of M`, so \
+nothing is redone.
 """
 
 [[verdict.route]]
 id = "path edit first"
 kind = "command"
-target = "make the change with the Edit tool per site, or as a codemod recipe over the parsed tree (`skills/codemod`), which counts what it rewrote"
+target = "count the sites before the first edit; more than 3: start with a recipe and one `batten codemod run` (`skills/codemod`), adding the primitive first where none fits; 3 or fewer: the Edit tool per site, no replace_all, no script"
 
 [[verdict.route]]
 id = "module read first"
@@ -19163,6 +19172,10 @@ file = "crates/batten-codemods/recipes/ambient-waivers-gone.toml"
 [[codemod]]
 name = "ambient-stop-owner"
 file = "crates/batten-codemods/recipes/ambient-stop-owner.toml"
+
+[[codemod]]
+name = "binary-spawns-in-process"
+file = "crates/batten-codemods/recipes/binary-spawns-in-process.toml"
 
 [[codemod]]
 name = "ambient-runtime"

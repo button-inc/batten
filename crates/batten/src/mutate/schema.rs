@@ -4373,21 +4373,9 @@ pub fn build(
         // keeps going, so a round waits only on a dependency's own refusals.
         // Clean, the build the reach run reads confirms it; its units are the
         // ones just built, so it compiles only what `build` does not (examples).
-        let found = super::spawn(
-            work,
-            super::Program::Cargo,
-            &discover,
-            &env,
-            super::runner_bound(),
-        )?;
+        let found = compile(work, &discover, &env)?;
         let ran = if found.passed() {
-            super::spawn(
-                work,
-                super::Program::Cargo,
-                &args,
-                &env,
-                super::runner_bound(),
-            )?
+            compile(work, &args, &env)?
         } else {
             found
         };
@@ -6792,6 +6780,36 @@ fn record(test: &[String]) -> anyhow::Result<u8> {
     record_into(&base, test, tree)
 }
 
+/// Leave `case`'s finished record under `base` as the recorder leaves one
+/// ([`record_into`]): its name and binary, the tree it ran over, the files it
+/// `read`, and `exit`. A fake [`Suite`]'s run writes each case through this, so
+/// the records the engine collects and seals are real ones. A case already
+/// finished is left as it stands, as the recorder skips it.
+///
+/// # Errors
+///
+/// A record file cannot be written.
+pub fn write_case_record(
+    base: &std::path::Path,
+    (name, binary): (&str, &str),
+    read: &[String],
+    exit: u8,
+) -> anyhow::Result<()> {
+    let key = blake3::hash(format!("{name}\u{1f}{binary}").as_bytes()).to_hex()[..16].to_owned();
+    let dir = base.join(key);
+    if finished(&dir) {
+        return CaseRecord::at(&dir).write(SKIPPED, "");
+    }
+    std::fs::create_dir_all(&dir)?;
+    crate::durable::replace(dir.join("case"), format!("{name}\t{binary}"))?;
+    if let Ok(over) = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND) {
+        crate::durable::replace(dir.join(OVER), over)?;
+    }
+    crate::durable::replace(dir.join(READ), read.join("\n"))?;
+    crate::durable::replace(dir.join(DONE), exit.to_string())?;
+    Ok(())
+}
+
 /// Record one case's reach under `base`, or nothing when a run over the same
 /// tree already recorded it passing.
 ///
@@ -8471,7 +8489,10 @@ fn filtered_config(
     (binaries, metadata): (&std::path::Path, &std::path::Path),
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<String> {
-    let listed = listed_cases(work, state, (binaries, metadata));
+    let listed = match installed_suite() {
+        Some(suite) => suite.cases(work, state, (binaries, metadata)),
+        None => listed_cases(work, state, (binaries, metadata)),
+    };
     let filter = listed
         .as_ref()
         .and_then(|listed| run_filter(listed, &finished_cases(base), super::stable::twice()));
@@ -8541,12 +8562,18 @@ fn suite_watched(
     let watching = in_flight.map(|in_flight| {
         Box::pin(seal_while_running(base, in_flight, &sealed_at)) as crate::capture::Watching<'_>
     });
-    let ran = super::spawn_suite_beside(
-        (work, super::Program::Cargo, args),
-        env,
-        super::runner_bound(),
-        (super::Said::Streamed, watching),
-    );
+    let ran = match installed_suite() {
+        Some(suite) => {
+            drop(watching);
+            suite.run(work, base, args, env)
+        }
+        None => super::spawn_suite_beside(
+            (work, super::Program::Cargo, args),
+            env,
+            super::runner_bound(),
+            (super::Said::Streamed, watching),
+        ),
+    };
     let mut sealed = sealed_at.into_inner().unwrap_or_default();
     // THE REST LEAVES AT THE SUITE'S END (F3): the watcher hands off only from
     // `floor` records, so a run under it (every small suite) published no
@@ -8560,6 +8587,122 @@ fn suite_watched(
         }
     }
     (ran, sealed)
+}
+
+/// The suite tool reach drives, at its true external boundary (CLOUD-3135):
+/// list the built suite's binaries, list their cases, run them under the
+/// recorder. Production is cargo and nextest ([`installed_suite`] with nothing
+/// installed); a case installs a fake with [`with_suite`] that answers each
+/// operation in Rust over its fixture: running a case writes that case's
+/// reach record through [`CaseRecord`], as the recorder does, so nothing is
+/// compiled, listed or traced and every record sealed is a real one.
+pub trait Suite: Send + Sync {
+    /// Every mutant the mutant generator makes of `diff`, or of the whole
+    /// workspace with none ([`super::list_mutants`]).
+    ///
+    /// # Errors
+    ///
+    /// The generator could not list the change.
+    fn mutants(
+        &self,
+        root: &std::path::Path,
+        diff: Option<&std::path::Path>,
+    ) -> anyhow::Result<Vec<Listed>>;
+
+    /// Compile the rendered tree at `work` with cargo's `args` ([`build`]'s
+    /// rounds): passed when it compiled clean, its stdout the compiler's
+    /// messages when not.
+    ///
+    /// # Errors
+    ///
+    /// The compiler could not be run.
+    fn compile(
+        &self,
+        work: &std::path::Path,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> anyhow::Result<super::Ran>;
+
+    /// The built suite's binaries list and cargo metadata, as files under
+    /// `state` ([`suite_binaries`]).
+    ///
+    /// # Errors
+    ///
+    /// The suite could not be built or listed.
+    fn binaries(
+        &self,
+        dirs: (&std::path::Path, &std::path::Path, &std::path::Path),
+        packages: &BTreeSet<&str>,
+    ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)>;
+
+    /// Every case the listed binaries hold ([`listed_cases`]).
+    fn cases(
+        &self,
+        work: &std::path::Path,
+        state: &std::path::Path,
+        listed: (&std::path::Path, &std::path::Path),
+    ) -> Option<BTreeSet<Case>>;
+
+    /// Run the suite under the recorder, each case recording under `base`.
+    ///
+    /// # Errors
+    ///
+    /// The run could not be made.
+    fn run(
+        &self,
+        work: &std::path::Path,
+        base: &std::path::Path,
+        args: &[String],
+        env: &[(String, String)],
+    ) -> anyhow::Result<super::Ran>;
+}
+
+/// The suite a case installed with [`with_suite`]; cargo and nextest when none.
+static SUITE: std::sync::Mutex<Option<std::sync::Arc<dyn Suite>>> = std::sync::Mutex::new(None);
+
+/// Run `body` with `suite` answering reach's suite operations in place of
+/// cargo and nextest; the previous one is restored on the way out, unwinding
+/// included.
+pub fn with_suite<T>(suite: impl Suite + 'static, body: impl FnOnce() -> T) -> T {
+    /// Puts the suite it replaced back when dropped.
+    struct Restore(Option<std::sync::Arc<dyn Suite>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Ok(mut slot) = SUITE.lock() {
+                *slot = self.0.take();
+            }
+        }
+    }
+    let _restore = Restore(
+        SUITE
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.replace(std::sync::Arc::new(suite))),
+    );
+    body()
+}
+
+/// The installed fake suite, if a case installed one ([`with_suite`]).
+pub(crate) fn installed_suite() -> Option<std::sync::Arc<dyn Suite>> {
+    SUITE.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// One compile of a [`build`] round: the installed suite's, else cargo's.
+fn compile(
+    work: &std::path::Path,
+    args: &[String],
+    env: &[(String, String)],
+) -> anyhow::Result<super::Ran> {
+    match installed_suite() {
+        Some(suite) => suite.compile(work, args, env),
+        None => super::spawn(
+            work,
+            super::Program::Cargo,
+            args,
+            env,
+            super::runner_bound(),
+        ),
+    }
 }
 
 /// Run the suite once on the schema build with no mutant active, recording
@@ -8633,7 +8776,10 @@ pub fn record_reach(
     // build relinks the checkout's binary, and its path then names nothing.
     std::fs::copy(super::running_image()?, &staged)?;
     std::fs::rename(&staged, &recorder)?;
-    let (binaries, metadata) = suite_binaries((work, target, state), packages)?;
+    let (binaries, metadata) = match installed_suite() {
+        Some(suite) => suite.binaries((work, target, state), packages)?,
+        None => suite_binaries((work, target, state), packages)?,
+    };
     let text = super::cover::wrapped_config(work, &recorder, RECORD_ARG, &state.join("nextest"))?;
     let text = filtered_config(text, (work, state, &base), (&binaries, &metadata), out)?;
     let at = stage_took(out, "reach listing", at)?;
@@ -15579,11 +15725,52 @@ fn sweep_seconds(
     Ok(measured_seconds(case_seconds(state)?, reach))
 }
 
-fn case_seconds(state: &std::path::Path) -> anyhow::Result<std::collections::BTreeMap<Case, f64>> {
-    let at = state
+/// Where the reach run's junit report lands under `state`, as nextest's
+/// `batten-cover` profile writes it.
+fn reach_report(state: &std::path::Path) -> std::path::PathBuf {
+    state
         .join("nextest")
         .join("batten-cover")
-        .join(super::cover::JUNIT);
+        .join(super::cover::JUNIT)
+}
+
+/// Leave the reach run's junit report for the run whose records are under
+/// `base`, one `testcase` per case with its seconds, as nextest writes it: a
+/// fake [`Suite`]'s run writes it beside the records ([`write_case_record`]),
+/// so the engine reads each case's time where a real run leaves it.
+///
+/// # Errors
+///
+/// The report cannot be written.
+pub fn write_reach_report(base: &std::path::Path, cases: &[(Case, f64)]) -> anyhow::Result<()> {
+    let state = base
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("the reach directory has no state above it"))?;
+    let at = reach_report(state);
+    std::fs::create_dir_all(at.parent().unwrap_or(state))?;
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n<testsuite name=\"reach\">\n",
+    );
+    for ((name, binary), seconds) in cases {
+        let escape = |text: &str| {
+            text.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('"', "&quot;")
+        };
+        let _ = writeln!(
+            xml,
+            "<testcase name=\"{}\" classname=\"{}\" time=\"{seconds}\"/>",
+            escape(name),
+            escape(binary)
+        );
+    }
+    xml.push_str("</testsuite>\n</testsuites>\n");
+    crate::durable::replace(at, xml)?;
+    Ok(())
+}
+
+fn case_seconds(state: &std::path::Path) -> anyhow::Result<std::collections::BTreeMap<Case, f64>> {
+    let at = reach_report(state);
     let text = crate::fsio::read_to_string(&at)
         .map_err(|why| anyhow::anyhow!("the reach run's report {}: {why}", at.display()))?;
     durations(&text)

@@ -247,10 +247,7 @@ fn the_refusal_names_the_row_and_its_remedy() {
 /// always had a reachable remedy.
 fn superseded(name: &str) -> PathBuf {
     let dir = repo(name);
-    let recorded = batten()
-        .current_dir(&dir)
-        .args(["receipt", "record", "verify"])
-        .streamed_output()
+    let recorded = crate::common::run_in_output(&dir, ["receipt", "record", "verify"])
         .expect("run batten receipt record");
     assert!(
         recorded.status.success(),

@@ -40,13 +40,21 @@ const SPAWNERS: &[&str] = &["batten(", "batten_as("];
 fn census(source: &str) -> (usize, usize) {
     // The dependency's search runs at opt-level 2 (`[profile.dev.package."*"]`);
     // this crate's own code does not, which is where the time went.
-    static CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        let alternatives: Vec<String> = SPAWNERS.iter().map(|s| regex::escape(s)).collect();
-        regex::Regex::new(&alternatives.join("|")).expect("the spawner pattern compiles")
-    });
+    static CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| pattern(SPAWNERS));
+    census_of(&CALL, source)
+}
+
+/// One alternation over `calls`, each matched literally.
+fn pattern(calls: &[&str]) -> regex::Regex {
+    let alternatives: Vec<String> = calls.iter().map(|s| regex::escape(s)).collect();
+    regex::Regex::new(&alternatives.join("|")).expect("the spawner pattern compiles")
+}
+
+/// [`census`] over the call sites `call` matches.
+fn census_of(call: &regex::Regex, source: &str) -> (usize, usize) {
     let (mut bare, mut reasonless) = (0, 0);
     {
-        for hit in CALL.find_iter(source) {
+        for hit in call.find_iter(source) {
             let at = hit.start();
             let line_start = source[..at].rfind('\n').map_or(0, |n| n + 1);
             let before = &source[line_start..at];
@@ -78,13 +86,21 @@ fn census(source: &str) -> (usize, usize) {
 }
 
 fn tree_census(dir: &Path) -> (usize, usize) {
+    tree_census_with(dir, &census)
+}
+
+/// [`tree_census`] with `count` judging each file.
+fn tree_census_with(dir: &Path, count: &dyn Fn(&str) -> (usize, usize)) -> (usize, usize) {
     let mut total = (0, 0);
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let (b, r) = if path.is_dir() {
-            tree_census(&path)
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            census(&fs::read_to_string(&path).unwrap())
+            tree_census_with(&path, count)
+        } else if path.extension().is_some_and(|e| e == "rs")
+            // THIS FILE NAMES THE PATTERNS IT COUNTS, as data, never as calls.
+            && path.file_name().is_none_or(|name| name != "binary_spawn_ratchet.rs")
+        {
+            count(&fs::read_to_string(&path).unwrap())
         } else {
             continue;
         };
@@ -117,7 +133,55 @@ const LICENSES: &[&str] = &[
     "over the **compiled binary** is the tier",
     "Assert it in the second tier over the compiled binary",
     "the subject of an end-to-end test is the compiled binary",
+    "scripted answer per argv",
 ];
+
+/// The committed ceiling on unannotated real-tool call sites in the suite
+/// (CLOUD-3135): a fixture crate built or run with cargo/nextest, or a real
+/// TLS host. Each is a seam a case swaps for its in-memory form
+/// (`rules/rust.md`'s seam table: the `Suite` fake, `fetch::stand_in`).
+const TOOL_BASELINE: &str = "bench/suites/TOOL_SPAWNS";
+
+/// The calls that reach a real suite tool or a real TLS host from a case.
+const TOOL_SPAWNERS: &[&str] = &["Program::Cargo", "https_host("];
+
+/// `(unannotated, annotated-without-reason)` real-tool call sites in `source`.
+fn tool_census(source: &str) -> (usize, usize) {
+    static CALL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| pattern(TOOL_SPAWNERS));
+    census_of(&CALL, source)
+}
+
+/// THE TROPHY'S SEAMS AS A RATCHET (CLOUD-3135; operator, 16 Dec: the shape
+/// kept regrowing because only prose named it). A new real cargo/nextest run
+/// or TLS host in a case is red unless the process or transport IS the
+/// subject (`// PROCESS-BOUNDARY: <reason>`); a seam adopted lowers the count.
+#[test]
+fn real_tool_count_only_ratchets_down() {
+    let (bare, _) = tool_census("let x = command(&Program::Cargo);\nlet h = https_host(n, v);\n");
+    assert_eq!(bare, 2, "each real-tool call counts");
+    let committed: usize = fs::read_to_string(at_root(TOOL_BASELINE))
+        .expect("the tool baseline is committed")
+        .trim()
+        .parse()
+        .expect("the tool baseline is one number");
+    let (bare, reasonless) = tree_census_with(&at_root("crates/batten/tests"), &tool_census);
+    assert_eq!(
+        reasonless, 0,
+        "{reasonless} real-tool call(s) carry `{MARKER}` with no reason"
+    );
+    assert!(
+        bare <= committed,
+        "{bare} unannotated real-tool calls, {committed} allowed ({TOOL_BASELINE}): swap the \
+         new one for its seam (the `Suite` fake, `fetch::stand_in`), or mark a case whose \
+         subject IS the tool with `{MARKER} <reason>`"
+    );
+    assert!(
+        bare >= committed,
+        "{bare} unannotated real-tool calls, below the committed {committed}: lower \
+         {TOOL_BASELINE} to {bare}"
+    );
+}
 
 fn prose_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {

@@ -152,11 +152,14 @@ pub fn plan(streams: Streams<'_>, read: &dyn Fn(&str) -> Option<String>) -> Plan
     };
     let (in_lib, in_tests) = (unused_sites(&lib), unused_sites(&unit));
     let mut plan = Plan {
+        // AN UNUSED IMPORT IS THIS PASS'S SUBJECT, NEVER A REASON TO REFUSE IT
+        // (16 Dec): the workspace denies warnings, so each one reports at error
+        // level, and twelve of them refused the very pass that removes them.
         errors: lib
             .iter()
             .chain(&unit)
             .chain(&other)
-            .filter(|d| d.error)
+            .filter(|d| d.error && d.code.as_deref() != Some("unused_imports"))
             .count(),
         ..Plan::default()
     };
@@ -269,6 +272,30 @@ mod tests {
             !may_apply(&broken),
             "one compile error must refuse every edit"
         );
+    }
+
+    /// Fails by: an unused import denied to error level (`-D warnings`)
+    /// counted as a compile error, so the pass that removes it refuses itself;
+    /// or a real error (`E0599`) no longer counted.
+    #[test]
+    fn a_denied_unused_import_is_the_subject_and_a_real_error_still_refuses() {
+        let line = |code: &str| {
+            format!(
+                "{{\"reason\":\"compiler-message\",\"message\":{{\"level\":\"error\",\"code\":{{\"code\":\"{code}\"}},\"spans\":[],\"children\":[],\"message\":\"m\",\"rendered\":null}}}}\n"
+            )
+        };
+        let plan_of = |other: &str| {
+            plan(
+                Streams {
+                    non_test: "",
+                    unit_test: "",
+                    other,
+                },
+                &|_| None,
+            )
+        };
+        assert!(may_apply(&plan_of(&line("unused_imports"))));
+        assert!(!may_apply(&plan_of(&line("E0599"))));
     }
 
     #[test]

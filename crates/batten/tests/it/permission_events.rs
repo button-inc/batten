@@ -77,11 +77,7 @@ fn adjudicate(root: &Path, payload: &str) -> (Option<i32>, Vec<batten_facts::jso
 
 /// `batten doctor gaps` in `root`, one entry per line.
 fn gaps(root: &Path) -> Vec<String> {
-    let outcome = common::batten()
-        .args(["doctor", "gaps"])
-        .current_dir(root)
-        .streamed_output()
-        .expect("run doctor gaps");
+    let outcome = crate::common::run_in_output(root, ["doctor", "gaps"]).expect("run doctor gaps");
     assert_eq!(
         outcome.status.code(),
         Some(0),

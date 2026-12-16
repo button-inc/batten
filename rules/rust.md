@@ -25,15 +25,15 @@ These load when you touch Rust; they do not need to be in context otherwise.
   form; a case never pays for the real one unless the boundary IS its subject
   (CLOUD-3135).** The seams, and what a case uses at each:
 
-  | Boundary             | In a case                                                                                                                                       | Never                                                                                             |
-  | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-  | the engine           | the library in process (`common::run_in`, `land_verify_in`, `wired_in_process`)                                                                 | `common::batten()` for a lap a case does not kill                                                 |
-  | the host environment | a stated scope: `host::with_env` / `lap_env::with_env`                                                                                          | `std::env::set_var`, or a spawned engine to carry variables                                       |
-  | git setup            | `common::commit_all` and `gitwrite` in process; a shared repository shape is a `gix-testtools` scripted fixture, built once and copied per case | `git add` + `git commit` per case (1,797 `git` calls measured)                                    |
-  | HTTP / the forge     | `fetch::stand_in` answering each call from memory                                                                                               | a real TLS host (`https_host`) for a call whose transport is not the subject                      |
-  | byte streams         | compio's own in-memory impls: `AsyncRead for &[u8]`, `Cursor<Vec<u8>>`, `compio::io::util::{null, repeat}`                                      | a pipe or a file standing in for bytes                                                            |
-  | a child command      | the `exec` runner seam with a scripted answer per argv                                                                                          | a fixture crate built and run with `cargo` to produce an exit code (117 built per case, measured) |
-  | time                 | an event the case controls                                                                                                                      | `sleep N` in a fixture command                                                                    |
+  | Boundary             | In a case                                                                                                                                                                                                          | Never                                                                                                                                                       |
+  | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | the engine           | the library in process (`common::run_in`, `land_verify_in`, `wired_in_process`)                                                                                                                                    | `common::batten()` for a lap a case does not kill                                                                                                           |
+  | the host environment | a stated scope: `host::with_env` / `lap_env::with_env`                                                                                                                                                             | `std::env::set_var`, or a spawned engine to carry variables                                                                                                 |
+  | git setup            | `common::commit_all` and `gitwrite` in process; a shared repository shape is a `gix-testtools` scripted fixture, built once and copied per case                                                                    | `git add` + `git commit` per case (1,797 `git` calls measured)                                                                                              |
+  | HTTP / the forge     | `fetch::stand_in` answering each call from memory                                                                                                                                                                  | a real TLS host (`https_host`) for a call whose transport is not the subject                                                                                |
+  | byte streams         | compio's own in-memory impls: `AsyncRead for &[u8]`, `Cursor<Vec<u8>>`, `compio::io::util::{null, repeat}`                                                                                                         | a pipe or a file standing in for bytes                                                                                                                      |
+  | the suite tool       | a typed fake of `mutate::schema::Suite` (`with_suite`) whose operations (mutants, compile, binaries, cases, run) answer in Rust over the fixture, writing records through `write_case_record`/`write_reach_report` | a fixture crate built and run with `cargo`/`nextest` (117 built per case, measured); an argv-matched canned answer, which is a shell transcript, not a fake |
+  | time                 | an event the case controls                                                                                                                                                                                         | `sleep N` in a fixture command                                                                                                                              |
 
   **The engine side holds the seam, so the case can use it.** A host read goes
   through `host::var` (clippy bans `std::env::var`/`var_os`): a
@@ -44,6 +44,14 @@ These load when you touch Rust; they do not need to be in context otherwise.
   what the engine spawns. A slow case is a missing seam, never a load
   problem: 2.5–9.5 s per conformance case alone, with its suites running in
   0.08–0.5 s, was cold builds, git setup and spawned laps.
+
+  **A slow or red case is fixed by its fixture, in this order, before any other
+  move:** name the case's subject; route everything that is not the subject
+  through the seam above; keep a real process only where the subject is that
+  process. Never: profile or speed up the real setup, cache a real run as a
+  template, write a shell fixture script, match argv strings, or raise a
+  timeout. Measured on N2 (16 Dec): 9.35 s of 11.9 was a real reach seed its
+  subject (the kill) never needed; through the `Suite` fake it is 0.3 s.
 
 - **A platform split inside a case is `cfg!`, never `#[cfg]` over it**, and
   `cfg-gated-test` is the gate rather than this bullet. An attribute deletes the

@@ -838,10 +838,7 @@ fn a_row_torn_mid_json_is_partial() {
     // `check read partial`, and no page budget clears it: the class a reader
     // reaches from the refusal names the torn row and routes to the writer that
     // tore it, not only to the query row's budget.
-    let explained = common::batten()
-        .args(["policy", "explain", "check read partial"])
-        .current_dir(&dir)
-        .streamed_output()
+    let explained = crate::common::run_in_output(&dir, ["policy", "explain", "check read partial"])
         .expect("the compiled binary runs");
     assert_eq!(explained.status.code(), Some(0), "{}", said(&explained));
     let class = String::from_utf8_lossy(&explained.stdout);

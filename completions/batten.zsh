@@ -266,6 +266,134 @@ trace\:"Add everything"))' \
 '*::command -- The command to run, after `--`, with its own arguments intact:_default' \
 && ret=0
 ;;
+(codemod)
+_arguments "${_arguments_options[@]}" : \
+'--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
+standard\:"The default\: a finding is a violation"
+strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
+'--config-from=[Read the committed config from a git ref (e.g. origin/<trunk>) instead of the working tree]:config_from:_default' \
+'--config-in=[Read the committed config from this directory instead of the directory being judged]:config_in:_default' \
+'--log-level=[Set the verbosity rung by name]: :((silent\:"Say nothing but a verdict or a usage error"
+quiet\:"Suppress ordinary progress; keep warnings"
+normal\:"The default"
+verbose\:"Explain what is being checked"
+debug\:"Add resolution detail"
+trace\:"Add everything"))' \
+'--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
+'*--silent[Say nothing but a verdict or a usage error]' \
+'*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*--quiet[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*-v[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--verbose[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--debug[Add resolution detail]' \
+'*--trace[Add everything]' \
+'--no-color[Never colour stderr, whatever it is attached to]' \
+'--no-input[Never prompt; treat the run as unattended]' \
+'-y[Confirm a destructive operation that would otherwise refuse]' \
+'--yes[Confirm a destructive operation that would otherwise refuse]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+":: :_batten__subcmd__codemod_commands" \
+"*::: :->codemod" \
+&& ret=0
+
+    case $state in
+    (codemod)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:batten-codemod-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+'--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
+standard\:"The default\: a finding is a violation"
+strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
+'--config-from=[Read the committed config from a git ref (e.g. origin/<trunk>) instead of the working tree]:config_from:_default' \
+'--config-in=[Read the committed config from this directory instead of the directory being judged]:config_in:_default' \
+'--log-level=[Set the verbosity rung by name]: :((silent\:"Say nothing but a verdict or a usage error"
+quiet\:"Suppress ordinary progress; keep warnings"
+normal\:"The default"
+verbose\:"Explain what is being checked"
+debug\:"Add resolution detail"
+trace\:"Add everything"))' \
+'--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
+'*--silent[Say nothing but a verdict or a usage error]' \
+'*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*--quiet[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*-v[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--verbose[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--debug[Add resolution detail]' \
+'*--trace[Add everything]' \
+'--no-color[Never colour stderr, whatever it is attached to]' \
+'--no-input[Never prompt; treat the run as unattended]' \
+'-y[Confirm a destructive operation that would otherwise refuse]' \
+'--yes[Confirm a destructive operation that would otherwise refuse]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+'--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
+standard\:"The default\: a finding is a violation"
+strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
+'--config-from=[Read the committed config from a git ref (e.g. origin/<trunk>) instead of the working tree]:config_from:_default' \
+'--config-in=[Read the committed config from this directory instead of the directory being judged]:config_in:_default' \
+'--log-level=[Set the verbosity rung by name]: :((silent\:"Say nothing but a verdict or a usage error"
+quiet\:"Suppress ordinary progress; keep warnings"
+normal\:"The default"
+verbose\:"Explain what is being checked"
+debug\:"Add resolution detail"
+trace\:"Add everything"))' \
+'--fail-on-warning[Promote a warn-severity finding to a violation (an override may only turn this on)]' \
+'*--silent[Say nothing but a verdict or a usage error]' \
+'*-q[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*--quiet[Suppress ordinary progress (repeatable\: -qq is silent)]' \
+'*-v[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--verbose[Explain what is being checked (repeatable\: -vv is debug)]' \
+'*--debug[Add resolution detail]' \
+'*--trace[Add everything]' \
+'--no-color[Never colour stderr, whatever it is attached to]' \
+'--no-input[Never prompt; treat the run as unattended]' \
+'-y[Confirm a destructive operation that would otherwise refuse]' \
+'--yes[Confirm a destructive operation that would otherwise refuse]' \
+'-h[Print help (see more with '\''--help'\'')]' \
+'--help[Print help (see more with '\''--help'\'')]' \
+':name -- The recipe\: `<preset>/<name>` for a preset'\''s, or a `\[\[codemod\]\]` row'\''s name:_default' \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+":: :_batten__subcmd__codemod__subcmd__help_commands" \
+"*::: :->help" \
+&& ret=0
+
+    case $state in
+    (help)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:batten-codemod-help-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(help)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
+        esac
+    ;;
+esac
+;;
 (capture)
 _arguments "${_arguments_options[@]}" : \
 '--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
@@ -10824,6 +10952,30 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 && ret=0
 ;;
+(codemod)
+_arguments "${_arguments_options[@]}" : \
+":: :_batten__subcmd__help__subcmd__codemod_commands" \
+"*::: :->codemod" \
+&& ret=0
+
+    case $state in
+    (codemod)
+        words=($line[1] "${words[@]}")
+        (( CURRENT += 1 ))
+        curcontext="${curcontext%:*:*}:batten-help-codemod-command-$line[1]:"
+        case $line[1] in
+            (list)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+(run)
+_arguments "${_arguments_options[@]}" : \
+&& ret=0
+;;
+        esac
+    ;;
+esac
+;;
 (capture)
 _arguments "${_arguments_options[@]}" : \
 ":: :_batten__subcmd__help__subcmd__capture_commands" \
@@ -12480,6 +12632,7 @@ _batten_commands() {
 'check:Run the applicable read-only gates against the repository' \
 'enforce:Run every configured rule, including kinds that execute a configured command' \
 'exec:Run a command — or a \`\:\:\:\` bundle — and report a pointer to what it wrote' \
+'codemod:Codemods\: the recipes enabled presets ship and \`\[\[codemod\]\]\` rows declare' \
 'capture:Captured command output\: navigate what \`exec\` already ran, without running it again' \
 'mcp:Dispatch a declared MCP call and hand back a reduction instead of the payload' \
 'target:Inspect and reclaim this repository'\''s build tree' \
@@ -13000,6 +13153,49 @@ _batten__subcmd__claim__subcmd__merged_commands() {
 _batten__subcmd__claim__subcmd__race_commands() {
     local commands; commands=()
     _describe -t commands 'batten claim race commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__codemod_commands] )) ||
+_batten__subcmd__codemod_commands() {
+    local commands; commands=(
+'list:Each available recipe and how many files it would rewrite, with nothing written' \
+'run:Apply one recipe to this tree\: only files holding its literals are parsed and rewritten' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'batten codemod commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__codemod__subcmd__help_commands] )) ||
+_batten__subcmd__codemod__subcmd__help_commands() {
+    local commands; commands=(
+'list:Each available recipe and how many files it would rewrite, with nothing written' \
+'run:Apply one recipe to this tree\: only files holding its literals are parsed and rewritten' \
+'help:Print this message or the help of the given subcommand(s)' \
+    )
+    _describe -t commands 'batten codemod help commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__codemod__subcmd__help__subcmd__help_commands] )) ||
+_batten__subcmd__codemod__subcmd__help__subcmd__help_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten codemod help help commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__codemod__subcmd__help__subcmd__list_commands] )) ||
+_batten__subcmd__codemod__subcmd__help__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten codemod help list commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__codemod__subcmd__help__subcmd__run_commands] )) ||
+_batten__subcmd__codemod__subcmd__help__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten codemod help run commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__codemod__subcmd__list_commands] )) ||
+_batten__subcmd__codemod__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten codemod list commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__codemod__subcmd__run_commands] )) ||
+_batten__subcmd__codemod__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten codemod run commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__commit_commands] )) ||
 _batten__subcmd__commit_commands() {
@@ -13583,6 +13779,7 @@ _batten__subcmd__help_commands() {
 'check:Run the applicable read-only gates against the repository' \
 'enforce:Run every configured rule, including kinds that execute a configured command' \
 'exec:Run a command — or a \`\:\:\:\` bundle — and report a pointer to what it wrote' \
+'codemod:Codemods\: the recipes enabled presets ship and \`\[\[codemod\]\]\` rows declare' \
 'capture:Captured command output\: navigate what \`exec\` already ran, without running it again' \
 'mcp:Dispatch a declared MCP call and hand back a reduction instead of the payload' \
 'target:Inspect and reclaim this repository'\''s build tree' \
@@ -13848,6 +14045,24 @@ _batten__subcmd__help__subcmd__claim__subcmd__merged_commands() {
 _batten__subcmd__help__subcmd__claim__subcmd__race_commands() {
     local commands; commands=()
     _describe -t commands 'batten help claim race commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__help__subcmd__codemod_commands] )) ||
+_batten__subcmd__help__subcmd__codemod_commands() {
+    local commands; commands=(
+'list:Each available recipe and how many files it would rewrite, with nothing written' \
+'run:Apply one recipe to this tree\: only files holding its literals are parsed and rewritten' \
+    )
+    _describe -t commands 'batten help codemod commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__help__subcmd__codemod__subcmd__list_commands] )) ||
+_batten__subcmd__help__subcmd__codemod__subcmd__list_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten help codemod list commands' commands "$@"
+}
+(( $+functions[_batten__subcmd__help__subcmd__codemod__subcmd__run_commands] )) ||
+_batten__subcmd__help__subcmd__codemod__subcmd__run_commands() {
+    local commands; commands=()
+    _describe -t commands 'batten help codemod run commands' commands "$@"
 }
 (( $+functions[_batten__subcmd__help__subcmd__commit_commands] )) ||
 _batten__subcmd__help__subcmd__commit_commands() {

@@ -13,7 +13,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{batten, git_in, stderr, write};
+use common::{git_in, stderr, write};
 
 /// A subject convention, an attribution policy, and a protected glob only
 /// when asked for: the policy edit a case makes in the working tree.
@@ -62,10 +62,7 @@ fn three(dir: &Path) {
 
 /// `batten <verb> check <base>..HEAD`, as (exit code, stderr).
 fn check(dir: &Path, verb: &str, base: &str) -> (Option<i32>, String) {
-    let output = batten()
-        .current_dir(dir)
-        .args([verb, "check", &format!("{base}..HEAD")])
-        .output()
+    let output = crate::common::run_in_output(dir, [verb, "check", &format!("{base}..HEAD")])
         .expect("run batten");
     (output.status.code(), stderr(&output))
 }
@@ -227,11 +224,9 @@ fn a_passing_commit_is_held_under_this_repositorys_own_policy() {
 fn attribution_judges_one_new_commit() {
     let (dir, base) = fixture("receipt-attribution");
     three(&dir);
-    let output = batten()
-        .current_dir(&dir)
-        .args(["attribution", "check", &format!("{base}..HEAD")])
-        .output()
-        .expect("run batten");
+    let output =
+        crate::common::run_in_output(&dir, ["attribution", "check", &format!("{base}..HEAD")])
+            .expect("run batten");
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{said}");
     assert!(
@@ -239,11 +234,9 @@ fn attribution_judges_one_new_commit() {
         "{said}"
     );
     commit(&dir, "d.txt", "d\n", "feat: four");
-    let output = batten()
-        .current_dir(&dir)
-        .args(["attribution", "check", &format!("{base}..HEAD")])
-        .output()
-        .expect("run batten");
+    let output =
+        crate::common::run_in_output(&dir, ["attribution", "check", &format!("{base}..HEAD")])
+            .expect("run batten");
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{said}");
     assert!(

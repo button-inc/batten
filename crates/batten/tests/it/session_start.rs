@@ -177,10 +177,7 @@ fn bench(name: &str, body: &str, timeout_ms: u64) -> PathBuf {
         mode.set_mode(0o755);
         std::fs::set_permissions(&path, mode).expect("the stub is runnable");
     }
-    let wired = common::batten()
-        .current_dir(&repo)
-        .args(["wiring", "register", "--all"])
-        .streamed_output()
+    let wired = crate::common::run_in_output(&repo, ["wiring", "register", "--all"])
         .expect("the binary runs");
     assert_eq!(wired.status.code(), Some(0), "{}", stderr(&wired));
     repo
@@ -293,11 +290,7 @@ fn a_blocking_handler_holds_nothing_and_is_said_once() {
     // The task registers itself before its handler runs: once the handler
     // holds the gate, the registry names the task.
     let held = reader(&mut child, &repo, &gate);
-    let alive = common::batten()
-        .current_dir(&repo)
-        .args(["task", "alive"])
-        .streamed_output()
-        .expect("the binary runs");
+    let alive = crate::common::run_in_output(&repo, ["task", "alive"]).expect("the binary runs");
     assert!(
         stdout(&alive).contains("session-setup"),
         "the running task is in the registry: {}",

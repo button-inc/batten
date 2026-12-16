@@ -1111,6 +1111,96 @@ pub fn rewrite_calls_by_chain(
     Ok(edited)
 }
 
+/// Collapse each whole call chain rooted at a zero-argument call of `root`
+/// and ending at `terminal` into `to`, where every method between them is one
+/// of `methods`, each exactly once, and every one of `methods` appears.
+/// `$<method>` in `to` is that method's argument text, verbatim. A chain with
+/// any other method, a repeated one, or a missing one is left as it stands.
+///
+/// FOR A CALL MOVED BEHIND ANOTHER DOOR (CLOUD-2904): `batten().current_dir(d)
+/// .args(a).streamed_output()` becomes `run_in_output(d, a)`, the spawn gone
+/// and its result's type kept, where a rename could reach only one link.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn collapse_chain(
+    source: &str,
+    edition: Edition,
+    (root, methods, terminal): (&str, &[&str], &str),
+    to: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter(|call| call.name_ref().is_some_and(|name| name.text() == terminal))
+    {
+        let mut captured = std::collections::BTreeMap::<String, String>::new();
+        let mut receiver = call.receiver();
+        let mut whole = true;
+        while let Some(ast::Expr::MethodCallExpr(inner)) = receiver.clone() {
+            let Some(name) = inner.name_ref().map(|name| name.text().to_string()) else {
+                whole = false;
+                break;
+            };
+            let args: Vec<String> = inner.arg_list().map_or_else(Vec::new, |list| {
+                list.args().map(|arg| arg.syntax().to_string()).collect()
+            });
+            if !methods.contains(&name.as_str())
+                || args.len() != 1
+                || captured.insert(name, args.join(", ")).is_some()
+            {
+                whole = false;
+                break;
+            }
+            receiver = inner.receiver();
+        }
+        let rooted = matches!(&receiver, Some(ast::Expr::CallExpr(base))
+        if base.arg_list().is_some_and(|list| list.args().next().is_none())
+            && base.expr().is_some_and(|callee| {
+                let text = callee.syntax().to_string();
+                text == root || text.ends_with(&format!("::{root}"))
+            }));
+        if !whole || !rooted || captured.len() != methods.len() {
+            continue;
+        }
+        let mut replacement = to.to_owned();
+        for (method, text) in &captured {
+            replacement = replacement.replace(&format!("${method}"), text);
+        }
+        let range = call.syntax().text_range();
+        edits.push((
+            usize::from(range.start())..usize::from(range.end()),
+            replacement,
+        ));
+    }
+    // NESTED CHAINS COLLAPSE OUTERMOST FIRST, NEVER BOTH: an inner chain inside
+    // an outer one's argument would be edited under an already-replaced range.
+    edits.sort_by_key(|(range, _)| (range.start, std::cmp::Reverse(range.end)));
+    let mut kept: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (range, text) in edits {
+        if kept.last().is_some_and(|(last, _)| range.start < last.end) {
+            continue;
+        }
+        kept.push((range, text));
+    }
+    let mut edited = source.to_owned();
+    for (range, text) in kept.into_iter().rev() {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
 /// Replace each target's name token on the tree itself.
 fn edit(root: ra_ap_syntax::SyntaxNode, targets: &[ast::NameRef], to: &str) -> SyntaxEdit {
     let (editor, _) = SyntaxEditor::new(root);

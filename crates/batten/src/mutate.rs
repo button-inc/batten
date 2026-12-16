@@ -6763,6 +6763,9 @@ pub fn list_mutants(
     runner: &Path,
     diff: Option<&Path>,
 ) -> Result<Vec<schema::Listed>> {
+    if let Some(suite) = schema::installed_suite() {
+        return suite.mutants(root, diff).map(within_selection);
+    }
     let args = cargo_mutants_argv((diff, None), ["--list", "--json"].map(String::from));
     let runner = runner.to_string_lossy();
     let ran = spawn(root, Program::Command(&runner), &args, &[], runner_bound())?;

@@ -662,11 +662,7 @@ fn a_repository_declaring_no_lane_says_so_rather_than_filing_against_defaults() 
         .git()
         .base_commit()
         .build();
-    let output = batten()
-        .args(["pr", "derive", "7"])
-        .current_dir(&repo)
-        .streamed_output()
-        .expect("run batten");
+    let output = crate::common::run_in_output(&repo, ["pr", "derive", "7"]).expect("run batten");
     assert_eq!(
         output.status.code(),
         Some(1),

@@ -67,10 +67,7 @@ fn commit_clean(dir: &Path, message: &str) -> String {
 }
 
 fn check_range(dir: &Path, base: &str, head: &str) -> Output {
-    batten()
-        .args(["attribution", "check", &format!("{base}..{head}")])
-        .current_dir(dir)
-        .streamed_output()
+    crate::common::run_in_output(dir, ["attribution", "check", &format!("{base}..{head}")])
         .expect("run batten")
 }
 
@@ -274,10 +271,7 @@ fn an_unresolvable_range_is_one_not_a_pass() {
 #[test]
 fn a_malformed_range_is_one() {
     let dir = fixture("attribution-malformed-range");
-    let out = batten()
-        .args(["attribution", "check", "not-a-range"])
-        .current_dir(&dir)
-        .streamed_output()
+    let out = crate::common::run_in_output(&dir, ["attribution", "check", "not-a-range"])
         .expect("run batten");
     assert_eq!(out.status.code(), Some(1));
 }
@@ -287,11 +281,7 @@ fn neither_mode_is_one_rather_than_a_vacuous_pass() {
     // The failure this forbids: a gate invoked with nothing to judge exiting 0,
     // which reads identically to "these commits are clean".
     let dir = fixture("attribution-no-mode");
-    let out = batten()
-        .args(["attribution", "check"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(&dir, ["attribution", "check"]).expect("run batten");
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -299,11 +289,11 @@ fn neither_mode_is_one_rather_than_a_vacuous_pass() {
 fn both_modes_at_once_is_one() {
     let dir = fixture("attribution-both-modes");
     write(&dir, "msg", "fix(x): a change\n");
-    let out = batten()
-        .args(["attribution", "check", "HEAD..HEAD", "--message", "msg"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(
+        &dir,
+        ["attribution", "check", "HEAD..HEAD", "--message", "msg"],
+    )
+    .expect("run batten");
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -354,10 +344,7 @@ fn message_mode_refuses_a_pending_message_before_the_commit_exists() {
         "msg",
         "fix(x): a change\n\nVendorbot-Session: https://vendor.example/session_x\n",
     );
-    let out = batten()
-        .args(["attribution", "check", "--message", "msg"])
-        .current_dir(&dir)
-        .streamed_output()
+    let out = crate::common::run_in_output(&dir, ["attribution", "check", "--message", "msg"])
         .expect("run batten");
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
@@ -407,10 +394,7 @@ fn message_mode_refuses_a_denied_committer_under_a_clean_author() {
 fn message_mode_passes_a_clean_pending_message() {
     let dir = fixture("attribution-message-clean");
     write(&dir, "msg", "fix(x): a change\n\nRefs: CLOUD-274\n");
-    let out = batten()
-        .args(["attribution", "check", "--message", "msg"])
-        .current_dir(&dir)
-        .streamed_output()
+    let out = crate::common::run_in_output(&dir, ["attribution", "check", "--message", "msg"])
         .expect("run batten");
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(stdout(&out), "");
@@ -419,11 +403,11 @@ fn message_mode_passes_a_clean_pending_message() {
 #[test]
 fn an_unreadable_message_file_is_one() {
     let dir = fixture("attribution-message-missing");
-    let out = batten()
-        .args(["attribution", "check", "--message", "does-not-exist"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(
+        &dir,
+        ["attribution", "check", "--message", "does-not-exist"],
+    )
+    .expect("run batten");
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -442,11 +426,11 @@ fn json_is_emitted_for_a_clean_run_too() {
     let dir = fixture("attribution-json-clean");
     let base = base_of(&dir);
     let head = commit_clean(&dir, "fix(x): a change");
-    let out = batten()
-        .args(["attribution", "check", "--json", &format!("{base}..{head}")])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(
+        &dir,
+        ["attribution", "check", "--json", &format!("{base}..{head}")],
+    )
+    .expect("run batten");
     assert_eq!(out.status.code(), Some(0));
     let document: batten_facts::json::Value =
         batten_facts::json::from_str(&stdout(&out)).expect("--json is one JSON document");
@@ -465,11 +449,11 @@ fn json_carries_the_pointer_and_no_payload() {
         &dir,
         "fix(x): a change\n\nVendorbot-Session: https://vendor.example/session_secret",
     );
-    let out = batten()
-        .args(["attribution", "check", "--json", &format!("{base}..{head}")])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(
+        &dir,
+        ["attribution", "check", "--json", &format!("{base}..{head}")],
+    )
+    .expect("run batten");
     assert_eq!(out.status.code(), Some(2));
     let rendered = stdout(&out);
     assert!(rendered.contains("trailer:Vendorbot-Session"));

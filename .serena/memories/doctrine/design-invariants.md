@@ -34,8 +34,13 @@ owed one; say so on the row, never in a comment.
    spawned only where the process is the subject. Every true boundary is a seam
    with an in-memory fake: git through gix-testtools scripted fixtures and the
    in-memory object store (never the git CLI), HTTP through `fetch::stand_in`,
-   children through `exec::with_runner`, env through `host::with_env`. Target
-   10 ms a test; a conversion that does not move the number is not counted.
+   the suite tool (cargo, nextest, cargo-mutants) through a typed
+   `mutate::schema::Suite` fake installed with `with_suite`, never an
+   argv-matched canned answer and never a shell fixture script, env through
+   `host::with_env`. A slow or red case is fixed by its fixture: name its
+   subject, seam everything else; never profile, cache or time-bump real setup.
+   Target 10 ms a test; a conversion that does not move the number is not
+   counted.
 7. **Codemods, never regex, for Rust rewrites.** Recipes are schema-checked files
    in their preset (any data language, by extension), semver-declared, with
    decoy fixtures, run by the pinned engine. _Check:_ `path edit loose` warns on

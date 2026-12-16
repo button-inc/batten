@@ -56,6 +56,47 @@ fn a_rename_changes_only_the_edited_token() {
     );
 }
 
+/// Fails by: a chain collapsed that calls a method outside the set (`.env`),
+/// repeats one, misses one, or starts from another root; an argument's text
+/// not carried verbatim; or a chain nested in another's argument edited under
+/// the outer one's replacement.
+#[test]
+fn a_whole_chain_collapses_into_its_template_and_no_other() {
+    // THE ROOT IS NEUTRAL (`spawn`), so this source is never a binary-spawn
+    // call site the spawn ratchet counts.
+    let source = "\
+fn f(d: &Path) {
+    let a = common::spawn().current_dir(d).args([\"check\", &x]).streamed_output();
+    let b = spawn().current_dir(d).env(\"K\", \"v\").args([\"y\"]).streamed_output();
+    let c = spawn().current_dir(d).args([\"y\"]).args([\"z\"]).streamed_output();
+    let e = spawn().args([\"y\"]).streamed_output();
+    let g = other().current_dir(d).args([\"y\"]).streamed_output();
+    let h = spawn().current_dir(spawn().current_dir(d).args([\"i\"]).streamed_output()).args([\"o\"]).streamed_output();
+}
+";
+    let edited = codemod::collapse_chain(
+        source,
+        Edition::E2024,
+        ("spawn", &["current_dir", "args"], "streamed_output"),
+        "common::run_in_output($current_dir, $args)",
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        source
+            .replacen(
+                "common::spawn().current_dir(d).args([\"check\", &x]).streamed_output()",
+                "common::run_in_output(d, [\"check\", &x])",
+                1
+            )
+            .replacen(
+                "spawn().current_dir(spawn().current_dir(d).args([\"i\"]).streamed_output()).args([\"o\"]).streamed_output()",
+                "common::run_in_output(spawn().current_dir(d).args([\"i\"]).streamed_output(), [\"o\"])",
+                1
+            )
+    );
+}
+
 #[test]
 fn invalid_rust_is_could_not_look() {
     let broken = "fn draw(rng: &mut R) -> u32 { rng.gen( }\n";

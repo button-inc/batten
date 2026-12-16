@@ -373,11 +373,9 @@ fn a_sweep_under_a_supervising_task_moves_its_signal() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = seeded("mutate-schema-signal");
     let file = listing("mutate-schema-signal-listing");
-    let registered = common::batten()
-        .args(["task", "register", "land", "515151", "verify"])
-        .current_dir(&repo)
-        .streamed_output()
-        .expect("register the supervising task");
+    let registered =
+        crate::common::run_in_output(&repo, ["task", "register", "land", "515151", "verify"])
+            .expect("register the supervising task");
     assert!(
         registered.status.success(),
         "{}",
@@ -706,15 +704,36 @@ fn depth(
     below + 1
 }
 
-/// The longest chain of workspace crates, each depending on the next, in this
-/// repository's own workspace: the crates under `crates/` and their `path`
-/// dependencies on one another.
+/// The longest chain of workspace crates whose builds gate one another, in
+/// this repository's own workspace: the crates under `crates/` and their
+/// `path` dependencies on one another.
+///
+/// WHAT GATES, NOT EVERY EDGE (#1276, 16 Dec):
+/// - A dev-dependency ends a chain and never links one: nothing depends on a
+///   crate's tests, so it lengthens only that crate's own test build.
+/// - The hakari crate holds no code, so no mutant lands in it and it never
+///   refuses; counting it put a link in every chain that no round waits on.
+///
+/// Counting both read 8 where the measured listing's chain is 6.
 fn workspace_chain() -> usize {
+    /// The crate `cargo hakari` generates: dependency features only, no code.
+    const CODELESS: &str = "workspace-hack";
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates/")
         .to_path_buf();
+    let path_deps = |manifest: &toml::Table, tables: &[&str]| -> Vec<String> {
+        tables
+            .iter()
+            .filter_map(|table| manifest.get(*table).and_then(toml::Value::as_table))
+            .flat_map(|table| table.iter())
+            .filter(|(dep, spec)| spec.get("path").is_some() && *dep != CODELESS)
+            .map(|(dep, _)| dep.clone())
+            .collect()
+    };
     let mut deps: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut dev: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(&crates).unwrap().flatten() {
         let Ok(text) = std::fs::read_to_string(entry.path().join("Cargo.toml")) else {
@@ -722,18 +741,31 @@ fn workspace_chain() -> usize {
         };
         let manifest: toml::Table = text.parse().expect("a manifest");
         let name = manifest["package"]["name"].as_str().unwrap().to_owned();
-        let on: Vec<String> = ["dependencies", "dev-dependencies", "build-dependencies"]
-            .iter()
-            .filter_map(|table| manifest.get(*table).and_then(toml::Value::as_table))
-            .flat_map(|table| table.iter())
-            .filter(|(_, spec)| spec.get("path").is_some())
-            .map(|(dep, _)| dep.clone())
-            .collect();
-        deps.insert(name, on);
+        if name == CODELESS {
+            continue;
+        }
+        deps.insert(
+            name.clone(),
+            path_deps(&manifest, &["dependencies", "build-dependencies"]),
+        );
+        dev.insert(name, path_deps(&manifest, &["dev-dependencies"]));
     }
     let mut seen = std::collections::BTreeMap::new();
-    deps.keys()
-        .map(|name| depth(name, &deps, &mut seen))
+    let names: Vec<String> = deps.keys().cloned().collect();
+    names
+        .iter()
+        .map(|name| {
+            let built = depth(name, &deps, &mut seen);
+            // THE CRATE'S OWN TESTS wait on its dev-dependencies, and end there.
+            let tested = dev
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(|on| depth(on, &deps, &mut seen) + 1)
+                .max()
+                .unwrap_or(0);
+            built.max(tested)
+        })
         .max()
         .unwrap_or(0)
 }
@@ -753,7 +785,7 @@ fn the_round_bound_covers_the_workspace_chain() {
     let chain = workspace_chain();
     assert!(
         chain >= 6,
-        "fsio, facts, base, core, batten, codemods: {chain}"
+        "ambient or fsio, facts, base, core, batten, codemods' tests: {chain}"
     );
     assert!(
         2 * chain <= batten::mutate::schema::ROUNDS,

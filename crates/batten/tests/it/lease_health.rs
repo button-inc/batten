@@ -76,7 +76,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{batten, scratch, stderr, stdout};
+use common::{scratch, stderr, stdout};
 
 /// A git repository with a committer, and no remote unless a case adds one.
 fn repo(name: &str) -> PathBuf {
@@ -98,11 +98,8 @@ fn remote(dir: &Path, url: &str) {
 
 /// `batten lease check` in `dir`: the exit code, stdout and stderr.
 fn check(dir: &Path) -> (i32, String, String) {
-    let output = batten()
-        .args(["lease", "check"])
-        .current_dir(dir)
-        .streamed_output()
-        .expect("run batten lease check");
+    let output =
+        crate::common::run_in_output(dir, ["lease", "check"]).expect("run batten lease check");
     (
         output.status.code().expect("exit code"),
         stdout(&output),

@@ -44,10 +44,7 @@ fn fixture(name: &str, rows: &str) -> std::path::PathBuf {
 /// built-in `harness-registration` step (CLOUD-2953) passes and the row under
 /// test is the only thing that moves.
 fn registered(dir: &Path) {
-    let out = batten()
-        .current_dir(dir)
-        .args(["wiring", "register", "--all"])
-        .streamed_output()
+    let out = crate::common::run_in_output(dir, ["wiring", "register", "--all"])
         .expect("the binary runs");
     assert_eq!(out.status.code(), Some(0), "wiring register: {out:?}");
     crate::common::commit_all(dir, "registered");
@@ -239,11 +236,7 @@ fn the_commit_gate_sub_verb_answers_only_its_own_question() {
     write(&dir, "batten.toml", "version = 1\n\n");
     common::init_repo(&dir);
 
-    let bare = batten()
-        .current_dir(&dir)
-        .args(["doctor", "gate"])
-        .streamed_output()
-        .expect("the binary runs");
+    let bare = crate::common::run_in_output(&dir, ["doctor", "gate"]).expect("the binary runs");
     assert_eq!(out_code(&bare), 1, "doctor never renders a policy verdict");
     assert_eq!(
         stdout(&bare),
@@ -262,11 +255,7 @@ fn the_commit_gate_sub_verb_answers_only_its_own_question() {
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
-    let healthy = batten()
-        .current_dir(&dir)
-        .args(["doctor", "gate"])
-        .streamed_output()
-        .expect("the binary runs");
+    let healthy = crate::common::run_in_output(&dir, ["doctor", "gate"]).expect("the binary runs");
     assert_eq!(out_code(&healthy), 0);
     assert_eq!(stdout(&healthy), "commit-gate ok\n");
 }
@@ -321,11 +310,7 @@ fn a_present_but_unrunnable_hook_reads_as_missing() {
         .unwrap();
     }
 
-    let out = batten()
-        .current_dir(&dir)
-        .args(["doctor", "gate"])
-        .streamed_output()
-        .expect("the binary runs");
+    let out = crate::common::run_in_output(&dir, ["doctor", "gate"]).expect("the binary runs");
     let expected = if cfg!(unix) {
         // The mode bit is real here, so a 0644 hook is one git will skip.
         "commit-gate failed commit-hook-missing pre-commit\n"
@@ -496,11 +481,7 @@ fn a_malformed_row_is_refused_when_the_config_loads() {
     // The same refusal reaches every verb, because it is the CONFIG that is
     // refused rather than this one command — which is what makes it a load-time
     // rule instead of a check inside `startup`.
-    let elsewhere = batten()
-        .current_dir(&dir)
-        .arg("check")
-        .streamed_output()
-        .expect("the binary runs");
+    let elsewhere = crate::common::run_in_output(&dir, ["check"]).expect("the binary runs");
     assert_eq!(elsewhere.status.code(), Some(1));
 }
 
@@ -561,11 +542,7 @@ fn wiring_gate_links_every_git_hook_to_the_running_batten() {
     common::init_repo(&dir);
 
     let gate = |dir: &Path| {
-        batten()
-            .current_dir(dir)
-            .args(["doctor", "gate"])
-            .streamed_output()
-            .expect("the binary runs")
+        crate::common::run_in_output(dir, ["doctor", "gate"]).expect("the binary runs")
     };
     assert_eq!(out_code(&gate(&dir)), 1, "a fresh clone bypasses the gate");
     assert_eq!(
@@ -712,19 +689,12 @@ fn wiring_gate_links_both_commit_hooks_to_the_checked_in_body() {
     common::init_repo(&dir);
 
     let gate = |dir: &Path| {
-        batten()
-            .current_dir(dir)
-            .args(["doctor", "gate"])
-            .streamed_output()
-            .expect("the binary runs")
+        crate::common::run_in_output(dir, ["doctor", "gate"]).expect("the binary runs")
     };
     assert_eq!(out_code(&gate(&dir)), 1, "a fresh clone bypasses the gate");
 
     for pass in ["first", "again"] {
-        let linked = batten()
-            .current_dir(&dir)
-            .args(["wiring", "gate", "hooks/gate.sh"])
-            .streamed_output()
+        let linked = crate::common::run_in_output(&dir, ["wiring", "gate", "hooks/gate.sh"])
             .expect("the binary runs");
         assert_eq!(
             out_code(&linked),
@@ -760,10 +730,7 @@ fn wiring_gate_refuses_a_body_the_repository_does_not_carry() {
     write(&dir, "batten.toml", "version = 1\n\n");
     common::init_repo(&dir);
 
-    let refused = batten()
-        .current_dir(&dir)
-        .args(["wiring", "gate", "hooks/absent.sh"])
-        .streamed_output()
+    let refused = crate::common::run_in_output(&dir, ["wiring", "gate", "hooks/absent.sh"])
         .expect("the binary runs");
     assert_eq!(
         out_code(&refused),

@@ -294,6 +294,19 @@ pub enum Step {
         /// The replacement call, `$<flag>` for each flag's truth.
         to: String,
     },
+    /// A whole call chain rooted at a zero-argument `<root>()` and ending at
+    /// `.<terminal>(..)`, calling each of `methods` once and nothing else,
+    /// becomes `to`, each `$<method>` spelled as that method's argument.
+    CollapseChain {
+        /// The call the chain starts from, by its last path segment.
+        root: String,
+        /// The methods between root and terminal, each exactly once.
+        methods: Vec<String>,
+        /// The method that ends the chain.
+        terminal: String,
+        /// The replacement, `$<method>` for each method's argument.
+        to: String,
+    },
     /// Match chunks named `<chunk_prefix>*` split into one `<case_prefix>_<id>`
     /// function per case and a `<table>` of them.
     SplitDispatch {
@@ -428,6 +441,15 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
                 };
                 crate::codemod::rewrite_calls_by_chain(&text, edition, method, &rewrite)?
             }
+            Step::CollapseChain {
+                root,
+                methods,
+                terminal,
+                to,
+            } => {
+                let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
+                crate::codemod::collapse_chain(&text, edition, (root, &methods, terminal), to)?
+            }
         };
     }
     Ok(text)
@@ -478,6 +500,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
                 vec![method.clone()]
             }
             Step::SplitDispatch { chunk_prefix, .. } => vec![chunk_prefix.clone()],
+            Step::CollapseChain { terminal, .. } => vec![terminal.clone()],
         })
         .filter(|literal| !literal.is_empty())
         .collect();
@@ -554,6 +577,17 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
             Step::ChainFlags { method, flags, to } => Step::ChainFlags {
                 method: method.clone(),
                 flags: flags.clone(),
+                to: spell(to),
+            },
+            Step::CollapseChain {
+                root,
+                methods,
+                terminal,
+                to,
+            } => Step::CollapseChain {
+                root: root.clone(),
+                methods: methods.clone(),
+                terminal: terminal.clone(),
                 to: spell(to),
             },
             other @ (Step::DropExpects { .. }

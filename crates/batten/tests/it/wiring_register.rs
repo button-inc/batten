@@ -65,11 +65,9 @@ fn registers_batten(file: &Path) -> bool {
 
 /// What `register_committed` writes for Claude Code, as `generate hooks` derives it.
 fn derived_hooks(repo: &Path) -> batten_facts::json::Value {
-    let generated = common::batten()
-        .current_dir(repo)
-        .args(["generate", "hooks", "--harness", "claude-code"])
-        .streamed_output()
-        .expect("the binary runs");
+    let generated =
+        crate::common::run_in_output(repo, ["generate", "hooks", "--harness", "claude-code"])
+            .expect("the binary runs");
     let generated: batten_facts::json::Value =
         batten_facts::json::from_slice(&generated.stdout).expect("generate hooks parses");
     batten_facts::json::Value::Object(events_of(&generated))
@@ -462,11 +460,9 @@ fn register_all_writes_every_committed_surface() {
     }
 
     for (token, surface) in COMMITTED {
-        let generated = common::batten()
-            .current_dir(&repo)
-            .args(["generate", "hooks", "--harness", token])
-            .streamed_output()
-            .expect("the binary runs");
+        let generated =
+            crate::common::run_in_output(&repo, ["generate", "hooks", "--harness", token])
+                .expect("the binary runs");
         let generated: batten_facts::json::Value =
             batten_facts::json::from_slice(&generated.stdout).expect("generate hooks parses");
         let file = std::fs::read_to_string(repo.join(surface)).expect("the surface was written");

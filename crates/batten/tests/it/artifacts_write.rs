@@ -26,11 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 fn run(dir: &Path, args: &[&str]) -> Output {
-    common::batten()
-        .args(args)
-        .current_dir(dir)
-        .streamed_output()
-        .expect("run batten")
+    crate::common::run_in_output(dir, args).expect("run batten")
 }
 
 fn stdout(output: &Output) -> String {

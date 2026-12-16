@@ -66,7 +66,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, git_in, scratch, stderr, stdout, write};
+use common::{git_in, scratch, stderr, stdout, write};
 
 /// A consumer that is NOT this repository enabling the preset's tree half, and
 /// ONE mediated-call row whose `tool` covers `send_later` — the coverage the deny
@@ -111,10 +111,7 @@ fn fixture(name: &str, settings: Option<&str>, project: Option<&str>) -> PathBuf
 }
 
 fn check(repo: &Path) -> Output {
-    batten()
-        .current_dir(repo)
-        .args(["check", "--rule", "grant check other"])
-        .streamed_output()
+    crate::common::run_in_output(repo, ["check", "--rule", "grant check other"])
         .expect("run batten check")
 }
 

@@ -1019,11 +1019,8 @@ fn doctor_writes_no_file() {
 #[test]
 fn this_repository_is_healthy() {
     let repo = common::committed_repo().to_path_buf();
-    let output = batten()
-        .args(["doctor", "--json"])
-        .current_dir(&repo)
-        .streamed_output()
-        .expect("run batten doctor");
+    let output =
+        crate::common::run_in_output(&repo, ["doctor", "--json"]).expect("run batten doctor");
     let report: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     let checks = report["checks"].as_array().expect("checks");
@@ -1548,11 +1545,7 @@ fn read_all(path: &Path, into: &mut String) {
 }
 
 fn gaps(dir: &Path) -> String {
-    let outcome = batten()
-        .args(["doctor", "gaps"])
-        .current_dir(dir)
-        .streamed_output()
-        .expect("run");
+    let outcome = crate::common::run_in_output(dir, ["doctor", "gaps"]).expect("run");
     assert!(outcome.status.success(), "{}", common::stderr(&outcome));
     stdout(&outcome)
 }

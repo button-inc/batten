@@ -40,11 +40,8 @@ fn b17() {
 
 /// The `batten mutate cargo` command [`toy_sweep`] runs, not yet started.
 fn toy_command(dir: &Path, base: &str) -> crate::common::Batten {
-    let provisioned = crate::common::batten()
-        .current_dir(dir)
-        .args(["provision", "apply"])
-        .output()
-        .expect("provision the toy");
+    let provisioned =
+        crate::common::run_in_output(dir, ["provision", "apply"]).expect("provision the toy");
     assert!(
         provisioned.status.success(),
         "{}",
@@ -156,6 +153,96 @@ fn f7() {
 #[test]
 fn g5() {
     crate::receipt_conformance::judge_one("G5");
+}
+
+/// The promise fixture's suite, faked at its boundary (CLOUD-3135, the testing
+/// trophy): `units` cases `u0` … named in `units::u`, each reading its own
+/// `units/u/<n>.txt` and passing. Nothing compiles, lists or traces; a run
+/// writes each case's record through the recorder's own writer, so the reach
+/// the engine collects and seals is a real one. Nothing to mutate, as a change
+/// to the units' files alone has none.
+pub(crate) struct PromiseSuite {
+    /// How many cases the fixture holds.
+    pub units: usize,
+}
+
+impl PromiseSuite {
+    /// A run that passed, saying nothing.
+    fn passed() -> batten::mutate::Ran {
+        batten::mutate::Ran {
+            outcome: batten::mutate::Outcome::Passed,
+            output: String::new(),
+            stdout: String::new(),
+        }
+    }
+}
+
+impl batten::mutate::schema::Suite for PromiseSuite {
+    fn mutants(
+        &self,
+        _: &Path,
+        _: Option<&Path>,
+    ) -> anyhow::Result<Vec<batten::mutate::schema::Listed>> {
+        Ok(Vec::new())
+    }
+
+    fn compile(
+        &self,
+        _: &Path,
+        _: &[String],
+        _: &[(String, String)],
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        Ok(Self::passed())
+    }
+
+    fn binaries(
+        &self,
+        (_, _, state): (&Path, &Path, &Path),
+        _: &std::collections::BTreeSet<&str>,
+    ) -> anyhow::Result<(std::path::PathBuf, std::path::PathBuf)> {
+        let (binaries, metadata) = (
+            state.join("reach-binaries.json"),
+            state.join("reach-cargo-metadata.json"),
+        );
+        std::fs::write(&binaries, "{}")?;
+        std::fs::write(&metadata, "{}")?;
+        Ok((binaries, metadata))
+    }
+
+    fn cases(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: (&Path, &Path),
+    ) -> Option<std::collections::BTreeSet<batten::mutate::schema::Case>> {
+        Some(
+            (0..self.units)
+                .map(|n| (format!("u{n}"), String::from("units::u")))
+                .collect(),
+        )
+    }
+
+    fn run(
+        &self,
+        _: &Path,
+        base: &Path,
+        _: &[String],
+        _: &[(String, String)],
+    ) -> anyhow::Result<batten::mutate::Ran> {
+        let mut timed = Vec::new();
+        for n in 0..self.units {
+            let case = (format!("u{n}"), String::from("units::u"));
+            batten::mutate::schema::write_case_record(
+                base,
+                (&case.0, &case.1),
+                &[format!("units/u/{n}.txt")],
+                0,
+            )?;
+            timed.push((case, 0.001));
+        }
+        batten::mutate::schema::write_reach_report(base, &timed)?;
+        Ok(Self::passed())
+    }
 }
 
 /// The reach seed a passing journaled lap leaves for the next one, run in the

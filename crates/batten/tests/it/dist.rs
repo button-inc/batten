@@ -480,10 +480,7 @@ fn outside_a_workspace_is_could_not_look() {
     // OUTSIDE THE TREE: under `target/` cargo would walk up and find this
     // repository's own workspace, and the case would read batten's stem.
     let dir = scratch_outside_tree("batten-dist", "no-workspace");
-    let output = batten()
-        .current_dir(&dir)
-        .args(["dist", "x86_64-unknown-linux-gnu", "--stem"])
-        .streamed_output()
+    let output = crate::common::run_in_output(&dir, ["dist", "x86_64-unknown-linux-gnu", "--stem"])
         .expect("run batten dist");
     assert_eq!(output.status.code(), Some(ExitCode::Internal.code()));
     assert!(stdout(&output).is_empty(), "{}", stdout(&output));
@@ -808,11 +805,8 @@ fn a_dev_pin_is_refused_at_land_as_a_source_pin_is() {
         "version = 1\nengine = { release = \"v0.0.222-dev.pr1276.20261128054722+52134973caec\" }\n",
     );
     crate::common::init_repo(&dir);
-    let out = batten()
-        .args(["engine", "gate", "--landing"])
-        .current_dir(&dir)
-        .output()
-        .expect("run batten");
+    let out =
+        crate::common::run_in_output(&dir, ["engine", "gate", "--landing"]).expect("run batten");
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(2), "{text}");
     assert!(

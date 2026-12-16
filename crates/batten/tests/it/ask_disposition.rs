@@ -240,11 +240,7 @@ fn a_deny_row_still_denies_on_the_capable_host() {
 #[test]
 fn ask_on_a_tree_rule_is_a_usage_error() {
     let dir = tree_fixture("ask-tree-scope");
-    let out = common::batten()
-        .args(["check"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(&dir, ["check"]).expect("run batten");
     assert_eq!(
         out.status.code(),
         Some(1),
@@ -265,11 +261,7 @@ fn ask_on_a_tree_rule_is_a_usage_error() {
 #[test]
 fn ask_without_a_reason_is_a_usage_error() {
     let dir = fixture("ask-no-reason", "ask", None);
-    let out = common::batten()
-        .args(["check"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(&dir, ["check"]).expect("run batten");
     assert_eq!(out.status.code(), Some(1), "exit 1, at load");
     let cause = stderr(&out);
     assert!(

@@ -452,13 +452,37 @@ impl Git<'_> {
     }
 
     fn attach(repo: &Repository, name: &str, why: &str) -> R<()> {
+        let old = Self::head_id(repo);
         Self::set_ref(
             repo,
             "HEAD",
             gix::refs::Target::Symbolic(name.try_into().map_err(s)?),
             false,
             why,
+        )?;
+        // HEAD'S OWN REFLOG LINE, AS GIT WRITES ON EVERY CHECKOUT: gix logs no
+        // symbolic change, and `checkout -` reads the previous branch from it.
+        let null = ObjectId::null(gix::hash::Kind::Sha1);
+        let new = Self::ref_id(repo, name).unwrap_or(null);
+        let mut line = format!("{} {new} ", old.unwrap_or(null));
+        let mut signed = Vec::new();
+        Self::who(repo)?
+            .to_ref(&mut gix::date::parse::TimeBuf::default())
+            .write_to(&mut signed)
+            .map_err(s)?;
+        line.push_str(&String::from_utf8_lossy(&signed));
+        let _ = writeln!(line, "\t{why}");
+        let logs = repo.git_dir().join("logs");
+        std::fs::create_dir_all(&logs).map_err(s)?;
+        std::io::Write::write_all(
+            &mut std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(logs.join("HEAD"))
+                .map_err(s)?,
+            line.as_bytes(),
         )
+        .map_err(s)
     }
 
     fn drop_ref(repo: &Repository, name: &str) -> R<()> {
@@ -862,6 +886,7 @@ impl Git<'_> {
         let mut messages: Vec<String> = Vec::new();
         let (mut stage_all, mut allow_empty, mut amend, mut no_edit) = (false, false, false, false);
         let mut reset_author = false;
+        let mut explicit: Option<String> = None;
         let mut i = 0;
         while i < args.len() {
             match args[i].as_str() {
@@ -872,6 +897,10 @@ impl Git<'_> {
                 "--no-edit" => no_edit = true,
                 // The amend's author becomes the committer, as git's does.
                 "--reset-author" => reset_author = true,
+                "--author" => {
+                    i += 1;
+                    explicit = Some(args.get(i).cloned().ok_or_else(|| no_form(self.all))?);
+                }
                 "-m" | "--message" => {
                     i += 1;
                     messages.push(args.get(i).cloned().ok_or_else(|| no_form(self.all))?);
@@ -917,6 +946,20 @@ impl Git<'_> {
                 None,
                 cleanup(&messages.join("\n\n")),
             )
+        };
+        // `--author "Name <email>"` keeps the date git would give: now.
+        let author = match explicit {
+            Some(ident) => {
+                let (name, email) = ident
+                    .trim_end_matches('>')
+                    .split_once(" <")
+                    .ok_or_else(|| format!("fatal: --author '{ident}' is not 'Name <email>'"))?;
+                let mut who = Self::author(&repo)?;
+                who.name = name.into();
+                who.email = email.into();
+                Some(who)
+            }
+            None => author,
         };
         let id = self.write_commit(&repo, tree, parents, &message, author)?;
         let subject = message.lines().next().unwrap_or_default();
@@ -2383,9 +2426,12 @@ impl Git<'_> {
             if let Some(dst) = dst {
                 Self::point(&repo, dst, id, "fetch")?;
             } else if let Some(name) = &name
-                && full.starts_with("refs/heads/")
+                && let Some(tracking) = mapped_by_refspec(&repo, name, &full)
             {
-                Self::point(&repo, &format!("refs/remotes/{name}/{branch}"), id, "fetch")?;
+                // ONLY WHERE THE REMOTE'S REFSPEC MAPS IT, as git's opportunistic
+                // update: a single-branch clone's `fetch origin main` writes
+                // FETCH_HEAD and no `origin/main`.
+                Self::point(&repo, &tracking, id, "fetch")?;
             }
         }
         std::fs::write(repo.git_dir().join("FETCH_HEAD"), fetch_head).map_err(s)?;
@@ -2551,6 +2597,13 @@ impl Git<'_> {
             Some((&"lock", [target])) => {
                 let id = worktree_id(&common, &self.path(target))?;
                 std::fs::write(common.join("worktrees").join(id).join("locked"), "").map_err(s)?;
+                Ok(String::new())
+            }
+            Some((&"remove", ["--force" | "-f", target] | [target, "--force" | "-f"])) => {
+                let top = self.path(target);
+                let id = worktree_id(&common, &top)?;
+                std::fs::remove_dir_all(&top).map_err(s)?;
+                std::fs::remove_dir_all(common.join("worktrees").join(id)).map_err(s)?;
                 Ok(String::new())
             }
             // `git worktree prune -v` reports on STDERR; its stdout is empty.
@@ -3383,6 +3436,25 @@ fn add_shallow(repo: &Repository, boundary: &[ObjectId]) -> R<()> {
 }
 
 /// The branch `checkout -` returns to: the `from` of HEAD's last checkout.
+/// Where `remote`'s configured `fetch` refspecs put the remote ref `full`, if
+/// any does: an exact source, or a `*` glob on both sides.
+fn mapped_by_refspec(repo: &Repository, remote: &str, full: &str) -> Option<String> {
+    let config = repo.config_snapshot();
+    let specs = config.strings(format!("remote.{remote}.fetch").as_str())?;
+    specs.iter().find_map(|spec| {
+        let spec = spec.to_str_lossy();
+        let (src, dst) = spec.trim_start_matches('+').split_once(':')?;
+        match (src.split_once('*'), dst.split_once('*')) {
+            (Some((pre, post)), Some((dpre, dpost))) => {
+                let middle = full.strip_prefix(pre)?.strip_suffix(post)?;
+                Some(format!("{dpre}{middle}{dpost}"))
+            }
+            (None, None) if src == full => Some(dst.to_owned()),
+            _ => None,
+        }
+    })
+}
+
 fn previous_branch(repo: &Repository) -> Option<String> {
     let log = std::fs::read_to_string(repo.git_dir().join("logs").join("HEAD")).ok()?;
     log.lines().rev().find_map(|line| {

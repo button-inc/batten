@@ -939,10 +939,7 @@ fn repo(name: &str) -> std::path::PathBuf {
 }
 
 fn record(dir: &Path, check: &str) {
-    let output = batten()
-        .args(["receipt", "record", check])
-        .current_dir(dir)
-        .streamed_output()
+    let output = crate::common::run_in_output(dir, ["receipt", "record", check])
         .expect("run batten receipt record");
     assert!(
         output.status.success(),

@@ -34,11 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 fn linear(dir: &Path) -> Output {
-    common::batten()
-        .args(["land", "linear", "main"])
-        .current_dir(dir)
-        .streamed_output()
-        .expect("run batten land linear")
+    crate::common::run_in_output(dir, ["land", "linear", "main"]).expect("run batten land linear")
 }
 
 fn said(out: &Output) -> String {

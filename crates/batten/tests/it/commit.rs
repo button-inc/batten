@@ -18,7 +18,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, git_in, run_with_stdin, scratch, stderr, stdout, write};
+use common::{git_in, run_with_stdin, scratch, stderr, stdout, write};
 
 /// A convention narrower than this repository's, so the cases prove the engine
 /// reads the config rather than agreeing with it by coincidence.
@@ -50,20 +50,13 @@ fn commit(dir: &Path, subject: &str) -> String {
 }
 
 fn check_range(dir: &Path, base: &str, head: &str) -> Output {
-    batten()
-        .args(["commit", "check", &format!("{base}..{head}")])
-        .current_dir(dir)
-        .streamed_output()
+    crate::common::run_in_output(dir, ["commit", "check", &format!("{base}..{head}")])
         .expect("run batten")
 }
 
 fn check_message(dir: &Path, body: &str) -> Output {
     write(dir, "msg", body);
-    batten()
-        .args(["commit", "check", "--message", "msg"])
-        .current_dir(dir)
-        .streamed_output()
-        .expect("run batten")
+    crate::common::run_in_output(dir, ["commit", "check", "--message", "msg"]).expect("run batten")
 }
 
 fn short(sha: &str) -> String {
@@ -252,11 +245,8 @@ fn an_unresolvable_range_is_one_not_a_pass() {
 #[test]
 fn a_malformed_range_is_one() {
     let dir = fixture("commit-malformed-range");
-    let out = batten()
-        .args(["commit", "check", "not-a-range"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out =
+        crate::common::run_in_output(&dir, ["commit", "check", "not-a-range"]).expect("run batten");
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -265,11 +255,7 @@ fn neither_mode_is_one_rather_than_a_vacuous_pass() {
     // A gate invoked with nothing to judge must not exit 0, which would read
     // identically to "these subjects are conventional".
     let dir = fixture("commit-no-mode");
-    let out = batten()
-        .args(["commit", "check"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(&dir, ["commit", "check"]).expect("run batten");
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -277,22 +263,18 @@ fn neither_mode_is_one_rather_than_a_vacuous_pass() {
 fn both_modes_at_once_is_one() {
     let dir = fixture("commit-both-modes");
     write(&dir, "msg", "feat: a change\n");
-    let out = batten()
-        .args(["commit", "check", "HEAD..HEAD", "--message", "msg"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out =
+        crate::common::run_in_output(&dir, ["commit", "check", "HEAD..HEAD", "--message", "msg"])
+            .expect("run batten");
     assert_eq!(out.status.code(), Some(1));
 }
 
 #[test]
 fn an_unreadable_message_file_is_one() {
     let dir = fixture("commit-message-missing");
-    let out = batten()
-        .args(["commit", "check", "--message", "does-not-exist"])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out =
+        crate::common::run_in_output(&dir, ["commit", "check", "--message", "does-not-exist"])
+            .expect("run batten");
     assert_eq!(out.status.code(), Some(1));
 }
 
@@ -342,11 +324,11 @@ fn json_is_emitted_for_a_clean_run_too() {
     let dir = fixture("commit-json-clean");
     let base = head(&dir);
     let last = commit(&dir, "feat: a change");
-    let out = batten()
-        .args(["commit", "check", "--json", &format!("{base}..{last}")])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(
+        &dir,
+        ["commit", "check", "--json", &format!("{base}..{last}")],
+    )
+    .expect("run batten");
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(stdout(&out).trim(), "[]");
 }
@@ -356,11 +338,11 @@ fn json_carries_the_pointer_and_no_payload() {
     let dir = fixture("commit-json-finding");
     let base = head(&dir);
     let last = commit(&dir, "wip UNIQUEMARKER stuff");
-    let out = batten()
-        .args(["commit", "check", "--json", &format!("{base}..{last}")])
-        .current_dir(&dir)
-        .streamed_output()
-        .expect("run batten");
+    let out = crate::common::run_in_output(
+        &dir,
+        ["commit", "check", "--json", &format!("{base}..{last}")],
+    )
+    .expect("run batten");
     assert_eq!(out.status.code(), Some(2));
     let rendered = stdout(&out);
     assert!(rendered.contains("subject"));

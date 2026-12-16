@@ -3947,7 +3947,8 @@ pub const SURFACE: &[CommandDecl] = &[
         path: "codemod list",
         id: "codemod.list",
         about: "Each available recipe and how many files it would rewrite, with nothing written",
-        data_channel: true,
+        // POINTER LINES, NOT A DOCUMENT: one `<name>\t<files>` line per recipe.
+        data_channel: false,
         exits: EXITS_STANDARD,
         effect: Effect::Read,
         flags: &[],
@@ -3956,7 +3957,8 @@ pub const SURFACE: &[CommandDecl] = &[
         path: "codemod run",
         id: "codemod.run",
         about: "Apply one recipe to this tree: only files holding its literals are parsed and rewritten",
-        data_channel: true,
+        // A COUNT LINE, NOT A DOCUMENT: `<name> rewrote N of M parsed`.
+        data_channel: false,
         exits: EXITS_STANDARD,
         effect: Effect::Write,
         flags: &[FlagDecl::positional(
