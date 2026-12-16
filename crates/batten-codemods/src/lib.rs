@@ -55,9 +55,9 @@ pub const RECIPES: &[Recipe] = &[
     },
     Recipe {
         name: "host-owner",
-        summary: "host reads move below `batten-base`: `batten_facts::host` (CLOUD-3135, modules-ratchet)",
+        summary: "host reads move to `batten_ambient::host`, the one owner of ambient authority (CLOUD-3135)",
         edition: Edition::E2024,
-        skip: &["mutation_markers.rs"],
+        skip: &["mutation_markers.rs", "batten-ambient/"],
         apply: host_owner,
     },
     Recipe {
@@ -278,33 +278,16 @@ fn json_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
     codemod::rewrite_ident_tokens(&text, Edition::E2024, "serde_json", "batten_facts::json")
 }
 
-/// `host` left `batten-base` for `batten-facts`, where its fan-in costs no
-/// propagation in `batten-base`'s own module graph. Both spellings of the old
-/// home become the one new one, which `batten-facts` itself also answers to
-/// (`extern crate self as batten_facts`).
+/// `host` lives in `batten-ambient`, the one crate that may name ambient
+/// authority (CLOUD-3135): every other crate forbids the lints its reads would
+/// need. Each earlier home is respelled to it, `crate::host` included, since
+/// only the crates that housed it spell that.
 fn host_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
-    let text = codemod::rewrite_paths(
-        source,
-        Edition::E2024,
-        "batten_facts::host",
-        "batten_facts::host",
-    )?;
-    codemod::rewrite_paths(&text, Edition::E2024, "crate::host", "batten_facts::host")
-}
-
-/// A `kill(1)` child becomes the in-process signal, then any spawn waiver
-/// whose owner now spawns nothing goes with it.
-fn kill_in_process(source: &str, _base: &str) -> Result<String, CouldNotLook> {
-    let text = codemod::redirect_spawns(
-        source,
-        Edition::E2024,
-        ("kill", "args"),
-        "crate::common::kill",
-    )?;
-    if text == source {
-        return Ok(text);
+    let mut text = source.to_owned();
+    for from in ["batten_base::host", "batten_facts::host", "crate::host"] {
+        text = codemod::rewrite_paths(&text, Edition::E2024, from, "batten_ambient::host")?;
     }
-    codemod::drop_expects_without(&text, Edition::E2024, "clippy::disallowed_types", "Command")
+    Ok(text)
 }
 
 fn fsio_reads(source: &str, base: &str) -> Result<String, CouldNotLook> {
