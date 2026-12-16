@@ -12111,6 +12111,7 @@ overlay_features = "preset-overlay"
 gates = [
   ".config/nextest.toml",
   ".github/workflows/dev-prerelease.yml",
+  ".github/workflows/dev-publish.yml",
   ".github/workflows/dist.yml",
   "action.yml",
   "connector-not-granted",
@@ -20795,7 +20796,14 @@ group = "cross"
 # test hooks are `debug_assertions`-gated, so a release-profile test build cannot
 # compile by construction. CI's `dist` matrix builds the real artifacts on their
 # runners, which is where release-only code is verified.
-depends_on = ["target-ensure:aarch64-unknown-linux-gnu", "target-ensure:x86_64-unknown-linux-musl", "target-ensure:aarch64-unknown-linux-musl", "target-ensure:x86_64-pc-windows-gnu", "target-ensure:aarch64-apple-darwin", "target-ensure:x86_64-apple-darwin"]
+depends_on = [
+  "target-ensure:aarch64-unknown-linux-gnu",
+  "target-ensure:x86_64-unknown-linux-musl",
+  "target-ensure:aarch64-unknown-linux-musl",
+  "target-ensure:x86_64-pc-windows-gnu",
+  "target-ensure:aarch64-apple-darwin",
+  "target-ensure:x86_64-apple-darwin",
+]
 run = [
   "cargo-zigbuild",
   "check",
