@@ -72,6 +72,32 @@ pub fn var(name: &str) -> Option<String> {
     scoped(name).unwrap_or_else(|| std::env::var(name).ok())
 }
 
+/// [`var`] as `std::env::var` shapes it: `Err(NotPresent)` where unset, so a
+/// caller written against that signature (a build script's `?`, `.ok()`,
+/// `is_ok_and`) keeps its handling.
+///
+/// # Errors
+///
+/// [`std::env::VarError::NotPresent`] when neither the scope nor the
+/// environment holds `name`.
+pub fn var_result(name: &str) -> Result<String, std::env::VarError> {
+    var(name).ok_or(std::env::VarError::NotPresent)
+}
+
+/// `$name` as an `OsString`, as the scope answers it, else as the environment
+/// holds it: a path cargo hands a build script need not be UTF-8.
+#[must_use]
+pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
+    if let Some(answer) = scoped(name) {
+        return answer.map(std::ffi::OsString::from);
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one read of the host, under the scope (CLOUD-3135)"
+    )]
+    std::env::var_os(name)
+}
+
 /// Run `body` with `env` answering on this thread, the previous scope restored
 /// on the way out, unwinding included.
 pub fn with_env<T>(env: HostEnv, body: impl FnOnce() -> T) -> T {

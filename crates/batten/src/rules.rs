@@ -2806,7 +2806,7 @@ fn evaluate_due(
     if workers == 1 {
         return due.iter().map(|rule| one(rule)).collect();
     }
-    batten_fsio::stream::fan_out(due, workers, &|rule: &&Rule| one(rule))
+    batten_ambient::thread::fan_out(due, workers, &|rule: &&Rule| one(rule))
         .into_iter()
         .zip(due)
         .map(|(slot, rule)| {

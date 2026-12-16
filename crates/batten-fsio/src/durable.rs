@@ -726,20 +726,13 @@ mod tests {
     fn exactly_one_of_many_concurrent_creators_wins() {
         let dir = scratch("exclusive");
         let path = dir.join("mark");
-        let winners: usize = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..16)
-                .map(|n| {
-                    let path = &path;
-                    scope.spawn(move || {
-                        create_exclusive(path, format!("writer {n}")).expect("create")
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| usize::from(handle.join().expect("join")))
-                .sum()
-        });
+        let writers: Vec<usize> = (0..16).collect();
+        let winners: usize = batten_ambient::thread::fan_out(&writers, writers.len(), &|n| {
+            create_exclusive(&path, format!("writer {n}")).expect("create")
+        })
+        .into_iter()
+        .map(|won| usize::from(won.expect("a creator ran")))
+        .sum();
         assert_eq!(winners, 1, "one creator, however many raced");
         assert!(
             crate::read_to_string(&path)
@@ -765,21 +758,13 @@ mod tests {
     fn the_atomic_tier_keeps_exclusivity_and_whole_records() {
         let dir = scratch("atomic-tier");
         let path = dir.join("mark");
-        let winners: usize = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..16)
-                .map(|n| {
-                    let path = &path;
-                    scope.spawn(move || {
-                        create_exclusive_as(path, format!("writer {n}"), Persist::Atomic)
-                            .expect("create")
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| usize::from(handle.join().expect("join")))
-                .sum()
-        });
+        let writers: Vec<usize> = (0..16).collect();
+        let winners: usize = batten_ambient::thread::fan_out(&writers, writers.len(), &|n| {
+            create_exclusive_as(&path, format!("writer {n}"), Persist::Atomic).expect("create")
+        })
+        .into_iter()
+        .map(|won| usize::from(won.expect("a creator ran")))
+        .sum();
         assert_eq!(winners, 1, "one creator, however many raced");
         assert!(
             crate::read_to_string(&path)
@@ -893,18 +878,13 @@ mod tests {
                 "x".repeat(2000)
             )
         };
-        let handles: Vec<_> = (0..8)
-            .map(|writer| {
-                let path = path.clone();
-                std::thread::spawn(move || {
-                    for n in 0..50 {
-                        append(&path, &line(writer, n)).expect("append");
-                    }
-                })
-            })
-            .collect();
-        for handle in handles {
-            handle.join().expect("writer");
+        let writers: Vec<usize> = (0..8).collect();
+        for wrote in batten_ambient::thread::fan_out(&writers, writers.len(), &|&writer| {
+            for n in 0..50 {
+                append(&path, &line(writer, n)).expect("append");
+            }
+        }) {
+            wrote.expect("a writer ran");
         }
         let body = crate::read_to_string(&path).expect("read");
         let lines: Vec<&str> = body.lines().collect();

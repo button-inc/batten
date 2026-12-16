@@ -17,7 +17,9 @@ authors.workspace = true
 # owners to this one name.
 
 [dependencies]
+batten-fsio = { path = "../batten-fsio", version = "=0.0.225" }
 compio.workspace = true
+rustix.workspace = true
 
 [lints.cargo]
 redundant_homepage = "allow"

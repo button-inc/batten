@@ -1023,7 +1023,7 @@ fn output_stall(stderr: bool) {
         if let Some(sink) = OUTPUT_WAIT.get() {
             sink(Path::new("."), "output");
         }
-        batten_facts::stop::at("P1");
+        batten_ambient::stop::at("P1");
     }
     #[cfg(not(unix))]
     {
@@ -1354,9 +1354,9 @@ pub(crate) fn lead_group(builder: &mut compio::process::Command) {
 }
 
 /// Start a lock-wait helper (CLOUD-2789): this binary re-entered as `batten
-/// __lock-wait <mode> <path>` ([`batten_facts::lock_wait::helped`]), stdin piped so
+/// __lock-wait <mode> <path>` ([`batten_ambient::lock_wait::helped`]), stdin piped so
 /// the waiter can end it, both outputs discarded. The spawner the binary
-/// installs ([`batten_facts::lock_wait::install`]), so the one spawn `lock_wait`
+/// installs ([`batten_ambient::lock_wait::install`]), so the one spawn `lock_wait`
 /// needs is placed here, at the crate's spawn boundary, and `lock_wait` stays a
 /// leaf.
 ///
@@ -1365,7 +1365,7 @@ pub(crate) fn lead_group(builder: &mut compio::process::Command) {
 /// When this program cannot be named or the helper cannot start.
 pub fn spawn_lock_helper(
     path: &Path,
-    mode: batten_facts::lock_wait::Mode,
+    mode: batten_ambient::lock_wait::Mode,
 ) -> std::io::Result<std::process::Child> {
     spawn_lock_helper_as(&std::env::current_exe()?, path, mode)
 }
@@ -1378,10 +1378,10 @@ pub fn spawn_lock_helper(
 pub fn spawn_lock_helper_as(
     program: &Path,
     path: &Path,
-    mode: batten_facts::lock_wait::Mode,
+    mode: batten_ambient::lock_wait::Mode,
 ) -> std::io::Result<std::process::Child> {
     Command::new(program)
-        .args(batten_facts::lock_wait::helper_args(mode))
+        .args(batten_ambient::lock_wait::helper_args(mode))
         .arg(path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())

@@ -53,8 +53,8 @@ fn main() -> Built {
     // loader apply ~300k relocations before main, ~3 ms on every per-case
     // process. Objects stay PIC, so proc-macros and shipped musl/macOS builds are
     // untouched; only the test link changes.
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
-        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
+    if batten_ambient::host::var_result("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && batten_ambient::host::var_result("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
     {
         println!("cargo:rustc-link-arg-tests=-no-pie");
         // `-tests` never reaches the LIB's unit-test binary, which stayed PIE
@@ -62,7 +62,9 @@ fn main() -> Built {
         // shrink the loader's relocation pass to a bitmap walk.
         // Native links only: the cross legs link through cargo-zigbuild's zig
         // wrapper, which refuses `-z pack-relative-relocs` (CLOUD-3129).
-        if std::env::var("HOST").ok() == std::env::var("TARGET").ok() {
+        if batten_ambient::host::var_result("HOST").ok()
+            == batten_ambient::host::var_result("TARGET").ok()
+        {
             println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
         }
         // EVERY DEV-PROFILE TARGET LINKS NON-PIE, the lib's unit-test binary
@@ -71,18 +73,19 @@ fn main() -> Built {
         // of a trivial lib case's instructions. `PROFILE` is `release` for
         // every profile inheriting it, `dist` included, so no shipped artifact
         // loses PIE or its ASLR.
-        if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        if batten_ambient::host::var_result("PROFILE").as_deref() == Ok("debug") {
             println!("cargo:rustc-link-arg=-no-pie");
         }
     }
     let manifest = PathBuf::from(
-        std::env::var_os("CARGO_MANIFEST_DIR").ok_or("cargo sets CARGO_MANIFEST_DIR")?,
+        batten_ambient::host::var_os("CARGO_MANIFEST_DIR")
+            .ok_or("cargo sets CARGO_MANIFEST_DIR")?,
     );
     // BEFORE the tables' early return below: a rerun that returned there first
     // would leave `env!("BATTEN_BUILD_VERSION")` unset.
     stamp_identity(&manifest)?;
     refuse_hand_rolled_mutation(&manifest)?;
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").ok_or("cargo sets OUT_DIR")?);
+    let out = PathBuf::from(batten_ambient::host::var_os("OUT_DIR").ok_or("cargo sets OUT_DIR")?);
     committed_patterns(&manifest, &out)?;
     compiler_digest(&manifest, &out)?;
     schema_digest(&manifest, &out)?;
@@ -166,8 +169,8 @@ fn stamp_identity(manifest: &Path) -> Built {
         println!("cargo:rerun-if-env-changed={name}");
     }
     let mut facts = identity::Facts {
-        package: std::env::var("CARGO_PKG_VERSION")?,
-        marker: std::env::var(identity::RELEASE_MARKER)
+        package: batten_ambient::host::var_result("CARGO_PKG_VERSION")?,
+        marker: batten_ambient::host::var_result(identity::RELEASE_MARKER)
             .ok()
             .filter(|marker| !marker.is_empty()),
         line: None,
@@ -185,8 +188,12 @@ fn stamp_identity(manifest: &Path) -> Built {
             .flatten()
             .map(|name| name.shorten().to_string());
         facts.line = Some(identity::line(
-            std::env::var(identity::BUILD_PR).ok().as_deref(),
-            std::env::var("GITHUB_REF").ok().as_deref(),
+            batten_ambient::host::var_result(identity::BUILD_PR)
+                .ok()
+                .as_deref(),
+            batten_ambient::host::var_result("GITHUB_REF")
+                .ok()
+                .as_deref(),
             branch.as_deref(),
         )?);
         facts.committed = repo
@@ -196,7 +203,7 @@ fn stamp_identity(manifest: &Path) -> Built {
             .and_then(|time| u64::try_from(time.seconds).ok());
         facts.digest = digest(&repo, &top);
     } else if facts.marker.is_none()
-        && let Some(committed) = std::env::var(identity::BUILD_COMMITTED)
+        && let Some(committed) = batten_ambient::host::var_result(identity::BUILD_COMMITTED)
             .ok()
             .and_then(|committed| committed.parse().ok())
     {
@@ -207,11 +214,17 @@ fn stamp_identity(manifest: &Path) -> Built {
         // build and naming its tree, rather than `dev.unknown`.
         facts.committed = Some(committed);
         facts.line = Some(identity::line(
-            std::env::var(identity::BUILD_PR).ok().as_deref(),
+            batten_ambient::host::var_result(identity::BUILD_PR)
+                .ok()
+                .as_deref(),
             None,
-            std::env::var(identity::BUILD_LINE).ok().as_deref(),
+            batten_ambient::host::var_result(identity::BUILD_LINE)
+                .ok()
+                .as_deref(),
         )?);
-        if std::env::var(identity::BUILD_SOURCE_TRACKED).is_ok_and(|tracked| tracked == "1") {
+        if batten_ambient::host::var_result(identity::BUILD_SOURCE_TRACKED)
+            .is_ok_and(|tracked| tracked == "1")
+        {
             facts.digest = manifest
                 .parent()
                 .and_then(Path::parent)
@@ -226,7 +239,7 @@ fn stamp_identity(manifest: &Path) -> Built {
     // (CLOUD-3044, C10).
     println!(
         "cargo:rustc-env=BATTEN_HOST_TRIPLE={}",
-        std::env::var("TARGET").unwrap_or_default()
+        batten_ambient::host::var_result("TARGET").unwrap_or_default()
     );
     Ok(())
 }

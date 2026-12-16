@@ -16,8 +16,11 @@ authors.workspace = true
 # whichever crate the code lives in.
 
 [dependencies]
-batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 compio.workspace = true
+
+[dev-dependencies]
+# Its race tests fan out through the one owner of threads (CLOUD-3135).
+batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 
 [lints]
 workspace = true

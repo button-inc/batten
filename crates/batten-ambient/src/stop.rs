@@ -207,7 +207,7 @@ pub fn at(point: &str) {
     {
         assert!(
             POINTS.iter().any(|(id, _)| *id == point) || point.starts_with("stage "),
-            "stop point {point} is not in batten_facts::stop::POINTS"
+            "stop point {point} is not in crate::stop::POINTS"
         );
         let armed = ARMED
             .lock()
@@ -256,7 +256,7 @@ pub fn fail(point: &str) -> std::io::Result<()> {
     {
         assert!(
             POINTS.iter().any(|(id, _)| *id == point),
-            "stop point {point} is not in batten_facts::stop::POINTS"
+            "stop point {point} is not in crate::stop::POINTS"
         );
         if std::env::var_os(FAIL).is_some_and(|named| named == point) {
             return Err(std::io::Error::other(format!(
@@ -294,7 +294,7 @@ mod tests {
     /// A point outside the table is refused in a debug build.
     #[cfg(debug_assertions)]
     #[test]
-    #[should_panic(expected = "is not in batten_facts::stop::POINTS")]
+    #[should_panic(expected = "is not in crate::stop::POINTS")]
     fn a_point_outside_the_table_panics_a_debug_build() {
         at("not-a-point");
     }

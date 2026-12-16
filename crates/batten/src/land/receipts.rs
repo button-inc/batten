@@ -1272,8 +1272,8 @@ fn publish_over(
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "push receipts");
     // K15, THE PACK BUILT AND THE SWAP NOT SENT (conformance X1–X4).
-    batten_facts::stop::at("K15");
-    batten_facts::stop::fail("K15")?;
+    batten_ambient::stop::at("K15");
+    batten_ambient::stop::fail("K15")?;
     match lease::swap(remote, &update, &pack)? {
         Outcome::Applied => {
             if crate::gitwrite::write_objects(repo, &objects).is_ok() {
@@ -1639,7 +1639,7 @@ fn publish_batch(
 /// step's slot or start record is no unit's verdict and is not counted.
 fn pushed_receipt(key: &[u8]) {
     if key.ends_with(b"\0pass") || key.ends_with(b"\0fail") {
-        batten_facts::stop::nth("U1");
+        batten_ambient::stop::nth("U1");
     }
 }
 

@@ -47,6 +47,13 @@ pub const RECIPES: &[Recipe] = &[
         apply: rand_random,
     },
     Recipe {
+        name: "ambient-stop-owner",
+        summary: "`stop` and `lock_wait` move to `batten_ambient`, the one owner of ambient authority (CLOUD-3135)",
+        edition: Edition::E2024,
+        skip: &["mutation_markers.rs", "batten-ambient/"],
+        apply: ambient_stop_owner,
+    },
+    Recipe {
         name: "ambient-waivers-gone",
         summary: "every spawn, env and thread waiver goes: the lints are `forbid` outside `batten-ambient` (CLOUD-3135)",
         edition: Edition::E2024,
@@ -321,6 +328,22 @@ fn kill_in_process(source: &str, _base: &str) -> Result<String, CouldNotLook> {
 fn ambient_waivers_gone(source: &str, _base: &str) -> Result<String, CouldNotLook> {
     let text = codemod::drop_expects(source, Edition::E2024, "clippy::disallowed_types")?;
     codemod::drop_expects(&text, Edition::E2024, "clippy::disallowed_methods")
+}
+
+/// Both modules' old spellings, as paths and inside macro arguments alike.
+fn ambient_stop_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
+    let text = codemod::rewrite_token_paths(
+        source,
+        Edition::E2024,
+        "batten_facts::stop",
+        "batten_ambient::stop",
+    )?;
+    codemod::rewrite_token_paths(
+        &text,
+        Edition::E2024,
+        "batten_facts::lock_wait",
+        "batten_ambient::lock_wait",
+    )
 }
 
 fn fsio_reads(source: &str, base: &str) -> Result<String, CouldNotLook> {

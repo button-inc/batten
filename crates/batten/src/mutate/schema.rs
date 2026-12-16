@@ -12835,7 +12835,7 @@ fn judge_all(
         }
         Some((id, verdict))
     };
-    batten_fsio::stream::fan_out_arriving(todo, jobs.max(1), &one, &mut |_, decided| {
+    batten_ambient::thread::fan_out_arriving(todo, jobs.max(1), &one, &mut |_, decided| {
         let Some(verdict) = decided else {
             return false;
         };
@@ -14518,7 +14518,7 @@ fn stage_took(
         "mutate schema: stage {stage} took {:.1}s",
         since.elapsed().as_secs_f64()
     )?;
-    batten_facts::stop::at(&format!("stage {stage}"));
+    batten_ambient::stop::at(&format!("stage {stage}"));
     Ok(std::time::Instant::now())
 }
 
@@ -21398,7 +21398,7 @@ mod tests {
                 )
             })
         };
-        let (switched, broken) = batten_fsio::stream::fan_out(&files, threads, &each)
+        let (switched, broken) = batten_ambient::thread::fan_out(&files, threads, &each)
             .into_iter()
             .filter_map(|done| done.expect("a render panicked"))
             .fold((0, Vec::new()), |(total, mut all), (count, error)| {

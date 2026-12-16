@@ -1041,7 +1041,7 @@ fn record_at_start(
     // containers; a lap never blocks its own work on the network for it.
     // K2 (conformance X6b): a lap stopped here has found its base and written
     // no record, so the next run writes it.
-    batten_facts::stop::at("K2");
+    batten_ambient::stop::at("K2");
     let _ = record_write(root, step, &run, at, &record);
 }
 
@@ -1145,7 +1145,7 @@ fn before_close(answer: &Answer, err: &mut dyn Write) {
         counters(err, "step counters minted=0 unreceipted=1");
     }
     if answer.recording().is_some() {
-        batten_facts::stop::at("receipt-close");
+        batten_ambient::stop::at("receipt-close");
     }
 }
 
@@ -3282,7 +3282,7 @@ fn before_the_build(
         record_at_start(Path::new("."), (step, args), command, at);
         // K6 (conformance X6b): a run stopped here owes its unit, its start
         // record written, so the next run runs the unit and closes it once.
-        batten_facts::stop::at("K6");
+        batten_ambient::stop::at("K6");
     }
     None
 }
@@ -4073,7 +4073,7 @@ type MissIo<'run> = (
     &'run crate::config_model::ExecConfig,
     &'run [(String, String)],
     &'run mut Vec<u8>,
-    Option<&'run batten_facts::lock_wait::Held>,
+    Option<&'run batten_ambient::lock_wait::Held>,
 );
 
 /// How a miss runs: the journaled argv and its checkout, the suite's archive,
@@ -5165,7 +5165,7 @@ fn listing_of(trace: &Path, ext: &str) -> std::path::PathBuf {
 /// any other runner of the same step lets go; released when the guard drops.
 /// `None` where the git dir or the lock cannot be had.
 ///
-/// THE WAIT IS [`batten_facts::lock_wait`]'S (CLOUD-2789): on the other runner's
+/// THE WAIT IS [`batten_ambient::lock_wait`]'S (CLOUD-2789): on the other runner's
 /// release, never a blocking `flock`, and a lock this process already holds
 /// is refused as re-entry rather than waited on for ever.
 ///
@@ -5175,7 +5175,7 @@ fn listing_of(trace: &Path, ext: &str) -> std::path::PathBuf {
 /// gone and the lock is still held, its recorded group is sent SIGKILL and the
 /// wait goes on until every holder has let go. A wait on a live holder is also
 /// woken by that holder's death, for the same check.
-fn step_lock(step: &str) -> Option<batten_facts::lock_wait::Held> {
+fn step_lock(step: &str) -> Option<batten_ambient::lock_wait::Held> {
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
     let root = crate::git::repo_root(Path::new(".")).ok();
     step_lock_ending(&git_dir, root.as_deref(), step)
@@ -5183,7 +5183,7 @@ fn step_lock(step: &str) -> Option<batten_facts::lock_wait::Held> {
 
 /// [`step_lock`] under an explicit git dir, for a case to hold.
 #[cfg(test)]
-fn step_lock_at(git_dir: &Path, step: &str) -> Option<batten_facts::lock_wait::Held> {
+fn step_lock_at(git_dir: &Path, step: &str) -> Option<batten_ambient::lock_wait::Held> {
     step_lock_ending(git_dir, None, step)
 }
 
@@ -5197,8 +5197,8 @@ fn step_lock_ending(
     git_dir: &Path,
     root: Option<&Path>,
     step: &str,
-) -> Option<batten_facts::lock_wait::Held> {
-    use batten_facts::lock_wait::{Mode, Stop, Taken};
+) -> Option<batten_ambient::lock_wait::Held> {
+    use batten_ambient::lock_wait::{Mode, Stop, Taken};
     let digest = crate::tools::digest(step.as_bytes());
     let path = git_dir.join(format!("{LOCKS}-{digest}"));
     let open = || {
@@ -5238,7 +5238,7 @@ fn step_lock_ending(
             );
         }
         let taken =
-            batten_facts::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref())
+            batten_ambient::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref())
                 .ok()?;
         match taken {
             Taken::Held(held) => {

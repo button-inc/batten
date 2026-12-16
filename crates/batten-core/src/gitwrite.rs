@@ -1965,7 +1965,7 @@ pub fn remove_worktree(common: &Path, id: &str, dir: &Path) -> Result<()> {
     {
         // K17, BETWEEN THE CHECKOUT'S REMOVAL AND ITS ADMIN ENTRY'S (X9).
         if at == 1 {
-            batten_facts::stop::at("K17");
+            batten_ambient::stop::at("K17");
         }
         match std::fs::remove_dir_all(&target) {
             Ok(()) => {}

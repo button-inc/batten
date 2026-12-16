@@ -1312,7 +1312,7 @@ fn killed_and_relaunched(name: &str, point: (&str, &str)) -> (AtKill, String) {
 fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
     let stage = at.strip_suffix(" took").expect("a stage line ends in took");
     batten::mutate::run_as(std::path::Path::new(common::batten_exe()));
-    batten_facts::stop::arm(Some(stage));
+    batten_ambient::stop::arm(Some(stage));
     let mut said = Vec::new();
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         batten::mutate::schema::swept_in(
@@ -1321,10 +1321,12 @@ fn stopped_at(repo: &std::path::Path, file: &str, at: &str) -> (bool, String) {
             &mut said,
         )
     }));
-    batten_facts::stop::arm(None);
+    batten_ambient::stop::arm(None);
     batten_facts::unit_store::forget_all_shared();
-    let stopped =
-        ended.is_err_and(|why| why.downcast_ref::<batten_facts::stop::Stopped>().is_some());
+    let stopped = ended.is_err_and(|why| {
+        why.downcast_ref::<batten_ambient::stop::Stopped>()
+            .is_some()
+    });
     (stopped, String::from_utf8_lossy(&said).into_owned())
 }
 

@@ -32,13 +32,11 @@ pub mod json;
 // included (CLOUD-3135).
 extern crate self as batten_facts;
 pub mod lap_probe;
-pub mod lock_wait;
 pub mod minted;
 pub mod pattern_table;
 pub mod register;
 pub mod scratch;
 pub mod source;
-pub mod stop;
 pub mod unit_store;
 pub mod units;
 /// The `use` graph: which module reaches which, resolved through the root's own
