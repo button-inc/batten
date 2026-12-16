@@ -65,6 +65,17 @@ test_reading_the_journal_is_never_refused if {
 	}}
 }
 
+# A compound command is refused whole: naming the journal in a later segment of
+# a Bash line is not its Read, so `cat` of it after `&&` pays nothing.
+test_a_compound_command_naming_the_journal_is_refused if {
+	some _ in violation with input as {"call": {
+		"event": "pre-tool",
+		"tool": "Bash",
+		"command": "cd /repo && cat .git/batten-receipts/directives.b",
+		"directives-owed": {"unread": 3, "journal": "/repo/.git/batten-receipts/directives.b"},
+	}}
+}
+
 test_nothing_owed_refuses_nothing if {
 	count(violation) == 0 with input as {"call": {
 		"event": "pre-tool",

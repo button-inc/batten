@@ -153,18 +153,11 @@ its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`*
    SEE is wrong", never "nothing is wrong"**: say why no case escapes, which
    mutation SHOWS and a surviving mutant refutes; escapes are owed the gate.
    **Mutation is cargo-mutants**; a `#MUTANT` row is for non-Rust sources only.
-   **Testing trophy**: mostly integration — the library's interface called
-   in-process over a fixture, the binary only at the process boundary — DRY: one
-   fast case per behaviour. **Every external boundary is a typed in-memory fake**:
-   the suite tool via `schema::with_suite`, HTTP via `fetch::stand_in`, git via
-   `gitwrite`/gix-testtools, env via `host::with_env`, bytes via compio's in-memory
-   impls. **Each fake has ONE contract case** — the trophy's thin e2e tier: the same
-   scenario through the real boundary and through the fake, results compared,
-   marked `// CONTRACT: <fake>`; a case green on an unproven fake proves nothing
-   (`every_fake_has_its_contract_case`). A slow or red case is fixed by its fixture —
-   name its subject, fake the rest — never by profiling, caching or time-bumping real
-   setup, a shell script or an argv match (`rules/rust.md` seam table;
-   `real_tool_count_only_ratchets_down`).
+   **Testing trophy**: the library called in-process over a fixture, the binary
+   only at the process boundary, one fast case per behaviour; **every external
+   boundary a typed in-memory fake with ONE `// CONTRACT:` case**; a slow or red
+   case is fixed by its fixture, never by timing real setup (`rules/rust.md`
+   seam table).
 3. **Gates decide, never estimate** — a command and an exit code over an object,
    never the gated model's verdict. _(house-style §5; `mem:doctrine/model-verdict`.)_
 4. **Output is a pointer, never the payload** — a count, `path:line`, or boolean,
