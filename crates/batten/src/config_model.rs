@@ -2765,59 +2765,6 @@ pub struct Prune {
     /// no cache tool.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub caches: Vec<String>,
-    /// `[[prune.class]]`: what this repository's build output is, and how a
-    /// pass tells a live unit from a dead one (CLOUD-3129). THE COLLECTOR
-    /// RECLAIMS ONLY WHAT IS DECLARED HERE: a repository that declares no class
-    /// frees nothing and is told so, never a built-in toolchain's layout
-    /// guessed at (rule 1).
-    #[serde(default, rename = "class", skip_serializing_if = "Vec::is_empty")]
-    pub classes: Vec<PruneClass>,
-}
-
-/// One `[[prune.class]]` row: a kind of reclaimable build output and the reader
-/// that knows its liveness (CLOUD-3129). The readers are the core's; which of
-/// them a repository's build output needs is the repository's fact.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct PruneClass {
-    /// How a unit of this class is found and judged live.
-    pub reader: PruneReader,
-    /// A glob relative to the repository root naming each unit, for the
-    /// path readers (`newest-n`, `pid-owner`). The cargo readers find their
-    /// units under `[prune] root` and the temp directory, and take none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    /// `newest-n`: how many of the newest matches are live.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1))]
-    pub keep: Option<usize>,
-}
-
-impl PruneClass {
-    /// A row naming `reader`, with `path` and `keep`.
-    #[must_use]
-    pub const fn of(reader: PruneReader, path: Option<String>, keep: Option<usize>) -> Self {
-        Self { reader, path, keep }
-    }
-}
-
-/// The liveness readers the core ships (CLOUD-3129). An unknown name fails the
-/// config at load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "kebab-case")]
-#[non_exhaustive]
-pub enum PruneReader {
-    /// Cargo's units under `[prune] root`: every fingerprint, its artifacts and
-    /// incremental cache, live while the current build graph reads it, and the
-    /// suites' scratch under each profile's `tmp/`.
-    CargoGraph,
-    /// cargo-mutants' staged copies in the temp directory, each taken whole.
-    CargoMutantsCopy,
-    /// Every match of `path`: the newest `keep` are live.
-    NewestN,
-    /// Every match of `path` whose name is a pid: live while that process is.
-    PidOwner,
 }
 
 #[must_use]
