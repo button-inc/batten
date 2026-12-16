@@ -808,3 +808,32 @@ fn doctor_names_a_pending_codemod_until_it_is_applied() {
     );
     assert!(batten::doctor::diagnose_codemods(&root).ok);
 }
+
+/// A ONE-OFF MIGRATION RUNS FROM ITS FILE (#1276): `batten codemod run <path>`
+/// applies a recipe no `[[codemod]]` row registers, so a throwaway never
+/// enters the authority.
+///
+/// Fails by: a recipe file refused for want of a row, or the tree left
+/// unrewritten.
+#[test]
+fn an_unregistered_recipe_file_runs_by_its_path() {
+    let dir = crate::common::Fixture::new("codemod-run-file")
+        .config("version = 1\n")
+        .file(
+            "one-off.toml",
+            "requires = \"^1.2\"\nsummary = \"old becomes new\"\nedition = \"2024\"\n\
+             steps = [{ primitive = \"redirect-calls\", from = [\"old\"], to = \"new\" }]\n\
+             fixtures = [{ before = \"fn f() { old(); }\\n\", after = \"fn f() { new(); }\\n\" }]\n",
+        )
+        .file("src/lib.rs", "fn f() { old(); }\n")
+        .git()
+        .base_commit()
+        .build();
+    let ran = crate::common::run_in(&dir, &["codemod", "run", "one-off.toml"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    assert!(ran.out.contains("one-off.toml rewrote 1"), "{}", ran.out);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
+        "fn f() { new(); }\n"
+    );
+}

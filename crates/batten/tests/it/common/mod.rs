@@ -1212,8 +1212,25 @@ fn declared_env_vars() -> Vec<&'static str> {
 /// the same root, because [`scratch_state_root`] contains this process
 /// (`batten::testing::contain_state`), so what a child writes is what the case
 /// reads back.
+///
+/// # In process (CLOUD-2904)
+///
+/// The door runs the library, never the binary: `output()` and its kin read
+/// the argv, environment and directory the case set and call the entry `main`
+/// calls. A case whose subject IS the process (a signal, a pid, a held pipe)
+/// takes [`spawned_batten`] under a `PROCESS-BOUNDARY` mark instead.
 #[must_use]
 pub(crate) fn batten() -> Batten {
+    let mut door = batten_as(Path::new(batten_exe()));
+    door.2 = true;
+    door
+}
+
+/// The compiled binary itself, for a case whose subject is the process
+/// boundary; counted by `binary_spawn_ratchet` unless marked
+/// `PROCESS-BOUNDARY <reason>` (CLOUD-2904).
+#[must_use]
+pub(crate) fn spawned_batten() -> Batten {
     batten_as(Path::new(batten_exe()))
 }
 
@@ -1431,7 +1448,7 @@ fn hook_command(program: &Path) -> Batten {
     // and read the real checkout's HEAD, refs and receipts — 181 cases of one
     // suite. A case that names a directory replaces this one.
     command.current_dir(case_fixture());
-    Batten(command, batten::capture::Keep::NONE)
+    Batten(command, batten::capture::Keep::NONE, false)
 }
 
 /// Place the compiled binary at `at`, by LINK where the filesystem allows one.
@@ -1533,7 +1550,12 @@ pub(crate) fn homes(command: &Command) -> Vec<(String, PathBuf)> {
 /// and spawning it — so `Drop`, matklad's drop-bomb shape, asserts the same
 /// thing once the statement ends. That one has already run; it is the backstop
 /// that keeps the exit red, not the guard that keeps the checkout clean.
-pub(crate) struct Batten(Command, batten::capture::Keep);
+/// The door to the engine: a `Command` the case builds, and whether it RUNS IN
+/// PROCESS (the third field). [`batten`] hands out an in-process one, so a
+/// case's `output()` calls the library over the same argv, environment and
+/// directory; only [`spawned_batten`], marked `PROCESS-BOUNDARY`, starts the
+/// binary (CLOUD-2904, the testing trophy).
+pub(crate) struct Batten(Command, batten::capture::Keep, bool);
 
 impl std::ops::Deref for Batten {
     type Target = Command;
@@ -1773,8 +1795,40 @@ impl Batten {
     /// fall through: every stream of the binary under test through the one pump.
     pub(crate) fn streamed_output(&mut self) -> std::io::Result<Output> {
         use batten::capture::Streamed as _;
+        if self.2 {
+            return self.in_process();
+        }
         self.refuse_fall_through();
         self.0.streamed_output()
+    }
+
+    /// This door's argv, environment and directory, run through the library
+    /// entry `main` calls ([`in_process`]), answered as the spawn's `Output`.
+    fn in_process(&self) -> std::io::Result<Output> {
+        self.in_process_with(None)
+    }
+
+    /// [`Self::in_process`] with `stdin` scoped as the verb's input.
+    fn in_process_with(&self, stdin: Option<&str>) -> std::io::Result<Output> {
+        let mut run = in_process().args(
+            self.0
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned()),
+        );
+        for (key, value) in self.0.get_envs() {
+            let key = key.to_string_lossy().into_owned();
+            run = match value {
+                Some(value) => run.env(key, value.to_string_lossy().into_owned()),
+                None => run.env_remove(key),
+            };
+        }
+        if let Some(dir) = self.0.get_current_dir() {
+            run = run.current_dir(dir);
+        }
+        if let Some(stdin) = stdin {
+            run = run.stdin_text(stdin);
+        }
+        run.streamed_output()
     }
 
     /// [`Batten::streamed_output`] under `main`'s name. Without it a body that
@@ -1800,6 +1854,9 @@ impl Batten {
         stdios: batten::capture::Stdios,
     ) -> std::io::Result<Output> {
         use batten::capture::Streamed as _;
+        if self.2 {
+            return self.in_process();
+        }
         self.refuse_fall_through();
         self.0.streamed_output_set(stdios)
     }
@@ -1809,18 +1866,32 @@ impl Batten {
         keep: batten::capture::Keep,
     ) -> std::io::Result<Output> {
         use batten::capture::Streamed as _;
+        if self.2 {
+            return self.in_process();
+        }
         self.refuse_fall_through();
         self.0.streamed_output_keeping(keep)
     }
 
-    /// [`std::process::Command::spawn`], refused first where it would fall through.
+    /// [`std::process::Command::spawn`], refused first where it would fall
+    /// through. A live child is a process: only [`spawned_batten`]'s door
+    /// starts one.
+    #[track_caller]
     pub(crate) fn spawn(&mut self) -> std::io::Result<std::process::Child> {
+        assert!(
+            !self.2,
+            "a live child is the process boundary: start it with `spawned_batten()` \
+             under a `PROCESS-BOUNDARY <reason>` mark"
+        );
         self.refuse_fall_through();
         self.0.spawn()
     }
 
     /// [`std::process::Command::status`], refused first where it would fall through.
     pub(crate) fn status(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        if self.2 {
+            return self.in_process().map(|output| output.status);
+        }
         self.refuse_fall_through();
         self.0.status()
     }
@@ -2145,7 +2216,7 @@ pub(crate) fn task_bash(dir: &Path, body: &str) -> Batten {
     // so a fixture that is no repository of its own falls through to this
     // checkout here exactly as it would there. Returned as a `Batten`, the check
     // reads the final directory — a caller's later `current_dir` included.
-    Batten(command, batten::capture::Keep::NONE)
+    Batten(command, batten::capture::Keep::NONE, false)
 }
 
 /// `[tasks.<task>]` ready to run in `dir` under [`batten`]'s scrubbed
@@ -2880,9 +2951,19 @@ pub(crate) fn serena_home() -> PathBuf {
 /// it, and capture its output. Refuses a fall-through BEFORE the spawn, since it
 /// runs below `Batten`'s own methods.
 #[must_use]
-pub(crate) fn stdin_run(command: &mut Command, dir: &Path, args: &[&str], input: &str) -> Output {
+pub(crate) fn stdin_run(command: &mut Batten, dir: &Path, args: &[&str], input: &str) -> Output {
     use std::io::Write as _;
     use std::process::Stdio;
+
+    // AN IN-PROCESS DOOR RUNS THE LIBRARY with `input` scoped as its stdin
+    // (CLOUD-2904): only `spawned_batten()` and a task body pipe a real child.
+    if command.2 {
+        command.args(args).current_dir(dir);
+        return command
+            .in_process_with(Some(input))
+            .expect("an in-process run answers");
+    }
+    let command = &mut command.0;
 
     // BEFORE THE SPAWN, for the reason `Batten::output` checks first (review of
     // #1089): this takes the command as `&mut Command`, so it spawns below the
@@ -6557,7 +6638,7 @@ fn an_in_process_call_answers_as_the_spawn_it_replaces() {
         .config("version = 1\n")
         .git()
         .build();
-    let spawned = batten()
+    let spawned = spawned_batten()
         .args(["config", "show"])
         .current_dir(&dir)
         .env("BATTEN_STRICTNESS", "strict")
@@ -6577,7 +6658,7 @@ fn an_in_process_call_answers_as_the_spawn_it_replaces() {
     let payload =
         r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
     let args = ["adjudicate", "--harness", "claude-code"];
-    let spawned = stdin_run(&mut batten(), &dir, &args, payload);
+    let spawned = stdin_run(&mut spawned_batten(), &dir, &args, payload);
     let in_process = run_with_stdin(&dir, &args, payload);
     assert_eq!(
         in_process.status.code(),

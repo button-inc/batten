@@ -2337,12 +2337,11 @@ fn diagnose_harness(
     diagnose_harness_in(dir, harness, exclusive, &process_home, &hook::process_env)
 }
 
-/// The home directory as the process resolves it.
+/// The home directory as the process resolves it: `hook::home_dir`, the one
+/// resolver, so `HOME` comes through the host seam (#1276). Read straight off
+/// etcetera, an in-process caller's scoped `HOME` never reached it.
 fn process_home() -> Option<std::path::PathBuf> {
-    use etcetera::BaseStrategy as _;
-    etcetera::choose_base_strategy()
-        .ok()
-        .map(|strategy| strategy.home_dir().to_path_buf())
+    hook::home_dir()
 }
 
 /// [`diagnose_harness`] over an injected home and environment (CLOUD-2904).

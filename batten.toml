@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "55f2f90f230808d133e966f75a10a02e70a1369f8e66f1dfa612b3836eae1347" }
+engine = { source = "90902fb55d16f5c83fef7f9189ab87b416dfe63e3dd4cfb1e9374910d1755702" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -19131,9 +19131,11 @@ id = "module read first"
 kind = "document"
 target = "policy/nextest-slow.rego"
 
-# THIS REPOSITORY'S OWN RECIPES (CLOUD-3135): declared, never discovered.
-# Already applied, so `batten codemod list` and `doctor` read it `current`; a
-# regression of the migration it made reads `pending`.
+# THIS REPOSITORY'S STANDING RECIPES (CLOUD-3135): only a recipe `doctor` must
+# keep running for good, because the form it migrated can grow back. Applied,
+# so `codemod list` reads it `current`; a regrowth reads `pending`. A one-off
+# migration is never registered: it runs once from its file
+# (`batten codemod run <path>`) and the authority never carries it (#1276).
 [[codemod]]
 name = "test-spawns-through-door"
 file = "crates/batten-codemods/recipes/test-spawns-through-door.toml"
@@ -19147,48 +19149,12 @@ name = "engine-calls-in-process"
 file = "crates/batten-codemods/recipes/engine-calls-in-process.toml"
 
 [[codemod]]
-name = "store-in-memory"
-file = "crates/batten-codemods/recipes/store-in-memory.toml"
-
-[[codemod]]
-name = "kill-point-in-process"
-file = "crates/batten-codemods/recipes/kill-point-in-process.toml"
-
-[[codemod]]
-name = "stdin-input-record"
-file = "crates/batten-codemods/recipes/stdin-input-record.toml"
-
-[[codemod]]
-name = "stdin-input-dispatch"
-file = "crates/batten-codemods/recipes/stdin-input-dispatch.toml"
-
-[[codemod]]
-name = "print-through-console"
-file = "crates/batten-codemods/recipes/print-through-console.toml"
-
-[[codemod]]
-name = "stdin-through-door"
-file = "crates/batten-codemods/recipes/stdin-through-door.toml"
-
-[[codemod]]
 name = "console-owner"
 file = "crates/batten-codemods/recipes/console-owner.toml"
 
 [[codemod]]
-name = "stdin-input-lint"
-file = "crates/batten-codemods/recipes/stdin-input-lint.toml"
-
-[[codemod]]
-name = "conformance-dispatch"
-file = "crates/batten-codemods/recipes/conformance-dispatch.toml"
-
-[[codemod]]
 name = "one-rust-parse"
 file = "crates/batten-codemods/recipes/one-rust-parse.toml"
-
-[[codemod]]
-name = "rand-random"
-file = "crates/batten-codemods/recipes/rand-random.toml"
 
 [[codemod]]
 name = "json-owner"
@@ -19197,14 +19163,6 @@ file = "crates/batten-codemods/recipes/json-owner.toml"
 [[codemod]]
 name = "host-owner"
 file = "crates/batten-codemods/recipes/host-owner.toml"
-
-[[codemod]]
-name = "kill-in-process"
-file = "crates/batten-codemods/recipes/kill-in-process.toml"
-
-[[codemod]]
-name = "ambient-waivers-gone"
-file = "crates/batten-codemods/recipes/ambient-waivers-gone.toml"
 
 [[codemod]]
 name = "ambient-stop-owner"
@@ -19233,20 +19191,6 @@ file = "crates/batten-codemods/recipes/stream-keep-set.toml"
 [[codemod]]
 name = "stream-adapter-exec"
 file = "crates/batten-codemods/recipes/stream-adapter-exec.toml"
-
-# Whole-tree restructurings (the crate-split skill's), run by choice: `doctor`
-# never dry-runs a tree recipe.
-[[codemod]]
-name = "respell-through-shims"
-file = "crates/batten-codemods/recipes/respell-through-shims.toml"
-
-[[codemod]]
-name = "split-inline-modules"
-file = "crates/batten-codemods/recipes/split-inline-modules.toml"
-
-[[codemod]]
-name = "impl-to-extension-trait"
-file = "crates/batten-codemods/recipes/impl-to-extension-trait.toml"
 
 [[startup]]
 id = "engine-reads-the-authority"

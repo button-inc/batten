@@ -28,8 +28,9 @@ const BASELINE: &str = "bench/suites/SPAWNS";
 /// The annotation a process-boundary spawn carries on the line above it.
 const MARKER: &str = "// PROCESS-BOUNDARY:";
 
-/// The helpers that start the compiled binary.
-const SPAWNERS: &[&str] = &["batten(", "batten_as("];
+/// The helpers that start the compiled binary. `batten()` is no longer one: it
+/// runs the library in process (CLOUD-2904).
+const SPAWNERS: &[&str] = &["spawned_batten(", "batten_as("];
 
 /// `(unannotated, annotated-without-reason)` call sites in `source`.
 ///
@@ -111,8 +112,10 @@ fn tree_census_with(dir: &Path, count: &dyn Fn(&str) -> (usize, usize)) -> (usiz
 
 #[test]
 fn an_unannotated_binary_spawn_is_counted_and_a_boundary_one_is_not() {
-    let (bare, _) = census("let out = common::batten().arg(\"x\");\n");
+    let (bare, _) = census("let out = common::spawned_batten().arg(\"x\");\n");
     assert_eq!(bare, 1, "an unannotated spawn counts");
+    let (bare, _) = census("let out = common::batten().arg(\"x\");\n");
+    assert_eq!(bare, 0, "the in-process door is no spawn");
     let (bare, reasonless) =
         census("// PROCESS-BOUNDARY: exit code contract\nlet out = batten_as(p);\n");
     assert_eq!(
@@ -120,9 +123,10 @@ fn an_unannotated_binary_spawn_is_counted_and_a_boundary_one_is_not() {
         (0, 0),
         "a reasoned boundary spawn is exempt"
     );
-    let (_, reasonless) = census("// PROCESS-BOUNDARY:\nlet out = batten();\n");
+    let (_, reasonless) = census("// PROCESS-BOUNDARY:\nlet out = spawned_batten();\n");
     assert_eq!(reasonless, 1, "a marker with no reason exempts nothing");
-    let (bare, _) = census("pub(crate) fn batten() -> Batten {\n// common::batten()\n");
+    let (bare, _) =
+        census("pub(crate) fn spawned_batten() -> Batten {\n// common::spawned_batten()\n");
     assert_eq!(bare, 0, "definitions and comments are not call sites");
 }
 

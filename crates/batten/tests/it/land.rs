@@ -2328,3 +2328,47 @@ fn an_invalid_composition_refuses_before_any_stage() {
     assert_eq!(lap_record(&clone, "feature"), "");
     assert_eq!(crate::common::head(&clone), head);
 }
+
+/// `STEP RUN` IS THE LAP FILTERED TO ONE STEP (#1276): from the checkout it
+/// runs `land lap --hold` with the gate narrowed to that step, so it judges
+/// the commit in the frozen tree, never an edit made around it, and stores the
+/// step's words behind the gate log as a lap does.
+///
+/// Fails by: the step reading the uncommitted edit (it ran in the checkout),
+/// or no gate log named (it ran outside the lap's path).
+#[test]
+fn a_step_run_is_the_lap_filtered_to_one_step() {
+    let clone = feature_clone_asserted("step-run-as-lap", false);
+    let config = std::fs::read_to_string(clone.join("batten.toml"))
+        .unwrap_or_else(|_| String::from("version = 1\n"));
+    std::fs::write(
+        clone.join("batten.toml"),
+        format!(
+            "{config}\n[[step]]\nid = \"show\"\ninputs = [\"f.txt\"]\n\
+             tools = [[\"batten\", \"step\", \"untraced\"]]\n\
+             run = [\"sh\", \"-c\", \"cat f.txt >&2; exit 1\"]\n"
+        ),
+    )
+    .expect("declare the step");
+    std::fs::write(clone.join("f.txt"), "committed\n").expect("the committed input");
+    crate::common::commit_all(&clone, "a step");
+    std::fs::write(clone.join("f.txt"), "edited\n").expect("edit the checkout");
+    let ran = crate::common::in_process()
+        .args(["step", "run", "show"])
+        .env_remove("LAND_ENTRY_GATES")
+        .current_dir(&clone)
+        .streamed_output()
+        .expect("run the step");
+    let said = format!("{}{}", stdout(&ran), stderr(&ran));
+    let log = said
+        .lines()
+        .find(|line| line.starts_with("land: gate log "))
+        .unwrap_or_else(|| panic!("the lap names its gate log: {said}"));
+    let view = log.rsplit_once("; read ").map_or_else(
+        || panic!("the log names its view: {log}"),
+        |(_, path)| path.trim(),
+    );
+    let stored = std::fs::read_to_string(view).expect("the view reads");
+    assert!(stored.contains("committed"), "{stored}");
+    assert!(!stored.contains("edited"), "{stored}");
+}

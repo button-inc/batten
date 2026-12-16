@@ -3,16 +3,20 @@ summary = "a lap a case stops at an engine stop point runs in process through th
 edition = "2024"
 roots = ["crates/batten/tests/it/receipt_conformance.rs"]
 steps = [
-  # NOT x1_wired_cell NOR x2_cell: their points fire on a step-graph worker,
-  # where an unwind is a red node rather than the lap's end; they keep the
-  # real kill until the fake carries a worker's stop out (CLOUD-2904).
+  # x1_wired_cell and x2_cell too: a stop reached on a step-graph worker now
+  # drains the graph and unwinds on the lap's thread (`step::reraise_stop`),
+  # as a kill there would end the lap (CLOUD-2904).
   { primitive = "redirect-calls", from = ["lap_held"], to = "lap_armed", within = [
     "case_x4",
     "x3_cell",
+    "x1_wired_cell",
+    "x2_cell",
   ] },
   { primitive = "redirect-calls", from = ["kill_at_stop"], to = "stop_reached", within = [
     "case_x4",
     "x3_cell",
+    "x1_wired_cell",
+    "x2_cell",
   ] },
 ]
 fixtures = [

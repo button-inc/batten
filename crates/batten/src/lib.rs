@@ -1033,6 +1033,19 @@ pub fn run(
                 select,
                 command,
             } => {
+                // A PLAIN STEP RUN FROM THE CHECKOUT IS THE LAP, FILTERED TO
+                // THIS STEP (#1276): `land lap --hold` with its gate narrowed to
+                // `step graph run <step>`, so it freezes the tree, takes the
+                // singleton, carries and writes receipts exactly as a lap does
+                // and can never drift from one.
+                if select.is_none()
+                    && shards.is_none()
+                    && args.is_empty()
+                    && command.is_empty()
+                    && !in_a_lap()
+                {
+                    return step_run_as_lap(&step, out, err);
+                }
                 if let Some(filterset) = select {
                     let command = match crate::step::resolve_command(&step, &command)? {
                         crate::step::Resolved::Run(command) => command,
@@ -17768,6 +17781,42 @@ pub fn rustc_wrapped(
 /// (CLOUD-2907), taken before any cargo it starts plans, and released after: a
 /// step's builds wait out the other side's, and a handover rebuilds the
 /// workspace units silently. A tree with no built target takes no lease.
+/// Whether this call already runs inside a lap: one published its pid over
+/// this store, or the working tree is the lap's own linked worktree.
+fn in_a_lap() -> bool {
+    if land::in_this_lap() {
+        return true;
+    }
+    let here = Path::new(".");
+    match (git::worktree_root(here), git::repo_root(here)) {
+        (Ok(tree), Ok(owner)) => git::canonical(&tree) != git::canonical(&owner),
+        _ => false,
+    }
+}
+
+/// `step run <step>` from the checkout: `land lap --hold` with its gate
+/// narrowed to `batten step graph run <step>` (#1276). The lap's own entry,
+/// provision and gate run it, so a step run is a filtered lap by
+/// construction: the frozen tree at `HEAD`, the singleton, the receipt pull,
+/// and the incremental receipts the next lap reuses. `--hold` stops it before
+/// any push.
+fn step_run_as_lap(step: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let env = lap_env::LapEnv {
+        verify: Some(format!("batten step graph run {step}")),
+        ..lap_env::from_host()
+    };
+    lap_env::with_env(env, || {
+        run_land(
+            &cli::LandCommand::Lap {
+                reference: None,
+                hold: true,
+            },
+            out,
+            err,
+        )
+    })
+}
+
 fn leased<T>(run: impl FnOnce() -> T) -> T {
     let target = std::env::current_dir()
         .ok()
@@ -39128,9 +39177,23 @@ fn run_codemod(command: &cli::CodemodCommand, out: &mut dyn Write) -> Result<Exi
             Ok(code)
         }
         cli::CodemodCommand::Run { name } => {
-            let Some(recipe) = available.iter().find(|recipe| &recipe.name == name) else {
+            // A ONE-OFF MIGRATION RUNS FROM ITS FILE (#1276): a registered
+            // recipe is a standing one doctor keeps suggesting, and a throwaway
+            // never belongs in the authority. A name that is no registered
+            // recipe but is a recipe file runs as that file.
+            let from_file = (!available.iter().any(|recipe| &recipe.name == name)
+                && root.join(name).is_file())
+            .then(|| codemod_recipe::Available {
+                name: name.clone(),
+                file: name.clone(),
+                text: fsio::read_to_string(root.join(name)).ok(),
+            });
+            let Some(recipe) = from_file
+                .as_ref()
+                .or_else(|| available.iter().find(|recipe| &recipe.name == name))
+            else {
                 return Err(UsageError::raise(format!(
-                    "codemod run: no available recipe is named {name}; `batten codemod list` names them"
+                    "codemod run: {name} is no registered recipe and no recipe file; `batten codemod list` names the registered ones"
                 )));
             };
             match codemod_recipe::run_available(recipe, &root, true) {

@@ -6299,6 +6299,7 @@ fn run_graph_over(
     let mut worst = 0_i32;
     for (group, rows, bound) in &phases {
         let outcome = graph_phase(group, rows, (*bound, range), &mut done, err);
+        reraise_stop();
         because.extend(outcome.because.clone());
         for line in &outcome.lines {
             writeln!(err, "step graph: {line}")?;
@@ -6562,9 +6563,54 @@ async fn run_node(
         (ran, lines)
     })
     .await
-    .map_err(|_| anyhow::anyhow!("step graph: the in-process node panicked"))?;
+    .map_err(|joined| {
+        if let compio::runtime::JoinError::Panicked(panic) = &joined {
+            stopped_on_worker(panic.as_ref());
+        }
+        anyhow::anyhow!("step graph: the in-process node panicked")
+    })?;
     let _ = crate::exec::stderr().write_all(&lines);
     ran
+}
+
+/// An armed stop point reached on a graph's worker (CLOUD-2904, the
+/// `kill_point` fake): the point, until the graph that ran the node takes it.
+/// A kill there would end the whole lap, so the graph launches nothing more,
+/// drains what is in flight (no lock outlives the stop), and unwinds with the
+/// same [`batten_ambient::stop::Stopped`] on its own thread.
+static STOPPED_ON_WORKER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Record a worker's unwind when it is an armed stop's.
+fn stopped_on_worker(panic: &(dyn std::any::Any + Send)) {
+    #[cfg(debug_assertions)]
+    if let Some(batten_ambient::stop::Stopped(point)) =
+        panic.downcast_ref::<batten_ambient::stop::Stopped>()
+        && let Ok(mut held) = STOPPED_ON_WORKER.lock()
+    {
+        *held = Some(point.clone());
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = panic;
+}
+
+/// Whether a worker reached an armed stop that no graph has re-raised yet.
+fn stop_pending() -> bool {
+    STOPPED_ON_WORKER.lock().is_ok_and(|held| held.is_some())
+}
+
+/// Unwind on this thread with the stop a worker reached, as the kill there
+/// would have ended the lap.
+fn reraise_stop() {
+    let point = STOPPED_ON_WORKER
+        .lock()
+        .ok()
+        .and_then(|mut held| held.take());
+    #[cfg(debug_assertions)]
+    if let Some(point) = point {
+        std::panic::panic_any(batten_ambient::stop::Stopped(point));
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = point;
 }
 
 /// The library's `step run <id>`, for a node a graph run in process runs in
@@ -6743,6 +6789,12 @@ fn schedule<'a>(
                 let reason = if how == "failed" { "red" } else { how };
                 because.insert(row.id.clone(), format!("({dependency} {reason})"));
                 done.insert(row.id.clone(), SKIPPED);
+            }
+            // A STOP REACHED ON A WORKER ENDS THE LAP (CLOUD-2904): nothing
+            // more starts, and what is in flight drains before the graph
+            // unwinds with it.
+            if stop_pending() {
+                waiting.clear();
             }
             while running.len() < bound {
                 let Some(at) = waiting.iter().position(|(_, row)| {

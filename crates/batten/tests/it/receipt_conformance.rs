@@ -7671,10 +7671,9 @@ fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
         (REPORT, report_path.as_ref()),
         (GO, go_path.as_ref()),
     ];
-    // PROCESS-BOUNDARY: X1's points fire on a step-graph worker, where an
-    // in-process unwind is a red node, not the lap's end; the real kill stays
-    // until the `kill_point` fake carries a worker's stop out (CLOUD-2904).
-    let held = lap_held(
+    // X1's points fire on a step-graph worker: the graph drains and unwinds
+    // with the stop on the lap's thread (`step::reraise_stop`, CLOUD-2904).
+    let held = lap_armed(
         &one,
         &case,
         ("", false),
@@ -7683,7 +7682,7 @@ fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
         Some((&host, &state)),
         &envs,
     );
-    if kill_at_stop(held, &report).is_err() {
+    if stop_reached(held, &report).is_err() {
         return None;
     }
     kill_marked(&case);
@@ -7767,10 +7766,9 @@ fn x2_cell(point: &str) -> Option<usize> {
         (REPORT, report_path.as_ref()),
         (GO, go_path.as_ref()),
     ];
-    // PROCESS-BOUNDARY: X2's points fire on a step-graph worker, as X1's do;
-    // the real kill stays until the `kill_point` fake carries a worker's stop
-    // out (CLOUD-2904).
-    let held = lap_held(
+    // X2's points fire on a step-graph worker, as X1's do: the graph drains
+    // and unwinds with the stop on the lap's thread (CLOUD-2904).
+    let held = lap_armed(
         &dir,
         &case,
         ("", false),
@@ -7779,7 +7777,7 @@ fn x2_cell(point: &str) -> Option<usize> {
         Some((&pool.host, &state)),
         &envs,
     );
-    if kill_at_stop(held, &report).is_err() {
+    if stop_reached(held, &report).is_err() {
         return None;
     }
     kill_marked(&case);
