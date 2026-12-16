@@ -20810,13 +20810,18 @@ tools = [
 [[step]]
 id = "perf-gate"
 group = "perf"
-depends_on = ["tree-clean"]
-# NO LINT WRAPPER IN A TIMING (#1276): `.cargo/config.toml` makes
-# `clippy-driver` every workspace crate's compiler, and the base worktree is
-# built under the lap tree's config, so `main`'s source failed its own
-# `expect(clippy::…)` lints and no pair was measured. An empty value overrides
-# the config's wrapper for both arms alike.
-run = ["env", "RUSTC_WORKSPACE_WRAPPER=", "batten", "perf", "gate"]
+# ONE BUILD OF HEAD PER LAP (CLOUD-2907): the dist leg compiles HEAD under the
+# pair's own profile, so the head arm is that binary and only the base arm, which
+# is other source, compiles here. The base arm empties the lint wrapper itself
+# (`perf::build`): `main`'s source fails the lap tree's `expect(clippy::…)`.
+depends_on = ["tree-clean", "dist:lap:build"]
+run = [
+  "batten",
+  "perf",
+  "gate",
+  "--head",
+  "${CARGO_TARGET_DIR:-target}/${DIST_HOST:-${BATTEN_HOST}}/dist/${DIST_BINARY:-batten}",
+]
 # `.`, as `policy-test` keeps it (CLOUD-2784), and the trace is why: a traced
 # miss on CLOUD-2840's branch read 940 paths outside the seven entries this row
 # declared, across most top-level entries (the ignore-file walk of the whole

@@ -13388,25 +13388,27 @@ fn run_perf(
 ) -> Result<ExitCode> {
     let root = hook_authority_root();
     match command {
-        cli::PerfCommand::Pair { null } => match perf::pair(root, perf::Options { null }) {
-            Ok(perf::Outcome::Measured(records)) => {
-                for record in records {
-                    writeln!(out, "{record}")?;
+        cli::PerfCommand::Pair { null } => {
+            match perf::pair(root, &perf::Options { null, head: None }) {
+                Ok(perf::Outcome::Measured(records)) => {
+                    for record in records {
+                        writeln!(out, "{record}")?;
+                    }
+                    Ok(ExitCode::Success)
                 }
-                Ok(ExitCode::Success)
+                Ok(perf::Outcome::Skipped(reason)) => {
+                    writeln!(out, "{reason}")?;
+                    Ok(ExitCode::Success)
+                }
+                // Could-not-look, and it reaches stderr in the `::error::` shape the
+                // workflow annotates. A measurement that did not happen is never
+                // reported as a verdict about the branch.
+                Err(reason) => {
+                    writeln!(err, "::error:: {reason}")?;
+                    Ok(ExitCode::Internal)
+                }
             }
-            Ok(perf::Outcome::Skipped(reason)) => {
-                writeln!(out, "{reason}")?;
-                Ok(ExitCode::Success)
-            }
-            // Could-not-look, and it reaches stderr in the `::error::` shape the
-            // workflow annotates. A measurement that did not happen is never
-            // reported as a verdict about the branch.
-            Err(reason) => {
-                writeln!(err, "::error:: {reason}")?;
-                Ok(ExitCode::Internal)
-            }
-        },
+        }
         // A FAILED ARM WRITES NO RECORDS AT ALL. `invocation` returns the whole
         // table or an error, so a broken path cannot reach `record tool` as a
         // fast number — which is what it would look like, since a binary that
@@ -13452,8 +13454,9 @@ fn run_perf(
             input.read_into(&mut text)?;
             report_comparison(perf::compare(&text), out, err)
         }
-        cli::PerfCommand::Gate { null } => {
-            match perf::gate(root, perf::Options { null }) {
+        cli::PerfCommand::Gate { null, head } => {
+            let head = head.map(std::path::PathBuf::from);
+            match perf::gate(root, &perf::Options { null, head }) {
                 // A SKIP IS A PASS. `pair` established that the binary cannot
                 // have changed, so there is nothing to compare and nothing to
                 // refuse.

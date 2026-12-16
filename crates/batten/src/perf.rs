@@ -367,13 +367,17 @@ fn round2(ms: f64) -> f64 {
 }
 
 /// What the caller asked for.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Options {
     /// Measure HEAD against ITSELF: two copies of one binary, whose ratio is by
     /// construction 1.0 plus pure noise. That is how `perf-compare`'s threshold
     /// was derived, and the flag exists so the noise floor stays something anyone
     /// can re-measure rather than a number in a comment.
     pub null: bool,
+    /// HEAD's `dist` binary, already built (CLOUD-2907): in a lap the dist leg
+    /// compiled HEAD under the pair's own profile, so the head arm times that
+    /// binary rather than compiling HEAD a second time. `None` builds it.
+    pub head: Option<PathBuf>,
 }
 
 /// What a run produced: records, or the reason there are none.
@@ -395,7 +399,7 @@ pub enum Outcome {
 /// a worktree that cannot be created — and each is an error rather than an empty
 /// measurement. A gate that answers "regression" because its own setup broke is
 /// worse than one that says it could not look.
-pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
+pub fn pair(repo: &Path, options: &Options) -> Result<Outcome> {
     // ABSOLUTE FROM HERE DOWN, and it is a correctness requirement rather than
     // hygiene: every arm is invoked from the pinned fixture directory, so a
     // relative root makes each binary path resolve against the fixture and not
@@ -1082,12 +1086,19 @@ fn out_dir(repo: &Path) -> Result<PathBuf> {
 /// what lets [`arms_suspect`] tell a clean head from an inherited one.
 fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Result<bool> {
     let args = build_args(profile, dir);
-    let env: Vec<(String, String)> = target_dir.map_or_default(|dir| {
+    let mut env: Vec<(String, String)> = target_dir.map_or_default(|dir| {
         vec![(
             String::from("CARGO_TARGET_DIR"),
             dir.to_string_lossy().into_owned(),
         )]
     });
+    // NO LINT WRAPPER ON THE BASE (#1276): it is built under the lap tree's
+    // `.cargo/config.toml`, whose `clippy-driver` fails `main`'s own
+    // `expect(clippy::…)`. Only the base: HEAD keeps the one wrapper every
+    // other build of it uses (CLOUD-2907).
+    if what == "base" {
+        env.push((String::from("RUSTC_WORKSPACE_WRAPPER"), String::new()));
+    }
     // THE SHARED DIR HOLDS ONE `batten` UNIT FOR BOTH ARMS (CLOUD-2060). The two
     // trees are the same package at the same relative paths, so cargo gives
     // their units one identity, and its mtime fingerprint then reads the arm
@@ -1565,7 +1576,7 @@ pub fn keep_head_as_base(
 }
 
 /// Take the measurement.
-fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
+fn measure(repo: &Path, options: &Options, base_sha: &str) -> Result<Outcome> {
     // THE INSTRUMENT IS REQUIRED HERE, NOT AT THE TOP, and the ordering is the
     // predicate's own logic rather than tidiness: a lap that is going to SKIP
     // needs no benchmark runner, so demanding one before the skip is decided
@@ -1651,9 +1662,30 @@ fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
     // lap rebuilt both cold. Sequential builds share one lock and one set of
     // dependency artifacts; each binary is copied out before the next build
     // overwrites it.
-    let head_cleaned = build(repo, Some(&shared), "head", PAIR_PROFILE)?;
     let head_bin = out.join("batten-head");
-    take_arm(&shared, &head_bin, "head")?;
+    // ONE BUILD OF HEAD PER LAP (CLOUD-2907): the dist leg compiled HEAD under
+    // this profile already, so a given binary is the head arm. It was never
+    // built in `shared`, so it cannot have inherited the base arm's units: the
+    // guard below reads it as cleaned.
+    let head_cleaned = if let Some(given) = &options.head {
+        if !given.is_file() {
+            bail!(
+                "perf-pair: the given head binary {} does not exist — nothing to measure. No measurement.",
+                given.display()
+            );
+        }
+        std::fs::copy(given, &head_bin).with_context(|| {
+            format!(
+                "perf-pair: could not copy the head binary {}",
+                given.display()
+            )
+        })?;
+        true
+    } else {
+        let cleaned = build(repo, Some(&shared), "head", PAIR_PROFILE)?;
+        take_arm(&shared, &head_bin, "head")?;
+        cleaned
+    };
     // THE HEAD IS THE NEXT LAP'S BASE once it lands (CLOUD-2097), so a clean
     // checkout files this binary under its own tree key. Best-effort: a failure
     // here costs a later lap one base build, never this lap's verdict. A dirty
@@ -3120,7 +3152,7 @@ pub enum Gate {
 /// Whatever [`pair`] or [`compare`] could not do. Every one is a property of the
 /// CHECKOUT rather than a verdict about the branch, and the caller maps it to a
 /// could-not-look rather than to a regression.
-pub fn gate(repo: &Path, options: Options) -> Result<Gate> {
+pub fn gate(repo: &Path, options: &Options) -> Result<Gate> {
     match pair(repo, options)? {
         // A SKIP IS A PASS, NOT AN EMPTY MEASUREMENT. `pair` has already
         // established that the binary cannot have changed, and handing an empty
@@ -6200,7 +6232,7 @@ mod tests {
         };
 
         let base = point_trunk_at_head()?;
-        let own = skipped(pair(&repo, Options::default())?);
+        let own = skipped(pair(&repo, &Options::default())?);
         assert_eq!(
             own,
             Some(format!(
@@ -6212,14 +6244,14 @@ mod tests {
 
         std::fs::write(repo.join("README.md"), "docs")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("README.md")], "docs")?;
-        let docs = skipped(pair(&repo, Options::default())?).unwrap_or_default();
+        let docs = skipped(pair(&repo, &Options::default())?).unwrap_or_default();
         assert!(docs.starts_with("perf-pair: nothing between "), "{docs}");
 
         std::fs::create_dir_all(repo.join("crates"))?;
         std::fs::write(repo.join("crates/lib.rs"), "fn main() {}")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("crates/lib.rs")], "code")?;
         assert!(
-            pair(&repo, Options::default()).is_err(),
+            pair(&repo, &Options::default()).is_err(),
             "a crate change is measured, and nothing here can be built"
         );
         Ok(())
