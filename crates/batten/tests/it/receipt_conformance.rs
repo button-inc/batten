@@ -1456,10 +1456,12 @@ fn case_p6(case: &Case) -> Outcome {
     // the in-memory host's held reply stops it there, so the store is what a
     // reader pulling during the hold saw (`the_in_memory_store_holds_what_the_real_one_does`
     // holds the held push to the real host's).
+    // An earlier lap's drainer would otherwise take the held fault first.
+    batten::land::receipts::join();
     host.fault_on("/git-receive-pack", Fault::NeverAnswer);
-    let swapping = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let swapping = crate::common::state_host::held(|| {
         lap_wired(&one, &mark, (&host, &states.0), &["receipt", "publish"])
-    }));
+    });
     assert!(swapping.is_err(), "the writer stopped on its held swap");
     host.await_request_count("/git-receive-pack", before + 1);
     let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
@@ -4510,9 +4512,8 @@ fn held_store_call(id: &str) -> Outcome {
     // in-memory host's held reply stops the verb there, where the spawned
     // verb was killed while it waited. `still` is that it never returned.
     host.fault_on(service, Fault::NeverAnswer);
-    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        verb(&one, &state, &host, STATE_PATH, verb_name)
-    }));
+    let stopped =
+        crate::common::state_host::held(|| verb(&one, &state, &host, STATE_PATH, verb_name));
     host.await_request(service);
     let mut outcome = Outcome::default();
     let still = stopped.is_err();
@@ -7949,9 +7950,8 @@ fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
     // spawned publish was killed. Held, not exited: it never returned.
     host.fault_on("/git-receive-pack", Fault::NeverAnswer);
     let before = host.traffic().rpc;
-    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        verb(&one, &state, &host, STATE_PATH, "publish")
-    }));
+    let stopped =
+        crate::common::state_host::held(|| verb(&one, &state, &host, STATE_PATH, "publish"));
     assert!(stopped.is_err(), "held, not exited");
     assert!(host.traffic().rpc > before);
 
@@ -8307,9 +8307,9 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
         // in-memory host's held reply is that stop
         // (`the_in_memory_store_holds_what_the_real_one_does` holds the fault).
         host.fault_on("/git-receive-pack", Fault::NeverAnswer);
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let stopped = crate::common::state_host::held(|| {
             lap_wired(&one, &mark, (&host, &state), &["land", "verify"])
-        }));
+        });
         assert!(
             stopped.is_err(),
             "{point}: the lap stopped on its held push"
@@ -8555,6 +8555,9 @@ fn torn_store_refetched(case: &Case) -> Outcome {
     let published = lap_wired(&one, "X7", (&host, &state), &["receipt", "publish"]);
     assert!(published.status.code().is_some(), "{}", stderr(&published));
     let store = one.join(".git").join("batten-records").join("units.redb");
+    // In process the open store is cached; a tear is seen only on a fresh open.
+    batten::land::receipts::join();
+    batten_facts::unit_store::forget_all_shared();
     let bytes = std::fs::read(&store).expect("the local store");
     std::fs::write(&store, &bytes[..bytes.len() / 2]).expect("tear the local store");
     let from = ran(&ledger, 0).len();
@@ -9213,6 +9216,8 @@ fn torn_store_unreachable(case: &Case) -> Outcome {
     let first = lap_wired(&one, "X7b", (&host, &state), &["land", "verify"]);
     assert!(first.status.success(), "{}", stderr(&first));
     let store = one.join(".git").join("batten-records").join("units.redb");
+    batten::land::receipts::join();
+    batten_facts::unit_store::forget_all_shared();
     let bytes = std::fs::read(&store).expect("the local store");
     std::fs::write(&store, &bytes[..bytes.len() / 2]).expect("tear the local store");
     for _ in 0..256 {

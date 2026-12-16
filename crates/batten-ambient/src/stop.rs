@@ -163,6 +163,7 @@ static ARMED_NTH: std::sync::Mutex<Option<(String, u64, u64)>> = std::sync::Mute
 #[cfg(debug_assertions)]
 pub fn arm_nth(armed: Option<(&str, u64)>) {
     watch();
+    clear();
     if let Ok(mut held) = ARMED_NTH.lock() {
         *held = armed.map(|(point, target)| (point.to_owned(), target, 0));
     }
@@ -197,6 +198,7 @@ pub struct Stopped(pub String);
 #[cfg(debug_assertions)]
 pub fn arm(point: Option<&str>) {
     watch();
+    clear();
     if let Ok(mut armed) = ARMED.lock() {
         *armed = point.map(str::to_owned);
     }
@@ -247,6 +249,15 @@ pub fn raise(point: &str) -> ! {
 #[must_use]
 pub fn pending() -> bool {
     RAISED.lock().is_ok_and(|raised| raised.is_some())
+}
+
+/// Forget a raised stop: its unwind already reached the caller directly, so
+/// it must not be raised a second time on the next run.
+#[cfg(debug_assertions)]
+pub fn clear() {
+    if let Ok(mut raised) = RAISED.lock() {
+        *raised = None;
+    }
 }
 
 /// Unwind with the stop some thread raised, if one is pending: the caller

@@ -541,6 +541,11 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
         record(&one, &state, "verify");
+        // THE DRAINER SETTLES FIRST: the store slot it pushes in the background
+        // and the verb's own push otherwise race to the host, so the request
+        // order, and which push a fault lands on, followed timing on both
+        // hosts alike. Settled, only the verb's push is held to the fault.
+        batten::land::receipts::join();
         let before = host.requests().len();
         if let Some(fault) = fault {
             host.fault_on("/git-receive-pack", fault);
@@ -616,6 +621,9 @@ fn held_push(real: bool) -> Vec<String> {
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
         record(&one, &state, "verify");
+        // As in the contract's other scenarios: the drainer settled, so the
+        // held push is the verb's own.
+        batten::land::receipts::join();
         host.fault_on("/git-receive-pack", Fault::NeverAnswer);
         if real {
             // PROCESS-BOUNDARY: the real kill on a held socket the fake's stop stands for.
@@ -633,9 +641,9 @@ fn held_push(real: bool) -> Vec<String> {
             child.kill().expect("SIGKILL the held publish");
             child.wait().expect("reap the held publish");
         } else {
-            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let stopped = crate::common::state_host::held(|| {
                 verb(&one, &state, &host, STATE_PATH, "publish")
-            }));
+            });
             assert!(
                 stopped.is_err(),
                 "the in-process publish stopped on its held push"

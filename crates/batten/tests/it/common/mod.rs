@@ -6777,26 +6777,33 @@ fn run_entered(
     // printed in process that the binary withholds.
     let flags = batten::output::Presentation::from_argv(command_line.iter().skip(1).cloned());
     let mode = batten::output::resolve(&flags).unwrap_or_default();
-    let ((answered, out_said, err_said), children) = batten::exec::collect_child_output(|| {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let answered = if batten::lap_env::current().is_some() {
-            batten::run(cli, entry, mode, &mut out, &mut err)
-        } else {
-            batten_base::lap_env::with_env(batten_base::lap_env::from_host(), || {
+    // A STOP THAT UNWOUND HERE DIRECTLY IS NOT ALSO PENDING: the hook recorded
+    // it on its way past, and left recorded the next run would raise it again.
+    let collected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        batten::exec::collect_child_output(|| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let answered = if batten::lap_env::current().is_some() {
                 batten::run(cli, entry, mode, &mut out, &mut err)
-            })
-        };
-        (answered, out, err)
-    });
+            } else {
+                batten_base::lap_env::with_env(batten_base::lap_env::from_host(), || {
+                    batten::run(cli, entry, mode, &mut out, &mut err)
+                })
+            };
+            (answered, out, err)
+        })
+    }));
+    let ((answered, out_said, err_said), children) = match collected {
+        Ok(collected) => collected,
+        Err(unwound) => {
+            batten_ambient::stop::clear();
+            std::panic::resume_unwind(unwound)
+        }
+    };
     // A STOP RAISED ON ANY OF THE VERB'S THREADS ENDS THE CALLER (CLOUD-2904,
     // the trophy): a kill took every thread of the spawned engine at once, so
-    // a drain or reactor task that reached an armed point, or a held reply,
-    // unwinds here as the verb's own stop.
-    // THE DRAINER FIRST: a spawned engine was held until its pushes settled
-    // (`receipts::join` at exit), so a push the drainer makes after the verb
-    // returned is still the verb's. A held reply stops the drainer at once
-    // (`stop::raise`), so the join never waits on a host that never answers.
-    batten::land::receipts::join();
+    // a graph worker or reactor task that reached an armed point unwinds here
+    // as the verb's own stop. A push its drainer makes later is joined by the
+    // case that holds it (`state_host::held`).
     batten_ambient::stop::reraise();
     out.extend(children.stdout);
     out.extend(out_said);
