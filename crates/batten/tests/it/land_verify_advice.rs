@@ -135,7 +135,7 @@ fn an_in_process_lap_stores_what_a_spawned_one_does() {
     let spawned_dir = repo("land-verify-contract-spawned", false);
     let gate = failing_gate(&spawned_dir, "payload-line-from-the-gate");
     common::declare_land_gate(&spawned_dir, &gate);
-    let spawned = common::batten()
+    let spawned = crate::common::in_process()
         .args(["land", "verify"])
         .current_dir(&spawned_dir)
         .streamed_output()

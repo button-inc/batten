@@ -1051,7 +1051,20 @@ fn poll_writable(stream: &impl std::os::fd::AsFd) -> bool {
 
 /// Where a tee'd child's bytes go while an in-process caller collects them
 /// ([`collect_child_output`]): `None` is this process's own streams.
-static COLLECTED: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+static COLLECTED: std::sync::Mutex<Option<Collected>> = std::sync::Mutex::new(None);
+
+/// A tee'd child's bytes as [`collect_child_output`] keeps them: stdout and
+/// stderr apart, as a spawned engine's inherited pipes kept them, and both in
+/// arrival order for a reader that wants what a terminal showed.
+#[derive(Debug, Default, Clone)]
+pub struct Collected {
+    /// What the children wrote to stdout.
+    pub stdout: Vec<u8>,
+    /// What the children wrote to stderr.
+    pub stderr: Vec<u8>,
+    /// Both, in arrival order.
+    pub merged: Vec<u8>,
+}
 
 /// Run `body` with every tee'd child's output collected rather than written to
 /// this process's streams, and hand the bytes back beside its answer (#1276).
@@ -1060,11 +1073,12 @@ static COLLECTED: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None
 /// and stored; run in process, the same children wrote to the CALLER's
 /// stream, so an in-process lap stored only the graph's verdict lines and
 /// never the gate's own words. The previous collection is restored after.
-pub(crate) fn collect_child_output<T>(body: impl FnOnce() -> T) -> (T, Vec<u8>) {
+#[doc(hidden)]
+pub fn collect_child_output<T>(body: impl FnOnce() -> T) -> (T, Collected) {
     let before = COLLECTED
         .lock()
         .ok()
-        .and_then(|mut held| held.replace(Vec::new()));
+        .and_then(|mut held| held.replace(Collected::default()));
     let answer = body();
     let collected = COLLECTED
         .lock()
@@ -1074,11 +1088,17 @@ pub(crate) fn collect_child_output<T>(body: impl FnOnce() -> T) -> (T, Vec<u8>) 
     (answer, collected)
 }
 
-/// `buf` into the collection [`collect_child_output`] holds, when one is open.
-fn collected(buf: &[u8]) -> bool {
+/// `buf`, written to `stderr` or stdout, into the collection
+/// [`collect_child_output`] holds, when one is open.
+fn collected(buf: &[u8], stderr: bool) -> bool {
     COLLECTED.lock().is_ok_and(|mut held| {
         held.as_mut().is_some_and(|bytes| {
-            bytes.extend_from_slice(buf);
+            if stderr {
+                bytes.stderr.extend_from_slice(buf);
+            } else {
+                bytes.stdout.extend_from_slice(buf);
+            }
+            bytes.merged.extend_from_slice(buf);
             true
         })
     })
@@ -1116,7 +1136,7 @@ impl Write for ChildSink {
             return Ok(buf.len());
         }
         output_stall(self.stream.is_stderr());
-        if collected(buf) {
+        if collected(buf, self.stream.is_stderr()) {
             return Ok(buf.len());
         }
         if self.stream.is_stderr() {
@@ -4511,7 +4531,7 @@ fn report_bundle(
         && settings.style.style_only() == OutputStyle::KeepOrder
     {
         for outcome in outcomes {
-            if collected(&outcome.out_bytes) && collected(&outcome.err_bytes) {
+            if collected(&outcome.out_bytes, false) && collected(&outcome.err_bytes, true) {
                 continue;
             }
             std::io::stdout().write_all(&outcome.out_bytes)?;

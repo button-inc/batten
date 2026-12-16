@@ -1169,7 +1169,7 @@ fn check_clean_repo_exits_success() {
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "all clear\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -1198,7 +1198,7 @@ fn a_clean_check_says_nothing_at_all_when_its_channels_are_piped() {
     );
     fs::write(dir.join("lib.rs"), "all clear\n").expect("write source");
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -1224,7 +1224,7 @@ fn check_violation_exits_two_with_pointer_only_output() {
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "fine\nTODO fix this\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -1247,12 +1247,12 @@ fn check_output_is_byte_stable_across_runs() {
     );
     fs::write(dir.join("b.rs"), "TODO\n").expect("write b");
     fs::write(dir.join("a.rs"), "TODO\n").expect("write a");
-    let first = batten()
+    let first = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
         .expect("run 1");
-    let second = batten()
+    let second = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -1269,12 +1269,12 @@ fn enforce_runs_the_same_static_rules_as_check() {
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "fine\nTODO fix\n").expect("write source");
-    let check = batten()
+    let check = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
         .expect("run check");
-    let enforce = batten()
+    let enforce = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .streamed_output()
@@ -1288,7 +1288,7 @@ fn enforce_runs_the_same_static_rules_as_check() {
 fn spec_marks_enforce_unclassified_and_check_read() {
     // The emitted spec is what a mediator reads (§11), so the split must be
     // visible there — not only in the internal table.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -1315,7 +1315,7 @@ fn check_refuses_a_command_rule_rather_than_skipping_it() {
     // 1, a usage error) — never exit 0 having quietly skipped the gate.
     let dir = repo_with_config("cmd-check-refuses", COMMAND_RULE_CONFIG);
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -1352,7 +1352,7 @@ fn check_refuses_a_command_rule_rather_than_skipping_it() {
 fn enforce_runs_a_command_rule_and_maps_its_exit_code() {
     let dir = repo_with_config("cmd-enforce-runs", COMMAND_RULE_CONFIG);
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .streamed_output()
@@ -1376,7 +1376,7 @@ fn enforce_passes_when_the_command_exits_zero() {
         "version = 1\n\n[[rule]]\nid = \"dyn\"\nkind = \"command\"\nglob = \"**/*.rs\"\ncheck = \"true\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .streamed_output()
@@ -1392,7 +1392,7 @@ fn enforce_missing_binary_is_a_usage_error() {
         "version = 1\n\n[[rule]]\nid = \"dyn\"\nkind = \"command\"\nglob = \"**/*.rs\"\ncheck = \"definitely-not-a-real-binary-xyz\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .streamed_output()
@@ -1413,7 +1413,7 @@ fn command_rule_with_no_glob_match_is_skipped_without_spawning() {
         "version = 1\n\n[[rule]]\nid = \"dyn\"\nkind = \"command\"\nglob = \"**/*.rs\"\ncheck = \"definitely-not-a-real-binary-xyz\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("notes.txt"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .streamed_output()
@@ -1432,7 +1432,7 @@ fn the_retired_run_key_is_refused_by_name_pointing_at_check() {
         "version = 1\n\n[[rule]]\nid = \"dyn\"\nkind = \"command\"\nglob = \"**/*.rs\"\nrun = \"true\"\nseverity = \"deny\"\n",
     );
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .streamed_output()
@@ -1462,7 +1462,7 @@ fn a_reserved_fix_loads_and_is_refused_rather_than_silently_ignored() {
     fs::write(dir.join("lib.rs"), "x\n").expect("write source");
 
     // It loads: `config show` reads the same authority and does not refuse it.
-    let shown = batten()
+    let shown = crate::common::in_process()
         .args(["config", "show"])
         .current_dir(&dir)
         .streamed_output()
@@ -1473,7 +1473,7 @@ fn a_reserved_fix_loads_and_is_refused_rather_than_silently_ignored() {
         "`fix` must parse, or the vocabulary is not reserved at all"
     );
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .streamed_output()
@@ -1507,7 +1507,7 @@ fn check_unknown_rule_key_costs_its_row_and_doctor_refuses() {
         "check-bad-rule",
         "version = 1\n\n[[rule]]\nid = \"x\"\nkind = \"forbid\"\nglob = \"**\"\npattern = \"y\"\nseverity = \"deny\"\nbogus = true\n",
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -1519,7 +1519,7 @@ fn check_unknown_rule_key_costs_its_row_and_doctor_refuses() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let doctor = batten()
+    let doctor = crate::common::in_process()
         .arg("doctor")
         .current_dir(&dir)
         .streamed_output()
@@ -1533,7 +1533,7 @@ fn check_unknown_rule_key_costs_its_row_and_doctor_refuses() {
 
 #[test]
 fn version_flag_succeeds() {
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("--version")
         .streamed_output()
         .expect("run batten --version");
@@ -1543,7 +1543,7 @@ fn version_flag_succeeds() {
 
 #[test]
 fn spec_emits_parseable_json_on_stdout() {
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -1568,7 +1568,7 @@ fn spec_emits_the_derived_read_only_allowlist() {
     // a second implementation of a filter whose failure mode is advertising a
     // write-bearing verb as agent-safe. Asserted over the binary's stdout
     // because that is the artifact the agent actually reads.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -1619,11 +1619,11 @@ fn spec_emits_the_derived_read_only_allowlist() {
 #[test]
 fn spec_json_is_byte_stable_across_runs() {
     // §6: identical input yields identical bytes — no timestamps or ordering drift.
-    let first = batten()
+    let first = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
-    let second = batten()
+    let second = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -1632,11 +1632,11 @@ fn spec_json_is_byte_stable_across_runs() {
 
 #[test]
 fn spec_default_format_matches_explicit_json() {
-    let bare = batten()
+    let bare = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
-    let explicit = batten()
+    let explicit = crate::common::in_process()
         .args(["spec", "--format", "json"])
         .streamed_output()
         .expect("run batten spec --format json");
@@ -1649,7 +1649,7 @@ fn config_show_prints_the_effective_config() {
         "config-show-ok",
         "version = 1\nmin_batten_version = \"0.0.0\"\n",
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
         .streamed_output()
@@ -1672,7 +1672,7 @@ fn config_show_reports_the_layer_that_won_each_key() {
     // set a key is an answer the tool gives, not one a reader reconstructs.
     let dir = repo_with_config("config-sources", "version = 1\nstrictness = \"standard\"\n");
     with_local_config(&dir, "version = 1\nstrictness = \"strict\"\n");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
         .streamed_output()
@@ -1735,7 +1735,7 @@ fn a_local_override_that_weakens_a_gate_is_rejected() {
         "version = 1\nstrictness = \"strict\"\n",
     );
     with_local_config(&dir, "version = 1\nstrictness = \"permissive\"\n");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
         .streamed_output()
@@ -1788,7 +1788,7 @@ fn a_local_override_may_add_a_rule_but_not_redefine_one() {
         &dir,
         "version = 1\n\n[[rule]]\nid = \"no-fixme\"\nkind = \"forbid\"\nglob = \"**/*.rs\"\npattern = \"FIXME\"\nseverity = \"deny\"\n",
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -1804,7 +1804,7 @@ fn a_local_override_may_add_a_rule_but_not_redefine_one() {
         &dir,
         "version = 1\n\n[[rule]]\nid = \"no-todo\"\nkind = \"forbid\"\nglob = \"nothing/**\"\npattern = \"TODO\"\nseverity = \"deny\"\n",
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -3206,7 +3206,7 @@ fn shape_scope_parses_independently_of_severity() {
                  pattern = \"gh pr merge\"\nreason = \"use the landing path\"\n"
             ),
         );
-        let output = batten()
+        let output = crate::common::in_process()
             .args(["config", "show", "--json"])
             .current_dir(&dir)
             .streamed_output()
@@ -4607,7 +4607,7 @@ fn answered_command() -> String {
 fn plant_receipt(dir: &Path, plant: &Plant) {
     match plant {
         Plant::Record(check) => {
-            let output = common::batten()
+            let output = crate::common::in_process()
                 .args(["receipt", "record", check])
                 .current_dir(dir)
                 .streamed_output()
@@ -5433,7 +5433,9 @@ fn bare_invocation_lists_subcommands() {
     // action. clap renders the listing on its error path — stderr, exit 1, a
     // usage error — so a script can never mistake the listing for a successful
     // run's answer, nor a bare invocation for a policy verdict.
-    let output = batten().streamed_output().expect("run batten");
+    let output = crate::common::in_process()
+        .streamed_output()
+        .expect("run batten");
     assert_eq!(output.status.code(), Some(1));
     let listing = String::from_utf8_lossy(&output.stderr);
     for verb in ["check", "enforce", "config", "spec", "receipt"] {
@@ -5784,7 +5786,7 @@ fn exec_passes_through_a_code_outside_the_table() {
     // reporting `7` as anything else would make the wrapper lie.
     let script = child_script("exec-codes", "exit \"$1\"");
     for code in [0, 1, 2, 3, 7, 42, 255] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args([
                 "exec",
                 // `quiet` is mise's "the tool says nothing of its own", which is
@@ -5806,7 +5808,9 @@ fn exec_passes_through_a_code_outside_the_table() {
         );
         assert!(
             output.stdout.is_empty() && output.stderr.is_empty(),
-            "a transparent verb adds no output of its own"
+            "a transparent verb adds no output of its own: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }
@@ -5843,7 +5847,7 @@ fn exec_hands_the_child_its_own_argv_including_battens_own_flag_spellings() {
     // `-v` is parsed as Batten's verbosity rung, so the flag the caller meant for
     // `cargo` vanishes and Batten gets louder for no reason anyone typed.
     let script = child_script("exec-argv", r#"printf '%s\n' "$@""#);
-    let output = batten()
+    let output = crate::common::in_process()
         .args([
             "exec",
             "--tee",
@@ -8286,7 +8290,7 @@ fn the_committed_example_config_loads_over_the_binary() {
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../batten.example.toml");
     let contents = fs::read_to_string(&example).expect("read batten.example.toml");
     let dir = repo_with_config("config-example", &contents);
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
@@ -8304,7 +8308,7 @@ fn the_committed_example_config_loads_over_the_binary() {
     fs::write(dir.join("main.rs"), marker).expect("write fixture source");
     // `enforce`: the example's shipped rule delegates too, so the template
     // teaches the same verb the repo's own config needs (CLOUD-229).
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("enforce")
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
@@ -8330,7 +8334,7 @@ fn the_shipped_starter_config_loads_over_the_binary() {
     // teaching document a reader copies by hand, this is the file the binary
     // authors, and retiring the first is CLOUD-206's follow-up.
     let dir = repo_with_config("config-starter", batten::init::STARTER);
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
@@ -8360,7 +8364,7 @@ fn the_shipped_starter_config_loads_over_the_binary() {
     // command after `init` an error. The starter ships a self-contained `forbid`
     // instead: it runs under the read-effect verb, needs no second tool, and
     // still gates something real on day one.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
@@ -8397,7 +8401,7 @@ fn a_rule_omitting_severity_is_refused_with_a_named_key() {
     let dir = repo_with_config("severity-omitted", &severity_fixture(""));
     fs::write(dir.join("lib.rs"), "clean\n").expect("write source");
     for args in [&["check"][..], &["config", "show"][..]] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args(args)
             .current_dir(&dir)
             .streamed_output()
@@ -8430,7 +8434,7 @@ fn conflating_scope_and_severity_is_refused_in_both_directions() {
         ),
     ] {
         let dir = repo_with_config(&format!("conflate-{name}"), &severity_fixture(lines));
-        let output = batten()
+        let output = crate::common::in_process()
             .args(["config", "show", "--json"])
             .current_dir(&dir)
             .streamed_output()
@@ -8450,7 +8454,7 @@ fn warn_findings_report_without_failing_the_run() {
     // it to a failure is `--fail-on-warning`'s job (CLOUD-49), not the default's.
     let dir = repo_with_config("severity-warn", &severity_fixture("severity = \"warn\"\n"));
     fs::write(dir.join("lib.rs"), "TODO later\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -8477,7 +8481,7 @@ fn an_allow_rule_is_configured_off() {
         &severity_fixture("severity = \"allow\"\n"),
     );
     fs::write(dir.join("lib.rs"), "TODO later\n").expect("write source");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -8500,7 +8504,7 @@ fn severity_and_scope_serialize_byte_stably_over_the_binary() {
         &severity_fixture("severity = \"advise\"\n"),
     );
     let run = || {
-        batten()
+        crate::common::in_process()
             .args(["config", "show", "--json"])
             .current_dir(&dir)
             .env_remove("BATTEN_STRICTNESS")
@@ -8559,7 +8563,7 @@ fn committed_rules_pin_severity_and_scope_explicitly() {
             &format!("conformance-{}", label.replace(' ', "-")),
             contents,
         );
-        let output = batten()
+        let output = crate::common::in_process()
             .args(["config", "show", "--json"])
             .current_dir(&dir)
             .env_remove("BATTEN_STRICTNESS")
@@ -10463,7 +10467,7 @@ fn captured_sample() -> String {
 #[test]
 fn a_configured_transcript_parses_to_pointer_only_counts() {
     let dir = repo_with_transcript("transcript-present", Some(&captured_sample()));
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
         .streamed_output()
@@ -10488,12 +10492,12 @@ fn a_configured_transcript_parses_to_pointer_only_counts() {
 #[test]
 fn the_transcript_report_is_byte_identical_across_two_runs() {
     let dir = repo_with_transcript("transcript-stable", Some(&captured_sample()));
-    let once = batten()
+    let once = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
         .streamed_output()
         .expect("run once");
-    let twice = batten()
+    let twice = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
         .streamed_output()
@@ -10509,7 +10513,7 @@ fn an_absent_transcript_is_reported_and_exits_zero() {
     // Configured, nothing there. The run continues — a missing optional input is
     // not a violation — but it must not continue in silence.
     let dir = repo_with_transcript("transcript-absent", None);
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -10529,7 +10533,7 @@ fn the_absent_report_survives_silent_because_it_rides_the_data_channel() {
     // skipped gate would exit 0 with nothing said — the false green this engine
     // exists to catch. `-J` has no `Mode` to consult, so it cannot be silenced.
     let dir = repo_with_transcript("transcript-silent", None);
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["--silent", "check", "-J"])
         .current_dir(&dir)
         .streamed_output()
@@ -10550,7 +10554,7 @@ fn an_unconfigured_transcript_reports_nothing_at_all() {
     // a transcript is not missing one, and reporting on it would fire on every
     // minimal config — which is how a report teaches people to ignore it.
     let dir = repo_with_config("transcript-unconfigured", "version = 1\n");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
         .streamed_output()
@@ -10585,7 +10589,7 @@ fn an_undecodable_transcript_is_reported_and_does_not_veto_the_verb() {
         "transcript-undecodable",
         Some("{\"type\":\"user\"}\nnot json\n"),
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -10620,7 +10624,7 @@ fn an_undecodable_transcript_is_named_unreadable_rather_than_absent() {
         "transcript-undecodable-json",
         Some("{\"type\":\"user\"}\nnot json\n"),
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
         .streamed_output()
@@ -10661,7 +10665,7 @@ fn a_torn_transcript_does_not_suppress_an_unrelated_finding() {
     .expect("write config");
     fs::write(dir.join("flagged.txt"), "TODO: this must still be found\n").expect("write subject");
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&dir)
         .streamed_output()
@@ -10686,7 +10690,7 @@ fn no_transcript_text_reaches_any_output_stream() {
     // a sentinel in each free-text position the host records; none may appear.
     let dir = repo_with_transcript("transcript-opaque", Some(&captured_sample()));
     for args in [vec!["check"], vec!["check", "-J"]] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args(&args)
             .current_dir(&dir)
             .streamed_output()
@@ -10730,7 +10734,7 @@ fn unprompted_pack() -> String {
 
 /// The `-J` view of the scan, or `None` when the run reported no writes.
 fn self_write_view(dir: &std::path::Path) -> Option<batten_facts::json::Value> {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(dir)
         .streamed_output()
@@ -10808,7 +10812,7 @@ fn the_scan_never_blocks_the_run() {
         vec!["check", "-J"],
         vec!["--fail-on-warning", "check"],
     ] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args(&args)
             .current_dir(&dir)
             .streamed_output()
@@ -10824,12 +10828,12 @@ fn the_scan_never_blocks_the_run() {
 #[test]
 fn the_scan_is_byte_identical_across_two_runs() {
     let dir = repo_with_transcript("selfwrite-stable", Some(&unprompted_pack()));
-    let once = batten()
+    let once = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
         .streamed_output()
         .expect("run once");
-    let twice = batten()
+    let twice = crate::common::in_process()
         .args(["check", "-J"])
         .current_dir(&dir)
         .streamed_output()
@@ -10848,7 +10852,7 @@ fn no_memory_key_path_or_content_reaches_any_output_stream() {
         vec!["check", "-J"],
         vec!["--verbose", "check"],
     ] {
-        let output = batten()
+        let output = crate::common::in_process()
             .args(&args)
             .current_dir(&dir)
             .streamed_output()
@@ -10964,7 +10968,7 @@ fn an_unreadable_brief_is_a_usage_error_and_never_a_deny() {
     // the input" must never travel to a harness as a policy decision, or a
     // mistyped path becomes a block.
     let dir = common::scratch_repo("lint-brief-unreadable");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["lint", "brief", "no-such-brief.md"])
         .current_dir(&dir)
         .streamed_output()
@@ -11030,7 +11034,7 @@ fn no_byte_of_the_brief_reaches_any_output_stream() {
     )
     .expect("write brief");
     for extra in [vec![], vec!["-J"]] {
-        let output = batten()
+        let output = crate::common::in_process()
             .arg("lint")
             .arg("brief")
             .args(&extra)
@@ -11051,7 +11055,7 @@ fn lint_brief_declares_itself_read_in_the_spec() {
     // The derived read-only allowlist is built from this classification, so a
     // misdeclared row would put a text-reading verb in the wrong effect class —
     // or keep an honest one out of the allowlist a mediating harness consults.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -11255,7 +11259,7 @@ fn an_unknown_key_in_an_action_row_costs_the_row_and_is_reported() {
         common::stderr(&output)
     );
 
-    let shown = common::batten()
+    let shown = crate::common::in_process()
         .args(["config", "show"])
         .current_dir(&dir)
         .streamed_output()
@@ -11354,7 +11358,7 @@ fn the_at_risk_fact_is_still_computed_and_still_a_pointer() {
     let dir = stop_repo("stop-remedy");
     common::write(&dir, "scratch.txt", "work in progress\n");
 
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["worktree", "status"])
         .current_dir(&dir)
         .streamed_output()
@@ -11751,7 +11755,7 @@ fn an_event_no_handler_selects_for_dispatches_nothing() {
 
 /// The registrations the binary emits for `harness`.
 fn generated_wiring(harness: &str) -> Output {
-    batten()
+    crate::common::in_process()
         .args(["generate", "hooks", "--harness", harness])
         .streamed_output()
         .expect("run batten generate hooks")
@@ -12388,7 +12392,7 @@ fn a_capture_listing_is_byte_stable_across_runs() {
 fn the_navigation_verbs_declare_themselves_read_in_the_spec() {
     // The derived allowlist is built from this classification: `show` and `list`
     // must be on it, and the `capture` noun must not — its subtree removes.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -14567,7 +14571,7 @@ fn a_rule_selection_accepts_every_spelling_of_a_declared_id() {
         "branch-write-unsafe",
         "branch_write_unsafe",
     ] {
-        let output = batten()
+        let output = crate::common::in_process()
             .current_dir(common::committed_repo())
             .args(["check", "--rule", spelling])
             .streamed_output()
@@ -14604,7 +14608,7 @@ severity = "warn"
 scope = "tree"
 "#,
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .args(["check", "--rule", "no-hardcoded-banner"])
         .streamed_output()
@@ -14624,7 +14628,7 @@ scope = "tree"
 /// under a normalised name that never appeared on their command line.
 #[test]
 fn a_misspelled_rule_is_still_refused_under_the_spelling_it_was_given() {
-    let output = batten()
+    let output = crate::common::in_process()
         .current_dir(common::committed_repo())
         .args(["check", "--rule", "branch-write-unsaef"])
         .streamed_output()

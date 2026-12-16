@@ -2961,7 +2961,7 @@ fn graph_in_process(
     // stored, and the graph's own lines follow them.
     let (ran, children) =
         crate::exec::collect_child_output(|| crate::step::run_graph(groups, None, &mut lines));
-    let lines = [children, lines].concat();
+    let lines = [children.merged, lines].concat();
     std::env::set_current_dir(&here)
         .with_context(|| format!("land: {} will not re-enter", here.display()))?;
     crate::exec::publish(Vec::new());

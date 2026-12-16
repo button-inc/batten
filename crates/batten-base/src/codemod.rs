@@ -254,6 +254,87 @@ pub fn redirect_calls_within(
     Ok(edited)
 }
 
+/// Give the free function `function` a new leading parameter `param` and pass
+/// `arg` first at every call of it in `source` (#1276): a value threaded down a
+/// call chain, as a verb's `&mut Input` is, one function per step, bottom-up.
+///
+/// The definition's parameter list gets `param` after its `(`; each call whose
+/// callee path ends in the segment `function` gets `arg` after its `(`, a `, `
+/// following either where the list already held something. A method call of
+/// the same name, a longer path's other segment, and a macro's token tree are
+/// left alone: a call inside a macro is named by the recipe, never guessed.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn add_leading_argument(
+    source: &str,
+    edition: Edition,
+    function: &str,
+    (param, arg): (&str, &str),
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    // (offset just past the `(`, text to insert there).
+    let mut inserts: Vec<(usize, String)> = Vec::new();
+    let after_open = |list: &ra_ap_syntax::SyntaxNode, text: &str, empty: bool| {
+        list.first_token().map(|open| {
+            let at = usize::from(open.text_range().end());
+            let text = if empty {
+                text.to_owned()
+            } else {
+                format!("{text}, ")
+            };
+            (at, text)
+        })
+    };
+    for definition in root.descendants().filter_map(ast::Fn::cast) {
+        let named = ast::HasName::name(&definition).is_some_and(|name| name.text() == function);
+        if !named {
+            continue;
+        }
+        if let Some(params) = definition.param_list() {
+            let empty = params.params().next().is_none() && params.self_param().is_none();
+            if let Some(insert) = after_open(params.syntax(), param, empty) {
+                inserts.push(insert);
+            }
+        }
+    }
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        let last = callee
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref());
+        if last.is_none_or(|name| name.text() != function) {
+            continue;
+        }
+        if let Some(args) = call.arg_list() {
+            let empty = args.args().next().is_none();
+            if let Some(insert) = after_open(args.syntax(), arg, empty) {
+                inserts.push(insert);
+            }
+        }
+    }
+    // Spliced from the end, so each offset still holds when it is used.
+    inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    inserts.dedup();
+    let mut edited = source.to_owned();
+    for (at, text) in inserts {
+        edited.insert_str(at, &text);
+    }
+    Ok(edited)
+}
+
 /// [`redirect_calls`] everywhere in `source`.
 ///
 /// # Errors

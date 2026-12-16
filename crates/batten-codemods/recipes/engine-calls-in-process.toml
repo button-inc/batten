@@ -1,14 +1,15 @@
 requires = "^1.2"
 summary = "a spawned `batten()` whose chain only sets its environment, directory and arguments runs in process: its root becomes `crate::common::in_process()`, the same builder methods over `host::with_env`, so every method it chained is kept (CLOUD-3135, the testing trophy)"
 edition = "2024"
-# The process boundary IS the subject in these files: argv, exit codes and
-# framing (`cli.rs`), and what a spawned child sees (`harness_isolation.rs`,
-# `scratch_hygiene.rs`). A chain that pipes stdin or output, or spawns, is a
-# process boundary wherever it is and is never matched.
+# The process boundary IS the subject in these files: what a spawned child
+# sees (`harness_isolation.rs`, `scratch_hygiene.rs`). A chain that pipes stdin
+# or output, or spawns, is a process boundary wherever it is and is never
+# matched. `cli.rs` is NOT skipped (16 Dec): argv and exit codes are what
+# `run_in_entry` parses and maps as `main` does, held by the in_process
+# contract case; its pre-parse floor cases carry `PROCESS-BOUNDARY`.
 skip = [
   "common/mod.rs",
   "binary_spawn_ratchet.rs",
-  "cli.rs",
   "harness_isolation.rs",
   "scratch_hygiene.rs",
 ]

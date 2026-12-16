@@ -216,6 +216,45 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
     );
 }
 
+/// A LEADING ARGUMENT THREADED THROUGH ONE FUNCTION: its definition takes the
+/// parameter first, every call passes the argument first, an empty list takes
+/// it alone, and a method or another function of the same last name is kept.
+///
+/// Fails by: the separator missing on a non-empty list, an empty list given a
+/// stray `, `, or a method call `.lines()` matched by name.
+#[test]
+fn a_leading_argument_reaches_the_definition_and_every_call() {
+    const SOURCE: &str = "fn lines() -> String { String::new() }\n\
+                          fn picked(name: &str) -> String { lines() + name }\n\
+                          fn other() { let n = picked(\"a\"); let m = x.lines(); }\n";
+    let edited = codemod::add_leading_argument(
+        SOURCE,
+        Edition::E2021,
+        "lines",
+        ("input: &mut Input", "input"),
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        "fn lines(input: &mut Input) -> String { String::new() }\n\
+         fn picked(name: &str) -> String { lines(input) + name }\n\
+         fn other() { let n = picked(\"a\"); let m = x.lines(); }\n"
+    );
+    let edited = codemod::add_leading_argument(
+        &edited,
+        Edition::E2021,
+        "picked",
+        ("input: &mut Input", "input"),
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        "fn lines(input: &mut Input) -> String { String::new() }\n\
+         fn picked(input: &mut Input, name: &str) -> String { lines(input) + name }\n\
+         fn other() { let n = picked(input, \"a\"); let m = x.lines(); }\n"
+    );
+}
+
 /// A file whose only mention of the trait is in a string, a comment, and an
 /// inline module's own `use`: none of them puts it in scope at the top.
 const UNIMPORTED: &str = "\

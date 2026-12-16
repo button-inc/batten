@@ -2766,6 +2766,14 @@ pub(crate) fn owner_admits(dir: &Path, rule: &str, verdict: &str, subject: &str)
     writeln!(file, "{entry}").expect("the ledger line");
 }
 
+/// `batten` spawned over `dir`, `input` piped to its stdin.
+///
+/// STILL A SPAWN (16 Dec): moved in process, 129 cases went red, because the
+/// `record`, `lint` and `doctor` toolchain verbs read `std::io::stdin()`
+/// directly rather than the [`batten::input::Input`] the entry carries. It
+/// moves to [`InProcess::stdin_text`] once those verbs take their input as a
+/// value (task 58); the stdin scenario of the `in_process` contract case
+/// already holds the two forms alike for a verb that does.
 #[must_use]
 pub(crate) fn run_with_stdin(dir: &Path, args: &[&str], input: &str) -> Output {
     stdin_run(&mut batten(), dir, args, input)
@@ -6261,7 +6269,10 @@ impl Ran {
         let code = match answered {
             Ok(code) => code.code(),
             Err(failure) => {
-                {
+                // A PASSTHROUGH SAYS NOTHING, as `main::report` returns its byte
+                // and prints nothing: the wrapped command's own streams are
+                // the whole answer (16 Dec, `exec`'s transparent case).
+                if failure.downcast_ref::<batten::Passthrough>().is_none() {
                     use std::fmt::Write as _;
                     let _ = writeln!(err, "{failure:#}");
                 }
@@ -6368,6 +6379,8 @@ pub(crate) struct InProcess {
     env: batten_ambient::host::HostEnv,
     args: Vec<String>,
     dir: Option<PathBuf>,
+    /// What the verb reads on stdin, as a spawn piped it ([`Self::stdin_text`]).
+    stdin: Option<String>,
 }
 
 /// A builder for one in-process call ([`InProcess`]), its scope starting as
@@ -6393,6 +6406,7 @@ pub(crate) fn in_process() -> InProcess {
         env,
         args: Vec::new(),
         dir,
+        stdin: None,
     }
 }
 
@@ -6490,12 +6504,22 @@ impl InProcess {
                 stderr: Vec::new(),
             });
         }
-        let ran = batten_ambient::host::with_env(self.env, || run_in(&dir, &args));
+        let stdin = self.stdin;
+        let ran = batten_ambient::host::with_env(self.env, || match &stdin {
+            Some(input) => run_in_with_stdin(&dir, &args, input),
+            None => run_in(&dir, &args),
+        });
         Ok(Output {
             status: exit_status(ran.code),
             stdout: ran.out.into_bytes(),
             stderr: ran.err.into_bytes(),
         })
+    }
+
+    /// `input` on the verb's stdin, as a spawn's piped stdin carried it.
+    pub(crate) fn stdin_text(mut self, input: &str) -> Self {
+        self.stdin = Some(input.to_owned());
+        self
     }
 
     /// [`Self::streamed_output`].
@@ -6537,6 +6561,22 @@ fn an_in_process_call_answers_as_the_spawn_it_replaces() {
         .streamed_output()
         .expect("run in process");
     assert_eq!(in_process.status.code(), spawned.status.code());
+    assert_eq!(stdout(&in_process), stdout(&spawned));
+
+    // AND STDIN (16 Dec): a hook payload piped to a spawned `adjudicate` and
+    // handed to the in-process one, which `run_with_stdin`'s 270 callers lean on.
+    let payload =
+        r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+    let args = ["adjudicate", "--harness", "claude-code"];
+    let spawned = stdin_run(&mut batten(), &dir, &args, payload);
+    let in_process = run_with_stdin(&dir, &args, payload);
+    assert_eq!(
+        in_process.status.code(),
+        spawned.status.code(),
+        "{}\n{}",
+        stderr(&spawned),
+        stderr(&in_process)
+    );
     assert_eq!(stdout(&in_process), stdout(&spawned));
 }
 
@@ -6589,13 +6629,29 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
     // the engine took itself for the binary and spawned its gate's `batten`
     // by name, which no test PATH carries (CLOUD-1951). The scope is the
     // environment's own settings, so nothing it answers changes.
-    let answered = if batten::lap_env::current().is_some() {
-        batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err)
-    } else {
-        batten_base::lap_env::with_env(batten_base::lap_env::from_host(), || {
-            batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err)
-        })
-    };
+    // A CHILD'S STREAMS ARE THE VERB'S, as a spawned engine's children wrote
+    // into the pipes it inherited (16 Dec): collected per stream and put
+    // ahead of what the verb itself said, never into this process's own.
+    // THE MODE `main` RESOLVES from the same argv (16 Dec): `Mode::default()`
+    // here ignored `--silent`, `-v` and the rest, so a ladder-gated line
+    // printed in process that the binary withholds.
+    let flags = batten::output::Presentation::from_argv(command_line.iter().skip(1).cloned());
+    let mode = batten::output::resolve(&flags).unwrap_or_default();
+    let ((answered, out_said, err_said), children) = batten::exec::collect_child_output(|| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let answered = if batten::lap_env::current().is_some() {
+            batten::run(cli, entry, mode, &mut out, &mut err)
+        } else {
+            batten_base::lap_env::with_env(batten_base::lap_env::from_host(), || {
+                batten::run(cli, entry, mode, &mut out, &mut err)
+            })
+        };
+        (answered, out, err)
+    });
+    out.extend(children.stdout);
+    out.extend(out_said);
+    err.extend(children.stderr);
+    err.extend(err_said);
     Ran::of(answered, &out, &err)
 }
 
