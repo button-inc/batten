@@ -568,12 +568,20 @@ pub fn current_rustdoc(
                 "--package",
                 package,
             ])
-            .env("RUSTC_BOOTSTRAP", "1")
+            // SCOPED TO THE ONE CRATE DOCUMENTED: rustdoc reads the variable
+            // against its crate name, and no other unit sees it.
+            .env("RUSTC_BOOTSTRAP", package.replace('-', "_"))
             .env(
                 "RUSTDOCFLAGS",
                 "-Z unstable-options --output-format json --document-private-items",
             )
             .env("CARGO_TARGET_DIR", &target)
+            // HEAD'S OWN SOURCE, SO ITS UNITS ARE THE LAP'S (CLOUD-2907): the
+            // shared build root holds them, and only the `{package}.json`
+            // lands in this side's own target. Measured 16 Dec in the shared
+            // target: a crate-scoped `RUSTC_BOOTSTRAP` rebuilt 0 units, on and
+            // back off. The baseline is main's source and keeps its own.
+            .env("CARGO_BUILD_BUILD_DIR", crate::lap_tree::build_root(root))
             .env("CARGO_TERM_COLOR", "never")
             .env_remove("CARGO")
             .env_remove("CARGO_MANIFEST_DIR")
