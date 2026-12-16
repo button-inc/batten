@@ -290,6 +290,21 @@ fn host_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
     Ok(text)
 }
 
+/// A `kill(1)` child becomes the in-process signal, then any spawn waiver
+/// whose owner now spawns nothing goes with it.
+fn kill_in_process(source: &str, _base: &str) -> Result<String, CouldNotLook> {
+    let text = codemod::redirect_spawns(
+        source,
+        Edition::E2024,
+        ("kill", "args"),
+        "crate::common::kill",
+    )?;
+    if text == source {
+        return Ok(text);
+    }
+    codemod::drop_expects_without(&text, Edition::E2024, "clippy::disallowed_types", "Command")
+}
+
 fn fsio_reads(source: &str, base: &str) -> Result<String, CouldNotLook> {
     let edition = Edition::E2024;
     let text = codemod::redirect_calls(

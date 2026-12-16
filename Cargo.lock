@@ -242,6 +242,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "batten-ambient"
+version = "0.0.225"
+dependencies = [
+ "compio",
+]
+
+[[package]]
 name = "batten-base"
 version = "0.0.225"
 dependencies = [
