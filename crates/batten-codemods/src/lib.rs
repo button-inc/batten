@@ -47,6 +47,17 @@ pub const RECIPES: &[Recipe] = &[
         apply: rand_random,
     },
     Recipe {
+        name: "ambient-waivers-gone",
+        summary: "every spawn, env and thread waiver goes: the lints are `forbid` outside `batten-ambient` (CLOUD-3135)",
+        edition: Edition::E2024,
+        skip: &[
+            "mutation_markers.rs",
+            "batten-ambient/",
+            "tests/it/codemod.rs",
+        ],
+        apply: ambient_waivers_gone,
+    },
+    Recipe {
         name: "kill-in-process",
         summary: "`Command::new(\"kill\").args(..)` becomes `common::kill(..)`, a syscall; its waiver goes (CLOUD-3135)",
         edition: Edition::E2024,
@@ -303,6 +314,13 @@ fn kill_in_process(source: &str, _base: &str) -> Result<String, CouldNotLook> {
         return Ok(text);
     }
     codemod::drop_expects_without(&text, Edition::E2024, "clippy::disallowed_types", "Command")
+}
+
+/// Both ambient-authority lints are `forbid` outside the owner crate, so no
+/// waiver of either survives anywhere else.
+fn ambient_waivers_gone(source: &str, _base: &str) -> Result<String, CouldNotLook> {
+    let text = codemod::drop_expects(source, Edition::E2024, "clippy::disallowed_types")?;
+    codemod::drop_expects(&text, Edition::E2024, "clippy::disallowed_methods")
 }
 
 fn fsio_reads(source: &str, base: &str) -> Result<String, CouldNotLook> {

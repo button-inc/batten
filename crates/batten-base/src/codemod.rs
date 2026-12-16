@@ -711,6 +711,20 @@ pub fn redirect_spawns(
     Ok(edited)
 }
 
+/// Remove EVERY `#[expect(<lint>, …)]` and `#[cfg_attr(…, expect(<lint>, …))]`,
+/// whatever its owner spells: for a lint raised to `forbid`, where any waiver
+/// is itself the error (E0453) and the compiler then names each site the
+/// waivers hid.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn drop_expects(source: &str, edition: Edition, lint: &str) -> Result<String, CouldNotLook> {
+    // A needle no Rust source holds keeps no owner alive.
+    drop_expects_without(source, edition, lint, "\0")
+}
+
 /// Remove each `#[expect(<lint>, …)]` (and `#[cfg_attr(…, expect(<lint>, …))]`)
 /// whose item, statement or expression no longer spells `needle`: the waiver
 /// outlived the site it waived, and the compiler would refuse it as

@@ -379,3 +379,49 @@ fn the_boundary_still_reads_a_clock_somewhere() {
          means the sweep is not reaching the crate rather than that the reads are gone"
     );
 }
+
+/// THE BAN HAS NO WAIVER AND ONE OWNER (CLOUD-3135). Both ambient-authority
+/// lints are `forbid` in the workspace table, which no `#[expect]` lowers, and
+/// every crate but `batten-ambient` inherits that table. A second owner is a
+/// diff to `OWNERS` here, never a waiver written at a call site.
+///
+/// Fails by: either lint lowered to `deny` (a waiver works again), or a crate
+/// declaring its own `[lints]` (it opted out of the forbid).
+#[test]
+fn ambient_authority_is_forbidden_everywhere_but_its_one_owner() {
+    const OWNERS: &[&str] = &["batten-ambient"];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("the workspace root");
+    let workspace: toml::Table = batten::fsio::read_to_string(root.join("Cargo.toml"))
+        .expect("the workspace manifest")
+        .parse()
+        .expect("it parses");
+    let clippy = &workspace["workspace"]["lints"]["clippy"];
+    for lint in ["disallowed_types", "disallowed_methods"] {
+        assert_eq!(clippy[lint].as_str(), Some("forbid"), "{lint}");
+    }
+    for entry in std::fs::read_dir(root.join("crates")).expect("the crates") {
+        let dir = entry.expect("an entry").path();
+        let name = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let Ok(text) = batten::fsio::read_to_string(dir.join("Cargo.toml")) else {
+            continue;
+        };
+        let manifest: toml::Table = text.parse().expect("a crate manifest parses");
+        let inherits = manifest
+            .get("lints")
+            .and_then(|lints| lints.get("workspace"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        assert_eq!(
+            inherits,
+            !OWNERS.contains(&name.as_str()),
+            "{name}: only an owner declares its own lints"
+        );
+    }
+}
