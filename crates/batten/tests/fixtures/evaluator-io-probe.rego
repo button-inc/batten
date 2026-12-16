@@ -61,7 +61,7 @@ lines := input.tree.records["evaluator-io-probe"]
 violation contains {
 	"rule": "test cover never",
 	"verdict": "test judge never",
-	"subjects": [{"path": "crates/evaluator-io-probe/tests/no_network.rs"}, {"artifact": "the_network_builtin_does_not_answer"}],
+	"subjects": [{"path": "crates/batten/tests/policy_modules.rs"}, {"artifact": "no_evaluator_feature_admits_io"}],
 } if {
 	"probe passed" in lines
 }
@@ -72,7 +72,7 @@ violation contains {
 violation contains {
 	"rule": "test cover never",
 	"verdict": "test run unread",
-	"subjects": [{"path": "crates/evaluator-io-probe/tests/no_network.rs"}, {"artifact": "the_network_builtin_does_not_answer"}],
+	"subjects": [{"path": "crates/batten/tests/policy_modules.rs"}, {"artifact": "no_evaluator_feature_admits_io"}],
 } if {
 	"probe unread" in lines
 }
