@@ -264,6 +264,20 @@ same_stage(program, step) if {
 	program.subcommand == step.subcommand
 	program.nested == step.nested
 	gates(program) == gates(step)
+	not rewrites_what_it_checks(program, step)
+}
+
+# THE WRITER IS NOT ITS CHECK (16 Dec): `modules-ratchet` runs
+# `modules ratchet --record modules.lock --check`, and the same verb without
+# `--check` is the one way to tighten the record the step asks for.
+test_a_batten_writer_is_not_its_check if {
+	count(violation) == 0 with input as {"call": {
+		"command": "batten modules ratchet --record modules.lock",
+		"segments": [],
+		"programs": [{"program": "batten", "name": "batten", "arguments": ["modules", "ratchet", "--record", "modules.lock"], "subcommand": "modules", "nested": "ratchet", "global-options": [], "mediated": false}],
+		"task-programs": [],
+		"step-programs": [{"program": "batten", "name": "batten", "arguments": ["modules", "ratchet", "--record", "modules.lock", "--check"], "subcommand": "modules", "nested": "ratchet", "global-options": [], "via": "step run", "receipted": true, "task": "modules-ratchet", "mediated": true}],
+	}}
 }
 
 # The `--gate` values a batten program names, spelled apart or joined.
