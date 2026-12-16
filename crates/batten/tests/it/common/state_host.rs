@@ -3,79 +3,11 @@
 //! would, counting every request. Moved here from `receipt_publish.rs` so the
 //! receipt conformance suite and the lap scenarios stand up the same host.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::common::scratch;
 
-/// Run git in `dir` with `input` on stdin, returning stdout.
-pub(crate) fn git_with(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start git");
-    // Taken and dropped, so git reads EOF: both services read the whole request
-    // before they answer, so writing it first cannot deadlock.
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let output = crate::common::finished(child).unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-/// One pkt-line.
-pub(crate) fn pkt(line: &str) -> Vec<u8> {
-    format!("{:04x}{line}", line.len() + 4).into_bytes()
-}
-
-/// The body a smart-HTTP exchange at `url` with request `input` answers, from
-/// the bare repository at `bare` — what `git http-backend` does.
-pub(crate) fn answer(bare: &Path, url: &str, input: &[u8]) -> Vec<u8> {
-    if let Some((_, service)) = url.split_once("/info/refs?service=") {
-        let verb = service.trim_start_matches("git-");
-        let mut body = pkt(&format!("# service={service}\n"));
-        body.extend_from_slice(b"0000");
-        body.extend(git_with(
-            bare,
-            &[verb, "--stateless-rpc", "--advertise-refs", "."],
-            b"",
-        ));
-        body
-    } else {
-        let service = url.rsplit('/').next().unwrap();
-        let verb = service.trim_start_matches("git-");
-        served(bare, &[verb, "--stateless-rpc", "."], input)
-    }
-}
-
-/// A service's answer as `git http-backend` relays it: its stdout whatever its
-/// exit, so a refusal (`ERR upload-pack: not our ref …`, written before it
-/// exits non-zero) reaches the client as the client would read it from a
-/// real host, rather than as a dropped connection.
-fn served(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start git");
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    crate::common::finished(child).unwrap().stdout
-}
+pub(crate) use crate::common::smart_http::answer;
 
 /// A loopback smart-HTTP host: its base URL, the CA bundle that trusts it, and
 /// every request path it answered.
@@ -374,8 +306,8 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
 /// A TASK PER CONNECTION, as a real store serves: one client that stalls
 /// mid-request must not hold every other client's request behind it, which a
 /// serial loop did once 32 writers published at once (conformance P4). Socket
-/// waits are tasks, never threads (CLOUD-3135); only `handle`, which still runs
-/// git, goes to the runtime's blocking pool. Each request is still applied
+/// waits are tasks, never threads (CLOUD-3135); only `handle`, which reads and
+/// writes the repository, goes to the runtime's blocking pool. Each request is still applied
 /// whole before its `applied` event.
 fn serve(
     listener: std::net::TcpListener,

@@ -35,6 +35,8 @@
 // remainder is not dead code, it is another target's.
 #![allow(dead_code)]
 
+pub(crate) mod git;
+pub(crate) mod smart_http;
 pub(crate) mod state_host;
 
 use batten::capture::Streamed as _;
@@ -2915,14 +2917,101 @@ pub(crate) fn stdin_run(command: &mut Command, dir: &Path, args: &[&str], input:
 
 /// A fixture's child to its exit: its stdin already written and closed by the
 /// caller, both outputs collected together. TEST-ONLY: the library's children
-/// run on a completion runtime (`batten::capture::drive`); a fixture's runs on
-/// std, which collects both pipes at once without a thread per pipe of ours.
+/// run on a completion runtime (`batten::capture::drive`), but a fixture's is a
+/// std child whose pipes compio cannot adopt (its adopting constructor is
+/// private), so they are drained here: on unix by ONE `poll` loop over both
+/// pipes on the calling thread, never a thread per pipe (CLOUD-3135).
 ///
 /// # Errors
 ///
-/// The child cannot be waited for.
-pub(crate) fn finished(child: std::process::Child) -> std::io::Result<Output> {
-    child.wait_with_output()
+/// A pipe that cannot be read, or a child that cannot be waited for.
+pub(crate) fn finished(mut child: std::process::Child) -> std::io::Result<Output> {
+    let (stdout, stderr) = drain_both(child.stdout.take(), child.stderr.take())?;
+    let status = child.wait()?;
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Both pipes read to their ends at once, so neither fills while the other is
+/// waited on: one `poll` over both, each read until it would block.
+#[cfg(unix)]
+fn drain_both(
+    stdout: Option<std::process::ChildStdout>,
+    stderr: Option<std::process::ChildStderr>,
+) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    use std::os::fd::OwnedFd;
+    let mut pipes: Vec<(Option<OwnedFd>, Vec<u8>)> = vec![
+        (stdout.map(OwnedFd::from), Vec::new()),
+        (stderr.map(OwnedFd::from), Vec::new()),
+    ];
+    for (fd, _) in &pipes {
+        if let Some(fd) = fd {
+            let flags = rustix::fs::fcntl_getfl(fd)?;
+            rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?;
+        }
+    }
+    let mut chunk = [0_u8; 8192];
+    while pipes.iter().any(|(fd, _)| fd.is_some()) {
+        let open: Vec<usize> = (0..pipes.len())
+            .filter(|&at| pipes[at].0.is_some())
+            .collect();
+        {
+            let mut fds: Vec<PollFd<'_>> = open
+                .iter()
+                .filter_map(|&at| pipes[at].0.as_ref())
+                .map(|fd| PollFd::new(fd, PollFlags::IN))
+                .collect();
+            match poll(&mut fds, None) {
+                Err(rustix::io::Errno::INTR) => continue,
+                other => {
+                    other?;
+                }
+            }
+        }
+        for at in open {
+            let (fd, bytes) = &mut pipes[at];
+            while let Some(readable) = fd.as_ref() {
+                match rustix::io::read(readable, &mut chunk) {
+                    Ok(0) => {
+                        *fd = None;
+                        break;
+                    }
+                    Ok(read) => bytes.extend_from_slice(&chunk[..read]),
+                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => break,
+                    Err(errno) => return Err(errno.into()),
+                }
+            }
+        }
+    }
+    let err = pipes.pop().map_or_default(|(_, bytes)| bytes);
+    let out = pipes.pop().map_or_default(|(_, bytes)| bytes);
+    Ok((out, err))
+}
+
+/// [`drain_both`] where there is no `poll` over pipes: stderr on the ambient
+/// door's helper thread beside stdout here.
+#[cfg(not(unix))]
+fn drain_both(
+    stdout: Option<std::process::ChildStdout>,
+    stderr: Option<std::process::ChildStderr>,
+) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    use std::io::Read as _;
+    let read_all = |pipe: Option<Box<dyn std::io::Read + Send>>| -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            pipe.read_to_end(&mut bytes)?;
+        }
+        Ok(bytes)
+    };
+    let (err, out) = batten_ambient::thread::both(
+        || read_all(stderr.map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>)),
+        || read_all(stdout.map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>)),
+    );
+    Ok((out?, err?))
 }
 
 /// `output.stdout` as a `String`.
@@ -3200,17 +3289,8 @@ pub(crate) fn branch_here(dir: &Path, branch: &str) {
 }
 
 pub(crate) fn git_in(dir: &Path, args: &[&str]) -> String {
-    let output = git_command(dir, args).streamed_output().expect("run git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed in {}: {}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("git stdout is UTF-8")
-        .trim_end()
-        .to_owned()
+    git::run(dir, args)
+        .unwrap_or_else(|why| panic!("git {args:?} failed in {}: {why}", dir.display()))
 }
 
 /// An origin with `main` and a `feature` one commit ahead of it.
@@ -3320,7 +3400,7 @@ pub(crate) fn git_exe() -> &'static Path {
 
 #[must_use]
 pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(git_exe());
+    let mut command = batten_ambient::process::declared(git_exe());
     command
         .arg("-C")
         .arg(dir)

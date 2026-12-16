@@ -10718,6 +10718,18 @@ max_free_mb = 16384
 # collector arms it. The keys stay out until the pin reads them: `main` pins
 # v0.0.214, which does not know them, and a config naming a key its pinned
 # release cannot read is refused at landing (CLOUD-2063).
+#
+# WHAT THIS REPOSITORY BUILDS, DECLARED (CLOUD-3129): an engine carrying
+# `[[prune.class]]` reclaims only the classes named here, so batten's cargo
+# layout is this consumer's fact, not the core's; with none declared it frees
+# nothing and says so. COMMENTED UNTIL THE PIN READS THE KEY: the pinned engine
+# refuses an unknown `[prune]` field, so a live row would refuse every hook.
+# Uncomment both rows with the pin move (the plan's step 4).
+# [[prune.class]]
+# reader = "cargo-graph"
+#
+# [[prune.class]]
+# reader = "cargo-mutants-copy"
 
 # THE 2026-09-12 WARM RESCALE (CLOUD-1622's bundle). The rule-1 seam bundle added
 # `assertion_gates.rs` and took the live count to 255, eleven past a basis of 244

@@ -3857,12 +3857,50 @@ fn extract_dir(from: &Path, archive: &Path) -> Option<std::path::PathBuf> {
     // directory, so the run that ended first removed the binaries another was
     // still running, and `test:reference-coverage` and `test:skill-contract`
     // were killed (137) the lap the removal shipped.
-    let dir = crate::lap_tree::cache_root(&root)
-        .join("nextest-extract")
-        .join(name)
-        .join(std::process::id().to_string());
+    let extracts = crate::lap_tree::cache_root(&root).join("nextest-extract");
+    // A KILLED RUN NEVER REACHES ITS OWN REMOVAL (16 Dec): the run's end removes
+    // its copy, so a run stopped by a signal left `<pid>/` behind, nothing else
+    // lists `nextest-extract`, and 9.7 GB of dead runs' copies held the lap
+    // volume under its 2 GB floor. Each new extraction reaps the dead ones.
+    for dead in dead_extractions(&listed_extractions(&extracts), process_alive) {
+        drop(std::fs::remove_dir_all(dead));
+    }
+    let dir = extracts.join(name).join(std::process::id().to_string());
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
+}
+
+/// Every `<archive>/<pid>` directory under `extracts`.
+fn listed_extractions(extracts: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(extracts)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|archive| {
+            std::fs::read_dir(archive.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .map(|run| run.path())
+        .collect()
+}
+
+/// The extractions in `runs` whose owning pid `alive` says has exited. PURE: a
+/// name that is not a pid is no run's, and is kept.
+fn dead_extractions(
+    runs: &[std::path::PathBuf],
+    alive: impl Fn(u32) -> bool,
+) -> Vec<std::path::PathBuf> {
+    runs.iter()
+        .filter(|run| {
+            run.file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.parse::<u32>().ok())
+                .is_some_and(|pid| !alive(pid))
+        })
+        .cloned()
+        .collect()
 }
 
 /// An archived suite: the archive, and each binary in it by file name with
@@ -8085,6 +8123,21 @@ mod tests {
     /// Fails by: an archived run extracting under `$TMPDIR`, where a case that
     /// loads the authority in process is no tree's build and is refused the
     /// branch's dev pin (#1276, lap 22).
+    #[test]
+    fn only_a_dead_runs_extraction_is_reaped() {
+        let runs: Vec<std::path::PathBuf> = ["/x/a/10", "/x/a/11", "/x/b/12", "/x/b/keep"]
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        assert_eq!(
+            dead_extractions(&runs, |pid| pid == 11),
+            vec![
+                std::path::PathBuf::from("/x/a/10"),
+                std::path::PathBuf::from("/x/b/12")
+            ]
+        );
+    }
+
     #[test]
     fn an_archived_run_extracts_where_it_is_told() {
         let words = |text: &str| -> Vec<String> { text.split(' ').map(str::to_owned).collect() };

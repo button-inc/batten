@@ -4,10 +4,10 @@
 //! # The remote is a real bare repository, behind the transport's one door
 //!
 //! `land::receipts` speaks smart-HTTP through `lease`, and every exchange goes
-//! through `fetch::spend`. The stand-in below answers those exchanges by running
-//! `git upload-pack` and `git receive-pack --stateless-rpc` over a local bare
-//! repository — what `git http-backend` does — so the ref, the commit and the
-//! compare-and-swap are git's own, and no case reaches the network. The verdicts
+//! through `fetch::spend`. The stand-in below answers those exchanges with
+//! `common::smart_http`'s in-process upload-pack and receive-pack over a local
+//! bare repository — what `git http-backend` does — so the ref, the commit and
+//! the compare-and-swap land in a real repository, and no case reaches the network. The verdicts
 //! are read off the COMPILED binary's `receipt status`, so the reader under test
 //! is the one a gate runs.
 
@@ -16,10 +16,12 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::common::smart_http::{commit, written};
+use crate::common::state_host::answer;
 pub(crate) use crate::common::state_host::{Host, https_host};
-use crate::common::state_host::{answer, git_with};
 use crate::common::{Fixture, StateHome as _, batten, git_in, scratch, stdout};
 use batten::land::receipts;
+use batten::lease;
 
 /// Any URL: the stand-in answers every call, so the host is never resolved.
 const REMOTE: &str = "https://state.invalid/owner/state";
@@ -320,48 +322,27 @@ fn a_lost_swap_retries_and_keeps_the_rivals_receipts() {
         if call.url.ends_with("/git-receive-pack") && !rival.replace(true) {
             // Another session's set, swapped in by git itself: a step receipt
             // and the producer entry every published blob carries (row §5).
-            let hash = |bytes: &[u8]| {
-                String::from_utf8(git_with(
-                    &bare_for_rival,
-                    &["hash-object", "-w", "--stdin"],
-                    bytes,
-                ))
-                .unwrap()
-                .trim()
-                .to_owned()
+            let bare = &bare_for_rival;
+            let blob = |bytes: &[u8]| {
+                written(
+                    bare,
+                    &[lease::hashed(lease::ObjectKind::Blob, bytes.to_vec()).unwrap()],
+                )
             };
-            let mktree = |entries: String| {
-                String::from_utf8(git_with(&bare_for_rival, &["mktree"], entries.as_bytes()))
-                    .unwrap()
-                    .trim()
-                    .to_owned()
+            let tree = |entries: &[(&str, String, bool)]| {
+                let entries: Vec<lease::TreeEntry> = entries
+                    .iter()
+                    .map(|(name, id, is_tree)| ((*name).to_owned(), id.clone(), *is_tree))
+                    .collect();
+                written(bare, &[lease::tree_object(&entries).unwrap()])
             };
-            let blob = hash(b"base x\n");
-            let producer = hash(b"Rival Producer <rival@example.com>\n");
-            let kind = mktree(format!("100644 blob {blob}\tstep.rival.x\n"));
-            let producers = mktree(format!("100644 blob {producer}\tcompat.step.rival.x\n"));
-            let root = mktree(format!(
-                "040000 tree {kind}\tcompat\n040000 tree {producers}\tproducer\n"
-            ));
-            let commit = git_with(
-                &bare_for_rival,
-                &[
-                    "-c",
-                    "user.name=rival",
-                    "-c",
-                    "user.email=rival@localhost",
-                    "commit-tree",
-                    &root,
-                    "-m",
-                    "rival",
-                ],
-                b"",
-            );
-            let commit = String::from_utf8(commit).unwrap();
-            git_in(
-                &bare_for_rival,
-                &["update-ref", &name_for_rival, commit.trim()],
-            );
+            let receipt = blob(b"base x\n");
+            let producer = blob(b"Rival Producer <rival@example.com>\n");
+            let kind = tree(&[("step.rival.x", receipt, false)]);
+            let producers = tree(&[("compat.step.rival.x", producer, false)]);
+            let root = tree(&[("compat", kind, true), ("producer", producers, true)]);
+            let commit = commit(bare, &root, &[], ("rival", "rival@localhost"), "rival");
+            batten::gitwrite::set_ref(bare, &name_for_rival, &commit).unwrap();
         }
     });
     let one = first_clone(case);
@@ -427,7 +408,7 @@ fn a_local_path_origin_is_refused_never_a_verdict() {
 // thread-local seam the compiled binary cannot see. These drive `batten receipt
 // publish` and `pull` themselves: a loopback HTTPS host whose certificate only a
 // fixture CA signs (named to the binary by `SSL_CERT_FILE`) answers smart-HTTP
-// by running git's own `upload-pack` and `receive-pack --stateless-rpc` over
+// with `common::smart_http`'s in-process upload-pack and receive-pack over
 // local bare repositories. So the environment read, the branch-derived ref, the
 // producer read off `[attribution]` and the publish/pull dispatch are all the
 // binary's, and swapping the two dispatch arms turns the first case red.
@@ -655,45 +636,27 @@ fn a_deleted_claim_stays_deleted() {
     let name = receipts::reference("work").unwrap();
 
     // What an older engine published: another branch's claim, with a producer.
+    let bare = &state_git;
     let blob = |bytes: &[u8]| {
-        String::from_utf8(git_with(
-            &state_git,
-            &["hash-object", "-w", "--stdin"],
-            bytes,
-        ))
-        .unwrap()
-        .trim()
-        .to_owned()
+        written(
+            bare,
+            &[lease::hashed(lease::ObjectKind::Blob, bytes.to_vec()).unwrap()],
+        )
     };
-    let mktree = |entries: String| {
-        String::from_utf8(git_with(&state_git, &["mktree"], entries.as_bytes()))
-            .unwrap()
-            .trim()
-            .to_owned()
+    let tree = |entries: &[(&str, String, bool)]| {
+        let entries: Vec<lease::TreeEntry> = entries
+            .iter()
+            .map(|(name, id, is_tree)| ((*name).to_owned(), id.clone(), *is_tree))
+            .collect();
+        written(bare, &[lease::tree_object(&entries).unwrap()])
     };
     let claim = blob(b"branch other\n");
     let producer = blob(b"Fixture Producer <producer@example.com>\n");
-    let compat = mktree(format!("100644 blob {claim}\tclaim.other\n"));
-    let producers = mktree(format!("100644 blob {producer}\tcompat.claim.other\n"));
-    let root = mktree(format!(
-        "040000 tree {compat}\tcompat\n040000 tree {producers}\tproducer\n"
-    ));
-    let commit = String::from_utf8(git_with(
-        &state_git,
-        &[
-            "-c",
-            "user.name=old",
-            "-c",
-            "user.email=old@localhost",
-            "commit-tree",
-            &root,
-            "-m",
-            "older engine",
-        ],
-        b"",
-    ))
-    .unwrap();
-    git_in(&state_git, &["update-ref", &name, commit.trim()]);
+    let compat = tree(&[("claim.other", claim, false)]);
+    let producers = tree(&[("compat.claim.other", producer, false)]);
+    let root = tree(&[("compat", compat, true), ("producer", producers, true)]);
+    let commit = commit(bare, &root, &[], ("old", "old@localhost"), "older engine");
+    batten::gitwrite::set_ref(bare, &name, &commit).unwrap();
 
     let compat_two = two.join(".git").join("batten-receipts");
     let pulled = verb(&two, &state_two, &host, STATE_PATH, "pull");

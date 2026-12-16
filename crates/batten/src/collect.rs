@@ -23,6 +23,7 @@
 //! Without it a unit read all morning keeps the atime of its first read for a
 //! day and can rank older than a tree touched once an hour ago.
 
+use crate::config_model::{PruneClass, PruneReader};
 use crate::prune::PruneExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
@@ -1629,6 +1630,12 @@ pub struct Request<'a> {
     /// (CLOUD-2789) (#1276, 11 Dec). Run for a lap, the checkout's `target` is
     /// one: the developer's recent builds held the lap's floor for an hour.
     pub foreign: &'a [PathBuf],
+    /// `[[prune.class]]` (CLOUD-3129): the only output a pass may take. Empty,
+    /// a pass takes nothing and says so.
+    pub classes: &'a [crate::config_model::PruneClass],
+    /// The repository a path class's glob is relative to, or `None` to read
+    /// no path class.
+    pub repo: Option<&'a Path>,
 }
 
 /// The live units and scratch, in the order a pass takes them.
@@ -1680,6 +1687,96 @@ pub fn collect(request: &Request<'_>) -> Pass {
     pass
 }
 
+/// The units a path class names (CLOUD-3129): every match of `pattern` under
+/// `repo`, one unit each, dated by its newest write. `newest-n` keeps the newest
+/// `keep` live; `pid-owner` keeps a match live while the pid its name spells
+/// runs, and a name that is no pid is no unit. PURE over the listing and `alive`.
+fn path_units(
+    repo: &Path,
+    pattern: &str,
+    class: &PruneClass,
+    alive: &dyn Fn(u32) -> bool,
+) -> Vec<Unit> {
+    // A LIVE MATCH IS KEPT, NEVER GRAPH: below the floor a pass takes graph
+    // units in its second loop, and a live run's directory is no cache.
+    let unit = |path: PathBuf, live: bool| Unit {
+        tree: repo.to_path_buf(),
+        profile: path.clone(),
+        last_use: newest_write(&path),
+        fingerprint: path,
+        artifacts: Vec::new(),
+        scope: Scope::Whole,
+        read: false,
+        kept: live,
+        in_graph: false,
+    };
+    let matched = matches_of(repo, pattern);
+    match class.reader {
+        PruneReader::NewestN => {
+            let mut dated: Vec<(SystemTime, PathBuf)> = matched
+                .into_iter()
+                .map(|path| (newest_write(&path), path))
+                .collect();
+            dated.sort_by_key(|(written, _)| std::cmp::Reverse(*written));
+            let keep = class.keep.unwrap_or(1);
+            dated
+                .into_iter()
+                .enumerate()
+                .map(|(at, (_, path))| unit(path, at < keep))
+                .collect()
+        }
+        PruneReader::PidOwner => matched
+            .into_iter()
+            .filter_map(|path| {
+                let pid = path.file_name()?.to_str()?.parse::<u32>().ok()?;
+                Some(unit(path, alive(pid)))
+            })
+            .collect(),
+        PruneReader::CargoGraph | PruneReader::CargoMutantsCopy => Vec::new(),
+    }
+}
+
+/// Every path under `repo` that `pattern` names, one `/`-separated segment at a
+/// time: a segment with a wildcard matches the entries of each directory
+/// reached so far, any other names one.
+fn matches_of(repo: &Path, pattern: &str) -> Vec<PathBuf> {
+    let mut reached = vec![repo.to_path_buf()];
+    for segment in pattern.split('/').filter(|segment| !segment.is_empty()) {
+        let Ok(glob) = globset::Glob::new(segment).map(|glob| glob.compile_matcher()) else {
+            return Vec::new();
+        };
+        reached = reached
+            .iter()
+            .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| glob.is_match(name))
+            })
+            .map(|entry| entry.path())
+            .collect();
+    }
+    reached
+}
+
+/// Whether `pid` names a process that has not exited: its `/proc` entry, or
+/// off Linux whether it can be signalled.
+fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 /// Every unit a pass may collect, ranked: each locked tree's units and whole
 /// scratch, and the mutant copies under `copies`.
 ///
@@ -1688,10 +1785,20 @@ pub fn collect(request: &Request<'_>) -> Pass {
 ///
 /// A STOPPED PASS RANKS WHAT IT HAS WALKED (CLOUD-2789): each walk ends at its
 /// next directory once `halt` is set, and the loop below it at its next unit.
-fn candidates(locks: &[(PathBuf, TreeLock)], copies: Option<&Path>, halt: Halt<'_>) -> Vec<Unit> {
+fn candidates(
+    locks: &[(PathBuf, TreeLock)],
+    (copies, classes, repo): (Option<&Path>, &[PruneClass], Option<&Path>),
+    halt: Halt<'_>,
+) -> Vec<Unit> {
+    let declared = |reader: PruneReader| classes.iter().any(|class| class.reader == reader);
     let mut units = Vec::new();
     let mut scratch = Vec::new();
-    for (tree, _) in locks {
+    for class in classes {
+        if let (Some(repo), Some(pattern)) = (repo, class.path.as_deref()) {
+            scratch.extend(path_units(repo, pattern, class, &process_alive));
+        }
+    }
+    for (tree, _) in locks.iter().filter(|_| declared(PruneReader::CargoGraph)) {
         if halted(halt) {
             break;
         }
@@ -1718,7 +1825,7 @@ fn candidates(locks: &[(PathBuf, TreeLock)], copies: Option<&Path>, halt: Halt<'
         scratch.extend(whole_units(tree, &wholes));
         units.extend(units_in(tree, fingerprints, &wholes));
     }
-    if let Some(dir) = copies {
+    if let Some(dir) = copies.filter(|_| declared(PruneReader::CargoMutantsCopy)) {
         scratch.extend(mutant_copies(dir, halt, &running_from()));
     }
     units.extend(scratch);
@@ -1750,10 +1857,16 @@ fn pass_of(request: &Request<'_>) -> (Pass, String) {
     // SCAN, PLAN, APPLY (CLOUD-2904): the scan lists every unit and the disk
     // facts the plan reads, `plan_collect` decides, and only the loops below
     // touch a lock or a file.
-    let mut live = candidates(&locks, request.copies, halt);
+    let mut live = candidates(
+        &locks,
+        (request.copies, request.classes, request.repo),
+        halt,
+    );
     for unit in &mut live {
         unit.read = read_by_a_run(unit);
-        unit.kept = unit
+        // OR, NEVER ASSIGN: a path class's live match comes in kept
+        // (CLOUD-3129), and the kept-file list only adds to it.
+        unit.kept |= unit
             .artifacts
             .iter()
             .any(|artifact| is_kept(artifact, request.kept));
@@ -2167,6 +2280,16 @@ pub(crate) fn collect_toward_max_in(
         return None;
     }
     let (min, max) = prune.free_band()?;
+    // NOTHING DECLARED IS NOTHING TAKEN, AND SAID (CLOUD-3129): the core
+    // guesses no toolchain's layout, so a repository with no `[[prune.class]]`
+    // is told where to declare one instead of a pass that silently frees 0.
+    if prune.classes.is_empty() {
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"batten note prune class missing at batten.toml; read [[prune.class]] -- no build output is declared reclaimable, so the collector frees nothing.\n",
+        );
+        return None;
+    }
     let started = Instant::now();
     let trees = trees(repo, prune);
     // OTHER WORKTREES' TREES ARE FOREIGN TO THIS PASS (#1276, 11 Dec): run for a
@@ -2218,6 +2341,8 @@ pub(crate) fn collect_toward_max_in(
         below_min: free < min,
         dead_scratch: Some(temp),
         foreign: &foreign,
+        classes: &prune.classes,
+        repo: Some(repo),
     });
     Some(Collected {
         freed_bytes: pass.freed_bytes,
@@ -2787,8 +2912,17 @@ mod tests {
             below_min: false,
             dead_scratch: None,
             foreign: &[],
+            classes: CARGO,
+            repo: None,
         }
     }
+
+    /// The cargo class alone: what every case over a cargo tree declares.
+    const CARGO: &[crate::config_model::PruneClass] = &[crate::config_model::PruneClass::of(
+        crate::config_model::PruneReader::CargoGraph,
+        None,
+        None,
+    )];
 
     /// [`unit`], in its profile's current build graph: the `lib-<name>.json`
     /// document `prune::live_units` reads, with the identity fields and no
@@ -3112,6 +3246,89 @@ mod tests {
         assert_eq!(pass.removed, 0, "{pass:?}");
     }
 
+    /// A PASS TAKES ONLY WHAT IS DECLARED (CLOUD-3129): over a cargo tree whose
+    /// units are all dead, a request naming no cargo class removes none, and a
+    /// `newest-n` class over a non-cargo layout takes all but its newest.
+    ///
+    /// Fails by: the cargo walk run whatever `classes` says, or a path class
+    /// read as nothing, or its newest match taken.
+    #[test]
+    fn a_pass_takes_only_the_declared_classes() {
+        let tree = scratch("declared-classes");
+        let stale = unit(
+            &tree.join("debug"),
+            "aaa",
+            "1111111111111111",
+            7200,
+            "libaaa.rlib",
+            4096,
+        );
+        let trees = vec![tree.clone()];
+        let mut undeclared = ask(&trees, &[], u64::MAX);
+        undeclared.classes = &[];
+        let pass = super::collect(&undeclared);
+        assert!(stale.exists(), "{pass:?}");
+        assert_eq!(pass.removed, 0, "{pass:?}");
+
+        let repo = scratch("declared-node");
+        let builds = repo.join("dist");
+        for (name, age) in [("a", 300), ("b", 200), ("c", 100)] {
+            let build = builds.join(name);
+            std::fs::create_dir_all(&build).expect("make the build");
+            let file = build.join("out.js");
+            std::fs::write(&file, vec![0_u8; 4096]).expect("write the output");
+            aged(&file, age, age);
+            aged(&build, age, age);
+        }
+        let classes = [crate::config_model::PruneClass::of(
+            crate::config_model::PruneReader::NewestN,
+            Some(String::from("dist/*")),
+            Some(1),
+        )];
+        let none: Vec<PathBuf> = Vec::new();
+        let mut declared = ask(&none, &[], u64::MAX);
+        declared.classes = &classes;
+        declared.repo = Some(&repo);
+        let pass = super::collect(&declared);
+        assert!(builds.join("c").exists(), "the newest is live: {pass:?}");
+        assert!(
+            !builds.join("a").exists() && !builds.join("b").exists(),
+            "{pass:?}"
+        );
+    }
+
+    /// `pid-owner` keeps a match while its pid runs; a name that is no pid is
+    /// no unit at all.
+    ///
+    /// Fails by: liveness inverted, or a non-pid name collected.
+    #[test]
+    fn a_pid_owned_match_lives_with_its_process() {
+        let repo = scratch("pid-owner");
+        for name in ["10", "11", "keep"] {
+            std::fs::create_dir_all(repo.join("runs").join(name)).expect("make the run");
+        }
+        let class = crate::config_model::PruneClass::of(
+            crate::config_model::PruneReader::PidOwner,
+            Some(String::from("runs/*")),
+            None,
+        );
+        let mut units: Vec<(String, bool)> =
+            super::path_units(&repo, "runs/*", &class, &|pid| pid == 11)
+                .into_iter()
+                .filter_map(|unit| {
+                    Some((
+                        unit.fingerprint.file_name()?.to_str()?.to_owned(),
+                        unit.kept,
+                    ))
+                })
+                .collect();
+        units.sort();
+        assert_eq!(
+            units,
+            vec![(String::from("10"), false), (String::from("11"), true)]
+        );
+    }
+
     /// A STOPPED PASS IS ONE THAT FELL SHORT (CLOUD-2789): a pass whose stop
     /// flag is set but that needed nothing more reports `disk-collected`, and
     /// one that still needed bytes reports `disk-stopped`.
@@ -3148,6 +3365,7 @@ mod tests {
             min_free_mb: band.map(|(min, _)| min),
             max_free_mb: band.map(|(_, max)| max),
             caches: Vec::new(),
+            classes: CARGO.to_vec(),
         }
     }
 

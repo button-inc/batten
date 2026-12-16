@@ -5258,6 +5258,8 @@ struct Pool {
     host: crate::common::state_host::Host,
     /// The state repository the host serves: what `pushed` is read from.
     state_git: PathBuf,
+    /// The origin repository the host serves: what `pushed` writes into.
+    origin: PathBuf,
     one: PathBuf,
     ledger: PathBuf,
     containers: std::cell::Cell<usize>,
@@ -5271,7 +5273,10 @@ impl Pool {
         let state_git = state_repo(&format!("scenario-{name}"));
         let host = https_host(
             &format!("scenario-{name}"),
-            vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
+            vec![
+                (ORIGIN_PATH, origin.clone()),
+                (STATE_PATH, state_git.clone()),
+            ],
         );
         let one = wired_clone(&format!("scenario-{name}"), &host);
         let ledger = one.with_file_name(format!("ledger-{name}"));
@@ -5280,6 +5285,7 @@ impl Pool {
             name: name.to_owned(),
             host,
             state_git,
+            origin,
             one,
             ledger,
             containers: std::cell::Cell::new(0),
@@ -7003,35 +7009,12 @@ fn a_skipped_unit_is_re_executed_and_its_verdict_compared() {
     );
 }
 
-/// `refspec` pushed from `dir` to the pool's loopback origin, as a branch's
+/// `refspec` pushed from `dir` into the pool's origin repository, in process, as a branch's
 /// commits reach its remote before another container reads its receipts.
 fn pushed(pool: &Pool, dir: &Path, refspec: &str) {
-    let out = git_over(&pool.host, dir, &["push", "-q", "origin", refspec]);
-    assert!(out.status.success(), "{}", stderr(&out));
-}
-
-/// `git` against the loopback host, trusting its CA, never prompting.
-fn git_over(
-    host: &crate::common::state_host::Host,
-    dir: &Path,
-    args: &[&str],
-) -> std::process::Output {
-    std::process::Command::new("git")
-        .arg("-c")
-        .arg(format!("http.sslCAInfo={}", host.ca.display()))
-        .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=2"])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        // THE HOST'S CA, NOT THE CONTAINER'S: `GIT_SSL_CAINFO` outranks
-        // `http.sslCAInfo`, and a proxy never reaches loopback.
-        .env_remove("GIT_SSL_CAINFO")
-        .env_remove("HTTPS_PROXY")
-        .env_remove("https_proxy")
-        .env_remove("HTTP_PROXY")
-        .env_remove("http_proxy")
-        .current_dir(dir)
-        .streamed_output()
-        .expect("run git against the host")
+    let (from, to) = refspec.split_once(':').expect("a src:dst refspec");
+    let tip = crate::common::smart_http::ref_id(dir, from).expect("the pushed source resolves");
+    crate::common::smart_http::push_effect(dir, &pool.origin, &tip, to);
 }
 
 /// THE LOOPBACK STORE'S OWN BEHAVIOUR, one case each (CLOUD-2904): how

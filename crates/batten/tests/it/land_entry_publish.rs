@@ -2,8 +2,8 @@
 //! push is replayed onto the branch's own remote and pushed again, at most
 //! `ENTRY_PUSH_ATTEMPTS` times.
 //!
-//! The stand-in is git's own `upload-pack` and `receive-pack` over a local bare
-//! repository, as `receipt_publish.rs` drives it: a file remote cannot exercise
+//! The stand-in is `common::smart_http`'s in-process upload-pack and
+//! receive-pack over a local bare repository, as `receipt_publish.rs` drives it: a file remote cannot exercise
 //! the raced arm, because `advance` fetches over smart-HTTP only.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -11,57 +11,14 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::common::smart_http::{answer, commit, first_parent_subjects, ref_id, written};
 use crate::common::{git_in, init_repo, scratch};
 use batten::land::{self, EntryPublish};
+use batten::lease;
 
 const REMOTE: &str = "https://forge.invalid/owner/repo";
 
 const BRANCH: &str = "feat";
-
-fn git_with(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("start git");
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let output = crate::common::finished(child).unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-fn pkt(line: &str) -> Vec<u8> {
-    format!("{:04x}{line}", line.len() + 4).into_bytes()
-}
-
-/// What `git http-backend` answers at `url` with request `input`.
-fn answer(bare: &Path, url: &str, input: &[u8]) -> Vec<u8> {
-    if let Some((_, service)) = url.split_once("/info/refs?service=") {
-        let verb = service.trim_start_matches("git-");
-        let mut body = pkt(&format!("# service={service}\n"));
-        body.extend_from_slice(b"0000");
-        body.extend(git_with(
-            bare,
-            &[verb, "--stateless-rpc", "--advertise-refs", "."],
-            b"",
-        ));
-        body
-    } else {
-        let service = url.rsplit('/').next().unwrap();
-        let verb = service.trim_start_matches("git-");
-        git_with(bare, &[verb, "--stateless-rpc", "."], input)
-    }
-}
 
 /// The receive-pack advertisement GETs and POSTs the stand-in served.
 #[derive(Default)]
@@ -124,50 +81,30 @@ fn fixture(case: &str) -> (PathBuf, PathBuf) {
 
 /// Land a sibling commit on the bare remote's `feat`, touching its own file.
 fn sibling_push(bare: &Path, n: u32) {
-    let tip = String::from_utf8(git_with(bare, &["rev-parse", "refs/heads/feat"], b""))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let tree = String::from_utf8(git_with(
+    let tip = ref_id(bare, "refs/heads/feat").unwrap();
+    let (_, body) = lease::odb_object(bare, &tip).unwrap();
+    let tree = lease::commit_tree(&body).unwrap();
+    let (_, listing) = lease::odb_object(bare, &tree).unwrap();
+    let blob = written(
         bare,
-        &["rev-parse", &format!("{tip}^{{tree}}")],
-        b"",
-    ))
-    .unwrap()
-    .trim()
-    .to_owned();
-    let blob = String::from_utf8(git_with(
+        &[lease::hashed(
+            lease::ObjectKind::Blob,
+            format!("sibling {n}\n").into_bytes(),
+        )
+        .unwrap()],
+    );
+    let mut entries = lease::tree_entries(&listing).unwrap();
+    entries.push((format!("sibling-{n}.txt"), blob, false));
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let tree = written(bare, &[lease::tree_object(&entries).unwrap()]);
+    let commit = commit(
         bare,
-        &["hash-object", "-w", "--stdin"],
-        format!("sibling {n}\n").as_bytes(),
-    ))
-    .unwrap()
-    .trim()
-    .to_owned();
-    let listing = String::from_utf8(git_with(bare, &["ls-tree", &tree], b"")).unwrap();
-    let entries = format!("{listing}100644 blob {blob}\tsibling-{n}.txt\n");
-    let tree = String::from_utf8(git_with(bare, &["mktree"], entries.as_bytes()))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let commit = String::from_utf8(git_with(
-        bare,
-        &[
-            "-c",
-            "user.name=sibling",
-            "-c",
-            "user.email=sibling@localhost",
-            "commit-tree",
-            &tree,
-            "-p",
-            &tip,
-            "-m",
-            &format!("sibling {n}"),
-        ],
-        b"",
-    ))
-    .unwrap();
-    git_with(bare, &["update-ref", "refs/heads/feat", commit.trim()], b"");
+        &tree,
+        &[&tip],
+        ("sibling", "sibling@localhost"),
+        &format!("sibling {n}"),
+    );
+    batten::gitwrite::set_ref(bare, "refs/heads/feat", &commit).unwrap();
 }
 
 /// **A SIBLING'S PUSH BEFORE ENTRY IS REPLAYED ONTO, AND THE COMMIT REACHES THE
@@ -185,27 +122,20 @@ fn a_sibling_push_before_entry_is_replayed_onto_and_the_commit_is_on_the_remote(
             sibling_push(&rival_bare, 1);
         }
     });
-    let sibling =
-        String::from_utf8(git_with(&bare, &["rev-parse", "refs/heads/feat"], b"")).unwrap();
+    let sibling = ref_id(&bare, "refs/heads/feat").unwrap();
     let published = land::publish_at_entry(&work, REMOTE, BRANCH).unwrap();
 
     let EntryPublish::Pushed(head) = published else {
         panic!("the entry publish answered {published:?}");
     };
-    let remote_head =
-        String::from_utf8(git_with(&bare, &["rev-parse", "refs/heads/feat"], b"")).unwrap();
+    let remote_head = ref_id(&bare, "refs/heads/feat").unwrap();
     assert_eq!(
         remote_head.trim(),
         head,
         "the remote reads the published head"
     );
     // The sibling commit is minted inside the hook, so read it off the remote.
-    let first_parent_chain = String::from_utf8(git_with(
-        &bare,
-        &["log", "--format=%s", "refs/heads/feat"],
-        b"",
-    ))
-    .unwrap();
+    let first_parent_chain = first_parent_subjects(&bare, "refs/heads/feat").join("\n");
     assert!(
         first_parent_chain.starts_with("C1\nsibling 1\nC0"),
         "C1 replayed onto the sibling: {first_parent_chain}; pre-sibling tip {sibling}"
@@ -254,8 +184,7 @@ fn a_head_the_remote_already_contains_is_never_pushed_over_it() {
     if let EntryPublish::Pushed(head) = &published {
         assert_eq!(head, &c1, "a head behind the remote was pushed over it");
     }
-    let remote_head =
-        String::from_utf8(git_with(&bare, &["rev-parse", "refs/heads/feat"], b"")).unwrap();
+    let remote_head = ref_id(&bare, "refs/heads/feat").unwrap();
     assert_eq!(remote_head.trim(), c1, "the remote still reads C1");
     assert_eq!(counts.posts.get(), 1, "only the first push wrote");
 }
