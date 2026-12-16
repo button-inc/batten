@@ -286,18 +286,17 @@ fn trace(line: &str) {
 /// `statvfs` costs about 0.6 µs, so 1,000 a second is 0.06% of one core.
 pub const PERIOD: std::time::Duration = std::time::Duration::from_millis(1);
 
-/// Start the watcher in `scope`; it runs until `stop` is set, then returns the
-/// record lines it produced: its armed line, then each collection's
-/// (`disk-collected …`, `disk-unlink-ms …`).
+/// The watcher, to run beside its body (`batten_ambient::thread::both`); it
+/// runs until `stop` is set, then returns the record lines it produced: its
+/// armed line, then each collection's (`disk-collected …`, `disk-unlink-ms …`).
 ///
 /// A repository with no declared band returns at once with no lines: the arm is
 /// off, as it is for a consumer with no `[prune]`.
 pub fn watch<'scope>(
-    scope: &'scope std::thread::Scope<'scope, '_>,
     watch: DiskWatch<'scope>,
     stop: &'scope Arc<batten_facts::lock_wait::Stop>,
-) -> std::thread::ScopedJoinHandle<'scope, Vec<String>> {
-    watch_on(scope, watch, stop, None)
+) -> impl FnOnce() -> Vec<String> + Send + 'scope {
+    watch_on(watch, stop, None)
 }
 
 /// [`watch`] on a runtime built over `driver`, or the platform's choice for
