@@ -10,10 +10,19 @@
 
 use crate::facts::{Format, Look};
 
+/// The version of the recipe schema this engine reads. A breaking change to
+/// [`Recipe`] bumps the major, so every recipe written against the old shape
+/// is refused by name rather than misread.
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 0, 0);
+
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
+    /// The recipe schema this file was written against, as a semver
+    /// requirement (`^1.0`): checked against [`RECIPE_SCHEMA`] before any
+    /// step runs.
+    pub requires: String,
     /// The move, in one line.
     pub summary: String,
     /// The edition the files it rewrites parse under.
@@ -108,6 +117,9 @@ pub enum NotARecipe {
     Unparsed,
     /// It parsed, and is not the shape `schema/codemod.schema.json` declares.
     Schema(String),
+    /// Its `requires` is no semver requirement, or one [`RECIPE_SCHEMA`]
+    /// does not meet.
+    Version(String),
 }
 
 /// Read the recipe in `text`, in the format `path`'s extension names.
@@ -121,8 +133,16 @@ pub fn parse(path: &str, text: &str) -> Result<Recipe, NotARecipe> {
     let Look::Is(node) = format.read(text) else {
         return Err(NotARecipe::Unparsed);
     };
-    batten_facts::json::from_value(node.to_json())
-        .map_err(|err| NotARecipe::Schema(err.to_string()))
+    let recipe: Recipe = batten_facts::json::from_value(node.to_json())
+        .map_err(|err| NotARecipe::Schema(err.to_string()))?;
+    let wanted = semver::VersionReq::parse(&recipe.requires)
+        .map_err(|err| NotARecipe::Version(format!("{}: {err}", recipe.requires)))?;
+    if !wanted.matches(&RECIPE_SCHEMA) {
+        return Err(NotARecipe::Version(format!(
+            "requires {wanted}, this engine reads {RECIPE_SCHEMA}"
+        )));
+    }
+    Ok(recipe)
 }
 
 /// The recipe applied to one file's `source`.
@@ -184,6 +204,7 @@ mod tests {
     use super::*;
 
     const TOML: &str = r#"
+requires = "^1.0"
 summary = "a path respelled"
 edition = "2024"
 steps = [{ primitive = "rewrite-token-paths", from = "a::host", to = "z::host" }]
@@ -198,12 +219,12 @@ fixtures = [{ before = "fn f() { assert!(a::host::v()); }\n", after = "fn f() { 
         let toml = parse("r.toml", TOML).expect("toml");
         let json = parse(
             "r.json",
-            r#"{"summary":"a path respelled","edition":"2024","steps":[{"primitive":"rewrite-token-paths","from":"a::host","to":"z::host"}],"fixtures":[{"before":"fn f() { assert!(a::host::v()); }\n","after":"fn f() { assert!(z::host::v()); }\n"}]}"#,
+            r#"{"requires":"^1.0","summary":"a path respelled","edition":"2024","steps":[{"primitive":"rewrite-token-paths","from":"a::host","to":"z::host"}],"fixtures":[{"before":"fn f() { assert!(a::host::v()); }\n","after":"fn f() { assert!(z::host::v()); }\n"}]}"#,
         )
         .expect("json");
         let yaml = parse(
             "r.yaml",
-            "summary: a path respelled\nedition: \"2024\"\nsteps:\n  - primitive: rewrite-token-paths\n    from: a::host\n    to: z::host\nfixtures:\n  - before: \"fn f() { assert!(a::host::v()); }\\n\"\n    after: \"fn f() { assert!(z::host::v()); }\\n\"\n",
+            "requires: \"^1.0\"\nsummary: a path respelled\nedition: \"2024\"\nsteps:\n  - primitive: rewrite-token-paths\n    from: a::host\n    to: z::host\nfixtures:\n  - before: \"fn f() { assert!(a::host::v()); }\\n\"\n    after: \"fn f() { assert!(z::host::v()); }\\n\"\n",
         )
         .expect("yaml");
         assert_eq!(toml, json);
@@ -225,6 +246,25 @@ fixtures = [{ before = "fn f() { assert!(a::host::v()); }\n", after = "fn f() { 
             Err(NotARecipe::Schema(_))
         ));
         assert_eq!(parse("r.txt", TOML), Err(NotARecipe::UnknownFormat));
+    }
+
+    /// A recipe written against another major of the schema is refused by
+    /// name, as is a requirement that is not semver. Fails by: the version
+    /// check dropped (a stale recipe misread), or inverted (every recipe
+    /// refused).
+    #[test]
+    fn a_recipe_for_another_schema_major_is_refused() {
+        let future = TOML.replace("^1.0", "^2.0");
+        assert!(matches!(
+            parse("r.toml", &future),
+            Err(NotARecipe::Version(_))
+        ));
+        let garbled = TOML.replace("^1.0", "one point oh");
+        assert!(matches!(
+            parse("r.toml", &garbled),
+            Err(NotARecipe::Version(_))
+        ));
+        assert!(parse("r.toml", TOML).is_ok());
     }
 
     /// A recipe's own fixtures hold. Fails by: a step applied to the wrong
