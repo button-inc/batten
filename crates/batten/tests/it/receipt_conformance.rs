@@ -7671,6 +7671,9 @@ fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
         (REPORT, report_path.as_ref()),
         (GO, go_path.as_ref()),
     ];
+    // PROCESS-BOUNDARY: X1's points fire on a step-graph worker, where an
+    // in-process unwind is a red node, not the lap's end; the real kill stays
+    // until the `kill_point` fake carries a worker's stop out (CLOUD-2904).
     let held = lap_held(
         &one,
         &case,
@@ -7764,6 +7767,9 @@ fn x2_cell(point: &str) -> Option<usize> {
         (REPORT, report_path.as_ref()),
         (GO, go_path.as_ref()),
     ];
+    // PROCESS-BOUNDARY: X2's points fire on a step-graph worker, as X1's do;
+    // the real kill stays until the `kill_point` fake carries a worker's stop
+    // out (CLOUD-2904).
     let held = lap_held(
         &dir,
         &case,
@@ -7861,7 +7867,7 @@ fn case_x4(case: &Case) -> Outcome {
             go.to_string_lossy().into_owned(),
             count.to_string_lossy().into_owned(),
         );
-        let held = lap_held(
+        let held = lap_armed(
             &dir,
             &tag,
             ("", false),
@@ -7876,7 +7882,7 @@ fn case_x4(case: &Case) -> Outcome {
                 (GO, &go_s),
             ],
         );
-        let stopped = kill_at_stop(held, &report).is_ok();
+        let stopped = stop_reached(held, &report).is_ok();
         if stopped {
             kill_marked(&tag);
         }
@@ -7949,8 +7955,8 @@ fn x3_cell(point: &str) -> Option<usize> {
             (REPORT, report_path.as_ref()),
             (GO, go_path.as_ref()),
         ];
-        let held = lap_held(&dir, &case, ("", false), (&report, &go), None, None, &envs);
-        if kill_at_stop(held, &report).is_err() {
+        let held = lap_armed(&dir, &case, ("", false), (&report, &go), None, None, &envs);
+        if stop_reached(held, &report).is_err() {
             break;
         }
         kill_marked(&case);
@@ -8749,6 +8755,65 @@ fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String>
 #[cfg(not(unix))]
 fn kill_at_stop(_: std::process::Child, _: &Path) -> Result<(), String> {
     unreachable!("kill_at_stop holds a unix process boundary")
+}
+
+/// A lap stopped at the point its `envs` name, IN THIS PROCESS (CLOUD-2904,
+/// the testing trophy): [`lap_held`]'s twin through the `kill_point` fake,
+/// whose contract case is [`an_armed_stop_leaves_what_a_kill_there_leaves`].
+/// The point is armed, the lap runs as a library call and unwinds there, and
+/// the stores it opened are released as a killed process releases them.
+/// Whether it reached the point is [`stop_reached`]'s to read.
+fn lap_armed(
+    dir: &Path,
+    case: &str,
+    (unit, _): (&str, bool),
+    _fifos: (&Path, &Path),
+    _record: Option<&Path>,
+    wired: Option<(&crate::common::state_host::Host, &Path)>,
+    envs: &[(&str, &str)],
+) -> Result<(), String> {
+    use batten_ambient::stop::{GO, REPORT, STOP};
+    // ONE ARMED LAP AT A TIME: the armed point is the process's, so a matrix
+    // whose cells run in parallel (`every`) disarmed one another's point and
+    // no cell reached its own. The rest of each cell stays parallel.
+    static ARMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    assert!(unit.is_empty(), "an armed lap holds no unit: {unit}");
+    let point = envs
+        .iter()
+        .find_map(|(name, value)| (*name == STOP).then_some(*value))
+        .expect("an armed lap names its stop point");
+    // MARKED AS THE SPAWNED LAP'S CHILDREN ARE (`lap_held_command`), so the
+    // cell's `kill_marked` takes the units the stop left running: a real kill
+    // takes them with the lap, and one left alive holds the step's lock.
+    let rest: Vec<(&str, &str)> = envs
+        .iter()
+        .copied()
+        .filter(|(name, _)| ![STOP, REPORT, GO].contains(name))
+        .chain([(MARK, case)])
+        .collect();
+    let _one = ARMING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    batten_ambient::stop::arm(Some(point));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match wired {
+        Some(wiring) => wired_in_process(dir, case, wiring, &["land", "verify"], &rest),
+        None => common::run_in_output(dir, ["land", "verify"]).expect("run the lap"),
+    }));
+    batten_ambient::stop::arm(None);
+    batten_facts::unit_store::forget_all_shared();
+    match ran {
+        Err(_) => Ok(()),
+        Ok(out) => Err(format!(
+            "{point}: the lap ended before its point: {}",
+            stderr(&out)
+        )),
+    }
+}
+
+/// [`kill_at_stop`]'s twin for [`lap_armed`]: whether the armed lap reached
+/// its point. Nothing is left to kill.
+fn stop_reached(armed: Result<(), String>, _report: &Path) -> Result<(), String> {
+    armed
 }
 
 /// The pid a held stop writes to `report`, or `None` when the lap `lap_pid`

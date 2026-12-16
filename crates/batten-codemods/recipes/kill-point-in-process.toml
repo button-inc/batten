@@ -1,0 +1,21 @@
+requires = "^1.2"
+summary = "a lap a case stops at an engine stop point runs in process through the `kill_point` fake: `lap_held` becomes `lap_armed` and `kill_at_stop` becomes `stop_reached`, the point armed with `stop::arm` and reached as an unwind, whose equivalence to a SIGKILL there is `an_armed_stop_leaves_what_a_kill_there_leaves` (CLOUD-2904). A case whose subject is a killed process or a held unit keeps the real kill"
+edition = "2024"
+roots = ["crates/batten/tests/it/receipt_conformance.rs"]
+steps = [
+  # NOT x1_wired_cell NOR x2_cell: their points fire on a step-graph worker,
+  # where an unwind is a red node rather than the lap's end; they keep the
+  # real kill until the fake carries a worker's stop out (CLOUD-2904).
+  { primitive = "redirect-calls", from = ["lap_held"], to = "lap_armed", within = [
+    "case_x4",
+    "x3_cell",
+  ] },
+  { primitive = "redirect-calls", from = ["kill_at_stop"], to = "stop_reached", within = [
+    "case_x4",
+    "x3_cell",
+  ] },
+]
+fixtures = [
+  { before = "fn x3_cell() { let held = lap_held(a); kill_at_stop(held, r); }\n", after = "fn x3_cell() { let held = lap_armed(a); stop_reached(held, r); }\n" },
+  { before = "fn held_unit() { let held = lap_held(a); kill_at_stop(held, r); }\n", after = "fn held_unit() { let held = lap_held(a); kill_at_stop(held, r); }\n" },
+]
