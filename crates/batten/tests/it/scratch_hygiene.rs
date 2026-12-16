@@ -610,9 +610,10 @@ fn a_cases_teardown_touches_only_its_own_scratch() {
 /// dir and git `current_dir` mid-case.
 #[test]
 fn a_helper_threads_end_leaves_the_live_cases_scratch() {
-    let made = std::thread::spawn(|| crate::common::scratch("helper-asked-first"))
-        .join()
-        .expect("the helper ran");
+    // The helper is an unnamed thread the ambient door owns (`both`'s first
+    // side), the only kind of helper thread a case can have.
+    let (made, ()) =
+        batten_ambient::thread::both(|| crate::common::scratch("helper-asked-first"), || ());
     assert!(
         made.exists(),
         "the helper's exit removed the live case's scratch: {}",

@@ -457,3 +457,68 @@ fn ambient_authority_is_waived_nowhere_but_its_one_owner() {
         );
     }
 }
+
+/// `unsafe` is banned in batten's own source, with ONE named exemption and no
+/// other way in. Fails by:
+/// - the root's `unsafe_code` lowered from `forbid` (`forbid` is the only
+///   level no `#[allow]` or `#[expect]` inside a crate can lower);
+/// - a workspace member that neither inherits the workspace lints nor sets
+///   `forbid` itself (a new crate under `crates/` forgetting `[lints]`);
+/// - any other tracked manifest (a tool, a vendored crate, anything added
+///   later) without its own `forbid`, since only members inherit.
+///
+/// THE ONE EXEMPTION is `fuzz/`, the owner's ruling (16 Dec 2026): a
+/// detached workspace whose `fuzz_target!` expands to an `extern "C"` entry
+/// point. Dependencies (std, compio, nix, rustix) are outside batten's
+/// source and outside this rule.
+#[test]
+fn every_manifest_forbids_unsafe_but_fuzz() {
+    const EXEMPT: &[&str] = &["fuzz/Cargo.toml"];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("the workspace root");
+    let read = |path: &str| -> toml::Table {
+        batten::fsio::read_to_string(root.join(path))
+            .unwrap_or_else(|err| panic!("{path}: {err}"))
+            .parse()
+            .unwrap_or_else(|err| panic!("{path}: {err}"))
+    };
+    let forbids = |lints: Option<&toml::Value>| {
+        lints
+            .and_then(|lints| lints.get("rust"))
+            .and_then(|rust| rust.get("unsafe_code"))
+            .and_then(|level| level.as_str().or_else(|| level.get("level")?.as_str()))
+            == Some("forbid")
+    };
+    let workspace = read("Cargo.toml");
+    assert!(
+        forbids(workspace.get("workspace").and_then(|ws| ws.get("lints"))),
+        "the workspace's `unsafe_code` must stay `forbid`"
+    );
+    let mut open = Vec::new();
+    let mut seen = 0_usize;
+    for path in batten::git::tree_files(root).expect("the tracked files") {
+        if path == "Cargo.toml" || !path.ends_with("Cargo.toml") || EXEMPT.contains(&path.as_str())
+        {
+            continue;
+        }
+        seen += 1;
+        let manifest = read(&path);
+        let lints = manifest.get("lints");
+        let inherits = path.starts_with("crates/")
+            && lints
+                .and_then(|lints| lints.get("workspace"))
+                .and_then(toml::Value::as_bool)
+                == Some(true);
+        if !inherits && !forbids(lints) {
+            open.push(path);
+        }
+    }
+    assert!(seen > 0, "no manifest was read: the walk is broken");
+    assert!(
+        open.is_empty(),
+        "`unsafe` is not forbidden in:\n{}",
+        open.join("\n")
+    );
+}

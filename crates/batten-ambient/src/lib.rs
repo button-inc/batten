@@ -21,6 +21,7 @@
 //! callers.
 
 pub mod clock;
+pub mod exit;
 pub mod host;
 pub mod lock;
 pub mod process;

@@ -40,12 +40,10 @@ use crate::common;
 use batten::capture::Streamed as _;
 
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use common::scratch;
 
@@ -62,27 +60,13 @@ const REPO: &str = "example/pkg";
 
 /// The archive payload: a `batten` stub at the archive root, which is where
 /// `batten dist` puts the binary and where the bootstrap extracts it from.
-fn tarball(dir: &std::path::Path) -> Vec<u8> {
-    let stage = dir.join("stage");
-    std::fs::create_dir_all(&stage).unwrap();
-    let stub = stage.join("batten");
-    std::fs::write(&stub, "#!/bin/sh\necho \"ran $*\"\n").unwrap();
+fn tarball(_dir: &std::path::Path) -> Vec<u8> {
     // Executable, as the binary in a real release archive is.
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let archive = dir.join("payload.tar.gz");
-    let status = Command::new("tar")
-        .args([
-            "-czf",
-            archive.to_str().unwrap(),
-            "-C",
-            stage.to_str().unwrap(),
-            "batten",
-        ])
-        .status()
-        .expect("run tar");
-    assert!(status.success(), "the fixture archive must build");
-    std::fs::read(&archive).unwrap()
+    common::targz(&[("batten", STUB, 0o755)])
 }
+
+/// The stub every fixture archive carries as its `batten`.
+const STUB: &[u8] = b"#!/bin/sh\necho \"ran $*\"\n";
 
 /// sha256 of `bytes` as lowercase hex, through the same helper the engine uses,
 /// so a fixture cannot pin a digest the script would never compute.
@@ -126,12 +110,7 @@ fn logged_host(build: impl FnOnce(&str) -> Vec<Route>) -> (String, Arc<Mutex<Vec
     let routes = build(&base);
     let log = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&log);
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            serve(stream, &routes, &seen);
-        }
-    });
+    common::serve_http(listener, move |request| serve(request, &routes, &seen));
     (base, log)
 }
 
@@ -144,21 +123,10 @@ fn requests(log: &Mutex<Vec<String>>, path: &str) -> usize {
         .count()
 }
 
-fn serve(mut stream: TcpStream, routes: &[Route], log: &Mutex<Vec<String>>) {
-    let mut reader = BufReader::new(stream.try_clone().unwrap());
-    let mut request = String::new();
-    if reader.read_line(&mut request).is_err() {
-        return;
-    }
-    // Drain the headers so the client sees a complete exchange.
-    loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) | Err(_) => break,
-            Ok(_) if line.trim().is_empty() => break,
-            Ok(_) => {}
-        }
-    }
+/// The whole response to one request `head` (already read to its blank line,
+/// so the client sees a complete exchange), its path logged in order.
+fn serve(head: &[u8], routes: &[Route], log: &Mutex<Vec<String>>) -> Vec<u8> {
+    let request = String::from_utf8_lossy(head);
     let path = request.split_whitespace().nth(1).unwrap_or("/").to_owned();
     log.lock().unwrap().push(path.clone());
     let answer = routes.iter().find(|route| route.path == path);
@@ -179,13 +147,13 @@ fn serve(mut stream: TcpStream, routes: &[Route], log: &Mutex<Vec<String>>) {
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
         }
     };
-    let _ = stream.write_all(response.as_bytes());
+    let mut whole = response.into_bytes();
     if let Some(route) = answer
         && route.status == 200
     {
-        let _ = stream.write_all(&route.body);
+        whole.extend_from_slice(&route.body);
     }
-    let _ = stream.flush();
+    whole
 }
 
 /// The routes a complete release serves: `SHA256SUMS`, and the archive under
@@ -899,26 +867,8 @@ fn run_dist(ws: &std::path::Path, args: &[&str]) {
 
 /// dist's archive layout: the binary under `batten-<target>/`, which the
 /// installer strips with `--strip-components 1`.
-fn dist_tarball(dir: &std::path::Path, target: &str) -> Vec<u8> {
-    let stage = dir.join("dist-stage");
-    let inner = stage.join(format!("batten-{target}"));
-    std::fs::create_dir_all(&inner).unwrap();
-    let stub = inner.join("batten");
-    std::fs::write(&stub, "#!/bin/sh\necho \"ran $*\"\n").unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let archive = dir.join("dist-payload.tar.gz");
-    let status = Command::new("tar")
-        .args([
-            "-czf",
-            archive.to_str().unwrap(),
-            "-C",
-            stage.to_str().unwrap(),
-            &format!("batten-{target}"),
-        ])
-        .status()
-        .expect("run tar");
-    assert!(status.success(), "the fixture archive must build");
-    std::fs::read(&archive).unwrap()
+fn dist_tarball(_dir: &std::path::Path, target: &str) -> Vec<u8> {
+    common::targz(&[(format!("batten-{target}/batten").as_str(), STUB, 0o755)])
 }
 
 /// Run dist's `installer` against the archive bytes `served`, from a

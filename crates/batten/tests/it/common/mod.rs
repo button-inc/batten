@@ -142,7 +142,7 @@ fn run_scratch() -> &'static Path {
         // retired directory per worker.
         {
             let run = run.clone();
-            std::thread::spawn(move || reap_trash(&run));
+            let _ = batten_ambient::reactor::off_clock(move || reap_trash(&run));
         }
         // A CASE CLEANS ITS OWN SCRATCH, AND ONLY ITS OWN (CLOUD-2904): the test
         // thread's end removes this process's directory, unless the case
@@ -422,7 +422,7 @@ fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
         if !run_swept(&parent, &run) {
             let parent = parent.clone();
             let run = run.clone();
-            std::thread::spawn(move || reap_and_mark(&parent, &run));
+            let _ = batten_ambient::reactor::off_clock(move || reap_and_mark(&parent, &run));
         }
         let dir = parent.join(&run);
         fs::create_dir_all(&dir).expect("create this run's scratch");
@@ -4749,7 +4749,7 @@ fn tls_listening(mut host: TlsWww) -> Result<TlsWww, std::process::ExitStatus> {
     let mut line = String::new();
     while said.read_line(&mut line).unwrap_or(0) > 0 {
         if line.trim() == "ACCEPT" {
-            std::thread::spawn(move || {
+            let _ = batten_ambient::reactor::off_clock(move || {
                 let mut rest = [0_u8; 4096];
                 while said.read(&mut rest).unwrap_or(0) > 0 {}
             });
@@ -4979,15 +4979,93 @@ pub(crate) fn fifo(path: &Path) {
     .unwrap_or_else(|err| panic!("mkfifo {}: {err}", path.display()));
 }
 
-/// Block until `pid`, no child of this case, has exited: its pidfd reads ready
-/// then, a zombie included. One already reaped has no pidfd and is gone.
-#[cfg(target_os = "linux")]
+/// Block until `pid`, no child of this case, has exited, a zombie included.
+/// A consumer of the reactor's one shared watch for that pid
+/// (`batten_ambient::exit`), never a pidfd polled here.
+#[cfg(unix)]
 pub(crate) fn await_gone(pid: u32) {
-    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).expect("a pid")).expect("a pid");
-    let Ok(pidfd) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) else {
-        return;
-    };
-    await_gone_fd(&pidfd);
+    batten_ambient::exit::of(pid)
+        .expect("a live pid")
+        .wait()
+        .expect("the exit is watched");
+}
+
+/// A gzipped tar of `entries` (archive path, bytes, mode), built in memory:
+/// a release archive fixture with no staging tree on disk and no `tar` child
+/// (CLOUD-3135). A parent directory is implied by its files' paths, as an
+/// extractor creates it.
+pub(crate) fn targz(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+        Vec::new(),
+        flate2::Compression::default(),
+    ));
+    for (path, bytes, mode) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(u64::try_from(bytes.len()).expect("an entry's size"));
+        header.set_mode(*mode);
+        header.set_entry_type(tar::EntryType::Regular);
+        archive
+            .append_data(&mut header, path, *bytes)
+            .expect("append an entry");
+    }
+    archive
+        .into_inner()
+        .expect("finish the tar")
+        .finish()
+        .expect("finish the gzip")
+}
+
+/// Serve plain HTTP on `listener` from the reactor, ONE CONNECTION AT A TIME
+/// (a case's requests come in order, and a concurrent fake would let a missing
+/// one pass as timing): each request's head, read up to its blank line, goes to
+/// `answer`, whose bytes are written whole before the connection closes. Socket
+/// waits are reactor tasks, never a thread (CLOUD-3135); the server ends with
+/// the test process.
+pub(crate) fn serve_http(
+    listener: std::net::TcpListener,
+    answer: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
+) {
+    listener
+        .set_nonblocking(true)
+        .expect("a non-blocking listener for the reactor");
+    let serving = batten_ambient::reactor::spawn(move || async move {
+        use compio::io::{AsyncRead as _, AsyncWrite as _, AsyncWriteExt as _};
+        let Ok(listener) = compio::net::TcpListener::from_std(listener) else {
+            return;
+        };
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                let compio::BufResult(read, chunk) = stream.read(Vec::with_capacity(4096)).await;
+                match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => head.extend_from_slice(&chunk),
+                }
+            }
+            let _ = stream.write_all(answer(&head)).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    assert!(serving, "a reactor runs to serve the fake host");
+}
+
+/// When `pid` exits, open `fifo` for writing WITHOUT BLOCKING: a reader parked
+/// on it then reads EOF, and with no reader left the open fails at once. The
+/// wake runs on the reactor after the shared exit watch fires; no thread
+/// waits for it.
+#[cfg(unix)]
+pub(crate) fn wake_on_exit(pid: u32, fifo: &Path) {
+    let fifo = fifo.to_path_buf();
+    let armed = batten_ambient::exit::of(pid)
+        .expect("a live pid")
+        .then(move || {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+                .open(&fifo);
+        });
+    assert!(armed, "a reactor runs to watch {pid}");
 }
 
 /// Block until the process `pidfd` names has exited (CLOUD-2991): the pidfd

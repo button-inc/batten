@@ -796,38 +796,33 @@ fn an_orphaned_sweep_ends_and_leaves_nothing_running() {
 
     kill(shell.id(), "KILL");
     let _ = shell.wait();
-    // BOTH ENDS ARE EVENTS (CLOUD-2789): the sweep, no child of this case, by
-    // its pidfd, and the suite by the `alive` fifo's end. A parent watch that
+    // BOTH ENDS ARE EVENTS (CLOUD-2789): the sweep, no child of this case, and
+    // the suite's two processes, each by the shared exit watch. A parent watch that
     // never fires leaves the sweep and its suite running, and this case hangs.
     common::await_gone(sweep);
     hung.ended();
 }
 
 /// A toy whose `over_the_limit_is_refused` case never returns, and leaves a
-/// process of its own, with a [`Hung`] watching it. The case holds the `alive`
-/// fifo and hands it to the `sleep 3600` it spawns, writes its own pid and the
-/// sleep's into the `note` fifo, then sleeps an hour. `read` on a closed stdin
+/// process of its own, with a [`Hung`] watching it. The case spawns a
+/// `sleep 3600`, writes its own pid and the sleep's into the `note` fifo, then
+/// sleeps an hour. `read` on a closed stdin
 /// would return, so the wait has to be one nothing external can satisfy.
 #[cfg(unix)]
 fn hung_toy(name: &str) -> (PathBuf, Hung) {
     let fifos = common::scratch(&format!("mutate-{name}-fifos"));
-    let (note_at, alive_at) = (fifos.join("pids"), fifos.join("alive"));
-    let hung = Hung::watch(&note_at, &alive_at);
+    let note_at = fifos.join("pids");
+    let hung = Hung::watch(&note_at);
     let root = toy(name);
     let mut gate = String::from(TOY_GATE);
     gate.push_str(CAUGHT);
     gate.push('\n');
     write_program(&root, "mise-tasks/toy.sh", &gate);
-    let (note, alive) = (
-        note_at.display().to_string(),
-        alive_at.display().to_string(),
-    );
+    let note = note_at.display().to_string();
     let body = format!(
-        "let alive = std::fs::OpenOptions::new().append(true).open({alive:?}).expect(\"hold \
-         the alive fifo\");\n    let held = std::process::Command::new(\"sh\").args([\"-c\", \
-         \"exec 3>>\\\"$0\\\"; exec sleep 3600\", {alive:?}]).spawn().expect(\"spawn the \
-         grandchild\");\n    std::fs::write({note:?}, format!(\"{{}} {{}}\", std::process::id(), \
-         held.id())).expect(\"write the note\");\n    let _held = alive;\n    \
+        "let held = std::process::Command::new(\"sleep\").arg(\"3600\").spawn().expect(\"spawn \
+         the grandchild\");\n    std::fs::write({note:?}, format!(\"{{}} {{}}\", \
+         std::process::id(), held.id())).expect(\"write the note\");\n    \
          std::thread::sleep(std::time::Duration::from_secs(3600));"
     );
     write(
@@ -845,71 +840,67 @@ fn hung_toy(name: &str) -> (PathBuf, Hung) {
     (root, hung)
 }
 
-/// What a hung toy says while it runs, each read off a fifo so a case waits
-/// on it as an event and never on a clock (CLOUD-2789): the two pids its case
-/// records once it has started, and the end of everything it started, which
-/// is the `alive` fifo's end of file once its last holder is gone.
+/// What a hung toy says while it runs, each an event and never a clock
+/// (CLOUD-2789): the two pids its case writes to the `note` fifo once it has
+/// started, and then those two processes' exits, each a consumer of the
+/// reactor's one shared watch for its pid (`batten_ambient::exit`). No thread
+/// reads or waits for it.
 #[cfg(unix)]
 struct Hung {
-    pids: std::sync::mpsc::Receiver<Vec<u32>>,
-    gone: std::sync::mpsc::Receiver<()>,
-    /// The note fifo, which [`Hung::started_or`] closes empty when the sweep
-    /// ends before its case wrote it.
+    /// The note fifo, read on the calling thread: its blocking open IS the
+    /// wait for the case to start.
     note: std::path::PathBuf,
+    /// Both recorded pids, watched from the moment they are read, so a pid
+    /// the kernel reuses later is never the one waited for.
+    watched: std::cell::RefCell<Vec<batten_ambient::exit::Watching>>,
 }
 
 #[cfg(unix)]
 impl Hung {
-    /// Make both fifos and start reading them, before the toy can run.
-    fn watch(note: &Path, alive: &Path) -> Self {
+    /// Make the note fifo, before the toy can run.
+    fn watch(note: &Path) -> Self {
         common::fifo(note);
-        common::fifo(alive);
-        let (named, pids) = std::sync::mpsc::channel();
-        let note = note.to_path_buf();
-        let read = note.clone();
-        std::thread::spawn(move || {
-            let text = fs::read_to_string(&read).expect("read the note fifo");
-            let _ = named.send(
-                text.split_whitespace()
-                    .map(|pid| pid.parse().expect("a recorded pid"))
-                    .collect(),
-            );
-        });
-        let (ended, gone) = std::sync::mpsc::channel();
-        let alive = alive.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = fs::read_to_string(&alive);
-            let _ = ended.send(());
-        });
-        Self { pids, gone, note }
+        Self {
+            note: note.to_path_buf(),
+            watched: std::cell::RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The note's pids, read on this thread, and each watched from now on.
+    fn read_note(&self) -> Vec<u32> {
+        let pids: Vec<u32> = fs::read_to_string(&self.note)
+            .expect("read the note fifo")
+            .split_whitespace()
+            .map(|pid| pid.parse().expect("a recorded pid"))
+            .collect();
+        *self.watched.borrow_mut() = pids
+            .iter()
+            .map(|&pid| {
+                batten_ambient::exit::of(pid)
+                    .expect("a live pid")
+                    .watch()
+                    .expect("a watch on the hung case's process")
+            })
+            .collect();
+        pids
     }
 
     /// Block until the hung case has started, answering the two pids it
     /// recorded: its test binary, then the process it spawned.
     fn started(&self) -> Vec<u32> {
-        let pids = self.pids.recv().expect("the note's reader answers");
+        let pids = self.read_note();
         assert_eq!(pids.len(), 2, "the test binary and its child: {pids:?}");
         pids
     }
 
     /// [`Hung::started`], or the end of `sweep`'s process, whichever is first:
     /// a sweep that ends before its suite runs never writes the note, so its
-    /// exit closes the note empty and the case fails with what the sweep said,
+    /// exit wakes the note empty and the case fails with what the sweep said,
     /// read from `stderr`. BOTH ARE EVENTS, never a clock (`sleep_ban`).
     #[cfg(target_os = "linux")]
     fn started_or(&self, sweep: u32, stderr: &Path) -> Vec<u32> {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        let note = self.note.clone();
-        std::thread::spawn(move || {
-            common::await_gone(sweep);
-            // Non-blocking: once the case wrote the note, no reader is left,
-            // and the open fails rather than waiting for one.
-            let _ = fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-                .open(&note);
-        });
-        let pids = self.pids.recv().expect("the note's reader answers");
+        common::wake_on_exit(sweep, &self.note);
+        let pids = self.read_note();
         assert!(
             !pids.is_empty(),
             "the hung case never started; the sweep said:\n{}",
@@ -921,7 +912,9 @@ impl Hung {
 
     /// Block until everything the hung case started is gone.
     fn ended(&self) {
-        self.gone.recv().expect("the alive fifo's reader answers");
+        for watched in self.watched.borrow().iter() {
+            watched.wait().expect("the hung case's process ends");
+        }
     }
 }
 

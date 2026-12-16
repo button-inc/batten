@@ -216,26 +216,7 @@ pub(crate) fn release_host(
     )
     .unwrap();
 
-    let stage = home.join("stage");
-    std::fs::create_dir_all(&stage).unwrap();
-    let bin = stage.join(binary());
-    std::fs::write(&bin, SHIPPED).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let archive = home.join("release.tar.gz");
-    let packed = Command::new("tar")
-        .arg("-czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&stage)
-        .arg(binary())
-        .status()
-        .expect("run tar");
-    assert!(packed.success(), "the fixture archive must build");
-    let bytes = std::fs::read(&archive).unwrap();
+    let bytes = common::targz(&[(binary().as_str(), SHIPPED, 0o755)]);
 
     let asset = batten::engine::release_asset(served, &batten::engine::running_target());
     // Where the forge publishes `served`: a dev pre-release under `dev/`
@@ -2191,32 +2172,21 @@ mod repair {
             .expect("compress the archive")
     }
 
-    /// A loopback HTTP host answering every request with `body`, on a thread
-    /// that ends with the test process. The lock's one reachable URL.
+    /// A loopback HTTP host answering every request with `body`, served from
+    /// the reactor until the test process ends. The lock's one reachable URL.
     fn serve(body: Vec<u8>) -> u16 {
-        use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("the bound port").port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                let mut request = Vec::new();
-                let mut chunk = [0_u8; 4096];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    match stream.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(read) => request.extend_from_slice(&chunk[..read]),
-                    }
-                }
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = stream.write_all(head.as_bytes());
-                if !request.starts_with(b"HEAD") {
-                    let _ = stream.write_all(&body);
-                }
+        crate::common::serve_http(listener, move |request| {
+            let mut response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            if !request.starts_with(b"HEAD") {
+                response.extend_from_slice(&body);
             }
+            response
         });
         port
     }

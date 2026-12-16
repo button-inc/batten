@@ -327,10 +327,27 @@ pub(crate) fn read_request(stream: &mut impl std::io::BufRead) -> Option<(String
     Some((target, body))
 }
 
+/// [`read_request`] off an async stream: bytes accumulate until they parse
+/// as one whole request (headers and the body they promise), and `None` when
+/// the peer closes first. Requests here are small, so re-parsing the prefix
+/// on each read costs nothing that matters.
+async fn read_request_async(stream: &mut impl compio::io::AsyncRead) -> Option<(String, Vec<u8>)> {
+    let mut seen = Vec::new();
+    loop {
+        let compio::BufResult(read, chunk) = stream.read(Vec::with_capacity(16 * 1024)).await;
+        if read.ok()? == 0 {
+            return None;
+        }
+        seen.extend_from_slice(&chunk);
+        if let Some(request) = read_request(&mut std::io::Cursor::new(&seen)) {
+            return Some(request);
+        }
+    }
+}
+
 /// Serve `repos` (URL path to bare repository) over loopback HTTPS.
 pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
     use rustls_pki_types::pem::PemObject as _;
-    use std::io::Write as _;
 
     let tls = scratch(&format!("{case}-tls")).join("tls");
     std::fs::create_dir_all(&tls).unwrap();
@@ -366,45 +383,59 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
     let counted = std::sync::Arc::clone(&traffic);
     let faults = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let queued = std::sync::Arc::clone(&faults);
-    // A THREAD PER CONNECTION, as a real store serves: one client that stalls
-    // mid-request must not hold every other client's request behind it, which
-    // a serial loop did once 32 writers published at once (conformance P4).
+    // A TASK PER CONNECTION on the reactor, as a real store serves: one client
+    // that stalls mid-request must not hold every other client's request
+    // behind it, which a serial loop did once 32 writers published at once
+    // (conformance P4). Socket waits are tasks, never threads (CLOUD-3135);
+    // only `handle`, which still runs git, goes to the runtime's blocking pool.
     // Each request is still applied whole before its `applied` event.
     let repos = std::sync::Arc::new(repos);
-    std::thread::spawn(move || {
-        // A request never answered keeps its connection here, open.
-        let unanswered = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let Ok(connection) = rustls::ServerConnection::new(std::sync::Arc::clone(&config))
-            else {
-                continue;
-            };
-            let (seen, signal, queued, counted, done, repos, unanswered) = (
+    listener
+        .set_nonblocking(true)
+        .expect("a non-blocking listener for the reactor");
+    let serving = batten_ambient::reactor::spawn(move || async move {
+        let Ok(listener) = compio::net::TcpListener::from_std(listener) else {
+            return;
+        };
+        let acceptor = compio::tls::TlsAcceptor::from(config);
+        // A request never answered keeps its connection here, open. The
+        // reactor is one thread, so its tasks share it without a lock.
+        let unanswered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        while let Ok((stream, _)) = listener.accept().await {
+            let (acceptor, unanswered) = (acceptor.clone(), std::rc::Rc::clone(&unanswered));
+            let (seen, signal, queued, counted, done, repos) = (
                 std::sync::Arc::clone(&seen),
                 std::sync::Arc::clone(&signal),
                 std::sync::Arc::clone(&queued),
                 std::sync::Arc::clone(&counted),
                 std::sync::Arc::clone(&done),
                 std::sync::Arc::clone(&repos),
-                std::sync::Arc::clone(&unanswered),
             );
-            std::thread::spawn(move || {
-                let mut tls = rustls::StreamOwned::new(connection, stream);
-                let Some((target, body)) = read_request(&mut std::io::BufReader::new(&mut tls))
-                else {
+            compio::runtime::spawn(async move {
+                use compio::io::{AsyncWrite as _, AsyncWriteExt as _};
+                let Ok(mut tls) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let Some((target, body)) = read_request_async(&mut tls).await else {
                     return;
                 };
                 seen.lock().unwrap().push(target.clone());
                 signal.notify_all();
                 let fault = take_fault(&mut queued.lock().unwrap(), &target);
-                let path = target.trim_start_matches('/');
-                let handled = handle(&target, body, fault, |body| {
-                    repos
-                        .iter()
-                        .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
-                        .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], body))
-                });
+                let asked = target.clone();
+                let Ok(handled) = compio::runtime::spawn_blocking(move || {
+                    let path = asked.trim_start_matches('/');
+                    handle(&asked, body, fault, |body| {
+                        repos
+                            .iter()
+                            .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
+                            .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], body))
+                    })
+                })
+                .await
+                else {
+                    return;
+                };
                 counted.lock().unwrap().record(&handled);
                 if handled.applied {
                     done.lock().unwrap().push(target.clone());
@@ -412,19 +443,21 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
                 }
                 match handled.reply {
                     Reply::Drop => {}
-                    Reply::Hold => unanswered.lock().unwrap().push(tls),
+                    Reply::Hold => unanswered.borrow_mut().push(tls),
                     Reply::Head(head, body) => {
-                        let _ = tls.write_all(head.as_bytes());
+                        let _ = tls.write_all(head.into_bytes()).await;
                         if let Some(body) = body {
-                            let _ = tls.write_all(&body);
+                            let _ = tls.write_all(body).await;
                         }
-                        tls.conn.send_close_notify();
-                        let _ = tls.flush();
+                        // close_notify, then the flush that sends it.
+                        let _ = tls.shutdown().await;
                     }
                 }
-            });
+            })
+            .detach();
         }
     });
+    assert!(serving, "a reactor runs to serve the state host");
     Host {
         base,
         ca: tls.join("ca.pem"),

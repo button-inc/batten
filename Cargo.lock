@@ -247,6 +247,9 @@ name = "batten-ambient"
 version = "0.0.225"
 dependencies = [
  "compio",
+ "nix",
+ "rustix",
+ "see",
 ]
 
 [[package]]
@@ -1207,6 +1210,7 @@ version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
+ "parking",
  "pin-project-lite",
 ]
 
@@ -3062,6 +3066,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
+name = "parking"
+version = "2.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3662,6 +3672,20 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "see"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9fc184abdc7f255d1be5a76bec635becb0248713d833ede3316019e5786508aa"
+dependencies = [
+ "event-listener",
+ "futures-util",
+ "local-event",
+ "parking_lot 0.12.5",
+ "scopeguard",
+ "thiserror",
+]
 
 [[package]]
 name = "semver"

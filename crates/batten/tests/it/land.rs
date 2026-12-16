@@ -1556,29 +1556,35 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
         .spawn()
         .expect("run batten land lap");
     let mut stderr_pipe = child.stderr.take().expect("land's stderr");
-    let err = std::thread::spawn(move || {
-        let mut said = String::new();
-        let _ = std::io::Read::read_to_string(&mut stderr_pipe, &mut said);
-        said
-    });
-    let mut out = String::new();
-    for line in std::io::BufRead::lines(std::io::BufReader::new(
-        child.stdout.take().expect("land's stdout"),
-    )) {
-        let line = line.expect("read land's stdout");
-        out.push_str(&line);
-        out.push('\n');
-        if line.contains("land: lap 2") {
-            break;
-        }
-    }
-    rustix::process::kill_process(
-        rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid"),
-        rustix::process::Signal::TERM,
-    )
-    .expect("stop land");
-    let _ = child.wait().expect("reap land");
-    let err = err.join().expect("land's stderr");
+    let stdout_pipe = child.stdout.take().expect("land's stdout");
+    // STDERR DRAINED BESIDE the stdout read, both joined: the drain ends with
+    // land's exit, which the stdout side causes once lap 2 opens.
+    let (err, out) = batten_ambient::thread::both(
+        move || {
+            let mut said = String::new();
+            let _ = std::io::Read::read_to_string(&mut stderr_pipe, &mut said);
+            said
+        },
+        || {
+            let mut out = String::new();
+            for line in std::io::BufRead::lines(std::io::BufReader::new(stdout_pipe)) {
+                let line = line.expect("read land's stdout");
+                out.push_str(&line);
+                out.push('\n');
+                if line.contains("land: lap 2") {
+                    break;
+                }
+            }
+            rustix::process::kill_process(
+                rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid"))
+                    .expect("a pid"),
+                rustix::process::Signal::TERM,
+            )
+            .expect("stop land");
+            let _ = child.wait().expect("reap land");
+            out
+        },
+    );
     assert!(out.contains("land: lap 1"), "the lap opens: {out} {err}");
     assert!(
         out.contains("land: lap 2"),
@@ -1670,11 +1676,13 @@ fn land_ends_when_its_parent_is_killed(
     .expect("a pidfd on land");
     parent.kill().expect("SIGKILL land's parent");
     parent.wait().expect("reap land's parent");
-    // DRAINED ON A THREAD so land never blocks writing a line nobody reads.
-    let drain = std::thread::spawn(move || lines.for_each(drop));
-    // LAND ENDS ITSELF: nothing here signals it.
-    common::await_gone_fd(&land);
-    drain.join().expect("drain land's stdout");
+    // DRAINED BESIDE THE WAIT so land never blocks writing a line nobody
+    // reads; LAND ENDS ITSELF, nothing here signals it, and its exit ends the
+    // drain.
+    let ((), ()) = batten_ambient::thread::both(
+        move || lines.for_each(drop),
+        || common::await_gone_fd(&land),
+    );
 }
 
 /// Off linux the case returned before it spawned anything.

@@ -454,25 +454,12 @@ fn generate_man(command: &str) -> Output {
 fn rendered_pages() -> Vec<(PathBuf, String, Output)> {
     let pages = committed_pages();
     let lanes = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
-    let chunk = pages.len().div_ceil(lanes).max(1);
-    std::thread::scope(|scope| {
-        let lanes: Vec<_> = pages
-            .chunks(chunk)
-            .map(|lane| {
-                scope.spawn(move || {
-                    lane.iter()
-                        .map(|(path, command)| {
-                            (path.clone(), command.clone(), generate_man(command))
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        lanes
-            .into_iter()
-            .flat_map(|lane| lane.join().expect("a render lane panicked"))
-            .collect()
+    batten_ambient::thread::fan_out(&pages, lanes, &|(path, command)| {
+        (path.clone(), command.clone(), generate_man(command))
     })
+    .into_iter()
+    .map(|page| page.expect("a render panicked"))
+    .collect()
 }
 
 #[test]

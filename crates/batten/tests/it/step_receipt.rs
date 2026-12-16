@@ -1338,7 +1338,7 @@ fn held_step(repo: &Repo) -> (Output, u64) {
     let _ = std::fs::remove_file(&gate);
     crate::common::fifo(&gate);
     let fill = gate.clone();
-    let filler = std::thread::spawn(move || {
+    let fill_gate = move || {
         use std::io::Write as _;
         let mut end = std::fs::OpenOptions::new()
             .write(true)
@@ -1353,11 +1353,13 @@ fn held_step(repo: &Repo) -> (Output, u64) {
         }
         drop(end);
         u64::try_from(opened.elapsed().as_millis()).expect("a span in u64 millis")
-    });
+    };
     let gate = gate.to_str().expect("a UTF-8 temp path");
     let script = format!("cat '{gate}' > /dev/null");
-    let out = repo.run_step(&["mystep"], &["sh", "-c", &script], &[]);
-    let held = filler.join().expect("the filler thread");
+    // THE FILLER BESIDE THE STEP, both joined: the step drains what it writes.
+    let (held, out) = batten_ambient::thread::both(fill_gate, || {
+        repo.run_step(&["mystep"], &["sh", "-c", &script], &[])
+    });
     (out, held)
 }
 

@@ -964,24 +964,20 @@ fn a_repository_that_provisions_nothing_is_not_an_error() {
 /// this replaced did not have at all (`--max-time` and `--connect-timeout` were
 /// both absent, so `provision apply` hung indefinitely).
 ///
-/// The listener is moved into a detached thread that accepts and holds. It never
-/// writes, and it dies with the process.
+/// The listener is held for the case and never accepts: the kernel's backlog
+/// connects the client, nothing ever writes, and it closes with the case.
 #[test]
 fn a_server_that_accepts_and_never_answers_times_out_rather_than_hanging() {
     use std::net::TcpListener;
 
     let env = Env::new("provision-hung");
+    // HELD, NEVER ACCEPTING: the kernel completes the handshake into the
+    // listen backlog, so the client is connected and nothing ever writes or
+    // closes. Accepting and dropping a stream would send a FIN, and the client
+    // would fail fast on a closed connection, which is a different answer and
+    // not the one under test. No thread serves it.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        // Hold every accepted connection open, writing nothing. Dropping the
-        // stream would send a FIN and the client would fail fast on a closed
-        // connection — which is a different answer, and not the one under test.
-        let mut held = Vec::new();
-        while let Ok((stream, _)) = listener.accept() {
-            held.push(stream);
-        }
-    });
 
     env.config(&manifest(
         &format!("https://127.0.0.1:{port}/payload.bin"),
@@ -1049,14 +1045,10 @@ fn the_timeout_is_what_ends_it_rather_than_an_instant_failure() {
     use std::net::TcpListener;
 
     let env = Env::new("provision-hung-clock");
+    // Held, never accepting: the backlog connects the client and nothing ever
+    // answers (as `a_server_that_accepts_and_never_answers…` above).
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        let mut held = Vec::new();
-        while let Ok((stream, _)) = listener.accept() {
-            held.push(stream);
-        }
-    });
 
     env.config(&manifest(
         &format!("https://127.0.0.1:{port}/payload.bin"),
@@ -1170,8 +1162,8 @@ fn host_ca_configuration_reaches_the_fetch() {
     }
     assert!(ready, "the TLS listener never came up");
     // Drained to its end, so a chatty listener never blocks on a full pipe;
-    // the thread ends with the listener's EOF when the case stops it.
-    std::thread::spawn(move || {
+    // the drain ends with the listener's EOF when the case stops it.
+    let _ = batten_ambient::reactor::off_clock(move || {
         let mut rest = [0_u8; 4096];
         while std::io::Read::read(&mut said, &mut rest).unwrap_or(0) > 0 {}
     });

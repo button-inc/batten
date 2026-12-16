@@ -460,32 +460,27 @@ fn two_concurrent_consumes_resolve_to_exactly_one_winner() {
     )
     .expect("issued");
 
-    let outcomes: Vec<Result<Record, Refused>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                let root = root.clone();
-                let issued = issued.clone();
-                scope.spawn(move || {
-                    admission::consume(
-                        &root,
-                        &issued,
-                        &Situation {
-                            rule: "diff ship early",
-                            verdict: "diff ship early",
-                            subject: "a.rs",
-                            anchor: "call:head1",
-                            epoch: "epoch1",
-                        },
-                    )
-                    .expect("the store answered")
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("the thread finished"))
-            .collect()
-    });
+    // EIGHT CONSUMERS AT ONCE, one worker each, so all eight race the same
+    // compare-and-set.
+    let racers = [(); 8];
+    let outcomes: Vec<Result<Record, Refused>> =
+        batten_ambient::thread::fan_out(&racers, racers.len(), &|()| {
+            admission::consume(
+                &root,
+                &issued,
+                &Situation {
+                    rule: "diff ship early",
+                    verdict: "diff ship early",
+                    subject: "a.rs",
+                    anchor: "call:head1",
+                    epoch: "epoch1",
+                },
+            )
+            .expect("the store answered")
+        })
+        .into_iter()
+        .map(|outcome| outcome.expect("the consumer finished"))
+        .collect();
 
     assert_eq!(
         outcomes.iter().filter(|outcome| outcome.is_ok()).count(),

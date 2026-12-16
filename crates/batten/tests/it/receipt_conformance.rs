@@ -991,35 +991,25 @@ fn kill_marked(_: &str) {
     unreachable!("kill_marked holds a unix process boundary")
 }
 
-/// A watch on a held unit's pid that a reused pid cannot fool: a pidfd on
-/// Linux. Off Linux there is no pidfd; the cases that watch return first.
-#[cfg(target_os = "linux")]
-type Watch = std::os::fd::OwnedFd;
-#[cfg(not(target_os = "linux"))]
-struct Watch;
+/// A watch on a held unit's pid that a reused pid cannot fool: subscribed
+/// at once, so its pidfd (Linux) or kqueue registration (macOS) pins the
+/// process before the case acts on it.
+#[cfg(unix)]
+type Watch = batten_ambient::exit::Watching;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn watch(pid: &str) -> Watch {
-    rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn watch(_pid: &str) -> Watch {
-    Watch
+    batten_ambient::exit::of(pid.trim().parse().expect("a pid"))
+        .expect("a live pid")
+        .watch()
+        .expect("a watch on the held unit")
 }
 
 /// Blocks until the watched process is gone, a zombie included.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn await_gone(watched: &Watch) {
-    common::await_gone_fd(watched);
+    watched.wait().expect("the held unit's exit");
 }
-
-#[cfg(not(target_os = "linux"))]
-fn await_gone(_watched: &Watch) {}
 
 /// `command`, started in a process group of its own, so the child leaves the
 /// test's group. Off Linux the command is returned as it is.
@@ -4272,26 +4262,27 @@ fn kill_group(pid: u32) {
 #[cfg(unix)]
 fn held_or_ended(child: std::process::Child, report: &Path, record: &Path) -> u32 {
     let pid = child.id();
-    let (said, heard) = std::sync::mpsc::channel::<Option<String>>();
-    let reported = said.clone();
-    let reader = report.to_path_buf();
-    std::thread::spawn(move || {
-        let _ = reported.send(std::fs::read_to_string(&reader).ok());
-    });
-    std::thread::spawn(move || {
-        let mut child = child;
-        let _ = child.wait();
-        let _ = said.send(None);
-    });
-    if heard
-        .recv()
-        .expect("the report or the exit")
-        .is_some_and(|held| !held.trim().is_empty())
-    {
+    // THE REPORT OR THE EXIT, whichever is first, read on THIS thread: the
+    // shared exit watch reaps the lap and wakes the read empty if it exits
+    // before its unit reports.
+    let wake = report.to_path_buf();
+    let armed = batten_ambient::exit::of(pid)
+        .expect("a live pid")
+        .then(move || {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            // Exited, so this only reaps.
+            let mut child = child;
+            let _ = child.wait();
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+                .open(&wake);
+        });
+    assert!(armed, "a reactor runs to watch the lap");
+    let held = std::fs::read_to_string(report).unwrap_or_default();
+    if !held.trim().is_empty() {
         return pid;
     }
-    // RELEASE THE READER, then say why the lap never held.
-    let _ = std::fs::write(report, "");
     panic!(
         "the lap ended before its unit held: {}",
         std::fs::read_to_string(record).unwrap_or_default()
@@ -8706,17 +8697,7 @@ fn kill_at_stop(_: std::process::Child, _: &Path) -> Result<(), String> {
 /// gone, which ends the read empty instead.
 #[cfg(unix)]
 fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
-    let watched = watch(&lap_pid.to_string());
-    let wake = report.to_path_buf();
-    std::thread::spawn(move || {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        await_gone(&watched);
-        // NON-BLOCKING: with the reader already gone, the open fails at once.
-        let _ = std::fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-            .open(&wake);
-    });
+    common::wake_on_exit(lap_pid, report);
     let pid = std::fs::read_to_string(report).expect("the stop reports");
     (!pid.trim().is_empty()).then_some(pid)
 }

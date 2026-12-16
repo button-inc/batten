@@ -1238,37 +1238,25 @@ fn sweep_killed_when(
     mut kill: impl FnMut(&str) -> bool,
 ) -> (bool, String) {
     use std::io::BufRead as _;
+    // ONE PIPE FOR BOTH STREAMS: stdout and stderr share its writing end, so
+    // the kernel interleaves them in the order written and this thread reads
+    // the one stream live. No pump per stream.
+    let (merged, writer) = std::io::pipe().expect("a pipe for the sweep's output");
     let mut command = common::batten();
     command
         .args(["__mutate-schema", file, "2"])
         .current_dir(repo)
         .env_remove("CI")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stdout(writer.try_clone().expect("a second writing end"))
+        .stderr(writer);
     let mut child = command.spawn().expect("spawn the sweep");
+    // The command holds the writing ends; dropping it leaves the child's
+    // copies as the only ones, so the read ends at the child's exit.
+    drop(command);
     let pid = i32::try_from(child.id()).expect("a pid");
-    let (send, lines) = std::sync::mpsc::channel::<String>();
-    let streams: Vec<Box<dyn std::io::Read + Send>> = vec![
-        Box::new(child.stdout.take().expect("its stdout")),
-        Box::new(child.stderr.take().expect("its stderr")),
-    ];
-    let pumps: Vec<std::thread::JoinHandle<()>> = streams
-        .into_iter()
-        .map(|stream| {
-            let send = send.clone();
-            std::thread::spawn(move || {
-                for line in std::io::BufReader::new(stream)
-                    .lines()
-                    .map_while(Result::ok)
-                {
-                    if send.send(line).is_err() {
-                        break;
-                    }
-                }
-            })
-        })
-        .collect();
-    drop(send);
+    let lines = std::io::BufReader::new(merged)
+        .lines()
+        .map_while(Result::ok);
     let (mut said, mut killed) = (String::new(), false);
     for line in lines {
         // NEXTEST COLOURS ITS CASE LINES: matched on the text, escapes off.
@@ -1286,9 +1274,6 @@ fn sweep_killed_when(
         }
     }
     let _ = child.wait();
-    for pump in pumps {
-        let _ = pump.join();
-    }
     (killed, said)
 }
 
@@ -1637,11 +1622,10 @@ fn an_in_flight_seal_is_made_and_handed_off_during_the_suite() {
     };
     // THE TWO RUNS AT ONCE (CLOUD-2904): each seeds its own repository and
     // shares nothing with the other, so neither can read the other's seals.
-    let ((said, err), (said_default, err_default)) = std::thread::scope(|scope| {
-        let floored = scope.spawn(|| run("mutate-schema-in-flight", Some("2")));
-        let default = run("mutate-schema-in-flight-default", None);
-        (floored.join().expect("the floored run"), default)
-    });
+    let ((said, err), (said_default, err_default)) = batten_ambient::thread::both(
+        || run("mutate-schema-in-flight", Some("2")),
+        || run("mutate-schema-in-flight-default", None),
+    );
     let at = sealed(&said);
     assert!(!at.is_empty(), "{said}\n{err}");
     assert!(

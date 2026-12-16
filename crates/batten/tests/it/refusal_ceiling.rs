@@ -934,15 +934,14 @@ fn the_legend_is_within_its_ceiling() {
 fn parallel_denials_deliver_one_full_copy() {
     let repo = fixture("parallel-denials");
     let command = "head -40 batten.toml";
-    let lines: Vec<String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..8)
-            .map(|_| scope.spawn(|| fires_in(&repo, Some("A"), None, command)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("a firing thread"))
-            .collect()
-    });
+    // EIGHT FIRINGS AT ONCE, one worker each.
+    let firings = [(); 8];
+    let lines: Vec<String> = batten_ambient::thread::fan_out(&firings, firings.len(), &|()| {
+        fires_in(&repo, Some("A"), None, command)
+    })
+    .into_iter()
+    .map(|line| line.expect("a firing finished"))
+    .collect();
     let full = lines.iter().filter(|line| line.contains(FULL)).count();
     assert_eq!(full, 1, "exactly one full arm in the batch: {lines:#?}");
 }

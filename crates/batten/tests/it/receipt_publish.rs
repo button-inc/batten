@@ -1048,13 +1048,16 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
                 two.clone(),
                 b.clone(),
             );
-            std::thread::spawn(move || {
-                stand_up(bare, |_| {});
-                receipts::publish_mutate(REMOTE, &two.join(".git"), &name, &b, PRODUCER, 2)
-                    .expect("the rival publishes")
-            })
-            .join()
-            .unwrap();
+            // ON A THREAD OF ITS OWN, because the transport stand-in is
+            // per-thread: the rival serves the store through its own.
+            let (_, ()) = batten_ambient::thread::both(
+                move || {
+                    stand_up(bare, |_| {});
+                    receipts::publish_mutate(REMOTE, &two.join(".git"), &name, &b, PRODUCER, 2)
+                        .expect("the rival publishes")
+                },
+                || (),
+            );
         }
     });
     receipts::publish_mutate(REMOTE, &one.join(".git"), &name, &a, PRODUCER, 1).expect("publish");
@@ -2033,26 +2036,19 @@ pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool
         receipts::publish_rows(REMOTE, &git, &first, 1).expect("the first publish");
     }
     let before = pushes.load(Ordering::Relaxed);
-    let green = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..writers)
-            .map(|n| {
-                let (bare, pushes, git) = (bare.clone(), pushes.clone(), git.clone());
-                scope.spawn(move || {
-                    // THE STAND-IN IS PER THREAD: each writer serves the one
-                    // store through its own.
-                    serve_counted(bare, pushes);
-                    let units = units_at(case, &format!("w{n}"));
-                    let key = format!("key-{n}");
-                    units.put(step, key.as_bytes(), b"value", "c1").unwrap();
-                    receipts::publish_rows(REMOTE, &git, &units, 2).is_ok()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| usize::from(handle.join().expect("a writer")))
-            .sum()
-    });
+    // EVERY WRITER AT ONCE, one worker each. THE STAND-IN IS PER THREAD: each
+    // writer serves the one store through its own, stood up in its item.
+    let numbered: Vec<usize> = (0..writers).collect();
+    let green: usize = batten_ambient::thread::fan_out(&numbered, numbered.len().max(1), &|&n| {
+        serve_counted(bare.clone(), pushes.clone());
+        let units = units_at(case, &format!("w{n}"));
+        let key = format!("key-{n}");
+        units.put(step, key.as_bytes(), b"value", "c1").unwrap();
+        receipts::publish_rows(REMOTE, &git, &units, 2).is_ok()
+    })
+    .into_iter()
+    .map(|wrote| usize::from(wrote.expect("a writer")))
+    .sum();
     serve_counted(bare, pushes.clone());
     let reader = units_at(case, "reader");
     let readable = receipts::pull_rows(REMOTE, &git, &reader).expect("pull");

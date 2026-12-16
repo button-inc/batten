@@ -2671,7 +2671,8 @@ fn sweep_group(leader: u32) {
 }
 
 /// How long a timed-out runner has to end what it started before `SIGKILL`.
-#[cfg(unix)]
+/// Declared on every platform: only the `SIGTERM` it times is unix's, and
+/// `capture::drive` gates that itself.
 const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// `SIGTERM` the process group `leader` leads, through [`crate::exec::signal_group`].

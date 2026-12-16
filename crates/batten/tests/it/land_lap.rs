@@ -2196,20 +2196,20 @@ fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
     std::fs::create_dir_all(&tree).expect("the build tree");
     let held = std::fs::File::open(&tree).expect("open the tree");
     held.try_lock().expect("hold it as another collector would");
-    let waiting = tree.clone();
-    let waiter = std::thread::spawn(move || batten::collect::await_collectors(&[waiting]));
-    assert!(
-        std::fs::File::open(&tree)
-            .expect("open the tree")
-            .try_lock()
-            .is_err(),
-        "the collector still holds its tree while the waiter waits"
+    let (waited, ()) = batten_ambient::thread::both(
+        || batten::collect::await_collectors(std::slice::from_ref(&tree)),
+        || {
+            assert!(
+                std::fs::File::open(&tree)
+                    .expect("open the tree")
+                    .try_lock()
+                    .is_err(),
+                "the collector still holds its tree while the waiter waits"
+            );
+            drop(held);
+        },
     );
-    drop(held);
-    assert!(
-        waiter.join().expect("the waiter returns"),
-        "the waiter returns once the collector releases"
-    );
+    assert!(waited, "the waiter returns once the collector releases");
     assert!(
         std::fs::File::open(&tree)
             .expect("open the tree")

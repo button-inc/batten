@@ -145,10 +145,7 @@ fn two_checks_at_once_do_not_measure_each_other() {
     // ONE copy, both runs over it: the property is that two runs against ONE
     // checkout do not see each other's scratch.
     let root = bench_copy("bench-tokens-concurrent");
-    let shared = root.clone();
-    let other = std::thread::spawn(move || check(&shared));
-    let mine = check(&root);
-    let theirs = other.join().expect("the second check ran");
+    let (theirs, mine) = batten_ambient::thread::both(|| check(&root), || check(&root));
     assert_eq!(
         (mine.status.code(), theirs.status.code()),
         (Some(0), Some(0)),

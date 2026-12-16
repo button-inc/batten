@@ -32,6 +32,17 @@ where
     inbox.send(job).is_ok()
 }
 
+/// Run blocking `work` that no caller waits on (a reap of finished scratch, a
+/// pipe drained to its end) on the reactor runtime's blocking pool, detached.
+/// Never on the reactor's own thread, whose every wait it would stall; never a
+/// thread of its own. `false` when no reactor could be started, so nothing
+/// runs.
+pub fn off_clock(work: impl FnOnce() + Send + 'static) -> bool {
+    spawn(move || async move {
+        let _ = compio::runtime::spawn_blocking(work).await;
+    })
+}
+
 /// Start the reactor's thread: a compio runtime that takes each job off the
 /// inbox on its blocking pool and spawns the job's future as a local task.
 #[expect(
