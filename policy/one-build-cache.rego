@@ -2,6 +2,8 @@
 #MUTANT assignment-unmatched|s@^\tstartswith(word, "CARGO_TARGET_DIR=")$@\tfalse@|test_a_target_override_is_refused_even_mediated
 #MUTANT segments-unread|s@^\tsome segment in object.get(input.call, "segments", \[\])$@\tfalse@|test_a_target_override_is_refused_even_mediated
 #MUTANT arguments-unread|s@^\tsome program in input.call.programs$@\tfalse@|test_a_target_override_is_refused_even_mediated
+#MUTANT flag-unmatched|s@^\tflag_names_a_cache(word)$@\tfalse@|test_a_target_dir_flag_is_refused
+#MUTANT build-dir-unmatched|s@^\tstartswith(word, prefix)$@\tfalse@|test_a_build_dir_assignment_is_refused
 #MUTANT event-unchecked|s@^\tobject.get(input.call, "event", "pre-tool") == "pre-tool"$@\ttrue@|test_a_post_tool_echo_is_not_repeated
 # METADATA
 # description: |
@@ -38,6 +40,38 @@ violation contains {
 	some word in assigned_words
 	startswith(word, "CARGO_TARGET_DIR=")
 }
+
+# THE OTHER CACHE ASSIGNMENTS: the target directory's config-environment form,
+# and the build directory, the half the lap shares.
+violation contains {
+	"rule": "cargo run refused",
+	"verdict": "cargo run refused",
+	"subjects": [{"count": 1}],
+} if {
+	object.get(input.call, "event", "pre-tool") == "pre-tool"
+	some word in assigned_words
+	some prefix in {"CARGO_BUILD_TARGET_DIR=", "CARGO_BUILD_BUILD_DIR="}
+	startswith(word, prefix)
+}
+
+# THE FLAG IS THE SAME OVERRIDE (measured 16 Dec: `cargo check --target-dir
+# <scratch>` passed this module and began a second full cache). Read on the
+# cargo program's own arguments, never the command text.
+violation contains {
+	"rule": "cargo run refused",
+	"verdict": "cargo run refused",
+	"subjects": [{"count": 1}],
+} if {
+	object.get(input.call, "event", "pre-tool") == "pre-tool"
+	some program in input.call.programs
+	program.name == "cargo"
+	some word in program.arguments
+	flag_names_a_cache(word)
+}
+
+flag_names_a_cache(word) if word == "--target-dir"
+
+flag_names_a_cache(word) if startswith(word, "--target-dir=")
 
 # A WORD THAT IS THE ASSIGNMENT, never text that mentions it: a commit
 # message naming the variable was refused when this matched the command
@@ -105,6 +139,21 @@ test_a_later_segment_is_judged_too if {
 		"programs": [prog("cd", ["crates/batten"], false), prog("cargo", ["test"], true)],
 		"roots": ["/r"],
 	}}
+}
+
+test_a_target_dir_flag_is_refused if {
+	some _ in violation with input as call(
+		"mise exec -- cargo check --target-dir /s/t",
+		[prog("mise", ["exec", "--", "cargo", "check", "--target-dir", "/s/t"], false), prog("cargo", ["check", "--target-dir", "/s/t"], true)],
+	)
+	some _ in violation with input as call("cargo build --target-dir=/s/t", [prog("cargo", ["build", "--target-dir=/s/t"], false)])
+}
+
+test_a_build_dir_assignment_is_refused if {
+	some _ in violation with input as call(
+		"mise exec -- env CARGO_BUILD_BUILD_DIR=t cargo build",
+		[prog("mise", ["exec", "--", "env", "CARGO_BUILD_BUILD_DIR=t", "cargo", "build"], false), prog("cargo", ["build"], true)],
+	)
 }
 
 test_a_post_tool_echo_is_not_repeated if {
