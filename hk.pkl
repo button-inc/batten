@@ -1236,6 +1236,7 @@ hooks {
             "crates/batten-core/src/step_table.rs",
             "crates/batten-facts/src/facts.rs",
             "crates/batten-facts/src/register.rs",
+            "crates/batten/src/codemod_recipe.rs",
             "crates/batten/src/config.rs",
             "crates/batten/src/config_model.rs",
             "crates/batten/src/defects.rs",

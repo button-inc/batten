@@ -1429,7 +1429,7 @@ fn feature_clone_asserted(name: &str, shallow: bool) -> std::path::PathBuf {
 fn replay_under_a_refusing_disk(clone: &Path) -> (i32, String) {
     std::fs::write(
         clone.join("batten.toml"),
-        "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = 100\nmax_free_mb = 200\n",
+        "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = 100\nmax_free_mb = 200\n\n[[prune.class]]\nreader = \"cargo-graph\"\n\n[[prune.class]]\nreader = \"cargo-mutants-copy\"\n",
     )
     .expect("write batten.toml");
     let output = batten()

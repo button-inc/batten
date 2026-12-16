@@ -54,12 +54,11 @@ command in your container** (CLOUD-2117); a mechanism awaited over the instance 
 hand; your landed work spared. Can do it, do it; can't, file it.
 
 **An override ask is ONE yes/no on the override, never a menu of routes**
-(CLOUD-680), through the question tool, never chat (only its answer reaches
-`.batten/asked.jsonl`), one per subject the refusal names (CLOUD-3032). It carries the refusing gate and its verdict string, what the gate
+(CLOUD-680), via the question tool, never chat (only it reaches
+`.batten/asked.jsonl`), one per refused subject (CLOUD-3032). It carries the refusing gate and its verdict string, what the gate
 asserts in a sentence, why the refusal should not stand here, the cost if you are
 wrong, and any part of the refusal you caused — then asks whether to override,
-naming the rule, verdict and path in backticks, its yes option labelled `Admit`
-(the only label `override spend` counts). A
+naming the rule, verdict and path in backticks, its yes option labelled `Admit`. A
 route reaching the same outcome with less of the gate applied is never offered as
 an option: it is either the honest answer or it is laundering.
 
@@ -116,7 +115,7 @@ in the web sandbox: `mem:github-access`.)
    `origin/main`), so neither is a prior step (CLOUD-2240). `land` readies after
    its push — a ready by hand buys only draft-era skips (CLOUD-247). No wall clock, only counts, never the PR webhook;
    it stops on a conflict, a failed `verify` or red CI, never on a lap count. **When
-   a stop says run it again, run it again.** A push restarts a running lap on the new tip itself.
+   a stop says run it again, run it again.** A push restarts a running lap.
 3. **Never re-run CI on an already-tested SHA.** Fast-forward means `main` takes
    the PR's exact, already-passed commits. Don't add push-to-`main` triggers.
 
@@ -153,9 +152,7 @@ its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`*
    without a runnable gate is half a change. **A green gate says "nothing it can
    SEE is wrong", never "nothing is wrong"**: say why no case escapes, which
    mutation SHOWS and a surviving mutant refutes; escapes are owed the gate.
-   **The mutation harness is cargo-mutants.** A `#MUTANT` row exists only for a
-   non-Rust source cargo-mutants cannot reach (rego, YAML, TOML); Rust never
-   gets one.
+   **Mutation is cargo-mutants**; a `#MUTANT` row is for non-Rust sources only.
    **Testing trophy**: mostly integration — the library's interface called
    in-process over a fixture, the binary only at the process boundary — DRY: one
    fast case per behaviour.

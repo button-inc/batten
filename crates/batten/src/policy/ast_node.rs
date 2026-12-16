@@ -223,8 +223,8 @@ impl Node {
         }
     }
 
-    /// The same value as a `serde_json::Value`, for the equivalence proof.
-    #[cfg(test)]
+    /// The same value as a `serde_json::Value`: the equivalence proof's, and
+    /// [`crate::policy::tests_only_change`]'s rule comparison.
     #[must_use]
     pub fn to_json(&self) -> batten_facts::json::Value {
         match self {

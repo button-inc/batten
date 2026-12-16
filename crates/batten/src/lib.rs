@@ -758,7 +758,7 @@ pub fn run(
                 let _ = hook::NAMED_EVENT.set(event);
             }
             run_hook(
-                harness,
+                (&mut input, harness),
                 supplied_instant(instant.as_deref())?,
                 mode,
                 &overrides,
@@ -3449,6 +3449,7 @@ fn run_artifacts_write(request: &cli::ArtifactsWrite, out: &mut dyn Write) -> Re
             ("batten.local.schema.json", config::override_schema()?),
             ("policy-input.schema.json", policy::tree_input_schema()?),
             ("policy-call.schema.json", policy::call_input_schema()?),
+            ("codemod.schema.json", codemod_recipe::schema()?),
         ] {
             crate::durable::replace(dir.join(name), format!("{body}\n"))?;
         }
@@ -24558,7 +24559,8 @@ fn hook_call_memos(
 }
 
 fn run_hook(
-    harness: crate::config_model::Harness,
+    // What the call is read from: the entry's stdin, in the host's dialect.
+    (input, harness): (&mut input::Input, crate::config_model::Harness),
     // Resolved by the dispatch (CLOUD-1170) — see `Recency::now`.
     instant: std::time::SystemTime,
     mode: Mode,
@@ -24572,7 +24574,7 @@ fn run_hook(
     let _memos = hook_call_memos(harness);
     // THE HARNESS, BOUND FOR THE FACTS THAT DIFFER PER HOST (CLOUD-2709).
     hook::bind_harness(harness);
-    let Some(payload) = read_payload(mode, err)? else {
+    let Some(payload) = read_payload(input, mode, err)? else {
         return Ok(ExitCode::Success);
     };
     // THE FOLLOW, BEFORE THIS BUILD READS THE PAYLOAD FOR ITSELF. An answer the
@@ -25646,7 +25648,11 @@ fn answer_permission_event(
 /// that did not run, and the silent version of that is byte-identical to a clean
 /// allow — the false green this engine exists to catch, in the one place nobody
 /// would think to look.
-fn read_payload(mode: Mode, err: &mut dyn Write) -> Result<Option<Payload>> {
+fn read_payload(
+    input: &mut input::Input,
+    mode: Mode,
+    err: &mut dyn Write,
+) -> Result<Option<Payload>> {
     // STREAMED, NEVER HELD WHOLE (CLOUD-2224). Measured: reading a 50 MB payload
     // whole peaked at 150 MiB; streamed, at the process baseline. The bound is
     // the default one, because the configured bound lives under the authority
@@ -25660,7 +25666,10 @@ fn read_payload(mode: Mode, err: &mut dyn Write) -> Result<Option<Payload>> {
     // envelope pins; `rewrite_post_tool` leaves alone a spilled result that a
     // raised bound would keep.
     let bound = capture::DEFAULT_RESULT_MAX_TOKENS;
-    let read = stream_input::read(std::io::stdin().lock(), &spool, bound, o200k::tokens);
+    // THE ENTRY'S STDIN, NEVER THE PROCESS'S (CLOUD-3135): an in-process caller
+    // scopes its payload on the entry, and reading `std::io::stdin()` here
+    // handed every in-process hook case an empty payload to decode.
+    let read = stream_input::read(input.stream(), &spool, bound, o200k::tokens);
     let Ok(streamed) = read else {
         let _ = std::fs::remove_dir_all(&spool);
         // STDIN THAT WOULD NOT READ IS NOT A PAYLOAD THAT WOULD NOT DECODE: an

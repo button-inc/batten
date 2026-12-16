@@ -19665,6 +19665,7 @@ inputs = [
   ".config/nextest.toml",
   "crates/batten-facts",
   "crates/batten-fsio",
+  "crates/batten-ambient",
   "crates/batten/Cargo.toml",
   "crates/batten-base/Cargo.toml",
   "crates/batten-core/Cargo.toml",
@@ -19791,6 +19792,7 @@ inputs = [
   "crates/batten-base",
   "crates/batten-facts",
   "crates/batten-fsio",
+  "crates/batten-ambient",
   "crates/batten/tests/fixtures/ci",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21136,6 +21138,7 @@ run = [
 inputs = [
   "crates/batten-facts",
   "crates/batten-fsio",
+  "crates/batten-ambient",
   "crates/batten/Cargo.toml",
   "crates/batten-base/Cargo.toml",
   "crates/batten-core/Cargo.toml",
@@ -21260,6 +21263,7 @@ inputs = [
   "crates/batten-base",
   "crates/batten-facts",
   "crates/batten-fsio",
+  "crates/batten-ambient",
   "crates/batten-stream",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21379,6 +21383,7 @@ inputs = [
   "crates/batten-base",
   "crates/batten-facts",
   "crates/batten-fsio",
+  "crates/batten-ambient",
   "crates/batten-stream",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21498,6 +21503,7 @@ inputs = [
   "crates/batten-base",
   "crates/batten-facts",
   "crates/batten-fsio",
+  "crates/batten-ambient",
   "crates/batten/tests/fixtures/ci",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21707,6 +21713,11 @@ inputs = [
   "crates/batten-facts/Cargo.toml",
   "crates/batten-fsio/Cargo.toml",
   "crates/batten-stream/Cargo.toml",
+  # The ambient-authority crate, whole: cargo-deny's member walk probes its
+  # README, build script and every autodiscovered target, and the trace
+  # refused all twelve as undeclared, so `deny` exited 2 with every check ok.
+  "crates/batten-ambient",
+  "crates/batten-core/tests",
   # Target autodiscovery LISTS a member's `tests` and `examples` where they
   # exist, which is a read rather than a probe: the trace refused all four. A
   # listing cannot be keyed apart from its content, so a test edit still moves

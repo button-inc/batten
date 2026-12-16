@@ -1,9 +1,11 @@
 //! A codemod recipe is a FILE, in any data language batten reads (CLOUD-3135).
 //!
-//! Recipes live in the preset that owns them (`policy/presets/<name>/codemods/`),
-//! as `.toml`, `.yaml`, `.json`, `.json5` or `.pkl`: the extension says how to
-//! parse it ([`Format::for_path`]), and the parsed document is read into
-//! [`Recipe`], whose derived schema is committed as `schema/codemod.schema.json`.
+//! A recipe is a file the repository owns, named to `codemod file` (batten's
+//! own are under `crates/batten-codemods/recipes/`), as `.toml`, `.yaml`,
+//! `.json`, `.json5` or `.pkl`: the extension says how to parse it
+//! ([`Format::for_path`]), and the parsed document is read into [`Recipe`],
+//! whose derived schema `mise run schema` commits as `schema/codemod.schema.json`.
+//! A preset does not yet ship recipes; the preset catalog embeds modules only.
 //! An unknown field or an unknown primitive is a refusal naming the file,
 //! never a partial rewrite. A recipe carries its own decoy fixtures, so every
 //! recipe in the preset table is tested by construction.

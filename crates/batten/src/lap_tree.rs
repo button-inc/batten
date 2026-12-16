@@ -347,28 +347,21 @@ pub fn stage_env(root: &Path, branch: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// The lap's cargo target directory for the checkout `owner` (CLOUD-2971):
-/// `lap-target` in the owner's state directory, beside the lap tree.
+/// The lap's cargo target directory for the checkout `owner` (CLOUD-2904): the
+/// owner's own `target/`, one cache per workspace, shared by the lap and every
+/// checkout build.
 ///
-/// NEVER INSIDE A CHECKOUT: cases make their scratch under the target, and a
-/// fixture under the owner's `target/lap` discovered the owner's `.git`, so 99
-/// cases failed in the lap and passed in the checkout. The state directory is
-/// no repository. Only an owner with no state directory falls back to
-/// `target/lap`.
-///
-/// RESTORED (task #31, 8 Dec), superseding CLOUD-2904's shared cache: built in
-/// the owner's own `target/`, the lap and every checkout build shared cargo's
-/// artifacts and lock, and a checkout build beside a lap failed on crates
-/// replaced under it (E0460 `found possibly newer version of crate
-/// batten_fsio`, E0463 `can't find crate for batten_base`), so the lap's
-/// verdict and the checkout's builds could each move the other. The disk a
-/// second cache costs is land's floor and collector to keep (G2).
+/// SHARED AGAIN (16 Dec), reversing task #31's split: a second cache doubled
+/// every artifact, and the lap's 29 GB beside the checkout's 11 GB held the
+/// volume under its floor. The split's cause was two worktrees' copies of a
+/// workspace crate side by side in one `deps/` (E0460 `found possibly newer
+/// version of crate batten_fsio`); cargo 1.100 keeps each unit under its own
+/// `build/<package>/<hash>/` (CLOUD-3018), so the two builds no longer share
+/// a search directory. The fixture hazard stays closed where it lives: a
+/// lap's scratch ([`lap_scratch`]) is outside every checkout.
 #[must_use]
 pub fn lap_target(owner: &Path) -> PathBuf {
-    crate::state::repo_state_dir(owner).map_or_else(
-        |_| owner.join("target").join("lap"),
-        |state| state.join("lap-target"),
-    )
+    owner.join("target")
 }
 
 /// The cargo target a build run from `repo` keeps its units in: the lap's own

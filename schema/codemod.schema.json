@@ -1,0 +1,251 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Recipe",
+  "description": "One codemod recipe, as its file declares it.",
+  "type": "object",
+  "properties": {
+    "edition": {
+      "description": "The edition the files it rewrites parse under.",
+      "$ref": "#/$defs/RecipeEdition"
+    },
+    "fixtures": {
+      "description": "Decoy fixtures: each `before` must rewrite to exactly its `after`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Fixture"
+      }
+    },
+    "requires": {
+      "description": "The recipe schema this file was written against, as a semver\nrequirement (`^1.0`): checked against [`RECIPE_SCHEMA`] before any\nstep runs.",
+      "type": "string"
+    },
+    "skip": {
+      "description": "Path suffixes it never rewrites; one ending `/` names a directory.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "steps": {
+      "description": "The rewrites, applied in order to each file.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    },
+    "summary": {
+      "description": "The move, in one line.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "requires",
+    "summary",
+    "edition",
+    "steps"
+  ],
+  "$defs": {
+    "ConstructorRule": {
+      "description": "One constructor argument, as spelled with whitespace removed, and its\nreplacement.",
+      "type": "object",
+      "properties": {
+        "arg": {
+          "description": "The argument's spelling, whitespace removed.",
+          "type": "string"
+        },
+        "to": {
+          "description": "The whole call's replacement; `$ARG` is the argument as written.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "arg",
+        "to"
+      ]
+    },
+    "Fixture": {
+      "description": "A decoy fixture: `before` rewrites to exactly `after`.",
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "What it must become, byte for byte.",
+          "type": "string"
+        },
+        "before": {
+          "description": "The source handed to the recipe.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after"
+      ]
+    },
+    "RecipeEdition": {
+      "description": "The Rust edition a recipe's files parse under.",
+      "oneOf": [
+        {
+          "description": "Rust 2021.",
+          "type": "string",
+          "const": "2021"
+        },
+        {
+          "description": "Rust 2024.",
+          "type": "string",
+          "const": "2024"
+        }
+      ]
+    },
+    "Step": {
+      "description": "One rewrite: a named primitive and its arguments.",
+      "oneOf": [
+        {
+          "description": "A path, respelled wherever its tokens appear, macro arguments included.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The path as written (`a::b`).",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "rewrite-token-paths"
+            },
+            "to": {
+              "description": "Its replacement.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "One identifier token, respelled wherever it appears.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The identifier.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "rewrite-ident-tokens"
+            },
+            "to": {
+              "description": "Its replacement.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "A spawn of `program` whose chain opens with `method`, redirected to `to`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "description": "The chain's first method (`args`).",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "redirect-spawns"
+            },
+            "program": {
+              "description": "The program's literal name.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The function the head becomes.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "program",
+            "method",
+            "to"
+          ]
+        },
+        {
+          "description": "Each one-argument `Command::new(ARG)` whose argument a rule spells,\nrespelled to that rule's template (`$ARG` the argument as written).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "respell-constructors"
+            },
+            "rules": {
+              "description": "The rules, first match wins; an argument none names is kept.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ConstructorRule"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "rules"
+          ]
+        },
+        {
+          "description": "Every `#[expect(<lint>)]`, wherever it sits.",
+          "type": "object",
+          "properties": {
+            "lint": {
+              "description": "The lint (`clippy::disallowed_types`).",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-expects"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "lint"
+          ]
+        },
+        {
+          "description": "Every `#[expect(<lint>)]` whose owner no longer spells `needle`.",
+          "type": "object",
+          "properties": {
+            "lint": {
+              "description": "The lint.",
+              "type": "string"
+            },
+            "needle": {
+              "description": "The spelling that keeps a waiver alive.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-expects-without"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "lint",
+            "needle"
+          ]
+        }
+      ]
+    }
+  }
+}

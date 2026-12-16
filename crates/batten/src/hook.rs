@@ -13164,6 +13164,17 @@ fn protected_tool_write(policy: &Policy, envelope: &Envelope) -> Decision {
     if !protects(policy, path) {
         return Decision::Allow;
     }
+    // A REGO TEST IS NOT A RULE CHANGE (the owner's ruling, 16 Dec): a write to
+    // a protected module that leaves every judged rule as it was, changing only
+    // its `test_` rules and the helpers only they reach, is what `policy-test`
+    // asks for and needs no admission. Anything else stays refused, and so does
+    // a write this cannot replay or a module either side of which will not parse.
+    if Path::new(path).extension().is_some_and(|ext| ext == "rego")
+        && proposed_write(envelope)
+            .is_some_and(|(before, after)| crate::policy::tests_only_change(&before, &after))
+    {
+        return Decision::Allow;
+    }
     // Looked up by program alone, and since CLOUD-442 that is a decision rather
     // than an omission: `verbs::classify` is `qualify` over no arguments, so a row
     // whose mutation is qualified by a flag or a subcommand cannot match here. A
@@ -13181,6 +13192,41 @@ fn protected_tool_write(policy: &Policy, envelope: &Envelope) -> Decision {
             redirect,
         },
     ))
+}
+
+/// The file a write tool names, before and after the write, replayed in memory
+/// from the tool's own input: `Write`'s `content`, `Edit`'s exact replacement
+/// (once, or every time under `replace_all`), `MultiEdit`'s edits in order.
+/// `None` where the file cannot be read, an edit's text is not there exactly
+/// once without `replace_all`, or the input has another shape.
+fn proposed_write(envelope: &Envelope) -> Option<(String, String)> {
+    let input = &envelope.input;
+    let file = input.get("file_path")?.as_str()?;
+    let before = crate::fsio::read_to_string(Path::new(file)).unwrap_or_default();
+    if let Some(content) = input.get("content").and_then(Value::as_str) {
+        return Some((before, content.to_owned()));
+    }
+    let one = [input.clone()];
+    let edits: &[Value] = match input.get("edits").and_then(Value::as_array) {
+        Some(edits) => edits,
+        None => &one,
+    };
+    let mut after = before.clone();
+    for edit in edits {
+        let old = edit.get("old_string")?.as_str()?;
+        let new = edit.get("new_string")?.as_str()?;
+        let all = edit.get("replace_all").and_then(Value::as_bool) == Some(true);
+        let found = after.matches(old).count();
+        if old.is_empty() || found == 0 || (!all && found != 1) {
+            return None;
+        }
+        after = if all {
+            after.replace(old, new)
+        } else {
+            after.replacen(old, new, 1)
+        };
+    }
+    Some((before, after))
 }
 
 fn protected_mutation(policy: &Policy, command: &str) -> Decision {

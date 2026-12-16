@@ -1869,7 +1869,7 @@ impl Drop for Batten {
 /// cost a matrix that way. `test:cargo`'s shell body used to mask the whole
 /// suite's `PATH` before `cargo nextest` ran. That body retired to one argv
 /// (CLOUD-843), and the mask moved to the doors that hand a child its `PATH`:
-/// [`batten`], [`task_bash`] and [`git_command`] set this, and a tier that builds
+/// [`batten`], [`task_bash`] and the retired `git_command` set this, and a tier that builds
 /// its own `PATH` starts from this rather than from the ambient one.
 ///
 /// NARROWER THAN THE SHELL MASK, and said so rather than implied: that covered
@@ -3298,117 +3298,6 @@ pub(crate) fn feature_clone(dir: &Path, origin: &Path, name: &str, shallow: bool
     git_in(dir, &args);
     into
 }
-
-/// The fenced, identity-pinned `git` invocation [`git_in`] runs.
-///
-/// # Two of the pins are about COST, and they reach every fork rather than a
-/// subset
-///
-/// Measured over one traced run (`GIT_TRACE2_EVENT`, one trace file per git
-/// process): the suite spends **9,476 git processes and 25.17s**, and the two
-/// flags below are the only change that touches all of them.
-///
-/// `core.fsync=none` — git 2.36+ defaults to `core.fsync=committed`, so each of
-/// the run's **1,741 `commit` processes (12.23s, the single largest git line)**
-/// fsyncs its loose objects and its ref update. A fixture under
-/// `CARGO_TARGET_TMPDIR` does not outlive the run and has nothing to be durable
-/// against; the durability is bought for a directory the next `make_empty`
-/// deletes.
-///
-/// `gc.auto=0` and `maintenance.auto=false` — git runs `maintenance run --auto`
-/// after a commit, and the trace counts **1,745 `maintenance` processes against
-/// 1,741 commits**, tracking to within four.
-///
-/// **BOTH KEYS, AND THE FIRST ONE ALONE DOES NOT WORK.** `gc.auto=0` was landed
-/// first, on the reasoning that it is the documented way to switch auto-gc off.
-/// Measured on git 2.43.0 with only that flag: the count moved 1,745 → **1,747**
-/// and the time 0.95s → 0.89s, which is the spawn still happening and finding
-/// nothing to do. Modern git gates the auto-maintenance run on
-/// `maintenance.auto`, and `gc.auto` reaches only the legacy `gc --auto` path
-/// underneath it. A flag that looks right and removes no process is worse than
-/// none, because the count is what a later reader checks.
-///
-/// `gc.auto=0` stays beside it rather than being replaced: it is what guarantees
-/// no fixture ever writes `packed-refs`, which is the precondition
-/// [`Fixture::base_commit`]'s loose-ref write asserts rather than assumes.
-///
-/// # `GIT_TEMPLATE_DIR` is scrubbed, and the reason is the template
-///
-/// The four `GIT_*` names below were always the hermeticity set. `GIT_TEMPLATE_DIR`
-/// was not among them, and today an exported one corrupts a single fixture. That
-/// stops being true once [`git_init_template`] exists: the first process to build
-/// the template bakes the developer's template into a repository every other
-/// fixture in the run then copies, so a per-fixture defect becomes a per-run one.
-/// The other three are the same class reached by different keys — an inherited
-/// index file, object directory or namespace would be shared the same way.
-/// `git`'s absolute path, resolved from `PATH` once per process (CLOUD-2904):
-/// a bare `git` makes `execve` try every `PATH` entry before the one holding
-/// it, 13 failed calls per spawn on the cloud image. Falls back to the bare
-/// name when no entry holds a `git` file, so a spawn still names the miss.
-pub(crate) fn git_exe() -> &'static Path {
-    static GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    GIT.get_or_init(|| {
-        batten_ambient::host::var("PATH")
-            .map(std::ffi::OsString::from)
-            .iter()
-            .flat_map(std::env::split_paths)
-            .map(|dir| dir.join("git"))
-            .find(|candidate| candidate.is_file())
-            .unwrap_or_else(|| PathBuf::from("git"))
-    })
-}
-
-#[must_use]
-pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
-    let mut command = batten_ambient::process::declared(git_exe());
-    command
-        .arg("-C")
-        .arg(dir)
-        .args([
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "user.name=t",
-            "-c",
-            "init.defaultBranch=main",
-            "-c",
-            "advice.detachedHead=false",
-            "-c",
-            "core.autocrlf=false",
-            "-c",
-            "core.fsync=none",
-            "-c",
-            "gc.auto=0",
-            "-c",
-            "maintenance.auto=false",
-        ])
-        .args(args)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_CEILING_DIRECTORIES", target_tmp())
-        // A hook a fixture installs runs under git's PATH, so git gets the
-        // CLOUD-1951 mask too: no installed `batten` answers a hook by name.
-        .env("PATH", ambient_path())
-        // And a hook that reaches the engine writes the case's own state root,
-        // as [`batten`] does (CLOUD-2059).
-        .envs(batten::testing::state_pins(scratch_state_root()));
-    for var in [
-        "GIT_DIR",
-        "GIT_COMMON_DIR",
-        "GIT_WORK_TREE",
-        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-        "GIT_TEMPLATE_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",
-    ] {
-        command.env_remove(var);
-    }
-    pin_mise(&mut command);
-    command
-}
-
 /// The one `git init` this suite pays: an empty repository under
 /// `CARGO_TARGET_TMPDIR` that every in-tree fixture copies instead of forking.
 ///
@@ -3455,7 +3344,7 @@ pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
 /// # The identity lives in the template's own config
 ///
 /// 53 sites spend two extra forks on `git config user.email`/`user.name` after
-/// `init`, and those are NOT redundant with [`git_command`]'s `-c` pins: the
+/// `init`, and those are NOT redundant with the retired `git_command`'s `-c` pins: the
 /// binary under test reads the value through `git::config_value`, and a `-c`
 /// flag on the harness's own git never reaches it. Baking it into the template's
 /// `.git/config` is the same values by a cheaper route. A fixture that wants a
@@ -3764,7 +3653,7 @@ pub(crate) fn init_repo(dir: &Path) {
 ///
 /// When the branch ref is not loose, or is not 40 hex characters. Both are
 /// ASSERTED rather than assumed: `packed-refs` is written by `pack-refs`, `gc`
-/// and `clone`, none of which a [`Fixture`] runs — and [`git_command`]'s
+/// and `clone`, none of which a [`Fixture`] runs — and the retired `git_command`'s
 /// `gc.auto=0` closes the auto path — so a fixture that ever packs its refs
 /// should fail here by name rather than pin nothing and pass.
 pub(crate) fn pin_origin_main(dir: &Path) {
@@ -3924,7 +3813,7 @@ impl Fixture {
     /// exactly what it asserted before.
     ///
     /// The `branch -M main` that used to follow the fork is deleted rather than
-    /// replaced by `-b main` (CLOUD-1290). [`git_command`] pins
+    /// replaced by `-b main` (CLOUD-1290). the retired `git_command` pins
     /// `-c init.defaultBranch=main` on every invocation, so the default already
     /// IS `main` and both the rename and the flag restate it. Measured on git
     /// 2.43.0 through those same pinned flags: `init -q` alone leaves `main`, and
@@ -3960,7 +3849,7 @@ impl Fixture {
     /// untracked, so it would commit nothing. `commit -- <pathspec>` is `--only`
     /// semantics and errors on a pathspec matching no known file. The one
     /// remaining single-fork route is writing the blob, tree and commit objects
-    /// here, which is a third git implementation — and [`git_command`]'s own
+    /// here, which is a third git implementation — and the retired `git_command`'s own
     /// annotation forbids exactly that: fixtures are built by the reference
     /// implementation on purpose.
     ///

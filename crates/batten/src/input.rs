@@ -72,6 +72,15 @@ impl Input {
         Ok(text.len())
     }
 
+    /// Stdin as a stream, for a reader that never holds it whole: the scoped
+    /// text, taken once, or the process's own, locked.
+    pub fn stream(&mut self) -> Box<dyn std::io::Read + '_> {
+        match self.scoped.take() {
+            Some(text) => Box::new(std::io::Cursor::new(text.into_bytes())),
+            None => Box::new(std::io::stdin().lock()),
+        }
+    }
+
     /// Read all of stdin: the scoped text, taken once (a second read finds the
     /// pipe drained, as a real one would), or the process's own.
     ///

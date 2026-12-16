@@ -2573,6 +2573,21 @@ impl Git<'_> {
         } else {
             None
         };
+        // AN UNBORN HEAD ADDS AN ORPHAN, as git 2.42 does: no commit to check
+        // out, so the worktree is its admin files and an unborn branch named
+        // for its directory.
+        if commitish.is_none() && !detach && Self::head_id(repo).is_none() {
+            let full = format!("refs/heads/{}", branch.as_deref().unwrap_or(&base));
+            let admin = common.join("worktrees").join(&id);
+            std::fs::create_dir_all(&admin).map_err(s)?;
+            std::fs::create_dir_all(&target).map_err(s)?;
+            let dotgit = target.join(".git");
+            std::fs::write(&dotgit, format!("gitdir: {}\n", admin.display())).map_err(s)?;
+            std::fs::write(admin.join("HEAD"), format!("ref: {full}\n")).map_err(s)?;
+            std::fs::write(admin.join("commondir"), "../..\n").map_err(s)?;
+            std::fs::write(admin.join("gitdir"), format!("{}\n", dotgit.display())).map_err(s)?;
+            return Ok(String::new());
+        }
         let commit = match commitish {
             Some(c) => Self::commit_of(repo, c)?,
             None => Self::head_id(repo).ok_or("fatal: invalid reference: HEAD")?,

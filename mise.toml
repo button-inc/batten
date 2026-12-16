@@ -3772,8 +3772,9 @@ description = "Regenerate every committed JSON Schema — both config surfaces a
 # report a disagreement, never prevent one, and CLOUD-845 is what a disagreement
 # there costs. `opa check -s` types the corpus against these, so a stale one is a
 # build-time check answering about a document the engine no longer emits.
-# The four redirects are `artifacts write --schema`'s since CLOUD-1991: the same
-# four surfaces, written together into the directory named here.
+# The redirects are `artifacts write --schema`'s since CLOUD-1991: the same
+# surfaces, written together into the directory named here, and since CLOUD-3135
+# the codemod recipe schema beside them.
 run = "{{vars.tree_batten}} artifacts write --schema schema"
 
 [tasks.zizmor-advisories]

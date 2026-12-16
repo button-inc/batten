@@ -4392,6 +4392,13 @@
             "maxLength": 1536
           }
         },
+        "class": {
+          "description": "`[[prune.class]]`: what this repository's build output is, and how a\npass tells a live unit from a dead one (CLOUD-3129). THE COLLECTOR\nRECLAIMS ONLY WHAT IS DECLARED HERE: a repository that declares no class\nfrees nothing and is told so, never a built-in toolchain's layout\nguessed at (rule 1).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PruneClass"
+          }
+        },
         "cold": {
           "description": "RETIRED (CLOUD-2198): the cold floor. Read and ignored, as `warm`.",
           "writeOnly": true
@@ -4437,6 +4444,62 @@
         }
       },
       "additionalProperties": false
+    },
+    "PruneClass": {
+      "description": "One `[[prune.class]]` row: a kind of reclaimable build output and the reader\nthat knows its liveness (CLOUD-3129). The readers are the core's; which of\nthem a repository's build output needs is the repository's fact.",
+      "type": "object",
+      "properties": {
+        "keep": {
+          "description": "`newest-n`: how many of the newest matches are live.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 1
+        },
+        "path": {
+          "description": "A glob relative to the repository root naming each unit, for the\npath readers (`newest-n`, `pid-owner`). The cargo readers find their\nunits under `[prune] root` and the temp directory, and take none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1536
+        },
+        "reader": {
+          "description": "How a unit of this class is found and judged live.",
+          "$ref": "#/$defs/PruneReader"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "reader"
+      ]
+    },
+    "PruneReader": {
+      "description": "The liveness readers the core ships (CLOUD-3129). An unknown name fails the\nconfig at load.",
+      "oneOf": [
+        {
+          "description": "Cargo's units under `[prune] root`: every fingerprint, its artifacts and\nincremental cache, live while the current build graph reads it, and the\nsuites' scratch under each profile's `tmp/`.",
+          "type": "string",
+          "const": "cargo-graph"
+        },
+        {
+          "description": "cargo-mutants' staged copies in the temp directory, each taken whole.",
+          "type": "string",
+          "const": "cargo-mutants-copy"
+        },
+        {
+          "description": "Every match of `path`: the newest `keep` are live.",
+          "type": "string",
+          "const": "newest-n"
+        },
+        {
+          "description": "Every match of `path` whose name is a pid: live while that process is.",
+          "type": "string",
+          "const": "pid-owner"
+        }
+      ]
     },
     "Query": {
       "description": "One `[[forge.query]]` row: a declared, paginated REST read and the reduction\na producer records from it (CLOUD-843).\n\n# Why a row rather than a verb per measurement\n\nEleven shell bodies each re-derived the same four things — an endpoint with\nthe repository spliced in, a pagination walk, a date cut-off and a `jq`\nprojection — and three of them got the truncation wrong three different ways\n([`crate::forge`]'s header). One declared row per read puts the consumer's\nfacts (which endpoint, which fields, which window) in the committed authority\nand leaves the mechanism in the engine, which is non-negotiable rule 1's split\nexactly: nothing here names an endpoint, and nothing in `batten.toml` walks a\npage.\n\nThe row's `id` is also the RECORD FAMILY it writes, and a `[[record]]` row\nmust declare that family — a query nothing projects would write a store no\nmodule can read, which is CLOUD-1810's dead gate one table over, refused at\nload rather than discovered as a green run.",

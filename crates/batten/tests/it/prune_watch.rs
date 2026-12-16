@@ -1109,7 +1109,7 @@ fn hook_config(band: bool) -> String {
     format!(
         "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\n{band}\n\
          [prune.warm]\nmb = 6000\nworst_mb = 6000\nmultiplier = 1\nmeasured = \"2026-08-22\"\n\n\
-         [prune.cold]\nmb = 14000\nworst_mb = 14000\nmultiplier = 1\nmeasured = \"2026-08-29\"\n"
+         [prune.cold]\nmb = 14000\nworst_mb = 14000\nmultiplier = 1\nmeasured = \"2026-08-29\"\n\n[[prune.class]]\nreader = \"cargo-graph\"\n\n[[prune.class]]\nreader = \"cargo-mutants-copy\"\n"
     )
 }
 
@@ -2132,7 +2132,7 @@ fn a_wrapped_compile_above_the_floor_reads_no_config() {
         return;
     }
     let dir = common::Fixture::at(common::scratch("rustc-wrapped-floor").join("repo"))
-        .config("version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = 6000\nmax_free_mb = 7000\n")
+        .config("version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = 6000\nmax_free_mb = 7000\n\n[[prune.class]]\nreader = \"cargo-graph\"\n\n[[prune.class]]\nreader = \"cargo-mutants-copy\"\n")
         .file("Cargo.toml", "[workspace]\n")
         .git()
         .base_commit()
@@ -2711,8 +2711,11 @@ fn a_pressed_hook_traces_its_pass_under_the_trace_variable() {
 }
 
 /// The cargo class alone: every case here runs over a cargo tree.
-const CARGO: &[batten::config_model::PruneClass] = &[batten::config_model::PruneClass::of(
-    batten::config_model::PruneReader::CargoGraph,
-    None,
-    None,
-)];
+const CARGO: &[batten::config_model::PruneClass] = &[
+    batten::config_model::PruneClass::of(batten::config_model::PruneReader::CargoGraph, None, None),
+    batten::config_model::PruneClass::of(
+        batten::config_model::PruneReader::CargoMutantsCopy,
+        None,
+        None,
+    ),
+];

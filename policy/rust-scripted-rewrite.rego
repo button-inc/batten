@@ -71,3 +71,59 @@ stream_edits_rust(program) if {
 	some word in program.arguments
 	endswith(word, ".rs")
 }
+
+call(name, argv, command, roots) := {"call": {
+	"command": command,
+	"segments": [],
+	"programs": [{"program": name, "name": name, "arguments": argv, "subcommand": null, "global-options": [], "mediated": false}],
+	"roots": roots,
+}}
+
+stream(name, argv) := call(name, argv, concat(" ", array.concat([name], argv)), repo)
+
+repo := ["/home/user/repo"]
+
+writer := `python3 - <<'X'
+p='crates/batten/src/x.rs'
+open(p,'w').write('y')
+X`
+
+test_a_script_writing_rust_source_is_refused if {
+	some _ in violation with input as call("python3", ["-"], writer, repo)
+}
+
+test_an_in_place_stream_edit_of_rust_source_is_refused if {
+	every edit in [
+		stream("sed", ["-i", "s/a/b/", "src/x.rs"]),
+		stream("sed", ["--in-place", "s/a/b/", "src/x.rs"]),
+		stream("perl", ["-pi", "-e", "s/a/b/", "src/x.rs"]),
+	] {
+		some _ in violation with input as edit
+	}
+}
+
+test_an_in_place_edit_after_a_list_operator_is_refused if {
+	chained := {"call": {
+		"command": "cargo fmt && sed -i s/a/b/ src/x.rs",
+		"segments": [],
+		"programs": [
+			{"program": "cargo", "name": "cargo", "arguments": ["fmt"], "subcommand": "fmt", "global-options": [], "mediated": false},
+			{"program": "sed", "name": "sed", "arguments": ["-i", "s/a/b/", "src/x.rs"], "subcommand": null, "global-options": [], "mediated": false},
+		],
+		"roots": repo,
+	}}
+	some _ in violation with input as chained
+}
+
+test_a_script_only_reading_rust_source_is_allowed if {
+	reader := `python3 -c "print(open('src/x.rs').read())"`
+	count(violation) == 0 with input as call("python3", ["-c"], reader, repo)
+}
+
+test_an_in_place_edit_of_other_files_is_allowed if {
+	count(violation) == 0 with input as stream("sed", ["-i", "s/a/b/", "notes.md"])
+}
+
+test_outside_every_repository_is_allowed if {
+	count(violation) == 0 with input as call("python3", ["-"], writer, [])
+}

@@ -132,7 +132,7 @@ const FREE: &str = "99999";
 
 fn config() -> String {
     format!(
-        "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = {MIN_FREE_MB}\nmax_free_mb = {MAX_FREE_MB}\n"
+        "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = {MIN_FREE_MB}\nmax_free_mb = {MAX_FREE_MB}\n\n[[prune.class]]\nreader = \"cargo-graph\"\n\n[[prune.class]]\nreader = \"cargo-mutants-copy\"\n"
     )
 }
 
@@ -510,7 +510,7 @@ fn an_undeclared_band_collects_at_the_default() {
         .config(
             "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\n\n\
              [prune.warm]\nmb = 6000\nworst_mb = 6000\nmultiplier = 1\nmeasured = \"2026-08-22\"\n\n\
-             [prune.cold]\nmb = 14000\nworst_mb = 14000\nmultiplier = 1\nmeasured = \"2026-08-29\"\n",
+             [prune.cold]\nmb = 14000\nworst_mb = 14000\nmultiplier = 1\nmeasured = \"2026-08-29\"\n\n[[prune.class]]\nreader = \"cargo-graph\"\n\n[[prune.class]]\nreader = \"cargo-mutants-copy\"\n",
         )
         .file("Cargo.toml", "[workspace]\n")
         .build();

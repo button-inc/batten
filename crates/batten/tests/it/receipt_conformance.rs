@@ -3168,7 +3168,8 @@ fn stale_target_ref(case: &Case) -> Outcome {
     push_to_origin(&pool, &seed, "HEAD:topic");
     let mut measured = Vec::new();
     for (dir, state) in [(&stale, &stale_state), (&fresh, &fresh_state)] {
-        with_origin(&pool, dir, &["fetch", "-q", "origin", "topic"]);
+        let origin = pool.origin.to_string_lossy();
+        common::git_in(dir, &["fetch", "-q", &origin, "topic"]);
         common::git_in(dir, &["checkout", "-q", "-b", "topic", "FETCH_HEAD"]);
         let from = ran(&pool.ledger, 0).len();
         let (out, rpc) = lap_in((dir, state));
@@ -3219,27 +3220,17 @@ fn commit_policy(dir: &Path) {
     crate::common::commit_all(dir, "chore: a commit convention");
 }
 
-/// `git push origin <refspec>` from `dir` to `pool`'s loopback origin, whose
-/// certificate only its own CA vouches for: the push carries it, as every
-/// wired lap does.
+/// `git push origin <refspec>` from `dir` to `pool`'s origin, in process: the
+/// setup push no case counts, so it goes straight to the bare repository the
+/// host serves rather than over the wire.
 fn push_to_origin(pool: &Pool, dir: &Path, refspec: &str) {
-    with_origin(pool, dir, &["push", "-q", "origin", refspec]);
-}
-
-/// `git <args>` in `dir` against `pool`'s loopback origin, carrying the CA
-/// its certificate needs; panics, naming `args`, where git fails.
-fn with_origin(pool: &Pool, dir: &Path, args: &[&str]) {
-    let ran = common::git_command(dir, args)
-        .env("GIT_SSL_CAINFO", &pool.host.ca)
-        .env("NO_PROXY", "127.0.0.1")
-        .env("no_proxy", "127.0.0.1")
-        .streamed_output()
-        .expect("run git against the origin");
-    assert!(
-        ran.status.success(),
-        "git {args:?} against the origin: {}",
-        String::from_utf8_lossy(&ran.stderr)
-    );
+    let (from, to) = refspec.split_once(':').expect("a src:dst refspec");
+    let to = if to.starts_with("refs/") {
+        to.to_owned()
+    } else {
+        format!("refs/heads/{to}")
+    };
+    pushed(pool, dir, &format!("{from}:{to}"));
 }
 
 /// The count `commit check main..HEAD` judged in `dir`, from its own

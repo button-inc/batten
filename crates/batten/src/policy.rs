@@ -5916,6 +5916,128 @@ fn describe(engine: &regorus::Engine) -> Option<Vec<Described>> {
     describe_of(&ast)
 }
 
+/// Whether `after` differs from `before` only in its tests: the module's
+/// `test_` rules and the helpers only they reach may be added, edited or
+/// removed, and every rule a consumer is judged by is the same, compared as
+/// parsed rules with their source positions dropped (the owner's ruling, 16 Dec:
+/// adding a rego test needs no admission). Either side that does not parse is
+/// `false`, so a protected module stays refused where this cannot look.
+#[must_use]
+pub fn tests_only_change(before: &str, after: &str) -> bool {
+    let (Some(before), Some(after)) = (non_test_rules(before), non_test_rules(after)) else {
+        return false;
+    };
+    // EQUAL BUT FOR TEST HELPERS: a non-test rule present on one side only must
+    // be one only that side's tests name. `violation` is named by every test
+    // too, so "named by a test" alone cannot mark a helper; being added or
+    // removed while no judged rule names it can.
+    let only_in = |side: &[(String, bool)], other: &[(String, bool)]| {
+        side.iter()
+            .filter(|(rule, _)| !other.iter().any(|(kept, _)| kept == rule))
+            .all(|(_, helper)| *helper)
+    };
+    only_in(&before, &after) && only_in(&after, &before)
+}
+
+/// `text`'s non-test rules, each rendered without its source positions and
+/// expression indices, with whether it is a test helper: named by a `test_`
+/// rule and by no other non-test rule. `None` where `text` will not parse.
+fn non_test_rules(text: &str) -> Option<Vec<(String, bool)>> {
+    let mut engine = regorus::Engine::new();
+    engine
+        .add_policy(String::from("module.rego"), text.to_owned())
+        .ok()?;
+    let ast = Ast::of(&engine)?;
+    let rules = ast.0.first()?.get("ast")?.get("rules")?.as_array()?;
+    let rendered: Vec<(Option<String>, batten_facts::json::Value)> = rules
+        .iter()
+        .map(|rule| {
+            let name = rule
+                .get("Spec")
+                .and_then(|spec| spec.get("head"))
+                .and_then(head_of)
+                .map(|(name, _)| name);
+            let mut json = rule.to_json();
+            drop_spans(&mut json);
+            (name, json)
+        })
+        .collect();
+    let is_test = |name: &Option<String>| {
+        name.as_deref()
+            .is_some_and(|name| name.rsplit('.').next().unwrap_or(name).starts_with("test_"))
+    };
+    // THE RULES THE ENGINE QUERIES ARE NEVER HELPERS, whoever names them: a
+    // changed `violation` is a removed and an added rule only tests name, and
+    // must still read as a rule change.
+    let helper = |candidate: &str, own: usize| {
+        if [VIOLATION_RULE, DENY_RULE, "rules"].contains(&candidate) {
+            return false;
+        }
+        let named = |test: bool| {
+            rendered.iter().enumerate().any(|(at, (name, json))| {
+                at != own && is_test(name) == test && mentions(json, candidate)
+            })
+        };
+        named(true) && !named(false)
+    };
+    Some(
+        rendered
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, _))| !is_test(name))
+            .map(|(at, (name, json))| {
+                (
+                    json.to_string(),
+                    name.as_deref().is_some_and(|name| helper(name, at)),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Every source position blanked, at any depth: a rule moved down the file by
+/// an added test is the same rule. A span is an object of exactly `line`,
+/// `col`, `start` and `end`, under a `"span"` key or inside a field tuple.
+fn drop_spans(json: &mut batten_facts::json::Value) {
+    match json {
+        batten_facts::json::Value::Object(map) => {
+            if ["line", "col", "start", "end"]
+                .iter()
+                .all(|key| map.contains_key(*key))
+                && map.len() == 4
+            {
+                map.clear();
+                return;
+            }
+            // The expression and query indices number the module's
+            // expressions in order, so a test inserted above a rule renumbers it.
+            for key in ["span", "eidx", "qidx", "sidx"] {
+                map.remove(key);
+            }
+            map.values_mut().for_each(drop_spans);
+        }
+        batten_facts::json::Value::Array(items) => items.iter_mut().for_each(drop_spans),
+        _ => {}
+    }
+}
+
+/// Whether `json` refers to the rule `name` as a variable: regorus renders one
+/// as `{"Var": {"value": name}}`. A dotted field (`input.call`) is a tuple, not
+/// a `Var`, so it never counts.
+fn mentions(json: &batten_facts::json::Value, name: &str) -> bool {
+    match json {
+        batten_facts::json::Value::Object(map) => {
+            map.get("Var")
+                .and_then(|var| var.get("value"))
+                .and_then(batten_facts::json::Value::as_str)
+                == Some(name)
+                || map.values().any(|value| mentions(value, name))
+        }
+        batten_facts::json::Value::Array(items) => items.iter().any(|value| mentions(value, name)),
+        _ => false,
+    }
+}
+
 /// [`describe`] over an [`Ast`] already in hand.
 fn describe_of(ast: &Ast) -> Option<Vec<Described>> {
     AST_DESCRIPTIONS.fetch_add(1, Ordering::Relaxed);
@@ -8798,6 +8920,42 @@ pub(crate) fn policy_rule_verdict(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// Fails by: an added test, or a helper only tests reach, read as a rule
+    /// change; or a changed judged rule, a new judged helper, or an
+    /// unparseable side read as tests-only.
+    #[test]
+    fn only_a_change_to_tests_and_their_helpers_is_tests_only() {
+        let base = "package batten.a\nimport rego.v1\n\nviolation contains \"a\" if {\n\
+                    \tinput.call.operation == \"write\"\n}\n";
+        let tested = format!(
+            "{base}\ncall(op) := {{\"call\": {{\"operation\": op}}}}\n\n\
+             test_a_write_is_refused if {{\n\tsome _ in violation with input as call(\"write\")\n}}\n"
+        );
+        assert!(
+            tests_only_change(base, &tested),
+            "an added test and its helper: {:?} vs {:?}",
+            non_test_rules(base),
+            non_test_rules(&tested)
+        );
+        assert!(tests_only_change(&tested, base), "removing them");
+        let rule_moved = tested.replace("\"write\"\n}", "\"read\"\n}");
+        assert!(
+            !tests_only_change(base, &rule_moved),
+            "a judged rule changed"
+        );
+        let judged_helper = "package batten.a\nimport rego.v1\n\nwrite := \"write\"\n\n\
+                             violation contains \"a\" if {\n\tinput.call.operation == write\n}\n";
+        assert!(
+            !tests_only_change(base, judged_helper),
+            "a new helper a judged rule names"
+        );
+        assert!(!tests_only_change(
+            base,
+            "package batten.a\nviolation contains"
+        ));
+    }
+
     #[cfg(test)]
     /// One module publishing `a`, refusing a write, with one test that does.
     const MODULE: &str = "package batten.a\nimport rego.v1\n\nrules contains \"a\"\n\n\
