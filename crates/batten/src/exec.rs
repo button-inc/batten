@@ -1860,7 +1860,7 @@ pub(crate) fn unwind_on_terminating_signals() {
     }
     // The forwarder's own set: a signal `exec` would forward is one this
     // process can be stopped by mid-bet.
-    let Ok(mut signals) = signal_hook::iterator::Signals::new(FORWARDED) else {
+    let Ok(signals) = signal_hook::iterator::Signals::new(FORWARDED) else {
         return;
     };
     *installed = true;
@@ -2787,7 +2787,6 @@ fn cgroup2_mount() -> Option<std::path::PathBuf> {
 /// caller's own dirty flag, and starts nothing (CLOUD-3135). The receipt
 /// drainer and the pass promoter are both this; the thread is owned here.
 pub(crate) struct Coalesced {
-    name: &'static str,
     running: std::sync::Mutex<Option<Run>>,
 }
 
@@ -2806,10 +2805,10 @@ impl Run {
 }
 
 impl Coalesced {
-    /// A worker named `name`, idle.
-    pub(crate) const fn new(name: &'static str) -> Self {
+    /// A worker, idle: its passes are tasks on the one reactor, which names
+    /// no thread per worker.
+    pub(crate) const fn new() -> Self {
         Self {
-            name,
             running: std::sync::Mutex::new(None),
         }
     }
@@ -6229,12 +6228,12 @@ mod tests {
     #[test]
     fn an_adoption_publishes_its_group_once() {
         let adoption = std::sync::Arc::new(super::Adoption::default());
-        let waiter = {
-            let adoption = std::sync::Arc::clone(&adoption);
-            std::thread::spawn(move || adoption.wait())
-        };
-        adoption.settle(super::Adopted::Group(4242));
-        assert_eq!(waiter.join().expect("the waiter returns"), Some(4242));
+        let waiting = std::sync::Arc::clone(&adoption);
+        let (waited, ()) = batten_ambient::thread::both(
+            move || waiting.wait(),
+            || adoption.settle(super::Adopted::Group(4242)),
+        );
+        assert_eq!(waited, Some(4242));
         adoption.settle(super::Adopted::Abandoned);
         assert_eq!(adoption.wait(), Some(4242), "a settled slot stays settled");
     }
@@ -6246,12 +6245,10 @@ mod tests {
     fn a_forwarder_that_ends_unadopted_wakes_its_waiter() {
         let adoption = std::sync::Arc::new(super::Adoption::default());
         let guard = super::AdoptionGuard(std::sync::Arc::clone(&adoption));
-        let waiter = {
-            let adoption = std::sync::Arc::clone(&adoption);
-            std::thread::spawn(move || adoption.wait())
-        };
-        drop(guard);
-        assert_eq!(waiter.join().expect("the waiter returns"), None);
+        let waiting = std::sync::Arc::clone(&adoption);
+        let (waited, ()) =
+            batten_ambient::thread::both(move || waiting.wait(), move || drop(guard));
+        assert_eq!(waited, None);
     }
 
     /// Fails by: a stat line's group read from the wrong field, or from inside
@@ -6473,19 +6470,21 @@ mod tests {
         // Held by [`spin`], not `sleep 10`: it runs while this case lives and
         // no clock decides when it stops; the forwarded TERM ends it (CLOUD-2789).
         let script = format!("{}; {}", started.write("started"), spin());
-        let outcomes = std::thread::scope(|scope| {
-            scope.spawn(|| {
+        let ((), outcomes) = batten_ambient::thread::both(
+            || {
                 assert_eq!(started.first("the child starting"), "started");
                 term_self();
-            });
-            let outcomes = owned_run(&root, &script);
-            // A run that returned without its child ever starting must not
-            // leave the waiter above waiting out its bound: it reads this
-            // instead, and fails at once.
-            started.say("returned");
-            outcomes
-        })
-        .expect("a signalled run still has an outcome");
+            },
+            || {
+                let outcomes = owned_run(&root, &script);
+                // A run that returned without its child ever starting must
+                // not leave the waiter above waiting out its bound: it reads
+                // this instead, and fails at once.
+                started.say("returned");
+                outcomes
+            },
+        );
+        let outcomes = outcomes.expect("a signalled run still has an outcome");
         assert_eq!(outcomes.len(), 1);
         // `received` is not read here: off unix nothing may read it, and the
         // exit below is derived from it.

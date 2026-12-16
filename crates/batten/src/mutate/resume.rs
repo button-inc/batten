@@ -2460,7 +2460,7 @@ fn pending_from_lines(state: &Path, text: &str) -> usize {
 /// A pass line was seen since the promoter last read the pending passes.
 static PASSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The one promoter, while it runs.
-static PROMOTER: crate::exec::Coalesced = crate::exec::Coalesced::new("batten-promote");
+static PROMOTER: crate::exec::Coalesced = crate::exec::Coalesced::new();
 
 /// A case passed: run [`promote_passed`] over the checkout this process runs
 /// in, once per pass of the promoter however many lines arrive during it.

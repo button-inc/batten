@@ -303,12 +303,11 @@ pub fn watch<'scope>(
 /// [`watch`] on a runtime built over `driver`, or the platform's choice for
 /// `None`: the seam the cases use to run under every driver.
 fn watch_on<'scope>(
-    scope: &'scope std::thread::Scope<'scope, '_>,
     watch: DiskWatch<'scope>,
     stop: &'scope Arc<batten_facts::lock_wait::Stop>,
     driver: Option<compio::driver::DriverType>,
-) -> std::thread::ScopedJoinHandle<'scope, Vec<String>> {
-    scope.spawn(move || {
+) -> impl FnOnce() -> Vec<String> + Send + 'scope {
+    move || {
         let DiskWatch {
             repo,
             config,
@@ -349,7 +348,7 @@ fn watch_on<'scope>(
         run(&sampler, stop, driver);
         sampler.settle();
         sampler.lines.take()
-    })
+    }
 }
 
 /// The floor where no runtime could be built: `tick` once per period on the
@@ -606,8 +605,10 @@ fn around_on<T>(
     let Ok(stop) = batten_facts::lock_wait::Stop::new().map(Arc::new) else {
         return (body(), Vec::new());
     };
-    std::thread::scope(|scope| {
-        let handle = watch_on(scope, watch, &stop, driver);
+    // THE WATCHER BESIDE THE BODY, through the one thread door
+    // (`batten_ambient::thread::both`, CLOUD-3135).
+    let watcher = watch_on(watch, &stop, driver);
+    let (lines, answer) = batten_ambient::thread::both(watcher, || {
         // TWO STATEMENTS, NOT ONE WITH A SPARE. The store is the normal
         // completion point — the body returned, so the watcher's work is over
         // before the join. [`Stop`] covers the OTHER way out, an unwind, which
@@ -623,9 +624,9 @@ fn around_on<T>(
             body()
         };
         stop.raise();
-        let lines = handle.join().unwrap_or_default();
-        (answer, lines)
-    })
+        answer
+    });
+    (answer, lines)
 }
 
 /// Sets the stop flag when it drops, so the watcher ends on a panic too.

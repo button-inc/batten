@@ -86,10 +86,8 @@ pub fn fan_out_arriving<T: Sync, R: Send>(
     clippy::disallowed_methods,
     reason = "the one owner of OS threads: every other crate forbids spawning one"
 )]
-pub fn both<A: Send, B: Send>(
-    first: impl FnOnce() -> A + Send,
-    second: impl FnOnce() -> B + Send,
-) -> (A, B) {
+pub fn both<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B) -> (A, B) {
+    // `second` runs on the calling thread, so it need not be `Send`.
     std::thread::scope(|scope| {
         let other = scope.spawn(first);
         let mine = second();

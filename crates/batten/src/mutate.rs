@@ -10403,33 +10403,33 @@ mod tests {
         .expect("mkfifo runs");
         assert_eq!(made.outcome, Outcome::Passed, "{}", made.output);
         let fifo = dir.join("held");
-        let (send, said) = std::sync::mpsc::channel();
-        // A thread, because opening a fifo's read end blocks until a writer
-        // opens it — which is the suite, below.
-        std::thread::spawn(move || {
-            let read = crate::fsio::read_to_string(&fifo);
-            let _ = send.send(read);
-        });
+        // TWO SIDES AT ONCE (`batten_ambient::thread::both`, CLOUD-3135):
+        // opening a fifo's read end blocks until a writer opens it, which is
+        // the suite on the other side.
         // The suite names its own pid and its job's, so a job that outlives the
         // group kill can be described rather than only waited out (CLOUD-2514).
-        let ran = spawn(
-            &dir,
-            Program::Suite("sh"),
-            &[
-                String::from("-c"),
-                String::from(
-                    "echo $$ >leader; exec 3>held; (sleep 30; echo orphaned >&3) & echo $! >job; exit 3",
-                ),
-            ],
-            &[],
-            bound,
-        )
-        .expect("the wait answers");
+        let (read, ran) = batten_ambient::thread::both(
+            move || crate::fsio::read_to_string(&fifo),
+            || {
+                spawn(
+                    &dir,
+                    Program::Suite("sh"),
+                    &[
+                        String::from("-c"),
+                        String::from(
+                            "echo $$ >leader; exec 3>held; (sleep 30; echo orphaned >&3) & echo $! >job; exit 3",
+                        ),
+                    ],
+                    &[],
+                    bound,
+                )
+            },
+        );
+        let ran = ran.expect("the wait answers");
         assert_eq!(ran.outcome, Outcome::Failed(Some(3)), "{}", ran.output);
         // AN EVENT, NOT A CLOCK (CLOUD-2789): the fifo reads to its end once
         // its last holder is gone, and a job the group kill missed writes
         // `orphaned` into it before it goes.
-        let read = said.recv().expect("the fifo's reader answers");
         assert_eq!(
             read.expect("read the fifo to its end"),
             "",
@@ -10492,41 +10492,36 @@ mod tests {
         )
         .expect("mkfifo runs");
         assert_eq!(made.outcome, Outcome::Passed, "{}", made.output);
-        let (send, swept) = std::sync::mpsc::channel();
         let suite = dir.clone();
-        std::thread::spawn(move || {
-            let _ = send.send(spawn(
-                &suite,
-                Program::Suite("sh"),
-                &[
-                    String::from("-c"),
-                    String::from("sleep 30 & echo $$ >ready; wait"),
-                ],
-                &[],
-                bound,
-            ));
-        });
-        // The fifo's open blocks until the suite writes, so the read is the wait:
-        // an event, never a clock (CLOUD-2789).
-        let (named, said) = std::sync::mpsc::channel();
         let ready = dir.join("ready");
-        std::thread::spawn(move || {
-            let _ = named.send(crate::fsio::read_to_string(ready));
-        });
-        let leader: u32 = said
-            .recv()
-            .expect("the suite names itself")
-            .expect("read the fifo")
-            .trim()
-            .parse()
-            .expect("a pid");
-        sweep_group(leader);
+        // THE SUITE AND ITS SWEEPER AT ONCE (`batten_ambient::thread::both`,
+        // CLOUD-3135). The fifo's open blocks until the suite writes, so the
+        // read is the wait: an event, never a clock (CLOUD-2789).
+        let (ran, ()) = batten_ambient::thread::both(
+            move || {
+                spawn(
+                    &suite,
+                    Program::Suite("sh"),
+                    &[
+                        String::from("-c"),
+                        String::from("sleep 30 & echo $$ >ready; wait"),
+                    ],
+                    &[],
+                    bound,
+                )
+            },
+            move || {
+                let leader: u32 = crate::fsio::read_to_string(ready)
+                    .expect("read the fifo")
+                    .trim()
+                    .parse()
+                    .expect("a pid");
+                sweep_group(leader);
+            },
+        );
         // An unswept suite waits its sleep out and passes, which the assertion
         // below refuses.
-        let ran = swept
-            .recv()
-            .expect("the swept suite returns")
-            .expect("the wait answers");
+        let ran = ran.expect("the wait answers");
         assert_ne!(ran.outcome, Outcome::Passed, "{}", ran.output);
     }
 

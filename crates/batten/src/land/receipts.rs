@@ -1712,7 +1712,7 @@ fn armed() -> Option<std::sync::Arc<Drain>> {
 /// A row was written since the drainer last read the store.
 static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The one drainer, while it runs.
-static WORKER: crate::exec::Coalesced = crate::exec::Coalesced::new("batten-drain");
+static WORKER: crate::exec::Coalesced = crate::exec::Coalesced::new();
 
 /// Set by a process that only answers ([`answer_only`]): it arms no drainer.
 static ANSWER_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

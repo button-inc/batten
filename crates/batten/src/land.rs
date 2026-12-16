@@ -1567,26 +1567,27 @@ fn raced(
     // verdict reads the reading the verdict was taken over.
     let red = std::sync::Mutex::new(RedReading::default());
 
-    let waited = std::thread::scope(|scope| {
-        let report = Report {
-            send: tx.clone(),
-            stop: &decided,
-            red: &red,
-        };
-        let stale = Report {
-            send: tx.clone(),
-            stop: &decided,
-            red: &red,
-        };
-        drop(scope.spawn(move || {
-            checks_arm((config, roster), fresh_ready, heartbeat, waiting, &report);
-        }));
-        drop(scope.spawn(move || trunk_arm((config, trunk), waiting, &stale)));
-        // THE LAST LIVE SENDER MUST BE DROPPED OR THE RECV BELOW NEVER RETURNS
-        // once both arms have ended; this one is the outer handle.
-        drop(tx);
-        rx.recv().ok()
-    });
+    let report = Report {
+        send: tx.clone(),
+        stop: &decided,
+        red: &red,
+    };
+    let stale = Report {
+        send: tx.clone(),
+        stop: &decided,
+        red: &red,
+    };
+    // THE LAST LIVE SENDER MUST BE DROPPED OR THE RECV BELOW NEVER RETURNS
+    // once both arms have ended; this one is the outer handle.
+    drop(tx);
+    // BOTH ARMS AT ONCE through the one thread door (CLOUD-3135): the first
+    // to answer raises `decided`, the other ends on it, and both are joined
+    // before the first answer is read.
+    let ((), ()) = batten_ambient::thread::both(
+        move || checks_arm((config, roster), fresh_ready, heartbeat, waiting, &report),
+        move || trunk_arm((config, trunk), waiting, &stale),
+    );
+    let waited = rx.recv().ok();
 
     // EVERY ARM ENDS BY ANSWERING, so the channel closes unanswered only if
     // both arms died; that is could-not-look, the fault, never a pending wait.
