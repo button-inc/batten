@@ -277,6 +277,16 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: mise run batten -- ci step --arg-env TARGET -- rustup target add
+      # THE NATIVE MUSL LEG'S C COMPILER (CLOUD-2907): on the arm runner the
+      # aarch64 musl triple is a host-arch build, so cargo-dist builds it with
+      # plain cargo and `blake3`'s cc-rs needs a musl compiler (measured: run
+      # 49736725445, "failed to find tool aarch64-linux-musl-gcc").
+      - name: Refresh the package index for the musl compiler
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: sudo apt-get update -q
+      - name: Install the musl compiler
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        run: sudo apt-get install -y -q --no-install-recommends musl-tools
       - name: Build and archive
         id: dist
         shell: bash
@@ -287,6 +297,8 @@ jobs:
         env:
           DIST_BUILD_TOOL: cargo-dist
           DIST_TARGET: ${{ matrix.target }}
+          # Read by cc-rs for this triple alone: musl-tools' wrapper.
+          CC_aarch64_unknown_linux_musl: musl-gcc
         run: mise run batten -- ci step --outputs --arg-env DIST_TARGET -- mise run dist --
       # THE DEV CHANNEL (CLOUD-2903): the leg's archive, renamed by the build's
       # own identity, travels to `dev-prerelease.yml`'s publish. The identity is
