@@ -211,7 +211,7 @@ jobs:
       - run: mise run batten -- step graph run cross
         env:
           # Every release triple cross-check type-checks (CLOUD-2907).
-          DOCTOR_TARGETS: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-apple-darwin,x86_64-apple-darwin
+          DOCTOR_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-apple-darwin,x86_64-apple-darwin
 
   # THE RUNG ABOVE `cross`, AND THE ONLY ONE THAT COSTS NOTHING TO REACH
   # (CLOUD-1821). `cross` type-checks `x86_64-unknown-linux-musl` and this

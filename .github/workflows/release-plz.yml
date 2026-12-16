@@ -391,7 +391,7 @@ jobs:
       - run: mise run batten -- step graph run cross
         if: steps.rust-cache.outputs.cache-hit != 'true'
         env:
-          DOCTOR_TARGETS: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-apple-darwin,x86_64-apple-darwin
+          DOCTOR_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-apple-darwin,x86_64-apple-darwin
 
   # The `musl-` family's one writer, for `cache-warm-cross`'s reason rather than
   # by analogy: `rust.yml`'s `musl` job reads that family `save-if: false`, so

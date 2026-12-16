@@ -19588,260 +19588,6 @@ tools = [
   ["rustc", "-vV"],
 ]
 
-# THE FIRST PER-PACKAGE ROW (CLOUD-2789). `batten-facts` reaches nothing in
-# `batten`, so its lint verdict depends on its own sources and `batten-fsio`'s,
-# plus what cargo reads to load the workspace; `lint:clippy` excludes it, so an
-# edit confined to `batten` is a hit here.
-[[step]]
-id = "lint:clippy:facts"
-group = "ci"
-depends_on = ["tree-clean"]
-# ITS OWN ARCHIVE: the archive is keyed by the command, and the four clippy
-# rows ran one command, so two stages read the shared archive mid-write.
-run = [
-  "env",
-  "BATTEN_ARCHIVE_ROW=lint:clippy:facts",
-  "cargo",
-  "nextest",
-  "run",
-  "--workspace",
-  "--no-run",
-]
-inputs = [
-  # nextest reads its own config on every build (CLOUD-2907 H3).
-  ".config/nextest.toml",
-  "crates/batten-facts",
-  "crates/batten-fsio",
-  "crates/batten-ambient",
-  "crates/workspace-hack",
-  "crates/batten/Cargo.toml",
-  "crates/batten-base/Cargo.toml",
-  "crates/batten-core/Cargo.toml",
-  "crates/batten-codemods/Cargo.toml",
-  "crates/batten-stream/Cargo.toml",
-  "Cargo.toml",
-  "Cargo.lock",
-  "clippy.toml",
-  ".clippy.toml",
-  # Clippy walks up from the package directory for its config, so it probes
-  # `crates/` on the way to the root, and the trace refused both as undeclared.
-  "crates/clippy.toml",
-  "crates/.clippy.toml",
-  ".cargo",
-]
-tools = [
-  ["batten", "step", "at-commit"],
-  ["batten", "step", "config", "--", "pattern"],
-  ["cargo", "clippy", "--version"],
-  ["rustc", "-vV"],
-  # WORKSPACE LOADING PROBES (CLOUD-2835): cargo reads every member's manifest
-  # (above) and probes each one's readme and target autodiscovery paths, whichever
-  # package `-p` names, without reading them. Keyed on PRESENCE, so an edit to a
-  # sibling's source is a hit here and adding or removing a target is a miss.
-  [
-    "batten",
-    "step",
-    "exists",
-    "--",
-    "crates/batten/README",
-    "crates/batten/README.md",
-    "crates/batten/README.txt",
-    "crates/batten/benches",
-    "crates/batten/build.rs",
-    "crates/batten/examples",
-    "crates/batten/src/bin",
-    "crates/batten/src/lib.rs",
-    "crates/batten/src/main.rs",
-    "crates/batten/tests",
-    "crates/batten-base/README",
-    "crates/batten-base/README.md",
-    "crates/batten-base/README.txt",
-    "crates/batten-base/benches",
-    "crates/batten-base/build.rs",
-    "crates/batten-base/examples",
-    "crates/batten-base/src/bin",
-    "crates/batten-base/src/lib.rs",
-    "crates/batten-base/src/main.rs",
-    "crates/batten-base/tests",
-    "crates/batten-codemods/README",
-    "crates/batten-codemods/README.md",
-    "crates/batten-codemods/README.txt",
-    "crates/batten-codemods/benches",
-    "crates/batten-codemods/build.rs",
-    "crates/batten-codemods/examples",
-    "crates/batten-codemods/src/bin",
-    "crates/batten-codemods/src/lib.rs",
-    "crates/batten-codemods/src/main.rs",
-    "crates/batten-codemods/tests",
-    "crates/batten-core/README",
-    "crates/batten-core/README.md",
-    "crates/batten-core/README.txt",
-    "crates/batten-core/benches",
-    "crates/batten-core/build.rs",
-    "crates/batten-core/examples",
-    "crates/batten-core/src/bin",
-    "crates/batten-core/src/lib.rs",
-    "crates/batten-core/src/main.rs",
-    "crates/batten-core/tests",
-    "crates/batten-facts/README",
-    "crates/batten-facts/README.md",
-    "crates/batten-facts/README.txt",
-    "crates/batten-facts/benches",
-    "crates/batten-facts/build.rs",
-    "crates/batten-facts/examples",
-    "crates/batten-facts/src/bin",
-    "crates/batten-facts/src/lib.rs",
-    "crates/batten-facts/src/main.rs",
-    "crates/batten-facts/tests",
-    "crates/batten-fsio/README",
-    "crates/batten-fsio/README.md",
-    "crates/batten-fsio/README.txt",
-    "crates/batten-fsio/benches",
-    "crates/batten-fsio/build.rs",
-    "crates/batten-fsio/examples",
-    "crates/batten-fsio/src/bin",
-    "crates/batten-fsio/src/lib.rs",
-    "crates/batten-fsio/src/main.rs",
-    "crates/batten-fsio/tests",
-    "crates/batten-stream/README",
-    "crates/batten-stream/README.md",
-    "crates/batten-stream/README.txt",
-    "crates/batten-stream/benches",
-    "crates/batten-stream/build.rs",
-    "crates/batten-stream/examples",
-    "crates/batten-stream/src/bin",
-    "crates/batten-stream/src/lib.rs",
-    "crates/batten-stream/src/main.rs",
-    "crates/batten-stream/tests",
-  ],
-]
-
-# The second per-package row (CLOUD-2789): `batten-base` reaches `batten-facts`
-# and `batten-fsio` and nothing in `batten`. `ci`'s cases `include_str!` the
-# rules fixtures under `batten`'s tests, which `--all-targets` compiles.
-[[step]]
-id = "lint:clippy:base"
-group = "ci"
-depends_on = ["tree-clean"]
-# ITS OWN ARCHIVE: the archive is keyed by the command, and the four clippy
-# rows ran one command, so two stages read the shared archive mid-write.
-run = [
-  "env",
-  "BATTEN_ARCHIVE_ROW=lint:clippy:base",
-  "cargo",
-  "nextest",
-  "run",
-  "--workspace",
-  "--no-run",
-]
-inputs = [
-  # nextest reads its own config on every build (CLOUD-2907 H3).
-  ".config/nextest.toml",
-  "crates/batten-base",
-  "crates/batten-facts",
-  "crates/batten-fsio",
-  "crates/batten-ambient",
-  "crates/workspace-hack",
-  "crates/batten/tests/fixtures/ci",
-  "crates/batten/Cargo.toml",
-  "crates/batten-codemods/Cargo.toml",
-  "crates/batten-core/Cargo.toml",
-  "crates/batten-stream/Cargo.toml",
-  "Cargo.toml",
-  "Cargo.lock",
-  "clippy.toml",
-  ".clippy.toml",
-  # Clippy walks up from the package directory for its config, so it probes
-  # `crates/` on the way to the root, and the trace refused both as undeclared.
-  "crates/clippy.toml",
-  "crates/.clippy.toml",
-  ".cargo",
-]
-tools = [
-  ["batten", "step", "at-commit"],
-  ["batten", "step", "config", "--", "pattern"],
-  ["cargo", "clippy", "--version"],
-  ["rustc", "-vV"],
-  # Workspace loading probes, keyed on presence (CLOUD-2835): see
-  # `lint:clippy:facts`.
-  [
-    "batten",
-    "step",
-    "exists",
-    "--",
-    "crates/batten/README",
-    "crates/batten/README.md",
-    "crates/batten/README.txt",
-    "crates/batten/benches",
-    "crates/batten/build.rs",
-    "crates/batten/examples",
-    "crates/batten/src/bin",
-    "crates/batten/src/lib.rs",
-    "crates/batten/src/main.rs",
-    "crates/batten/tests",
-    "crates/batten-base/README",
-    "crates/batten-base/README.md",
-    "crates/batten-base/README.txt",
-    "crates/batten-base/benches",
-    "crates/batten-base/build.rs",
-    "crates/batten-base/examples",
-    "crates/batten-base/src/bin",
-    "crates/batten-base/src/lib.rs",
-    "crates/batten-base/src/main.rs",
-    "crates/batten-base/tests",
-    "crates/batten-codemods/README",
-    "crates/batten-codemods/README.md",
-    "crates/batten-codemods/README.txt",
-    "crates/batten-codemods/benches",
-    "crates/batten-codemods/build.rs",
-    "crates/batten-codemods/examples",
-    "crates/batten-codemods/src/bin",
-    "crates/batten-codemods/src/lib.rs",
-    "crates/batten-codemods/src/main.rs",
-    "crates/batten-codemods/tests",
-    "crates/batten-core/README",
-    "crates/batten-core/README.md",
-    "crates/batten-core/README.txt",
-    "crates/batten-core/benches",
-    "crates/batten-core/build.rs",
-    "crates/batten-core/examples",
-    "crates/batten-core/src/bin",
-    "crates/batten-core/src/lib.rs",
-    "crates/batten-core/src/main.rs",
-    "crates/batten-core/tests",
-    "crates/batten-facts/README",
-    "crates/batten-facts/README.md",
-    "crates/batten-facts/README.txt",
-    "crates/batten-facts/benches",
-    "crates/batten-facts/build.rs",
-    "crates/batten-facts/examples",
-    "crates/batten-facts/src/bin",
-    "crates/batten-facts/src/lib.rs",
-    "crates/batten-facts/src/main.rs",
-    "crates/batten-facts/tests",
-    "crates/batten-fsio/README",
-    "crates/batten-fsio/README.md",
-    "crates/batten-fsio/README.txt",
-    "crates/batten-fsio/benches",
-    "crates/batten-fsio/build.rs",
-    "crates/batten-fsio/examples",
-    "crates/batten-fsio/src/bin",
-    "crates/batten-fsio/src/lib.rs",
-    "crates/batten-fsio/src/main.rs",
-    "crates/batten-fsio/tests",
-    "crates/batten-stream/README",
-    "crates/batten-stream/README.md",
-    "crates/batten-stream/README.txt",
-    "crates/batten-stream/benches",
-    "crates/batten-stream/build.rs",
-    "crates/batten-stream/examples",
-    "crates/batten-stream/src/bin",
-    "crates/batten-stream/src/lib.rs",
-    "crates/batten-stream/src/main.rs",
-    "crates/batten-stream/tests",
-  ],
-]
-
 [[step]]
 id = "test:cargo"
 # ONE WHOLE-WORKSPACE SUITE AT A TIME (CLOUD-3038): three of these side by side
@@ -20073,23 +19819,13 @@ run = [
   "cargo",
   "nextest",
   "run",
-  "-p",
-  "batten",
+  # `--workspace` AND A FILTERSET, so the row shares `test:cargo`'s one
+  # archive (CLOUD-2907: the build key is the package/target selection);
+  # `~` is the positional filters' substring match, kept exact.
+  "--workspace",
   "--no-tests=fail",
-  "--test",
-  "it",
-  "ci_tools::",
-  "land::",
-  "mutate::",
-  "mutate_schema::",
-  "prune_watch::",
-  "receipt_conformance::",
-  "receipt_conformance_traced::",
-  "receipt_publish::",
-  "step_cover::",
-  "step_graph::",
-  "step_journal::",
-  "step_receipt::",
+  "-E",
+  "binary_id(batten::it) & (test(~ci_tools::) | test(~land::) | test(~mutate::) | test(~mutate_schema::) | test(~prune_watch::) | test(~receipt_conformance::) | test(~receipt_conformance_traced::) | test(~receipt_publish::) | test(~step_cover::) | test(~step_graph::) | test(~step_journal::) | test(~step_receipt::))",
 ]
 # KEEPS `.` (CLOUD-2784): its traced run is red here (3 of 375 cases), so the
 # lint cannot judge a narrower set, and `this_repositorys_own_census_is_closed`
@@ -20179,11 +19915,11 @@ run = [
   "cargo",
   "nextest",
   "run",
-  "-p",
-  "batten",
+  # `--workspace` and a filterset: `test:cargo`'s archive (CLOUD-2907).
+  "--workspace",
   "--no-tests=fail",
-  "--lib",
-  "mutate::trace::tests::",
+  "-E",
+  "binary_id(batten) & test(~mutate::trace::tests::)",
 ]
 inputs = ["crates", "Cargo.toml", "Cargo.lock"]
 tools = [
@@ -20809,8 +20545,9 @@ run = [
   "check",
   "--workspace",
   "--all-targets",
-  "--target",
-  "x86_64-unknown-linux-gnu",
+  # NOT THE HOST TRIPLE (CLOUD-2907): an explicit `--target` builds into
+  # `target/<triple>/`, a second full check of the host that `lint:clippy` and
+  # `test:cargo` already compile (measured: 1.1 GB).
   "--target",
   "aarch64-unknown-linux-gnu",
   "--target",
@@ -20864,131 +20601,6 @@ tools = [
   ["batten", "step", "at-commit"],
   ["rustc", "-vV"],
   ["cargo", "--version"],
-]
-
-# The third per-package pair (CLOUD-2789): `batten-core` reaches
-# `batten-base`, `batten-facts`, `batten-fsio` and `batten-stream`, and nothing
-# in `batten`.
-[[step]]
-id = "lint:clippy:core"
-group = "ci"
-depends_on = ["tree-clean"]
-# ITS OWN ARCHIVE: the archive is keyed by the command, and the four clippy
-# rows ran one command, so two stages read the shared archive mid-write.
-run = [
-  "env",
-  "BATTEN_ARCHIVE_ROW=lint:clippy:core",
-  "cargo",
-  "nextest",
-  "run",
-  "--workspace",
-  "--no-run",
-]
-inputs = [
-  # nextest reads its own config on every build (CLOUD-2907 H3).
-  ".config/nextest.toml",
-  "crates/batten-core",
-  "crates/batten-base",
-  "crates/batten-facts",
-  "crates/batten-fsio",
-  "crates/batten-ambient",
-  "crates/workspace-hack",
-  "crates/batten-stream",
-  "crates/batten/Cargo.toml",
-  "crates/batten-codemods/Cargo.toml",
-  "Cargo.toml",
-  "Cargo.lock",
-  "clippy.toml",
-  ".clippy.toml",
-  # Clippy walks up from the package directory for its config, so it probes
-  # `crates/` on the way to the root, and the trace refused both as undeclared.
-  "crates/clippy.toml",
-  "crates/.clippy.toml",
-  ".cargo",
-]
-tools = [
-  ["batten", "step", "at-commit"],
-  ["batten", "step", "config", "--", "pattern"],
-  ["cargo", "clippy", "--version"],
-  ["rustc", "-vV"],
-  # Workspace loading probes, keyed on presence (CLOUD-2835): see
-  # `lint:clippy:facts`.
-  [
-    "batten",
-    "step",
-    "exists",
-    "--",
-    "crates/batten/README",
-    "crates/batten/README.md",
-    "crates/batten/README.txt",
-    "crates/batten/benches",
-    "crates/batten/build.rs",
-    "crates/batten/examples",
-    "crates/batten/src/bin",
-    "crates/batten/src/lib.rs",
-    "crates/batten/src/main.rs",
-    "crates/batten/tests",
-    "crates/batten-base/README",
-    "crates/batten-base/README.md",
-    "crates/batten-base/README.txt",
-    "crates/batten-base/benches",
-    "crates/batten-base/build.rs",
-    "crates/batten-base/examples",
-    "crates/batten-base/src/bin",
-    "crates/batten-base/src/lib.rs",
-    "crates/batten-base/src/main.rs",
-    "crates/batten-base/tests",
-    "crates/batten-codemods/README",
-    "crates/batten-codemods/README.md",
-    "crates/batten-codemods/README.txt",
-    "crates/batten-codemods/benches",
-    "crates/batten-codemods/build.rs",
-    "crates/batten-codemods/examples",
-    "crates/batten-codemods/src/bin",
-    "crates/batten-codemods/src/lib.rs",
-    "crates/batten-codemods/src/main.rs",
-    "crates/batten-codemods/tests",
-    "crates/batten-core/README",
-    "crates/batten-core/README.md",
-    "crates/batten-core/README.txt",
-    "crates/batten-core/benches",
-    "crates/batten-core/build.rs",
-    "crates/batten-core/examples",
-    "crates/batten-core/src/bin",
-    "crates/batten-core/src/lib.rs",
-    "crates/batten-core/src/main.rs",
-    "crates/batten-core/tests",
-    "crates/batten-facts/README",
-    "crates/batten-facts/README.md",
-    "crates/batten-facts/README.txt",
-    "crates/batten-facts/benches",
-    "crates/batten-facts/build.rs",
-    "crates/batten-facts/examples",
-    "crates/batten-facts/src/bin",
-    "crates/batten-facts/src/lib.rs",
-    "crates/batten-facts/src/main.rs",
-    "crates/batten-facts/tests",
-    "crates/batten-fsio/README",
-    "crates/batten-fsio/README.md",
-    "crates/batten-fsio/README.txt",
-    "crates/batten-fsio/benches",
-    "crates/batten-fsio/build.rs",
-    "crates/batten-fsio/examples",
-    "crates/batten-fsio/src/bin",
-    "crates/batten-fsio/src/lib.rs",
-    "crates/batten-fsio/src/main.rs",
-    "crates/batten-fsio/tests",
-    "crates/batten-stream/README",
-    "crates/batten-stream/README.md",
-    "crates/batten-stream/README.txt",
-    "crates/batten-stream/benches",
-    "crates/batten-stream/build.rs",
-    "crates/batten-stream/examples",
-    "crates/batten-stream/src/bin",
-    "crates/batten-stream/src/lib.rs",
-    "crates/batten-stream/src/main.rs",
-    "crates/batten-stream/tests",
-  ],
 ]
 
 # ONE ROW PER TRIPLE (CLOUD-2974), where one row keyed the triple as an
@@ -21375,7 +20987,9 @@ tools = [
 # the step rather than minting a false hit.
 [[step]]
 id = "test:reference-coverage"
-group = "ci"
+# HOOK-ONLY (CLOUD-2907): `test:cargo` runs these cases every lap; hk runs
+# this narrow form on a commit, so the lap does not run it twice.
+group = "rule-views"
 depends_on = ["tree-clean"]
 # PER-CASE RECORDS (#1276, 10 Dec): a slice of the `it` binary keyed as one
 # receipt over `crates/` and `batten.toml` re-ran whole on a one-line pin
@@ -21418,7 +21032,9 @@ tools = [
 
 [[step]]
 id = "test:skill-contract"
-group = "ci"
+# HOOK-ONLY (CLOUD-2907): `test:cargo` runs these cases every lap; hk runs
+# this narrow form on a commit, so the lap does not run it twice.
+group = "rule-views"
 depends_on = ["tree-clean"]
 # PER-CASE RECORDS (#1276, 10 Dec): a slice of the `it` binary keyed as one
 # receipt over `crates/` and `batten.toml` re-ran whole on a one-line pin
@@ -21466,7 +21082,9 @@ tools = [
 
 [[step]]
 id = "test:config-schema"
-group = "ci"
+# HOOK-ONLY (CLOUD-2907): `test:cargo` runs these cases every lap; hk runs
+# this narrow form on a commit, so the lap does not run it twice.
+group = "rule-views"
 depends_on = ["tree-clean"]
 # PER-CASE RECORDS (#1276, 10 Dec): a slice of the `it` binary keyed as one
 # receipt over `crates/` and `batten.toml` re-ran whole on a one-line pin
@@ -21550,10 +21168,8 @@ run = [
   "cargo",
   "nextest",
   "run",
-  "-p",
-  "batten",
-  "--test",
-  "it",
+  # `--workspace` and a filterset: `test:cargo`'s archive (CLOUD-2907).
+  "--workspace",
   # ONE AT A TIME: each case is a whole-config load (2.1 s alone); at one per
   # CPU, and at two beside the rest of a lap, they starved past the 11 s timeout.
   "--test-threads",
@@ -21561,7 +21177,7 @@ run = [
   "--run-ignored",
   "only",
   "-E",
-  "test(=cli::the_committed_shape_rules_fire_on_every_banned_shape) | test(=cli::the_committed_config_decides_no_allowed_call) | test(/^cli::shape_census_group::/) | test(/^cli::allow_census_row::/) | test(/^cli::receipt_census_/) | test(=history_gate::history_census_the_committed_config_gates_an_unread_row_edit) | test(=owner_ruling::owner_ruling_census_the_committed_config_refuses_a_dropped_ruling)",
+  "binary_id(batten::it) & (test(=cli::the_committed_shape_rules_fire_on_every_banned_shape) | test(=cli::the_committed_config_decides_no_allowed_call) | test(/^cli::shape_census_group::/) | test(/^cli::allow_census_row::/) | test(/^cli::receipt_census_/) | test(=history_gate::history_census_the_committed_config_gates_an_unread_row_edit) | test(=owner_ruling::owner_ruling_census_the_committed_config_refuses_a_dropped_ruling))",
 ]
 # KEEPS `.`, as `enforce-tree` does: the census reads the whole committed config
 # and its modules, and the suite's fixtures.
