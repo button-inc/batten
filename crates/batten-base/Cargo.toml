@@ -49,12 +49,6 @@ toml.workspace = true
 toml_edit.workspace = true
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
-[features]
-# The forge fixtures `rest` and `fetch` stand up for a case (`rest::with_fixture`,
-# `rest::routed`, `fetch::stand_in`): `batten` enables it from its
-# dev-dependencies only, so no shipped build carries it.
-seam = []
-
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 

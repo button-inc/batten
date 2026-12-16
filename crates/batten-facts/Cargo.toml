@@ -45,11 +45,6 @@ unicode-normalization.workspace = true
 yaml-rust2.workspace = true
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
-[features]
-# A test's handle on the wall clock `cache` reads (`cache::clock::at`): `batten`
-# enables it from its dev-dependencies only, so no shipped build carries it.
-seam = []
-
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 

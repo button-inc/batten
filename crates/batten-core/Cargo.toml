@@ -45,18 +45,11 @@ workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 gix-testtools.workspace = true
-# `lease` and `main_watch` cases stand up `fetch` and `rest` fixtures.
-batten-base = { path = "../batten-base", version = "=0.0.225", features = ["seam"] }
-# The walk memo's cases pin the wall clock past a directory's creation tick.
-batten-facts = { path = "../batten-facts", version = "=0.0.225", features = ["seam"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
 [features]
-# Test fixtures a `batten` case stands up through these modules: `batten`
-# enables it from its dev-dependencies only, so no shipped build carries it.
-seam = []
 # The lease cases that write to a real remote, as `batten`'s feature of the same
 # name declares them (CLOUD-2059); `batten` forwards it.
 live-remote = []

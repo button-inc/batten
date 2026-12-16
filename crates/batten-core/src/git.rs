@@ -1404,19 +1404,19 @@ struct Opens(
 /// open in this module passes [`counted`]. A test build's count alone: a
 /// production build counts nothing, and no value is ambient to a thread
 /// (CLOUD-3135). nextest runs one case to a process, so the count is the case's.
-#[cfg(any(test, feature = "seam"))]
+#[cfg(any(test, debug_assertions))]
 static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Count one repository open on this thread, and hand its result back.
 fn counted<T>(opened: T) -> T {
-    #[cfg(any(test, feature = "seam"))]
+    #[cfg(any(test, debug_assertions))]
     OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     opened
 }
 
 /// How many repositories this process has opened through this module
 /// (CLOUD-2904): the count a case reads duplicated opens from.
-#[cfg(any(test, feature = "seam"))]
+#[cfg(any(test, debug_assertions))]
 #[must_use]
 pub fn opens_in_this_process() -> u64 {
     OPENED.load(std::sync::atomic::Ordering::Relaxed)

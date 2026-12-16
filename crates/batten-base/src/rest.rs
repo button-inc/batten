@@ -500,7 +500,7 @@ fn nothing_graded(forge: Option<&Forge>, status: u16) -> bool {
 }
 
 /// The forge this process declared, for a case asserting the declaration.
-#[cfg(any(test, feature = "seam"))]
+#[cfg(any(test, debug_assertions))]
 pub fn declared() -> Option<&'static Forge> {
     DECLARED.get()
 }
@@ -915,7 +915,7 @@ thread_local! {
 ///
 /// The previous scope is restored on the way out, unwinding included, so a
 /// case that panics leaves no fixture behind for the next one on the thread.
-#[cfg(any(test, feature = "seam"))]
+#[cfg(any(test, debug_assertions))]
 pub fn with_fixture<T>(dir: &std::path::Path, body: impl FnOnce() -> T) -> T {
     /// Puts the scope it replaced back when dropped.
     struct Restore(Option<std::path::PathBuf>);
@@ -990,7 +990,7 @@ pub fn fixture_get(dir: &std::path::Path, path: &str) -> Option<Answer> {
 ///
 /// When the fixture directory or its routes cannot be written, which fails
 /// the case that asked for it.
-#[cfg(any(test, feature = "seam"))]
+#[cfg(any(test, debug_assertions))]
 #[allow(clippy::expect_used)]
 #[must_use]
 pub fn routed(case: &str, routes: &[(&str, u16, &str)]) -> std::path::PathBuf {
@@ -1008,7 +1008,7 @@ pub fn routed(case: &str, routes: &[(&str, u16, &str)]) -> std::path::PathBuf {
 }
 
 /// What [`routed`]'s fixture was asked, one `<METHOD> <url>` per line.
-#[cfg(any(test, feature = "seam"))]
+#[cfg(any(test, debug_assertions))]
 #[must_use]
 pub fn asked(dir: &std::path::Path) -> String {
     crate::fsio::read_to_string(dir.join("args")).unwrap_or_default()

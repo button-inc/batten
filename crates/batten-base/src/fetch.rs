@@ -450,8 +450,10 @@ fn is_credential(name: &str, declared: &[&str]) -> bool {
 /// everything else is could-not-complete (→ exit `3`).
 pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
     // A CASE'S REMOTE ANSWERS FIRST, where one stands (CLOUD-2509). Compiled
-    // for tests alone, so a release build goes straight to the network.
-    #[cfg(any(test, feature = "seam"))]
+    // into debug builds alone (CLOUD-2907: `debug_assertions`, not a feature,
+    // so a test build and a `cargo run` share one unit), so a release build
+    // goes straight to the network.
+    #[cfg(any(test, debug_assertions))]
     if let Some(answers) = STAND_IN.with(|slot| slot.borrow().as_ref().map(|remote| remote(calls)))
     {
         return answers;
@@ -492,7 +494,7 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
 ///
 /// No runtime can be built.
 pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
-    #[cfg(any(test, feature = "seam"))]
+    #[cfg(any(test, debug_assertions))]
     if let Some(answers) = STAND_IN.with(|slot| {
         slot.borrow().as_ref().map(|remote| {
             calls
@@ -541,10 +543,10 @@ pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
     Ok(answers)
 }
 
-#[cfg(any(test, feature = "seam"))]
+#[cfg(any(test, debug_assertions))]
 pub type StandIn = Box<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>>>;
 
-#[cfg(any(test, feature = "seam"))]
+#[cfg(any(test, debug_assertions))]
 thread_local! {
     /// The remote a case stands up on its own thread, if any.
     static STAND_IN: std::cell::RefCell<Option<StandIn>> = const { std::cell::RefCell::new(None) };
@@ -556,9 +558,9 @@ thread_local! {
 /// exchange in the crate goes through [`spend`], and with the network as its
 /// only answerer the decisions over what came back (a status, an advertised
 /// ref, a session header, a refused notification) were reachable only against
-/// a live remote. It, the slot and the check in [`spend`] are compiled for
-/// tests alone.
-#[cfg(any(test, feature = "seam"))]
+/// a live remote. It, the slot and the check in [`spend`] are compiled into
+/// debug builds alone, never a release one.
+#[cfg(any(test, debug_assertions))]
 pub fn stand_in(remote: StandIn) {
     STAND_IN.with(|slot| slot.replace(Some(remote)));
 }

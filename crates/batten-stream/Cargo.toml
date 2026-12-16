@@ -14,11 +14,6 @@ authors.workspace = true
 # reaches it, so inside `batten` it would sit in every spawner's closure and
 # push three plumbing modules past the boundary the split plan rests on.
 
-[features]
-# A test's handle on a pump in a state it sets (`Pumping::held`): `batten`
-# enables it from its dev-dependencies only, so no shipped build carries it.
-seam = []
-
 [lints]
 workspace = true
 
