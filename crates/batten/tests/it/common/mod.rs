@@ -6585,7 +6585,17 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
     // a step wrote, which the spawn it replaces always did.
     batten::install_process_hooks();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let answered = batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err);
+    // IN PROCESS, AND SAYING SO (#1276): with no lap scope of its caller's,
+    // the engine took itself for the binary and spawned its gate's `batten`
+    // by name, which no test PATH carries (CLOUD-1951). The scope is the
+    // environment's own settings, so nothing it answers changes.
+    let answered = if batten::lap_env::current().is_some() {
+        batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err)
+    } else {
+        batten_base::lap_env::with_env(batten_base::lap_env::from_host(), || {
+            batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err)
+        })
+    };
     Ran::of(answered, &out, &err)
 }
 

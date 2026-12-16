@@ -85,6 +85,28 @@ impl LapEnv {
     }
 }
 
+/// The lap's settings as the environment answers them now
+/// ([`batten_ambient::host::var`], a scoped environment included), nothing
+/// published: what an in-process caller with no lap of its own scopes, so the
+/// engine knows it runs in process and runs its graph here rather than
+/// spawning `batten` by name (#1276).
+#[must_use]
+pub fn from_host() -> LapEnv {
+    let var = batten_ambient::host::var;
+    LapEnv {
+        verify: var(VERIFY),
+        workflow: var(WORKFLOW),
+        repo: var(REPO),
+        entry_gates: var(ENTRY_GATES),
+        body_gates: var(BODY_GATES),
+        body_source: var(BODY_SOURCE),
+        verify_receipt: var(VERIFY_RECEIPT),
+        beat_note: var(BEAT_NOTE),
+        stop_note: var(STOP_NOTE),
+        published: Vec::new(),
+    }
+}
+
 /// The [`LapEnv`] scoped to this thread, if any: what a caller hands a thread
 /// it starts, so the scope reaches work the lap runs off its own thread.
 #[must_use]
