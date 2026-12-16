@@ -573,6 +573,53 @@ pub fn rewrite_paths(
     Ok(edited)
 }
 
+/// Respell every IDENTIFIER token spelled `from` as `to`, wherever it sits:
+/// a path, a `use` tree, and the token trees of macro arguments the parser
+/// leaves unparsed (`assert_eq!(serde_json::from_str(..))`), which
+/// [`rewrite_paths`] cannot see. A string, a comment and a longer identifier
+/// (`serde_json_ext`) are other tokens and are never touched.
+///
+/// Meant for a crate root's own name, where every identifier of that spelling
+/// IS the crate; a local of the same name would be respelled too.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn rewrite_ident_tokens(
+    source: &str,
+    edition: Edition,
+    from: &str,
+    to: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut ranges: Vec<std::ops::Range<usize>> = parse
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+        .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT && token.text() == from)
+        .map(|token| {
+            let range = token.text_range();
+            usize::from(range.start())..usize::from(range.end())
+        })
+        .collect();
+    if ranges.is_empty() {
+        return Ok(source.to_owned());
+    }
+    ranges.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for range in ranges {
+        edited.replace_range(range, to);
+    }
+    Ok(edited)
+}
+
 /// Put `item` (a whole `use …;` line) in scope in EVERY module that calls
 /// `method`, once each: the innermost inline module around each call, or the
 /// file itself.

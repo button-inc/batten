@@ -3922,33 +3922,6 @@ impl Format {
     /// malformed fence that is simply absent — CLOUD-1787's own harm, one
     /// argument over.
     #[must_use]
-    /// [`Self::read`] off a stream, reading no more than the answer needs
-    /// (CLOUD-3135). Markdown reads its frontmatter fence and stops at the
-    /// closer, so the body is never read: the one form a document is wanted in
-    /// whose bytes are mostly not the document.
-    ///
-    /// # Errors
-    ///
-    /// The reader's own IO failure.
-    pub fn read_stream(self, reader: &mut impl std::io::BufRead) -> std::io::Result<Look<Node>> {
-        if self == Format::Markdown {
-            return Ok(match read_frontmatter(reader)? {
-                // Present and empty is an answer, before any dialect: see
-                // `read`'s markdown arm.
-                Some(found) if found.block.trim().is_empty() => {
-                    Look::Is(Node::Map(std::collections::BTreeMap::new()))
-                }
-                Some(found) => found.dialect.format().read(&found.block),
-                None => Look::IsNot,
-            });
-        }
-        let mut text = String::new();
-        if std::io::Read::read_to_string(reader, &mut text).is_err() {
-            return Ok(Look::CouldNotLook);
-        }
-        Ok(self.read(&text))
-    }
-
     pub fn read(self, text: &str) -> Look<Node> {
         match self {
             Format::Toml => match toml::from_str::<toml::Value>(text) {
@@ -3999,6 +3972,33 @@ impl Format {
                 None => Look::IsNot,
             },
         }
+    }
+
+    /// [`Self::read`] off a stream, reading no more than the answer needs
+    /// (CLOUD-3135). Markdown reads its frontmatter fence and stops at the
+    /// closer, so the body is never read: the one form a document is wanted in
+    /// whose bytes are mostly not the document.
+    ///
+    /// # Errors
+    ///
+    /// The reader's own IO failure.
+    pub fn read_stream(self, reader: &mut impl std::io::BufRead) -> std::io::Result<Look<Node>> {
+        if self == Format::Markdown {
+            return Ok(match read_frontmatter(reader)? {
+                // Present and empty is an answer, before any dialect: see
+                // `read`'s markdown arm.
+                Some(found) if found.block.trim().is_empty() => {
+                    Look::Is(Node::Map(std::collections::BTreeMap::new()))
+                }
+                Some(found) => found.dialect.format().read(&found.block),
+                None => Look::IsNot,
+            });
+        }
+        let mut text = String::new();
+        if std::io::Read::read_to_string(reader, &mut text).is_err() {
+            return Ok(Look::CouldNotLook);
+        }
+        Ok(self.read(&text))
     }
 }
 

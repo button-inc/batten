@@ -716,7 +716,9 @@ pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
                 }
             }
             batten_facts::json::Value::Array(items) => {
-                items.iter().for_each(|item| walk(item, ids))
+                for item in items {
+                    walk(item, ids);
+                }
             }
             _ => {}
         }

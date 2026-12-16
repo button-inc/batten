@@ -531,3 +531,39 @@ fn a_dispatch_split_over_a_broken_source_could_not_look() {
         Err(CouldNotLook { .. })
     ));
 }
+
+/// A crate root's identifier is respelled in a path, a `use` and a macro's
+/// argument, and kept byte-for-byte in a string, a comment and a longer
+/// identifier. Fails by: a text replace (the decoys change), or a path-only
+/// rewrite (the macro argument stays).
+#[test]
+fn an_identifier_token_is_respelled_in_macro_arguments_and_nowhere_else() {
+    let source = concat!(
+        "use serde_json::Value;\n",
+        "// serde_json::from_str in a comment\n",
+        "const S: &str = \"serde_json::to_string\";\n",
+        "fn f(serde_json_ext: u8) -> u8 { serde_json_ext }\n",
+        "fn g() { assert_eq!(serde_json::from_str::<u8>(\"1\").ok(), Some(1)); }\n",
+    );
+    let out = batten::codemod::rewrite_ident_tokens(
+        source,
+        batten::codemod::Edition::E2024,
+        "serde_json",
+        "batten_facts::json",
+    )
+    .expect("parses");
+    assert!(out.contains("use batten_facts::json::Value;"), "{out}");
+    assert!(
+        out.contains("assert_eq!(batten_facts::json::from_str::<u8>"),
+        "{out}"
+    );
+    assert!(
+        out.contains("// serde_json::from_str in a comment"),
+        "{out}"
+    );
+    assert!(out.contains("\"serde_json::to_string\""), "{out}");
+    assert!(
+        out.contains("serde_json_ext: u8) -> u8 { serde_json_ext }"),
+        "{out}"
+    );
+}

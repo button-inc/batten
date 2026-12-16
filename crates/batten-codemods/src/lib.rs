@@ -265,7 +265,10 @@ fn rand_random(source: &str, _base: &str) -> Result<String, CouldNotLook> {
 /// itself (`extern crate self as batten_facts`). Blind spot: a spelling inside
 /// a macro's token tree that is not itself a path node.
 fn json_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
-    codemod::rewrite_paths(source, Edition::E2024, "serde_json", "batten_facts::json")
+    // Paths first, then the identifier tokens a macro's arguments hold, which
+    // no path node covers (338 of them on the first run).
+    let text = codemod::rewrite_paths(source, Edition::E2024, "serde_json", "batten_facts::json")?;
+    codemod::rewrite_ident_tokens(&text, Edition::E2024, "serde_json", "batten_facts::json")
 }
 
 /// `host` left `batten-base` for `batten-facts`, where its fan-in costs no

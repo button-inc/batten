@@ -27991,7 +27991,9 @@ fn spills_within(
         match value {
             batten_facts::json::Value::String(text) => *into += o200k::tokens(text),
             batten_facts::json::Value::Array(items) => {
-                items.iter().for_each(|item| inline(item, into))
+                for item in items {
+                    inline(item, into);
+                }
             }
             batten_facts::json::Value::Object(fields) => {
                 fields.values().for_each(|field| inline(field, into));
