@@ -6437,12 +6437,18 @@ fn graph_phase<'a>(
             // library caller, this process's executable is the caller's, so a
             // published `BATTEN_BIN` names the engine a node runs with. Only an
             // in-process publish carries one; a spawned graph is its own engine.
+            // AND THE ENVIRONMENT'S `BATTEN_BIN` BEFORE THIS EXECUTABLE (#1276),
+            // as [`running_engine`] reads it: in a library caller with no
+            // publish, `current_exe` is the caller, and a test harness spawned
+            // as the engine ran its whole suite per node.
             let engine = || {
-                crate::exec::published_var("BATTEN_BIN").or_else(|| {
-                    std::env::current_exe()
-                        .ok()
-                        .map(|path| path.to_string_lossy().into_owned())
-                })
+                crate::exec::published_var("BATTEN_BIN")
+                    .or_else(|| batten_ambient::host::var("BATTEN_BIN"))
+                    .or_else(|| {
+                        std::env::current_exe()
+                            .ok()
+                            .map(|path| path.to_string_lossy().into_owned())
+                    })
             };
             let argv = if row.is_keyed() {
                 let Some(engine) = engine() else {
@@ -6535,8 +6541,12 @@ async fn run_node(
     settings: &crate::config_model::ExecConfig,
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let runner = crate::exec::published_var("BATTEN_BIN")
-        .is_some()
+    // IN PROCESS IS A PUBLISHED ENGINE OR A LAP SCOPE (#1276): a library
+    // caller that scoped its lap and published nothing spawned each keyed
+    // node instead of answering it here.
+    let in_process =
+        crate::exec::published_var("BATTEN_BIN").is_some() || crate::lap_env::current().is_some();
+    let runner = in_process
         .then(|| NODE_RUNNER.get().copied())
         .flatten()
         .filter(|_| row.is_keyed() && unnarrowed);

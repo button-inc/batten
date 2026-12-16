@@ -68,6 +68,9 @@ pub mod codemod_recipe;
 pub use batten_base::crate_cut;
 pub use batten_fsio as fsio;
 pub use batten_stream as stream;
+/// The version this engine reports, prerelease included: what a release pin
+/// is checked against, for a library caller to pin the engine it runs.
+pub use config::VERSION as ENGINE_VERSION;
 pub mod collect;
 pub mod commit;
 pub mod completion;

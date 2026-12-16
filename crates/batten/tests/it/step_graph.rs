@@ -1033,7 +1033,10 @@ fn a_step_run_whose_lap_owner_is_gone_starts_nothing() {
     // NO PROCESS EVER HOLDS THIS PID: Linux's absolute `pid_max` is 2^22, and
     // a pid is always below it.
     let owner: u32 = 1 << 22;
-    let out = crate::common::in_process()
+    // PROCESS-BOUNDARY: the subject is the process ending itself
+    // (`exec::end_with_starter` exits when the lap's owner is gone), which in
+    // this process would end the test harness, not the verb.
+    let out = common::batten()
         .args(["step", "run", "hold"])
         .current_dir(&graph.dir)
         .env("GRAPH_LOG", &graph.log)

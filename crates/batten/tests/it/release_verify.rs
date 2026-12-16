@@ -322,8 +322,9 @@ fn a_config_change_beyond_the_engine_line_is_failure() {
 fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
     // THE RUNNING VERSION, because every load checks the pin against the
     // binary's own version first, and a pin naming another release is an
-    // engine install this case is not about.
-    let version = env!("CARGO_PKG_VERSION");
+    // engine install this case is not about. The ENGINE's version, prerelease
+    // included, never the package's: a branch build reports `-dev…`.
+    let version = batten::ENGINE_VERSION;
     let repo = common::Fixture::new("release-path-inherited")
         .config(&format!(
             "version = 1\nengine = {{ release = \"v{version}\" }}\n"
@@ -377,7 +378,7 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
 /// printed is not the status the forge holds.
 #[test]
 fn release_path_reports_a_refused_post_rather_than_posting_it() {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = batten::ENGINE_VERSION;
     let repo = common::Fixture::new("release-path-refused-post")
         .config(&format!(
             "version = 1\nengine = {{ release = \"v{version}\" }}\n"
@@ -464,7 +465,7 @@ fn with_origin(repo: std::path::PathBuf) -> std::path::PathBuf {
 /// A one-commit repository pinning the running version, so every load's
 /// engine check passes, with its forge remote.
 fn pinned_repo(name: &str) -> std::path::PathBuf {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = batten::ENGINE_VERSION;
     with_origin(
         common::Fixture::new(name)
             .config(&format!(
@@ -535,7 +536,7 @@ fn a_tag_read_that_failed_otherwise_stays_could_not_look() {
 /// `release path <head> <flags>` on a release-shaped head pinning a release no
 /// forge has cut, with the guard's settings job green: its exit, stdout, stderr.
 fn release_path_uncut(name: &str, flags: &[&str]) -> (Option<i32>, String, String) {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = batten::ENGINE_VERSION;
     release_path_uncut_at(name, ("0.0.1", version), &[], flags)
 }
 
@@ -619,7 +620,7 @@ fn a_release_head_whose_release_is_not_cut_is_not_sealed_once_settings_are_green
 /// prerelease until its last step.
 #[test]
 fn a_head_pinning_an_unpublished_release_is_refused_under_config_from() {
-    let version = env!("CARGO_PKG_VERSION");
+    let version = batten::ENGINE_VERSION;
     let (code, stdout, stderr) = release_path_uncut_at(
         "release-path-next-pin",
         (version, "9.9.9"),
@@ -923,7 +924,15 @@ fn draft_sums() -> String {
     batten::install::TARGETS
         .iter()
         .fold(String::new(), |mut sums, target| {
-            let _ = writeln!(sums, "{}  batten-v1.0.1-{target}.tar.gz", "a".repeat(64));
+            // NAMED AS THE BAKE NAMES IT: a Windows target ships a `.zip`, so a
+            // hand-spelt `.tar.gz` left the windows-gnu line missing.
+            let _ = writeln!(
+                sums,
+                "{}  {}{}",
+                "a".repeat(64),
+                batten::dist::archive_stem("batten", "1.0.1", target),
+                batten::dist::archive_ext(target)
+            );
             sums
         })
 }
