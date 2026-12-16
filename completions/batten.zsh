@@ -2782,7 +2782,6 @@ trace\:"Add everything"))' \
 ;;
 (gate)
 _arguments "${_arguments_options[@]}" : \
-'--head=[HEAD'\''s already-built dist binary, timed instead of building HEAD again]:head:_default' \
 '--strictness=[Raise how strictly gates apply (an override may only tighten policy)]: :((permissive\:"Advisory\: findings are reported without failing the run"
 standard\:"The default\: a finding is a violation"
 strict\:"Everything \`Standard\` fails on, plus anything advisory"))' \
