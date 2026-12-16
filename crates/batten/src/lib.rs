@@ -560,11 +560,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     // (CLOUD-2985): `artifacts write` and `generate` render this build's schema,
     // completions, man pages and reference. Handed to the pin, a branch that adds
     // a config field regenerates the pinned engine's schema instead of its own.
-    let own_surface = raw
-        .verb
-        .as_deref()
-        .is_some_and(|verb| SELF_DESCRIBING_VERBS.contains(&verb));
-    let may_follow = !own_surface && !followed_here();
+    let may_follow = !own_surface(raw.verb.as_deref()) && !followed_here();
     // ON THE HOOK PATH A FOLLOW THAT ERRS IS NOTHING TO FOLLOW (CLOUD-2376), and
     // it is decided here, once, rather than at each fallible call inside. A
     // Batten error is the one answer every harness reads as "run it", so a `?`
@@ -625,6 +621,27 @@ const ENGINE_VERB: &str = "engine";
 /// The verbs that run as the build they are and never follow the pin: the
 /// pin's own surface, and the two that describe the running binary.
 const SELF_DESCRIBING_VERBS: [&str; 3] = [ENGINE_VERB, "artifacts", "generate"];
+
+/// Whether `verb` runs as this build and never follows the pin.
+fn own_surface(verb: Option<&str>) -> bool {
+    verb.is_some_and(|verb| SELF_DESCRIBING_VERBS.contains(&verb))
+}
+
+#[cfg(test)]
+mod own_surface_tests {
+    /// THE SELF-DESCRIBING VERBS NEVER FOLLOW THE PIN (CLOUD-2985); every
+    /// other verb, and no verb, does. Fails by: dropping a verb from
+    /// `SELF_DESCRIBING_VERBS`, or inverting the gate.
+    #[test]
+    fn only_the_self_describing_verbs_run_as_this_build() {
+        for verb in ["engine", "artifacts", "generate"] {
+            assert!(super::own_surface(Some(verb)), "{verb}");
+        }
+        for verb in [Some("check"), Some("adjudicate"), Some("step"), None] {
+            assert!(!super::own_surface(verb), "{verb:?}");
+        }
+    }
+}
 
 /// Execute a parsed [`Cli`], writing any data output to `out`, and return the
 /// [`ExitCode`] to hand back to the OS.
@@ -723,6 +740,7 @@ pub fn run(
         }) => Ok(exit::ExitCode::combine(findings, unjudgeable)),
         Some(Command::ShowAgent { json }) => run_show_agent(json, &overrides, out),
         Some(Command::Doctor { command }) => run_doctor(&command, &overrides, out, err),
+        Some(Command::Codemod { command }) => run_codemod(&command, out),
         // `init` reads no config — it is the verb that exists because there is
         // none — so the §8 chain is deliberately not threaded through it.
         Some(Command::Init { dry_run }) => run_init(dry_run, mode, out, err),
@@ -1593,7 +1611,7 @@ fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result
     // now — the pinned engine is exec'd from where it lies — so the exemption
     // only let an unpinned tree build decide: under `mise`, `target/release`
     // is first on PATH, and every bare `batten` was that build. A run that
-    // means the tree's own engine says so: `BATTEN_ENGINE=local`.
+    // means the tree's own engine stamps it (#1276, batten pins batten).
     let engine = match (pin.release.as_deref(), pin.source.as_deref()) {
         (Some(tag), None) => {
             let cache = state::repo_state_dir(&crate::git::state_checkout(&root))?;
@@ -2585,8 +2603,13 @@ fn pinned_by(pin: Option<crate::config_model::Pin>) -> Result<Option<Want>> {
 /// the pin unserved. Only `engine stamp` writes a stamp, and only over a build.
 fn release_bytes(tag: &str, exe: &Path, repository: &str) -> Result<Vec<u8>> {
     let running = crate::version::Tag::parse(&engine::release());
+    // A TAG CARRYING BUILD METADATA NAMES ONE BUILD, digest and all: equal to
+    // the running identity, it IS this binary whatever sidecar sits beside it
+    // (the repin workflow stamps every tree build). The stamp still marks a
+    // tree build only where the tag is a bare release version.
+    let exact = tag.contains('+');
     if crate::version::Tag::parse(tag).is_some_and(|tag| running.as_ref() == Some(&tag))
-        && engine::stamp_of(exe).is_none()
+        && (exact || engine::stamp_of(exe).is_none())
     {
         return Ok(crate::fsio::read(exe)?);
     }
@@ -2816,9 +2839,6 @@ fn runs_here(dir: &Path, binary: &[u8]) -> bool {
 /// crash leaves the old binary.
 fn install_source(root: &Path, want: &str, out: &mut dyn Write) -> Result<ExitCode> {
     let binary = std::env::current_exe()?;
-    if engine::runs_local() {
-        return Ok(ExitCode::Success);
-    }
     // EVERY TARGET IS JUDGED BY ITS OWN STAMP, NEVER BY THE RUNNING BINARY'S
     // (CLOUD-2226). Since CLOUD-2232 the installed engine hands this verb to the
     // checkout's build, which satisfies the pin: judging the running binary
@@ -3126,8 +3146,26 @@ fn engine_pin(
         writeln!(out, "{} engine pin stale", path.display())?;
         return Ok(ExitCode::Violation);
     }
+    // A SOURCE PIN IS WRITTEN WITH ITS ENGINE OR NOT AT ALL (CLOUD-2907).
+    // Measured 16 Dec: a source pin written while no installed engine carried
+    // its stamp left every hook unable to adjudicate until an install, which
+    // under an unstamped binary is a cold `--release` build. So only a binary
+    // stamped with the digest writes it, and installs itself in the same call.
+    let source = pin.source.clone();
+    if let Some(digest) = &source
+        && engine::running_stamp().as_deref() != Some(digest.as_str())
+    {
+        return Err(UsageError::raise(format!(
+            "engine pin: this engine is not stamped with source {digest}, so no installed \
+             engine would serve the pin and every hook would refuse; build this tree, run \
+             `batten engine stamp` with that build, then `engine pin source` with it"
+        )));
+    }
     durable::replace(&path, rewritten)?;
     writeln!(out, "{}", path.display())?;
+    if let Some(digest) = source {
+        return install_source(root, &digest, out);
+    }
     Ok(ExitCode::Success)
 }
 
@@ -5011,11 +5049,11 @@ fn collect_dead_refs(repo: &Path, store_dir: &Path) -> Result<usize> {
 /// (CLOUD-2536).
 fn take_drain_scan_lock(git_dir: &Path) -> std::io::Result<Option<std::fs::File>> {
     let scan_lock = open_drain_lock(&git_dir.join(DRAIN_SCAN_LOCK))?;
-    match fs4::FileExt::try_lock(&scan_lock) {
+    match scan_lock.try_lock() {
         // A LOCK THE PLATFORM REFUSES IS NOT ANOTHER DRAIN'S: only contention
         // skips the scan, or a filesystem without `flock` would never record.
-        Ok(()) | Err(fs4::TryLockError::Error(_)) => Ok(Some(scan_lock)),
-        Err(fs4::TryLockError::WouldBlock) => Ok(None),
+        Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(Some(scan_lock)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
     }
 }
 
@@ -5042,7 +5080,7 @@ fn run_state_record(
     // into JSONL that `read_shards` drops. A record takes ~118s on a large tree,
     // which is long enough that consecutive turns overlap by default.
     //
-    // `fs4` advisory, for the reason `.claude/rules/rust.md` gives for every
+    // std `File` advisory, for the reason `.claude/rules/rust.md` gives for every
     // other lock here: the kernel releases it when the holder dies, so a drain
     // killed with its container leaves the next one a lock it can take rather
     // than one nobody can release.
@@ -14843,18 +14881,19 @@ fn attests(root: &Path, binary: &Path, digest: &str) -> bool {
     if ATTESTED_FOR_TEST.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
-    // THE BINARY ANSWERS AS ITSELF (CLOUD-2232, `BATTEN_ENGINE=local`): run in
-    // the lap tree, which `binary` (the checkout's build) is not inside, a
-    // source pin followed it to the lap tree's own release build, found none,
-    // and `install_source` ran `cargo build --release` (8 Dec: lap 2 on
-    // `a89453b` spent `secs=1405 stages=0` in that build). A probe of what
-    // this binary is must never become a build of another.
+    // A PROBE OF WHAT THIS BINARY IS MUST NEVER BECOME A BUILD OF ANOTHER
+    // (8 Dec: lap 2 on `a89453b` spent `secs=1405 stages=0` in one). The
+    // follow guard names `binary` as the engine already followed to, so it
+    // answers as itself; no variable exempts it from the pin (#1276).
     let argv = [
         binary.to_string_lossy().into_owned(),
         String::from("--version"),
     ];
-    let local = [(String::from(engine::LOCAL_ENV), Some(String::from("local")))];
-    exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &local)
+    let followed = [(
+        String::from(ENGINE_UPDATED),
+        Some(binary.to_string_lossy().into_owned()),
+    )];
+    exec::piped_argv(root, &argv, "", exec::Diagnostics::Drop, &followed)
         .filter(|(code, _)| *code == 0)
         .is_some_and(|(_, out)| version_attests(&out, digest))
 }
@@ -29388,7 +29427,26 @@ fn ratcheted_for(policy: &hook::Policy, envelope: &hook::Envelope) -> hook::Ratc
         &projected,
         cache.as_deref(),
     ) {
-        Ok(moved) => facts::Look::Is(moved),
+        // AN OWNER-ADMITTED MOVE IS NOT REFUSED AT THE WRITE (CLOUD-2926's
+        // matcher): `enforce` honours the question-tool answer naming the row,
+        // the class and the path, so the call refusing it anyway left an
+        // admitted change impossible to write (measured 16 Dec).
+        Ok(moved) => facts::Look::Is(
+            moved
+                .into_iter()
+                .filter(|found| {
+                    !asked::ledger_roots(root).iter().any(|ledger| {
+                        asked::owner_admits(
+                            ledger,
+                            &found.rule,
+                            crate::error::Native::CeilingExceeded.id(),
+                            &found.path,
+                            0,
+                        )
+                    })
+                })
+                .collect(),
+        ),
         Err(_) => facts::Look::CouldNotLook,
     }
 }
@@ -38914,6 +38972,68 @@ fn run_config(
 /// [`ExitCode::Violation`] by construction: a diagnostic never renders a policy
 /// verdict, so a mediating harness can never read "this checkout is
 /// misconfigured" as a deny (§7).
+/// `batten codemod list | run <name>` (CLOUD-3135): the recipes enabled
+/// presets ship and `[[codemod]]` rows declare. `list` is a dry run, one line
+/// per recipe, `<name> pending <files>` or `<name> current`; `run` applies one
+/// and prints `<name> rewrote <files> of <parsed> parsed, <scanned> scanned`.
+/// A recipe that cannot run is named with why, exit `1`.
+fn run_codemod(command: &cli::CodemodCommand, out: &mut dyn Write) -> Result<ExitCode> {
+    let root = git::repo_root(Path::new("."))?;
+    let config = config::load(&root.join(config_model::CONFIG_FILE))?;
+    let available = codemod_recipe::available(&root, &config);
+    let refused = |name: &str, why: codemod_recipe::NotRun| {
+        let why = match why {
+            codemod_recipe::NotRun::NotARecipe => String::from("not a readable recipe"),
+            codemod_recipe::NotRun::FixtureRefused(at) => format!("fixture {at} refused"),
+            codemod_recipe::NotRun::Unlisted => String::from("the tree could not be listed"),
+        };
+        format!("{name} refused: {why}")
+    };
+    match command {
+        cli::CodemodCommand::List => {
+            let mut code = ExitCode::Success;
+            for recipe in &available {
+                match codemod_recipe::run_available(recipe, &root, false) {
+                    Ok(ran) if ran.rewritten > 0 => {
+                        writeln!(out, "{} pending {}", recipe.name, ran.rewritten)?;
+                    }
+                    Ok(_) => writeln!(out, "{} current", recipe.name)?,
+                    Err(why) => {
+                        writeln!(out, "{}", refused(&recipe.name, why))?;
+                        code = ExitCode::Violation;
+                    }
+                }
+            }
+            Ok(code)
+        }
+        cli::CodemodCommand::Run { name } => {
+            let Some(recipe) = available.iter().find(|recipe| &recipe.name == name) else {
+                return Err(UsageError::raise(format!(
+                    "codemod run: no available recipe is named {name}; `batten codemod list` names them"
+                )));
+            };
+            match codemod_recipe::run_available(recipe, &root, true) {
+                Ok(ran) => {
+                    writeln!(
+                        out,
+                        "{name} rewrote {} of {} parsed, {} scanned",
+                        ran.rewritten, ran.parsed, ran.scanned
+                    )?;
+                    Ok(if ran.refused == 0 {
+                        ExitCode::Success
+                    } else {
+                        ExitCode::Violation
+                    })
+                }
+                Err(why) => {
+                    writeln!(out, "{}", refused(name, why))?;
+                    Ok(ExitCode::Violation)
+                }
+            }
+        }
+    }
+}
+
 fn run_doctor(
     command: &cli::DoctorCommand,
     overrides: &Overrides,

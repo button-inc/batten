@@ -151,12 +151,9 @@ pub fn held_since(target: &Path) -> Option<std::time::SystemTime> {
 
 /// Block until `pid` exits.
 fn wait_for(pid: u32) {
-    #[cfg(not(windows))]
     if let Some(exit) = batten_ambient::exit::of(pid) {
         let _ = exit.wait();
     }
-    #[cfg(windows)]
-    let _ = pid;
 }
 
 fn read(target: &Path) -> Option<(Side, u32)> {

@@ -1311,7 +1311,9 @@ hooks {
       // config with no base and no admission, so a draft still waiting on an
       // owner's answer pushes and a row this engine drops does not.
       ["config-loads"] {
-        check = "batten config lint --unresolved"
+        // The keyed row, never its argv bare: a push whose config and modules
+        // are unchanged answers from the record (CLOUD-2974).
+        check = "batten step run config-loads"
       }
       // THE CASES THIS PUSH CAN AFFECT (CLOUD-2904): `test select` derives the
       // nextest filter from the diff against the pushed branch's remote ref

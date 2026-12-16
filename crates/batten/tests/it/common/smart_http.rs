@@ -278,6 +278,49 @@ struct Command {
     name: String,
 }
 
+/// The store's declared pre-receive refusal, IN PROCESS (a hook script needs
+/// a spawned git, which the suite bans): `hooks/pre-receive-refuses` in the
+/// bare repository names a value, and a push whose new tree holds a blob
+/// containing it is declined whole, every ref refused, as git declines a push
+/// its pre-receive hook exits non-zero on. Its message goes to `said`.
+fn refused_by_pre_receive(bare: &Path, commands: &[Command], said: &mut Vec<String>) -> bool {
+    let Ok(needle) = std::fs::read(bare.join("hooks").join("pre-receive-refuses")) else {
+        return false;
+    };
+    let repo = open(bare);
+    let holds = |tree: gix::Tree<'_>| -> bool {
+        let mut walk = vec![tree];
+        while let Some(tree) = walk.pop() {
+            let Ok(decoded) = tree.decode() else { continue };
+            for entry in &decoded.entries {
+                let Ok(object) = repo.find_object(entry.oid) else {
+                    continue;
+                };
+                if entry.mode.is_tree() {
+                    walk.push(object.into_tree());
+                } else if object
+                    .data
+                    .windows(needle.len())
+                    .any(|window| window == needle.as_slice())
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    let refuses = commands.iter().any(|command| {
+        id_of(&command.new)
+            .and_then(|id| repo.find_commit(id).ok())
+            .and_then(|commit| commit.tree().ok())
+            .is_some_and(holds)
+    });
+    if refuses {
+        said.push(String::from("rejected: a row this store refuses\n"));
+    }
+    refuses
+}
+
 /// receive-pack's answer to one stateless request.
 fn receive_pack(bare: &Path, input: &[u8]) -> Vec<u8> {
     let Some((lines, pack)) = section(input) else {
@@ -315,8 +358,11 @@ fn receive_pack(bare: &Path, input: &[u8]) -> Vec<u8> {
     } else {
         pkt("unpack index-pack abnormal exit\n")
     };
+    let declined = unpacked && refused_by_pre_receive(bare, &commands, &mut said);
     for command in &commands {
-        let verdict = if unpacked {
+        let verdict = if declined {
+            Err(String::from("pre-receive hook declined"))
+        } else if unpacked {
             update(bare, command, &mut said)
         } else {
             Err(String::from("unpacker error"))

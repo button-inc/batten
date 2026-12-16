@@ -30,10 +30,6 @@ fn repo(name: &str, config: &str) -> PathBuf {
 }
 
 fn run(binary: &Path, dir: &Path, args: &[&str]) -> Output {
-    run_engine(binary, dir, args, false)
-}
-
-fn run_engine(binary: &Path, dir: &Path, args: &[&str], local: bool) -> Output {
     let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
         std::path::PathBuf::from(binary),
     ));
@@ -45,13 +41,7 @@ fn run_engine(binary: &Path, dir: &Path, args: &[&str], local: bool) -> Output {
         // (CLOUD-2062) would download or build before the refusal is reached.
         // The guard NAMES the engine followed to (9 Dec): naming this binary
         // is what makes it decide as itself.
-        .env("BATTEN_ENGINE_UPDATED", binary)
-        // ENFORCEMENT IS THE SUBJECT, so the suite's `BATTEN_ENGINE=local`
-        // (CLOUD-2232) is not inherited; a case that wants it asks for it.
-        .env_remove(batten::engine::LOCAL_ENV);
-    if local {
-        command.env(batten::engine::LOCAL_ENV, "local");
-    }
+        .env("BATTEN_ENGINE_UPDATED", binary);
     // A just-copied binary can be briefly unexecutable (ETXTBSY) while a sibling
     // case's fork holds its write handle; see `common::spawn_copy`.
     command
@@ -169,37 +159,6 @@ fn a_stamp_over_no_inputs_is_refused() {
     );
 }
 
-/// `BATTEN_ENGINE=local` RUNS THIS BINARY AS IT IS (CLOUD-2232), Go's
-/// `GOTOOLCHAIN=local`: the same unstamped installed engine the case below
-/// refuses loads under it. A release pin it does not name is still refused,
-/// so the variable is no general bypass.
-#[test]
-fn the_local_engine_runs_under_a_source_pin() {
-    let dir = repo(
-        "engine-pin-source-local",
-        &format!(
-            "version = 1\nengine = {{ source = \"{}\" }}\n",
-            "0".repeat(64)
-        ),
-    );
-    let installed = common::scratch("engine-pin-source-local-installed");
-    let binary = private_binary(&installed);
-    let output = run_engine(&binary, &dir, &["config", "show"], true);
-    assert!(output.status.success(), "{}", text(&output));
-
-    common::write(
-        &dir,
-        "batten.toml",
-        "version = 1\nengine = { release = \"v9.9.9\" }\n",
-    );
-    let output = run_engine(&binary, &dir, &["config", "show"], true);
-    assert!(
-        !output.status.success(),
-        "a release pin is enforced under `local` too: {}",
-        text(&output)
-    );
-}
-
 #[test]
 fn a_source_pin_without_a_stamp_is_refused() {
     let digest = "0".repeat(64);
@@ -275,7 +234,6 @@ fn run_on_path(
         .env("PATH", joined)
         .env_remove("BATTEN_ENGINE_UPDATED")
         .env_remove("CARGO_TARGET_DIR")
-        .env_remove(batten::engine::LOCAL_ENV)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -470,7 +428,6 @@ fn following(dir: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&str
         .env_remove("CI")
         .env_remove("CLAUDE_PROJECT_DIR")
         .env_remove("BATTEN_ENGINE_UPDATED")
-        .env_remove(batten::engine::LOCAL_ENV)
         .env_remove("BATTEN_RELEASES")
         .env_remove("BATTEN_VERSION_FROM_REF")
         .env_remove("BATTEN_VERSION")
@@ -604,57 +561,8 @@ fn pinned_to_the_fixture(name: &str) -> (PathBuf, impl Sized, Vec<(String, Strin
     (dir, host, served)
 }
 
-/// `artifacts write` DESCRIBES THE RUNNING ENGINE, NOT THE PIN (CLOUD-2985):
-/// handed to the pin, a branch that adds a config field writes the pinned
-/// engine's schema instead of its own.
-///
-/// Fails by: deleting `"artifacts"` from `SELF_DESCRIBING_VERBS` — the fixture
-/// release answers and no schema is written.
-#[test]
-fn artifacts_write_describes_the_running_engine_not_the_pin() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    let (dir, _host, env) = pinned_to_the_fixture("engine-pin-artifacts-own");
-    let env = served_env(&env);
-    let output = following(
-        &dir,
-        &["artifacts", "write", "--schema", "schema"],
-        &env,
-        None,
-    );
-    assert!(output.status.success(), "{}", text(&output));
-    assert!(
-        !String::from_utf8_lossy(&output.stdout).contains(FIXTURE_SAYS),
-        "the pinned release answered: {}",
-        text(&output)
-    );
-    let written = std::fs::read_to_string(dir.join("schema/batten.schema.json"))
-        .expect("the running engine wrote its schema");
-    let derived = batten::loader::config::schema().expect("schema derives");
-    assert_eq!(written, format!("{derived}\n"));
-}
-
-/// `generate schema` DESCRIBES THE RUNNING ENGINE, NOT THE PIN (CLOUD-2985):
-/// the drift check compares the committed schema against this verb.
-///
-/// Fails by: deleting `"generate"` from `SELF_DESCRIBING_VERBS` — the fixture
-/// release answers.
-#[test]
-fn generate_schema_describes_the_running_engine_not_the_pin() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-    let (dir, _host, env) = pinned_to_the_fixture("engine-pin-generate-own");
-    let env = served_env(&env);
-    let output = following(&dir, &["generate", "schema"], &env, None);
-    assert!(output.status.success(), "{}", text(&output));
-    let derived = batten::loader::config::schema().expect("schema derives");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        format!("{derived}\n")
-    );
-}
+// The self-describing verbs' refusal to follow is `lib.rs`'s
+// `only_the_self_describing_verbs_run_as_this_build`, in-process (trophy).
 
 #[test]
 fn a_config_without_a_pin_gains_one_after_a_clean_load() {
@@ -971,9 +879,6 @@ fn a_checkout_build_answers_its_own_release_pin_and_a_copy_outside_does_not() {
         said.contains(&declared) && said.contains(batten::loader::config::VERSION),
         "the refusal names the pin and this build's identity: {said}"
     );
-    let local = run_engine(&shared(), &dir, &["config", "show"], true);
-    assert!(local.status.success(), "{}", text(&local));
-
     common::write(
         &dir,
         "batten.toml",
@@ -1002,7 +907,7 @@ fn the_version_is_the_identity_of_the_tree_it_was_built_from() {
         .join("../..")
         .canonicalize()
         .unwrap();
-    let output = run_engine(&shared(), &root, &["--version"], true);
+    let output = run(&shared(), &root, &["--version"]);
     assert!(output.status.success(), "{}", text(&output));
     let printed = String::from_utf8(output.stdout).unwrap();
 

@@ -44,12 +44,10 @@ env:
   # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
   # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
   BATTEN_BIN: cargo run --quiet -p batten --
-  # AND IT RUNS AS ITSELF (CLOUD-3129): a leg builds the tree it ships, so its
-  # engine never follows the pin to a release that may publish no archive for
-  # this host. A dev pin carried only the Linux x86_64 archives, and every other
-  # leg died installing it, so no dev build could publish and the pin could
-  # never move.
-  BATTEN_ENGINE: local
+  # AND IT RUNS AS ITSELF (CLOUD-3129, #1276): a leg builds the tree it ships,
+  # and that build carries the tree's whole source digest, so it answers the
+  # tree's source pin itself and never follows it to a release that may publish
+  # no archive for this host. No variable exempts it: batten pins batten.
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
 
@@ -311,7 +309,9 @@ jobs:
         shell: bash
         env:
           BINARY: ${{ steps.dist.outputs.binary }}
-        run: BATTEN_ENGINE=local "$BINARY" --version
+        # The follow guard names the binary as the engine followed to, so it
+        # answers as itself.
+        run: BATTEN_ENGINE_UPDATED="$BINARY" "$BINARY" --version
       - name: Name the dev archive by the build's identity
         if: inputs.pr != ''
         shell: bash
@@ -323,11 +323,11 @@ jobs:
           set -euo pipefail
           mkdir -p dev
           ext=${ARCHIVE##*"$TARGET"}
-          if identity=$(BATTEN_ENGINE=local "$BINARY" --version 2>/dev/null); then
+          if identity=$(BATTEN_ENGINE_UPDATED="$BINARY" "$BINARY" --version 2>/dev/null); then
             identity=${identity#batten }
             printf '%s\n' "$identity" >"dev/identity-${TARGET}"
           else
-            identity=$(BATTEN_ENGINE=local mise run batten -- --version)
+            identity=$(mise run batten -- --version)
             identity=${identity#batten }
           fi
           cp "$ARCHIVE" "dev/batten-v${identity%%+*}-${TARGET}${ext}"

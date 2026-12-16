@@ -328,6 +328,23 @@ pub struct Manifest {
     /// Listing the ids is what makes the exemption countable instead of
     /// invisible; closing it is CLOUD-934's row and this one does not do its work.
     pub patterns: &'static [&'static str],
+    /// The codemods this preset ships (CLOUD-3135): migrations onto what its
+    /// modules require, each a recipe file embedded here. Enabling the preset
+    /// makes them available, and `doctor` suggests each one that would still
+    /// rewrite something. Not part of [`Manifest::digest`]: a recipe changes
+    /// source, never what the preset decides.
+    pub codemods: &'static [PresetCodemod],
+}
+
+/// One recipe a preset ships, by name, with its embedded file.
+#[derive(Debug, Clone, Copy)]
+pub struct PresetCodemod {
+    /// What `batten codemod run <preset>/<name>` names.
+    pub name: &'static str,
+    /// The recipe file, as `codemod_recipe::parse` reads it.
+    pub file: &'static str,
+    /// The recipe's text.
+    pub source: &'static str,
 }
 
 impl Manifest {
@@ -524,6 +541,7 @@ writing the family, and re-mint the record from the query.",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     Manifest {
         name: "ci-hygiene",
@@ -720,6 +738,7 @@ value is what does the work, and it is a boolean rather than the string `true`."
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-843. What the CI signal says about a landing loop over a window: it
     // stays linear (one matrix per landing, run to green), and a required job's
@@ -957,6 +976,7 @@ than its producer, which writes whole or removes, and reads the same way.",
             "job-timeout-line",
             "timeout-budget-grandfathered",
         ],
+        codemods: &[],
     },
     // CLOUD-1949. The host never halts on a prompt: in plan mode a call reads or
     // is refused, and a read — or a `batten` lifecycle verb outside plan mode —
@@ -1150,6 +1170,7 @@ could-not-look arm exists to refuse.",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     Manifest {
         name: "commit-hygiene",
@@ -1176,6 +1197,7 @@ the pipeline.",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     Manifest {
         name: "landing-loop",
@@ -1353,6 +1375,7 @@ abandon the other unread.",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // The task runner's own receipt, read as an alias table (CLOUD-946).
     //
@@ -1484,6 +1507,7 @@ could not, which is a gate reporting on a surface it never saw.",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     Manifest {
         name: "pinned-toolchain",
@@ -1550,6 +1574,7 @@ declares, and a probe inside the pin's environment is already correct",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-843's `release-hygiene`: a published release's checksum manifest
     // tells the truth about the release. The record is `batten record release`'s,
@@ -1603,6 +1628,7 @@ the record rather than a verdict about the release. Record it again.",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-2279's `engine-hygiene`: a consumer's engine pin is no further
     // behind the latest release than the consumer allows. The thresholds are
@@ -1635,6 +1661,7 @@ step.",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // #1276's lint half of CLOUD-2777: a `:=` whose right side can be undefined,
     // which regorus's bytecode binds as `Undefined` where the interpreter fails
@@ -1675,6 +1702,7 @@ included)",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // Version 2 (CLOUD-1994) adds the line-unit ban, lifted out of the consumer
     // module it was written as. Its facts — which manifests, keys, unit headers,
@@ -1890,6 +1918,7 @@ commit.",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-843. The board's own claims held to what the tree and the forge
     // already say: a Done that no release carries, a Done over a pull request
@@ -2227,6 +2256,7 @@ one. Fetch the cited issue and pipe the set again.",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-843's `supply-chain`: what a release and a commit claim about where
     // they came from is checkable. ONE MANIFEST FOR THE WHOLE BUNDLE: the SBOM
@@ -2365,6 +2395,7 @@ dependencies. A recovered crate outside it means the binary was not built from t
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // A leased push naming no expected value is a force (git-push(1): its
     // protection "is trivially defeated" by a background fetch). Its own bundle
@@ -2412,6 +2443,7 @@ fetched it, so there is no expected value to name that a reader could check",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     Manifest {
         name: "trunk-based",
@@ -2443,6 +2475,7 @@ remote moved, which is the same operation with the one check that makes it safe.
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-2273: the call that makes the merge commit a linear trunk refuses at
     // the fast-forward, refused where it is one command to undo. Its own bundle
@@ -2484,6 +2517,7 @@ push --force-with-lease=<branch>:<the head you rebased onto>",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // Plan step 3 / CLOUD-2821: Rust code quality judged against a base, from
     // facts the engine measures. First module: the module graph's M-score never
@@ -2536,6 +2570,7 @@ and remove it, move the item down, or inject it",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-2812 / CLOUD-2798: a Rust workspace's crate graph is reviewable
     // data. Each package's allowed reach is a consumer `[[pattern]]` row
@@ -2598,6 +2633,7 @@ workspace packages it may reach, `^$` for none",
             },
         ],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-2270: a push replacing a head whose wait stopped red erases the
     // failed checks' verdicts, so each one's log is read before the push. The
@@ -2637,6 +2673,7 @@ look at again. Read each named failed job's log first; reading is what admits th
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // EVERY GIT CALL BATTEN ALLOWS IS PUT TO NO ONE (CLOUD-2057). One module and
     // no verdicts: it never refuses, it only stops the host re-deciding a call
@@ -2662,6 +2699,7 @@ look at again. Read each named failed job's log first; reading is what admits th
         ],
         verdicts: &[],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-2383. A session's first plan is refused once, with the operator's own
     // correction as the reason, and the next is admitted. Claude Code's plan-exit
@@ -2706,6 +2744,7 @@ reader check it, then present the corrected plan",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // A sibling-session dispatch whose message fails the brief lint is refused
     // (CLOUD-2858). Its own preset for `claude-code-plan`'s reason: a deny class
@@ -2744,6 +2783,7 @@ confirm with `batten lint brief`",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // A dispatch naming its row is refused unless that row is Ready and groomed
     // over the description last read (CLOUD-2965). Its own preset, not a second
@@ -2781,6 +2821,7 @@ skill until it reads Ready, then dispatch",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // A dispatcher's `archive_session` is refused unless the child's goal Check
     // exited 0 at the tip of its dispatch branch (CLOUD-3140). Its own preset
@@ -2815,6 +2856,7 @@ archive once it exits 0",
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
     // CLOUD-2939, ITS OWN PRESET: the claude-code-cloud row's id is its class
     // token, and a row id spelled as a class must be that class's sole raiser,
@@ -2850,6 +2892,7 @@ repository that may run without its state repository declares `[receipt] state_r
             applicability: Applicability::Advice,
         }],
         patterns: &[],
+        codemods: &[],
     },
 ];
 
@@ -2986,6 +3029,7 @@ mod tests {
             modules,
             verdicts: &[],
             patterns: &[],
+            codemods: &[],
         }
     }
 

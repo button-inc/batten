@@ -88,7 +88,9 @@ const BREAK: &str = "#!/bin/sh\necho ran >>bin/ran.log\nprintf 'version = [\\n' 
 /// a case can see whether the journal's `--config-file` was added to it. The
 /// suite's archive build and its `binaries-only` list (CLOUD-2995) answer an
 /// empty suite and are not logged.
-const CARGO: &str = "#!/bin/sh\ncase \"$1 $2\" in\n'nextest archive') echo x >>bin/archive.log; exit 0 ;;\n'nextest list') echo '{\"rust-binaries\":{}}'; exit 0 ;;\nesac\necho \"$@\" >>bin/cargo.log\n";
+/// `nextest archive` writes the file its `--archive-file` names: the archive is
+/// built aside and renamed into place (CLOUD-2907).
+const CARGO: &str = "#!/bin/sh\ncase \"$1 $2\" in\n'nextest archive') echo x >>bin/archive.log; while [ $# -gt 0 ]; do [ \"$1\" = --archive-file ] && : >\"$2\"; shift; done; exit 0 ;;\n'nextest list') echo '{\"rust-binaries\":{}}'; exit 0 ;;\nesac\necho \"$@\" >>bin/cargo.log\n";
 
 /// A tool that leaves a mark each time it is SPAWNED, so a key computed is
 /// observable apart from a command run (CLOUD-2972).
@@ -1138,15 +1140,12 @@ fn only_common_names_the_engines_compile_time_path() {
     );
 }
 
-/// Every row that runs this branch's suites from the mutation sweep's staged
-/// copy runs them as the local engine (CLOUD-2232). The copy keeps its own
-/// `.git` and builds into the lap's target, so no arm of `engine::built_in`
-/// admits its binaries: without `BATTEN_ENGINE=local` each case that loads
-/// this repository's authority in process is refused the pin, and every mutant
-/// such a case judges reads `caught` by that refusal (10 Dec, `owner_ruling`
-/// `case-already-red` in the `dfc4445` lap's `mutant-sweep`).
+/// BATTEN PINS BATTEN (#1276): no row runs its suites under the retired
+/// `BATTEN_ENGINE=local` exemption. A case that loads this repository's
+/// authority in process strips the pin, so a staged, mutated copy's digest
+/// never decides a case, and no variable stands in for a stamp.
 #[test]
-fn every_staged_suite_row_runs_the_local_engine() {
+fn no_row_runs_under_the_retired_local_exemption() {
     let mut staged = Vec::new();
     for row in common::committed_steps() {
         let id = row
@@ -1161,14 +1160,16 @@ fn every_staged_suite_row_runs_the_local_engine() {
             .flatten()
             .filter_map(|word| word.as_str())
             .collect();
-        let sweeps = words
+        assert!(
+            !words
+                .iter()
+                .any(|word| word.contains("BATTEN_ENGINE=local")),
+            "row `{id}` runs under the retired `BATTEN_ENGINE=local`"
+        );
+        if words
             .windows(3)
-            .any(|three| matches!(three, ["batten", "mutate", "sweep" | "cargo"]));
-        if sweeps {
-            assert!(
-                words.contains(&"BATTEN_ENGINE=local"),
-                "row `{id}` runs the staged copy's suites without `BATTEN_ENGINE=local`"
-            );
+            .any(|three| matches!(three, ["batten", "mutate", "sweep" | "cargo"]))
+        {
             staged.push(id);
         }
     }
@@ -2202,14 +2203,17 @@ fn the_traced_lane_runs_every_module_that_reaches_a_tracer() {
         .iter()
         .filter_map(toml::Value::as_str)
         .collect();
-    assert!(
-        argv.windows(2).any(|pair| pair == ["--test", "it"]),
-        "a `test:traced` argv over the `it` binary: {argv:?}"
-    );
-    let mut named: Vec<String> = argv
+    // ONE FILTERSET OVER `--workspace` (CLOUD-2907): the lane shares
+    // `test:cargo`'s archive, so it names the `it` binary and each module
+    // inside the expression, never as `--test it` and one word per module.
+    let filter = argv
         .iter()
-        .filter_map(|word| word.strip_suffix("::"))
-        .map(str::to_owned)
+        .find(|word| word.contains("binary_id(batten::it)"))
+        .unwrap_or_else(|| panic!("a `test:traced` filterset over the `it` binary: {argv:?}"));
+    let mut named: Vec<String> = filter
+        .split("test(~")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("::)").map(|(module, _)| module.to_owned()))
         .collect();
     named.sort();
     assert_eq!(named, modules_reaching_a_tracer());
@@ -2829,8 +2833,10 @@ fn the_engine_pin_moves_no_step_key() {
     let pinned = CONFIG_ROWS.replacen(
         "version = 1\n",
         &format!(
-            "version = 1\nengine = {{ release = \"v{}\" }}\n",
-            env!("CARGO_PKG_VERSION")
+            "version = 1\nengine = {{ release = \"{}\" }}\n",
+            // The pin names the build under test (#1276): no variable makes a
+            // dev build answer its package's release.
+            batten::engine::release()
         ),
         1,
     );
@@ -2939,8 +2945,10 @@ fn a_pin_bump_moves_no_raw_config_row() {
     repo.commit_config(&rows.replacen(
         "version = 1\n",
         &format!(
-            "version = 1\nengine = {{ release = \"v{}\" }}\n",
-            env!("CARGO_PKG_VERSION")
+            "version = 1\nengine = {{ release = \"{}\" }}\n",
+            // The pin names the build under test (#1276): no variable makes a
+            // dev build answer its package's release.
+            batten::engine::release()
         ),
         1,
     ));

@@ -106,7 +106,7 @@
 //! command run on its own would have stored. Bundling must not change a
 //! capture's identity, or every receipt keyed to one breaks.
 //!
-//! The lock is `fs4` rather than an in-process primitive, and the reason is the
+//! The lock is the std file lock rather than an in-process primitive, and the reason is the
 //! failure this substrate has to survive: an OS advisory lock is released by the
 //! kernel when its holder dies, so a supervisor `SIGKILL`ed mid-write (the case
 //! the section below is about) leaves a reader a defined prefix instead of a lock
@@ -4543,7 +4543,7 @@ fn report_bundle(
     //
     // AFTER the record and after every capture is sealed, never instantly.
     // Abrupt-death safety is already the documented design — the spool watermark
-    // plus the kernel-released `fs4` lock — so re-raising here is strictly safer
+    // plus the kernel-released file lock — so re-raising here is strictly safer
     // than the `SIGKILL` case that is already handled, and the caller still gets
     // the record describing what happened before the process goes.
     #[cfg(unix)]

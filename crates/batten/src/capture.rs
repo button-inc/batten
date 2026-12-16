@@ -757,7 +757,7 @@ impl Index {
     /// truncation, and a crash mid-write leaves the old index rather than a
     /// partial one.
     ///
-    /// `fs4` for the reason [`Spool`] already gives: an OS advisory lock is
+    /// The std file lock, for the reason [`Spool`] already gives: an OS advisory lock is
     /// released by the kernel when its holder dies, so a process killed mid-record
     /// does not leave a lock nobody can release.
     pub fn record(&self, locator: &Locator, address: &identity::ContentAddress) -> Result<()> {
@@ -1139,14 +1139,14 @@ pub enum LiveRead {
 /// different bytes. A spool with a watermark is the smallest thing that makes
 /// "read what has arrived so far" a well-defined question.
 ///
-/// ## The lock, and why it is `fs4` rather than an in-process primitive
+/// ## The lock, and why it is the std file lock rather than an in-process primitive
 ///
 /// One writer, N readers — adopted as a **shape**, not as a library. The reason
 /// it is a file lock is the property this substrate has to survive: **an OS
 /// advisory lock is released by the kernel when its holder dies.** A supervisor
 /// `SIGKILL`ed mid-write (CLOUD-427) leaves an in-process lock nowhere and a
 /// `flock` released, with the watermark naming exactly how much of the spool is
-/// real. `fs4` is already here for [`crate::journal`], so this costs nothing new.
+/// real. std `File::try_lock` serves [`crate::journal`] too, so this costs nothing new.
 ///
 /// **Rewritten 2026-08-21 (CLOUD-747).** This section used to argue partly that
 /// the crate "links no async runtime and adding one for a lock primitive is a
@@ -1408,10 +1408,10 @@ pub fn read_live_in(
         .write(true)
         .open(&lock_path)
         .with_context(|| format!("open the spool lock {}", lock_path.display()))?;
-    match fs4::FileExt::try_lock_shared(&lock) {
+    match lock.try_lock_shared() {
         Ok(()) => {}
-        Err(fs4::TryLockError::WouldBlock) => return Ok(LiveRead::Busy),
-        Err(fs4::TryLockError::Error(err)) => {
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(LiveRead::Busy),
+        Err(std::fs::TryLockError::Error(err)) => {
             return Err(anyhow::Error::from(err))
                 .with_context(|| format!("take the spool lock {}", lock_path.display()));
         }
@@ -3458,12 +3458,12 @@ fn take_call_lock(dir: &Path) -> Result<Option<std::fs::File>> {
         .open(&lock_path)
         .with_context(|| format!("open the call log lock {}", lock_path.display()))?;
     for _ in 0..CALL_LOCK_ATTEMPTS {
-        match fs4::FileExt::try_lock(&lock) {
+        match lock.try_lock() {
             Ok(()) => return Ok(Some(lock)),
-            Err(fs4::TryLockError::WouldBlock) => {
+            Err(std::fs::TryLockError::WouldBlock) => {
                 batten_ambient::clock::hold(CALL_LOCK_BACKOFF, None);
             }
-            Err(fs4::TryLockError::Error(err)) => {
+            Err(std::fs::TryLockError::Error(err)) => {
                 return Err(anyhow::Error::from(err))
                     .with_context(|| format!("take the call log lock {}", lock_path.display()));
             }
@@ -4423,7 +4423,7 @@ mod tests {
             .unwrap();
         // A second open file description in this same process still conflicts:
         // `flock` locks the description, not the process.
-        fs4::FileExt::try_lock(&held).unwrap();
+        held.try_lock().unwrap();
 
         // A reader that cannot take the shared lock is BUSY, which is an outcome
         // rather than an error — losing a race to an honest writer says nothing
@@ -4641,7 +4641,8 @@ mod tests {
         // makes that a property instead of a habit.
         for bad in [
             "nocolon",
-            "stdin:abc",
+            // `stdin` became a stream of its own (ad648b904): an unknown one.
+            "stdlog:abc",
             "stdout:",
             "stdout:../../etc/passwd",
             "stdout:not hex",

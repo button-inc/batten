@@ -4846,7 +4846,9 @@ mod tests {
                 "missing --config {setting}"
             );
         }
-        assert!(pair.iter().any(|a| a.contains("inherits=\"release\"")));
+        // THE LAP'S OWN PROFILE (CLOUD-2907): `dev`, defined in full, never a
+        // profile that inherits `release`.
+        assert!(!pair.iter().any(|a| a.contains("inherits")));
         assert!(
             !build_args("release", Path::new("repo"))
                 .iter()

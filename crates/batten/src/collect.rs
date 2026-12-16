@@ -1759,7 +1759,7 @@ fn archive_store(repo: &Path) -> Option<PathBuf> {
 fn archive_store_at(repo: &Path) -> Option<PathBuf> {
     crate::state::repo_state_dir(&crate::git::state_checkout(repo))
         .ok()
-        .map(|state| state.join(crate::step::ARCHIVE_STORE))
+        .map(|state| state.join(crate::state::ARCHIVE_STORE))
 }
 
 /// Every path under `repo` that `pattern` names, one `/`-separated segment at a

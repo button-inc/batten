@@ -146,8 +146,16 @@ fn the_check_is_still_target_scoped_so_the_flag_widened_coverage() {
         Some(&toml::Value::Array(vec![toml::Value::from("crates/*")])),
         "the workspace's membership moved: read it here as cargo does"
     );
+    // An exclude may name a nested root outside `crates/` (the vendored
+    // regorus, its own workspace), never a `crates/*` member.
     assert!(
-        workspace.get("exclude").is_none(),
+        workspace
+            .get("exclude")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(toml::Value::as_str)
+            .all(|path| !path.starts_with("crates/")),
         "the workspace excludes a member"
     );
     let members: std::collections::BTreeSet<String> = common::workspace_members()

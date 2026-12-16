@@ -597,6 +597,12 @@ pub struct Config {
     /// The type, its validator and the spawn are [`crate::startup`].
     #[serde(default, rename = "startup", skip_serializing_if = "Vec::is_empty")]
     startup: Vec<Startup>,
+    /// `[[codemod]]`: this repository's own recipe files (CLOUD-3135), each
+    /// named so `batten codemod run <name>` and `doctor` can find it. Declared,
+    /// never discovered: no directory walk finds a recipe (§8). A preset's
+    /// recipes arrive with the preset and need no row.
+    #[serde(default, rename = "codemod", skip_serializing_if = "Vec::is_empty")]
+    codemods: Vec<CodemodRow>,
     /// The optional LLM judge's payload-privacy boundary (CLOUD-135): what may
     /// cross into a model call. Absent means no judge is configured; present and
     /// empty means pointers and hashes only, which is also what every field
@@ -995,6 +1001,7 @@ impl Config {
             // project that states none has nothing for `batten startup` to
             // decide, which is a different thing from one whose checks all pass.
             startup: Vec::new(),
+            codemods: Vec::new(),
             // Declaring no transcript is the ordinary case, and it is not the
             // same as pointing at one that is missing: the first says the
             // capability was never claimed, the second that it was claimed and
@@ -7066,6 +7073,16 @@ pub struct Ceiling {
     pub first_sighting_max_tokens: Option<usize>,
 }
 
+/// One `[[codemod]]` row: a recipe file this repository declares.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CodemodRow {
+    /// What `batten codemod run` and `doctor` call it.
+    pub name: String,
+    /// The recipe file, relative to the repository root.
+    pub file: String,
+}
+
 /// One declared precondition, and optionally the fix for it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -8457,6 +8474,13 @@ impl Config {
     pub fn startup(&self) -> &Vec<Startup> {
         batten_base::config_reads::mark("startup");
         &self.startup
+    }
+
+    /// The `codemod` part, recorded as read.
+    #[must_use]
+    pub fn codemods(&self) -> &Vec<CodemodRow> {
+        batten_base::config_reads::mark("codemod");
+        &self.codemods
     }
 
     /// The `judge` part, recorded as read.

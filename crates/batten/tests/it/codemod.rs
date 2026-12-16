@@ -18,6 +18,8 @@
 
 use batten::codemod::{self, CouldNotLook, Edition};
 
+use crate::common;
+
 const SRC: &str = "\
 /// Draws a value. The retired API spelled this `gen`.
 fn draw(rng: &mut impl Rng) -> u32 {
@@ -652,4 +654,53 @@ fn a_token_path_is_respelled_in_macro_arguments_and_nowhere_else() {
     assert!(out.contains("b::a::host::var(\"Z\")"), "{out}");
     assert!(out.contains("a::hostname()"), "{out}");
     assert!(out.contains("\"a::host::var\"; // a::host::var"), "{out}");
+}
+
+/// C1 (#1276): a `[[codemod]]` row's recipe is dry-run by `doctor`, which names
+/// it with its pending file count; once applied, the check passes. In process,
+/// over a fixture tree: one file holds the migrated call, one does not, and a
+/// file outside the recipe's `roots` holds it and is never counted.
+#[test]
+fn doctor_names_a_pending_codemod_until_it_is_applied() {
+    let root = common::scratch_repo("doctor-codemod-pending");
+    common::write(
+        &root,
+        "batten.toml",
+        "version = 1\n\n[[codemod]]\nname = \"draw-sample\"\nfile = \"recipes/draw.toml\"\n",
+    );
+    common::write(
+        &root,
+        "recipes/draw.toml",
+        "requires = \"^1.2\"\nsummary = \"`draw` becomes `sample`\"\nedition = \"2024\"\n\
+         roots = [\"crates/\"]\n\
+         steps = [{ primitive = \"rename-method-calls\", from = \"draw\", to = \"sample\" }]\n",
+    );
+    common::write(
+        &root,
+        "crates/a/src/lib.rs",
+        "fn f(r: R) -> u32 { r.draw() }\n",
+    );
+    common::write(
+        &root,
+        "crates/b/src/lib.rs",
+        "fn f(r: R) -> u32 { r.sample() }\n",
+    );
+    common::write(&root, "tools/c.rs", "fn f(r: R) -> u32 { r.draw() }\n");
+    common::git_in(&root, &["add", "-A"]);
+
+    let check = batten::doctor::diagnose_codemods(&root);
+    assert!(!check.ok, "{check:?}");
+    assert_eq!(check.reason, Some("codemod-pending"));
+    assert!(format!("{check:?}").contains("draw-sample:1"), "{check:?}");
+
+    let text = std::fs::read_to_string(root.join("recipes/draw.toml")).unwrap();
+    let recipe = batten::codemod_recipe::parse("recipes/draw.toml", &text).unwrap();
+    let ran = batten::codemod_recipe::run(&recipe, &root, true).unwrap();
+    assert_eq!(ran.rewritten, 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("tools/c.rs")).unwrap(),
+        "fn f(r: R) -> u32 { r.draw() }\n",
+        "outside `roots`, nothing is rewritten"
+    );
+    assert!(batten::doctor::diagnose_codemods(&root).ok);
 }

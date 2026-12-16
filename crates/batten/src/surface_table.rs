@@ -3931,6 +3931,39 @@ pub const SURFACE: &[CommandDecl] = &[
     // `policy`'s: §5 derives the agent allowlist from `effect == read`, and a noun
     // over a removing subtree would leak onto it for any consumer that treats an
     // entry as a prefix (CLOUD-121).
+    // CODEMODS (CLOUD-3135): recipes a preset ships or a `[[codemod]]` row
+    // declares. The noun only dispatches; `list` reads (each recipe's pending
+    // rewrites, a dry run), `run` writes the source files it rewrites.
+    CommandDecl {
+        path: "codemod",
+        id: "codemod",
+        about: "Codemods: the recipes enabled presets ship and `[[codemod]]` rows declare",
+        data_channel: false,
+        exits: EXITS_DISPATCHES,
+        effect: Effect::Unclassified,
+        flags: &[],
+    },
+    CommandDecl {
+        path: "codemod list",
+        id: "codemod.list",
+        about: "Each available recipe and how many files it would rewrite, with nothing written",
+        data_channel: true,
+        exits: EXITS_STANDARD,
+        effect: Effect::Read,
+        flags: &[],
+    },
+    CommandDecl {
+        path: "codemod run",
+        id: "codemod.run",
+        about: "Apply one recipe to this tree: only files holding its literals are parsed and rewritten",
+        data_channel: true,
+        exits: EXITS_STANDARD,
+        effect: Effect::Write,
+        flags: &[FlagDecl::positional(
+            "name",
+            "The recipe: `<preset>/<name>` for a preset's, or a `[[codemod]]` row's name",
+        )],
+    },
     CommandDecl {
         path: "capture",
         id: "capture",

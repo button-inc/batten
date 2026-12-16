@@ -5916,14 +5916,21 @@ fn describe(engine: &regorus::Engine) -> Option<Vec<Described>> {
     describe_of(&ast)
 }
 
-/// Whether `after` differs from `before` only in its tests: the module's
-/// `test_` rules and the helpers only they reach may be added, edited or
-/// removed, and every rule a consumer is judged by is the same, compared as
-/// parsed rules with their source positions dropped (the owner's ruling, 16 Dec:
-/// adding a rego test needs no admission). Either side that does not parse is
-/// `false`, so a protected module stays refused where this cannot look.
+/// Whether `after` differs from `before` only by ADDED tests: new `test_`
+/// rules and the helpers only tests reach, while every test already there is
+/// kept unchanged and every rule a consumer is judged by is the same, compared
+/// as parsed rules with their source positions dropped (the owner's ruling, 16
+/// Dec: adding a rego test needs no admission; weakening or removing one still
+/// does). Either side that does not parse is `false`, so a protected module
+/// stays refused where this cannot look.
 #[must_use]
 pub fn tests_only_change(before: &str, after: &str) -> bool {
+    let (Some(kept), Some(now)) = (test_rules(before), test_rules(after)) else {
+        return false;
+    };
+    if !kept.iter().all(|test| now.contains(test)) {
+        return false;
+    }
     let (Some(before), Some(after)) = (non_test_rules(before), non_test_rules(after)) else {
         return false;
     };
@@ -5943,29 +5950,7 @@ pub fn tests_only_change(before: &str, after: &str) -> bool {
 /// expression indices, with whether it is a test helper: named by a `test_`
 /// rule and by no other non-test rule. `None` where `text` will not parse.
 fn non_test_rules(text: &str) -> Option<Vec<(String, bool)>> {
-    let mut engine = regorus::Engine::new();
-    engine
-        .add_policy(String::from("module.rego"), text.to_owned())
-        .ok()?;
-    let ast = Ast::of(&engine)?;
-    let rules = ast.0.first()?.get("ast")?.get("rules")?.as_array()?;
-    let rendered: Vec<(Option<String>, batten_facts::json::Value)> = rules
-        .iter()
-        .map(|rule| {
-            let name = rule
-                .get("Spec")
-                .and_then(|spec| spec.get("head"))
-                .and_then(head_of)
-                .map(|(name, _)| name);
-            let mut json = rule.to_json();
-            drop_spans(&mut json);
-            (name, json)
-        })
-        .collect();
-    let is_test = |name: &Option<String>| {
-        name.as_deref()
-            .is_some_and(|name| name.rsplit('.').next().unwrap_or(name).starts_with("test_"))
-    };
+    let rendered = rendered_rules(text)?;
     // THE RULES THE ENGINE QUERIES ARE NEVER HELPERS, whoever names them: a
     // changed `violation` is a removed and an added rule only tests name, and
     // must still read as a rule change.
@@ -5975,7 +5960,7 @@ fn non_test_rules(text: &str) -> Option<Vec<(String, bool)>> {
         }
         let named = |test: bool| {
             rendered.iter().enumerate().any(|(at, (name, json))| {
-                at != own && is_test(name) == test && mentions(json, candidate)
+                at != own && is_test(name.as_ref()) == test && mentions(json, candidate)
             })
         };
         named(true) && !named(false)
@@ -5984,13 +5969,56 @@ fn non_test_rules(text: &str) -> Option<Vec<(String, bool)>> {
         rendered
             .iter()
             .enumerate()
-            .filter(|(_, (name, _))| !is_test(name))
+            .filter(|(_, (name, _))| !is_test(name.as_ref()))
             .map(|(at, (name, json))| {
                 (
                     json.to_string(),
                     name.as_deref().is_some_and(|name| helper(name, at)),
                 )
             })
+            .collect(),
+    )
+}
+
+/// `text`'s rules in source order, each with its name and its parse rendered
+/// with source positions dropped. `None` where `text` will not parse.
+fn rendered_rules(text: &str) -> Option<Vec<(Option<String>, batten_facts::json::Value)>> {
+    let mut engine = regorus::Engine::new();
+    engine
+        .add_policy(String::from("module.rego"), text.to_owned())
+        .ok()?;
+    let ast = Ast::of(&engine)?;
+    let rules = ast.0.first()?.get("ast")?.get("rules")?.as_array()?;
+    Some(
+        rules
+            .iter()
+            .map(|rule| {
+                let name = rule
+                    .get("Spec")
+                    .and_then(|spec| spec.get("head"))
+                    .and_then(head_of)
+                    .map(|(name, _)| name);
+                let mut json = rule.to_json();
+                drop_spans(&mut json);
+                (name, json)
+            })
+            .collect(),
+    )
+}
+
+/// Whether a rule named `name` is a test: its last segment starts `test_`.
+fn is_test(name: Option<&String>) -> bool {
+    name.is_some_and(|name| name.rsplit('.').next().unwrap_or(name).starts_with("test_"))
+}
+
+/// `text`'s `test_` rules, each rendered without source positions. `None`
+/// where `text` will not parse.
+fn test_rules(text: &str) -> Option<Vec<String>> {
+    Some(
+        rendered_rules(text)?
+            .iter()
+            .filter(|(name, _)| is_test(name.as_ref()))
+            .map(|(_, json)| json.to_string())
             .collect(),
     )
 }
@@ -8938,7 +8966,12 @@ mod tests {
             non_test_rules(base),
             non_test_rules(&tested)
         );
-        assert!(tests_only_change(&tested, base), "removing them");
+        assert!(!tests_only_change(&tested, base), "removing a test");
+        let weakened = tested.replace("some _ in violation with input as call(\"write\")", "true");
+        assert!(
+            !tests_only_change(&tested, &weakened),
+            "an existing test weakened"
+        );
         let rule_moved = tested.replace("\"write\"\n}", "\"read\"\n}");
         assert!(
             !tests_only_change(base, &rule_moved),
@@ -10691,6 +10724,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         ],
         verdicts: &[],
         patterns: &[],
+        codemods: &[],
     };
 
     #[test]

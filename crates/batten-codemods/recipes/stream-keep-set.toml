@@ -1,0 +1,16 @@
+requires = "^1.2"
+summary = "a `.streamed_output()` whose chain set a stream keeps it: `streamed_output_keeping` (#1276)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-stream/src/lib.rs"]
+roots = ["crates/"]
+bases = [
+  { under = "crates/batten/src/", base = "crate" },
+  { under = "crates/batten/", base = "batten" },
+]
+steps = [
+  { primitive = "chain-flags", method = "streamed_output", flags = [
+    "stdin",
+    "stdout",
+    "stderr",
+  ], to = "streamed_output_keeping({base}::capture::Keep { stdin: $stdin, stdout: $stdout, stderr: $stderr })" },
+]

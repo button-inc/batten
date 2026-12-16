@@ -8,7 +8,7 @@
 //! that is the acceptance clause rather than a preference: the property is about
 //! parallel `batten` invocations, and a thread-based test would pass against an
 //! in-process lock that cannot survive a `SIGKILL`ed writer — which is the exact
-//! case the `fs4` decision was made for.
+//! case the advisory-lock decision was made for.
 
 #![cfg(unix)]
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
@@ -493,7 +493,7 @@ fn a_second_process_reads_a_live_capture_and_never_passes_the_watermark() {
 
 #[test]
 fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
-    // The clause the `fs4` decision was made for: what a reader sees when the
+    // The clause the advisory-lock decision was made for: what a reader sees when the
     // writer was `SIGKILL`ed. The answer must be a defined prefix and a takeable
     // lock, never a hang — an OS advisory lock is released by the kernel when its
     // holder dies, where an in-process `RwLock` would simply have vanished with

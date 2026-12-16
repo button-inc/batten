@@ -1395,11 +1395,10 @@ fn hook_command(program: &Path) -> Batten {
     // THE SUITE'S TEMP ROOT AND ENGINE, ON THE CHILD'S OWN ENVIRONMENT
     // (CLOUD-2334): the nextest setup script used to publish both to every case
     // process; now the helper that spawns the engine sets them, so a case run
-    // by plain `cargo test` gets the same. `BATTEN_ENGINE=local` is Go's
-    // `GOTOOLCHAIN=local` (CLOUD-2232): the suite tests the engine it built.
-    // The engine-pin cases set it otherwise after this.
+    // by plain `cargo test` gets the same. BATTEN PINS BATTEN (#1276): the
+    // engine under test answers the tree's source pin by the digest it was
+    // built from (`engine::built_digest`), never by an exempting variable.
     command.env("TMPDIR", outside_tmp());
-    command.env("BATTEN_ENGINE", "local");
     // NO `batten` RESOLVABLE BY NAME from anything the binary under test starts
     // (CLOUD-1951) — see [`ambient_path`].
     command.env("PATH", ambient_path());
@@ -3322,7 +3321,7 @@ pub(crate) fn feature_clone(dir: &Path, origin: &Path, name: &str, shallow: bool
 /// deletes its own copy and reads the winner's. A partial template is
 /// unreachable because nothing is ever written *into* the published path.
 ///
-/// No `fs4` lock: serialising a handful of concurrent builders to save a handful
+/// No file lock: serialising a handful of concurrent builders to save a handful
 /// of redundant `git init`s is the wrong trade for a once-per-filesystem cost,
 /// and a lock file is one more thing to leak.
 ///

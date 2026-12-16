@@ -203,7 +203,6 @@ fn run_from(
         .env_remove("BATTEN_VERSION")
         .env_remove("BATTEN_RELEASES")
         .env_remove("BATTEN_ENGINE_UPDATED")
-        .env_remove(batten::engine::LOCAL_ENV)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

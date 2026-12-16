@@ -772,8 +772,29 @@ async fn sent(
     } else {
         let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await?;
         compio::runtime::spawn(connection).detach();
-        sender.send_request(request).await
+        sender.send_request(origin_form(request)).await
     }
+}
+
+/// An HTTP/1.1 request in ORIGIN FORM (RFC 9112 §3.2.1): `GET /path?query`
+/// and a `Host` header, the shape an origin server reads. hyper's connection
+/// sends the target as built, and an absolute one (`GET https://host/path`)
+/// is a PROXY's form; every exchange here is a TLS session with the origin,
+/// direct or through a CONNECT tunnel, so it is never right. Measured: the
+/// suite's loopback host read the absolute target as a file path, and every
+/// release fetch against it answered 404 (#1276, 33 engine cases). HTTP/2
+/// keeps the absolute URI, which it sends as `:scheme` and `:authority`.
+fn origin_form<B>(request: hyper::Request<B>) -> hyper::Request<B> {
+    let (mut parts, body) = request.into_parts();
+    if let Some(authority) = parts.uri.authority().cloned()
+        && let Ok(host) = hyper::header::HeaderValue::from_str(authority.as_str())
+    {
+        parts.headers.entry(hyper::header::HOST).or_insert(host);
+    }
+    if let Some(path) = parts.uri.path_and_query().cloned() {
+        parts.uri = hyper::Uri::from(path);
+    }
+    hyper::Request::from_parts(parts, body)
 }
 
 /// How much of a proxy's CONNECT response is read before giving up on it.

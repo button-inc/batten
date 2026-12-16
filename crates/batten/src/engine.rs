@@ -136,12 +136,11 @@ pub fn forge_tag(tag: &str) -> String {
 pub const STAMPED_BUILD_ANSWERS_ITS_RELEASE: bool = false;
 
 /// Whether this binary answers a release pin as its tree's own build: built
-/// inside the tree, run with `BATTEN_ENGINE=local`, or — only if the owner
-/// says yes ([`STAMPED_BUILD_ANSWERS_ITS_RELEASE`]) — carrying a stamp.
+/// inside the tree, or — only if the owner says yes ([`STAMPED_BUILD_ANSWERS_ITS_RELEASE`]) — carrying a stamp.
 /// `stamped` is asked only then, so the hook path never reads a stamp for it.
 #[must_use]
-pub fn own_build_for_release(in_tree: bool, local: bool, stamped: impl FnOnce() -> bool) -> bool {
-    in_tree || local || (STAMPED_BUILD_ANSWERS_ITS_RELEASE && stamped())
+pub fn own_build_for_release(in_tree: bool, stamped: impl FnOnce() -> bool) -> bool {
+    in_tree || (STAMPED_BUILD_ANSWERS_ITS_RELEASE && stamped())
 }
 
 /// The `engine` pin of the worktree at `root`, when there is one. Here, not at
@@ -721,21 +720,6 @@ fn canonical_exe(exe: &Path) -> Option<PathBuf> {
     Some(std::fs::canonicalize(exe.parent()?).ok()?.join(name))
 }
 
-/// The variable that runs this binary as it is under a SOURCE pin.
-pub const LOCAL_ENV: &str = "BATTEN_ENGINE";
-
-/// Whether `BATTEN_ENGINE=local` asks for this binary as it is (CLOUD-2232),
-/// Go's `GOTOOLCHAIN=local`: a test run of a branch tests the engine it built,
-/// and an in-process load names its source by label rather than by a path the
-/// in-tree arm could judge. Source pins, and the release the package version
-/// names (CLOUD-2903) — never another release: a release pin is a published
-/// engine's name, and running another under it is the skew this check refuses.
-pub(crate) fn runs_local() -> bool {
-    batten_ambient::host::var(LOCAL_ENV)
-        .map(std::ffi::OsString::from)
-        .is_some_and(|value| value == "local")
-}
-
 /// The checkout's own release build: the engine a source pin is followed to
 /// (CLOUD-2232), rustup's `path` toolchain. ANY DIGEST, for the reason
 /// [`check`]'s in-tree arm states: the pin moves with every edit under
@@ -871,7 +855,7 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
                 &tag,
                 &running,
                 &declared_release(),
-                own_build_for_release(built_in(source), runs_local(), || running_stamp().is_some()),
+                own_build_for_release(built_in(source), || running_stamp().is_some()),
             );
             if !satisfied {
                 // A RELEASE PIN IS REPAIRED BY THE RELEASE, NEVER BY A BUILD.
@@ -911,16 +895,10 @@ pub fn check(text: &str, source: &str, stamp: impl FnOnce() -> Option<String>) -
             // passes until rebuilt, the exposure a release pin's in-tree build
             // already carries.
             //
-            // RETIRED (9 Dec): that exposure IS the wrong engine deciding. A
-            // source pin is frozen ("we don't auto build source pins"), so a
-            // tree build is the pinned engine only by its stamp; a run that
-            // means the tree's own build — `cargo test`, the suite's rows —
-            // says `BATTEN_ENGINE=local`, as the suite already does. Every
-            // other `batten` is followed to the stamped engine before this
-            // floor is reached (`follow_pin`).
-            if runs_local() {
-                return Ok(());
-            }
+            // BATTEN PINS BATTEN (#1276): no variable exempts a binary from
+            // its stamp. A source pin is frozen, so a tree build is the pinned
+            // engine only by its stamp; a run that means the tree's own build
+            // stamps it first (`batten engine stamp`, the suite's harness).
             let stamp = stamp();
             if stamp.as_deref() != Some(digest.as_str()) {
                 let running = stamp.as_deref().unwrap_or("unstamped");
@@ -995,9 +973,25 @@ pub fn stamped_engine(
 }
 
 /// This running binary's stamp, or `None` when it carries none.
+///
+/// THEN THE SOURCE IT WAS BUILT FROM (#1276, batten pins batten): a sidecar is
+/// written only on purpose (`engine stamp`, an install) and answers first;
+/// without one, a build of a tree carries that tree's whole digest
+/// ([`built_digest`]), so it answers the source pin naming its own source with
+/// nothing written beside it and no exempting variable.
 #[must_use]
 pub fn running_stamp() -> Option<String> {
-    stamp_of(&std::env::current_exe().ok()?)
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| stamp_of(&exe))
+        .or_else(|| built_digest().map(str::to_owned))
+}
+
+/// The whole source digest this binary was built from, when its build read
+/// one (`build.rs`); `None` for a build with no git and no tracked source.
+#[must_use]
+pub fn built_digest() -> Option<&'static str> {
+    option_env!("BATTEN_SOURCE_DIGEST").filter(|digest| !digest.is_empty())
 }
 
 /// `binary`'s stamp, or `None` when it carries none.
@@ -1107,26 +1101,24 @@ impl ToolsReading {
 /// a malformed pin is left to [`check`] to name.
 #[must_use]
 pub fn stale(text: &str, stamp: impl FnOnce() -> Option<String>) -> Option<Pin> {
-    stale_as(text, stamp, runs_local())
+    stale_as(text, stamp)
 }
 
-/// [`stale`], with `BATTEN_ENGINE=local`'s answer passed in rather than read,
-/// so the decision is a function of its arguments.
-fn stale_as(text: &str, stamp: impl FnOnce() -> Option<String>, local: bool) -> Option<Pin> {
+/// [`stale`], with the stamp passed in rather than read, so the decision is
+/// a function of its arguments.
+fn stale_as(text: &str, stamp: impl FnOnce() -> Option<String>) -> Option<Pin> {
     let pin = declared(text)?;
     let satisfied = match (pin.release.as_deref(), pin.source.as_deref()) {
-        // An in-tree binary never reaches the follow, so only `local` (and the
-        // owner's open question) makes this the tree's own build here.
+        // An in-tree binary never reaches the follow, so only the owner's open
+        // question makes this the tree's own build here.
         (Some(tag), None) => release_satisfied(
             tag,
             &release(),
             &declared_release(),
-            own_build_for_release(false, local, || stamp().is_some()),
+            own_build_for_release(false, || stamp().is_some()),
         ),
-        // `BATTEN_ENGINE=local` satisfies a source pin here exactly as it does
-        // in [`check`]: one answer to "is this the engine", or a test run of
-        // the branch would try to BUILD the pin it was told to run without.
-        (None, Some(digest)) => local || stamp().as_deref() == Some(digest),
+        // One answer to "is this the engine", the stamp, as in [`check`].
+        (None, Some(digest)) => stamp().as_deref() == Some(digest),
         _ => true,
     };
     (!satisfied).then_some(pin)
@@ -2685,8 +2677,7 @@ check = "regal lint"
     #[test]
     fn a_satisfied_or_absent_pin_is_not_stale() {
         let tag = release();
-        let stale =
-            |text: &str, stamp: Option<&str>| stale_as(text, || stamp.map(str::to_owned), false);
+        let stale = |text: &str, stamp: Option<&str>| stale_as(text, || stamp.map(str::to_owned));
         assert!(stale("version = 1\n", None).is_none());
         assert!(stale(&format!("engine = {{ release = \"{tag}\" }}\n"), None).is_none());
         assert!(stale("engine = { release = \"v0.0.1\" }\n", None).is_some());
@@ -2694,17 +2685,14 @@ check = "regal lint"
         assert!(stale("engine = { source = \"ab\" }\n", None).is_some());
     }
 
-    /// `BATTEN_ENGINE=local` (CLOUD-2232) answers a source pin and the release
-    /// its own package version names, never another release (CLOUD-2903).
+    /// BATTEN PINS BATTEN (#1276): no environment answers a pin. A source pin
+    /// is met by the stamp alone, and a dev build is stale under its own
+    /// package's release pin, judged by its identity.
     #[test]
-    fn the_local_engine_answers_a_source_pin_and_its_own_release_only() {
+    fn only_the_stamp_answers_a_source_pin() {
         let own = format!("engine = {{ release = \"{}\" }}\n", declared_release());
-        assert!(stale_as("engine = { source = \"ab\" }\n", || None, true).is_none());
-        assert!(stale_as(&own, || None, true).is_none());
-        assert!(stale_as("engine = { release = \"v0.0.1\" }\n", || None, true).is_some());
-        // Without `local` the build is judged by its identity, which is not
-        // the release: a dev build is stale under its package's release pin.
-        assert!(stale_as(&own, || Some(String::from("ab")), false).is_some());
+        assert!(stale_as("engine = { source = \"ab\" }\n", || None).is_some());
+        assert!(stale_as(&own, || Some(String::from("ab"))).is_some());
     }
 
     /// CLOUD-2903: a release pin is met by the release itself, or by its tree's
@@ -2880,7 +2868,7 @@ check = "regal lint"
     }
 
     /// THE OPEN QUESTION'S CURRENT ANSWER IS NO (CLOUD-2903): a stamped build
-    /// outside its tree, without `local`, is not its release's own build, and
+    /// outside its tree is not its release's own build, and
     /// its stamp is never even read for the question.
     #[test]
     fn a_stamped_build_outside_its_tree_is_not_its_release() {
@@ -2889,10 +2877,9 @@ check = "regal lint"
             read.set(true);
             true
         };
-        assert!(!own_build_for_release(false, false, stamped));
+        assert!(!own_build_for_release(false, stamped));
         assert!(!read.get(), "the stamp is read only if the owner says yes");
-        assert!(own_build_for_release(true, false, || true));
-        assert!(own_build_for_release(false, true, || true));
+        assert!(own_build_for_release(true, || true));
     }
 
     /// CLOUD-2978: a dev pre-release is published under `dev/`, its build

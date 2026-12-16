@@ -123,6 +123,11 @@ pub fn os_data_dir() -> Result<PathBuf> {
     Ok(strategy.data_dir())
 }
 
+/// The suite archive store under a repository's state directory, one
+/// directory per nextest build key: written by a step's archived run, swept by
+/// the disk collector (CLOUD-2907).
+pub const ARCHIVE_STORE: &str = "test-archive";
+
 /// The state directory for the repository rooted at `repo_root`:
 /// `<data-dir>/<app>/<repo-name>/`.
 ///

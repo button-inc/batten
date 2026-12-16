@@ -22,9 +22,9 @@
 //!   and this filter names a pid, not an fd. `unsafe` stays banned here (the
 //!   owner's ruling, 16 Dec 2026), and none is needed.
 //! - Windows: `compio::process::Child::wait`, an IOCP wait on the process
-//!   handle inside compio's driver. [`of`] (a pid this
-//!   process did not spawn) is the one gap: the only handle waits for an
-//!   arbitrary pid are `unsafe`.
+//!   handle inside compio's driver. [`of`] (a pid this process did not spawn)
+//!   is opened and waited through sysinfo's safe `Process::wait`, on compio's
+//!   blocking pool.
 //!
 //! (std's `ChildExt::pidfd` is unstable on the pinned toolchain, so compio's
 //! own Linux pidfd path is nightly-only; the `rustix` pidfd here is not.)
@@ -100,10 +100,8 @@ pub fn spawn(command: compio::process::Command) -> io::Result<(u32, Exit)> {
 }
 
 /// The exit of process `pid`, which this process need not have spawned:
-/// a pidfd on Linux, a kqueue `EVFILT_PROC` on macOS and the BSDs. Not on
-/// Windows, where only a child's handle can be awaited without `unsafe`.
-/// `None` for a pid no process can hold.
-#[cfg(not(windows))]
+/// a pidfd on Linux, a kqueue `EVFILT_PROC` on macOS and the BSDs, sysinfo's
+/// safe handle wait on Windows. `None` for a pid no process can hold.
 #[must_use]
 pub fn of(pid: u32) -> Option<Exit> {
     i32::try_from(pid).ok().filter(|&pid| pid > 0).map(Exit)
@@ -186,11 +184,20 @@ impl Exit {
         }) {
             return Err(io::Error::other("no reactor runs to watch the exit"));
         }
-        let answered = replied
+        // A REPLY SENT JUST BEFORE ITS SENDER DROPS IS STILL THE REPLY: `see`
+        // can report the channel closed to a waiter woken by that send
+        // (measured: "reply sent: true", then `ChannelClosed`), so the closed
+        // case reads the stored value before calling the watch lost.
+        let waited = replied
             .wait_for(Option::is_some)
             .await
-            .map_err(|_| io::Error::other("the reactor dropped the watch"))?
-            .clone();
+            .map(|answer| answer.clone());
+        let answered = match waited {
+            Ok(answer) => answer,
+            Err(_) => replied.borrow().clone(),
+        }
+        .ok_or_else(|| io::Error::other("the reactor dropped the watch"))
+        .map(Some)?;
         answered
             .unwrap_or_else(|| Err(String::from("the reactor answered nothing")))
             .map_err(io::Error::other)
@@ -343,20 +350,37 @@ fn produce(
 }
 
 /// Windows: compio's own IOCP wait on the child's process handle. A pid with
-/// no child behind it has no safe handle wait (`polling`'s `add_waitable` is
-/// `unsafe`).
+/// no child behind it is opened and waited through sysinfo's SAFE
+/// `Process::wait` (its handle stays open, so a reused pid is never mistaken
+/// for it); that wait blocks, so it runs on compio's blocking pool — still the
+/// one producer for the pid, since the registry starts at most one.
 #[cfg(windows)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "one signature with the unix producers, whose open can fail"
+)]
 fn produce(
-    _pid: i32,
+    pid: i32,
     child: Option<compio::process::Child>,
 ) -> io::Result<impl std::future::Future<Output = io::Result<()>>> {
-    let child = child.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "on Windows only a child born by `spawn` can be awaited",
-        )
-    })?;
-    Ok(async move { child.wait().await.map(drop) })
+    Ok(async move {
+        if let Some(child) = child {
+            return child.wait().await.map(drop);
+        }
+        let pid = sysinfo::Pid::from_u32(u32::try_from(pid).map_err(io::Error::other)?);
+        compio::runtime::spawn_blocking(move || {
+            let mut system =
+                sysinfo::System::new().map_err(|error| io::Error::other(error.to_string()))?;
+            let _ = system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+            // No such process: it has already exited.
+            if let Some(process) = system.process(pid) {
+                let _ = process.wait();
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| io::Error::other("the exit wait panicked"))?
+    })
 }
 
 #[cfg(test)]
@@ -420,5 +444,23 @@ mod tests {
         );
         // ONE PRODUCER for three consumers.
         assert_eq!(STARTED.load(Ordering::Relaxed) - before, 1);
+    }
+
+    /// A PID THIS PROCESS DID NOT HAND TO `spawn` IS WATCHED TOO, on every
+    /// platform (Windows included, through sysinfo's safe wait). Fails by: `of`
+    /// refusing the pid, or its wait returning before the close ends the child.
+    #[test]
+    fn a_pid_not_spawned_here_is_watched_to_its_exit() {
+        let (mut command, stdin) = idle();
+        let Ok(child) = compio::runtime::Runtime::new()
+            .and_then(|runtime| runtime.block_on(async { command.spawn() }))
+        else {
+            panic!("the idle child runs");
+        };
+        let Some(exit) = super::of(child.id()) else {
+            panic!("a live pid is watchable");
+        };
+        let (waited, ()) = crate::thread::both(|| exit.wait(), || drop(stdin));
+        assert!(waited.is_ok(), "the exit was watched: {waited:?}");
     }
 }

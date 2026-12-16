@@ -1,0 +1,11 @@
+requires = "^1.2"
+summary = "every `ra_ap_syntax` parse goes through `batten_facts::source::rust_parse`, the one lossless parse (CLOUD-1008)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-facts/src/source.rs"]
+roots = ["crates/"]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "SourceFile::parse",
+    "ra_ap_syntax::SourceFile::parse",
+  ], to = "batten_facts::source::rust_parse" },
+]

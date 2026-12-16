@@ -10,7 +10,7 @@
 //! Every writer appends to **its own shard** (`journal/shards/<id>.jsonl`), so
 //! the concurrent path has no shared mutable file and needs no lock at all.
 //! Folding shards into the merged log is the only single-writer step, and it
-//! takes an **OS advisory lock** — `flock`/`LockFileEx` via `fs4`, never a bare
+//! takes an **OS advisory lock** — `flock`/`LockFileEx` via std `File::try_lock`, never a bare
 //! lockfile. That distinction is load-bearing rather than stylistic: an advisory
 //! lock is released by the kernel when the process dies, and this repository's
 //! ambient ~2-minute foreground kill would otherwise strand a lockfile and brick
@@ -53,8 +53,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use fs4::TryLockError;
 use serde::{Deserialize, Serialize};
+use std::fs::TryLockError;
 
 use crate::findings::{
     Disposition, FINDINGS_SCHEMA, FINDINGS_SCHEMA_MIN, FindingRecord, Observation, Presentation,
@@ -668,10 +668,7 @@ pub fn merge(store_dir: &Path) -> Result<Merge> {
     // session is already doing. `WouldBlock` is the busy *outcome*; a genuine
     // I/O error on the lock file is still an error, because that is Batten
     // failing rather than another session winning.
-    // Fully qualified deliberately: `std::fs::File::try_lock` was stabilized in
-    // 1.89 with the same name, and an inherent method would silently win over
-    // the trait once the MSRV moves. Naming the trait pins which lock this is.
-    match fs4::FileExt::try_lock(&lock) {
+    match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(Merge::Busy),
         Err(TryLockError::Error(err)) => {
@@ -1352,7 +1349,7 @@ mod tests {
             .write(true)
             .open(journal_dir(&dir).join(LOCK_FILE))
             .unwrap();
-        fs4::FileExt::try_lock(&held).unwrap();
+        held.try_lock().unwrap();
         assert_eq!(merge(&dir).unwrap(), Merge::Busy);
         drop(held);
         let _ = std::fs::remove_dir_all(&dir);

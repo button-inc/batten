@@ -1167,16 +1167,34 @@ fn directories_named_outside(
 
 /// Free space in MiB, the reading `df -Pm`'s "Available" column gave: the
 /// space an unprivileged writer can use, not the filesystem's raw free count.
-/// In-process through `fs4` (`statvfs` / `GetDiskFreeSpaceExW`), which was
-/// already a dependency, rather than spawning `df` (CLOUD-1924) — and it answers
-/// on every platform, where the spawn answered on unix alone.
+/// In-process rather than spawning `df` (CLOUD-1924): `statvfs` through rustix
+/// on unix, `sysinfo`'s disk list on Windows: both safe APIs, so no `unsafe`.
 fn available_megabytes(path: &Path) -> Result<u64> {
-    fs4::available_space(path).map(mebibytes).with_context(|| {
+    available_bytes(path).map(mebibytes).with_context(|| {
         format!(
             "target-prune: could not read free space for {}",
             path.display()
         )
     })
+}
+
+#[cfg(unix)]
+fn available_bytes(path: &Path) -> std::io::Result<u64> {
+    let stat = rustix::fs::statvfs(path)?;
+    Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
+}
+
+/// The disk whose mount point is the longest prefix of `path` answers for it.
+#[cfg(windows)]
+fn available_bytes(path: &Path) -> std::io::Result<u64> {
+    let path = std::path::absolute(path)?;
+    sysinfo::Disks::new_with_refreshed_list()
+        .list()
+        .iter()
+        .filter(|disk| path.starts_with(disk.mount_point()))
+        .max_by_key(|disk| disk.mount_point().as_os_str().len())
+        .map(sysinfo::Disk::available_space)
+        .ok_or_else(|| std::io::Error::other("no disk holds this path"))
 }
 
 /// Whole MiB in `bytes`, a partial one dropped.

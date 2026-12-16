@@ -1,0 +1,14 @@
+requires = "^1.2"
+summary = "`Streamed`, `StreamedChild` and `Keep` move from `stream` to `capture` (#1276; CLOUD-2793)"
+edition = "2024"
+skip = ["mutation_markers.rs"]
+roots = ["crates/"]
+bases = [
+  { under = "crates/batten/src/", base = "crate" },
+  { under = "crates/batten/", base = "batten" },
+]
+steps = [
+  { primitive = "rewrite-paths", from = "{base}::stream::Streamed", to = "{base}::capture::Streamed" },
+  { primitive = "rewrite-paths", from = "{base}::stream::StreamedChild", to = "{base}::capture::StreamedChild" },
+  { primitive = "rewrite-paths", from = "{base}::stream::Keep", to = "{base}::capture::Keep" },
+]

@@ -1524,6 +1524,47 @@ fn is_runnable_hook(at: &Path) -> bool {
     crate::git::executable_bit_or(&meta, true)
 }
 
+/// The check's name for available codemods (CLOUD-3135).
+pub const CODEMODS: &str = "codemods";
+
+/// Whether every codemod available here (enabled presets' and `[[codemod]]`
+/// rows') is already applied: each is dry-run lazily, and one that would still
+/// rewrite a file is named as `<name>:<files>`, which `batten codemod run
+/// <name>` applies. A config that does not load names nothing here: the
+/// `config` check already reports it.
+#[must_use]
+pub fn diagnose_codemods(dir: &Path) -> Check {
+    let Ok(root) = git::repo_root(dir) else {
+        return Check::passed(CODEMODS);
+    };
+    let Ok(config) = crate::config::load(&root.join(crate::config_model::CONFIG_FILE)) else {
+        return Check::passed(CODEMODS);
+    };
+    // A TREE RECIPE IS A RESTRUCTURING CHOSEN, NEVER A MIGRATION OWED: dry-
+    // running one parses the whole tree, so the diagnosis skips it.
+    let pending: Vec<String> = crate::codemod_recipe::available(&root, &config)
+        .iter()
+        .filter(|recipe| {
+            recipe
+                .text
+                .as_deref()
+                .and_then(|text| crate::codemod_recipe::parse(&recipe.file, text).ok())
+                .is_some_and(|parsed| parsed.tree.is_empty())
+        })
+        .filter_map(|recipe| {
+            crate::codemod_recipe::run_available(recipe, &root, false)
+                .ok()
+                .filter(|ran| ran.rewritten > 0)
+                .map(|ran| format!("{}:{}", recipe.name, ran.rewritten))
+        })
+        .collect();
+    if pending.is_empty() {
+        Check::passed(CODEMODS)
+    } else {
+        Check::failed_naming(CODEMODS, "codemod-pending", pending)
+    }
+}
+
 /// The bare report's `config` check (CLOUD-1428), and `doctor config`'s whole
 /// answer.
 ///
@@ -1766,6 +1807,7 @@ pub fn diagnose(dir: &Path) -> Report {
     let mut checks = Vec::new();
 
     checks.push(diagnose_config(dir));
+    checks.push(diagnose_codemods(dir));
 
     checks.push(match git::repo_root(dir) {
         Ok(_) => Check::passed(GIT_REPO),
@@ -4656,6 +4698,10 @@ mod tests {
             names,
             vec![
                 CONFIG,
+                // C1 (#1276), argued for: an enabled preset's or a
+                // `[[codemod]]` row's pending codemod is the bare report's
+                // suggestion, the operator's ruling.
+                CODEMODS,
                 GIT_REPO,
                 COMMAND_PROGRAMS,
                 PIN_RECORD,

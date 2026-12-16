@@ -1628,16 +1628,14 @@ pub(crate) fn store_refuses_a_row(_: &str) -> (usize, usize, bool, bool) {
 
 #[cfg(unix)]
 pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
-    use std::os::unix::fs::PermissionsExt as _;
+    // THE STORE'S PRE-RECEIVE REFUSAL, DECLARED to the in-process host
+    // (`smart_http::refused_by_pre_receive`): a hook script needs a spawned
+    // git, and the in-process receive-pack never ran it, so the refused row
+    // was accepted and X13 measured `dropped 0`.
     let bare = state_repo(case);
-    let hook = bare.join("hooks").join("pre-receive");
-    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::fs::write(
-        &hook,
-        "#!/bin/sh\nwhile read old new ref; do\n  for blob in $(git ls-tree -r \"$new\" | cut -f1 | cut -d' ' -f3); do\n    if git cat-file -p \"$blob\" | grep -q 'refused-value'; then echo 'rejected: a row this store refuses'; exit 1; fi\n  done\ndone\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let hooks = bare.join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-receive-refuses"), "refused-value").unwrap();
     stand_up(bare, |_| {});
     let one = first_clone(case);
     let writer = units_at(case, "writer");

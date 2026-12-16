@@ -92,6 +92,13 @@
         }
       ]
     },
+    "codemod": {
+      "description": "`[[codemod]]`: this repository's own recipe files (CLOUD-3135), each\nnamed so `batten codemod run <name>` and `doctor` can find it. Declared,\nnever discovered: no directory walk finds a recipe (§8). A preset's\nrecipes arrive with the preset and need no row.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/CodemodRow"
+      }
+    },
     "commit": {
       "description": "The commit-subject convention this repository holds itself to\n(CLOUD-701). Absent means no convention is declared and the gate is not\nactive — which the gate reports as exit 1, never as a clean pass over\ncommits it had no rule to judge.\n\nConsumer-specific by nature (non-negotiable rule 1): which type words a\nrepository admits is that repository's business, so the core carries the\nmatcher and this table carries the answer. It lives here rather than in\nthe task runner's config because it is a rule about what a commit may be,\nnot about how a tool is run. The type and the predicate are\n[`crate::commit`].",
       "anyOf": [
@@ -1474,6 +1481,27 @@
         }
       },
       "additionalProperties": false
+    },
+    "CodemodRow": {
+      "description": "One `[[codemod]]` row: a recipe file this repository declares.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "The recipe file, relative to the repository root.",
+          "type": "string",
+          "maxLength": 1536
+        },
+        "name": {
+          "description": "What `batten codemod run` and `doctor` call it.",
+          "type": "string",
+          "maxLength": 1536
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "file"
+      ]
     },
     "Column": {
       "description": "One column of a record.",

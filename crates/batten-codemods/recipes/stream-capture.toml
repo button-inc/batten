@@ -1,0 +1,15 @@
+requires = "^1.2"
+summary = "`.output()` and `.wait_with_output()` go through `stream`'s pump (#1276)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-stream/src/lib.rs"]
+roots = ["crates/batten/src/"]
+bases = [
+  { under = "crates/batten/src/", base = "crate" },
+  { under = "crates/batten/", base = "batten" },
+]
+steps = [
+  { primitive = "rename-method-calls", from = "output", to = "streamed_output" },
+  { primitive = "import-for-calls", item = "use {base}::capture::Streamed as _;", method = "streamed_output" },
+  { primitive = "rename-method-calls", from = "wait_with_output", to = "streamed_wait" },
+  { primitive = "import-for-calls", item = "use {base}::capture::StreamedChild as _;", method = "streamed_wait" },
+]

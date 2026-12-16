@@ -199,7 +199,7 @@ paragraph.
 | `exec.rs` drain threads (one per pipe) | OS threads                     | **stays, because nothing measured asks otherwise**           |
 | `exec.rs --jobs` bundle                | `std::thread::scope`, in waves | **stays, because nothing measured asks otherwise**           |
 | the `ignore` tree walk                 | serial                         | **stays, because nothing measured asks otherwise**           |
-| `capture`/`journal` lock               | `fs4` advisory                 | **stays**, on a reason that outlives the dependency premise  |
+| `capture`/`journal` lock               | std `File` advisory            | **stays**, on a reason that outlives the dependency premise  |
 | `batten hook` runtime                  | none                           | **at most one, and never multi-thread**                      |
 | mediated-call fact PROJECTION          | eager: every fact, every call  | **owed lazy, keyed by the module's `reads` (CLOUD-2904)**    |
 | tree-surface fact ACQUISITION          | shared, resolved once per run  | **stays serial — measured at ~5.4 µs per declared document** |
@@ -360,7 +360,7 @@ obligation the parallel walker carries and the same one that keeps it unbought.
 Assert it with a counter and a repeat-run comparison, never with wall clock: a
 timing assertion discriminates nothing here.
 
-### The lock stays `fs4`, on the reason that survives
+### The lock stays an OS advisory lock (std `File::try_lock`, ex-`fs4`), on the reason that survives
 
 An OS advisory lock is **released by the kernel when its holder dies**. No
 in-process primitive offers that, so a supervisor `SIGKILL`ed mid-write leaves a

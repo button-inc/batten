@@ -33,21 +33,22 @@ the parser rejects is **could-not-look**, never silently skipped.
    `ensure_use` and `import_for_calls` (an import, once per scope, a name
    already inside a group counted), and `lint_escapes`/`lint_attributes`
    (counting). Pure: text in, text out.
-3. **Write the migration as a RECIPE**, never a throwaway driver: a named entry
-   in `batten_codemods::RECIPES` (`crates/batten-codemods`, never released) (its edition, the files it skips, and an
-   `apply` built only from primitives). Every migration this repository runs
-   is kept: it is the shape of a codemod a consumer runs from a preset, and
-   the tree it already migrated is its regression test.
-4. **Run it backgrounded** through the pinned toolchain (`mise exec -- cargo
-run --release -q -p batten-codemods --example codemod -- <recipe> [root]`). The
-   root defaults to `crates/batten`: **name every crate root you migrate**, and
-   note the driver spells the crate `crate` under a `/src/` path and `batten`
-   elsewhere. It writes only changed files and prints `files read, rewritten,
-refused`; a refused file is a read, parse or write failure. With no recipe
-   named it lists them. Then count what is left with `Grep`. The
-   remainder is the codemod's blind spot: read each one. **Run it a second
-   time: it must rewrite 0 files.** A recipe that is not idempotent on its own
-   output is not finished.
+3. **Write the migration as a RECIPE FILE**, never a throwaway driver: a
+   document in the schema `schema/codemod.schema.json` (`requires`, `edition`,
+   `skip`, `steps` of primitives, `fixtures`, and `bases` when a path's spelling
+   depends on the file, `tree` for a whole-tree restructuring). A consumer's
+   migration ships in the preset that owns it (`Manifest::codemods`); this
+   repository's own are `[[codemod]]` rows in `batten.toml` naming files under
+   `crates/batten-codemods/recipes/`. Every migration is kept: the tree it
+   already migrated is its regression test, and `doctor` flags it `pending` if
+   the migration regresses.
+4. **Run it**: `batten codemod list` dry-runs every available recipe
+   (`<name> pending <files>` or `current`); `batten codemod run <name>` applies
+   one and prints `rewrote N of P parsed, S scanned`. It is lazy: each file is
+   streamed for the recipe's literal identifiers and only a candidate is parsed.
+   Then count what is left with `Grep`. The remainder is the codemod's blind
+   spot: read each one. **Run it a second time: it must rewrite 0 files.** A
+   recipe that is not idempotent on its own output is not finished.
 5. **Clean the fallout with the driver's `fix` mode**, never `clippy --fix`:
    `… --example codemod -- fix <package>…` applies rustc's machine-applicable
    suggestions to a fixpoint and judges each unused import in BOTH builds, so

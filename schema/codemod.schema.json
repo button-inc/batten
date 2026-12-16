@@ -4,12 +4,19 @@
   "description": "One codemod recipe, as its file declares it.",
   "type": "object",
   "properties": {
+    "bases": {
+      "description": "How `{base}` in a step's strings is spelled per file (schema 1.2): the\nfirst rule whose `under` the file's path starts with. A file no rule\ncovers is skipped when any step names `{base}`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BaseRule"
+      }
+    },
     "edition": {
       "description": "The edition the files it rewrites parse under.",
       "$ref": "#/$defs/RecipeEdition"
     },
     "fixtures": {
-      "description": "Decoy fixtures: each `before` must rewrite to exactly its `after`.",
+      "description": "Decoy fixtures: each `before` must rewrite to exactly its `after`.\nA fixture is applied with the first `bases` rule's base.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/Fixture"
@@ -18,6 +25,14 @@
     "requires": {
       "description": "The recipe schema this file was written against, as a semver\nrequirement (`^1.0`): checked against [`RECIPE_SCHEMA`] before any\nstep runs.",
       "type": "string"
+    },
+    "roots": {
+      "description": "The path prefixes the recipe covers (schema 1.2): a file under none is\nskipped. Empty covers the whole tree. A migration is written for the\ncrates it moved, so a tool or crate it never reached is out of scope,\nnot a pending site.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
     },
     "skip": {
       "description": "Path suffixes it never rewrites; one ending `/` names a directory.",
@@ -37,6 +52,13 @@
     "summary": {
       "description": "The move, in one line.",
       "type": "string"
+    },
+    "tree": {
+      "description": "Whole-tree transforms, applied after `steps` (schema 1.2): each reads\nevery `.rs` file and `Cargo.toml` of the tree at once, because what it\nmoves spans files (a shim's users, a module's children, an impl's\nlayer). A tree recipe is eager by construction; a recipe with only\n`steps` never is.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TreeStep"
+      }
     }
   },
   "additionalProperties": false,
@@ -47,6 +69,25 @@
     "steps"
   ],
   "$defs": {
+    "BaseRule": {
+      "description": "One `{base}` spelling, for the files under one path prefix.",
+      "type": "object",
+      "properties": {
+        "base": {
+          "description": "What `{base}` becomes there (`crate`, `batten`).",
+          "type": "string"
+        },
+        "under": {
+          "description": "The path prefix, relative to the repository root.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "under",
+        "base"
+      ]
+    },
     "ConstructorRule": {
       "description": "One constructor argument, as spelled with whitespace removed, and its\nreplacement.",
       "type": "object",
@@ -243,6 +284,213 @@
             "primitive",
             "lint",
             "needle"
+          ]
+        },
+        {
+          "description": "Every `.from(..)` method call renamed `.to(..)`.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The method's current name.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "rename-method-calls"
+            },
+            "to": {
+              "description": "Its new name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "Every call of a function any `from` path names, called as `to` instead.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The paths, as written (`std::env::temp_dir`, `env::temp_dir`).",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "redirect-calls"
+            },
+            "to": {
+              "description": "The function the calls become.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "A path respelled in `use` items and path expressions (not macro tokens:\nthat is `rewrite-token-paths`).",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The path as written.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "rewrite-paths"
+            },
+            "to": {
+              "description": "Its replacement.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "`use <item>;` added to a file that calls `.<method>(..)` without it.",
+          "type": "object",
+          "properties": {
+            "item": {
+              "description": "The item to import.",
+              "type": "string"
+            },
+            "method": {
+              "description": "The method whose calls need it in scope.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "import-for-calls"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "item",
+            "method"
+          ]
+        },
+        {
+          "description": "A call of `.<method>(..)` whose receiver chain calls any of `flags`\nbecomes `.<to>`, each `$<flag>` in `to` spelled `true` or `false` by\nwhether the chain calls it (schema 1.2). A chain calling none is kept.",
+          "type": "object",
+          "properties": {
+            "flags": {
+              "description": "The chain methods that matter.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "method": {
+              "description": "The method whose calls are rewritten.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "chain-flags"
+            },
+            "to": {
+              "description": "The replacement call, `$<flag>` for each flag's truth.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "method",
+            "flags",
+            "to"
+          ]
+        },
+        {
+          "description": "Match chunks named `<chunk_prefix>*` split into one `<case_prefix>_<id>`\nfunction per case and a `<table>` of them.",
+          "type": "object",
+          "properties": {
+            "case_prefix": {
+              "description": "The case functions' name prefix.",
+              "type": "string"
+            },
+            "chunk_prefix": {
+              "description": "The chunk functions' name prefix.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "split-dispatch"
+            },
+            "table": {
+              "description": "The table's name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "chunk_prefix",
+            "case_prefix",
+            "table"
+          ]
+        }
+      ]
+    },
+    "TreeStep": {
+      "description": "One whole-tree transform.",
+      "oneOf": [
+        {
+          "description": "A path through a `pub use crate::…` below a crate root names the\nitem's home, and the shim goes private (CLOUD-2793).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "respell-through-shims"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive"
+          ]
+        },
+        {
+          "description": "A module file that is nothing but inline modules becomes one file per\nmodule, paths unchanged (CLOUD-2793).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "split-inline-modules"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive"
+          ]
+        },
+        {
+          "description": "An inherent impl in a higher layer than its type becomes that layer's\nextension trait, per package (CLOUD-2793).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "impl-to-extension-trait"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive"
           ]
         }
       ]

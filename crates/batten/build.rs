@@ -231,6 +231,17 @@ fn stamp_identity(manifest: &Path) -> Built {
                 .and_then(digest_of_directory);
         }
     }
+    // BATTEN PINS BATTEN, BY WHAT IT WAS BUILT FROM (#1276): the whole source
+    // digest is baked in, so a build of a tree answers the source pin naming
+    // that tree with no sidecar stamp and no exempting variable, and a build of
+    // an edited tree answers no stale pin.
+    println!(
+        "cargo:rustc-env=BATTEN_SOURCE_DIGEST={}",
+        facts.digest.as_deref().unwrap_or_default()
+    );
+    if let Some(digest) = facts.digest.as_mut() {
+        digest.truncate(identity::DIGEST_HEX);
+    }
     println!(
         "cargo:rustc-env=BATTEN_BUILD_VERSION={}",
         identity::identity(&facts)?
@@ -264,8 +275,9 @@ fn watch(repo: &gix::Repository, top: &Path) {
     }
 }
 
-/// The first [`identity::DIGEST_HEX`] hex of the source digest over the
-/// INDEX's engine inputs, as `engine stamp` computes it: tracked membership,
+/// The source digest over the INDEX's engine inputs, whole, as `engine stamp`
+/// computes it (the identity keeps its first [`identity::DIGEST_HEX`] hex; the
+/// binary carries all of it, so it answers a source pin itself): tracked membership,
 /// the bytes on disk. `None` when git answers nothing, there is no input, or a
 /// tracked input will not read (deleted but not yet `git rm`'d), which prints
 /// one warning naming it.
@@ -287,7 +299,7 @@ fn digest(repo: &gix::Repository, top: &Path) -> Option<String> {
         };
         inputs.insert(path.to_owned(), bytes);
     }
-    identity::source_digest(&inputs).map(|digest| digest[..identity::DIGEST_HEX].to_owned())
+    identity::source_digest(&inputs)
 }
 
 /// [`digest`] over a source directory that IS the tracked tree (a flake's
@@ -308,7 +320,7 @@ fn digest_of_directory(top: &Path) -> Option<String> {
             .join("/");
         inputs.insert(relative, std::fs::read(&path).ok()?);
     }
-    identity::source_digest(&inputs).map(|digest| digest[..identity::DIGEST_HEX].to_owned())
+    identity::source_digest(&inputs)
 }
 
 /// Every file under `dir`, recursively, `target/` excluded.

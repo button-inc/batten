@@ -790,6 +790,7 @@ mod tests {
         ],
         verdicts: &[],
         patterns: &[],
+        codemods: &[],
     };
 
     fn pointers(pairs: &[(String, String)]) -> Vec<&str> {

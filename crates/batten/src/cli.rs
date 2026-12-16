@@ -159,6 +159,11 @@ pub enum Command {
     },
     /// Run a command — or a `:::` bundle — and report a pointer to what it wrote.
     Exec(ExecRequest),
+    /// The recipes enabled presets ship and `[[codemod]]` rows declare.
+    Codemod {
+        /// The chosen sub-verb.
+        command: CodemodCommand,
+    },
     /// Captured command output, and the verbs that navigate it.
     Capture {
         /// The chosen sub-verb.
@@ -1856,6 +1861,19 @@ pub enum AttributionCommand {
     ///
     /// APPENDED LAST, for the reason every enum here records.
     Signing,
+}
+
+/// Subcommands of `codemod` (CLOUD-3135).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CodemodCommand {
+    /// Each available recipe and its pending rewrite count, with nothing written.
+    List,
+    /// Apply one recipe to this tree.
+    Run {
+        /// `<preset>/<name>`, or a `[[codemod]]` row's name.
+        name: String,
+    },
 }
 
 /// Subcommands of `capture` (CLOUD-121).
@@ -4326,6 +4344,17 @@ fn command_of((name, matches): (&str, &ArgMatches)) -> Option<Command> {
         // and is mapped to `None` rather than an empty exec.
         "exec" => exec_of(matches),
         "capture" => capture_of(matches).map(|command| Command::Capture { command }),
+        "codemod" => match matches.subcommand()? {
+            ("list", _) => Some(Command::Codemod {
+                command: CodemodCommand::List,
+            }),
+            ("run", matches) => Some(Command::Codemod {
+                command: CodemodCommand::Run {
+                    name: matches.get_one::<String>("name").cloned()?,
+                },
+            }),
+            _ => None,
+        },
         "mcp" => mcp_of(matches).map(|command| Command::Mcp { command }),
         // Two integers off the command line and a code back: no file, no tree,
         // no spawn. A missing count is ZERO rather than a usage error, because

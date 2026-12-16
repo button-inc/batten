@@ -371,8 +371,11 @@ fn a_ref_naming_no_version_installs_nothing() {
     let named_str = named.display().to_string();
     let mut env = served_env(&served);
     env.push(("BATTEN_INSTALL_DIR", &named_str));
-    // `s_server -WWW` answers 200 with an error body for a path it cannot
-    // open, so this ref reads as a `batten.toml` that pins no release.
+    // The ref serves a `batten.toml` that pins no release. (A missing path is
+    // a 404 since requests go in origin form, a different refusal.)
+    let absent = home.join("www").join(REPO).join("absent");
+    std::fs::create_dir_all(&absent).unwrap();
+    std::fs::write(absent.join("batten.toml"), "version = 1\n").unwrap();
     env.push(("BATTEN_VERSION_FROM_REF", "absent"));
 
     let output = install(&home, std::slice::from_ref(&named), &env);
@@ -1405,7 +1408,12 @@ fn a_stale_engine_fresh_record_fails_check() {
     let config = std::fs::read_to_string(home.join("batten.toml")).unwrap();
     let sourced = config.replace(
         &format!("engine = {{ release = \"{running}\" }}"),
-        &format!("engine = {{ source = \"{}\" }}", "a".repeat(64)),
+        // The build under test's own digest: batten pins batten, so a source
+        // pin no engine here answers is refused before anything records.
+        &format!(
+            "engine = {{ source = \"{}\" }}",
+            batten::engine::built_digest().expect("the build bakes its digest")
+        ),
     );
     assert_ne!(sourced, config, "the fixture's release pin was swapped");
     common::write(&home, "batten.toml", &sourced);
@@ -1599,7 +1607,6 @@ mod repair {
             .env_remove("BATTEN_VERSION")
             .env_remove("BATTEN_RELEASES")
             .env_remove("BATTEN_ENGINE_UPDATED")
-            .env_remove(batten::engine::LOCAL_ENV)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -1874,8 +1881,8 @@ mod repair {
     /// satisfy the tree's source pin unasked (CLOUD-2232, rustup's `path`
     /// toolchain), so whichever tree build stood first on PATH decided as the
     /// pin. Now an unstamped tree build under its own tree's digest is refused,
-    /// naming the install, and loads only under `BATTEN_ENGINE=local` — the
-    /// explicit ask a test run makes. Nothing is built either way.
+    /// naming the install, and loads once STAMPED with that digest (#1276, batten
+    /// pins batten) — the ask a test run makes. Nothing is built either way.
     #[test]
     fn the_checkouts_own_build_runs_under_its_source_pin_only_when_asked() {
         let dir = repo("engine-update-own-source");
@@ -1892,11 +1899,8 @@ mod repair {
             "an unasked tree build is refused, naming the install: {}",
             text(&output)
         );
-        let local = [(
-            String::from(batten::engine::LOCAL_ENV),
-            String::from("local"),
-        )];
-        let output = run_with(&binary, &dir, &dir, &["config", "show"], "", &local);
+        batten::engine::stamp(&binary, &digest).unwrap();
+        let output = run(&binary, &dir, &["config", "show"], "");
         assert!(output.status.success(), "{}", text(&output));
         assert!(!dir.join("cargo-ran").exists(), "nothing built");
     }

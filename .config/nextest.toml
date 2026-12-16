@@ -41,7 +41,7 @@
 
 # NO SETUP SCRIPT (CLOUD-2334). The shared temp root is `common::outside_tmp()`:
 # `<temp>/batten-suite/run-<id>`, held and reaped by the same lock scheme, and
-# handed to children as `TMPDIR` with `BATTEN_ENGINE=local` (CLOUD-2232) on their
+# handed to children as `TMPDIR`, the engine stamped with the tree digest (#1276), on their
 # own Command env. A shell script guessing at other runs with `pgrep` is gone.
 
 # FLAG AT 10MS, KILL AT 10S, RATCHET ON THE FLAG (operator ruling, CLOUD-2904).

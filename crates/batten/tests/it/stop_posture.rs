@@ -1652,7 +1652,7 @@ fn a_stop_that_skipped_the_scan_holds_the_rule_finding_rather_than_resolving_it(
     // `NotObserved` and the pass HOLDS. Where it loses that lock, the write
     // phase does not run at all and the instance keeps the value it was seeded
     // with — untouched is not resolved either. Windows takes the second arm,
-    // because `fs4`'s locking is mandatory there and a handle this process
+    // because the std file lock is mandatory there and a handle this process
     // already holds does not re-acquire.
     //
     // An assertion naming `NotObserved` alone therefore fails on a tree that is
@@ -1737,7 +1737,7 @@ fn a_stop_whose_store_lock_is_held_elsewhere_still_speaks() {
     #[cfg(target_os = "linux")]
     while let Ok(Some(_)) = rustix::process::wait(rustix::process::WaitOptions::empty()) {}
 
-    drop(fs4::FileExt::unlock(&held));
+    drop(held.unlock());
 
     assert!(
         stdout.contains(batten::completion::RULE_ID),

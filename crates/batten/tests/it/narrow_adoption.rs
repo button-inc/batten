@@ -18,7 +18,7 @@
 //! * *never multi-thread, never `tokio::signal`* —
 //!   `crates/batten/tests/it/spawn_census.rs` reads the `tokio` feature list out of
 //!   the manifest, so both are compile errors rather than lint findings;
-//! * *the lock is still `fs4`* — `crates/batten/tests/it/bundle.rs` asserts the
+//! * *the lock is still an OS advisory lock* — `crates/batten/tests/it/bundle.rs` asserts the
 //!   behaviour the choice was made for, that a `SIGKILL`ed writer leaves a
 //!   reader a defined answer;
 //! * *`tree_files` is byte-identical across runs* —

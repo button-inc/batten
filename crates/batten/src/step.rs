@@ -3961,7 +3961,7 @@ fn archive_suite(
         // produces.
         let dir = crate::state::repo_state_dir(&crate::git::state_checkout(&root))
             .ok()?
-            .join(ARCHIVE_STORE)
+            .join(crate::state::ARCHIVE_STORE)
             .join(crate::tools::digest(
                 build_key(command).join("\0").as_bytes(),
             ));
@@ -4004,10 +4004,6 @@ fn archive_suite(
     };
     Ok(Some((archive, artifacts)))
 }
-
-/// The state directory's suite archive store, one directory per build key; the
-/// disk collector reclaims all but the newest (`collect::archive_store`).
-pub(crate) const ARCHIVE_STORE: &str = "test-archive";
 
 /// The part of a nextest `command` that decides what its archive holds: the
 /// flags that select packages, targets, features, profile and triple, and the
@@ -8220,7 +8216,6 @@ mod tests {
         let tests = argv(&[
             "env",
             "INSTA_UPDATE=no",
-            "BATTEN_ENGINE=local",
             "cargo",
             "nextest",
             "run",

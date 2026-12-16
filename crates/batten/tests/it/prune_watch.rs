@@ -376,7 +376,9 @@ fn a_unit_a_running_program_executes_is_never_collected() {
     // blocks reading stdin, and it is the only unit. A copy keeps its mode bits
     // on unix and takes the platform's suffix, so the case runs everywhere the
     // collector ships.
-    let root = common::scratch("collect-running");
+    // OUTSIDE THE TREE: under it the runner reads this repository's source pin
+    // and defers to the pinned engine instead of blocking on its own read.
+    let root = common::scratch_outside_tree("prune-watch", "collect-running");
     let profile = root.join("target/debug");
     unit(&profile, "runner", "5555555555555555", 7200, 16);
     let binary = profile.join(format!(
@@ -387,12 +389,10 @@ fn a_unit_a_running_program_executes_is_never_collected() {
     let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
         std::path::PathBuf::from(&binary),
     ));
-    // THE RUNNER RUNS AS ITSELF (`BATTEN_ENGINE=local`): since a checkout's
-    // build follows the pin (9 Dec), the copy spawned the pinned engine and sat
-    // in `do_wait` while that child read the pipe, so the wait below never
-    // ended (10 Dec: 1,200 s, nextest's timeout).
+    // THE RUNNER RUNS AS ITSELF, BY THE SOURCE IT WAS BUILT FROM (#1276): a
+    // copy that answered no pin spawned the pinned engine and sat in `do_wait`
+    // while that child read the pipe (10 Dec: 1,200 s, nextest's timeout).
     command
-        .env(batten::engine::LOCAL_ENV, "local")
         .current_dir(&root)
         .args([
             "payload",

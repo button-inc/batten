@@ -275,29 +275,33 @@ fn no_pin_is_nothing_to_judge() {
     assert!(output.status.success(), "{}", text(&output));
 }
 
+/// Fails by: `--check` writing, or a source pin moved by an engine not stamped
+/// with the new digest: batten pins batten, so no installed engine would serve
+/// that pin and every hook would refuse (measured 16 Dec).
 #[test]
-fn the_fixer_rewrites_a_stale_source_pin_to_the_digest() {
+fn the_fixer_names_a_stale_source_pin_and_an_unstamped_engine_never_moves_it() {
     let stale = format!(
         "version = 1\nengine = {{ source = \"{}\" }}\n",
         "0".repeat(64)
     );
     let dir = repo("engine-pin-fixer", &stale);
-    let checked = run(&dir, &["engine", "pin", "--check"]);
-    assert!(!checked.status.success(), "--check names a stale pin");
+    // IN PROCESS (the testing trophy): the subject is the verb's decision, not
+    // the process boundary, so no binary is spawned.
+    let checked = common::run_in(&dir, &["engine", "pin", "--check"]);
+    assert_ne!(checked.code, 0, "--check names a stale pin");
     assert_eq!(
         std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
         stale,
         "--check writes nothing"
     );
-    let fixed = run(&dir, &["engine", "pin"]);
-    assert!(fixed.status.success(), "{}", text(&fixed));
-    let digest = text(&run(&dir, &["engine", "digest"])).trim().to_owned();
+    let moved = common::run_in(&dir, &["engine", "pin"]);
+    let said = format!("{}{}", moved.out, moved.err);
+    assert_ne!(moved.code, 0, "{said}");
+    assert!(said.contains("not stamped with source"), "{said}");
     assert_eq!(
         std::fs::read_to_string(dir.join("batten.toml")).unwrap(),
-        format!("version = 1\nengine = {{ source = \"{digest}\" }}\n")
+        stale
     );
-    let again = run(&dir, &["engine", "pin", "--check"]);
-    assert!(again.status.success(), "a current pin is left alone");
 }
 
 #[test]

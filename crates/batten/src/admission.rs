@@ -717,7 +717,7 @@ fn lock_path(dir: &Path) -> PathBuf {
 
 /// Take the store's advisory lock for the duration of the returned handle.
 ///
-/// **`fs4`, for the reason `rules/rust.md` records for the capture lock
+/// **The std `File` lock, for the reason `rules/rust.md` records for the capture lock
 /// and no other**: an OS advisory lock is released by the kernel when its holder
 /// dies, so a process `SIGKILL`ed mid-write leaves the next reader a defined
 /// prefix rather than a lock nobody can release. No in-process primitive offers

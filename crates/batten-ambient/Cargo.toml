@@ -29,6 +29,11 @@ rustix = { workspace = true }
 # not, and this crate forbids `unsafe`.
 [target.'cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd", target_os = "openbsd", target_os = "dragonfly"))'.dependencies]
 nix = { workspace = true, features = ["event"] }
+# The Windows exit watch of a pid this process did not spawn (`exit::of`):
+# sysinfo's `Process::wait` is safe; every raw handle wait is `unsafe`.
+[target.'cfg(windows)'.dependencies]
+sysinfo = { workspace = true }
+
 [lints.cargo]
 redundant_homepage = "allow"
 

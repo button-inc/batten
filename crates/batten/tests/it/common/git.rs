@@ -861,6 +861,7 @@ impl Git<'_> {
         let args = unclustered(tail);
         let mut messages: Vec<String> = Vec::new();
         let (mut stage_all, mut allow_empty, mut amend, mut no_edit) = (false, false, false, false);
+        let mut reset_author = false;
         let mut i = 0;
         while i < args.len() {
             match args[i].as_str() {
@@ -869,6 +870,8 @@ impl Git<'_> {
                 "--allow-empty" => allow_empty = true,
                 "--amend" => amend = true,
                 "--no-edit" => no_edit = true,
+                // The amend's author becomes the committer, as git's does.
+                "--reset-author" => reset_author = true,
                 "-m" | "--message" => {
                     i += 1;
                     messages.push(args.get(i).cloned().ok_or_else(|| no_form(self.all))?);
@@ -900,7 +903,7 @@ impl Git<'_> {
             } else {
                 cleanup(&messages.join("\n\n"))
             };
-            (parents, Some(author), message)
+            (parents, (!reset_author).then_some(author), message)
         } else {
             if messages.is_empty() {
                 return self.unsupported();
@@ -1842,6 +1845,12 @@ impl Git<'_> {
     fn show(&self, tail: &[&str]) -> R<String> {
         let repo = self.open()?;
         match tail {
+            // The committer's time in seconds, as `%ct` prints it.
+            ["-s", "--format=%ct", rev] => {
+                let commit = Self::commit_of(&repo, rev)?;
+                let found = repo.find_commit(commit).map_err(s)?;
+                Ok(found.committer().map_err(s)?.seconds().to_string())
+            }
             ["--name-only", "--format=", rev] => {
                 let commit = Self::commit_of(&repo, rev)?;
                 let found = repo.find_commit(commit).map_err(s)?;
@@ -1980,7 +1989,14 @@ impl Git<'_> {
             )
             .map_err(s)?;
         if outcome.has_unresolved_conflicts(gix::merge::tree::TreatAsUnresolved::git()) {
-            return Ok(None);
+            // THE CONFLICTING PATHS, NAMED: a conflict that says which file it is
+            // on is one a reader can judge without re-running the case.
+            let paths: Vec<String> = outcome
+                .conflicts
+                .iter()
+                .map(|conflict| conflict.ours.location().to_string())
+                .collect();
+            return Err(format!("conflicts on {}", paths.join(", ")));
         }
         Ok(Some(outcome.tree.write().map_err(s)?.detach()))
     }
@@ -2075,6 +2091,47 @@ impl Git<'_> {
 
     /// Replay `commit` onto `onto` (a commit), answering the new commit, or
     /// `None` when it would be empty. A conflict is an `Err`.
+    /// `onto..head`, oldest first, as git computes it: by REACHABILITY, never
+    /// by date. A commit-time walk with `onto` hidden stopped hiding once it
+    /// passed older-dated commits, so a target holding an imported history
+    /// dated before the branch's commits leaked its own commits into the
+    /// range, and the rebase replayed them onto themselves (D13: "conflicts
+    /// on a.txt"). Each commit is placed after every parent in the range.
+    fn upstream_range(repo: &Repository, head: ObjectId, onto: ObjectId) -> R<Vec<ObjectId>> {
+        let reachable = |tip: ObjectId| -> R<BTreeSet<ObjectId>> {
+            repo.rev_walk([tip])
+                .all()
+                .map_err(s)?
+                .map(|info| info.map(|i| i.id).map_err(s))
+                .collect()
+        };
+        let upstream = reachable(onto)?;
+        let mut pending: Vec<ObjectId> = reachable(head)?
+            .into_iter()
+            .filter(|id| !upstream.contains(id))
+            .collect();
+        let mut placed: Vec<ObjectId> = Vec::with_capacity(pending.len());
+        while !pending.is_empty() {
+            let before = pending.len();
+            let mut rest = Vec::new();
+            for id in pending {
+                let ready = repo.find_commit(id).map_err(s)?.parent_ids().all(|parent| {
+                    upstream.contains(&parent.detach()) || placed.contains(&parent.detach())
+                });
+                if ready {
+                    placed.push(id);
+                } else {
+                    rest.push(id);
+                }
+            }
+            if rest.len() == before {
+                return Err(String::from("rebase: the range has no topological order"));
+            }
+            pending = rest;
+        }
+        Ok(placed)
+    }
+
     fn replay(&self, repo: &Repository, commit: ObjectId, onto: ObjectId) -> R<Option<ObjectId>> {
         let found = repo.find_commit(commit).map_err(s)?;
         let parents: Vec<ObjectId> = found.parent_ids().map(gix::Id::detach).collect();
@@ -2156,17 +2213,7 @@ impl Git<'_> {
         if Self::is_ancestor(&repo, onto, head) {
             return Ok(String::new());
         }
-        let mut range: Vec<ObjectId> = repo
-            .rev_walk([head])
-            .with_hidden([onto])
-            .sorting(gix::revision::walk::Sorting::ByCommitTime(
-                gix::traverse::commit::simple::CommitTimeOrder::default(),
-            ))
-            .all()
-            .map_err(s)?
-            .map(|info| info.map(|i| i.id).map_err(s))
-            .collect::<R<_>>()?;
-        range.reverse();
+        let range = Self::upstream_range(&repo, head, onto)?;
         let mut cursor = onto;
         for commit in range {
             if repo.find_commit(commit).map_err(s)?.parent_ids().count() > 1 {
@@ -2347,6 +2394,7 @@ impl Git<'_> {
 
     fn clone(&self, tail: &[&str]) -> R<String> {
         let (mut depth, mut branch, mut single, mut no_local) = (None, None, false, false);
+        let mut blobless = false;
         let mut positional = Vec::new();
         let mut i = 0;
         while i < tail.len() {
@@ -2366,6 +2414,7 @@ impl Git<'_> {
                 }
                 "--single-branch" => single = true,
                 "--no-local" => no_local = true,
+                "--filter=blob:none" => blobless = true,
                 other if other.starts_with('-') => return self.unsupported(),
                 other => positional.push(other),
             }
@@ -2427,8 +2476,22 @@ impl Git<'_> {
             .copied()
             .ok_or_else(|| format!("fatal: Remote branch {short} not found in upstream origin"))?;
         let ids: Vec<ObjectId> = heads.iter().map(|(_, id)| *id).collect();
-        let boundary = copy_objects(&theirs, &repo, &ids, depth)?;
+        let boundary = copy_objects_filtered(&theirs, &repo, &ids, depth, blobless)?;
         add_shallow(&repo, &boundary)?;
+        if blobless {
+            // THE CHECKOUT'S BLOBS, AS GIT FETCHES THEM ON DEMAND: a blobless
+            // clone checks its tip out, which brings that tree's files and no
+            // other blob; and the remote is a promisor, as git records it.
+            let tree = theirs
+                .find_commit(tip)
+                .map_err(s)?
+                .tree_id()
+                .map_err(s)?
+                .detach();
+            copy_tree_blobs(&theirs, &repo, tree)?;
+            config_edit(&file, "remote.origin.promisor", Some("true"))?;
+            config_edit(&file, "remote.origin.partialclonefilter", Some("blob:none"))?;
+        }
         for (name, id) in &heads {
             Self::point(
                 &repo,
@@ -2444,7 +2507,14 @@ impl Git<'_> {
                 }
             }
         }
-        if !single && let Some(head) = &remote_head {
+        // `origin/HEAD` IS WRITTEN FOR A SINGLE-BRANCH CLONE TOO when that
+        // branch is the remote's HEAD, as git does: `--depth` implies
+        // single-branch, and a depth clone with no `origin/HEAD` gave the land
+        // target as none (E11: every base fact read `None`).
+        if let Some(head) = remote_head
+            .as_ref()
+            .filter(|head| !single || **head == chosen)
+        {
             Self::set_ref(
                 &repo,
                 "refs/remotes/origin/HEAD",
@@ -3207,6 +3277,38 @@ fn copy_objects(
     tips: &[ObjectId],
     depth: Option<usize>,
 ) -> R<Vec<ObjectId>> {
+    copy_objects_filtered(from, to, tips, depth, false)
+}
+
+/// Every blob under `tree`, copied from `from` into `to`: a blobless clone's
+/// checkout, which brings its tip's files and no history's.
+fn copy_tree_blobs(from: &Repository, to: &Repository, tree: ObjectId) -> R<()> {
+    let mut trees = vec![tree];
+    while let Some(id) = trees.pop() {
+        for entry in &from.find_tree(id).map_err(s)?.decode().map_err(s)?.entries {
+            let oid = entry.oid.to_owned();
+            if entry.mode.is_tree() {
+                trees.push(oid);
+            } else if !entry.mode.is_commit() && !to.has_object(oid) {
+                let blob = from.find_object(oid).map_err(s)?.detach();
+                to.write_buf(blob.kind, &blob.data).map_err(s)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`copy_objects`], leaving every blob behind when `blobless`: the object
+/// set `--filter=blob:none` transfers, every commit and tree and no file
+/// content, so a later read of a history blob finds it missing exactly as in
+/// git's own partial clone.
+fn copy_objects_filtered(
+    from: &Repository,
+    to: &Repository,
+    tips: &[ObjectId],
+    depth: Option<usize>,
+    blobless: bool,
+) -> R<Vec<ObjectId>> {
     let mut boundary = Vec::new();
     let mut commits: Vec<(ObjectId, usize)> = tips.iter().map(|id| (*id, 1)).collect();
     let mut others: Vec<ObjectId> = Vec::new();
@@ -3252,7 +3354,7 @@ fn copy_objects(
         if object.kind == gix::objs::Kind::Tree {
             let tree = from.find_tree(id).map_err(s)?;
             for entry in &tree.decode().map_err(s)?.entries {
-                if !entry.mode.is_commit() {
+                if !entry.mode.is_commit() && (!blobless || entry.mode.is_tree()) {
                     others.push(entry.oid.to_owned());
                 }
             }
@@ -3479,6 +3581,17 @@ fn config_edit(file: &Path, key: &str, value: Option<&str>) -> R<bool> {
     Ok(existed)
 }
 
+/// `dir` opened isolated, with NO REFLOG, as git's `fast-import` writes none:
+/// the isolated handle has no committer to sign one, and a ref update that
+/// tried failed with "Could not update reflog".
+fn unlogged(dir: &Path) -> R<Repository> {
+    let mut repo = gix::open_opts(dir, gix::open::Options::isolated()).map_err(s)?;
+    repo.config_snapshot_mut()
+        .set_raw_value("core.logAllRefUpdates", "false")
+        .map_err(s)?;
+    Ok(repo)
+}
+
 /// `git fast-import` over `stream`, in process: the subset the suite's
 /// generators write, `commit <ref>`, `committer <name> <<email>> <secs> <tz>`,
 /// `data <n>` with its bytes, `from <rev>`, and `M <mode> inline <path>` with
@@ -3487,7 +3600,7 @@ fn config_edit(file: &Path, key: &str, value: Option<&str>) -> R<bool> {
 /// # Errors
 /// A command outside that subset, a short `data`, or a write gix refuses.
 pub(crate) fn fast_import(dir: &Path, stream: &[u8]) -> R<()> {
-    let repo = gix::open_opts(dir, gix::open::Options::isolated()).map_err(s)?;
+    let repo = unlogged(dir)?;
     let mut at = 0;
     let line = |at: &mut usize| -> Option<String> {
         let rest = stream.get(*at..)?;
@@ -3530,6 +3643,12 @@ pub(crate) fn fast_import(dir: &Path, stream: &[u8]) -> R<()> {
         loop {
             let save = at;
             let Some(next) = line(&mut at) else { break };
+            // THE OPTIONAL LF AFTER A `data` BLOCK, as git's stream allows: a
+            // blank line here is no command, and breaking on it read the next
+            // `M` line as a top-level one.
+            if next.is_empty() {
+                continue;
+            }
             if let Some(rev) = next.strip_prefix("from ") {
                 parent = Some(
                     repo.rev_parse_single(rev)
@@ -3555,36 +3674,48 @@ pub(crate) fn fast_import(dir: &Path, stream: &[u8]) -> R<()> {
                 break;
             }
         }
-        let base = match parent {
-            Some(parent) => repo
-                .find_commit(parent)
-                .map_err(s)?
-                .tree_id()
-                .map_err(s)?
-                .detach(),
-            None => gix::ObjectId::empty_tree(repo.object_hash()),
-        };
-        let mut editor = repo.edit_tree(base).map_err(s)?;
-        for (path, blob) in &edits {
-            editor
-                .upsert(path.as_str(), gix::object::tree::EntryKind::Blob, *blob)
-                .map_err(s)?;
-        }
-        let tree = editor.write().map_err(s)?.detach();
-        let commit = gix::objs::Commit {
-            tree,
-            parents: parent.into_iter().collect(),
-            author: committer.clone(),
-            committer: committer.clone(),
-            encoding: None,
-            message: message.into(),
-            extra_headers: Vec::new(),
-        };
-        let id = repo.write_object(&commit).map_err(s)?.detach();
+        let id = imported_commit(&repo, parent, &edits, &committer, message)?;
         repo.reference(name, id, PreviousValue::Any, "fast-import")
             .map_err(s)?;
     }
     Ok(())
+}
+
+/// One imported commit: `parent`'s tree (or the empty one) with `edits`
+/// upserted, written with `committer` as author and committer.
+fn imported_commit(
+    repo: &Repository,
+    parent: Option<ObjectId>,
+    edits: &[(String, ObjectId)],
+    committer: &gix::actor::Signature,
+    message: Vec<u8>,
+) -> R<ObjectId> {
+    let base = match parent {
+        Some(parent) => repo
+            .find_commit(parent)
+            .map_err(s)?
+            .tree_id()
+            .map_err(s)?
+            .detach(),
+        None => ObjectId::empty_tree(repo.object_hash()),
+    };
+    let mut editor = repo.edit_tree(base).map_err(s)?;
+    for (path, blob) in edits {
+        editor
+            .upsert(path.as_str(), gix::object::tree::EntryKind::Blob, *blob)
+            .map_err(s)?;
+    }
+    let tree = editor.write().map_err(s)?.detach();
+    let commit = gix::objs::Commit {
+        tree,
+        parents: parent.into_iter().collect(),
+        author: committer.clone(),
+        committer: committer.clone(),
+        encoding: None,
+        message: message.into(),
+        extra_headers: Vec::new(),
+    };
+    Ok(repo.write_object(&commit).map_err(s)?.detach())
 }
 
 /// `name <email> <seconds> <tz>` as a signature.

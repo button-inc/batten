@@ -444,12 +444,12 @@ fn main() {{
     let file = arg("unit=").expect("the row names its unit's file");
     let ledger = std::path::PathBuf::from(arg({ledger:?}).expect("the row names its ledger"));
     let hold = |var: &str| {{
-        if batten_ambient::host::var(var).as_deref() != Some(step.as_str()) {{
+        if std::env::var(var).ok().as_deref() != Some(step.as_str()) {{
             return;
         }}
-        let report = batten_ambient::host::var("CONFORMANCE_REPORT").map(std::ffi::OsString::from).expect("a hold's report path");
+        let report = std::env::var_os("CONFORMANCE_REPORT").expect("a hold's report path");
         std::fs::write(report, format!("{{}}\n", std::process::id())).expect("report the hold");
-        let go = batten_ambient::host::var("CONFORMANCE_GO").map(std::ffi::OsString::from).expect("a hold's FIFO");
+        let go = std::env::var_os("CONFORMANCE_GO").expect("a hold's FIFO");
         let mut line = String::new();
         std::io::BufReader::new(std::fs::File::open(go).expect("open the FIFO"))
             .read_line(&mut line)
@@ -471,7 +471,7 @@ fn main() {{
         );
     }} else if let Some(variable) = file.strip_prefix('$') {{
         assert!(
-            batten_ambient::host::var(variable).is_some(),
+            std::env::var_os(variable).is_some(),
             "the unit depends on {{variable}}, which its row never declared"
         );
         std::fs::read({first:?}).expect("the unit reads its file");
@@ -827,6 +827,11 @@ pub(crate) fn wired_in_process(
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt as _;
     batten::install_process_hooks();
+    // THE ENGINE IS THE WRAPPER, NEVER THIS TEST BINARY: an in-process lap's
+    // running image is the `it` harness, and the journal pinned that as every
+    // case's run-wrapper, so each case ran libtest over 8,742 names, matched
+    // none and passed without running (N1: started 30, ran 0).
+    batten::mutate::run_as(Path::new(common::batten_exe()));
     let mut hosted = batten_ambient::host::HostEnv::default()
         .set(
             batten::session::STATE_REPO_ENV,
@@ -843,10 +848,40 @@ pub(crate) fn wired_in_process(
     for (name, value) in batten::testing::state_pins(state) {
         hosted = hosted.set(name, value.display().to_string());
     }
+    // WHAT THE SPAWNED COMMAND SETS ON ITSELF, PUBLISHED TO EVERY CHILD TOO:
+    // the lap's verify and its steps are processes, and a value held only in
+    // this process's host scope never reaches them, so they ran against the
+    // ambient state and TLS store ("lap ran 0 step(s)").
     let mut published = vec![
         (MARK.to_owned(), case.to_owned()),
         (String::from("BATTEN_BIN"), common::batten_exe().to_owned()),
+        (
+            batten::session::STATE_REPO_ENV.to_owned(),
+            crate::receipt_publish::STATE_PATH.to_owned(),
+        ),
+        (String::from("SSL_CERT_FILE"), host.ca.display().to_string()),
+        (String::from("NO_PROXY"), String::from("127.0.0.1")),
+        (String::from("no_proxy"), String::from("127.0.0.1")),
+        (
+            String::from("LOCALAPPDATA"),
+            state.join("cache").display().to_string(),
+        ),
     ];
+    for (name, value) in batten::testing::state_pins(state) {
+        published.push((name.to_string(), value.display().to_string()));
+    }
+    if !envs.iter().any(|(name, _)| *name == "PATH") {
+        let bin = Path::new(common::batten_exe())
+            .parent()
+            .expect("the binary's directory")
+            .to_path_buf();
+        let inherited =
+            std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
+        let path =
+            std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+                .expect("join PATH");
+        published.push((String::from("PATH"), path.to_string_lossy().into_owned()));
+    }
     for (name, value) in envs {
         hosted = hosted.set(name, *value);
         published.push(((*name).to_owned(), (*value).to_owned()));
@@ -4647,11 +4682,14 @@ fn pin_moves(case: &Case) -> Outcome {
     )
     .expect("a pidfd on the held unit");
     let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
+    // THE PIN NAMES THE BUILD UNDER TEST (#1276): no variable makes a dev
+    // build answer its package's release, so a pin of that release would be
+    // followed to a fetch and the second lap would run nothing.
     let pinned = config.replacen(
         "version = 1\n",
         &format!(
-            "version = 1\nengine = {{ release = \"v{}\" }}\n",
-            env!("CARGO_PKG_VERSION")
+            "version = 1\nengine = {{ release = \"{}\" }}\n",
+            batten::engine::release()
         ),
         1,
     );
@@ -7190,7 +7228,7 @@ fn main() {{
     let own = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().and_then(|dir| dir.canonicalize().ok()));
-    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
     let rest: Vec<_> = std::env::split_paths(&inherited)
         .filter(|dir| dir.canonicalize().ok() != own)
         .collect();
@@ -9442,6 +9480,52 @@ fn same_head_again() -> Outcome {
 /// [`same_head_again`]'s body: a pooled container named `name`, `prepare`d
 /// (given its directory and the pool's ledger), a green wired lap, `change`,
 /// and a second lap measured, `compiles` and `pushed` included.
+/// Every `lap`-group row of `dir`'s config recorded as passed at the current
+/// tree, IN PROCESS (`step record`, one library call per row), then published:
+/// the receipts a green lap would leave, without running a unit.
+fn recorded_in_process(
+    dir: &Path,
+    tag: &str,
+    wiring: (&crate::common::state_host::Host, &Path),
+    envs: &[(&str, &str)],
+) {
+    let config: toml::Value = toml::from_str(
+        &std::fs::read_to_string(dir.join("batten.toml")).expect("the fixture's config"),
+    )
+    .expect("the fixture's config parses");
+    let ids: Vec<String> = config
+        .get("step")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("group").and_then(toml::Value::as_str) == Some("lap"))
+        .filter_map(|row| {
+            row.get("id")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert!(!ids.is_empty(), "the fixture declares lap rows");
+    for id in &ids {
+        // A RECORD PAIRS WITH ITS CHECK: `step check` leaves the pending key
+        // that `step record` then marks passed.
+        let checked = wired_in_process(dir, tag, wiring, &["step", "check", id], envs);
+        assert!(checked.status.success(), "check {id}: {}", stderr(&checked));
+        let recorded = wired_in_process(dir, tag, wiring, &["step", "record", id], envs);
+        assert!(
+            recorded.status.success(),
+            "record {id}: {}",
+            stderr(&recorded)
+        );
+    }
+    let published = wired_in_process(dir, tag, wiring, &["receipt", "publish"], envs);
+    assert!(
+        published.status.success(),
+        "publish: {}",
+        stderr(&published)
+    );
+}
+
 fn wired_again(
     name: &str,
     prepare: impl FnOnce(&Path, &Path),
@@ -9470,6 +9554,14 @@ fn wired_again(
     let envs = [("PATH", path.as_str())];
     let tag = format!("{name}-{}", std::process::id());
     let verify = ["land", "verify"];
+    // THE FIRST LAP IS SETUP, AND SETUP IS A LIBRARY CALL (the testing trophy,
+    // 1m): every `lap`-group row's receipt minted in process by `step record`
+    // and published, instead of a lap running all 79 units to leave the same
+    // receipts. Only the measured lap below runs as a lap.
+    recorded_in_process(&dir, &tag, (&pool.host, &state), &envs);
+    // ONE LAP OVER THOSE RECEIPTS, every step a hit, so no unit runs: it
+    // leaves the lap's own records the measured lap is compared against (A1:
+    // a second lap at H writes nothing).
     let first = lap_wired_env(&dir, &tag, (&pool.host, &state), &verify, &envs);
     assert!(first.status.success(), "{}", stderr(&first));
     change(&dir);

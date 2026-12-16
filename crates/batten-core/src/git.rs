@@ -3328,12 +3328,47 @@ pub fn first_parents(dir: &Path, from: &str, limit: usize) -> Result<Vec<String>
 /// Raises a [`UsageError`] (exit `1`) when the range does not resolve — "could
 /// not look", never a clean pass over commits nobody read.
 pub fn commits_in_range(dir: &Path, base: &str, head: &str) -> Result<Vec<String>> {
+    // ONE WALK PER (REPOSITORY, BASE, HEAD) PER PROCESS (S5, the N+1 gate): a
+    // lap asks this once per step with the same pair, and the walk was 57% of
+    // F1's 59 s over 79 steps. Keyed by the resolved commit ids, which are
+    // immutable, so a remembered range is never stale.
+    type Key = (std::path::PathBuf, gix::ObjectId, gix::ObjectId);
+    static RANGES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<Key, Vec<String>>>> =
+        std::sync::OnceLock::new();
     let repo = open(dir)?;
     let refused = || UsageError::raise("could not resolve the commit range".to_owned());
     let (base_id, head_id) = (
         repo.rev_parse_single(base).map_err(|_| refused())?,
         repo.rev_parse_single(head).map_err(|_| refused())?,
     );
+    let key: Key = (
+        repo.git_dir().to_path_buf(),
+        base_id.detach(),
+        head_id.detach(),
+    );
+    let ranges = RANGES.get_or_init(Default::default);
+    if let Some(known) = ranges
+        .lock()
+        .ok()
+        .and_then(|known| known.get(&key).cloned())
+    {
+        return Ok(known);
+    }
+    let walked = walk_range(&repo, base_id, head_id).map_err(|()| refused())?;
+    if let Ok(mut known) = ranges.lock() {
+        known.insert(key, walked.clone());
+    }
+    Ok(walked)
+}
+
+/// The non-merge commits of `base..head` in `repo`, newest first:
+/// [`commits_in_range`]'s walk, `Err` where it cannot be taken.
+fn walk_range(
+    repo: &gix::Repository,
+    base_id: gix::Id<'_>,
+    head_id: gix::Id<'_>,
+) -> std::result::Result<Vec<String>, ()> {
+    let refused = || ();
     let walk = repo
         .rev_walk([head_id.detach()])
         .with_hidden([base_id.detach()])
@@ -6184,11 +6219,11 @@ pub fn merge_base(dir: &Path, base_ref: &str) -> Result<Option<String>> {
     let Ok(head_id) = gix::ObjectId::from_hex(head_commit(dir)?.as_bytes()) else {
         return Ok(None);
     };
-    Ok(repo
-        .merge_base(base_id, head_id)
-        .ok()
-        .flatten()
-        .map(|found| found.detach().to_string()))
+    drop(repo);
+    // THROUGH [`merge_base_of`]'S CACHE, keyed by the two commit ids (S5, the
+    // N+1 gate): a lap asked this once per step with the same pair, and the
+    // uncached walk was 65% of F1 after the range walk was memoized.
+    merge_base_of(dir, &base_id.to_string(), &head_id.to_string())
 }
 
 /// Where two named revisions diverged, or `None` when either does not resolve
@@ -6204,18 +6239,47 @@ pub fn merge_base_of(dir: &Path, one: &str, other: &str) -> Result<Option<String
         return Ok(None);
     };
     let (one, other) = (one.detach(), other.detach());
+    // AND KEPT IN THIS PROCESS TOO (S5, the N+1 gate): an in-process lap asks
+    // per step, and with the disk cache unwritable or missed the walk was 70%
+    // of F1. Commit ids are immutable, so a remembered base is never stale.
+    let key: BaseKey = (repo.git_dir().to_path_buf(), one, other);
+    let bases = KEPT_BASES.get_or_init(Default::default);
+    if let Some(known) = bases.lock().ok().and_then(|known| known.get(&key).cloned()) {
+        return Ok(known);
+    }
+    let found = merge_base_kept(&repo, one, other);
+    if let Ok(mut known) = bases.lock() {
+        known.insert(key, found.clone());
+    }
+    Ok(found)
+}
+
+/// A merge base's identity in this process: the repository and its two ids.
+type BaseKey = (PathBuf, gix::ObjectId, gix::ObjectId);
+
+/// [`merge_base_of`]'s answers in this process, by [`BaseKey`].
+static KEPT_BASES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<BaseKey, Option<String>>>> =
+    std::sync::OnceLock::new();
+
+/// [`merge_base_of`]'s answer through the repository's kept bases: the disk
+/// cache, else the walk, written back.
+fn merge_base_kept(
+    repo: &gix::Repository,
+    one: gix::ObjectId,
+    other: gix::ObjectId,
+) -> Option<String> {
     // A MERGE BASE IS A FUNCTION OF ITS TWO COMMIT IDS (CLOUD-2904): history is
     // content-addressed, so the walk is kept under the ids it was asked about.
     // Measured, the walk was 199M of a held `step check`'s 297M instructions —
     // every pack object on the way inflated again, on every check.
-    let entry = merge_base_entry(&repo, one, other);
+    let entry = merge_base_entry(repo, one, other);
     if let Some((path, key)) = &entry
         && let Some(body) = batten_facts::cache::read(path, key)
         && let Ok(said) = std::str::from_utf8(&body)
     {
-        return Ok(gix::ObjectId::from_hex(said.as_bytes())
+        return gix::ObjectId::from_hex(said.as_bytes())
             .ok()
-            .map(|found| found.to_string()));
+            .map(|found| found.to_string());
     }
     let found = repo
         .merge_base(one, other)
@@ -6225,7 +6289,7 @@ pub fn merge_base_of(dir: &Path, one: &str, other: &str) -> Result<Option<String
     if let Some((path, key)) = &entry {
         batten_facts::cache::write(path, key, found.as_deref().unwrap_or("none").as_bytes());
     }
-    Ok(found)
+    found
 }
 
 /// The format of a kept merge base: a hex id, or `none` for no shared history.
