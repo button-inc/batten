@@ -1336,7 +1336,6 @@ fn stage_seconds(err: &str, step: &str, how: &str) -> Option<f64> {
     reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
 )]
 fn held_step(repo: &Repo) -> (Output, u64) {
-    use batten::capture::Streamed as _;
     // BESIDE the repository, never in it: a read of the tree that opened a
     // FIFO would block on it, and that is no subject of this case.
     let gate = repo.dir.with_extension("gate");
@@ -2388,7 +2387,6 @@ mod killed_run {
     }
 
     fn mkfifo(path: &Path) {
-        use batten::capture::Streamed as _;
         crate::common::fifo(path);
     }
 

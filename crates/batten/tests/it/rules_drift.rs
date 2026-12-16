@@ -89,7 +89,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{git_in, run, scratch, stdout, write};
+use common::{run, scratch, stdout, write};
 
 /// The rule's own id, which is also what `--rule` selects.
 const RULE: &str = "rule watch other";

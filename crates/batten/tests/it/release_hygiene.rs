@@ -24,7 +24,7 @@ use batten::facts::Look;
 use batten::policy;
 use batten::verdict::Subject;
 
-use common::{git_in, init_repo, scratch, stderr, write};
+use common::{init_repo, scratch, stderr, write};
 
 /// A tree row enabling the preset, as a consumer writes it.
 fn row() -> Rule {

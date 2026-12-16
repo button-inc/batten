@@ -94,7 +94,7 @@ use crate::common;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use common::{batten, git_in, run_with_stdin, scratch, stderr, stdout, write};
+use common::{batten, run_with_stdin, scratch, stderr, stdout, write};
 
 /// The pin the fixture row declares. Any value works — what matters is that the
 /// producer and the reader compose the key from the SAME one.

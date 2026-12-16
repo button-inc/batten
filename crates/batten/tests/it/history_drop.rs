@@ -24,7 +24,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, git_in, pin_origin_main, run, run_with_stdin, stderr, stdout};
+use common::{Fixture, pin_origin_main, run, run_with_stdin, stderr, stdout};
 
 /// The class the gate refuses under, and the rule id beside it. Both are the
 /// engine's own tokens rather than strings chosen here, so a rename that broke

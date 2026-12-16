@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use batten::digest::sha256_hex as digest;
-use common::{Fixture, StateHome, batten, git_in, scratch};
+use common::{Fixture, StateHome, batten, scratch};
 
 /// A repository, an isolated `HOME`/`XDG_DATA_HOME`, and a place to write stub
 /// artifacts — the shape `tests/provision.rs` already uses, for the same reason:

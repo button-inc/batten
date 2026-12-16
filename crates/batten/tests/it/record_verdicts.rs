@@ -38,7 +38,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{git_in, init_repo, scratch, stderr, stdout, write};
+use common::{init_repo, scratch, stderr, stdout, write};
 
 /// The repository the fixture forge answers for.
 const REPO: &str = "acme/widgets";

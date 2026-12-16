@@ -125,7 +125,7 @@ use batten::hook::HarnessExt as _;
 
 use std::path::{Path, PathBuf};
 
-use common::{at_root, git_in, scratch, stderr, stdout, write};
+use common::{at_root, scratch, stderr, stdout, write};
 
 /// The committed rows, in declaration order, as this suite expects to find them.
 ///

@@ -34,7 +34,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{StateHome as _, at_root, batten, git_in, scratch, write};
+use common::{StateHome as _, at_root, batten, scratch, write};
 
 /// Prose distinctive enough that finding it anywhere is unambiguous.
 const PROSE: &str = "REPETITION-PROSE-THAT-MUST-NOT-REACH-ANY-OUTPUT";

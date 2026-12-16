@@ -46,7 +46,7 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use common::{git_in, scratch, stderr, stdout, write};
+use common::{scratch, stderr, stdout, write};
 
 /// ONE ROW. No `[[rule]]` at all, so nothing in the engine can produce a verdict
 /// of its own and be mistaken for the handler's. This is the STUB shape: a

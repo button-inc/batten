@@ -14,7 +14,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{git_in, run, scratch, stdout, write};
+use common::{run, scratch, stdout, write};
 
 const RULE: &str = "tool install loose";
 

@@ -18,7 +18,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{at_root, batten, git_in, init_repo, run_with_stdin, scratch, stderr, stdout, write};
+use common::{at_root, batten, init_repo, run_with_stdin, scratch, stderr, stdout, write};
 
 /// The sha the row declares, and the one a record must be keyed to.
 const DECLARED_SHA: &str = "1111111111111111111111111111111111111111";

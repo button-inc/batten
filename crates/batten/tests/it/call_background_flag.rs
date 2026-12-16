@@ -19,7 +19,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{git_in, run_with_stdin, scratch, stderr, write};
+use common::{run_with_stdin, scratch, stderr, write};
 
 const CONFIG: &str = r#"version = 1
 

@@ -60,7 +60,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use common::{at_root, git_in, init_repo, scratch, write};
+use common::{at_root, init_repo, scratch, write};
 
 /// The repository a case names — deliberately not this one.
 const REPO: &str = "acme/widgets";

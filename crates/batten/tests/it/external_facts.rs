@@ -36,7 +36,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, git_in, scratch, scratch_outside_tree, stderr, stdout, write};
+use common::{batten, scratch, scratch_outside_tree, stderr, stdout, write};
 
 /// The environment variable the fixture rows resolve their root beneath.
 ///

@@ -33,7 +33,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, StateHome, batten, git_in, scratch, write};
+use common::{Fixture, StateHome, batten, scratch, write};
 
 /// A `forbid` rule at `deny` over the fixture's Rust files.
 ///

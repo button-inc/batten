@@ -1207,7 +1207,6 @@ impl Drop for Reaped {
 /// is.
 #[test]
 fn forge_poll_every_registers_and_ticks() {
-    use batten::capture::Streamed as _;
     let repo = registry_repo("forge-poll-every");
     std::fs::write(repo.join("empty.json"), "[]").unwrap();
     // BESIDE the repository, so nothing reading the tree opens it.

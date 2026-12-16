@@ -1311,10 +1311,6 @@ fn linked(name: &str) -> PathBuf {
 /// engine's own exit, and a hang is the runner's to report.
 ///
 /// The exit code and everything the engine wrote to stderr.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the step's command waits on a FIFO `mkfifo` makes, and the engine is read as it writes"
-)]
 fn step_released_at(case: &str, dir: &Path, event: &str) -> (Option<i32>, String) {
     use std::io::{BufRead as _, Write as _};
     // THE CASE'S OWN temp directory: `own_temp` names one after the fixture's

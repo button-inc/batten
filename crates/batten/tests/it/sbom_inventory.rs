@@ -61,7 +61,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{batten, git_in, run_with_stdin, scratch, stderr, stdout, write};
+use common::{batten, run_with_stdin, scratch, stderr, stdout, write};
 
 /// The `syft` pin the row declares, and the one a record must be keyed to.
 const DECLARED_VERSION: &str = "1.51.1";

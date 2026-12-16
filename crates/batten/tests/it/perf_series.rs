@@ -50,8 +50,7 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{batten, git_in, scratch, stderr, stdout, write};
-use batten::capture::Streamed as _;
+use crate::common::{batten, scratch, stderr, stdout, write};
 
 use std::path::{Path, PathBuf};
 use std::process::Output;

@@ -28,7 +28,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{StateHome as _, batten, git_in, scratch, stderr, stdout, write};
+use common::{StateHome as _, batten, scratch, stderr, stdout, write};
 
 /// The key a row declares, and the token that selects a capture.
 const DECLARED_KEY: &str = "PROBE-1";

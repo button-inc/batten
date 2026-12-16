@@ -25,7 +25,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{StateHome as _, batten, git_in, scratch, write};
+use common::{StateHome as _, batten, scratch, write};
 
 /// A manifest whose one task wraps a tool a call might reach for directly.
 const MANIFEST: &str = r#"[tasks]

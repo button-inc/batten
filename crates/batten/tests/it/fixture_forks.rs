@@ -39,11 +39,11 @@ use batten::rules;
 const FORK_ADDED: &str = "test add duplicate";
 
 /// A line that forks `git init`, in the short spelling.
-const FORKING: &str = r#"    crate::common::init_main(&dir);"#;
+const FORKING: &str = r#"    git_in(&dir, &["init", "-q"]);"#;
 
 /// And in the long one. Two spellings of one concept, which is why the pattern
 /// is a registry row rather than a literal in the module.
-const FORKING_LONG: &str = r#"    crate::common::init_main(&dir);"#;
+const FORKING_LONG: &str = r#"    git_in(&dir, &["init", "--quiet"]);"#;
 
 /// A fixture repository whose base is one commit back, so the engine's own
 /// `base-delta` resolution is what produces the fact under test.
