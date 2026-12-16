@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { release = "v0.0.226-dev.pr1276.20261215073808+ad918d743b19" }
+engine = { source = "25d042e78c2ca328e36f2b9a2ab83ad5d6c77818df12bf49941cc388507bb257" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -10673,12 +10673,11 @@ max_free_mb = 16384
 # was never run, and leaving them commented made the checkout's collector free
 # nothing). A pin that cannot read them is repinned to one that can; the rows
 # stay live.
-# ENGINE FIRST, THEN PIN, THEN CONFIG: live again in the commit that repins.
-# [[prune.class]]
-# reader = "cargo-graph"
-#
-# [[prune.class]]
-# reader = "cargo-mutants-copy"
+[[prune.class]]
+reader = "cargo-graph"
+
+[[prune.class]]
+reader = "cargo-mutants-copy"
 
 # THE 2026-09-12 WARM RESCALE (CLOUD-1622's bundle). The rule-1 seam bundle added
 # `assertion_gates.rs` and took the live count to 255, eleven past a basis of 244
@@ -20867,7 +20866,9 @@ depends_on = ["tree-clean"]
 # body holds, so the union never built. The replay judges behaviour, not lint.
 run = [
   "env",
-  "RUSTFLAGS=--cap-lints=warn",
+  # MEMBERS ONLY, THROUGH THE rustc WRAPPER (CLOUD-2907): `RUSTFLAGS` forked
+  # every dependency unit in the shared build root.
+  "BATTEN_CAP_LINTS=warn",
   "batten",
   "test",
   "replay",
