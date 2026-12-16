@@ -136,7 +136,7 @@ fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
 /// `args` in `repo` with the shims first on `PATH` and `home` as the state
 /// home, output discarded.
 fn shimmed(repo: &Path, shims: &Path, home: &Path, args: &[&str]) -> common::Batten {
-    let path = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+    let path = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let mut dirs = vec![shims.to_path_buf()];
     dirs.extend(std::env::split_paths(&path));
     let mut command = common::batten();

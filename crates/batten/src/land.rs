@@ -2220,8 +2220,8 @@ pub fn in_this_lap() -> bool {
     *HERE.get_or_init(|| {
         let here = crate::git::store_git_dir(Path::new(".")).ok();
         in_lap_for(
-            batten_facts::host::var(LAP_PID).is_some(),
-            batten_facts::host::var(LAP_STORE)
+            batten_ambient::host::var(LAP_PID).is_some(),
+            batten_ambient::host::var(LAP_STORE)
                 .map(std::ffi::OsString::from)
                 .as_deref()
                 .map(Path::new),
@@ -3256,7 +3256,7 @@ pub fn verify_raced(
     // decision reads the host's `MISE_TASK_PGID_MANAGED`, and a thread sees no
     // scope it was not handed, so an in-process caller stating its environment
     // had the gate decide on its harness's instead.
-    let host = batten_facts::host::current();
+    let host = batten_ambient::host::current();
     // THE GATE IS THE RUNTIME POOL'S ONE BLOCKING JOB AND EACH ARM A TASK
     // (CLOUD-3135): the arms race it on this thread's runtime, woken by the
     // bell, never a scope of threads polling a flag.
@@ -3363,7 +3363,7 @@ fn gate_on_pool(
     (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
     (lap, host, gate_forge): (
         Option<crate::lap_env::LapEnv>,
-        Option<batten_facts::host::HostEnv>,
+        Option<batten_ambient::host::HostEnv>,
         Option<std::path::PathBuf>,
     ),
     (stop, bell, to_race): (
@@ -3388,7 +3388,7 @@ fn gate_on_pool(
             };
             let run = || verify_in_scope(lap, (&root, &branch), gate, &boundary, ceiling.as_ref());
             let answer = match host {
-                Some(env) => batten_facts::host::with_env(env, run),
+                Some(env) => batten_ambient::host::with_env(env, run),
                 None => run(),
             };
             // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that

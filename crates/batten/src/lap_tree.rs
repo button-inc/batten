@@ -403,7 +403,7 @@ pub fn lap_scratch(owner: &Path) -> PathBuf {
 /// container and the disk holds one copy of it.
 #[must_use]
 pub fn build_root(repo: &Path) -> PathBuf {
-    batten_facts::host::var("CARGO_TARGET_DIR")
+    batten_ambient::host::var("CARGO_TARGET_DIR")
         .map(std::ffi::OsString::from)
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
@@ -445,7 +445,7 @@ pub const MISE_TRUSTED: &str = "MISE_TRUSTED_CONFIG_PATHS";
 /// carries; whatever the variable already held is kept.
 fn trusted_paths(root: &Path) -> String {
     let tree = root.display().to_string();
-    match batten_facts::host::var(MISE_TRUSTED) {
+    match batten_ambient::host::var(MISE_TRUSTED) {
         Some(held) if !held.is_empty() => format!("{held}:{tree}"),
         _ => tree,
     }

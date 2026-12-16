@@ -599,7 +599,7 @@ fn load_slot(repo_root: &str, check: &str, head: &str, base: &str) -> Option<Sta
 /// the tracking ref. A published base that will not resolve is not a base, so
 /// the tracking ref answers.
 fn judged_base(facts: &RepoFacts) -> String {
-    batten_facts::host::var(crate::speculation::PUBLISHED_AS)
+    batten_ambient::host::var(crate::speculation::PUBLISHED_AS)
         .filter(|base| !base.trim().is_empty())
         .and_then(|base| git::resolve_ref(Path::new("."), base.trim()).ok().flatten())
         .unwrap_or_else(|| facts.main.clone())

@@ -188,7 +188,7 @@ const TASK_PREFIX: &str = "task-";
 /// quiet pass. Read from the environment for `suite_bound`'s reason: the runner's
 /// own knobs arrive there, and this is one.
 fn task_manifest() -> Option<String> {
-    batten_facts::host::var("MUTANT_TASKS")
+    batten_ambient::host::var("MUTANT_TASKS")
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .or_else(|| declared_mutate()?.tasks.clone())
@@ -239,7 +239,7 @@ pub const WHOLE_TREE: &str = "MUTANT_WHOLE_TREE";
 /// its suite at all. A whole-tree run lists `--workspace` and carries no base.
 #[must_use]
 pub fn whole_tree() -> bool {
-    batten_facts::host::var(WHOLE_TREE).is_some_and(|value| !value.trim().is_empty())
+    batten_ambient::host::var(WHOLE_TREE).is_some_and(|value| !value.trim().is_empty())
 }
 
 /// The lines of one inline task's table, header included, or `None` where the
@@ -345,7 +345,7 @@ const UNDECLARED: &str = "undeclared";
 /// preset arm: the crate names no directory of a consumer's (rule 1,
 /// CLOUD-2711).
 fn presets_dir() -> Option<String> {
-    batten_facts::host::var("MUTANT_PRESETS")
+    batten_ambient::host::var("MUTANT_PRESETS")
         .or_else(|| declared_mutate()?.presets.clone())
         .map(|value| value.trim().trim_end_matches('/').to_owned())
         .filter(|value| !value.is_empty())
@@ -1133,7 +1133,7 @@ pub fn enforced_set(
     table: Option<&crate::config_model::Mutate>,
 ) -> Result<Vec<String>> {
     let mut names = committed(root, table)?;
-    let raw = batten_facts::host::var("MUTANT_GATES").unwrap_or_default();
+    let raw = batten_ambient::host::var("MUTANT_GATES").unwrap_or_default();
     for name in raw
         .split(',')
         .map(str::trim)
@@ -1605,7 +1605,7 @@ impl Registry {
     ///
     /// [`Registry::parse`]'s.
     pub fn from_env() -> Result<Self> {
-        Self::parse(&batten_facts::host::var(RUNNERS).unwrap_or_default())
+        Self::parse(&batten_ambient::host::var(RUNNERS).unwrap_or_default())
     }
 
     /// The runner that owns `path`.
@@ -1758,7 +1758,7 @@ fn resolves(root: &Path, program: &str) -> bool {
     if program.contains('/') {
         return root.join(program).is_file();
     }
-    batten_facts::host::var("PATH")
+    batten_ambient::host::var("PATH")
         .map(std::ffi::OsString::from)
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
@@ -1897,7 +1897,7 @@ const fn shard_bounded(k: usize, n: usize) -> Option<(usize, usize)> {
 /// How long one registered run over one source may take: a build per mutant.
 fn runner_bound() -> std::time::Duration {
     std::time::Duration::from_secs(
-        batten_facts::host::var("BATTEN_MUTATE_RUNNER_TIMEOUT")
+        batten_ambient::host::var("BATTEN_MUTATE_RUNNER_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(21_600),
@@ -2778,7 +2778,7 @@ fn suite_bound(suite: &Suite) -> std::time::Duration {
         | Suite::Policy { .. } => 120,
     };
     std::time::Duration::from_secs(
-        batten_facts::host::var("BATTEN_MUTATE_SUITE_TIMEOUT")
+        batten_ambient::host::var("BATTEN_MUTATE_SUITE_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(declared),
@@ -2796,7 +2796,7 @@ fn suite_bound(suite: &Suite) -> std::time::Duration {
 /// once, here, under a bound sized for a build rather than for one case.
 fn build_bound() -> std::time::Duration {
     std::time::Duration::from_secs(
-        batten_facts::host::var("BATTEN_MUTATE_BUILD_TIMEOUT")
+        batten_ambient::host::var("BATTEN_MUTATE_BUILD_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(1800),
@@ -2925,7 +2925,7 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
     let _ = verb;
     #[cfg(target_os = "linux")]
     {
-        let Some(owner) = batten_facts::host::var(SUITE_OWNER)
+        let Some(owner) = batten_ambient::host::var(SUITE_OWNER)
             .and_then(|pid| pid.parse::<i32>().ok())
             .and_then(rustix::process::Pid::from_raw)
         else {
@@ -3282,7 +3282,7 @@ fn overlay_var(name: &str) -> Option<String> {
             .find(|(key, _)| *key == name)
             .map(|(_, value)| (*value).to_owned());
     }
-    batten_facts::host::var(name)
+    batten_ambient::host::var(name)
 }
 
 /// The `--features` every cargo invocation of a sweep carries, so the build it
@@ -3303,12 +3303,12 @@ fn nextest_env(root: &Path, staged: &Path) -> Vec<(String, String)> {
     let mut env = suite_env(root);
     env.push(trusted_staged(
         staged,
-        batten_facts::host::var("MISE_TRUSTED_CONFIG_PATHS"),
+        batten_ambient::host::var("MISE_TRUSTED_CONFIG_PATHS"),
     ));
     if let Some(overlay) = Overlay::declared(root) {
         env.push((overlay.env, overlay.dir.to_string_lossy().into_owned()));
     }
-    if let Some(profile) = declared_profile(staged, batten_facts::host::var("NEXTEST_PROFILE"))
+    if let Some(profile) = declared_profile(staged, batten_ambient::host::var("NEXTEST_PROFILE"))
         && let Some((_, value)) = env.iter_mut().find(|(key, _)| key == "NEXTEST_PROFILE")
     {
         *value = profile;
@@ -5297,7 +5297,7 @@ impl ChangeInputs {
             material.extend_from_slice(part);
         };
         for name in PASS_ENV {
-            put(batten_facts::host::var(name)
+            put(batten_ambient::host::var(name)
                 .unwrap_or_default()
                 .trim()
                 .as_bytes());
@@ -5377,7 +5377,7 @@ impl CargoPass {
             return None;
         }
         let key = cargo_pass_key(root, diff, crate::step::scheme(), &|name| {
-            batten_facts::host::var(name)
+            batten_ambient::host::var(name)
         })?;
         Some(Self {
             root: root.to_path_buf(),
@@ -5399,7 +5399,7 @@ impl CargoPass {
             &self.root,
             self.diff.as_deref(),
             crate::step::scheme(),
-            &|name| batten_facts::host::var(name),
+            &|name| batten_ambient::host::var(name),
         );
         if now.as_deref() == Some(self.key.as_str()) {
             record_caught(&record_dir(&self.root).join(CARGO_PASSED_RECORD), &self.key);

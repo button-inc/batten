@@ -126,7 +126,8 @@ pub fn chosen(
 /// Whether this process runs under CI, where the baseline always runs.
 #[must_use]
 pub fn under_ci() -> bool {
-    batten_facts::host::var("CI").is_some_and(|value| !value.trim().is_empty() && value != "false")
+    batten_ambient::host::var("CI")
+        .is_some_and(|value| !value.trim().is_empty() && value != "false")
 }
 
 #[cfg(test)]

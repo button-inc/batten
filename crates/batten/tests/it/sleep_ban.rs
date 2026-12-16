@@ -734,7 +734,7 @@ fn toy(name: &str, body: &str) -> PathBuf {
 )]
 fn toy_clippy(dir: &Path) -> (bool, String) {
     let cargo =
-        batten_facts::host::var("CARGO").expect("cargo names itself to the test harness it runs");
+        batten_ambient::host::var("CARGO").expect("cargo names itself to the test harness it runs");
     let out = std::process::Command::new(cargo)
         .args(["clippy", "--quiet"])
         .current_dir(dir)

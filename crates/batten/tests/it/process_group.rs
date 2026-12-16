@@ -79,8 +79,6 @@ fn script_named(dir: &Path, name: &str, body: &str) -> PathBuf {
 /// answer to it, and this suite already runs on macOS.
 fn alive(pid: i32) -> bool {
     crate::common::kill(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
         .status()
         .expect("run kill -0")
         .success()

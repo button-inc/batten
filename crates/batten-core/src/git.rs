@@ -1142,7 +1142,7 @@ fn open(dir: &Path) -> Result<gix::Repository> {
 /// the state root: the pin record of a checkout the sweep never read (#1276). A
 /// repository inside the root (a lap's worktree) is still found below it.
 fn ceiling_dirs() -> Vec<PathBuf> {
-    let mut ceilings: Vec<PathBuf> = batten_facts::host::var("GIT_CEILING_DIRECTORIES")
+    let mut ceilings: Vec<PathBuf> = batten_ambient::host::var("GIT_CEILING_DIRECTORIES")
         .map(std::ffi::OsString::from)
         .map_or_default(|raw| std::env::split_paths(&raw).collect());
     if let Ok(root) = crate::state::state_root() {
@@ -2002,7 +2002,7 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
     // the process, which an in-process caller cannot set, so the user files are
     // declined and the scope's own read in their place — what a spawn with that
     // `HOME` reads. Unscoped, gix reads the environment as it always has.
-    let Some(home) = batten_facts::host::scoped("HOME") else {
+    let Some(home) = batten_ambient::host::scoped("HOME") else {
         return counted(gix::open(isolated.git_dir())).map_err(|_| refused());
     };
     let mut permissions = gix::open::Permissions::default();
@@ -2012,7 +2012,7 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
         gix::open::Options::default().permissions(permissions),
     ))
     .map_err(|_| refused())?;
-    let user: Vec<std::path::PathBuf> = match batten_facts::host::var("GIT_CONFIG_GLOBAL") {
+    let user: Vec<std::path::PathBuf> = match batten_ambient::host::var("GIT_CONFIG_GLOBAL") {
         Some(global) => vec![global.into()],
         None => home.map_or_else(Vec::new, |home| {
             let home = std::path::PathBuf::from(home);
@@ -2327,7 +2327,7 @@ pub fn unstaged(dir: &Path) -> Result<usize> {
 ///
 /// An index file that will not read.
 pub fn current_index(repo: &gix::Repository) -> anyhow::Result<gix::index::File> {
-    if let Some(named) = batten_facts::host::var("GIT_INDEX_FILE")
+    if let Some(named) = batten_ambient::host::var("GIT_INDEX_FILE")
         .map(std::ffi::OsString::from)
         .filter(|value| !value.is_empty())
     {
@@ -10752,7 +10752,7 @@ mod tests {
         // so a runner that exports them (perf.yml does) is expected to win.
         let spelled = |name: &str, email: &str, role: &str| {
             let var = |field: &str, default: &str| {
-                batten_facts::host::var(&format!("GIT_{role}_{field}"))
+                batten_ambient::host::var(&format!("GIT_{role}_{field}"))
                     .unwrap_or_else(|| default.to_owned())
             };
             format!("{} <{}>", var("NAME", name), var("EMAIL", email))

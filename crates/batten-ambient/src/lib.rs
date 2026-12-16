@@ -10,5 +10,7 @@
 //! - [`process`]: a child is one of the [`process::Program`]s, never a
 //!   program named at the call. A spawn of `cat`, `sh` or `git` cannot be
 //!   written, because no variant names one.
+//! - [`host`]: the environment, read through the scope a test can set.
 
+pub mod host;
 pub mod process;

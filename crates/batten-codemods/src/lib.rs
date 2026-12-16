@@ -285,7 +285,7 @@ fn json_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
 fn host_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
     let mut text = source.to_owned();
     for from in ["batten_base::host", "batten_facts::host", "crate::host"] {
-        text = codemod::rewrite_paths(&text, Edition::E2024, from, "batten_ambient::host")?;
+        text = codemod::rewrite_token_paths(&text, Edition::E2024, from, "batten_ambient::host")?;
     }
     Ok(text)
 }

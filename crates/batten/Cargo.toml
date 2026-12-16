@@ -97,6 +97,7 @@ live-remote = ["batten-core/live-remote"]
 preset-overlay = []
 
 [dependencies]
+batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 anyhow.workspace = true
 # The HTTP client (CLOUD-745). Declared on the CRATE and not only on the
 # workspace, because `macos-link-check` walks ACTIVATED edges from the workspace

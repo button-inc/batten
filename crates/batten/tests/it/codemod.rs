@@ -621,3 +621,35 @@ fn a_waiver_outliving_its_site_is_dropped_and_a_live_one_kept() {
     assert!(out.starts_with("fn gone()"), "{out}");
     assert!(out.contains("reason = \"spawns\")]\nfn kept()"), "{out}");
 }
+
+/// A path is respelled where the parser built it and inside a macro's
+/// unparsed arguments; a longer path, a string and a comment are kept.
+/// Fails by: a path-node rewrite (the macro argument stays), or a text
+/// replace (the string and the longer name change).
+#[test]
+fn a_token_path_is_respelled_in_macro_arguments_and_nowhere_else() {
+    let source = concat!(
+        "fn f() {\n",
+        "    let _ = a::host::var(\"X\");\n",
+        "    assert!(a::host::var(\"Y\").is_none());\n",
+        "    let _ = b::a::host::var(\"Z\");\n",
+        "    let _ = a::hostname();\n",
+        "    let _ = \"a::host::var\"; // a::host::var\n",
+        "}\n",
+    );
+    let out = batten::codemod::rewrite_token_paths(
+        source,
+        batten::codemod::Edition::E2024,
+        "a::host",
+        "z::host",
+    )
+    .expect("parses");
+    assert!(out.contains("let _ = z::host::var(\"X\");"), "{out}");
+    assert!(
+        out.contains("assert!(z::host::var(\"Y\").is_none());"),
+        "{out}"
+    );
+    assert!(out.contains("b::a::host::var(\"Z\")"), "{out}");
+    assert!(out.contains("a::hostname()"), "{out}");
+    assert!(out.contains("\"a::host::var\"; // a::host::var"), "{out}");
+}

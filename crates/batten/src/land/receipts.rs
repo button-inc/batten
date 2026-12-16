@@ -1390,7 +1390,7 @@ pub const SLOT_ENV: &str = "BATTEN_STORE_SLOT";
 /// and one process takes the same slot on every run.
 #[must_use]
 pub fn first_slot() -> u8 {
-    batten_facts::host::var(SLOT_ENV)
+    batten_ambient::host::var(SLOT_ENV)
         .and_then(|value| value.parse::<u8>().ok())
         // BY WHAT THE PROCESS IS, NOT WHICH PID IT GOT (CLOUD-3078): two steps
         // whose pids shared their low bits took one slot, and which steps did
@@ -1759,7 +1759,7 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     if !arms_here(lapping, EXPORTS.load(std::sync::atomic::Ordering::SeqCst)) {
         return;
     }
-    let value = batten_facts::host::var(crate::session::STATE_REPO_ENV);
+    let value = batten_ambient::host::var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
         .into_iter()
@@ -2014,7 +2014,7 @@ pub fn pushed_line() -> Option<String> {
 /// the rows imported, the listing counted in `record_listings`.
 #[must_use]
 pub fn pull_at_start(root: &Path) -> Option<usize> {
-    let value = batten_facts::host::var(crate::session::STATE_REPO_ENV);
+    let value = batten_ambient::host::var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
         .into_iter()

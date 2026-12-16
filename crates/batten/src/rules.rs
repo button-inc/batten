@@ -4749,7 +4749,7 @@ fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
             // path against the process's working directory, which is a different
             // file on every invocation and exactly the ambient read this fact
             // exists to refuse.
-            let Some(dir) = batten_facts::host::var(&row.root)
+            let Some(dir) = batten_ambient::host::var(&row.root)
                 .map(std::ffi::OsString::from)
                 .filter(|value| !value.is_empty())
             else {
@@ -8535,7 +8535,7 @@ pub(crate) fn shebang_interpreter(path: &Path) -> Option<Vec<String>> {
 pub(crate) fn on_path_verbatim(program: &str) -> Option<std::path::PathBuf> {
     lookup_verbatim(
         program,
-        &batten_facts::host::var("PATH").map(std::ffi::OsString::from)?,
+        &batten_ambient::host::var("PATH").map(std::ffi::OsString::from)?,
     )
 }
 
@@ -8572,7 +8572,7 @@ fn lookup_verbatim(program: &str, path: &std::ffi::OsStr) -> Option<std::path::P
         program,
         path,
         &executable_extensions(
-            batten_facts::host::var("PATHEXT")
+            batten_ambient::host::var("PATHEXT")
                 .map(std::ffi::OsString::from)
                 .as_deref(),
         ),
@@ -8817,9 +8817,9 @@ fn spawn_resolving_pinned<T>(
         (crate::facts::Look::CouldNotLook, Some(root)) => (toolchain.repaired)(root),
         _ => read,
     };
-    let path = batten_facts::host::var("PATH").map(std::ffi::OsString::from);
+    let path = batten_ambient::host::var("PATH").map(std::ffi::OsString::from);
     let extensions = executable_extensions(
-        batten_facts::host::var("PATHEXT")
+        batten_ambient::host::var("PATHEXT")
             .map(std::ffi::OsString::from)
             .as_deref(),
     );
@@ -11888,7 +11888,7 @@ mod tests {
         // SAFETY-EQUIVALENT REASONING: this is a single-threaded assertion about
         // a name no other test uses, and it is removed rather than set.
         assert!(
-            batten_facts::host::var(root).is_none(),
+            batten_ambient::host::var(root).is_none(),
             "the fixture variable must be unset for this case to mean anything"
         );
 

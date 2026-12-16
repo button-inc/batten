@@ -107,7 +107,7 @@ const TIMEOUT_OVERRIDE: &str = "BATTEN_FETCH_TIMEOUT_MS";
 /// usage error about a timeout knob would turn a typo somewhere in an
 /// operator's shell into a failed provision.
 fn bounds() -> (Duration, Duration) {
-    bounds_from(batten_facts::host::var(TIMEOUT_OVERRIDE).as_deref())
+    bounds_from(batten_ambient::host::var(TIMEOUT_OVERRIDE).as_deref())
 }
 
 /// The decision [`bounds`] makes, over a value rather than over the process
@@ -204,7 +204,7 @@ fn tls_config() -> Result<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    if let Some(path) = batten_facts::host::var(CA_BUNDLE).filter(|at| !at.trim().is_empty()) {
+    if let Some(path) = batten_ambient::host::var(CA_BUNDLE).filter(|at| !at.trim().is_empty()) {
         use rustls_pki_types::pem::PemObject as _;
 
         for certificate in
@@ -582,13 +582,13 @@ const MAX_REDIRECTS: u8 = 10;
 fn proxy_for(host: &str) -> Option<hyper::Uri> {
     let no_proxy = ["no_proxy", "NO_PROXY"]
         .into_iter()
-        .find_map(batten_facts::host::var);
+        .find_map(batten_ambient::host::var);
     if bypassed(host, no_proxy.as_deref()) {
         return None;
     }
     ["https_proxy", "HTTPS_PROXY"]
         .into_iter()
-        .find_map(batten_facts::host::var)
+        .find_map(batten_ambient::host::var)
         .filter(|raw| !raw.trim().is_empty())
         .and_then(|raw| raw.trim().parse().ok())
 }

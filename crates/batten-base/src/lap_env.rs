@@ -118,7 +118,7 @@ pub fn var(name: &str) -> Option<String> {
     });
     match scoped {
         Some(held) => held,
-        None => batten_facts::host::var(name),
+        None => batten_ambient::host::var(name),
     }
 }
 
@@ -193,7 +193,7 @@ mod tests {
     /// its body (CLOUD-3126).
     #[test]
     fn a_scoped_lap_env_replaces_every_setting_and_ends_with_its_body() {
-        let path = batten_facts::host::var("PATH");
+        let path = batten_ambient::host::var("PATH");
         let env = LapEnv {
             verify: Some(String::from("true")),
             ..LapEnv::default()
@@ -209,7 +209,7 @@ mod tests {
         });
         assert_eq!(
             var(VERIFY),
-            batten_facts::host::var(VERIFY),
+            batten_ambient::host::var(VERIFY),
             "the scope ended"
         );
     }

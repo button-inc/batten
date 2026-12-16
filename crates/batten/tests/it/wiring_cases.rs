@@ -557,8 +557,8 @@ mod reclaim {
     #[test]
     fn the_fixture_home_is_never_the_real_one() {
         let bench = bench("reclaim-isolation");
-        let real = batten_facts::host::var("HOME")
-            .or_else(|| batten_facts::host::var("USERPROFILE"))
+        let real = batten_ambient::host::var("HOME")
+            .or_else(|| batten_ambient::host::var("USERPROFILE"))
             .unwrap_or_default();
         assert!(!real.is_empty());
         assert_ne!(bench.home.display().to_string(), real);

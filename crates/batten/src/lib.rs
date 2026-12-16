@@ -18,7 +18,7 @@ use crate::hook::HarnessExt as _;
 use crate::prune::PruneExt as _;
 use crate::rules::RuleExt as _;
 use crate::rules::RuleKindExt as _;
-use batten_facts::host;
+use batten_ambient::host;
 // `token_enum!` lives in `batten-facts` with `error::Native`, the first enum
 // declared through it (CLOUD-2789); `crate::config_model::NativeGate` and `lint` declare
 // through it here. Moving the crate's other hand-kept tokened enums onto it is
@@ -43333,7 +43333,7 @@ mod mcp_log_root_tests {
     /// working directory's own files as the host's connection logs.
     #[test]
     fn the_log_root_is_the_project_keyed_tree_under_home() {
-        let home = batten_facts::host::var("HOME")
+        let home = batten_ambient::host::var("HOME")
             .map(std::ffi::OsString::from)
             .expect("the suite runs with a HOME");
         let project = std::env::current_dir().expect("a working directory");

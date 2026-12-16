@@ -17,6 +17,7 @@ authors.workspace = true
 # `batten` re-exports each module under its old name.
 
 [dependencies]
+batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 anyhow.workspace = true
 batten-base = { path = "../batten-base", version = "=0.0.225" }
 batten-facts = { path = "../batten-facts", version = "=0.0.225" }

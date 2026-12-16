@@ -556,7 +556,7 @@ pub fn credential(forge: Option<&Forge>) -> Option<String> {
     // REST read then goes out unauthenticated, and every caller reads the
     // resulting 403/404 as could-not-look, so a landing reports "no in-flight
     // runs" at exit 0 while knowing nothing at all.
-    pick(forge?, batten_facts::host::var)
+    pick(forge?, batten_ambient::host::var)
 }
 
 /// [`credential`]'s choice, with the environment handed in.
@@ -840,8 +840,8 @@ pub fn download(path: &str) -> Option<(u16, Vec<u8>)> {
     } else {
         format!("{API}/{path}")
     };
-    if let Some(dir) =
-        scoped_fixture().or_else(|| batten_facts::host::var(FIXTURE).map(std::path::PathBuf::from))
+    if let Some(dir) = scoped_fixture()
+        .or_else(|| batten_ambient::host::var(FIXTURE).map(std::path::PathBuf::from))
     {
         let answer = from_fixture(
             &dir,
@@ -1173,8 +1173,8 @@ fn wire(etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Wire {
 fn exchange(path: &str, etag: Option<&str>, body: Option<&[u8]>, chosen: Method) -> Option<Answer> {
     let now = crate::clock::now_unix();
     let url = format!("{API}/{path}");
-    if let Some(dir) =
-        scoped_fixture().or_else(|| batten_facts::host::var(FIXTURE).map(std::path::PathBuf::from))
+    if let Some(dir) = scoped_fixture()
+        .or_else(|| batten_ambient::host::var(FIXTURE).map(std::path::PathBuf::from))
     {
         return from_fixture(
             &dir,
@@ -1240,7 +1240,7 @@ fn answer_of(response: &fetch::Response, now: u64) -> Answer {
 #[must_use]
 pub fn get_many(paths: &[String]) -> Vec<Option<Answer>> {
     let now = crate::clock::now_unix();
-    if scoped_fixture().is_some() || batten_facts::host::var(FIXTURE).is_some() {
+    if scoped_fixture().is_some() || batten_ambient::host::var(FIXTURE).is_some() {
         return paths.iter().map(|path| get(path, None)).collect();
     }
     let urls: Vec<String> = paths.iter().map(|path| format!("{API}/{path}")).collect();

@@ -171,6 +171,7 @@ name = "batten"
 version = "0.0.225"
 dependencies = [
  "anyhow",
+ "batten-ambient",
  "batten-base",
  "batten-core",
  "batten-facts",
@@ -253,6 +254,7 @@ name = "batten-base"
 version = "0.0.225"
 dependencies = [
  "anyhow",
+ "batten-ambient",
  "batten-facts",
  "batten-fsio",
  "compio",
@@ -283,6 +285,7 @@ name = "batten-codemods"
 version = "0.0.225"
 dependencies = [
  "batten",
+ "batten-ambient",
  "rustfix",
  "serde_json",
 ]
@@ -292,6 +295,7 @@ name = "batten-core"
 version = "0.0.225"
 dependencies = [
  "anyhow",
+ "batten-ambient",
  "batten-base",
  "batten-facts",
  "batten-fsio",
@@ -323,6 +327,7 @@ name = "batten-facts"
 version = "0.0.225"
 dependencies = [
  "anyhow",
+ "batten-ambient",
  "batten-fsio",
  "blake3",
  "compio",
@@ -348,6 +353,7 @@ dependencies = [
 name = "batten-fsio"
 version = "0.0.225"
 dependencies = [
+ "batten-ambient",
  "compio",
 ]
 

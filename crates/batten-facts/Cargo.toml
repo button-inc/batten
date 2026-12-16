@@ -18,6 +18,7 @@ authors.workspace = true
 # module under its old name, so `crate::facts::…` resolves unchanged there.
 
 [dependencies]
+batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 anyhow.workspace = true
 hmac.workspace = true
 json5.workspace = true

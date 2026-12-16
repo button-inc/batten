@@ -682,7 +682,7 @@ pub fn nonverdict(spec: &Nonverdict, slug: &str, git_dir: &Path, fetch: Transpor
 fn flag_or_env(flag: Option<&str>, variable: &str) -> Option<String> {
     flag.map(str::to_owned)
         .filter(|value| !value.trim().is_empty())
-        .or_else(|| batten_facts::host::var(variable).filter(|value| !value.trim().is_empty()))
+        .or_else(|| batten_ambient::host::var(variable).filter(|value| !value.trim().is_empty()))
 }
 
 /// A repeatable flag's values, else a comma-separated environment variable's.
@@ -702,7 +702,7 @@ fn listed(flags: &[String], variable: &str, trim: bool) -> Vec<String> {
     if !given.is_empty() {
         return given;
     }
-    batten_facts::host::var(variable)
+    batten_ambient::host::var(variable)
         .unwrap_or_default()
         .split(',')
         .map(|entry| if trim { entry.trim() } else { entry })

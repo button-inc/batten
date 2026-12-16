@@ -436,7 +436,7 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let from_env = batten_facts::host::var(BUILD_TOOL_ENV);
+    let from_env = batten_ambient::host::var(BUILD_TOOL_ENV);
     let by_dist =
         !stem && named_build_tool(build_tool, from_env.as_deref()).as_deref() == Some(CARGO_DIST);
     // `None` here IS the stem request (or cargo-dist's, which is no `BuildTool`).
@@ -556,7 +556,7 @@ fn stage(
     let argv = archiver_argv(
         target,
         cfg!(windows),
-        batten_facts::host::var("SystemRoot").map(std::ffi::OsString::from),
+        batten_ambient::host::var("SystemRoot").map(std::ffi::OsString::from),
         archive.to_string_lossy().into_owned(),
         &built_dir,
         file,

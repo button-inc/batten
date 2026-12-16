@@ -174,12 +174,13 @@ pub(crate) fn seed_reach(
     // INTO THE LAP'S OWN STATE HOME: the seed reads what is provisioned there.
     // IN THIS PROCESS (CLOUD-2904, the testing trophy): both verbs are the
     // library's, under the state home stated as a scope.
-    let mut home = batten_facts::host::HostEnv::default();
+    let mut home = batten_ambient::host::HostEnv::default();
     for (name, value) in batten::testing::state_pins(wiring.1) {
         home = home.set(name, value.display().to_string());
     }
-    let provisioned =
-        batten_facts::host::with_env(home, || crate::common::run_in(dir, &["provision", "apply"]));
+    let provisioned = batten_ambient::host::with_env(home, || {
+        crate::common::run_in(dir, &["provision", "apply"])
+    });
     assert_eq!(provisioned.code, 0, "{}", provisioned.err);
     crate::receipt_conformance::wired_in_process(
         dir,

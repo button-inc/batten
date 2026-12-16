@@ -105,7 +105,7 @@ pub fn pr_number(raw: &str) -> Result<u64> {
 /// one path component would put a receipt outside the store, so it reads as none.
 #[must_use]
 pub fn session(host: &Host) -> Option<String> {
-    safe_id(&batten_facts::host::var(&host.session_env)?)
+    safe_id(&batten_ambient::host::var(&host.session_env)?)
 }
 
 /// `value` as a session id, or `None` where it is not one path component —
@@ -303,7 +303,11 @@ pub fn drop_subscription(
     let Some(session) = session(host) else {
         return give_up(out, pr, "no session on this host");
     };
-    let Some(token_file) = host.token_env.as_deref().and_then(batten_facts::host::var) else {
+    let Some(token_file) = host
+        .token_env
+        .as_deref()
+        .and_then(batten_ambient::host::var)
+    else {
         return give_up(out, pr, "no credential file declared");
     };
     let Ok(token) = crate::fsio::read_to_string(&token_file) else {

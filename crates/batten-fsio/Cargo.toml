@@ -16,6 +16,7 @@ authors.workspace = true
 # whichever crate the code lives in.
 
 [dependencies]
+batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
 compio.workspace = true
 
 [lints]

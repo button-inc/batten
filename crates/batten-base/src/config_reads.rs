@@ -28,7 +28,7 @@ static SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
 /// leaves the step keyed on every part, which is the sound fallback, because
 /// the reader treats a missing or partial file as "read everything".
 pub fn mark(part: &'static str) {
-    let Some(path) = batten_facts::host::var(VAR) else {
+    let Some(path) = batten_ambient::host::var(VAR) else {
         return;
     };
     let Ok(mut seen) = SEEN.lock() else {

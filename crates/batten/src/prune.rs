@@ -149,7 +149,7 @@ impl Readings {
     fn declare(scoped: Option<&str>) -> Result<Self> {
         let Some(raw) = scoped
             .map(str::to_owned)
-            .or_else(|| batten_facts::host::var(FREE_MB_VAR))
+            .or_else(|| batten_ambient::host::var(FREE_MB_VAR))
         else {
             return Ok(Readings {
                 declared: None,

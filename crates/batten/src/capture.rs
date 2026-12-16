@@ -2626,7 +2626,7 @@ pub fn on_runtime(command: &std::process::Command) -> compio::process::Command {
     // THE CALLER'S STATED HOST FIRST (CLOUD-2904), the command's own names
     // over it: a scope answers only this process's reads, so a suite an
     // in-process seed started recorded its reach under the real state home.
-    for (name, value) in batten_facts::host::overrides() {
+    for (name, value) in batten_ambient::host::overrides() {
         match value {
             Some(value) => built.env(name, value),
             None => built.env_remove(name),

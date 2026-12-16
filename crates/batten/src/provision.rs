@@ -1357,7 +1357,7 @@ fn trust_names(org: &str) -> bool {
 fn trust_bundle() -> PathBuf {
     TRUST_BUNDLE_VARS
         .iter()
-        .find_map(|name| batten_facts::host::var(name))
+        .find_map(|name| batten_ambient::host::var(name))
         .map_or_else(|| PathBuf::from(SYSTEM_TRUST_BUNDLE), PathBuf::from)
 }
 
@@ -1631,7 +1631,7 @@ fn credential_check(report: bool) -> Credential {
         // Into a `Secret` at the READ, which is the only place that keeps the
         // window shut: a value bound to a `String` first is a value some later
         // edit can print, and the whole class this fixes is later edits.
-        .filter_map(|name| batten_facts::host::var(name).map(Secret::new))
+        .filter_map(|name| batten_ambient::host::var(name).map(Secret::new))
         .filter(|value| !value.is_empty())
         .any(|value| credential_usable(&value, probe))
     {
@@ -1872,7 +1872,7 @@ fn resolved_env(rules: &[ProvisionEnv]) -> Vec<(String, EnvAction)> {
     // afterwards — a value that is a `String` for three lines is a value three
     // lines can print.
     resolved_env_from(rules, credential, &trust_names, &|name| {
-        batten_facts::host::var(name).map(Secret::new)
+        batten_ambient::host::var(name).map(Secret::new)
     })
 }
 
@@ -2069,7 +2069,7 @@ impl SplitOnceNewline for [u8] {
 fn expand_home(dest: &str) -> Result<PathBuf> {
     let expanded = match dest.strip_prefix("~/") {
         Some(rest) => {
-            let home = batten_facts::host::var("HOME")
+            let home = batten_ambient::host::var("HOME")
                 .map(std::ffi::OsString::from)
                 .ok_or_else(|| {
                     UsageError::raise(format!(
@@ -3748,7 +3748,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         assert!(!trust_names("no authority is named this"));
         let named = TRUST_BUNDLE_VARS
             .iter()
-            .find_map(|name| batten_facts::host::var(name));
+            .find_map(|name| batten_ambient::host::var(name));
         assert_eq!(
             trust_bundle(),
             named.map_or_else(|| PathBuf::from(SYSTEM_TRUST_BUNDLE), PathBuf::from),

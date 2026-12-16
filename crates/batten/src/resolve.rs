@@ -1168,7 +1168,7 @@ fn parse_strictness(raw: &str, origin: &str) -> Result<Strictness> {
 /// missing or invalid, when the local file is invalid, or when any override
 /// would weaken a policy-bearing key.
 pub fn resolve(dir: &Path, overrides: &Overrides) -> Result<Resolved> {
-    resolve_with_env(dir, overrides, &|name| batten_facts::host::var(name))
+    resolve_with_env(dir, overrides, &|name| batten_ambient::host::var(name))
 }
 
 /// Load the committed authority — layer 1 of the §8 chain.

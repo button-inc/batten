@@ -685,7 +685,7 @@ pub fn outside(root: &Path) -> bool {
     }
     let answer = outside_of(
         toolchain_pin(root).as_deref(),
-        batten_facts::host::var("RUSTUP_TOOLCHAIN").as_deref(),
+        batten_ambient::host::var("RUSTUP_TOOLCHAIN").as_deref(),
     );
     if let Ok(mut seen) = SEEN.lock() {
         seen.insert(root.to_path_buf(), answer);
@@ -765,7 +765,7 @@ pub fn installed_program(name: &str) -> Option<PathBuf> {
 /// The pin's install store, for a pointer naming where a pinned program lives.
 #[must_use]
 pub fn install_store() -> PathBuf {
-    let var = |name: &str| batten_facts::host::var(name).filter(|value| !value.is_empty());
+    let var = |name: &str| batten_ambient::host::var(name).filter(|value| !value.is_empty());
     var("MISE_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| var("XDG_DATA_HOME").map(|data| PathBuf::from(data).join(MEDIATOR)))

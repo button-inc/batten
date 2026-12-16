@@ -103,7 +103,7 @@ pub fn data_dir() -> Result<PathBuf> {
     // A SCOPED DATA HOME FIRST (#1276): an in-process lap given its own state,
     // as a spawned one is by its environment, reads and writes there; outside
     // a scope this is the process's environment, as `os_data_dir` reads it.
-    if let Some(Some(scoped)) = batten_facts::host::scoped("XDG_DATA_HOME") {
+    if let Some(Some(scoped)) = batten_ambient::host::scoped("XDG_DATA_HOME") {
         return Ok(PathBuf::from(scoped));
     }
     if let Some(contained) = crate::testing::contained_data_dir() {

@@ -2239,7 +2239,7 @@ mod repair {
     /// into its own `bin`: the directory it came from may also hold a `batten`
     /// the repair would install over.
     fn host_mise() -> PathBuf {
-        batten_facts::host::var("PATH")
+        batten_ambient::host::var("PATH")
             .map(std::ffi::OsString::from)
             .iter()
             .flat_map(std::env::split_paths)

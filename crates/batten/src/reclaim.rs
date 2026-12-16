@@ -113,7 +113,7 @@ pub fn boot_time_in(scoped: Option<&str>) -> std::result::Result<String, BootUnr
     if let Some(value) = scoped {
         return parse_override(value).ok_or(BootUnreadable::Malformed);
     }
-    if let Some(value) = batten_facts::host::var(BOOT_TIME_ENV).map(std::ffi::OsString::from) {
+    if let Some(value) = batten_ambient::host::var(BOOT_TIME_ENV).map(std::ffi::OsString::from) {
         let value = value.to_str().and_then(parse_override);
         return value.ok_or(BootUnreadable::Malformed);
     }

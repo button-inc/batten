@@ -3152,7 +3152,7 @@ fn transcript_evidence(
     let expected = crate::transcript::tasks_dir(
         template,
         session,
-        batten_facts::host::var("HOME")
+        batten_ambient::host::var("HOME")
             .map(std::ffi::OsString::from)
             .as_deref(),
     );
@@ -3459,7 +3459,7 @@ mod tests {
         assert!(
             command_program_resolves(&dir, "sh"),
             "a program PATH resolves is reachable: {:?}",
-            batten_facts::host::var("PATH").map(std::ffi::OsString::from)
+            batten_ambient::host::var("PATH").map(std::ffi::OsString::from)
         );
 
         // NEITHER, so the check still names something. A probe that answered

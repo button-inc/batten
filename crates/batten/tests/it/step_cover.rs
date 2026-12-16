@@ -60,7 +60,7 @@ impl Repo {
 
     fn batten(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let inherited =
-            std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+            std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )

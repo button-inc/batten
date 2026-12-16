@@ -444,12 +444,12 @@ fn main() {{
     let file = arg("unit=").expect("the row names its unit's file");
     let ledger = std::path::PathBuf::from(arg({ledger:?}).expect("the row names its ledger"));
     let hold = |var: &str| {{
-        if batten_facts::host::var(var).as_deref() != Some(step.as_str()) {{
+        if batten_ambient::host::var(var).as_deref() != Some(step.as_str()) {{
             return;
         }}
-        let report = batten_facts::host::var("CONFORMANCE_REPORT").map(std::ffi::OsString::from).expect("a hold's report path");
+        let report = batten_ambient::host::var("CONFORMANCE_REPORT").map(std::ffi::OsString::from).expect("a hold's report path");
         std::fs::write(report, format!("{{}}\n", std::process::id())).expect("report the hold");
-        let go = batten_facts::host::var("CONFORMANCE_GO").map(std::ffi::OsString::from).expect("a hold's FIFO");
+        let go = batten_ambient::host::var("CONFORMANCE_GO").map(std::ffi::OsString::from).expect("a hold's FIFO");
         let mut line = String::new();
         std::io::BufReader::new(std::fs::File::open(go).expect("open the FIFO"))
             .read_line(&mut line)
@@ -471,7 +471,7 @@ fn main() {{
         );
     }} else if let Some(variable) = file.strip_prefix('$') {{
         assert!(
-            batten_facts::host::var(variable).is_some(),
+            batten_ambient::host::var(variable).is_some(),
             "the unit depends on {{variable}}, which its row never declared"
         );
         std::fs::read({first:?}).expect("the unit reads its file");
@@ -759,7 +759,7 @@ fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) 
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         first
             .map(Path::to_path_buf)
@@ -827,7 +827,7 @@ pub(crate) fn wired_in_process(
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt as _;
     batten::install_process_hooks();
-    let mut hosted = batten_facts::host::HostEnv::default()
+    let mut hosted = batten_ambient::host::HostEnv::default()
         .set(
             batten::session::STATE_REPO_ENV,
             crate::receipt_publish::STATE_PATH,
@@ -856,7 +856,7 @@ pub(crate) fn wired_in_process(
         published,
         ..batten::lap_env::LapEnv::default()
     };
-    let ran = batten_facts::host::with_env(hosted, || {
+    let ran = batten_ambient::host::with_env(hosted, || {
         batten_base::lap_env::with_env(lap, || common::run_in(dir, args))
     });
     Output {
@@ -894,7 +894,7 @@ pub(crate) fn lap_wired_command(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     let mut command = common::batten();
@@ -6406,7 +6406,7 @@ fn scenario_a2_over(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         [shim, bin]
             .into_iter()
@@ -6801,11 +6801,11 @@ fn corpus_lines(ids: &[&str]) -> Vec<String> {
 /// Fails by: a named case not answered with exactly one line.
 #[test]
 fn corpus_fixtures() {
-    let named = batten_facts::host::var(batten::lap_corpus::CASES_ENV).unwrap_or_default();
+    let named = batten_ambient::host::var(batten::lap_corpus::CASES_ENV).unwrap_or_default();
     let ids: Vec<&str> = named.split_whitespace().collect();
     let lines = corpus_lines(&ids);
     assert_eq!(lines.len(), ids.len(), "one line per named case: {ids:?}");
-    if let Some(out) = batten_facts::host::var(batten::lap_corpus::OUT_ENV) {
+    if let Some(out) = batten_ambient::host::var(batten::lap_corpus::OUT_ENV) {
         std::fs::write(out, lines.join("\n") + "\n").expect("write the fixture lines");
     }
 }
@@ -7305,7 +7305,7 @@ fn main() {{
     let own = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().and_then(|dir| dir.canonicalize().ok()));
-    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let rest: Vec<_> = std::env::split_paths(&inherited)
         .filter(|dir| dir.canonicalize().ok() != own)
         .collect();
@@ -7333,7 +7333,7 @@ fn compiles_is_read_from_the_shim_ledger() {
     let root = common::scratch("receipt-conformance-shim");
     let ledger = root.join("compiles");
     let shim = rustc_shim(&root, &ledger);
-    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     for _ in 0..2 {
@@ -7383,7 +7383,7 @@ fn lap_held_command(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     let mut command = common::batten();
@@ -9635,7 +9635,7 @@ fn wired_again(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         [shim, bin]
             .into_iter()

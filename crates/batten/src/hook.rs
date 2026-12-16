@@ -489,7 +489,7 @@ impl HarnessExt for Harness {
         match self {
             // Measured 2 Dec: the variable is `cse_` plus a suffix, and tool
             // calls name the same session `session_` plus that suffix.
-            Harness::ClaudeCode => batten_facts::host::var("CLAUDE_CODE_REMOTE_SESSION_ID")
+            Harness::ClaudeCode => batten_ambient::host::var("CLAUDE_CODE_REMOTE_SESSION_ID")
                 .and_then(|id| {
                     id.strip_prefix("cse_")
                         .map(|rest| format!("session_{rest}"))
@@ -2229,7 +2229,7 @@ pub type EnvRead = dyn Fn(&str) -> Option<std::ffi::OsString>;
 
 /// The process environment, as an [`EnvRead`].
 pub(crate) fn process_env(key: &str) -> Option<std::ffi::OsString> {
-    batten_facts::host::var(key).map(std::ffi::OsString::from)
+    batten_ambient::host::var(key).map(std::ffi::OsString::from)
 }
 
 /// [`user_config_path`] over an injected environment.
@@ -4055,8 +4055,8 @@ fn background_ceiling(harness: Harness) -> Option<u64> {
         // Through the host-environment seam (CLOUD-2904), so an in-process
         // adjudication pins what the spawned hook would.
         background_max(
-            batten_facts::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
-            batten_facts::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
+            batten_ambient::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
+            batten_ambient::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
         )
     })
 }
@@ -23160,8 +23160,8 @@ deny contains "refused by themodule" if {
         assert_eq!(
             background_ceiling(Harness::ClaudeCode),
             Some(background_max(
-                batten_facts::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
-                batten_facts::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
+                batten_ambient::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
+                batten_ambient::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
             ))
         );
         // The host's floor, whatever its two variables say.

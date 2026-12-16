@@ -1113,7 +1113,7 @@ fn replay(
         &tree,
         &target,
         &crate::lap_tree::build_root(root),
-        batten_facts::host::var(MISE_TRUST).as_deref(),
+        batten_ambient::host::var(MISE_TRUST).as_deref(),
     );
     // THE TOOL IS PROBED BEFORE ANY ANSWER IS READ. `cargo` exits 101 both for a
     // build that failed and for a subcommand it cannot find, so without this a

@@ -534,7 +534,7 @@ fn get_env(call: &str) -> Option<String> {
         body.find(quote).map(|end| body[..end].to_owned())
     };
     let name = argument("name")?;
-    batten_facts::host::var(&name).or_else(|| argument("default"))
+    batten_ambient::host::var(&name).or_else(|| argument("default"))
 }
 
 /// Every task the declared node names, with the command lines its body runs

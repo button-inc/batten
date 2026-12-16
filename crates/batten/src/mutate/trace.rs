@@ -36,10 +36,10 @@ impl Host {
         Self {
             linux: cfg!(target_os = "linux"),
             traced: traced_already(),
-            record: batten_facts::host::var(super::schema::RECORD)
+            record: batten_ambient::host::var(super::schema::RECORD)
                 .map(std::ffi::OsString::from)
                 .map(PathBuf::from),
-            path: batten_facts::host::var("PATH").map(std::ffi::OsString::from),
+            path: batten_ambient::host::var("PATH").map(std::ffi::OsString::from),
         }
     }
 
@@ -869,7 +869,7 @@ mod tests {
     // `strace` or a run already under a tracer still asserts it (CLOUD-2789).
     #[test]
     fn a_linux_host_untraced_with_strace_on_path_has_a_tracer() {
-        let on_path = batten_facts::host::var("PATH")
+        let on_path = batten_ambient::host::var("PATH")
             .map(std::ffi::OsString::from)
             .and_then(|path| {
                 std::env::split_paths(&path)
@@ -892,7 +892,7 @@ mod tests {
     /// misprovisioned lane, never a pass on the `None` arm (CLOUD-2789).
     fn traceable_where_required(traceable: bool) {
         assert!(
-            traceable || batten_facts::host::var("BATTEN_TEST_TRACED_REQUIRED").is_none(),
+            traceable || batten_ambient::host::var("BATTEN_TEST_TRACED_REQUIRED").is_none(),
             "this lane must trace: Linux, `strace` on PATH, no tracer attached"
         );
     }
@@ -991,7 +991,7 @@ mod tests {
     #[test]
     fn an_untraced_process_is_offered_the_strace_on_its_path() {
         let refused = super::traced_already();
-        let on_path = batten_facts::host::var("PATH")
+        let on_path = batten_ambient::host::var("PATH")
             .map(std::ffi::OsString::from)
             .and_then(|path| {
                 std::env::split_paths(&path)
@@ -1040,7 +1040,7 @@ mod tests {
     // reach case is put under `strace`: no spawn of the case's own.
     #[test]
     fn a_process_a_tracer_holds_reads_as_traced() {
-        let strace = batten_facts::host::var("PATH")
+        let strace = batten_ambient::host::var("PATH")
             .map(std::ffi::OsString::from)
             .and_then(|path| {
                 std::env::split_paths(&path)
@@ -1095,7 +1095,7 @@ mod tests {
     // answers as its own status says, so a plain run still asserts.
     #[test]
     fn traced_probe() {
-        let expected = batten_facts::host::var(TRACED_PROBE).is_some()
+        let expected = batten_ambient::host::var(TRACED_PROBE).is_some()
             || (cfg!(target_os = "linux")
                 && super::traced_in(&crate::fsio::read_to_string("/proc/self/status").unwrap()));
         assert_eq!(super::traced_already(), expected);

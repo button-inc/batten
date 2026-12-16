@@ -371,7 +371,7 @@ fn a_mutation_whose_sed_times_out_is_not_unappliable() {
     let bin = common::scratch("mutate-sed-hangs-bin");
     write_program(&bin, "sed", "#!/bin/sh\nexec sleep 3600\n");
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-        &std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default()),
+        &std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default()),
     )))
     .expect("join PATH");
     let answer = common::batten()
@@ -1252,7 +1252,7 @@ fn a_mutation_its_suite_catches_is_a_pass() {
 /// exist — and that counts its runs into `$TOY_BUILD_COUNTER`.
 const ALWAYS_STALE_BUILD: &str = r#"fn main() {
     println!("cargo:rerun-if-changed=no-such-path");
-    if let Some(path) = batten_facts::host::var("TOY_BUILD_COUNTER").map(std::ffi::OsString::from) {
+    if let Some(path) = batten_ambient::host::var("TOY_BUILD_COUNTER").map(std::ffi::OsString::from) {
         use std::io::Write as _;
         let mut counter = std::fs::OpenOptions::new()
             .create(true)

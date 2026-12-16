@@ -574,6 +574,76 @@ pub fn rewrite_paths(
     Ok(edited)
 }
 
+/// Respell every occurrence of the path `from` (`a::b::c`) as `to`, matched
+/// as a SEQUENCE OF TOKENS: a path the parser built and one inside a macro's
+/// unparsed arguments alike, whitespace between tokens ignored. A match never
+/// starts mid-path (the token before it is not `::`) and never ends mid-path
+/// (the token after it is not `::` followed by more of a longer name it would
+/// cut short is fine; it only refuses a longer final segment, as `hostname`
+/// for `host`). Strings and comments are single tokens and never match.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn rewrite_token_paths(
+    source: &str,
+    edition: Edition,
+    from: &str,
+    to: &str,
+) -> Result<String, CouldNotLook> {
+    use ra_ap_syntax::SyntaxKind;
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let tokens: Vec<_> = parse
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    let want: String = from.split_whitespace().collect();
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        let before_is_path = index > 0 && tokens[index - 1].text().ends_with(':');
+        if before_is_path || !want.starts_with(tokens[index].text()) {
+            index += 1;
+            continue;
+        }
+        let mut spelled = String::new();
+        let mut end = index;
+        while end < tokens.len() && spelled.len() < want.len() {
+            spelled.push_str(tokens[end].text());
+            end += 1;
+        }
+        let whole = spelled == want
+            && tokens[end - 1].kind() == SyntaxKind::IDENT
+            && !(end < tokens.len() && tokens[end].kind() == SyntaxKind::IDENT);
+        if whole {
+            let start = usize::from(tokens[index].text_range().start());
+            let stop = usize::from(tokens[end - 1].text_range().end());
+            ranges.push(start..stop);
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    if ranges.is_empty() {
+        return Ok(source.to_owned());
+    }
+    ranges.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for range in ranges {
+        edited.replace_range(range, to);
+    }
+    Ok(edited)
+}
+
 /// Rewrite each spawn of `program` built as `…Command::new("<program>").<method>(X)`
 /// into `to(X)`: the head of the chain is replaced and every call after it is
 /// kept, so `to` returns a value answering the chain's remaining calls. A
