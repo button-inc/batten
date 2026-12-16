@@ -2215,6 +2215,13 @@ fn set_mode(_target: &Path, _executable: bool) -> std::io::Result<()> {
 ///
 /// A directory that will not initialise, or a `HEAD` that will not write.
 pub fn init_on_main(dir: &Path) -> Result<()> {
+    // AN EXISTING REPOSITORY IS LEFT AS IT IS, as `git init` re-initialises one
+    // without touching its HEAD: a fixture that is already a repository and is
+    // initialised again was refused here, where the spawned `git init` it
+    // replaced (CLOUD-3135) succeeded.
+    if dir.join(".git").exists() {
+        return Ok(());
+    }
     gix::init(dir).map_err(|err| {
         anyhow::anyhow!("gitwrite: could not initialise {}: {err}", dir.display())
     })?;

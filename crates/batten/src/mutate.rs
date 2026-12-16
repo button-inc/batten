@@ -2630,7 +2630,9 @@ fn into_sinks(sinks: Vec<Box<dyn std::io::Write + Send>>) -> crate::capture::Sin
 /// that races a group signal, so [`kill_group`]'s one signal already reached
 /// every member, and 1024 more signal-and-yield passes after EVERY case cost a
 /// journaled run ~2050 syscalls a case, all wrappers spinning at once.
-#[cfg(all(unix, not(target_os = "linux")))]
+// Its one non-Linux reader is the tests' sweep: the suite's own callers are
+// Linux-only since the owner watch became a pidfd wait.
+#[cfg(all(unix, not(target_os = "linux"), test))]
 const SWEEPS: usize = 1024;
 #[cfg(target_os = "linux")]
 const SWEEPS: usize = 1;
@@ -2655,7 +2657,7 @@ fn sweep_group(_leader: u32) {}
 /// nobody. The zombie also keeps the group answering, so the sweep runs its full
 /// count rather than stopping at the first `ESRCH`: a bounded cost of microseconds
 /// per suite, against a build per mutant.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", all(unix, test)))]
 fn sweep_group(leader: u32) {
     let Some(group) = rustix::process::Pid::from_raw(i32::try_from(leader).unwrap_or_default())
     else {
@@ -2676,8 +2678,8 @@ fn sweep_group(leader: u32) {
 const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// `SIGTERM` the process group `leader` leads, through [`crate::exec::signal_group`].
-/// Best effort, as [`kill_group`].
-#[cfg(unix)]
+/// Best effort, as [`kill_group`]. Linux only, as its callers are.
+#[cfg(target_os = "linux")]
 fn terminate_group(leader: u32) {
     if let Some(group) = rustix::process::Pid::from_raw(i32::try_from(leader).unwrap_or_default()) {
         crate::exec::signal_group(group, rustix::process::Signal::TERM);
@@ -2808,8 +2810,8 @@ fn build_bound() -> std::time::Duration {
 /// signalled as well so that a group that somehow did not
 /// form still ends its direct child — a leak the descendant case would report,
 /// never a hang. Best effort, because `ESRCH` means the process is already gone,
-/// which is the outcome being asked for.
-#[cfg(unix)]
+/// which is the outcome being asked for. Linux only, as its callers are.
+#[cfg(target_os = "linux")]
 fn kill_group(leader: u32) {
     if let Some(group) = rustix::process::Pid::from_raw(i32::try_from(leader).unwrap_or_default()) {
         let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
@@ -3026,6 +3028,11 @@ fn orphaned(verb: &str, parent: rustix::process::Pid) -> ! {
 /// already covers it, but its own directory so the two builds cannot meet.
 const SUITE_TARGET: &str = "target/mutate-cargo";
 
+/// The mutation runners' own build directory under the owner's cache root
+/// (CLOUD-2907): persistent, so incremental across mutants and laps, and never
+/// the shared build root a HEAD build reads.
+const MUTANT_BUILD_DIR: &str = "mutate-build";
+
 /// The environment every suite run carries.
 ///
 /// # The target directory is the sweep's own, and sharing it was a defect
@@ -3065,16 +3072,17 @@ fn suite_env(root: &Path) -> Vec<(String, String)> {
             String::from("CARGO_TARGET_DIR"),
             root.join(SUITE_TARGET).to_string_lossy().into_owned(),
         ),
-        // THE CHECKOUT'S BUILD DIRECTORY FOR EVERY INTERMEDIATE UNIT (#1276):
-        // a mutant build's dependencies hash as `target/debug`'s do, so they
-        // are reused, not compiled into this target a second time. What cargo
-        // uplifts still lands in `SUITE_TARGET`, never over the checkout's own
-        // binary, which is the isolation the paragraph above is about.
-        // THE ONE BUILD ROOT, not the checkout's `target/` (CLOUD-2904): the
-        // lap and every other build of this checkout keep their units there.
+        // ITS OWN BUILD DIRECTORY, PERSISTENT AND INCREMENTAL (CLOUD-2907). A
+        // mutant is foreign workspace source whose units carry HEAD's names, so
+        // in the shared build root a later HEAD build could read a mutant's
+        // `batten` as fresh. Isolated by construction instead of by a marker
+        // every other builder would have to honour. Under the OWNER's cache root
+        // (CLOUD-3018), so it survives the lap: each mutant recompiles only the
+        // mutated crate and its dependents, and the dependencies compile once.
         (
             String::from("CARGO_BUILD_BUILD_DIR"),
-            crate::lap_tree::build_root(root)
+            crate::lap_tree::cache_root(root)
+                .join(MUTANT_BUILD_DIR)
                 .to_string_lossy()
                 .into_owned(),
         ),
@@ -3082,13 +3090,6 @@ fn suite_env(root: &Path) -> Vec<(String, String)> {
             String::from("BATTEN_TEST_SCRATCH_LANE"),
             String::from("mutate"),
         ),
-        // NO DEBUG INFO FOR THE CRATE UNDER MUTATION (CLOUD-1746). Measured:
-        // one mutant's `--lib --test=it` rebuild is 25.5s at `debug = 1` and
-        // 22.3s at `0`, and nothing reads a mutant's debug info. Set here, for
-        // every runner over this one target directory: on cargo-mutants alone
-        // it flipped the profile under the declared sweep's builds, and each
-        // flip rebuilt the workspace crates.
-        (String::from("CARGO_PROFILE_TEST_DEBUG"), String::from("0")),
         // THE PROFILE EVERY NEXTEST CONFIG HAS, for both runners that run
         // nextest (the declared Cargo arm and cargo-mutants). An inherited
         // `NEXTEST_PROFILE` (this repository's `[env]` set `ci` under CI until
@@ -8422,24 +8423,33 @@ mod tests {
         assert!(!listed(other));
     }
 
-    /// Every runner over the shared suite target builds WITHOUT DEBUG INFO
-    /// (CLOUD-1746), the nextest arm included. Carries the build half of
-    /// `main`'s `a_sources_build_is_exactly_the_targets_its_scope_runs`, whose
-    /// per-source target scope left with the cargo-mutants wrapper (01ed3d26).
+    /// Every runner builds THE ONE PROFILE every lap build uses (CLOUD-2907),
+    /// the nextest arm included, in the mutants' own build directory. Carries
+    /// the build half of `main`'s
+    /// `a_sources_build_is_exactly_the_targets_its_scope_runs`.
     ///
-    /// Fails by: the setting dropped or changed, which flips the test profile
-    /// under one runner's builds so each flip rebuilds the workspace crates.
+    /// Fails by: a profile override on either runner, which forks the flags
+    /// from every other lap build and flips the profile between runners so
+    /// each flip rebuilds the workspace crates.
     #[test]
-    fn every_runner_over_the_shared_target_builds_without_debug_info() {
-        let debug = |env: &[(String, String)]| {
-            env.iter()
-                .find(|(key, _)| key == "CARGO_PROFILE_TEST_DEBUG")
-                .map(|(_, value)| value.clone())
-        };
+    fn every_runner_builds_the_one_lap_profile_in_its_own_directory() {
         let suite = suite_env(Path::new("/repo"));
-        assert_eq!(debug(&suite).as_deref(), Some("0"), "{suite:?}");
         let nextest = nextest_env(Path::new("/repo"), Path::new("/staged"));
-        assert_eq!(debug(&nextest).as_deref(), Some("0"), "{nextest:?}");
+        for env in [&suite, &nextest] {
+            assert!(
+                !env.iter().any(|(key, _)| key.starts_with("CARGO_PROFILE_")),
+                "{env:?}"
+            );
+            let dir = env
+                .iter()
+                .find(|(key, _)| key == "CARGO_BUILD_BUILD_DIR")
+                .map(|(_, value)| value.clone());
+            assert_eq!(
+                dir.map(PathBuf::from),
+                Some(crate::lap_tree::cache_root(Path::new("/repo")).join(MUTANT_BUILD_DIR)),
+                "{env:?}"
+            );
+        }
     }
 
     /// Fails by: a nextest run read as libtest, which counts no case and finds

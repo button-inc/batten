@@ -60,9 +60,13 @@ fn step_run(id: &str) -> Vec<String> {
 /// altogether reads as a failure rather than as nothing to hold to a flag.
 fn checks() -> Vec<String> {
     // THE `cross-check` STEP ROWS (CLOUD-2974): the task that ran them is gone.
+    // `cargo-zigbuild check` since CLOUD-2907: zig is every cross target's C
+    // compiler, so one invocation type-checks all of them.
     let checks: Vec<String> = step_run("cross-check")
         .into_iter()
-        .filter(|command| command.contains("cargo check"))
+        .filter(|command| {
+            command.contains("cargo check") || command.contains("cargo-zigbuild check")
+        })
         .collect();
     assert!(
         !checks.is_empty(),

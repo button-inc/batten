@@ -367,17 +367,13 @@ fn round2(ms: f64) -> f64 {
 }
 
 /// What the caller asked for.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct Options {
     /// Measure HEAD against ITSELF: two copies of one binary, whose ratio is by
     /// construction 1.0 plus pure noise. That is how `perf-compare`'s threshold
     /// was derived, and the flag exists so the noise floor stays something anyone
     /// can re-measure rather than a number in a comment.
     pub null: bool,
-    /// HEAD's `dist` binary, already built (CLOUD-2907): in a lap the dist leg
-    /// compiled HEAD under the pair's own profile, so the head arm times that
-    /// binary rather than compiling HEAD a second time. `None` builds it.
-    pub head: Option<PathBuf>,
 }
 
 /// What a run produced: records, or the reason there are none.
@@ -399,7 +395,7 @@ pub enum Outcome {
 /// a worktree that cannot be created — and each is an error rather than an empty
 /// measurement. A gate that answers "regression" because its own setup broke is
 /// worse than one that says it could not look.
-pub fn pair(repo: &Path, options: &Options) -> Result<Outcome> {
+pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
     // ABSOLUTE FROM HERE DOWN, and it is a correctness requirement rather than
     // hygiene: every arm is invoked from the pinned fixture directory, so a
     // relative root makes each binary path resolve against the fixture and not
@@ -643,7 +639,7 @@ pub fn arms_target_dir(perf_dir: &Path) -> PathBuf {
 /// Copy the binary the last build into `shared` left to `dest`, before the next
 /// build overwrites it. A build that exits 0 without one is could-not-look.
 fn take_arm(shared: &Path, dest: &Path, what: &str) -> Result<()> {
-    let built = shared.join(PAIR_PROFILE).join("batten");
+    let built = shared.join(PAIR_PROFILE_DIR).join("batten");
     if !built.is_file() {
         bail!(
             "perf-pair: the {what} build left no binary at {} — nothing to measure. No measurement.",
@@ -721,18 +717,22 @@ fn head_could_inherit(base_built_now: bool, head_cleaned: bool) -> bool {
 #[must_use]
 pub fn base_binary(perf_dir: &Path, key: &str) -> PathBuf {
     base_target_dir(perf_dir, key)
-        .join(PAIR_PROFILE)
+        .join(PAIR_PROFILE_DIR)
         .join("batten")
 }
 
 /// The cargo profile BOTH arms of the pair are built under (CLOUD-1891).
 ///
-/// `dist`, THE PROFILE THAT SHIPS (CLOUD-2907 H5): the lap's dist leg builds it
-/// through cargo-dist (CLOUD-2903, the pre-release is the release build), so
-/// the pair measuring it shares that build's dependency units instead of
-/// compiling every one a second time under `perf-arm`. The ratio is taken under
-/// one profile on both sides, as before.
-pub const PAIR_PROFILE: &str = "dist";
+/// `dev`, THE ONE THE LAP BUILDS (CLOUD-2907): the lap proves and CI verifies,
+/// so the lap's pair compares base and head on the build every other lap step
+/// uses, with no fat-LTO pass per arm. The release-profile measurement is CI's,
+/// where a release build exists anyway. The ratio is taken under one profile on
+/// both sides, as before.
+pub const PAIR_PROFILE: &str = "dev";
+
+/// The directory cargo writes [`PAIR_PROFILE`]'s artifacts to: `dev` is the one
+/// profile whose directory is not its name.
+pub const PAIR_PROFILE_DIR: &str = "debug";
 
 /// The base arm's key: the three tree ids the binary is built from, hashed.
 ///
@@ -1020,13 +1020,15 @@ pub fn seed_base_target_dir(perf_dir: &Path, key: &str) -> Result<()> {
 /// `perf-arm` is not defined", so the gate could not measure. `--config`
 /// defines it for either tree, and on a tree that already declares it these
 /// values win, so both arms build under identical settings by construction.
-/// Keep in step with `[profile.dist]` in `Cargo.toml`.
-const PAIR_PROFILE_CONFIG: [&str; 5] = [
-    "profile.dist.inherits=\"release\"",
-    "profile.dist.lto=true",
-    "profile.dist.codegen-units=1",
-    "profile.dist.panic=\"abort\"",
-    "profile.dist.strip=true",
+/// Keep in step with `[profile.dev]` in `Cargo.toml`.
+const PAIR_PROFILE_CONFIG: [&str; 7] = [
+    "profile.dev.debug=\"line-tables-only\"",
+    "profile.dev.split-debuginfo=\"unpacked\"",
+    "profile.dev.package.redb.debug-assertions=false",
+    "profile.dev.package.\"*\".debug=0",
+    "profile.dev.package.\"*\".opt-level=2",
+    "profile.dev.package.regorus.opt-level=3",
+    "profile.dev.package.regorus.debug-assertions=false",
 ];
 
 /// The cargo arguments [`build`] runs under `profile`, in `dir`.
@@ -1117,6 +1119,9 @@ fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Re
     if let Some(marker) = &marker {
         let last =
             crate::fsio::stream::bounded_text(marker, crate::fsio::stream::RECORD_BOUND).ok();
+        // ONLY THE BASE ARM IS FOREIGN HERE (CLOUD-2907): mutants build in their
+        // own build dir (`mutate::suite_env`), so the shared target holds HEAD's
+        // workspace units and, between arms, the base's.
         if switches_arm(last.as_deref(), what) {
             let clean = clean_args(profile, dir);
             if !run(dir, Tool::Cargo, &clean, &env, None)?.success() {
@@ -1576,7 +1581,7 @@ pub fn keep_head_as_base(
 }
 
 /// Take the measurement.
-fn measure(repo: &Path, options: &Options, base_sha: &str) -> Result<Outcome> {
+fn measure(repo: &Path, options: Options, base_sha: &str) -> Result<Outcome> {
     // THE INSTRUMENT IS REQUIRED HERE, NOT AT THE TOP, and the ordering is the
     // predicate's own logic rather than tidiness: a lap that is going to SKIP
     // needs no benchmark runner, so demanding one before the skip is decided
@@ -1605,7 +1610,16 @@ fn measure(repo: &Path, options: &Options, base_sha: &str) -> Result<Outcome> {
     }
 
     let out = out_dir(repo)?;
-    let shared = arms_target_dir(&perf_dir(repo));
+    // THE SHARED TARGET, BOTH ARMS (CLOUD-2907): every dependency unit the lap's
+    // other builds compiled is reused, and only the workspace crates differ
+    // between the arms, which `build` drops on every switch (`LAST_ARM`). Safe
+    // because the lap runs its `perf` group alone, after every other build
+    // group, so no head build races the base arm here.
+    let shared = repo.join(
+        batten_ambient::host::var("CARGO_TARGET_DIR")
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or_else(|| "target".to_owned()),
+    );
 
     let mut base_built_now = false;
     let (base_bin, base_tree) = if options.null {
@@ -1663,29 +1677,8 @@ fn measure(repo: &Path, options: &Options, base_sha: &str) -> Result<Outcome> {
     // dependency artifacts; each binary is copied out before the next build
     // overwrites it.
     let head_bin = out.join("batten-head");
-    // ONE BUILD OF HEAD PER LAP (CLOUD-2907): the dist leg compiled HEAD under
-    // this profile already, so a given binary is the head arm. It was never
-    // built in `shared`, so it cannot have inherited the base arm's units: the
-    // guard below reads it as cleaned.
-    let head_cleaned = if let Some(given) = &options.head {
-        if !given.is_file() {
-            bail!(
-                "perf-pair: the given head binary {} does not exist — nothing to measure. No measurement.",
-                given.display()
-            );
-        }
-        std::fs::copy(given, &head_bin).with_context(|| {
-            format!(
-                "perf-pair: could not copy the head binary {}",
-                given.display()
-            )
-        })?;
-        true
-    } else {
-        let cleaned = build(repo, Some(&shared), "head", PAIR_PROFILE)?;
-        take_arm(&shared, &head_bin, "head")?;
-        cleaned
-    };
+    let head_cleaned = build(repo, Some(&shared), "head", PAIR_PROFILE)?;
+    take_arm(&shared, &head_bin, "head")?;
     // THE HEAD IS THE NEXT LAP'S BASE once it lands (CLOUD-2097), so a clean
     // checkout files this binary under its own tree key. Best-effort: a failure
     // here costs a later lap one base build, never this lap's verdict. A dirty
@@ -3152,7 +3145,7 @@ pub enum Gate {
 /// Whatever [`pair`] or [`compare`] could not do. Every one is a property of the
 /// CHECKOUT rather than a verdict about the branch, and the caller maps it to a
 /// could-not-look rather than to a regression.
-pub fn gate(repo: &Path, options: &Options) -> Result<Gate> {
+pub fn gate(repo: &Path, options: Options) -> Result<Gate> {
     match pair(repo, options)? {
         // A SKIP IS A PASS, NOT AN EMPTY MEASUREMENT. `pair` has already
         // established that the binary cannot have changed, and handing an empty
@@ -4702,7 +4695,7 @@ mod tests {
         }
         build(&base, Some(&shared), "base", PAIR_PROFILE)?;
         assert!(build(&head, Some(&shared), "head", PAIR_PROFILE)?);
-        let binary = shared.join(PAIR_PROFILE).join("batten");
+        let binary = shared.join(PAIR_PROFILE_DIR).join("batten");
         let argv = vec![binary.to_string_lossy().into_owned()];
         let printed =
             crate::exec::piped_argv(&root, &argv, "", crate::exec::Diagnostics::Drop, &[])
@@ -4794,7 +4787,7 @@ mod tests {
         let bin = base_binary(Path::new("/p"), "k");
         assert_eq!(
             bin,
-            Path::new("/p/base-k").join(PAIR_PROFILE).join("batten")
+            Path::new("/p/base-k").join(PAIR_PROFILE_DIR).join("batten")
         );
     }
 
@@ -4809,7 +4802,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
         let perf = scratch.as_path();
         let shared = arms_target_dir(perf);
-        let profile_dir = shared.join(PAIR_PROFILE);
+        let profile_dir = shared.join(PAIR_PROFILE_DIR);
         let built = profile_dir.join("batten");
         std::fs::create_dir_all(&profile_dir)?;
         let base = base_binary(perf, "k");
@@ -6232,7 +6225,7 @@ mod tests {
         };
 
         let base = point_trunk_at_head()?;
-        let own = skipped(pair(&repo, &Options::default())?);
+        let own = skipped(pair(&repo, Options::default())?);
         assert_eq!(
             own,
             Some(format!(
@@ -6244,14 +6237,14 @@ mod tests {
 
         std::fs::write(repo.join("README.md"), "docs")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("README.md")], "docs")?;
-        let docs = skipped(pair(&repo, &Options::default())?).unwrap_or_default();
+        let docs = skipped(pair(&repo, Options::default())?).unwrap_or_default();
         assert!(docs.starts_with("perf-pair: nothing between "), "{docs}");
 
         std::fs::create_dir_all(repo.join("crates"))?;
         std::fs::write(repo.join("crates/lib.rs"), "fn main() {}")?;
         crate::gitwrite::commit_paths(&repo, &[String::from("crates/lib.rs")], "code")?;
         assert!(
-            pair(&repo, &Options::default()).is_err(),
+            pair(&repo, Options::default()).is_err(),
             "a crate change is measured, and nothing here can be built"
         );
         Ok(())

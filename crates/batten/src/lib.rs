@@ -13389,7 +13389,7 @@ fn run_perf(
     let root = hook_authority_root();
     match command {
         cli::PerfCommand::Pair { null } => {
-            match perf::pair(root, &perf::Options { null, head: None }) {
+            match perf::pair(root, perf::Options { null }) {
                 Ok(perf::Outcome::Measured(records)) => {
                     for record in records {
                         writeln!(out, "{record}")?;
@@ -13454,9 +13454,8 @@ fn run_perf(
             input.read_into(&mut text)?;
             report_comparison(perf::compare(&text), out, err)
         }
-        cli::PerfCommand::Gate { null, head } => {
-            let head = head.map(std::path::PathBuf::from);
-            match perf::gate(root, &perf::Options { null, head }) {
+        cli::PerfCommand::Gate { null } => {
+            match perf::gate(root, perf::Options { null }) {
                 // A SKIP IS A PASS. `pair` established that the binary cannot
                 // have changed, so there is nothing to compare and nothing to
                 // refuse.

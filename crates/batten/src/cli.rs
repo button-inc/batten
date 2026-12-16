@@ -1412,7 +1412,7 @@ pub enum SemverCommand {
 }
 
 /// Subcommands of `perf`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PerfCommand {
     /// Measure this branch and its merge base back to back on one machine.
@@ -1449,9 +1449,6 @@ pub enum PerfCommand {
         /// Passed through to the pair, so the null floor stays re-measurable
         /// through the composed name as well as the bare one.
         null: bool,
-        /// HEAD's already-built `dist` binary (CLOUD-2907): the lap's dist leg
-        /// compiled it, so the pair times it instead of building HEAD again.
-        head: Option<String>,
     },
     /// Time the command `[perf.latency]` declares against its budget
     /// (CLOUD-843, retiring `hook-latency-drift.yml`'s inline body).
@@ -2999,7 +2996,6 @@ fn perf_of(matches: &ArgMatches) -> Option<PerfCommand> {
         ("compare", _) => Some(PerfCommand::Compare),
         ("gate", matches) => Some(PerfCommand::Gate {
             null: flag(matches, "null"),
-            head: matches.get_one::<String>("head").cloned(),
         }),
         ("latency", _) => Some(PerfCommand::Latency),
         _ => None,

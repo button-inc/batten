@@ -10668,14 +10668,16 @@ max_free_mb = 16384
 # WHAT THIS REPOSITORY BUILDS, DECLARED (CLOUD-3129): an engine carrying
 # `[[prune.class]]` reclaims only the classes named here, so batten's cargo
 # layout is this consumer's fact, not the core's; with none declared it frees
-# nothing and says so. COMMENTED UNTIL THE PIN READS THE KEY: the pinned engine
-# refuses an unknown `[prune]` field, so a live row would refuse every hook.
-# Uncomment both rows with the pin move (the plan's step 4).
-# [[prune.class]]
-# reader = "cargo-graph"
-#
-# [[prune.class]]
-# reader = "cargo-mutants-copy"
+# nothing and says so. LIVE: the pinned engine loads these rows (checked
+# 16 Dec with `target prune --dry-run`; the earlier claim that it refused them
+# was never run, and leaving them commented made the checkout's collector free
+# nothing). A pin that cannot read them is repinned to one that can; the rows
+# stay live.
+[[prune.class]]
+reader = "cargo-graph"
+
+[[prune.class]]
+reader = "cargo-mutants-copy"
 
 # THE 2026-09-12 WARM RESCALE (CLOUD-1622's bundle). The rule-1 seam bundle added
 # `assertion_gates.rs` and took the live count to 255, eleven past a basis of 244
@@ -12070,10 +12072,8 @@ groups = [
   "commit-lint",
   "zizmor",
   "batten-check",
-  "cross=2",
-  "darwin-link=2",
+  "cross=1",
   "semver",
-  "dist=1",
   "mutant=1",
   "perf=1",
   "verify-exit",
@@ -20255,437 +20255,6 @@ tools = [
   ],
 ]
 
-# THE DIST LEG (CLOUD-2789): `dist:lap` builds the release binary through
-# cargo-dist, 125 s a lap with nothing moved. Keyed on the tree, the toolchain,
-# `dist --version` (cargo-auditable's pin is in `mise.toml`, an input) and the
-# `CARGO_*` profile overrides `dist:lap` sets, plus `ls` of the binary the next
-# entry (`sbom-binary`) reads: an absent binary is no key, so a wiped target
-# misses and builds. `ls`, never `test -f`: a tool line that prints nothing keys
-# nothing (`step::material`), so `test -f` left this row with no key on every lap. A binary another tree's build left there (T, T+1,
-# back to T) can only fail `sbom-binary-check` loud, never pass it: its embedded
-# dependency tree is read against this tree's `Cargo.lock`, and where the two
-# agree the verdict is the one this tree's build would have given. UNTRACED: a
-# cargo-dist build writes and reads outside the tree; the lines key what it reads.
-[[step]]
-id = "dist:lap:build"
-group = "dist"
-depends_on = ["tree-clean"]
-# THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
-# ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
-# each reading the last one's output, so a hit answers the check with no binary.
-# ONE FLAG SET, THE SHIPPED ONE (CLOUD-2907 H5): the four `CARGO_PROFILE_DIST_*`
-# opt-0 overrides are gone, so this builds exactly what a release ships, and
-# `perf-gate`'s pair (`perf::PAIR_PROFILE`, `dist`) shares its units.
-run = [
-  "cargo",
-  "run",
-  "--quiet",
-  "--locked",
-  "-p",
-  "batten",
-  "--",
-  "dist",
-  "${DIST_HOST:-${BATTEN_HOST}}",
-  "--build-tool",
-  "cargo-dist",
-]
-inputs = [
-  ".batten",
-  ".cargo",
-  ".claude",
-  ".codex",
-  ".config",
-  ".cursor",
-  ".gemini",
-  ".github",
-  ".gitignore",
-  ".ignore",
-  ".regal",
-  ".schema",
-  ".serena",
-  "CHANGELOG.md",
-  "Cargo.lock",
-  "Cargo.toml",
-  "LICENSE-APACHE",
-  "README.md",
-  "bench",
-  "completions",
-  "contracts",
-  "crates",
-  "dist-workspace.toml",
-  "fuzz",
-  "man",
-  "mise-tasks",
-  "mise.agent.lock",
-  "mise.agent.toml",
-  "mise.lock",
-  "mise.toml",
-  "packaging",
-  "policy",
-  "rules",
-  "rust-toolchain.toml",
-  "schema",
-  "skills",
-  "tests",
-  "tools",
-  "clippy.toml",
-  ".clippy.toml",
-  "vendor",
-]
-tools = [
-  ["batten", "step", "config", "--", "forge"],
-  ["rustc", "-vV"],
-  ["cargo", "--version"],
-  ["dist", "--version"],
-  [
-    "batten",
-    "step",
-    "env",
-    "--exclude",
-    "BATTEN_TASK_PID",
-    "--exclude",
-    "BATTEN_GATE_PID",
-    "--exclude",
-    "BATTEN_LAND_LAP",
-    "--exclude",
-    "BATTEN_LAND_GATE",
-    "--exclude",
-    "BATTEN_BOOT_TIME",
-    "--exclude",
-    "BATTEN_SESSION",
-    "--exclude",
-    "BATTEN_SESSION_PARENT",
-    "--exclude",
-    "BATTEN_SPEC_BASE",
-    "--exclude",
-    "BATTEN_LAP_BASE",
-    "--exclude",
-    "BATTEN_CLAIM_CHECK_BYPASS",
-    "--exclude",
-    "BATTEN_GH_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_STEP_RECEIPT_BYPASS",
-    # ENGINE IDENTITY AND LOCATIONS, NEVER INPUTS (8 Dec, step 1 (c)): the
-    # engine's path (CLOUD-3033 takes engine identity out of every key) and
-    # where the lap, its target and its scratch live. Keyed, a re-pin or the
-    # lap moving to its own `lap-target` moved all 12,081 case keys at once.
-    "--exclude",
-    "BATTEN_BIN",
-    "--exclude",
-    "RUSTC_WRAPPER",
-    "--exclude",
-    "CARGO_TARGET_DIR",
-    "--exclude",
-    "CARGO_BUILD_BUILD_DIR",
-    "--exclude",
-    "BATTEN_LAP_TREE",
-    "--exclude",
-    "BATTEN_LAP_BRANCH",
-    "--exclude",
-    "BATTEN_TEST_TMPDIR",
-    "--exclude",
-    "BATTEN_STATE_REPO",
-    # THE CONTAINER, NOT THE INPUT (CLOUD-1544's rule for PASSED_UNKEYED): the
-    # CA bundle's path, the toolchains' homes and the colour of cargo's output
-    # differ between containers that share receipts and decide no result.
-    "--exclude",
-    "CARGO_HTTP_CAINFO",
-    "--exclude",
-    "CARGO_TERM_COLOR",
-    "--exclude",
-    "CARGO_HOME",
-    "--exclude",
-    "RUSTUP_HOME",
-    "--",
-    "BATTEN_*",
-    "RUST*",
-    "CARGO_*",
-    "CI",
-    "HOME",
-  ],
-]
-
-# THE TREE HALF OF `batten-check` (step 13a): `enforce --half tree` judges only
-# rows whose verdict is a function of the index, so the key is the index plus
-# what those rows read beside it — the toolchain that builds the engine, the
-# merge base a `--keyed-base origin/main` ratchet counts against, the tree, the
-# UTC date a waiver lapses on, and `--inputs-digest`: the engine's own digest of
-# the out-of-tree state the half still reads (the store baseline, admissions and
-# HEAD's admission blocks, the secret-identity key, `batten.local.toml`, the
-# settings' environment). That line is spelled `batten enforce --half tree
-# --inputs-digest` because the step cache answers exactly that argv in-process
-# (step 17): spawned as a `cargo run`, it cost a build check and a policy load
-# every lap. Every live row runs in `enforce --half live`, unreceipted.
-[[step]]
-id = "dist:lap:sbom"
-group = "dist"
-depends_on = ["tree-clean", "dist:lap:build"]
-# THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
-# ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
-# each reading the last one's output, so a hit answers the check with no binary.
-# THE ROW CARRIES ITS COMMAND (CLOUD-2974 part 2): `sbom-binary`'s own body,
-# never a hand-off to the task.
-run = [
-  "batten",
-  "sbom",
-  "--binary",
-  "${CARGO_TARGET_DIR:-target}/${DIST_HOST:-${BATTEN_HOST}}/dist/${DIST_BINARY:-batten}",
-  "--target",
-  "${DIST_HOST:-${BATTEN_HOST}}",
-]
-# SYFT PROBES ITS OWN CONFIG on every run (`.syft.<ext>`, `.syft/config.<ext>`):
-# present or not, those paths are read, so they are inputs (the trace named 24).
-inputs = [
-  ".syft.*",
-  ".syft",
-  ".batten",
-  ".cargo",
-  ".claude",
-  ".codex",
-  ".config",
-  ".cursor",
-  ".gemini",
-  ".github",
-  ".gitignore",
-  ".regal",
-  ".schema",
-  ".serena",
-  "CHANGELOG.md",
-  "Cargo.lock",
-  "Cargo.toml",
-  "LICENSE-APACHE",
-  "README.md",
-  "bench",
-  "completions",
-  "contracts",
-  "crates",
-  "dist-workspace.toml",
-  "fuzz",
-  "man",
-  "mise-tasks",
-  "mise.agent.lock",
-  "mise.agent.toml",
-  "mise.lock",
-  "mise.toml",
-  "packaging",
-  "policy",
-  "rules",
-  "rust-toolchain.toml",
-  "schema",
-  "skills",
-  "tests",
-  "tools",
-  "clippy.toml",
-  ".clippy.toml",
-  "vendor",
-]
-tools = [
-  ["batten", "step", "config", "--", "forge"],
-  ["rustc", "-vV"],
-  ["cargo", "--version"],
-  ["dist", "--version"],
-  [
-    "batten",
-    "step",
-    "env",
-    "--exclude",
-    "BATTEN_TASK_PID",
-    "--exclude",
-    "BATTEN_GATE_PID",
-    "--exclude",
-    "BATTEN_LAND_LAP",
-    "--exclude",
-    "BATTEN_LAND_GATE",
-    "--exclude",
-    "BATTEN_BOOT_TIME",
-    "--exclude",
-    "BATTEN_SESSION",
-    "--exclude",
-    "BATTEN_SESSION_PARENT",
-    "--exclude",
-    "BATTEN_SPEC_BASE",
-    "--exclude",
-    "BATTEN_LAP_BASE",
-    "--exclude",
-    "BATTEN_CLAIM_CHECK_BYPASS",
-    "--exclude",
-    "BATTEN_GH_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_STEP_RECEIPT_BYPASS",
-    # ENGINE IDENTITY AND LOCATIONS, NEVER INPUTS (8 Dec, step 1 (c)): the
-    # engine's path (CLOUD-3033 takes engine identity out of every key) and
-    # where the lap, its target and its scratch live. Keyed, a re-pin or the
-    # lap moving to its own `lap-target` moved all 12,081 case keys at once.
-    "--exclude",
-    "BATTEN_BIN",
-    "--exclude",
-    "RUSTC_WRAPPER",
-    "--exclude",
-    "CARGO_TARGET_DIR",
-    "--exclude",
-    "CARGO_BUILD_BUILD_DIR",
-    "--exclude",
-    "BATTEN_LAP_TREE",
-    "--exclude",
-    "BATTEN_LAP_BRANCH",
-    "--exclude",
-    "BATTEN_TEST_TMPDIR",
-    "--exclude",
-    "BATTEN_STATE_REPO",
-    # THE CONTAINER, NOT THE INPUT (CLOUD-1544's rule for PASSED_UNKEYED): the
-    # CA bundle's path, the toolchains' homes and the colour of cargo's output
-    # differ between containers that share receipts and decide no result.
-    "--exclude",
-    "CARGO_HTTP_CAINFO",
-    "--exclude",
-    "CARGO_TERM_COLOR",
-    "--exclude",
-    "CARGO_HOME",
-    "--exclude",
-    "RUSTUP_HOME",
-    "--",
-    "BATTEN_*",
-    "RUST*",
-    "CARGO_*",
-    "CI",
-    "HOME",
-  ],
-]
-
-# THE TREE HALF OF `batten-check` (step 13a): `enforce --half tree` judges only
-# rows whose verdict is a function of the index, so the key is the index plus
-# what those rows read beside it — the toolchain that builds the engine, the
-# merge base a `--keyed-base origin/main` ratchet counts against, the tree, the
-# UTC date a waiver lapses on, and `--inputs-digest`: the engine's own digest of
-# the out-of-tree state the half still reads (the store baseline, admissions and
-# HEAD's admission blocks, the secret-identity key, `batten.local.toml`, the
-# settings' environment). That line is spelled `batten enforce --half tree
-# --inputs-digest` because the step cache answers exactly that argv in-process
-# (step 17): spawned as a `cargo run`, it cost a build check and a policy load
-# every lap. Every live row runs in `enforce --half live`, unreceipted.
-[[step]]
-id = "dist:lap"
-group = "dist"
-depends_on = ["tree-clean", "dist:lap:sbom"]
-# THE LAP'S PROFILE, IN THE ROW (CLOUD-2974): only `--profile dist` reads these.
-# ONE COMMAND (CLOUD-2973): the build, the binary's inventory and its check,
-# each reading the last one's output, so a hit answers the check with no binary.
-run = ["batten", "check", "--rule", "commit grade unsafe"]
-inputs = [
-  ".batten",
-  ".cargo",
-  ".claude",
-  ".codex",
-  ".config",
-  ".cursor",
-  ".gemini",
-  ".github",
-  ".gitignore",
-  ".regal",
-  ".schema",
-  ".serena",
-  "CHANGELOG.md",
-  "Cargo.lock",
-  "Cargo.toml",
-  "LICENSE-APACHE",
-  "README.md",
-  "bench",
-  "completions",
-  "contracts",
-  "crates",
-  "dist-workspace.toml",
-  "fuzz",
-  "man",
-  "mise-tasks",
-  "mise.agent.lock",
-  "mise.agent.toml",
-  "mise.lock",
-  "mise.toml",
-  "packaging",
-  "policy",
-  "rules",
-  "rust-toolchain.toml",
-  "schema",
-  "skills",
-  "tests",
-  "tools",
-  "clippy.toml",
-  ".clippy.toml",
-  "vendor",
-]
-tools = [
-  ["batten", "step", "config", "--", "forge"],
-  ["rustc", "-vV"],
-  ["cargo", "--version"],
-  ["dist", "--version"],
-  [
-    "batten",
-    "step",
-    "env",
-    "--exclude",
-    "BATTEN_TASK_PID",
-    "--exclude",
-    "BATTEN_GATE_PID",
-    "--exclude",
-    "BATTEN_LAND_LAP",
-    "--exclude",
-    "BATTEN_LAND_GATE",
-    "--exclude",
-    "BATTEN_BOOT_TIME",
-    "--exclude",
-    "BATTEN_SESSION",
-    "--exclude",
-    "BATTEN_SESSION_PARENT",
-    "--exclude",
-    "BATTEN_SPEC_BASE",
-    "--exclude",
-    "BATTEN_LAP_BASE",
-    "--exclude",
-    "BATTEN_CLAIM_CHECK_BYPASS",
-    "--exclude",
-    "BATTEN_GH_GUARD_BYPASS",
-    "--exclude",
-    "BATTEN_STEP_RECEIPT_BYPASS",
-    # ENGINE IDENTITY AND LOCATIONS, NEVER INPUTS (8 Dec, step 1 (c)): the
-    # engine's path (CLOUD-3033 takes engine identity out of every key) and
-    # where the lap, its target and its scratch live. Keyed, a re-pin or the
-    # lap moving to its own `lap-target` moved all 12,081 case keys at once.
-    "--exclude",
-    "BATTEN_BIN",
-    "--exclude",
-    "RUSTC_WRAPPER",
-    "--exclude",
-    "CARGO_TARGET_DIR",
-    "--exclude",
-    "CARGO_BUILD_BUILD_DIR",
-    "--exclude",
-    "BATTEN_LAP_TREE",
-    "--exclude",
-    "BATTEN_LAP_BRANCH",
-    "--exclude",
-    "BATTEN_TEST_TMPDIR",
-    "--exclude",
-    "BATTEN_STATE_REPO",
-    # THE CONTAINER, NOT THE INPUT (CLOUD-1544's rule for PASSED_UNKEYED): the
-    # CA bundle's path, the toolchains' homes and the colour of cargo's output
-    # differ between containers that share receipts and decide no result.
-    "--exclude",
-    "CARGO_HTTP_CAINFO",
-    "--exclude",
-    "CARGO_TERM_COLOR",
-    "--exclude",
-    "CARGO_HOME",
-    "--exclude",
-    "RUSTUP_HOME",
-    "--",
-    "BATTEN_*",
-    "RUST*",
-    "CARGO_*",
-    "CI",
-    "HOME",
-  ],
-]
-
 # THE TREE HALF OF `batten-check` (step 13a): `enforce --half tree` judges only
 # rows whose verdict is a function of the index, so the key is the index plus
 # what those rows read beside it — the toolchain that builds the engine, the
@@ -20810,18 +20379,11 @@ tools = [
 [[step]]
 id = "perf-gate"
 group = "perf"
-# ONE BUILD OF HEAD PER LAP (CLOUD-2907): the dist leg compiles HEAD under the
-# pair's own profile, so the head arm is that binary and only the base arm, which
-# is other source, compiles here. The base arm empties the lint wrapper itself
-# (`perf::build`): `main`'s source fails the lap tree's `expect(clippy::…)`.
-depends_on = ["tree-clean", "dist:lap:build"]
-run = [
-  "batten",
-  "perf",
-  "gate",
-  "--head",
-  "${CARGO_TARGET_DIR:-target}/${DIST_HOST:-${BATTEN_HOST}}/dist/${DIST_BINARY:-batten}",
-]
+# THE BASE ARM EMPTIES THE LINT WRAPPER ITSELF (`perf::build`): `main`'s source
+# fails the lap tree's `expect(clippy::…)`. The release-profile measurement is
+# CI's (CLOUD-2907): the lap proves, CI verifies.
+depends_on = ["tree-clean"]
+run = ["batten", "perf", "gate"]
 # `.`, as `policy-test` keeps it (CLOUD-2784), and the trace is why: a traced
 # miss on CLOUD-2840's branch read 940 paths outside the seven entries this row
 # declared, across most top-level entries (the ignore-file walk of the whole
@@ -20941,6 +20503,18 @@ depends_on = ["tree-clean"]
 run = ["batten", "doctor", "target", "x86_64-pc-windows-gnu"]
 
 [[step]]
+id = "target-ensure:aarch64-unknown-linux-gnu"
+group = "cross"
+depends_on = ["tree-clean"]
+run = ["batten", "doctor", "target", "aarch64-unknown-linux-gnu"]
+
+[[step]]
+id = "target-ensure:aarch64-unknown-linux-musl"
+group = "cross"
+depends_on = ["tree-clean"]
+run = ["batten", "doctor", "target", "aarch64-unknown-linux-musl"]
+
+[[step]]
 id = "target-ensure:x86_64-unknown-linux-musl"
 group = "cross"
 depends_on = ["tree-clean"]
@@ -20951,22 +20525,32 @@ run = ["batten", "doctor", "target", "x86_64-unknown-linux-musl"]
 [[step]]
 id = "cross-check"
 group = "cross"
-depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
+# THE LAP PROVES EVERY RELEASE TARGET COMPILES, CHEAPLY (CLOUD-2907): one
+# type-check across all of `dist-workspace.toml`'s targets, zig as every cross C
+# compiler, under `dev`, the one profile every lap build uses. Not `dist`: the
+# test hooks are `debug_assertions`-gated, so a release-profile test build cannot
+# compile by construction. CI's `dist` matrix builds the real artifacts on their
+# runners, which is where release-only code is verified.
+depends_on = ["target-ensure:aarch64-unknown-linux-gnu", "target-ensure:x86_64-unknown-linux-musl", "target-ensure:aarch64-unknown-linux-musl", "target-ensure:x86_64-pc-windows-gnu", "target-ensure:aarch64-apple-darwin", "target-ensure:x86_64-apple-darwin"]
 run = [
-  "cargo",
+  "cargo-zigbuild",
   "check",
   "--workspace",
-  "--exclude",
-  "batten-facts",
-  "--exclude",
-  "batten-base",
-  "--exclude",
-  "batten-core",
   "--all-targets",
+  "--target",
+  "x86_64-unknown-linux-gnu",
+  "--target",
+  "aarch64-unknown-linux-gnu",
+  "--target",
+  "x86_64-unknown-linux-musl",
+  "--target",
+  "aarch64-unknown-linux-musl",
   "--target",
   "x86_64-pc-windows-gnu",
   "--target",
-  "x86_64-unknown-linux-musl",
+  "aarch64-apple-darwin",
+  "--target",
+  "x86_64-apple-darwin",
   "--message-format=short",
 ]
 # `.cargo` and `fuzz/properties.rs` for `lint:clippy`'s reason (CLOUD-2835):
@@ -21008,128 +20592,6 @@ tools = [
   ["batten", "step", "at-commit"],
   ["rustc", "-vV"],
   ["cargo", "--version"],
-]
-
-# `cross-check`'s per-package half (CLOUD-2789), keyed as `lint:clippy:facts`
-# is: the other targets' type-check of `batten-facts` alone.
-[[step]]
-id = "cross-check:facts"
-group = "cross"
-depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
-run = [
-  "cargo",
-  "check",
-  "-p",
-  "batten-facts",
-  "--all-targets",
-  "--target",
-  "x86_64-pc-windows-gnu",
-  "--target",
-  "x86_64-unknown-linux-musl",
-  "--message-format=short",
-]
-inputs = [
-  "crates/batten-facts",
-  "crates/batten-fsio",
-  "crates/batten-ambient",
-  "crates/workspace-hack",
-  "crates/batten/Cargo.toml",
-  "crates/batten-base/Cargo.toml",
-  "crates/batten-core/Cargo.toml",
-  "crates/batten-codemods/Cargo.toml",
-  "crates/batten-stream/Cargo.toml",
-  "Cargo.toml",
-  "Cargo.lock",
-  ".cargo",
-  ".clippy.toml",
-  "clippy.toml",
-  "crates/.clippy.toml",
-  "crates/clippy.toml",
-  "vendor/regorus/Cargo.toml",
-]
-tools = [
-  ["rustup", "target", "list", "--installed"],
-  ["batten", "step", "at-commit"],
-  ["rustc", "-vV"],
-  ["cargo", "--version"],
-  # Workspace loading probes, keyed on presence (CLOUD-2835): see
-  # `lint:clippy:facts`.
-  [
-    "batten",
-    "step",
-    "exists",
-    "--",
-    "crates/batten/README",
-    "crates/batten/README.md",
-    "crates/batten/README.txt",
-    "crates/batten/benches",
-    "crates/batten/build.rs",
-    "crates/batten/examples",
-    "crates/batten/src/bin",
-    "crates/batten/src/lib.rs",
-    "crates/batten/src/main.rs",
-    "crates/batten/tests",
-    "crates/batten-base/README",
-    "crates/batten-base/README.md",
-    "crates/batten-base/README.txt",
-    "crates/batten-base/benches",
-    "crates/batten-base/build.rs",
-    "crates/batten-base/examples",
-    "crates/batten-base/src/bin",
-    "crates/batten-base/src/lib.rs",
-    "crates/batten-base/src/main.rs",
-    "crates/batten-base/tests",
-    "crates/batten-codemods/README",
-    "crates/batten-codemods/README.md",
-    "crates/batten-codemods/README.txt",
-    "crates/batten-codemods/benches",
-    "crates/batten-codemods/build.rs",
-    "crates/batten-codemods/examples",
-    "crates/batten-codemods/src/bin",
-    "crates/batten-codemods/src/lib.rs",
-    "crates/batten-codemods/src/main.rs",
-    "crates/batten-codemods/tests",
-    "crates/batten-core/README",
-    "crates/batten-core/README.md",
-    "crates/batten-core/README.txt",
-    "crates/batten-core/benches",
-    "crates/batten-core/build.rs",
-    "crates/batten-core/examples",
-    "crates/batten-core/src/bin",
-    "crates/batten-core/src/lib.rs",
-    "crates/batten-core/src/main.rs",
-    "crates/batten-core/tests",
-    "crates/batten-facts/README",
-    "crates/batten-facts/README.md",
-    "crates/batten-facts/README.txt",
-    "crates/batten-facts/benches",
-    "crates/batten-facts/build.rs",
-    "crates/batten-facts/examples",
-    "crates/batten-facts/src/bin",
-    "crates/batten-facts/src/lib.rs",
-    "crates/batten-facts/src/main.rs",
-    "crates/batten-facts/tests",
-    "crates/batten-fsio/README",
-    "crates/batten-fsio/README.md",
-    "crates/batten-fsio/README.txt",
-    "crates/batten-fsio/benches",
-    "crates/batten-fsio/build.rs",
-    "crates/batten-fsio/examples",
-    "crates/batten-fsio/src/bin",
-    "crates/batten-fsio/src/lib.rs",
-    "crates/batten-fsio/src/main.rs",
-    "crates/batten-fsio/tests",
-    "crates/batten-stream/README",
-    "crates/batten-stream/README.md",
-    "crates/batten-stream/README.txt",
-    "crates/batten-stream/benches",
-    "crates/batten-stream/build.rs",
-    "crates/batten-stream/examples",
-    "crates/batten-stream/src/bin",
-    "crates/batten-stream/src/lib.rs",
-    "crates/batten-stream/src/main.rs",
-    "crates/batten-stream/tests",
-  ],
 ]
 
 # The third per-package pair (CLOUD-2789): `batten-core` reaches
@@ -21257,340 +20719,21 @@ tools = [
   ],
 ]
 
-[[step]]
-id = "cross-check:core"
-group = "cross"
-depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
-run = [
-  "cargo",
-  "check",
-  "-p",
-  "batten-core",
-  "--all-targets",
-  "--target",
-  "x86_64-pc-windows-gnu",
-  "--target",
-  "x86_64-unknown-linux-musl",
-  "--message-format=short",
-]
-inputs = [
-  "crates/batten-core",
-  "crates/batten-base",
-  "crates/batten-facts",
-  "crates/batten-fsio",
-  "crates/batten-ambient",
-  "crates/workspace-hack",
-  "crates/batten-stream",
-  "crates/batten/Cargo.toml",
-  "crates/batten-codemods/Cargo.toml",
-  "Cargo.toml",
-  "Cargo.lock",
-  ".cargo",
-  ".clippy.toml",
-  "clippy.toml",
-  "crates/.clippy.toml",
-  "crates/clippy.toml",
-  "vendor/regorus/Cargo.toml",
-]
-tools = [
-  ["rustup", "target", "list", "--installed"],
-  ["batten", "step", "at-commit"],
-  ["rustc", "-vV"],
-  ["cargo", "--version"],
-  # Workspace loading probes, keyed on presence (CLOUD-2835): see
-  # `lint:clippy:facts`.
-  [
-    "batten",
-    "step",
-    "exists",
-    "--",
-    "crates/batten/README",
-    "crates/batten/README.md",
-    "crates/batten/README.txt",
-    "crates/batten/benches",
-    "crates/batten/build.rs",
-    "crates/batten/examples",
-    "crates/batten/src/bin",
-    "crates/batten/src/lib.rs",
-    "crates/batten/src/main.rs",
-    "crates/batten/tests",
-    "crates/batten-base/README",
-    "crates/batten-base/README.md",
-    "crates/batten-base/README.txt",
-    "crates/batten-base/benches",
-    "crates/batten-base/build.rs",
-    "crates/batten-base/examples",
-    "crates/batten-base/src/bin",
-    "crates/batten-base/src/lib.rs",
-    "crates/batten-base/src/main.rs",
-    "crates/batten-base/tests",
-    "crates/batten-codemods/README",
-    "crates/batten-codemods/README.md",
-    "crates/batten-codemods/README.txt",
-    "crates/batten-codemods/benches",
-    "crates/batten-codemods/build.rs",
-    "crates/batten-codemods/examples",
-    "crates/batten-codemods/src/bin",
-    "crates/batten-codemods/src/lib.rs",
-    "crates/batten-codemods/src/main.rs",
-    "crates/batten-codemods/tests",
-    "crates/batten-core/README",
-    "crates/batten-core/README.md",
-    "crates/batten-core/README.txt",
-    "crates/batten-core/benches",
-    "crates/batten-core/build.rs",
-    "crates/batten-core/examples",
-    "crates/batten-core/src/bin",
-    "crates/batten-core/src/lib.rs",
-    "crates/batten-core/src/main.rs",
-    "crates/batten-core/tests",
-    "crates/batten-facts/README",
-    "crates/batten-facts/README.md",
-    "crates/batten-facts/README.txt",
-    "crates/batten-facts/benches",
-    "crates/batten-facts/build.rs",
-    "crates/batten-facts/examples",
-    "crates/batten-facts/src/bin",
-    "crates/batten-facts/src/lib.rs",
-    "crates/batten-facts/src/main.rs",
-    "crates/batten-facts/tests",
-    "crates/batten-fsio/README",
-    "crates/batten-fsio/README.md",
-    "crates/batten-fsio/README.txt",
-    "crates/batten-fsio/benches",
-    "crates/batten-fsio/build.rs",
-    "crates/batten-fsio/examples",
-    "crates/batten-fsio/src/bin",
-    "crates/batten-fsio/src/lib.rs",
-    "crates/batten-fsio/src/main.rs",
-    "crates/batten-fsio/tests",
-    "crates/batten-stream/README",
-    "crates/batten-stream/README.md",
-    "crates/batten-stream/README.txt",
-    "crates/batten-stream/benches",
-    "crates/batten-stream/build.rs",
-    "crates/batten-stream/examples",
-    "crates/batten-stream/src/bin",
-    "crates/batten-stream/src/lib.rs",
-    "crates/batten-stream/src/main.rs",
-    "crates/batten-stream/tests",
-  ],
-]
-
-# `cross-check`'s half for `batten-base` (CLOUD-2789), keyed as
-# `lint:clippy:base` is.
-[[step]]
-id = "cross-check:base"
-group = "cross"
-depends_on = ["target-ensure:x86_64-pc-windows-gnu", "target-ensure:x86_64-unknown-linux-musl"]
-run = [
-  "cargo",
-  "check",
-  "-p",
-  "batten-base",
-  "--all-targets",
-  "--target",
-  "x86_64-pc-windows-gnu",
-  "--target",
-  "x86_64-unknown-linux-musl",
-  "--message-format=short",
-]
-inputs = [
-  "crates/batten-base",
-  "crates/batten-facts",
-  "crates/batten-fsio",
-  "crates/batten-ambient",
-  "crates/workspace-hack",
-  "crates/batten/tests/fixtures/ci",
-  "crates/batten/Cargo.toml",
-  "crates/batten-codemods/Cargo.toml",
-  "crates/batten-core/Cargo.toml",
-  "crates/batten-stream/Cargo.toml",
-  "Cargo.toml",
-  "Cargo.lock",
-  ".cargo",
-  ".clippy.toml",
-  "clippy.toml",
-  "crates/.clippy.toml",
-  "crates/clippy.toml",
-  "vendor/regorus/Cargo.toml",
-]
-tools = [
-  ["rustup", "target", "list", "--installed"],
-  ["batten", "step", "at-commit"],
-  ["rustc", "-vV"],
-  ["cargo", "--version"],
-  # Workspace loading probes, keyed on presence (CLOUD-2835): see
-  # `lint:clippy:facts`.
-  [
-    "batten",
-    "step",
-    "exists",
-    "--",
-    "crates/batten/README",
-    "crates/batten/README.md",
-    "crates/batten/README.txt",
-    "crates/batten/benches",
-    "crates/batten/build.rs",
-    "crates/batten/examples",
-    "crates/batten/src/bin",
-    "crates/batten/src/lib.rs",
-    "crates/batten/src/main.rs",
-    "crates/batten/tests",
-    "crates/batten-base/README",
-    "crates/batten-base/README.md",
-    "crates/batten-base/README.txt",
-    "crates/batten-base/benches",
-    "crates/batten-base/build.rs",
-    "crates/batten-base/examples",
-    "crates/batten-base/src/bin",
-    "crates/batten-base/src/lib.rs",
-    "crates/batten-base/src/main.rs",
-    "crates/batten-base/tests",
-    "crates/batten-codemods/README",
-    "crates/batten-codemods/README.md",
-    "crates/batten-codemods/README.txt",
-    "crates/batten-codemods/benches",
-    "crates/batten-codemods/build.rs",
-    "crates/batten-codemods/examples",
-    "crates/batten-codemods/src/bin",
-    "crates/batten-codemods/src/lib.rs",
-    "crates/batten-codemods/src/main.rs",
-    "crates/batten-codemods/tests",
-    "crates/batten-core/README",
-    "crates/batten-core/README.md",
-    "crates/batten-core/README.txt",
-    "crates/batten-core/benches",
-    "crates/batten-core/build.rs",
-    "crates/batten-core/examples",
-    "crates/batten-core/src/bin",
-    "crates/batten-core/src/lib.rs",
-    "crates/batten-core/src/main.rs",
-    "crates/batten-core/tests",
-    "crates/batten-facts/README",
-    "crates/batten-facts/README.md",
-    "crates/batten-facts/README.txt",
-    "crates/batten-facts/benches",
-    "crates/batten-facts/build.rs",
-    "crates/batten-facts/examples",
-    "crates/batten-facts/src/bin",
-    "crates/batten-facts/src/lib.rs",
-    "crates/batten-facts/src/main.rs",
-    "crates/batten-facts/tests",
-    "crates/batten-fsio/README",
-    "crates/batten-fsio/README.md",
-    "crates/batten-fsio/README.txt",
-    "crates/batten-fsio/benches",
-    "crates/batten-fsio/build.rs",
-    "crates/batten-fsio/examples",
-    "crates/batten-fsio/src/bin",
-    "crates/batten-fsio/src/lib.rs",
-    "crates/batten-fsio/src/main.rs",
-    "crates/batten-fsio/tests",
-    "crates/batten-stream/README",
-    "crates/batten-stream/README.md",
-    "crates/batten-stream/README.txt",
-    "crates/batten-stream/benches",
-    "crates/batten-stream/build.rs",
-    "crates/batten-stream/examples",
-    "crates/batten-stream/src/bin",
-    "crates/batten-stream/src/lib.rs",
-    "crates/batten-stream/src/main.rs",
-    "crates/batten-stream/tests",
-  ],
-]
-
 # ONE ROW PER TRIPLE (CLOUD-2974), where one row keyed the triple as an
 # `--arg`: a receipt for one never answers for the other, and each row's
 # `run` is its whole command. Each waits on its own `target-ensure:<triple>`,
 # schedule-only because installing a target is an effect, not a check.
 [[step]]
 id = "target-ensure:aarch64-apple-darwin"
-group = "darwin-link"
+group = "cross"
 depends_on = ["tree-clean"]
 run = ["batten", "doctor", "target", "aarch64-apple-darwin"]
 
 [[step]]
 id = "target-ensure:x86_64-apple-darwin"
-group = "darwin-link"
+group = "cross"
 depends_on = ["tree-clean"]
 run = ["batten", "doctor", "target", "x86_64-apple-darwin"]
-
-[[step]]
-id = "darwin-link:x86_64-apple-darwin"
-group = "darwin-link"
-depends_on = ["target-ensure:x86_64-apple-darwin"]
-run = [
-  "cargo",
-  "zigbuild",
-  "--workspace",
-  "--profile",
-  "darwin-link",
-  "--target",
-  "x86_64-apple-darwin",
-]
-inputs = [
-  "crates",
-  "Cargo.toml",
-  "Cargo.lock",
-  ".cargo",
-  "build.zig",
-  ".gitignore",
-  "batten.toml",
-  "clippy.toml",
-  ".clippy.toml",
-  "vendor",
-]
-tools = [
-  ["batten", "step", "config", "--raw"],
-  ["rustup", "target", "list", "--installed"],
-  ["batten", "step", "at-commit"],
-  ["cargo-zigbuild", "--version"],
-  ["zig", "version"],
-  ["rustc", "-vV"],
-]
-
-[[step]]
-id = "darwin-link:aarch64-apple-darwin"
-group = "darwin-link"
-depends_on = ["target-ensure:aarch64-apple-darwin"]
-run = [
-  "cargo",
-  "zigbuild",
-  "--workspace",
-  "--profile",
-  "darwin-link",
-  "--target",
-  "aarch64-apple-darwin",
-]
-# `.cargo` for `lint:clippy`'s reason, and `build.zig`, which the zig linker
-# looks for in the directory it runs in (CLOUD-2835): with the trace read
-# whole, the lint refused both as undeclared reads. `.gitignore` for the same
-# reason (CLOUD-2789): `cargo zigbuild` reads the root one on a one-triple run
-# too, measured at 5241db48d with 11 GB free, so it is the step's own read,
-# not the rustc wrapper's collector (CLOUD-2925). NOT `batten.toml` (CLOUD-2789):
-# only the `it` tests `include_str!` it, and `cargo zigbuild --workspace` builds
-# libraries and binaries, so a config-only edit no longer relinks two triples.
-inputs = [
-  "crates",
-  "Cargo.toml",
-  "Cargo.lock",
-  ".cargo",
-  "build.zig",
-  ".gitignore",
-  "batten.toml",
-  "clippy.toml",
-  ".clippy.toml",
-  "vendor",
-]
-tools = [
-  ["batten", "step", "config", "--raw"],
-  ["rustup", "target", "list", "--installed"],
-  ["batten", "step", "at-commit"],
-  ["cargo-zigbuild", "--version"],
-  ["zig", "version"],
-  ["rustc", "-vV"],
-]
 
 [[step]]
 id = "hakari"

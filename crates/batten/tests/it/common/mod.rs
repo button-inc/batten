@@ -2926,6 +2926,10 @@ pub(crate) fn stdin_run(command: &mut Command, dir: &Path, args: &[&str], input:
 ///
 /// A pipe that cannot be read, or a child that cannot be waited for.
 pub(crate) fn finished(mut child: std::process::Child) -> std::io::Result<Output> {
+    // STDIN CLOSES FIRST, as `Child::wait_with_output` closed it: a child that
+    // reads its stdin to the end otherwise waits on a pipe nobody will close,
+    // and every `checks_green` case timed out at 11 s.
+    drop(child.stdin.take());
     let (stdout, stderr) = drain_both(child.stdout.take(), child.stderr.take())?;
     let status = child.wait()?;
     Ok(Output {

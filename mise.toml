@@ -515,7 +515,7 @@ SCCACHE_CACHE_SIZE = "2G"
 # times out or is skipped — so waiting on it strands a landing on a non-verdict.
 # `ci-local-parity` accepts its absence only because it compares names up to the
 # first `(`, and `mutants (n)` stands for every `mutants (…)`.
-CI_REQUIRED_CHECKS = "ci,dist-check,batten-check,mutants (0),mutants (1),mutants (2),mutants (3),mutants (4),mutants (5),mutants (6),mutants (7),mutants (8),mutants (9),mutants (10),mutants (11),mutants (12),mutants (13),mutants (14),mutants (15),cross,musl,commit-lint,zizmor,darwin-link (aarch64-apple-darwin),darwin-link (x86_64-apple-darwin),semver,perf,windows,macos,final,action (ubuntu-latest),action (macos-latest),action (windows-latest),action-violation,action-deny,action-usage,action-internal (ubuntu-latest),action-internal (macos-latest),action-final,dist / dist (x86_64-unknown-linux-gnu),dist / dist (aarch64-unknown-linux-gnu),dist / dist (x86_64-unknown-linux-musl),dist / dist (aarch64-unknown-linux-musl),dist / dist (x86_64-pc-windows-gnu),dist / dist (aarch64-apple-darwin),dist / dist (x86_64-apple-darwin)"
+CI_REQUIRED_CHECKS = "ci,batten-check,mutants (0),mutants (1),mutants (2),mutants (3),mutants (4),mutants (5),mutants (6),mutants (7),mutants (8),mutants (9),mutants (10),mutants (11),mutants (12),mutants (13),mutants (14),mutants (15),cross,musl,commit-lint,zizmor,semver,perf,windows,macos,final,action (ubuntu-latest),action (macos-latest),action (windows-latest),action-violation,action-deny,action-usage,action-internal (ubuntu-latest),action-internal (macos-latest),action-final,dist / dist (x86_64-unknown-linux-gnu),dist / dist (aarch64-unknown-linux-gnu),dist / dist (x86_64-unknown-linux-musl),dist / dist (aarch64-unknown-linux-musl),dist / dist (x86_64-pc-windows-gnu),dist / dist (aarch64-apple-darwin),dist / dist (x86_64-apple-darwin),dev-publish / publish"
 # Read by `batten step cover`, the last line of `verify` (CLOUD-2788): a check is
 # covered when the step it maps to passed at the lap's tree (`step run` and
 # `step graph run` record each pass). Beside the roster rather than in
@@ -536,18 +536,19 @@ CI_REQUIRED_CHECKS = "ci,dist-check,batten-check,mutants (0),mutants (1),mutants
 # soundly here because the gate set's `run` array stops at the first failing
 # tier, so `step cover` reads an id only once every step of its tier passed.
 # Step 14 restores the `gate:*` mapping with the rows.
-CI_LOCAL_PROOF = "ci=test:cargo,mutants (0)=mutant-changed,mutants (1)=mutant-changed,mutants (2)=mutant-changed,mutants (3)=mutant-changed,mutants (4)=mutant-changed,mutants (5)=mutant-changed,mutants (6)=mutant-changed,mutants (7)=mutant-changed,mutants (8)=mutant-changed,mutants (9)=mutant-changed,mutants (10)=mutant-changed,mutants (11)=mutant-changed,mutants (12)=mutant-changed,mutants (13)=mutant-changed,mutants (14)=mutant-changed,mutants (15)=mutant-changed,batten-check=enforce-tree,commit-lint=commit-attribution,zizmor=zizmor,semver=semver,dist-check=dist:lap,cross=cross-check,darwin-link (aarch64-apple-darwin)=darwin-link:aarch64-apple-darwin,darwin-link (x86_64-apple-darwin)=darwin-link:x86_64-apple-darwin,perf=perf-gate"
+CI_LOCAL_PROOF = "ci=test:cargo,mutants (0)=mutant-changed,mutants (1)=mutant-changed,mutants (2)=mutant-changed,mutants (3)=mutant-changed,mutants (4)=mutant-changed,mutants (5)=mutant-changed,mutants (6)=mutant-changed,mutants (7)=mutant-changed,mutants (8)=mutant-changed,mutants (9)=mutant-changed,mutants (10)=mutant-changed,mutants (11)=mutant-changed,mutants (12)=mutant-changed,mutants (13)=mutant-changed,mutants (14)=mutant-changed,mutants (15)=mutant-changed,batten-check=enforce-tree,commit-lint=commit-attribution,zizmor=zizmor,semver=semver=dist:lap,cross=cross-check,perf=perf-gate"
 # Each exemption's reason; a `*` entry covers every check it prefixes. `musl`:
 # a link target CI builds, with no local toolchain declared. `windows`, `macos`:
 # the suite on another OS's runtime. `final`: the fan-in of the others, covered
 # through them. `action*`: the composite action, exercised on hosted runners.
-# `dist / dist`: the release job, every leg, by its exact name and no pattern a
-# new job could hide under; its check is `dist-check`, which runs the `dist` group.
+# `dist / dist`, `dev-publish / publish`: the release build, every leg on its own runner, kept as
+# this head's pre-release (CLOUD-2907): CI verifies what the lap's `cross-check`
+# proves compiles. By its exact name and no pattern a new job could hide under.
 # THE GROUPS THE LAP RUNS AND NO CI JOB DOES (CLOUD-2974), read by
 # `ci-parity`'s unseen-group verdict: the lap's entry and exit (CLOUD-3129),
-# which judge the local checkout and report its coverage. `dist-check` runs `dist`.
+# which judge the local checkout and report its coverage.
 LAP_ONLY_GROUPS = "verify-entry,verify-exit"
-CI_EXEMPT_CHECKS = "musl,windows,macos,final,action*,dist / dist"
+CI_EXEMPT_CHECKS = "musl,windows,macos,final,action*,dist / dist,dev-publish / publish"
 
 # JOBS LEAVING THE ROSTER, and only while they still run (CLOUD-2301). The
 # fast-forward bot judges a head against TRUNK's roster, so a job is retired in
@@ -687,7 +688,7 @@ LEASE_BEAT_NOTE = "batten record census note h"
 # that one success as the whole roster, and `land` posted /fast-forward into a
 # branch protection still listing the other six as expected. The bot was
 # rejected. A stall is recoverable; a false green is not (CLOUD-337).
-CI_ABSENT_OK_CHECKS = "zizmor,dist-check,cross,musl,darwin-link (aarch64-apple-darwin),darwin-link (x86_64-apple-darwin),semver,windows,macos,action (ubuntu-latest),action (macos-latest),action (windows-latest),action-violation,action-deny,action-usage,action-internal (ubuntu-latest),action-internal (macos-latest),action-final,dist / dist (x86_64-unknown-linux-gnu),dist / dist (aarch64-unknown-linux-gnu),dist / dist (x86_64-unknown-linux-musl),dist / dist (aarch64-unknown-linux-musl),dist / dist (x86_64-pc-windows-gnu),dist / dist (aarch64-apple-darwin),dist / dist (x86_64-apple-darwin)"
+CI_ABSENT_OK_CHECKS = "zizmor,cross,musl,semver,windows,macos,action (ubuntu-latest),action (macos-latest),action (windows-latest),action-violation,action-deny,action-usage,action-internal (ubuntu-latest),action-internal (macos-latest),action-final,dist / dist (x86_64-unknown-linux-gnu),dist / dist (aarch64-unknown-linux-gnu),dist / dist (x86_64-unknown-linux-musl),dist / dist (aarch64-unknown-linux-musl),dist / dist (x86_64-pc-windows-gnu),dist / dist (aarch64-apple-darwin),dist / dist (x86_64-apple-darwin),dev-publish / publish"
 # The conclusions that CONSTITUTE AN ANSWER about a required check, written once
 # and read by `checks-green` and by `land`'s `graded_runs` — for exactly the
 # reason CI_REQUIRED_CHECKS is written once (CLOUD-327), and against exactly the
@@ -1011,8 +1012,11 @@ description = "Regenerate crates/batten/tests/fixtures/sed-oracle.tsv: real sed'
 # `batten::mutate::substitute` to these committed digests and spawns nothing;
 # `sed` runs here, where fixtures are made. Rows come from the census's own
 # parser (the lib's `mutate::tests::dump_declared_rows`), never re-parsed here.
+# THE DUMP RUNS ALONE, THEN THE FILE IS REPLACED WHOLE: piped, a test build that
+# failed to compile exited through `awk`'s 0 and the `>` had already emptied the
+# committed oracle, so a red build "regenerated" it to zero rows, green.
 run = [
-  '''cargo test -q -p batten --lib -- --ignored --exact mutate::tests::dump_declared_rows --nocapture | awk -F'\t' '$1 == "ROW"' | while IFS="$(printf '\t')" read -r _ path slug script; do printf '%s\t%s\t%s\n' "$path" "$slug" "$(sed -e "$script" "$path" | sha256sum | cut -d' ' -f1)"; done > crates/batten/tests/fixtures/sed-oracle.tsv''',
+  '''rows="$(cargo test -q -p batten --lib -- --ignored --exact mutate::tests::dump_declared_rows --nocapture)" || exit 1; out=crates/batten/tests/fixtures/sed-oracle.tsv; printf '%s\n' "$rows" | awk -F'\t' '$1 == "ROW"' | while IFS="$(printf '\t')" read -r _ path slug script; do printf '%s\t%s\t%s\n' "$path" "$slug" "$(sed -e "$script" "$path" | sha256sum | cut -d' ' -f1)"; done > "$out.new" && test -s "$out.new" && mv "$out.new" "$out"''',
 ]
 
 [tasks.fix]
@@ -3866,29 +3870,6 @@ description = "Check every declared [[startup]] row and repair what it can — t
 # have dispatched it.
 run = "batten startup --repair"
 
-# The Darwin link (CLOUD-1753), ported off `mise-tasks/darwin-link.sh`. `cargo
-# check` stops at codegen-to-metadata and never links, so it structurally cannot
-# see a dependency pulling in a macOS framework; the release build would be the
-# first thing to notice, after a tag was cut. This links the thing, which is the
-# only reading with no false negatives.
-#
-# A FUNCTION BODY, BECAUSE mise APPENDS ARGUMENTS TO THE `run` STRING (CLOUD-1916).
-# As a bare script `${1:-…}` was always empty, so `mise run darwin-link
-# x86_64-apple-darwin` linked — and receipted — aarch64, and the x86_64 required
-# check never linked its own target. Appended to `darwin_link`, the triple is its
-# `$1`: the the retired slow-tier probe shape.
-#
-# ONE LINE JOINED BY `;`:
-# `inline-task-bodies-not-growing` is `non_increasing` with no `admits_with`, so
-# a new ''' body is refused outright.
-#
-# THE TRIPLE GUARD SURVIVES AS A STEP, and that is a deliberate exception to this
-# delta's rule. Everything else here is a step and went where steps live, but
-# this one is a decision — and it has no engine home: `doctor target` installs
-# any triple legitimately, so the constraint is this task's own precondition
-# rather than a property of the toolchain. It exits `2`, not the shell's `1`:
-# CLOUD-1718 folds the corpus's inverted table onto the engine's, where a
-# refused argument is a usage error.
 # THE TOOLCHAIN LOCK'S ONE CALL SITE (CLOUD-1753), ported off
 # `mise-tasks/target-ensure.sh`. Three callers name it — `cross-check`,
 # `darwin-link` and `test:musl` — and they name a TASK rather than the verb for

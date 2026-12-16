@@ -1,9 +1,11 @@
 # cargo-mutants' configuration (https://mutants.rs/, CLOUD-2253). Rust mutation
 # is cargo-mutants' alone; `mutant:changed` runs it over the branch's diff.
 
-# The `test` profile, with `CARGO_PROFILE_TEST_DEBUG=0` set by `mutate`'s
-# `suite_env`: dependency units hash as `target/debug`'s do, so the build
-# reuses them from the checkout's build directory (#1276).
+# The `test` profile, unoverridden: the one set of flags every lap build uses.
+# `mutate`'s `suite_env` gives every mutant build its OWN persistent build
+# directory (CLOUD-2907): a mutant is foreign workspace source carrying HEAD's
+# unit names, so it never shares the build root HEAD's builds read, and it stays
+# incremental across mutants and laps there.
 profile = "test"
 # The workspace denies warnings (`[workspace.lints]`), so a mutant that leaves an
 # argument unused failed to compile and was counted "unviable" without being

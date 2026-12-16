@@ -638,7 +638,8 @@ fn a_dev_prerelease_is_published_under_the_dev_namespace() {
                 .is_none_or(|guard| !guard.contains("draft"))),
         "drafts are served"
     );
-    let publish = dev["jobs"]["publish"]["steps"]
+    let published = workflow("dev-publish.yml");
+    let publish = published["jobs"]["publish"]["steps"]
         .as_vec()
         .unwrap()
         .iter()
@@ -663,7 +664,7 @@ fn a_dev_prerelease_is_published_under_the_dev_namespace() {
 
 /// The `publish` job's steps that carry a `run:` body, in order.
 fn dev_publish_runs() -> Vec<String> {
-    workflow("dev-prerelease.yml")["jobs"]["publish"]["steps"]
+    workflow("dev-publish.yml")["jobs"]["publish"]["steps"]
         .as_vec()
         .unwrap()
         .iter()
@@ -777,13 +778,21 @@ fn a_second_dispatch_never_cancels_a_started_dev_publish() {
     );
     let publish = dev_publish_runs().join("\n");
     assert!(publish.contains("--target \"$SHA\""), "{publish}");
-    let sha = doc["jobs"]["publish"]["steps"]
+    // The publish half is `dev-publish.yml` (CLOUD-2907): the caller passes the
+    // head it resolved, and the called job publishes exactly that.
+    assert_eq!(
+        doc["jobs"]["publish"]["with"]["sha"].as_str(),
+        Some("${{ needs.resolve.outputs.sha }}"),
+        "the publish is handed the sha it built"
+    );
+    let published = workflow("dev-publish.yml");
+    let sha = published["jobs"]["publish"]["steps"]
         .as_vec()
         .unwrap()
         .iter()
         .find_map(|step| step["env"]["SHA"].as_str())
         .expect("the publish names the sha it built");
-    assert_eq!(sha, "${{ needs.resolve.outputs.sha }}");
+    assert_eq!(sha, "${{ inputs.sha }}");
 }
 
 /// A DEV PIN IS REFUSED AT LAND AS A SOURCE PIN IS (CLOUD-2903): `engine gate
@@ -876,8 +885,8 @@ fn a_dev_release_already_flagged_is_unflagged_before_the_publish() {
 /// pin that names it.
 #[test]
 fn a_cancelled_runs_draft_is_published_not_stranded() {
-    let dev = workflow("dev-prerelease.yml");
-    let publish = dev["jobs"]["publish"]["steps"]
+    let published = workflow("dev-publish.yml");
+    let publish = published["jobs"]["publish"]["steps"]
         .as_vec()
         .unwrap()
         .iter()

@@ -93,7 +93,7 @@
 use crate::common;
 
 use batten::perf::{
-    PAIR_PROFILE, base_arm_is_built, base_binary, base_target_dir, built_for, perf_dir,
+    PAIR_PROFILE_DIR, base_arm_is_built, base_binary, base_target_dir, built_for, perf_dir,
 };
 use common::{Fixture, run, stdout};
 
@@ -328,7 +328,7 @@ fn a_base_arm_from_this_merge_base_is_reused() {
 fn a_base_directory_with_no_binary_is_not_a_built_arm() {
     let repo = repo("perf-pair-base-partial");
     let sha = "4444444444444444444444444444444444444444";
-    std::fs::create_dir_all(base_target_dir(&perf_dir(&repo), sha).join(PAIR_PROFILE))
+    std::fs::create_dir_all(base_target_dir(&perf_dir(&repo), sha).join(PAIR_PROFILE_DIR))
         .expect("stage a killed build's leftovers");
     assert!(
         !base_arm_is_built(&perf_dir(&repo), sha),
@@ -536,9 +536,11 @@ for word in "$@"; do
   prev=$word
 done
 target=${{CARGO_TARGET_DIR:-$(dirname "$manifest")/target}}
-mkdir -p "$target/$profile"
-printf '#!/bin/sh\n# built from %s\nexec '"'"'%s'"'"' "$@"\n' "$manifest" '{batten}' > "$target/$profile/batten"
-chmod +x "$target/$profile/batten"
+# As cargo does: `dev` is the one profile whose directory is not its name.
+dir=$profile; [ "$dir" = dev ] && dir=debug
+mkdir -p "$target/$dir"
+printf '#!/bin/sh\n# built from %s\nexec '"'"'%s'"'"' "$@"\n' "$manifest" '{batten}' > "$target/$dir/batten"
+chmod +x "$target/$dir/batten"
 "#,
         log = log.display(),
         batten = common::batten_exe(),
@@ -798,6 +800,8 @@ fn a_pair_over_a_changed_head_measures_both_arms() {
     }
     let argv = instrumented(&repo);
     assert_eq!(argv.matches("cargo build").count(), 2, "{argv}");
+    // ONE SHARED TARGET, SO THE SWITCH DROPS THE OTHER ARM'S UNITS (CLOUD-2060):
+    // both arms build where every lap build does (CLOUD-2907).
     assert!(argv.contains("cargo clean"), "{argv}");
     // Each arm is COUNTED as well as timed, under cachegrind.
     assert!(
