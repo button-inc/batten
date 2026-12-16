@@ -6352,9 +6352,16 @@ async fn spawn_node(
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
     let root = crate::git::repo_root(Path::new("."))?;
-    let published = crate::exec::published();
+    let mut published = crate::exec::published();
+    // A NODE OF A GRAPH ALREADY RUNNING (#1276): its `step run` runs in place,
+    // never as a lap of its own; a git hook's graph runs in the checkout.
+    published.push((GRAPH_NODE.to_owned(), String::from("1")));
     crate::exec::run_in_with_env_on(&root, argv, settings, &published, report).await
 }
+
+/// Set on every node a graph spawns: the `step run` it starts is that graph's
+/// node, run in place, never a filtered lap of its own (#1276).
+pub const GRAPH_NODE: &str = "BATTEN_GRAPH_NODE";
 
 /// The code a skipped row is recorded under: never a code a child exits with,
 /// so the red list can tell a row that ran and failed from one that never ran.

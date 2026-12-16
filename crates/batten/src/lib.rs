@@ -17781,10 +17781,11 @@ pub fn rustc_wrapped(
 /// (CLOUD-2907), taken before any cargo it starts plans, and released after: a
 /// step's builds wait out the other side's, and a handover rebuilds the
 /// workspace units silently. A tree with no built target takes no lease.
-/// Whether this call already runs inside a lap: one published its pid over
-/// this store, or the working tree is the lap's own linked worktree.
+/// Whether this call already runs inside a lap or a graph: one published its
+/// pid over this store, a graph spawned it as a node ([`step::GRAPH_NODE`]),
+/// or the working tree is the lap's own linked worktree.
 fn in_a_lap() -> bool {
-    if land::in_this_lap() {
+    if land::in_this_lap() || host::var(step::GRAPH_NODE).is_some() {
         return true;
     }
     let here = Path::new(".");
