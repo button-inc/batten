@@ -73,7 +73,6 @@
 
 use crate::common;
 
-use std::io::Write;
 use std::process::Stdio;
 
 /// The roster this repository actually declares, reduced to what these cases
@@ -88,22 +87,15 @@ const ANSWERED: &str = "success,neutral,failure,timed_out,action_required";
 /// what the process does with a PIPE — a helper that passes no stdin would test
 /// the empty-reading path five times over and call it coverage.
 fn green(reading: &str, args: &[&str]) -> (i32, String, String) {
-    let mut child = common::batten()
+    let output = common::batten()
         .arg("checks")
         .arg("green")
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("the compiled binary runs");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(reading.as_bytes())
-        .expect("the reading reaches the child");
-    let output = crate::common::finished(child).expect("the child answers");
+        .output_with_stdin(reading)
+        .expect("the child answers");
     (
         output.status.code().expect("the child exited normally"),
         String::from_utf8_lossy(&output.stdout).into_owned(),

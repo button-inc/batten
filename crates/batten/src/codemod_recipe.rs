@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 3, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 4, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -352,6 +352,36 @@ pub enum Step {
         /// What the root call becomes, as written.
         to: String,
     },
+    /// A spawn that only carries bytes to stdin — bound, written, then handed
+    /// to `<finish>(child)` and named nowhere else — folded into
+    /// `<command>.<to>(&input)` (schema 1.4).
+    FoldStdinPipe {
+        /// The door constructor the command must be rooted in, by its last
+        /// path segment: a plain `Command` handed in is left alone.
+        root: String,
+        /// The function the child is finished by, by its last path segment.
+        finish: String,
+        /// The method the command's run becomes.
+        to: String,
+    },
+    /// `// <mark>` above every statement calling `call`, unless already marked
+    /// `PROCESS-BOUNDARY` (schema 1.4).
+    MarkCalls {
+        /// The function whose calls are marked, by its last path segment.
+        call: String,
+        /// The comment written above the statement.
+        mark: String,
+    },
+    /// `let <name> = <root>();` whose `<name>` the block later spawns becomes
+    /// `<to>()`, with `// <mark>` above it (schema 1.4).
+    RedirectSpawnedRoot {
+        /// The call the binding is made from, by its last path segment.
+        root: String,
+        /// What it becomes.
+        to: String,
+        /// The comment written above the binding.
+        mark: String,
+    },
     /// Match chunks named `<chunk_prefix>*` split into one `<case_prefix>_<id>`
     /// function per case and a `<table>` of them.
     SplitDispatch {
@@ -420,6 +450,35 @@ pub fn parse(path: &str, text: &str) -> Result<Recipe, NotARecipe> {
         )));
     }
     Ok(recipe)
+}
+
+/// The test-door steps — a chain's root respelled, a stdin pipe folded, a
+/// spawned binding's root respelled — applied to `text`.
+fn door_step(
+    step: &Step,
+    text: &str,
+    edition: crate::codemod::Edition,
+) -> Result<String, crate::codemod::CouldNotLook> {
+    match step {
+        Step::RedirectChainRoot {
+            root,
+            methods,
+            terminals,
+            to,
+        } => {
+            let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
+            let terminals: Vec<&str> = terminals.iter().map(String::as_str).collect();
+            crate::codemod::redirect_chain_root(text, edition, (root, &methods, &terminals), to)
+        }
+        Step::FoldStdinPipe { root, finish, to } => {
+            crate::codemod::fold_stdin_pipe(text, edition, (root, finish), to)
+        }
+        Step::RedirectSpawnedRoot { root, to, mark } => {
+            crate::codemod::redirect_spawned_root(text, edition, (root, to), mark)
+        }
+        Step::MarkCalls { call, mark } => crate::codemod::mark_calls(text, edition, call, mark),
+        _ => Ok(text.to_owned()),
+    }
 }
 
 /// The recipe applied to one file's `source`.
@@ -509,21 +568,10 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             Step::DropLintWaivers { lint } => {
                 crate::codemod::drop_lint_waivers(&text, edition, lint)?
             }
-            Step::RedirectChainRoot {
-                root,
-                methods,
-                terminals,
-                to,
-            } => {
-                let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
-                let terminals: Vec<&str> = terminals.iter().map(String::as_str).collect();
-                crate::codemod::redirect_chain_root(
-                    &text,
-                    edition,
-                    (root, &methods, &terminals),
-                    to,
-                )?
-            }
+            door @ (Step::RedirectChainRoot { .. }
+            | Step::FoldStdinPipe { .. }
+            | Step::RedirectSpawnedRoot { .. }
+            | Step::MarkCalls { .. }) => door_step(door, &text, edition)?,
         };
     }
     Ok(text)
@@ -595,7 +643,11 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::CollapseChain { terminal, .. } => vec![terminal.clone()],
             Step::AddLeadingArgument { functions, .. } => functions.clone(),
             Step::RespellMacro { from, .. } => from.clone(),
-            Step::RedirectChainRoot { root, .. } => vec![format!("{root}()")],
+            Step::RedirectChainRoot { root, .. } | Step::RedirectSpawnedRoot { root, .. } => {
+                vec![format!("{root}()")]
+            }
+            Step::FoldStdinPipe { finish, .. } => vec![format!("{finish}(")],
+            Step::MarkCalls { call, .. } => vec![format!("{call}(")],
         })
         .filter(|literal| !literal.is_empty())
         .collect();
@@ -701,7 +753,10 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
             | Step::DropExpectsWithout { .. }
             | Step::SplitDispatch { .. }
             | Step::AddLeadingArgument { .. }
-            | Step::DropLintWaivers { .. }) => other.clone(),
+            | Step::DropLintWaivers { .. }
+            | Step::FoldStdinPipe { .. }
+            | Step::RedirectSpawnedRoot { .. }
+            | Step::MarkCalls { .. }) => other.clone(),
             Step::RespellMacro { from, to } => Step::RespellMacro {
                 from: from.clone(),
                 to: spell(to),

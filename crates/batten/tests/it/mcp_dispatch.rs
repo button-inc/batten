@@ -541,7 +541,6 @@ fn a_write_side_reduction_starves_neither_consumer_that_needs_the_stored_body() 
 /// would prove the reader can read what the test writes and say nothing about
 /// whether the writer produces it.
 fn seed_write_response(dir: &Path, home: &Path, document: &batten_facts::json::Value) {
-    use std::io::Write as _;
     use std::process::Stdio;
 
     let envelope = batten_facts::json::json!({
@@ -560,14 +559,9 @@ fn seed_write_response(dir: &Path, home: &Path, document: &batten_facts::json::V
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     common::state_home(&mut command, home);
-    let mut child = command.spawn().expect("spawn the post-tool hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(envelope.as_bytes())
-        .expect("write the response");
-    let recorded = crate::common::finished(child).expect("record the response");
+    let recorded = command
+        .output_with_stdin(&envelope)
+        .expect("record the response");
     assert_eq!(
         recorded.status.code(),
         Some(0),

@@ -341,27 +341,19 @@ fn the_plan_store_is_declared_as_verb_written() {
 
 /// Run `batten record plan` in `root` with `lines` on stdin; return its stdout.
 fn record_plan(root: &Path, lines: &str, replace: bool) -> String {
-    use std::io::Write as _;
     use std::process::Stdio;
     let mut command = common::batten();
     command.args(["record", "plan"]);
     if replace {
         command.arg("--replace");
     }
-    let mut child = command
+    let output = command
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the compiled binary");
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(lines.as_bytes())
-        .expect("write the plan lines");
-    let output = crate::common::finished(child).expect("the verb terminates");
+        .output_with_stdin(lines)
+        .expect("the verb terminates");
     assert!(output.status.success(), "record plan exits 0");
     String::from_utf8(output.stdout).expect("utf-8 stdout")
 }

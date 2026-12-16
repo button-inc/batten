@@ -1844,6 +1844,36 @@ impl Batten {
         self.streamed_output_keeping(keep)
     }
 
+    /// [`Self::output`] with `input` as stdin, closed after it (CLOUD-2904).
+    ///
+    /// An in-process door runs the library with `input` scoped as its stdin;
+    /// a spawned one pipes it to the child. The spawn-write-`finished` triple
+    /// the `stdin-through-output` recipe folds into this call needed a live
+    /// child only to carry bytes, which is no process boundary.
+    pub(crate) fn output_with_stdin(&mut self, input: &str) -> std::io::Result<Output> {
+        use std::io::Write as _;
+        use std::process::Stdio;
+        if self.2 {
+            return self.in_process_with(Some(input));
+        }
+        self.refuse_fall_through();
+        let mut child = self
+            .0
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // A CHILD THAT EXITS BEFORE READING STDIN IS A LEGITIMATE OUTCOME, as
+        // `stdin_run` records: a closed pipe is not a failure of the run.
+        if let Some(stdin) = child.stdin.as_mut() {
+            match stdin.write_all(input.as_bytes()) {
+                Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => return Err(error),
+                _ => {}
+            }
+        }
+        finished(child)
+    }
+
     /// [`batten::stream::Streamed::streamed_output_keeping`], refused first where
     /// it would fall through: the streams this door's own `stdin`/`stdout`/
     /// `stderr` set are kept, as `output` kept them.
@@ -6758,6 +6788,16 @@ fn run_entered(
         };
         (answered, out, err)
     });
+    // A STOP RAISED ON ANY OF THE VERB'S THREADS ENDS THE CALLER (CLOUD-2904,
+    // the trophy): a kill took every thread of the spawned engine at once, so
+    // a drain or reactor task that reached an armed point, or a held reply,
+    // unwinds here as the verb's own stop.
+    // THE DRAINER FIRST: a spawned engine was held until its pushes settled
+    // (`receipts::join` at exit), so a push the drainer makes after the verb
+    // returned is still the verb's. A held reply stops the drainer at once
+    // (`stop::raise`), so the join never waits on a host that never answers.
+    batten::land::receipts::join();
+    batten_ambient::stop::reraise();
     out.extend(children.stdout);
     out.extend(out_said);
     err.extend(children.stderr);

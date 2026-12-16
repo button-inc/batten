@@ -340,17 +340,9 @@ fn granted_at(dir: &Path, cwd: &Path, command: &str) -> bool {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = invocation.spawn().expect("spawn batten adjudicate");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .take()
-            .expect("the child's stdin")
-            .write_all(payload.as_bytes())
-            .expect("write the envelope");
-    }
-    let outcome = crate::common::finished(child).expect("run batten adjudicate");
+    let outcome = invocation
+        .output_with_stdin(&payload)
+        .expect("run batten adjudicate");
     stdout(&outcome).contains(r#""permissionDecision":"allow""#)
 }
 

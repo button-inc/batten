@@ -2043,7 +2043,6 @@ fn an_issue_key_against_an_empty_store_is_could_not_look_and_never_a_verdict() {
 /// hand would prove the reader can read what the test writes, and say nothing
 /// about whether the writer produces it.
 fn seed_response(dir: &Path, home: &Path, document: &batten_facts::json::Value) {
-    use std::io::Write as _;
     use std::process::Stdio;
 
     let envelope = batten_facts::json::json!({
@@ -2062,14 +2061,9 @@ fn seed_response(dir: &Path, home: &Path, document: &batten_facts::json::Value) 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     common::state_home(&mut command, home);
-    let mut child = command.spawn().expect("spawn the post-tool hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(envelope.as_bytes())
-        .expect("write the response");
-    let recorded = crate::common::finished(child).expect("record the response");
+    let recorded = command
+        .output_with_stdin(&envelope)
+        .expect("record the response");
     assert_eq!(
         recorded.status.code(),
         Some(0),

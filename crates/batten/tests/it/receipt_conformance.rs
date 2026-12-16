@@ -1422,12 +1422,12 @@ fn case_p8b(_case: &Case) -> Outcome {
 // reads it and never applies or answers) and killed; a reader that
 // pulls during it answers every unit receipted before (`ran=0`).
 fn case_p6(case: &Case) -> Outcome {
-    use crate::common::state_host::{Fault, https_host};
+    use crate::common::state_host::{Fault, memory_host};
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
     let mark = format!("p6-{}", std::process::id());
     let origin = state_repo("scenario-p6-origin");
     let state_git = state_repo("scenario-p6");
-    let host = https_host(
+    let host = memory_host(
         "scenario-p6",
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
     );
@@ -1452,17 +1452,21 @@ fn case_p6(case: &Case) -> Outcome {
     // a unit while the reader is measured: only the push is held.
     let minted = lap(&one, &mark);
     assert!(minted.status.success(), "{}", stderr(&minted));
+    // THE HELD WRITER IN PROCESS: its swap is read and never answered, and
+    // the in-memory host's held reply stops it there, so the store is what a
+    // reader pulling during the hold saw (`the_in_memory_store_holds_what_the_real_one_does`
+    // holds the held push to the real host's).
     host.fault_on("/git-receive-pack", Fault::NeverAnswer);
-    let mut swapping = publish_spawned(&one, &mark, (&host, &states.0));
+    let swapping = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lap_wired(&one, &mark, (&host, &states.0), &["receipt", "publish"])
+    }));
+    assert!(swapping.is_err(), "the writer stopped on its held swap");
     host.await_request_count("/git-receive-pack", before + 1);
     let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
     let from = ran(&ledger, 0).len();
     let read = lap_wired(&two, &mark, (&host, &states.1), &verify);
-    let outcome = measure(&read, &ledger, from);
-    swapping.kill().expect("SIGKILL the held writer");
-    swapping.wait().expect("reap the held writer");
-    let mut outcome = outcome;
+    let mut outcome = measure(&read, &ledger, from);
     if outcome.counters.get("ran").map(String::as_str) != Some("0") {
         outcome.broken.insert(String::from("behaviour"));
     }
@@ -1504,16 +1508,14 @@ fn case_p1b(_case: &Case) -> Outcome {
     outcome
 }
 
-// P2: share 1 laps and publishes; share 0 is killed with `f-a` held at
+// P2: share 1 laps and publishes; share 0 is stopped with `f-a` held at
 // its start and never returns. A later lap in a fresh container runs
 // exactly that share's unfinished unit, and keys only it.
-#[cfg(unix)]
 fn case_p2(_case: &Case) -> Outcome {
     let pool = Pool::new("p2");
     let _ = pool.share((1, 2), true);
-    let held = pool.killed_share((0, 2), "f-a");
+    pool.stopped_share((0, 2));
     let mut outcome = pool.read();
-    common::await_gone_fd(&held);
     let ran_now = outcome.counters.get("ran").cloned();
     if ran_now.as_deref() != Some("1") {
         outcome.broken.insert(String::from("behaviour"));
@@ -1522,13 +1524,6 @@ fn case_p2(_case: &Case) -> Outcome {
         outcome.broken.insert(String::from("keys"));
     }
     outcome
-}
-
-/// [`case_p2`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(unix))]
-fn case_p2(_: &Case) -> Outcome {
-    unreachable!("case_p2 holds a unix process boundary")
 }
 
 // P3: two shards overlap: share 0 of 2, then the whole pool (share 0
@@ -4203,9 +4198,12 @@ fn case_g5(case: &Case) -> Outcome {
 /// changes one unit and laps. What it runs, from the ledger: one unit, every
 /// other case's pass found under its content key though no run here made it.
 pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String) {
-    use crate::common::state_host::https_host;
+    use crate::common::state_host::memory_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
-    let host = https_host(
+    // NO CHILD IS HELD OR KILLED: every lap answers in turn, so the store is
+    // the in-memory host `the_in_memory_store_holds_what_the_real_one_does`
+    // holds to the real one.
+    let host = memory_host(
         name,
         vec![
             (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
@@ -4489,15 +4487,14 @@ fn states_hold(outcome: &Outcome, like: &[&str]) -> bool {
 /// and the same command again exits 0, a publish leaving the receipt ref.
 #[cfg(target_os = "linux")]
 fn held_store_call(id: &str) -> Outcome {
-    use crate::common::StateHome as _;
-    use crate::common::state_host::{Fault, https_host};
+    use crate::common::state_host::{Fault, memory_host};
     use crate::receipt_publish::{
         ORIGIN_PATH, STATE_PATH, record as mint, state_repo, verb, wired_clone,
     };
     let push = id == "T2";
     let case = format!("scenario-{}-{}", id.to_lowercase(), std::process::id());
     let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(&case));
-    let host = https_host(
+    let host = memory_host(
         &case,
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
@@ -4509,26 +4506,17 @@ fn held_store_call(id: &str) -> Outcome {
     } else {
         ("info/refs?service=git-upload-pack", "read", "pull")
     };
+    // HELD IN PROCESS: the call is read and never answered, and the
+    // in-memory host's held reply stops the verb there, where the spawned
+    // verb was killed while it waited. `still` is that it never returned.
     host.fault_on(service, Fault::NeverAnswer);
-    let record = common::scratch(&format!("{case}-record")).join("record");
-    let mut held = common::batten();
-    held.args(["receipt", verb_name])
-        .current_dir(&one)
-        .env(batten::session::STATE_REPO_ENV, STATE_PATH)
-        .env("SSL_CERT_FILE", &host.ca)
-        .env("NO_PROXY", "127.0.0.1")
-        .env("no_proxy", "127.0.0.1")
-        .env(MARK, &case)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::fs::File::create(&record).expect("create the record"));
-    let mut child = held.state_dir(&state).spawn().expect("start the verb");
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        verb(&one, &state, &host, STATE_PATH, verb_name)
+    }));
     host.await_request(service);
     let mut outcome = Outcome::default();
-    let still = child.try_wait().expect("poll the verb").is_none();
+    let still = stopped.is_err();
     let named = lap_record_last(&one).as_deref() == Some(format!("wait {kind} receipts").as_str());
-    child.kill().expect("SIGKILL the verb");
-    child.wait().expect("reap the verb");
     let again = verb(&one, &state, &host, STATE_PATH, verb_name);
     let landed = !push
         || common::git_in(&state_git, &["for-each-ref", "--format=%(refname)"])
@@ -5165,13 +5153,13 @@ fn opposite_verdicts(case: &Case) -> Outcome {
 /// laps. The fresh lap's outcome, measured from the ledger after the kill.
 #[cfg(target_os = "linux")]
 fn killed_after_one_push(name: &str) -> Outcome {
-    use crate::common::state_host::https_host;
+    use crate::common::state_host::memory_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
     let case = format!("{name}-{}", std::process::id());
     let at = |what: &str| format!("scenario-{name}{what}");
     let origin = state_repo(&at("-origin"));
     let state_git = state_repo(&at(""));
-    let host = https_host(
+    let host = memory_host(
         &at(""),
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
     );
@@ -5182,43 +5170,29 @@ fn killed_after_one_push(name: &str) -> Outcome {
         common::scratch(&at("-state-1")).join("state"),
         common::scratch(&at("-state-2")).join("state"),
     );
-    let root = common::scratch(&at("-fifos"));
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
-    let mut child = lap_held(
-        &one,
-        &case,
-        ("f-b", false),
-        (&report, &go),
-        None,
-        Some((&host, &states.0)),
-        &[],
-    );
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    // THE LAP STOPPED AT f-b's START, IN PROCESS: the second K6 is f-b's
+    // start record written and its unit not run, where the spawned lap was
+    // held and killed. `f-a` ran and its receipt was pushed before it.
+    batten_ambient::stop::arm_nth(Some(("K6", 2)));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wired_in_process(&one, &case, (&host, &states.0), &["land", "verify"], &[])
+    }));
+    batten_ambient::stop::arm_nth(None);
+    batten_facts::unit_store::forget_all_shared();
+    assert!(stopped.is_err(), "the lap stopped at f-b's start");
     assert_eq!(ran(&ledger, 0), ["f-a"], "f-a finished, f-b held");
     // THE SETUP'S PUSH, AWAITED AS AN EVENT: `f-a`'s receipt is in the
-    // store before the kill, which is what "pushed before the next unit
-    // ends" asks of the setup.
+    // store, which is what "pushed before the next unit ends" asks of it.
     host.await_applied("/git-receive-pack", 1);
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
     let two = wired_second(&at(""), &one, &host);
     let pulled = lap_wired(&two, &case, (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
     let from = ran(&ledger, 0).len();
-    let outcome = measure(
+    measure(
         &lap_wired(&two, &case, (&host, &states.1), &["land", "verify"]),
         &ledger,
         from,
-    );
-    common::await_gone_fd(&pidfd);
-    outcome
+    )
 }
 
 /// [`killed_after_one_push`] off its platform: its subject, a held or killed process, is
@@ -5226,43 +5200,6 @@ fn killed_after_one_push(name: &str) -> Outcome {
 #[cfg(not(target_os = "linux"))]
 fn killed_after_one_push(_: &str) -> Outcome {
     unreachable!("killed_after_one_push holds a unix process boundary")
-}
-
-/// A wired `receipt publish` started and left running, its output discarded.
-#[cfg(target_os = "linux")]
-fn publish_spawned(
-    dir: &Path,
-    case: &str,
-    (host, state): (&crate::common::state_host::Host, &Path),
-) -> std::process::Child {
-    use crate::common::StateHome as _;
-    let mut command = common::batten();
-    command
-        .args(["receipt", "publish"])
-        .env(MARK, case)
-        .env(
-            batten::session::STATE_REPO_ENV,
-            crate::receipt_publish::STATE_PATH,
-        )
-        .env("SSL_CERT_FILE", &host.ca)
-        .env("NO_PROXY", "127.0.0.1")
-        .env("no_proxy", "127.0.0.1")
-        .current_dir(dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    command.state_dir(state).spawn().expect("start the publish")
-}
-
-/// [`publish_spawned`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(target_os = "linux"))]
-fn publish_spawned(
-    _: &Path,
-    _: &str,
-    _: (&crate::common::state_host::Host, &Path),
-) -> std::process::Child {
-    unreachable!("publish_spawned holds a unix process boundary")
 }
 
 /// A shard pool over the fixture (CLOUD-1544): one origin clone, a loopback
@@ -5282,11 +5219,13 @@ struct Pool {
 
 impl Pool {
     fn new(name: &str) -> Self {
-        use crate::common::state_host::https_host;
+        use crate::common::state_host::memory_host;
         use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
         let origin = state_repo(&format!("scenario-{name}-origin"));
         let state_git = state_repo(&format!("scenario-{name}"));
-        let host = https_host(
+        // EVERY SHARE LAPS IN PROCESS, ONE AFTER ANOTHER, so the store is the
+        // in-memory host the contract case holds to the real one.
+        let host = memory_host(
             &format!("scenario-{name}"),
             vec![
                 (ORIGIN_PATH, origin.clone()),
@@ -5353,32 +5292,29 @@ impl Pool {
     /// kill it there: a share that never returns. A pidfd on the held unit, to
     /// await once a later lap has run.
     #[cfg(target_os = "linux")]
-    fn killed_share(&self, (share, of): (usize, usize), unit: &str) -> std::os::fd::OwnedFd {
+    /// One share's lap stopped at its first step's start, in process (the
+    /// trophy): K6, its start record written and its unit not run, where a
+    /// spawned share was held on that unit and killed.
+    fn stopped_share(&self, (share, of): (usize, usize)) {
         let (dir, state) = self.container();
-        let case = format!("{}-killed-{}", self.name, std::process::id());
-        let root = common::scratch(&format!("scenario-{}-killed-fifos", self.name));
-        let (report, go) = (root.join("report"), root.join("go"));
-        common::fifo(&report);
-        common::fifo(&go);
+        let case = format!("{}-stopped-{}", self.name, std::process::id());
         let spelled = format!("{share}/{of}");
-        let mut child = lap_held(
-            &dir,
-            &case,
-            (unit, false),
-            (&report, &go),
-            None,
-            Some((&self.host, &state)),
-            &[(batten::step::LAP_SHARE_ENV, &spelled)],
+        batten_ambient::stop::arm(Some("K6"));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wired_in_process(
+                &dir,
+                &case,
+                (&self.host, &state),
+                &["land", "verify"],
+                &[(batten::step::LAP_SHARE_ENV, &spelled)],
+            )
+        }));
+        batten_ambient::stop::arm(None);
+        batten_facts::unit_store::forget_all_shared();
+        assert!(
+            stopped.is_err(),
+            "the share stopped at its first step's start"
         );
-        let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-        let pidfd = rustix::process::pidfd_open(
-            rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-            rustix::process::PidfdFlags::empty(),
-        )
-        .expect("a pidfd on the held unit");
-        child.kill().expect("SIGKILL the share");
-        child.wait().expect("reap the share");
-        pidfd
     }
 
     /// Every share of `of` in turn, each pulling first: the total units run.
@@ -5851,13 +5787,12 @@ fn revoked_build(case: &Case) -> Outcome {
 /// receipt's push was still in flight at the kill.
 #[cfg(target_os = "linux")]
 fn killed_then_fresh(case: &Case) -> Outcome {
-    use crate::common::StateHome as _;
-    use crate::common::state_host::https_host;
+    use crate::common::state_host::memory_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
     let name = own(case, "");
     let origin = state_repo(&own(case, "-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let host = memory_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
     let one = wired_clone(&name, &host);
     let ledger = one.with_file_name(format!("ledger-{name}"));
     units_into(&one, &ledger);
@@ -5865,44 +5800,16 @@ fn killed_then_fresh(case: &Case) -> Outcome {
         common::scratch(&own(case, "-state-1")).join("state"),
         common::scratch(&own(case, "-state-2")).join("state"),
     );
-    let root = common::scratch(&own(case, "-fifo"));
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let mut command = common::batten();
-    command
-        .args(["land", "verify"])
-        .env(MARK, &mark)
-        .env(
-            "LAND_VERIFY",
-            format!("{} step graph run lap", common::batten_exe()),
-        )
-        .env(batten::session::STATE_REPO_ENV, STATE_PATH)
-        .env("SSL_CERT_FILE", &host.ca)
-        .env("NO_PROXY", "127.0.0.1")
-        .env("no_proxy", "127.0.0.1")
-        .env("CONFORMANCE_HOLD", "f-b")
-        .env("CONFORMANCE_REPORT", &report)
-        .env("CONFORMANCE_GO", &go)
-        .env_remove("LAND_VERIFY_RECEIPT")
-        .env_remove("BATTEN_TASK_PID")
-        .env_remove("GH_REPO")
-        .env_remove("CI")
-        .current_dir(&one)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let mut child = command.state_dir(&states.0).spawn().expect("start the lap");
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
-    common::await_gone_fd(&pidfd);
+    // THE LAP STOPPED AT f-b's START, IN PROCESS (the trophy): the second K6,
+    // where the spawned lap was held on f-b and killed.
+    batten_ambient::stop::arm_nth(Some(("K6", 2)));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wired_in_process(&one, &mark, (&host, &states.0), &["land", "verify"], &[])
+    }));
+    batten_ambient::stop::arm_nth(None);
+    batten_facts::unit_store::forget_all_shared();
+    assert!(stopped.is_err(), "the lap stopped at f-b's start");
     // "AFTER `j` OF `n` UNITS PUSHED" (A6b's given): the kill lands while the
     // drain may still hold f-a's closed record, which then reached the fresh
     // container owed and was closed again there (records=2). What the killed
@@ -7646,13 +7553,15 @@ fn x1_cell(point: &str) -> Option<Vec<String>> {
 /// lap ran. The unwired [`x1_cell`] cannot reach the store's publish points
 /// (K9, K15), so X1 over the unwired matrix alone covered half its points.
 fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
-    use crate::common::state_host::https_host;
+    use crate::common::state_host::memory_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     use batten_ambient::stop::{GO, REPORT, STOP};
     let name = format!("x1w-{point}");
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    // THE LAP IS ARMED IN PROCESS (`lap_armed`), so its store is the
+    // in-memory host: a real socket served nothing the case reads.
+    let host = memory_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
     let one = wired_clone(&name, &host);
     let ledger = one.with_file_name(format!("ledger-{name}"));
     units_into(&one, &ledger);
@@ -8021,21 +7930,13 @@ fn case_x3(_case: &Case) -> Outcome {
 /// re-run that needs anything but the same command.
 #[test]
 fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
-    use crate::common::StateHome as _;
-    use crate::common::state_host::{Fault, https_host};
+    use crate::common::state_host::{Fault, memory_host};
     use crate::receipt_publish::{
         ORIGIN_PATH, STATE_PATH, record as mint, state_repo, verb, wired_clone,
     };
-    // OFF LINUX THERE IS NOTHING TO OBSERVE: `procs_left` reads procfs, so the
-    // stopped push's leftovers cannot be counted there and the case asserts
-    // nothing.
-    if !cfg!(target_os = "linux") {
-        return;
-    }
-
     let case = format!("k9-{}", std::process::id());
     let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(&case));
-    let host = https_host(
+    let host = memory_host(
         &case,
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
@@ -8043,30 +7944,16 @@ fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
     let state = common::scratch(&format!("{case}-state")).join("state");
     mint(&one, &state, "verify");
 
+    // HELD IN PROCESS (the trophy): the push is read and never answered, and
+    // the in-memory host's held reply stops the publish there, where a
+    // spawned publish was killed. Held, not exited: it never returned.
     host.fault_on("/git-receive-pack", Fault::NeverAnswer);
     let before = host.traffic().rpc;
-    let mut held = common::batten();
-    held.args(["receipt", "publish"])
-        .current_dir(&one)
-        .env(batten::session::STATE_REPO_ENV, STATE_PATH)
-        .env("SSL_CERT_FILE", &host.ca)
-        .env("NO_PROXY", "127.0.0.1")
-        .env("no_proxy", "127.0.0.1")
-        .env(MARK, &case)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let mut child = held.state_dir(&state).spawn().expect("start the publish");
-    // THE HOLD IS AN EVENT: the host signals the request it never answers.
-    host.await_request("/git-receive-pack");
-    assert!(
-        child.try_wait().expect("poll the publish").is_none(),
-        "held, not exited"
-    );
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        verb(&one, &state, &host, STATE_PATH, "publish")
+    }));
+    assert!(stopped.is_err(), "held, not exited");
     assert!(host.traffic().rpc > before);
-    child.kill().expect("SIGKILL the publish");
-    child.wait().expect("reap the publish");
-    assert_eq!(procs_left(&case), 0, "the stopped push left nothing");
 
     let again = verb(&one, &state, &host, STATE_PATH, "publish");
     assert_eq!(again.status.code(), Some(0), "{again:?}");
@@ -8397,12 +8284,12 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
 /// step's record at HEAD in the shared store.
 #[cfg(target_os = "linux")]
 fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
-    use crate::common::state_host::{Fault, https_host};
+    use crate::common::state_host::{Fault, memory_host};
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, &format!("-{}", point.to_lowercase()));
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(
+    let host = memory_host(
         &name,
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
@@ -8415,23 +8302,19 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
         let first = lap(&one, &mark);
         assert!(first.status.success(), "{}", stderr(&first));
     } else {
+        // K5 IN PROCESS: the push is read and never answered, and the lap
+        // stops there, as the spawned lap killed during its push did. The
+        // in-memory host's held reply is that stop
+        // (`the_in_memory_store_holds_what_the_real_one_does` holds the fault).
         host.fault_on("/git-receive-pack", Fault::NeverAnswer);
-        let root = one.parent().expect("the fixture's root").to_path_buf();
-        let (report, go) = (root.join("report"), root.join("go"));
-        common::fifo(&report);
-        common::fifo(&go);
-        let mut child = lap_held(
-            &one,
-            &mark,
-            ("", false),
-            (&report, &go),
-            None,
-            Some((&host, &state)),
-            &[],
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lap_wired(&one, &mark, (&host, &state), &["land", "verify"])
+        }));
+        assert!(
+            stopped.is_err(),
+            "{point}: the lap stopped on its held push"
         );
         host.await_request("/git-receive-pack");
-        child.kill().expect("SIGKILL the lap during its push");
-        child.wait().expect("reap the lap");
     }
     let from = ran(&ledger, 0).len();
     let next = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
@@ -8472,14 +8355,13 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
 ///
 /// Fails by: a start record never handed to the drain (written only locally),
 /// or a lap that waits on the store in front of a unit and never ends.
-#[cfg(target_os = "linux")]
 fn record_before_first_unit(case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
+    use crate::common::state_host::memory_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, "");
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(
+    let host = memory_host(
         &name,
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
@@ -8487,31 +8369,25 @@ fn record_before_first_unit(case: &Case) -> Outcome {
     let ledger = one.with_file_name("ledger-x6");
     units_into(&one, &ledger);
     let state = common::scratch(&format!("{name}-state")).join("state");
-    let root = one.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
     let mark = format!("{name}-{}", std::process::id());
-    let first = UNITS[0].step;
-    let mut child = lap_held(
-        &one,
-        &mark,
-        (first, false),
-        (&report, &go),
-        None,
-        Some((&host, &state)),
-        &[],
+    // THE FIRST UNIT HELD AT ITS START, IN PROCESS (the trophy): K6, its start
+    // record written and its unit not run, held until this case releases it,
+    // where a spawned lap was held on a fifo. ONCE THE DRAIN SETTLES (X6, the
+    // case author's 5 Dec ruling): the record was handed to the drain before
+    // the held unit; the drain publishes it without blocking the unit, and has
+    // settled once the lap ends by itself. An event, never a clock.
+    batten_ambient::stop::arm_hold(Some("K6"));
+    let (finished, held_before) = batten_ambient::thread::both(
+        || wired_in_process(&one, &mark, (&host, &state), &["land", "verify"], &[]),
+        || {
+            batten_ambient::stop::await_held();
+            let held_before = ran(&ledger, 0).is_empty();
+            batten_ambient::stop::release();
+            held_before
+        },
     );
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let held_before = ran(&ledger, 0).is_empty();
-    // ONCE THE DRAIN SETTLES (X6, the case author's 5 Dec ruling): the record
-    // was handed to the drain before the held unit; the drain publishes it
-    // without blocking the unit, and has settled once the lap ends by itself.
-    // An event, never a clock: the release, then the lap's own exit.
-    let pidfd = watch(&pid);
-    std::fs::write(&go, "go\n").expect("release the held unit");
-    let finished = child.wait().expect("the lap ends on its own");
-    await_gone(&pidfd);
+    batten_ambient::stop::arm_hold(None);
+    let finished = finished.status;
     let head = crate::common::head(&one);
     let head = head.trim();
     let slots = common::git_in(
@@ -8540,13 +8416,6 @@ fn record_before_first_unit(case: &Case) -> Outcome {
         outcome.broken.insert(String::from("behaviour"));
     }
     outcome
-}
-
-/// [`record_before_first_unit`] off its platform: its subject, a held or killed process, is
-/// unix's, so no case reaches this; it keeps every caller compiling.
-#[cfg(not(target_os = "linux"))]
-fn record_before_first_unit(_: &Case) -> Outcome {
-    unreachable!("record_before_first_unit holds a unix process boundary")
 }
 
 /// X12: a wired container laps (`land verify`) with `fault` on the lap's first
@@ -8891,42 +8760,26 @@ fn stopped_retention(case: &Case) -> Outcome {
 /// before its slot's compare-and-swap; then two swaps of one slot at once
 /// over the same host.
 fn stopped_publish(case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
+    use crate::common::state_host::memory_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    use batten_ambient::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
-    // K15: a wired lap killed before its slot's compare-and-swap.
+    // K15: a wired lap stopped before its slot's compare-and-swap, in
+    // process (the trophy), where a spawned lap was killed there.
     let name = own(case, "-k15");
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let host = memory_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
     let one = wired_clone(&name, &host);
     let ledger = one.with_file_name("ledger-x8");
     units_into(&one, &ledger);
     let state = common::scratch(&own(case, "-k15-state")).join("state");
-    let root = one.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report-k15"), root.join("go-k15"));
-    common::fifo(&report);
-    common::fifo(&go);
-    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
-    let envs = [
-        (STOP, "K15"),
-        (REPORT, report_path.as_ref()),
-        (GO, go_path.as_ref()),
-    ];
-    kill_at_stop(
-        lap_held(
-            &one,
-            "X8",
-            ("", false),
-            (&report, &go),
-            None,
-            Some((&host, &state)),
-            &envs,
-        ),
-        &report,
-    )
-    .unwrap_or_else(|why| panic!("the lap never reached its stop: {why}"));
+    batten_ambient::stop::arm(Some("K15"));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wired_in_process(&one, "X8", (&host, &state), &["land", "verify"], &[])
+    }));
+    batten_ambient::stop::arm(None);
+    batten_facts::unit_store::forget_all_shared();
+    assert!(stopped.is_err(), "the lap reached K15");
     for _ in 0..2 {
         let out = lap_wired(&one, "X8", (&host, &state), &["land", "verify"]);
         let next = measure(&out, &ledger, 0);
@@ -9308,40 +9161,25 @@ fn two_laps_at_once(case: &Case) -> Outcome {
 
 /// X7 at K3: a wired lap killed inside a put, then the same lap again.
 fn killed_mid_put(case: &Case) -> bool {
-    use crate::common::state_host::https_host;
+    use crate::common::state_host::memory_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    use batten_ambient::stop::{GO, REPORT, STOP};
     let name = own(case, "-k3");
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let host = memory_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
     let one = wired_clone(&name, &host);
     let ledger = one.with_file_name("ledger-x7-k3");
     units_into(&one, &ledger);
     let state = common::scratch(&own(case, "-k3-state")).join("state");
-    let root = one.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report-k3"), root.join("go-k3"));
-    common::fifo(&report);
-    common::fifo(&go);
-    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
-    let envs = [
-        (STOP, "K3"),
-        (REPORT, report_path.as_ref()),
-        (GO, go_path.as_ref()),
-    ];
-    kill_at_stop(
-        lap_held(
-            &one,
-            "X7",
-            ("", false),
-            (&report, &go),
-            None,
-            Some((&host, &state)),
-            &envs,
-        ),
-        &report,
-    )
-    .unwrap_or_else(|why| panic!("the lap never reached its stop: {why}"));
+    // K3 IN PROCESS (the trophy): a unit-store put stopped with its row
+    // written and its transaction not committed, where a lap was killed.
+    batten_ambient::stop::arm(Some("K3"));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wired_in_process(&one, "X7", (&host, &state), &["land", "verify"], &[])
+    }));
+    batten_ambient::stop::arm(None);
+    batten_facts::unit_store::forget_all_shared();
+    assert!(stopped.is_err(), "the lap reached K3");
     let store = one.join(".git").join("batten-records").join("units.redb");
     let before = rows_but_stamps(&store);
     let out = lap_wired(&one, "X7", (&host, &state), &["land", "verify"]);
@@ -10736,10 +10574,13 @@ fn case_g3(case: &Case) -> Outcome {
 /// store before it runs, so the hook waits on a host that never answers.
 #[test]
 fn a_step_outside_a_lap_never_waits_on_the_state_store() {
-    use crate::common::state_host::{Fault, https_host};
+    use crate::common::state_host::{Fault, memory_host};
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = "hook-never-waits";
-    let host = https_host(
+    // IN PROCESS ON THE IN-MEMORY HOST: a held reply stops its caller, so a
+    // step that so much as touched the store would fail here at once, not
+    // hang until a per-case limit cut it.
+    let host = memory_host(
         name,
         vec![
             (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
@@ -10753,7 +10594,15 @@ fn a_step_outside_a_lap_never_waits_on_the_state_store() {
         host.fault_on("git-upload-pack", Fault::NeverAnswer);
     }
     let state = common::scratch(&format!("{name}-state")).join("state");
-    let mut command = lap_wired_command(&one, name, (&host, &state), &["step", "run", "f-a"], &[]);
+    // AS A GIT HOOK RUNS IT: `hk.pkl` marks every hook step a node of the run
+    // that judges it (`BATTEN_GRAPH_NODE`), so it runs in place, never a lap.
+    let mut command = lap_wired_command(
+        &one,
+        name,
+        (&host, &state),
+        &["step", "run", "f-a"],
+        &[(batten::step::GRAPH_NODE, "1")],
+    );
     command.env_remove(batten::land::LAP_PID);
     // Waits on the step's own exit: a step that waited on a host that never
     // answers would hang here, and nextest's per-case limit cuts it.

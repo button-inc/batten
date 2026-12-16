@@ -586,6 +586,88 @@
           ]
         },
         {
+          "description": "A spawn that only carries bytes to stdin — bound, written, then handed\nto `<finish>(child)` and named nowhere else — folded into\n`<command>.<to>(&input)` (schema 1.4).",
+          "type": "object",
+          "properties": {
+            "finish": {
+              "description": "The function the child is finished by, by its last path segment.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "fold-stdin-pipe"
+            },
+            "root": {
+              "description": "The door constructor the command must be rooted in, by its last\npath segment: a plain `Command` handed in is left alone.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The method the command's run becomes.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "root",
+            "finish",
+            "to"
+          ]
+        },
+        {
+          "description": "`// <mark>` above every statement calling `call`, unless already marked\n`PROCESS-BOUNDARY` (schema 1.4).",
+          "type": "object",
+          "properties": {
+            "call": {
+              "description": "The function whose calls are marked, by its last path segment.",
+              "type": "string"
+            },
+            "mark": {
+              "description": "The comment written above the statement.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "mark-calls"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "call",
+            "mark"
+          ]
+        },
+        {
+          "description": "`let <name> = <root>();` whose `<name>` the block later spawns becomes\n`<to>()`, with `// <mark>` above it (schema 1.4).",
+          "type": "object",
+          "properties": {
+            "mark": {
+              "description": "The comment written above the binding.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "redirect-spawned-root"
+            },
+            "root": {
+              "description": "The call the binding is made from, by its last path segment.",
+              "type": "string"
+            },
+            "to": {
+              "description": "What it becomes.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "root",
+            "to",
+            "mark"
+          ]
+        },
+        {
           "description": "Match chunks named `<chunk_prefix>*` split into one `<case_prefix>_<id>`\nfunction per case and a `<table>` of them.",
           "type": "object",
           "properties": {

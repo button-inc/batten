@@ -127,8 +127,6 @@ impl Bench {
     /// verdict is on stdout, and the door reports a contract violation on
     /// stderr. Merging them is how a dropped verdict reads as a delivered one.
     fn door(&self, tool: &str) -> Door {
-        use std::io::Write as _;
-
         let payload = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": tool,
@@ -136,21 +134,14 @@ impl Bench {
         })
         .to_string();
 
-        let mut child = common::batten()
+        let outcome = common::batten()
             .current_dir(&self.repo)
             .args(["adjudicate", "--harness", "claude-code"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("the binary runs");
-        child
-            .stdin
-            .take()
-            .expect("stdin is piped")
-            .write_all(payload.as_bytes())
-            .expect("write stdin");
-        let outcome = crate::common::finished(child).expect("wait for batten");
+            .output_with_stdin(&payload)
+            .expect("wait for batten");
         Door {
             out: stdout(&outcome),
             err: stderr(&outcome),
@@ -474,8 +465,6 @@ fn a_non_mcp_tool_never_reaches_the_handler_at_all() {
 /// the guard cannot resolve, so the mediated route escapes the deny.
 #[test]
 fn the_committed_guard_judges_a_mediated_call_as_the_direct_one() {
-    use std::io::Write as _;
-
     let bench = bench("cad-mediated");
     let shell = |command: &str| {
         let payload = batten_facts::json::json!({
@@ -484,21 +473,16 @@ fn the_committed_guard_judges_a_mediated_call_as_the_direct_one() {
             "tool_input": {"command": command},
         })
         .to_string();
-        let mut child = common::batten()
-            .current_dir(&bench.repo)
-            .args(["adjudicate", "--harness", "claude-code"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("the binary runs");
-        child
-            .stdin
-            .take()
-            .expect("stdin is piped")
-            .write_all(payload.as_bytes())
-            .expect("write stdin");
-        stdout(&crate::common::finished(child).expect("wait for batten"))
+        stdout(
+            &common::batten()
+                .current_dir(&bench.repo)
+                .args(["adjudicate", "--harness", "claude-code"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .output_with_stdin(&payload)
+                .expect("wait for batten"),
+        )
     };
     let server = RESOLVABLE.trim_start_matches("mcp__");
     let direct = bench.door(&format!("{RESOLVABLE}__archive_session"));

@@ -306,17 +306,9 @@ fn a_superseded_receipt_is_refused_by_the_vendored_registry() {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().expect("spawn the bypassed adjudication");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .take()
-            .expect("piped")
-            .write_all(write_payload("src/tracked.rs").as_bytes())
-            .expect("write the payload");
-    }
-    let output = crate::common::finished(child).expect("collect the verdict");
+    let output = command
+        .output_with_stdin(&write_payload("src/tracked.rs"))
+        .expect("collect the verdict");
     assert_eq!(
         output.status.code(),
         Some(2),

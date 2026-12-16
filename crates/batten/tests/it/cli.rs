@@ -171,14 +171,7 @@ fn run_hook_verbose(dir: &std::path::Path, harness: &str, payload: &str) -> Outp
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    crate::common::finished(child).expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 /// A Claude Code `PreToolUse` payload wrapping one Bash command.
@@ -3404,14 +3397,9 @@ fn refuse_in(name: &str, extra: Option<(&str, &str)>) -> Output {
     if let Some((key, value)) = extra {
         command.env(key, value);
     }
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    crate::common::finished(child).expect("run batten hook")
+    command
+        .output_with_stdin(&payload)
+        .expect("run batten hook")
 }
 
 #[test]
@@ -4298,15 +4286,9 @@ fn the_bare_cargo_refusal_names_the_sanctioned_route() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        // A call no land-stage row claims, so the preset is what answers.
-        .write_all(claude_payload("cargo metadata --no-deps").as_bytes())
-        .expect("write payload");
-    let output = crate::common::finished(child).expect("run batten hook");
+    let output = command
+        .output_with_stdin(&(claude_payload("cargo metadata --no-deps")))
+        .expect("run batten hook");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("pin reach loose"), "got: {stderr}");
@@ -10983,20 +10965,13 @@ fn a_brief_arrives_on_stdin_when_no_path_is_given() {
     // temporary file would put a write on the path of a `read` verb's caller.
     let dir = common::scratch_repo("lint-brief-stdin");
     let brief = fs::read_to_string(brief_fixture("complete.md")).expect("read fixture");
-    let mut child = batten()
+    let output = batten()
         .args(["lint", "brief"])
         .current_dir(&dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn()
-        .expect("spawn batten lint brief");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(brief.as_bytes())
-        .expect("write the brief");
-    let output = crate::common::finished(child).expect("wait for batten");
+        .output_with_stdin(&brief)
+        .expect("wait for batten");
     assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
 }
@@ -12705,14 +12680,9 @@ fn run_payload_field(name: &str, payload: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten payload field");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    crate::common::finished(child).expect("run batten payload field")
+    command
+        .output_with_stdin(payload)
+        .expect("run batten payload field")
 }
 
 /// A `Task` spawn envelope, the shape `fanout-guard` is wired to (CLOUD-287).
@@ -12971,14 +12941,7 @@ fn run_hook_state(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     common::state_home(&mut command, home);
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    crate::common::finished(child).expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 /// Every file under `root`, recursively, whose contents carry `needle`.
@@ -14400,7 +14363,7 @@ fn ready_record(repo: &Path, home: &Path, check: &str) {
 
 /// `batten hook` over one command, with the same isolated store the mint used.
 fn ready_hook(repo: &Path, home: &Path, command: &str) -> Output {
-    let mut child = batten()
+    batten()
         .args(["adjudicate", "--harness", "exit-code"])
         .current_dir(repo)
         .state_home(home)
@@ -14408,15 +14371,8 @@ fn ready_hook(repo: &Path, home: &Path, command: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn batten hook");
-    child
-        .stdin
-        .as_mut()
-        .expect("hook stdin")
-        .write_all(claude_payload(command).as_bytes())
-        .expect("write the payload");
-    crate::common::finished(child).expect("batten hook")
+        .output_with_stdin(&claude_payload(command))
+        .expect("batten hook")
 }
 
 #[test]

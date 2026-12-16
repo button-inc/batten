@@ -729,21 +729,14 @@ fn a_decide_killed_waiting_on_its_lock_leaves_the_lock_to_its_holder() {
         "the holder still holds the lock after the waiter's kill"
     );
     drop(lock);
-    let mut again = common::batten()
+    let out = common::batten()
         .args(committed_argv())
         .current_dir(&turns.repo)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the next decide");
-    again
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(turns.transcript().display().to_string().as_bytes())
-        .expect("hand it the transcript");
-    let out = crate::common::finished(again).expect("the next decide finishes");
+        .output_with_stdin(&turns.transcript().display().to_string())
+        .expect("the next decide finishes");
     fired(
         &(
             out.status.code(),

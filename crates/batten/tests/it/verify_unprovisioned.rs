@@ -102,23 +102,14 @@ fn bench(name: &str, manifest: &str) -> std::path::PathBuf {
 
 /// Ask the compiled binary, handing it `probe` on stdin the way the task does.
 fn toolchain(dir: &Path, manifest: &str, probe: &str) -> (i32, String) {
-    use std::io::Write as _;
-
-    let mut child = common::batten()
+    let output = common::batten()
         .args(["doctor", "toolchain", manifest])
         .current_dir(dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("run batten doctor toolchain");
-    child
-        .stdin
-        .take()
-        .expect("the probe channel is open")
-        .write_all(probe.as_bytes())
-        .expect("hand the probe over");
-    let output = crate::common::finished(child).expect("the verb exited");
+        .output_with_stdin(probe)
+        .expect("the verb exited");
     (
         output.status.code().expect("the verb exited"),
         common::stdout(&output),
@@ -245,22 +236,14 @@ fn a_backend_prefixed_and_an_inline_table_key_are_both_read() {
 fn the_refusing_arm_emits_a_json_document_and_not_an_internal_failure() {
     let dir = bench("toolchain-json", MANIFEST);
     let (code, said) = {
-        use std::io::Write as _;
-        let mut child = common::batten()
+        let output = common::batten()
             .args(["doctor", "toolchain", "mise.toml", "-J"])
             .current_dir(&dir)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("run batten doctor toolchain -J");
-        child
-            .stdin
-            .take()
-            .expect("the probe channel is open")
-            .write_all(ONE_MISSING.as_bytes())
-            .expect("hand the probe over");
-        let output = crate::common::finished(child).expect("the verb exited");
+            .output_with_stdin(ONE_MISSING)
+            .expect("the verb exited");
         (
             output.status.code().expect("the verb exited"),
             common::stdout(&output),

@@ -129,7 +129,8 @@ impl Graph {
 
     /// The (node, node) pairs where the first reaches the second, each node
     /// counted as reaching itself.
-    fn reached_pairs(&self) -> usize {
+    #[must_use]
+    pub fn reached_pairs(&self) -> usize {
         self.reach()
             .iter()
             .map(|(node, seen)| seen.len() + usize::from(!seen.contains(node)))
@@ -1463,6 +1464,10 @@ pub struct Metrics {
     pub impls: usize,
     /// Re-export leaves of the crate's own items outside its root.
     pub shims: usize,
+    /// The reached (node, node) pairs [`Self::propagation`] is the share of,
+    /// recorded so a ratio rise is judged against coupling actually added;
+    /// `None` for a record written before it was kept.
+    pub reach: Option<usize>,
 }
 
 impl Metrics {
@@ -1477,14 +1482,19 @@ impl Metrics {
         ]
     }
 
-    /// The record's form: `cycle=<n> propagation=<bp> impls=<n> shims=<n>`.
+    /// The record's form: `cycle=<n> propagation=<bp> impls=<n> shims=<n>`,
+    /// then `reach=<n>` where it is known.
     #[must_use]
     pub fn line(&self) -> String {
-        self.fields()
+        let mut words: Vec<String> = self
+            .fields()
             .iter()
             .map(|(name, value)| format!("{name}={value}"))
-            .collect::<Vec<_>>()
-            .join(" ")
+            .collect();
+        if let Some(reach) = self.reach {
+            words.push(format!("reach={reach}"));
+        }
+        words.join(" ")
     }
 
     /// Parse [`Metrics::line`]'s form; `None` on any missing, extra or
@@ -1503,6 +1513,7 @@ impl Metrics {
             propagation: read.remove("propagation")?,
             impls: read.remove("impls")?,
             shims: read.remove("shims")?,
+            reach: read.remove("reach"),
         };
         read.is_empty().then_some(metrics)
     }
@@ -1521,6 +1532,7 @@ pub fn metrics(root: &Path) -> anyhow::Result<Metrics> {
         propagation: graph.propagation_points(),
         impls: impls.outside + impls.ambiguous,
         shims: shim_census(root)?.reexports,
+        reach: Some(graph.reached_pairs()),
     })
 }
 
@@ -1561,13 +1573,23 @@ pub enum Judged {
 }
 
 /// Compare a measurement with its record, metric by metric.
+///
+/// **PROPAGATION IS A SHARE OF n², SO A MODULE LEAVING RAISES IT** with no
+/// coupling added: moving `stop` and `lock_wait` down into `batten-ambient`
+/// removed only edges from `batten-facts` and refused it (#1276). Where both
+/// sides know their reached pairs, a higher share is worse only when the pairs
+/// grew too; new coupling grows both, so it is still refused.
 #[must_use]
 pub fn judge(recorded: &Metrics, measured: &Metrics) -> Judged {
+    let reach_grew = match (recorded.reach, measured.reach) {
+        (Some(was), Some(now)) => now > was,
+        _ => true,
+    };
     let worse: Vec<_> = recorded
         .fields()
         .iter()
         .zip(measured.fields())
-        .filter(|((_, was), (_, now))| now > was)
+        .filter(|((name, was), (_, now))| now > was && (*name != "propagation" || reach_grew))
         .map(|((name, was), (_, now))| (*name, *was, now))
         .collect();
     if !worse.is_empty() {
@@ -2092,6 +2114,71 @@ mod tests {
         assert_eq!(tarjan.next, 2);
         assert_eq!(tarjan.stack, [1, 2]);
         assert_eq!(tarjan.on_stack, [false, true, true]);
+    }
+
+    /// A propagation share that rose because modules LEFT is not worse; one
+    /// that rose with the reached pairs is (#1276).
+    ///
+    /// Fails by: the reach conjunct dropped (the module move refused again),
+    /// or applied to a metric other than propagation, or a known growth in
+    /// reach let through.
+    #[test]
+    fn a_propagation_rise_is_worse_only_where_reach_grew() {
+        let recorded = Metrics {
+            cycle: 1,
+            propagation: 1078,
+            impls: 0,
+            shims: 0,
+            reach: Some(57),
+        };
+        let shrunk = Metrics {
+            propagation: 1224,
+            reach: Some(54),
+            ..recorded
+        };
+        assert_eq!(judge(&recorded, &shrunk), Judged::Better);
+        let grew = Metrics {
+            reach: Some(58),
+            ..shrunk
+        };
+        assert_eq!(
+            judge(&recorded, &grew),
+            Judged::Worse(vec![("propagation", 1078, 1224)])
+        );
+        // AN UNKNOWN RECORDED REACH judges the share alone, as before.
+        let unknown = Metrics {
+            reach: None,
+            ..recorded
+        };
+        assert!(matches!(judge(&unknown, &shrunk), Judged::Worse(_)));
+        // THE CONJUNCT IS PROPAGATION'S ONLY: a cycle rise is worse whatever
+        // the reach did.
+        let tangled = Metrics { cycle: 2, ..shrunk };
+        assert_eq!(
+            judge(&recorded, &tangled),
+            Judged::Worse(vec![("cycle", 1, 2)])
+        );
+    }
+
+    /// The record line carries `reach` where known and parses back to it.
+    #[test]
+    fn a_record_line_round_trips_its_reach() {
+        let measured = Metrics {
+            cycle: 3,
+            propagation: 10,
+            impls: 1,
+            shims: 0,
+            reach: Some(9),
+        };
+        assert_eq!(
+            measured.line(),
+            "cycle=3 propagation=10 impls=1 shims=0 reach=9"
+        );
+        assert_eq!(Metrics::parse(&measured.line()), Some(measured));
+        assert_eq!(
+            Metrics::parse("cycle=3 propagation=10 impls=1 shims=0").map(|m| m.reach),
+            Some(None)
+        );
     }
 
     /// Fails by: a file's module path answered as anything but its own

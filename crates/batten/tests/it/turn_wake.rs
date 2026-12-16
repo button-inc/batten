@@ -5,7 +5,6 @@
 
 use crate::common;
 use std::fs;
-use std::io::Write as _;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
@@ -57,14 +56,9 @@ fn hook(dir: &Path, payload: &batten_facts::json::Value) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.to_string().as_bytes())
-        .expect("write stdin");
-    crate::common::finished(child).expect("run batten")
+    command
+        .output_with_stdin(&payload.to_string())
+        .expect("run batten")
 }
 
 #[test]

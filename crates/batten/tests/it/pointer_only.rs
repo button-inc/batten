@@ -60,7 +60,6 @@
 
 use crate::common;
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::Stdio;
 
@@ -3382,7 +3381,6 @@ fn run_in(corpus: &Corpus, args: &[&str], stdin: Stdin) -> Run {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten");
     let payload = match stdin {
         Stdin::Nothing => String::new(),
         Stdin::MediatedCall => mediated_call(),
@@ -3407,16 +3405,7 @@ fn run_in(corpus: &Corpus, args: &[&str], stdin: Stdin) -> Run {
     // reached a verb that DOES read it — and the assertions below would then be
     // judging output produced from no input, which is the false green this file
     // exists to prevent.
-    if let Err(error) = child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(payload.as_bytes())
-        && error.kind() != std::io::ErrorKind::BrokenPipe
-    {
-        panic!("write stdin: {error:?}");
-    }
-    let output = crate::common::finished(child).expect("await batten");
+    let output = command.output_with_stdin(&payload).expect("await batten");
     Run {
         code: output.status.code(),
         stdout: output.stdout,

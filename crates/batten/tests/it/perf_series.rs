@@ -87,27 +87,9 @@ fn record(dir: &Path, input: &str) -> Output {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten perf record");
-    {
-        use std::io::Write as _;
-        // A REFUSAL CAN BEAT THE WRITE: off trunk the child refuses and exits
-        // before it reads, so its end of the pipe may already be closed. The
-        // refusal is what such a case asserts, so a broken pipe is not the
-        // write failing; any other error still is.
-        let written = child
-            .stdin
-            .as_mut()
-            .expect("stdin")
-            .write_all(input.as_bytes());
-        if let Err(error) = written {
-            assert_eq!(
-                error.kind(),
-                std::io::ErrorKind::BrokenPipe,
-                "write records: {error}"
-            );
-        }
-    }
-    crate::common::finished(child).expect("run batten perf record")
+    command
+        .output_with_stdin(input)
+        .expect("run batten perf record")
 }
 
 /// The note `notes_ref` carries for HEAD, or `None`.
@@ -225,17 +207,7 @@ fn the_metric_and_runner_are_stamped_into_the_record() {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = command.spawn().expect("spawn");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .as_mut()
-            .expect("stdin")
-            .write_all(RECORDS.as_bytes())
-            .expect("write");
-    }
-    let outcome = crate::common::finished(child).expect("run");
+    let outcome = command.output_with_stdin(RECORDS).expect("run");
     assert_eq!(outcome.status.code(), Some(0), "{}", stderr(&outcome));
 
     let stored = note(&dir).expect("a note on HEAD");

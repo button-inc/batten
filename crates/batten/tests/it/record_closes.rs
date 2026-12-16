@@ -44,25 +44,15 @@ fn repo(name: &str) -> PathBuf {
 
 /// Run the verb with `body` on stdin, and return its exit status.
 fn record(root: &Path, body: &str) -> std::process::Output {
-    let mut child = common::batten()
+    common::batten()
         .arg("record")
         .arg("closes")
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn the compiled binary");
-    {
-        use std::io::Write as _;
-        child
-            .stdin
-            .as_mut()
-            .expect("stdin is piped")
-            .write_all(body.as_bytes())
-            .expect("write the body");
-    }
-    crate::common::finished(child).expect("the verb terminates")
+        .output_with_stdin(body)
+        .expect("the verb terminates")
 }
 
 /// Read the record back through the engine's own path derivation.

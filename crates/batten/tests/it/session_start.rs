@@ -28,7 +28,6 @@ pub(crate) fn door(
     event: &str,
     extra: &batten_facts::json::Value,
 ) -> (String, String) {
-    use std::io::Write as _;
     // THE REPOSITORY'S OWN SESSION (CLOUD-2840): a session's home is recorded
     // in the suite's shared state root by its id, so one fixed id judged every
     // fixture's call in the first fixture's repository under `cargo test`.
@@ -41,21 +40,14 @@ pub(crate) fn door(
     if let (Some(into), Some(from)) = (payload.as_object_mut(), extra.as_object()) {
         into.extend(from.clone());
     }
-    let mut child = common::batten()
+    let outcome = common::batten()
         .current_dir(repo)
         .args(["adjudicate", "--harness", "claude-code"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("the binary runs");
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(payload.to_string().as_bytes())
-        .expect("write stdin");
-    let outcome = crate::common::finished(child).expect("wait for batten");
+        .output_with_stdin(&payload.to_string())
+        .expect("wait for batten");
     assert_eq!(outcome.status.code(), Some(0), "{}", stderr(&outcome));
     (stdout(&outcome), stderr(&outcome))
 }

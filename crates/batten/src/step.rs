@@ -3283,6 +3283,11 @@ fn before_the_build(
         // K6 (conformance X6b): a run stopped here owes its unit, its start
         // record written, so the next run runs the unit and closes it once.
         batten_ambient::stop::at("K6");
+        // COUNTED TOO (CLOUD-2904, the trophy): a case that stops the lap at a
+        // LATER step's start (`killed_after_one_push`: f-a done, f-b held)
+        // arms the `n`th K6 in process, where it held a spawned unit and
+        // killed the lap.
+        batten_ambient::stop::nth("K6");
     }
     None
 }
@@ -6602,6 +6607,12 @@ fn stopped_on_worker(panic: &(dyn std::any::Any + Send)) {
 
 /// Whether a worker reached an armed stop that no graph has re-raised yet.
 fn stop_pending() -> bool {
+    // ANY THREAD'S STOP, not only a graph worker's: a drain or reactor task
+    // that reached an armed point ends the lap as a kill would.
+    #[cfg(debug_assertions)]
+    if batten_ambient::stop::pending() {
+        return true;
+    }
     STOPPED_ON_WORKER.lock().is_ok_and(|held| held.is_some())
 }
 
@@ -6613,8 +6624,11 @@ fn reraise_stop() {
         .ok()
         .and_then(|mut held| held.take());
     #[cfg(debug_assertions)]
-    if let Some(point) = point {
-        std::panic::panic_any(batten_ambient::stop::Stopped(point));
+    {
+        if let Some(point) = point {
+            std::panic::panic_any(batten_ambient::stop::Stopped(point));
+        }
+        batten_ambient::stop::reraise();
     }
     #[cfg(not(debug_assertions))]
     let _ = point;

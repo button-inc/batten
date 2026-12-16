@@ -39,7 +39,6 @@
 use crate::common;
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
@@ -142,14 +141,7 @@ fn hook(dir: &Path, payload: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    crate::common::finished(child).expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 fn stdout_of(output: &Output) -> String {

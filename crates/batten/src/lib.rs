@@ -29,6 +29,7 @@ pub mod action;
 pub mod admission;
 pub mod advisory;
 pub mod agent;
+mod directive_journal;
 pub use batten_base::arm;
 pub mod artifact;
 pub mod asked;
@@ -122,6 +123,7 @@ pub mod findings;
 pub use batten_base::forge;
 /// Declared `[[forge.query]]` reads, walked and reduced into a record family a
 /// module decides over (CLOUD-843).
+pub mod forge_catalog;
 pub mod forge_event;
 pub mod forge_query;
 pub use batten_core::git;
@@ -988,6 +990,23 @@ pub fn run(
             out,
             err,
         ),
+        // THE ROOT DISPATCHES THE LEAVES THAT ARE OTHER MODULES' VERBS: routed
+        // through `record`, each was an edge holding `release`, `attestation`
+        // and `reclaim` in the crate's largest cycle (`modules-ratchet`, #1276).
+        Some(Command::Record {
+            command: cli::RecordCommand::Release { tag, manifest },
+        }) => release::run_record(tag.as_deref(), &manifest, err),
+        Some(Command::Record {
+            command:
+                cli::RecordCommand::Attestation {
+                    tag,
+                    binary,
+                    verifier,
+                },
+        }) => attestation::run(tag.as_deref(), &binary, verifier.as_deref(), err),
+        Some(Command::Record {
+            command: cli::RecordCommand::Census { command },
+        }) => reclaim::run(command, input.boot_time(), out, err),
         Some(Command::Record { command }) => record::run(command, &overrides, &mut input, out, err),
         Some(Command::Ci { command }) => run_ci(&command, &overrides, out, err),
         // `install` is the engine's own contract check; the leaves CLOUD-843
@@ -24537,7 +24556,7 @@ fn call_facts(
         red_head: red_head_for(policy, envelope),
         commit_subject: commit_subject_for(policy, envelope),
         pathspec_status: pathspec_status_for(policy, envelope),
-        shell_introduced: shell_introduced_for(policy, envelope),
+        shell_introduced: hook::shell_introduced_for(policy, envelope, hook_authority_root()),
         prospective: prospective_for(policy, envelope),
         budgeted: budgeted_for(policy, envelope),
         ratcheted: ratcheted_for(policy, envelope),
@@ -24641,22 +24660,6 @@ fn first_line(path: &std::path::Path) -> facts::Look<String> {
     match String::from_utf8(bytes) {
         Ok(text) if complete => hook::commit_subject(&text),
         _ => facts::Look::CouldNotLook,
-    }
-}
-
-/// Whether this call's write authors shell (CLOUD-2335), resolved only for a
-/// pre-tool write some policy row selects, so every other call reads nothing.
-fn shell_introduced_for(
-    policy: &hook::Policy,
-    envelope: &hook::Envelope,
-) -> hook::ShellIntroducedFacts {
-    if envelope.event == crate::config_model::Event::PreTool
-        && envelope.operation == hook::Operation::Write
-        && policy.reads_pinned(envelope)
-    {
-        hook::shell_introduced(hook_authority_root(), envelope)
-    } else {
-        facts::Look::CouldNotLook
     }
 }
 
@@ -31200,9 +31203,7 @@ fn rearm_unlanded(envelope: &hook::Envelope) {
     }
 }
 
-/// The receipt family journaling each operator message on a branch (CLOUD-2811).
-/// Branch-keyed, so a landed branch's journal retires with it.
-const DIRECTIVES: &str = "directives";
+use crate::directive_journal::{DIRECTIVES, directives_owed_path};
 
 /// The record family holding a branch's design corrections, written by
 /// `batten record named corrections` and pointed at after a compaction beside
@@ -31308,44 +31309,6 @@ fn report_directives(envelope: &hook::Envelope, advice: &mut Vec<advisory::Advic
             refusal::Fix::None,
         ),
     );
-}
-
-/// The receipt family holding the journal lines a compacted session still owes
-/// a read of: the journal's line count, then one `<first> <count>` line per
-/// `Read` that returned part of it.
-const DIRECTIVES_OWED: &str = "directives-owed";
-
-/// Where [`DIRECTIVES_OWED`] lives for `branch`.
-fn directives_owed_path(git_dir: &Path, branch: &str) -> PathBuf {
-    record::family_path(git_dir, branch, DIRECTIVES_OWED)
-}
-
-/// How many journal lines a compacted session has not yet read, and the
-/// journal's path, or `None` where nothing is owed (no compaction, or every
-/// line read): the `directives-owed` fact `policy/directive-read-whole.rego`
-/// reads.
-pub(crate) fn directives_owed(root: &Path) -> Option<(u64, PathBuf)> {
-    let branch = git::current_branch(root).ok().flatten()?;
-    let git_dir = crate::git::store_git_dir(root).ok()?;
-    let text =
-        crate::fsio::stream::bounded_text(directives_owed_path(&git_dir, &branch), 1 << 20).ok()?;
-    let mut lines = text.lines();
-    let total: u64 = lines.next()?.trim().parse().ok()?;
-    let mut read = vec![false; usize::try_from(total).ok()?];
-    for range in lines {
-        let mut parts = range.split_whitespace().map(str::parse::<u64>);
-        let (Some(Ok(first)), Some(Ok(count))) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        for line in first.saturating_sub(1)..first.saturating_sub(1).saturating_add(count) {
-            if let Some(seen) = usize::try_from(line).ok().and_then(|at| read.get_mut(at)) {
-                *seen = true;
-            }
-        }
-    }
-    let unread = u64::try_from(read.iter().filter(|seen| !**seen).count()).ok()?;
-    let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
-    (unread > 0).then_some((unread, journal))
 }
 
 /// Pay for the journal lines a `Read` returned (see [`report_directives`]):

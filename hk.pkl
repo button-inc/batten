@@ -22,6 +22,15 @@ amends "package://github.com/jdx/hk/releases/download/v1.56.1/hk@1.56.1#/Config.
 
 import "package://github.com/jdx/hk/releases/download/v1.56.1/hk@1.56.1#/Builtins.pkl"
 
+// A HOOK'S `step run` IS NEVER A LAP (#1276): a git hook judges the tree being
+// committed or pushed in place, the staged index included, where a lap judges
+// a frozen `HEAD`; and a hook's step must never wait on the shared store (the
+// 62.4 s first `pre-push`, 8bbec8fc8). Every hook step runs as a node of the
+// run that judges it, the role a graph node already declares.
+env {
+  ["BATTEN_GRAPH_NODE"] = "1"
+}
+
 // The gate, defined once and shared by two hooks:
 //   - `pre-commit` runs it in fix mode on the way into a commit (stashes, applies
 //     the fixers).

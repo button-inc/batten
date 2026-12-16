@@ -1,11 +1,11 @@
 # The module-graph record (CLOUD-2821): one line per crate source root, held by
 # `batten modules ratchet`. A worse metric is refused; `mise run
 # modules-ratchet` tightens a better one. Never loosen a line by hand.
-crates/batten-ambient/src cycle=1 propagation=1563 impls=0 shims=0
-crates/batten-base/src cycle=2 propagation=440 impls=0 shims=0
-crates/batten-codemods/src cycle=1 propagation=5000 impls=0 shims=0
-crates/batten-core/src cycle=3 propagation=1579 impls=0 shims=0
-crates/batten-facts/src cycle=1 propagation=1078 impls=0 shims=0
-crates/batten-fsio/src cycle=1 propagation=3333 impls=0 shims=0
-crates/batten-stream/src cycle=1 propagation=10000 impls=0 shims=0
-crates/batten/src cycle=60 propagation=4456 impls=0 shims=0
+crates/batten-ambient/src cycle=1 propagation=1319 impls=0 shims=0 reach=19
+crates/batten-base/src cycle=2 propagation=440 impls=0 shims=0 reach=93
+crates/batten-codemods/src cycle=1 propagation=5000 impls=0 shims=0 reach=2
+crates/batten-core/src cycle=3 propagation=1579 impls=0 shims=0 reach=57
+crates/batten-facts/src cycle=1 propagation=1224 impls=0 shims=0 reach=54
+crates/batten-fsio/src cycle=1 propagation=3333 impls=0 shims=0 reach=3
+crates/batten-stream/src cycle=1 propagation=10000 impls=0 shims=0 reach=1
+crates/batten/src cycle=52 propagation=4187 impls=0 shims=0 reach=8090

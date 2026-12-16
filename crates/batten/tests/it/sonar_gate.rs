@@ -637,7 +637,7 @@ fn tsv(runs: &[Value]) -> String {
 /// name that may be absent — the exact invocation the retired body made.
 fn engine_word(runs: &[Value]) -> String {
     let answered = common::task_env("CI_ANSWERED_CONCLUSIONS");
-    let mut child = common::batten()
+    let output = common::batten()
         .args([
             "checks",
             "green",
@@ -652,15 +652,8 @@ fn engine_word(runs: &[Value]) -> String {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("the compiled binary runs");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(tsv(runs).as_bytes())
-        .expect("the reading reaches the child");
-    let output = crate::common::finished(child).expect("the child answers");
+        .output_with_stdin(&tsv(runs))
+        .expect("the child answers");
     let document: Value = batten_facts::json::from_slice(&output.stdout).expect("a JSON verdict");
     document["verdict"]
         .as_str()

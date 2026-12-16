@@ -111,8 +111,8 @@ it runs that you can't is a bug (`mem:github-access`).
    `land` won't ready what your own gates refuse. Push early, fix after.
 2. **`mise run land`, backgrounded — the one step after pushing.** Each lap runs
    `verify` (mirrors CI, runs `linear-check`, refuses a branch stale on
-   `origin/main`), so neither is a prior step (CLOUD-2240). `land` readies after
-   its push — a ready by hand buys only draft-era skips (CLOUD-247). No wall clock, only counts, never the PR webhook;
+   `origin/main`), so neither is a prior step. `land` readies after
+   its push — a ready by hand buys only draft-era skips. No wall clock, only counts, never the PR webhook;
    it stops on a conflict, a failed `verify` or red CI, never on a lap count. **When
    a stop says run it again, run it again.**
 3. **Never re-run CI on an already-tested SHA.** Fast-forward means `main` takes

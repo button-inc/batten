@@ -513,15 +513,26 @@ pub(crate) fn verb(
 /// on `memory_host` leans on this one; it is the only one in this file paying
 /// a socket and a certificate.
 ///
+/// THE WHOLE EXCHANGE IS HELD, NOT ONLY ITS RESULT: per scenario, the exit
+/// code, the request log (each service and path, the case name normalized
+/// out) and the stored refs must agree, and the real side's exchange is
+/// pinned by snapshot, so drift on EITHER side fails here rather than leaving
+/// every memory-host case green over a stale fake. A faulted push is one of
+/// the scenarios: the cases that hold or fail a push lean on the fake's
+/// fault answering as the real host's does.
+///
 /// Fails by: the in-memory host answering a request the real one would not,
 /// or the reverse, so a case green over memory proves nothing over the wire.
 // PROCESS-BOUNDARY: the real host's TLS socket is the reference the fake is held to.
 // CONTRACT: memory_host
 #[test]
 fn the_in_memory_store_holds_what_the_real_one_does() {
-    let publish_through = |case: &str, real: bool| -> Vec<(String, Vec<String>)> {
+    use crate::common::state_host::Fault;
+    type Exchange = (Option<i32>, Vec<String>, Vec<(String, Vec<String>)>);
+    let publish_through = |case: &str, real: bool, fault: Option<Fault>| -> Exchange {
         let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
         let repos = vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())];
+        // PROCESS-BOUNDARY: the contract's real side, the socket the in-memory host is held to.
         let host = if real {
             crate::common::state_host::https_host(case, repos)
         } else {
@@ -530,29 +541,111 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
         record(&one, &state, "verify");
+        let before = host.requests().len();
+        if let Some(fault) = fault {
+            host.fault_on("/git-receive-pack", fault);
+        }
         let published = verb(&one, &state, &host, STATE_PATH, "publish");
-        assert_eq!(published.status.code(), Some(0), "{case}: {published:?}");
+        let code = published.status.code();
+        let requests = host.requests()[before..]
+            .iter()
+            .map(|target| target.replace(case, "<case>"))
+            .collect();
         // EACH SIDE'S OWN HEAD READ AS `<head>`: the two clones are committed
         // a moment apart, so their SHAs differ whenever a second ticks between
         // them; what the fake is held to is which rows land, not the clock.
         let head = git_in(&one, &["rev-parse", "HEAD"]);
         let head = head.trim();
         let refs = git_in(&state_git, &["for-each-ref", "--format=%(refname)"]);
-        refs.lines()
+        let stored = refs
+            .lines()
             .map(|name| {
                 let paths = git_in(&state_git, &["ls-tree", "-r", "--name-only", name]);
                 let paths = paths.lines().map(|path| path.replace(head, "<head>"));
                 (name.to_owned(), paths.collect())
             })
-            .collect()
+            .collect();
+        (code, requests, stored)
     };
-    let real = publish_through("store-contract-real", true);
-    let fake = publish_through("store-contract-memory", false);
-    assert!(!real.is_empty(), "the real host received the publish");
-    assert_eq!(
-        fake, real,
-        "the in-memory store holds what the real one does"
-    );
+    let mut pinned = Vec::new();
+    for (scenario, fault) in [("clean", None), ("push-fails", Some(Fault::Fail))] {
+        let real = publish_through(&format!("store-contract-{scenario}-real"), true, fault);
+        let fake = publish_through(&format!("store-contract-{scenario}-memory"), false, fault);
+        assert!(
+            !real.1.is_empty(),
+            "{scenario}: the real host received the publish"
+        );
+        assert_eq!(
+            fake, real,
+            "{scenario}: the in-memory store answers as the real one does"
+        );
+        pinned.push(format!(
+            "{scenario}: exit {:?}\n{}\nrefs {:?}",
+            real.0,
+            real.1.join("\n"),
+            real.2
+        ));
+    }
+    let (real, fake) = (held_push(true), held_push(false));
+    assert_eq!(fake, real, "a held push leaves each store the same");
+    pinned.push(format!("push-held: refs {real:?}"));
+    insta::assert_snapshot!(pinned.join("\n\n"));
+}
+
+/// The contract's held-push scenario: the real host reads the swap and never
+/// answers, and the publisher is killed there; the in-memory host's held
+/// reply stops the in-process publisher at the same moment. What each store
+/// then holds must agree, or every case that stops a push on `memory_host`
+/// proves nothing about a kill on the wire. The store's refs, after.
+fn held_push(real: bool) -> Vec<String> {
+    use crate::common::state_host::Fault;
+    {
+        let case = if real {
+            "store-contract-held-real"
+        } else {
+            "store-contract-held-memory"
+        };
+        let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
+        let repos = vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())];
+        // PROCESS-BOUNDARY: the contract's real side, the socket the in-memory host is held to.
+        let host = if real {
+            crate::common::state_host::https_host(case, repos)
+        } else {
+            crate::common::state_host::memory_host(case, repos)
+        };
+        let one = wired_clone(case, &host);
+        let state = scratch(&format!("{case}-state")).join("state");
+        record(&one, &state, "verify");
+        host.fault_on("/git-receive-pack", Fault::NeverAnswer);
+        if real {
+            // PROCESS-BOUNDARY: the real kill on a held socket the fake's stop stands for.
+            let mut child = crate::common::spawned_batten()
+                .args(["receipt", "publish"])
+                .current_dir(&one)
+                .env(batten::session::STATE_REPO_ENV, STATE_PATH)
+                .env("SSL_CERT_FILE", &host.ca)
+                .env("NO_PROXY", "127.0.0.1")
+                .env("no_proxy", "127.0.0.1")
+                .state_dir(&state)
+                .spawn()
+                .expect("start the publish");
+            host.await_request("/git-receive-pack");
+            child.kill().expect("SIGKILL the held publish");
+            child.wait().expect("reap the held publish");
+        } else {
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                verb(&one, &state, &host, STATE_PATH, "publish")
+            }));
+            assert!(
+                stopped.is_err(),
+                "the in-process publish stopped on its held push"
+            );
+        }
+        git_in(&state_git, &["for-each-ref", "--format=%(refname)"])
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[test]

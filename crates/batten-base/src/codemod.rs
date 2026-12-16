@@ -35,6 +35,7 @@ use std::fmt;
 
 use ra_ap_syntax::ast::HasArgList as _;
 use ra_ap_syntax::ast::HasModuleItem as _;
+use ra_ap_syntax::ast::HasName as _;
 use ra_ap_syntax::syntax_editor::{SyntaxEdit, SyntaxEditor};
 use ra_ap_syntax::{AstNode as _, ast};
 
@@ -1680,6 +1681,375 @@ pub fn redirect_chain_root(
         edited.replace_range(range, to);
     }
     Ok(edited)
+}
+
+/// Fold a spawn that only carries bytes to stdin into one call (CLOUD-2904).
+///
+/// Within one block, the triple
+///
+/// ```text
+/// let mut <child> = <command>.spawn().expect(..);
+/// <child>.stdin…write_all(<input>.as_bytes())…;
+/// …<finish>(<child>)…
+/// ```
+///
+/// becomes `<command>.<to>(&<input>)` at the `<finish>(<child>)` call, and the
+/// first two statements go. Matched only where `<child>` is named nowhere else
+/// in the block, so a child read, waited on or killed — a process that IS the
+/// subject — is left whole, as is any statement marked `PROCESS-BOUNDARY`.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn fold_stdin_pipe(
+    source: &str,
+    edition: Edition,
+    (root, finish): (&str, &str),
+    to: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for list in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::StmtList::cast)
+    {
+        let statements: Vec<ast::Stmt> = list.statements().collect();
+        for (at, statement) in statements.iter().enumerate() {
+            let Some((child, command)) = spawned_child(statement) else {
+                continue;
+            };
+            // ONLY A DOOR'S CHILD: a `std::process::Command` handed in as a
+            // parameter has no `<to>` method, and folding it does not compile.
+            if marked_boundary(statement.syntax())
+                || !door_rooted(&command, root, &statements[..at])
+            {
+                continue;
+            }
+            let Some((write_at, input)) = statements
+                .iter()
+                .enumerate()
+                .skip(at + 1)
+                .find_map(|(index, later)| writes_input(later, &child).map(|input| (index, input)))
+            else {
+                continue;
+            };
+            let finishes: Vec<ast::CallExpr> = list
+                .syntax()
+                .descendants()
+                .filter_map(ast::CallExpr::cast)
+                .filter(|call| finishes_child(call, finish, &child))
+                .collect();
+            // NAMED NOWHERE ELSE: the binding, the write and the finish are
+            // the child's only three mentions, or its process is the subject.
+            let mentions = list
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                .filter(|token| {
+                    token.kind() == ra_ap_syntax::SyntaxKind::IDENT && token.text() == child
+                })
+                .count();
+            let [the_finish] = finishes.as_slice() else {
+                continue;
+            };
+            if mentions != 3 {
+                continue;
+            }
+            let argument = if input.contains(|c: char| c.is_whitespace()) {
+                format!("&({input})")
+            } else {
+                format!("&{input}")
+            };
+            for removed in [statement, &statements[write_at]] {
+                edits.push((whole_lines(source, removed.syntax()), String::new()));
+            }
+            let range = the_finish.syntax().text_range();
+            edits.push((
+                usize::from(range.start())..usize::from(range.end()),
+                format!("{command}.{to}({argument})"),
+            ));
+        }
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in edits {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
+/// Respell the root of a binding whose value is later spawned (CLOUD-2904).
+///
+/// `let mut <name> = <root>();` becomes `let mut <name> = <to>();` with `mark`
+/// as a comment line above it, wherever the same block calls
+/// `<name>….spawn()`: the live child is the case's subject, so its door is the
+/// spawned one, and the mark says so where `binary_spawn_count` counts it. A
+/// binding already marked `PROCESS-BOUNDARY`, or never spawned, is left whole.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn redirect_spawned_root(
+    source: &str,
+    edition: Edition,
+    (root, to): (&str, &str),
+    mark: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for list in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::StmtList::cast)
+    {
+        for statement in list.statements() {
+            let ast::Stmt::LetStmt(binding) = &statement else {
+                continue;
+            };
+            let (Some(ast::Pat::IdentPat(name)), Some(ast::Expr::CallExpr(call))) =
+                (binding.pat(), binding.initializer())
+            else {
+                continue;
+            };
+            let Some(name) = name.name().map(|name| name.text().to_string()) else {
+                continue;
+            };
+            let rooted = call
+                .arg_list()
+                .is_some_and(|list| list.args().next().is_none())
+                && call.expr().is_some_and(|callee| {
+                    let text = callee.syntax().to_string();
+                    text == root || text.ends_with(&format!("::{root}"))
+                });
+            if !rooted || marked_boundary(statement.syntax()) {
+                continue;
+            }
+            let spawned = list
+                .syntax()
+                .descendants()
+                .filter_map(ast::MethodCallExpr::cast)
+                .filter(|spawn| spawn.name_ref().is_some_and(|it| it.text() == "spawn"))
+                .any(|spawn| {
+                    std::iter::successors(spawn.receiver(), |inner| match inner {
+                        ast::Expr::MethodCallExpr(call) => call.receiver(),
+                        _ => None,
+                    })
+                    .any(|inner| inner.syntax().to_string() == name)
+                });
+            if !spawned {
+                continue;
+            }
+            let Some(callee) = call.expr() else {
+                continue;
+            };
+            let range = callee.syntax().text_range();
+            let callee_text = callee.syntax().to_string();
+            // A PATH `to` REPLACES THE WHOLE CALLEE, so a bare `root()` that a
+            // `use` brought in needs no new import; a bare `to` keeps the path.
+            let respelled = if to.contains("::") {
+                to.to_owned()
+            } else {
+                callee_text
+                    .strip_suffix(root)
+                    .map_or_else(|| to.to_owned(), |prefix| format!("{prefix}{to}"))
+            };
+            edits.push((
+                usize::from(range.start())..usize::from(range.end()),
+                respelled,
+            ));
+            let start = usize::from(statement.syntax().text_range().start());
+            let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+            let indent = &source[line_start..start];
+            if indent.trim().is_empty() {
+                edits.push((start..start, format!("// {mark}\n{indent}")));
+            }
+        }
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse((range.start, range.end)));
+    let mut edited = source.to_owned();
+    for (range, text) in edits {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
+/// Put `// <mark>` above every statement that calls `call` (by its last path
+/// segment), unless the statement already carries a `PROCESS-BOUNDARY` mark.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn mark_calls(
+    source: &str,
+    edition: Edition,
+    call: &str,
+    mark: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut starts: Vec<usize> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .filter(|found| {
+            found.expr().is_some_and(|callee| {
+                let text = callee.syntax().to_string();
+                text == call || text.ends_with(&format!("::{call}"))
+            })
+        })
+        .filter(|found| !marked_boundary(found.syntax()))
+        .filter_map(|found| {
+            found
+                .syntax()
+                .ancestors()
+                .find(|ancestor| ast::Stmt::can_cast(ancestor.kind()))
+                .map(|statement| usize::from(statement.text_range().start()))
+        })
+        .collect();
+    starts.sort_unstable_by(|a, b| b.cmp(a));
+    starts.dedup();
+    let mut edited = source.to_owned();
+    for start in starts {
+        let line_start = edited[..start].rfind('\n').map_or(0, |at| at + 1);
+        let indent = edited[line_start..start].to_owned();
+        if indent.trim().is_empty() {
+            edited.insert_str(start, &format!("// {mark}\n{indent}"));
+        }
+    }
+    Ok(edited)
+}
+
+/// Whether `command`'s text starts at a `root()` call, or at a binding one of
+/// `earlier` statements initialises with a chain starting at `root()`.
+fn door_rooted(command: &str, root: &str, earlier: &[ast::Stmt]) -> bool {
+    let starts_at_root = |text: &str| {
+        let head = text.split('.').next().unwrap_or_default().trim();
+        head == format!("{root}()") || head.ends_with(&format!("::{root}()"))
+    };
+    if starts_at_root(command) {
+        return true;
+    }
+    let name = command.split('.').next().unwrap_or_default().trim();
+    earlier.iter().rev().any(|statement| {
+        let ast::Stmt::LetStmt(binding) = statement else {
+            return false;
+        };
+        matches!(binding.pat(), Some(ast::Pat::IdentPat(pat))
+            if pat.name().is_some_and(|it| it.text() == name))
+            && binding
+                .initializer()
+                .is_some_and(|value| starts_at_root(&value.syntax().to_string()))
+    })
+}
+
+/// `let mut <child> = <command>.spawn().expect(..);`: the child's name and the
+/// command's text.
+fn spawned_child(statement: &ast::Stmt) -> Option<(String, String)> {
+    let ast::Stmt::LetStmt(binding) = statement else {
+        return None;
+    };
+    let ast::Pat::IdentPat(name) = binding.pat()? else {
+        return None;
+    };
+    let ast::Expr::MethodCallExpr(expect) = binding.initializer()? else {
+        return None;
+    };
+    let ast::Expr::MethodCallExpr(spawn) = expect.receiver()? else {
+        return None;
+    };
+    if expect.name_ref()?.text() != "expect"
+        || spawn.name_ref()?.text() != "spawn"
+        || spawn.arg_list()?.args().next().is_some()
+    {
+        return None;
+    }
+    Some((
+        name.name()?.text().to_string(),
+        spawn.receiver()?.syntax().to_string(),
+    ))
+}
+
+/// `<child>.stdin…write_all(<input>.as_bytes())…;`: the input's text.
+fn writes_input(statement: &ast::Stmt, child: &str) -> Option<String> {
+    let ast::Stmt::ExprStmt(expression) = statement else {
+        return None;
+    };
+    let write = expression
+        .syntax()
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .find(|call| {
+            call.name_ref()
+                .is_some_and(|name| name.text() == "write_all")
+        })?;
+    let rooted = std::iter::successors(write.receiver(), |inner| match inner {
+        ast::Expr::MethodCallExpr(call) => call.receiver(),
+        ast::Expr::FieldExpr(field) => field.expr(),
+        _ => None,
+    })
+    .any(|inner| {
+        matches!(&inner, ast::Expr::FieldExpr(field)
+            if field.name_ref().is_some_and(|name| name.text() == "stdin")
+                && field.expr().is_some_and(|base| base.syntax().to_string() == child))
+    });
+    let mut args = write.arg_list()?.args();
+    let (Some(ast::Expr::MethodCallExpr(bytes)), None) = (args.next(), args.next()) else {
+        return None;
+    };
+    (rooted && bytes.name_ref()?.text() == "as_bytes")
+        .then(|| bytes.receiver().map(|input| input.syntax().to_string()))
+        .flatten()
+}
+
+/// `<finish>(<child>)`, `<finish>` named by its last path segment.
+fn finishes_child(call: &ast::CallExpr, finish: &str, child: &str) -> bool {
+    let named = call.expr().is_some_and(|callee| {
+        let text = callee.syntax().to_string();
+        text == finish || text.ends_with(&format!("::{finish}"))
+    });
+    let mut args = call.arg_list().into_iter().flat_map(|list| list.args());
+    named
+        && matches!((args.next(), args.next()), (Some(only), None) if only.syntax().to_string() == child)
+}
+
+/// `node`'s range widened to its whole lines: the indent before it and the
+/// line end after it, so a removed statement leaves no blank line.
+fn whole_lines(source: &str, node: &ra_ap_syntax::SyntaxNode) -> std::ops::Range<usize> {
+    let range = node.text_range();
+    let start = usize::from(range.start());
+    let end = usize::from(range.end());
+    let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+    let start = if source[line_start..start].trim().is_empty() {
+        line_start
+    } else {
+        start
+    };
+    let end = source[end..]
+        .find('\n')
+        .filter(|at| source[end..end + at].trim().is_empty())
+        .map_or(end, |at| end + at + 1);
+    start..end
 }
 
 /// Whether the statement holding `node` carries a `PROCESS-BOUNDARY` comment,

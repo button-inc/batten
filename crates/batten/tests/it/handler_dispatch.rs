@@ -87,24 +87,15 @@ impl Bench {
 
     /// Hand `payload` to the engine's door.
     fn send(&self, payload: &batten_facts::json::Value) -> Door {
-        use std::io::Write as _;
-
         let payload = payload.to_string();
-        let mut child = common::batten()
+        let outcome = common::batten()
             .current_dir(&self.repo)
             .args(["adjudicate", "--harness", "claude-code"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("the binary runs");
-        child
-            .stdin
-            .take()
-            .expect("stdin is piped")
-            .write_all(payload.as_bytes())
-            .expect("write stdin");
-        let outcome = crate::common::finished(child).expect("wait for batten");
+            .output_with_stdin(&payload)
+            .expect("wait for batten");
         // STDERR IS CARRIED because a door that REFUSED says so there, and a case
         // asserting only over stdout reports "the row did not select" for a call
         // the engine never adjudicated at all. Two different defects, one failure
@@ -275,7 +266,6 @@ fn a_current_mediator_produces_no_advisory_on_the_same_call() {
 /// so a re-serialization cannot pass.
 #[test]
 fn a_handler_reads_the_payload_the_host_sent() {
-    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
 
     let repo = scratch("handler-host-bytes").join("repo");
@@ -304,21 +294,14 @@ owner = "CLOUD-2224"
     .unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let payload = "{ \"tool_response\" : {\"file\":{\"content\":\"x\"}} ,\n  \"tool_name\":\"Read\", \"hook_event_name\" :\"PostToolUse\",\"tool_input\":{\"file_path\":\"a\"} }";
-    let mut child = common::batten()
+    let outcome = common::batten()
         .current_dir(&repo)
         .args(["adjudicate", "--harness", "claude-code"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("the binary runs");
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(payload.as_bytes())
-        .expect("write stdin");
-    let outcome = crate::common::finished(child).expect("wait for batten");
+        .output_with_stdin(payload)
+        .expect("wait for batten");
     let received = std::fs::read_to_string(&got).unwrap_or_else(|_| {
         panic!(
             "the handler ran: {}",

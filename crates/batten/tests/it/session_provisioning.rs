@@ -202,8 +202,6 @@ impl Bench {
     /// the host through Batten's own reply, and a contract violation is reported
     /// on stderr. Merging them is how a dropped verdict reads as a delivered one.
     fn session_start(&self) -> Door {
-        use std::io::Write as _;
-
         // THE BENCH'S OWN SESSION (CLOUD-2840): every case in one process
         // shares the suite's state root, where a session's home is recorded by
         // its id. One fixed id was one session across every bench, so a later
@@ -225,21 +223,14 @@ impl Bench {
         })
         .to_string();
 
-        let mut child = common::batten()
+        let outcome = common::batten()
             .current_dir(&self.repo)
             .args(["adjudicate", "--harness", "claude-code"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("the binary runs");
-        child
-            .stdin
-            .take()
-            .expect("stdin is piped")
-            .write_all(payload.as_bytes())
-            .expect("write stdin");
-        let outcome = crate::common::finished(child).expect("wait for batten");
+            .output_with_stdin(&payload)
+            .expect("wait for batten");
         Door {
             out: stdout(&outcome),
             err: stderr(&outcome),

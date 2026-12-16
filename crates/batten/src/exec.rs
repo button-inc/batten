@@ -1075,6 +1075,9 @@ pub struct Collected {
 /// never the gate's own words. The previous collection is restored after.
 #[doc(hidden)]
 pub fn collect_child_output<T>(body: impl FnOnce() -> T) -> (T, Collected) {
+    // THE COLLECTOR IS INSTALLED WHERE A COLLECTION OPENS, so any reader of
+    // `batten_ambient::stdio` sees an open one without going through this module.
+    batten_ambient::stdio::collect_with(offered);
     let before = COLLECTED
         .lock()
         .ok()

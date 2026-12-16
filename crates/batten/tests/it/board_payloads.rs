@@ -41,7 +41,6 @@
 use crate::common;
 use crate::common::StateHome as _;
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Output, Stdio};
 
@@ -108,14 +107,9 @@ impl Store {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().expect("spawn the post-tool event");
-        child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(event.as_bytes())
-            .expect("write the event");
-        let done = crate::common::finished(child).expect("run the post-tool event");
+        let done = command
+            .output_with_stdin(&event)
+            .expect("run the post-tool event");
         assert!(
             done.status.success(),
             "recording a response must not fail: {}",

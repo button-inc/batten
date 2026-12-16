@@ -443,27 +443,20 @@ fn the_threshold_is_overridable_for_a_re_measurement() {
     // Spawned here rather than through `run_with_stdin` because that helper takes
     // no environment, and adding one to it for a single caller would widen a
     // shared helper for this suite's convenience.
-    use std::io::Write as _;
+
     use std::process::Stdio;
 
     let repo = plain("perf-compare-override");
-    let mut child = common::batten()
+    let records = pair("noop", 3.0, 3.3);
+    let output = common::batten()
         .args(["perf", "compare"])
         .current_dir(&repo)
         .env("BENCH_REGRESSION_RATIO", "1.05")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn batten");
-    let records = pair("noop", 3.0, 3.3);
-    child
-        .stdin
-        .take()
-        .expect("stdin is piped")
-        .write_all(records.as_bytes())
-        .expect("write the records");
-    let output = crate::common::finished(child).expect("collect the output");
+        .output_with_stdin(&records)
+        .expect("collect the output");
     // The same 1.1x pair that passes at 1.30 is a regression at 1.05, which is
     // what proves the override reached the comparison rather than being ignored.
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));

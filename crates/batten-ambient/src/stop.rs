@@ -162,6 +162,7 @@ static ARMED_NTH: std::sync::Mutex<Option<(String, u64, u64)>> = std::sync::Mute
 /// how many calls were made. `None` disarms.
 #[cfg(debug_assertions)]
 pub fn arm_nth(armed: Option<(&str, u64)>) {
+    watch();
     if let Ok(mut held) = ARMED_NTH.lock() {
         *held = armed.map(|(point, target)| (point.to_owned(), target, 0));
     }
@@ -195,9 +196,137 @@ pub struct Stopped(pub String);
 /// disarms.
 #[cfg(debug_assertions)]
 pub fn arm(point: Option<&str>) {
+    watch();
     if let Ok(mut armed) = ARMED.lock() {
         *armed = point.map(str::to_owned);
     }
+}
+
+/// A stop raised on ANY thread of this process that its caller has not
+/// re-raised yet (CLOUD-2904, the trophy): a kill ends every thread at once,
+/// so an in-process stop on a worker the caller never joins (a publish drain,
+/// a reactor task) must still end the caller. Filled by the panic hook
+/// [`watch`] installs, read by [`pending`], taken by [`reraise`].
+#[cfg(debug_assertions)]
+static RAISED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Install, once, a panic hook that records every [`Stopped`] unwind in
+/// [`RAISED`] before the previous hook runs. Every arming calls it, so a
+/// process that arms nothing keeps its own hook untouched.
+#[cfg(debug_assertions)]
+fn watch() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if let Some(Stopped(point)) = info.payload().downcast_ref::<Stopped>() {
+                if let Ok(mut raised) = RAISED.lock() {
+                    *raised = Some(point.clone());
+                }
+                return;
+            }
+            previous(info);
+        }));
+    });
+}
+
+/// Stop the calling run here as a kill would (a fake's own stop, such as an
+/// in-memory host's held reply): recorded for [`reraise`], then unwound.
+///
+/// # Panics
+///
+/// Always: the unwind is the stop.
+#[cfg(debug_assertions)]
+pub fn raise(point: &str) -> ! {
+    watch();
+    std::panic::panic_any(Stopped(point.to_owned()))
+}
+
+/// Whether a stop was raised on some thread and not yet re-raised.
+#[cfg(debug_assertions)]
+#[must_use]
+pub fn pending() -> bool {
+    RAISED.lock().is_ok_and(|raised| raised.is_some())
+}
+
+/// Unwind with the stop some thread raised, if one is pending: the caller
+/// that ran the work ends as the killed process did.
+#[cfg(debug_assertions)]
+pub fn reraise() {
+    let point = RAISED.lock().ok().and_then(|mut raised| raised.take());
+    if let Some(point) = point {
+        std::panic::panic_any(Stopped(point));
+    }
+}
+
+/// A point a library caller armed to HOLD at ([`arm_hold`]): the point, whether
+/// a run reached it, and whether the caller released it.
+#[cfg(debug_assertions)]
+static HOLD: std::sync::Mutex<Option<(String, bool, bool)>> = std::sync::Mutex::new(None);
+
+/// Wakes [`await_held`] when the run reaches the point, and the run when the
+/// caller [`release`]s it.
+#[cfg(debug_assertions)]
+static HOLD_MOVED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Arm `point` in this process to HOLD the first run that reaches it until
+/// [`release`] (CLOUD-2904, the testing trophy): the in-process twin of the
+/// fifo hold a spawned run took under [`STOP`], for a case whose subject is
+/// what happens WHILE a run waits there (X6's drain publishing beside a held
+/// unit), not what a kill there leaves. `None` disarms.
+#[cfg(debug_assertions)]
+pub fn arm_hold(point: Option<&str>) {
+    watch();
+    if let Ok(mut held) = HOLD.lock() {
+        *held = point.map(|point| (point.to_owned(), false, false));
+    }
+    HOLD_MOVED.notify_all();
+}
+
+/// Block until the run reaches the point [`arm_hold`] armed.
+#[cfg(debug_assertions)]
+pub fn await_held() {
+    let Ok(mut held) = HOLD.lock() else {
+        return;
+    };
+    while held.as_ref().is_some_and(|(_, reached, _)| !reached) {
+        let Ok(next) = HOLD_MOVED.wait(held) else {
+            return;
+        };
+        held = next;
+    }
+}
+
+/// Let the run held at the armed point go on, and disarm it.
+#[cfg(debug_assertions)]
+pub fn release() {
+    if let Ok(mut held) = HOLD.lock()
+        && let Some((_, _, released)) = held.as_mut()
+    {
+        *released = true;
+    }
+    HOLD_MOVED.notify_all();
+}
+
+/// Hold the calling run at `point` while [`arm_hold`] names it, until
+/// [`release`]; a point armed elsewhere, or none, returns at once.
+#[cfg(debug_assertions)]
+fn hold_if_armed(point: &str) {
+    let Ok(mut held) = HOLD.lock() else {
+        return;
+    };
+    match held.as_mut() {
+        Some((named, reached, _)) if named == point && !*reached => *reached = true,
+        _ => return,
+    }
+    HOLD_MOVED.notify_all();
+    while held.as_ref().is_some_and(|(_, _, released)| !released) {
+        let Ok(next) = HOLD_MOVED.wait(held) else {
+            return;
+        };
+        held = next;
+    }
+    *held = None;
 }
 
 /// Hold here when [`STOP`] names `point` in a debug build; return at once
@@ -226,6 +355,7 @@ pub fn at(point: &str) {
             arm(None);
             std::panic::panic_any(Stopped(point.to_owned()));
         }
+        hold_if_armed(point);
         if crate::host::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }

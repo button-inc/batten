@@ -138,7 +138,6 @@ use crate::common;
 use std::fmt::Write as _;
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
@@ -587,14 +586,7 @@ fn hook_in(dir: &Path, home: &Path, payload: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    crate::common::finished(child).expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 fn stdout_of(output: &Output) -> String {
@@ -1113,15 +1105,10 @@ fn the_stop_surface_cannot_be_silenced_by_a_variable() {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
     let payload = stop_with_transcript(&dir, "Landed.");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    let output = crate::common::finished(child).expect("run batten hook");
+    let output = command
+        .output_with_stdin(&payload)
+        .expect("run batten hook");
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     assert!(
         stdout.contains("turn 12"),
@@ -1987,14 +1974,9 @@ fn filed_stop(dir: &Path, harness: &str, active: bool) -> (Option<i32>, String) 
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(stop_payload("Done.", active).as_bytes())
-        .expect("write payload");
-    let output = crate::common::finished(child).expect("run batten hook");
+    let output = command
+        .output_with_stdin(&(stop_payload("Done.", active)))
+        .expect("run batten hook");
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

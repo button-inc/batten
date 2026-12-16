@@ -2650,7 +2650,7 @@ const CI_READS: &[(&str, HookDisposition)] = &[
 fn ci_vocabulary() -> Vec<(String, HookDisposition)> {
     let mut entries = owned(CI_READS);
     entries.extend(
-        crate::forge_event::CATALOG
+        crate::forge_catalog::CATALOG
             .iter()
             .map(|row| (row.name.to_owned(), BY_INTAKE)),
     );
@@ -3332,7 +3332,7 @@ pub struct Envelope {
     pub background_ceiling: Option<u64>,
     /// A forge event's tokens (CLOUD-2689); `None` on every host event.
     /// Projected as `input.call.forge`.
-    pub forge: Option<crate::forge_event::ForgeCall>,
+    pub forge: Option<crate::forge_catalog::ForgeCall>,
     /// The connector call this shell command MEDIATES, as the host names the
     /// direct one: `batten mcp call <server> <method> <params>` is
     /// `mcp__<server>__<method>` handed `<params>` (CLOUD-2789).
@@ -6255,6 +6255,24 @@ pub fn prospective_facts(root: &std::path::Path, envelope: &Envelope) -> Prospec
         return crate::facts::Look::CouldNotLook;
     };
     landed_from(&current, &envelope.input)
+}
+
+/// Whether this call's write authors shell (CLOUD-2335), resolved only for a
+/// pre-tool write some policy row selects, so every other call reads nothing.
+#[must_use]
+pub(crate) fn shell_introduced_for(
+    policy: &Policy,
+    envelope: &Envelope,
+    root: &std::path::Path,
+) -> ShellIntroducedFacts {
+    if envelope.event == crate::config_model::Event::PreTool
+        && envelope.operation == Operation::Write
+        && policy.reads_pinned(envelope)
+    {
+        shell_introduced(root, envelope)
+    } else {
+        crate::facts::Look::CouldNotLook
+    }
 }
 
 /// Whether a write authors shell into the repository, and by which arm
@@ -10526,7 +10544,7 @@ fn call_document_wanting(
         if wants.reads("directives-owed") {
             call.insert(
                 "directives-owed".to_owned(),
-                crate::directives_owed(std::path::Path::new(".")).map_or(
+                crate::directive_journal::directives_owed(std::path::Path::new(".")).map_or(
                     Value::Null,
                     |(unread, journal)| {
                         batten_facts::json::json!({
@@ -23612,13 +23630,13 @@ deny contains "refused by themodule" if {
             "premise: a policy row selects it"
         );
         assert_eq!(
-            crate::shell_introduced_for(&policy, &post),
+            shell_introduced_for(&policy, &post, std::path::Path::new(".")),
             Look::CouldNotLook
         );
         // ANTI-VACUITY: the same write before the tool runs is looked at.
         let pre = write_envelope("Write", "x.sh");
         assert_ne!(
-            crate::shell_introduced_for(&policy, &pre),
+            shell_introduced_for(&policy, &pre, std::path::Path::new(".")),
             Look::CouldNotLook
         );
     }

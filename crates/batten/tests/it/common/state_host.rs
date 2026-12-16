@@ -364,9 +364,14 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
                 match handled.reply {
                     Reply::Head(head, body) => Ok(response_of(&head, body.unwrap_or_default())),
                     Reply::Drop => Err(anyhow::anyhow!("connection closed with no reply")),
-                    Reply::Hold => Err(anyhow::anyhow!(
-                        "a held reply needs a socket: this case keeps `https_host`"
-                    )),
+                    // A HELD REPLY IS THE CALLER STOPPED WHILE IT WAITS
+                    // (CLOUD-2904, the trophy): a spawned lap held on a reply
+                    // that never comes was then killed there, which leaves
+                    // the request applied or not, as the fault said, and the
+                    // caller gone. In process that is the armed stop's unwind,
+                    // caught by the case and re-raised off a worker
+                    // (`step::STOPPED_ON_WORKER`); no socket, no kill.
+                    Reply::Hold => batten_ambient::stop::raise(&format!("held reply on {target}")),
                 }
             })
             .collect()

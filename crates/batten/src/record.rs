@@ -915,17 +915,17 @@ pub fn run(
             out,
             err,
         ),
-        crate::cli::RecordCommand::Census { command } => {
-            crate::reclaim::run(command, input.boot_time(), out, err)
+        // DISPATCHED BY THE CRATE ROOT (`crate::run`), never here: reaching
+        // their modules from `record` held them in the largest cycle.
+        crate::cli::RecordCommand::Census { .. }
+        | crate::cli::RecordCommand::Release { .. }
+        | crate::cli::RecordCommand::Attestation { .. } => {
+            writeln!(
+                err,
+                "record: this leaf is dispatched by the crate root, not by `record::run`"
+            )?;
+            Ok(ExitCode::Internal)
         }
-        crate::cli::RecordCommand::Release { tag, manifest } => {
-            crate::release::run_record(tag.as_deref(), &manifest, err)
-        }
-        crate::cli::RecordCommand::Attestation {
-            tag,
-            binary,
-            verifier,
-        } => crate::attestation::run(tag.as_deref(), &binary, verifier.as_deref(), err),
     }
 }
 

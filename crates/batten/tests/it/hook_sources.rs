@@ -276,7 +276,7 @@ fn the_ci_vocabulary_is_the_forge_catalog() {
             == HookDisposition::Unsupported {
                 reason: "no-server"
             }));
-    for row in batten::forge_event::CATALOG {
+    for row in batten::forge_catalog::CATALOG {
         assert!(!row.id.is_empty(), "{} names no subject", row.name);
     }
 }

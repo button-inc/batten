@@ -232,8 +232,8 @@ fn present(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
 pub fn resolve(flags: &Presentation) -> Result<Mode> {
     resolve_with(
         flags,
-        crate::exec::stdout().is_terminal(),
-        crate::exec::stderr().is_terminal(),
+        batten_ambient::stdio::stdout().is_terminal(),
+        batten_ambient::stdio::stderr().is_terminal(),
         &|key| batten_ambient::host::var(key),
     )
 }

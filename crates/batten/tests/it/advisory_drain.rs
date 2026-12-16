@@ -22,7 +22,6 @@
 use crate::common;
 
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
@@ -76,14 +75,7 @@ fn hook_as(dir: &Path, home: &Path, harness: &str, payload: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(payload.as_bytes())
-        .expect("write the payload");
-    crate::common::finished(child).expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 /// [`hook`] with extra arguments ahead of the verb — the §3 ladder flags, which
@@ -99,14 +91,7 @@ fn hook_at(dir: &Path, home: &Path, payload: &str, leading: &[&str]) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(payload.as_bytes())
-        .expect("write the payload");
-    crate::common::finished(child).expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 /// Run any `batten` subcommand against the fixture's state home.
@@ -186,14 +171,7 @@ fn forked_hook(dir: &Path, home: &Path, payload: &str, parent: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin is piped")
-        .write_all(payload.as_bytes())
-        .expect("write the payload");
-    crate::common::finished(child).expect("run batten hook")
+    command.output_with_stdin(payload).expect("run batten hook")
 }
 
 /// The `(scan, resultId)` watermark from the one session record under `home` that
