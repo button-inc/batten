@@ -83,7 +83,10 @@ path = "src/lib.rs"
 # for. Recorded on CLOUD-831 so the wider spelling is not reintroduced as a
 # completeness fix.
 [features]
-probe-evaluator-io = ["regorus/http"]
+# NO PROBE FEATURE HERE (CLOUD-2907 A1): the evaluator-IO probe builds with
+# `--features regorus/http` on its own command line. A feature declared here is
+# one cargo-hakari folds into the workspace-hack, which put `regorus/http` (the
+# network builtin) into every build, the shipped engine's included.
 # Builds in the lease cases that write to a real remote, each naming its ref in a
 # `BATTEN_LIVE_*` variable it then requires. A `cfg!` arm rather than a variable
 # probed at run time, so the default build states it does not run them and a

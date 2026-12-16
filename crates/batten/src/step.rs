@@ -3954,22 +3954,38 @@ fn archive_suite(
         // directory under `test-run` it does not own (`retire_legacy`), so an
         // archive there was deleted between its build and its run, and every
         // nextest row exited 3 with "the archive's binaries cannot be read".
+        // ONE ARCHIVE PER BUILD, NOT PER ROW (CLOUD-2907): keyed by the build
+        // the command asks for, so every row building the same suite shares one
+        // archive where each kept its own ~400 MB copy. Its run's filters and
+        // a row's own name (`BATTEN_ARCHIVE_ROW`) select nothing the build
+        // produces.
         let dir = crate::state::repo_state_dir(&crate::git::state_checkout(&root))
             .ok()?
             .join("test-archive")
-            .join(crate::tools::digest(command.join("\0").as_bytes()));
+            .join(crate::tools::digest(
+                build_key(command).join("\0").as_bytes(),
+            ));
         let archive = dir.join("suite.tar.zst");
-        let archiving = archive_argv(command, &archive)?;
+        // BUILT ASIDE, RENAMED IN: a row reading the archive keeps its open
+        // file while another row of the same build replaces it, which is what
+        // the per-row directories were keeping apart.
+        let writing = dir.join(format!("suite.{}.tar.zst", std::process::id()));
+        let archiving = archive_argv(command, &writing)?;
         std::fs::create_dir_all(&dir).ok()?;
-        Some((root, archive, archiving))
+        Some((root, (archive, writing), archiving))
     });
-    let Some((root, archive, archiving)) = planned else {
+    let Some((root, (archive, writing), archiving)) = planned else {
         let _ = writeln!(err, "step run: the suite cannot be archived; not recording");
         return Err(Ok(ExitCode::Internal));
     };
     let built = run_published((&archiving, None), settings, published, report);
     if !matches!(built, Ok(ExitCode::Success)) {
+        drop(std::fs::remove_file(&writing));
         return Err(built);
+    }
+    if let Err(why) = std::fs::rename(&writing, &archive) {
+        let _ = writeln!(err, "step run: the archive cannot be put in place ({why})");
+        return Err(Ok(ExitCode::Internal));
     }
     // THE WORKTREE'S OWN ROOT, NEVER THE REPOSITORY'S (task #31, 8 Dec): in a
     // linked worktree `repo_root` is the common dir's parent, the operator's
@@ -3987,6 +4003,61 @@ fn archive_suite(
         }
     };
     Ok(Some((archive, artifacts)))
+}
+
+/// The part of a nextest `command` that decides what its archive holds: the
+/// flags that select packages, targets, features, profile and triple, and the
+/// compiler's own environment. Everything else (filters, case names, thread
+/// counts, a row's `BATTEN_ARCHIVE_ROW=`, the suite's own variables) selects or
+/// runs cases and builds nothing, so rows differing only there share one build.
+fn build_key(command: &[String]) -> Vec<String> {
+    const VALUED: &[&str] = &[
+        "-p",
+        "--package",
+        "--test",
+        "--bin",
+        "--example",
+        "--bench",
+        "--features",
+        "-F",
+        "--profile",
+        "--cargo-profile",
+        "--target",
+        "--exclude",
+        "--manifest-path",
+    ];
+    const BARE: &[&str] = &[
+        "--workspace",
+        "--all",
+        "--lib",
+        "--bins",
+        "--tests",
+        "--examples",
+        "--benches",
+        "--all-targets",
+        "--all-features",
+        "--no-default-features",
+        "--release",
+    ];
+    let builds_env = |word: &str| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            name == "RUSTFLAGS" || name.starts_with("CARGO_") || name.starts_with("RUSTC")
+        })
+    };
+    let mut key = Vec::new();
+    let mut words = command.iter().take_while(|word| *word != "--");
+    while let Some(word) = words.next() {
+        let flag = word.split_once('=').map_or(word.as_str(), |(flag, _)| flag);
+        if VALUED.contains(&flag) {
+            key.push(word.clone());
+            if !word.contains('=') {
+                key.extend(words.next().cloned());
+            }
+        } else if BARE.contains(&word.as_str()) || builds_env(word) {
+            key.push(word.clone());
+        }
+    }
+    key
 }
 
 /// Each test binary `command` builds, by file name, with its
@@ -8123,6 +8194,54 @@ mod tests {
     /// Fails by: an archived run extracting under `$TMPDIR`, where a case that
     /// loads the authority in process is no tree's build and is refused the
     /// branch's dev pin (#1276, lap 22).
+    /// Fails by: two rows building one suite keyed apart by their names or
+    /// filters, or rows building different suites keyed together.
+    #[test]
+    fn rows_building_one_suite_share_one_archive_key() {
+        let argv = |words: &[&str]| {
+            words
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let clippy = argv(&[
+            "env",
+            "BATTEN_ARCHIVE_ROW=lint:clippy",
+            "cargo",
+            "nextest",
+            "run",
+            "--workspace",
+            "--no-run",
+        ]);
+        let tests = argv(&[
+            "env",
+            "INSTA_UPDATE=no",
+            "BATTEN_ENGINE=local",
+            "cargo",
+            "nextest",
+            "run",
+            "--workspace",
+            "-E",
+            "test(=a)",
+            "--test-threads",
+            "1",
+        ]);
+        assert_eq!(build_key(&clippy), build_key(&tests));
+        let narrower = argv(&[
+            "cargo", "nextest", "run", "-p", "batten", "--test", "it", "x::",
+        ]);
+        assert_ne!(build_key(&tests), build_key(&narrower));
+        let featured = argv(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--workspace",
+            "--features",
+            "regorus/http",
+        ]);
+        assert_ne!(build_key(&tests), build_key(&featured));
+    }
+
     #[test]
     fn only_a_dead_runs_extraction_is_reaped() {
         let runs: Vec<std::path::PathBuf> = ["/x/a/10", "/x/a/11", "/x/b/12", "/x/b/keep"]

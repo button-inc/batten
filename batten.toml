@@ -20333,7 +20333,7 @@ run = [
   "-p",
   "batten",
   "--features",
-  "probe-evaluator-io",
+  "regorus/http",
   "--test",
   "policy_modules",
   "no_evaluator_feature_admits_io",

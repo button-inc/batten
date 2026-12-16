@@ -525,7 +525,7 @@ gix-packetline = { version = "0.24", default-features = false, features = [
 # cloned per row.
 #
 # `ast` is CLOUD-835's, and it costs the closure NOTHING — the same measured
-# argument recorded for `probe-evaluator-io`/`http` above, re-taken for this
+# argument recorded for `regorus/http` (the probe build's command-line feature) above, re-taken for this
 # feature on 2026-08-21. Upstream declares `ast = []`: a bare feature naming no
 # package, so `Cargo.lock` is byte-identical with it on or off and
 # `evaluator-closure-check`'s walk reports the same closure. It gates one

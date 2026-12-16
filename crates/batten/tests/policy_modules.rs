@@ -593,12 +593,10 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
 /// The `count` control is the other half of discriminating: it proves the
 /// harness can make a module deny at all, so a `CouldNotLook` above is the
 /// builtin's absence rather than a broken fixture.
+// THE PROBE BUILD (`evaluator-io-record`) runs this case with `regorus/http` on
+// from its own command line and requires it to FAIL; no `batten` feature names
+// that build, so the workspace-hack never folds the network builtin in.
 #[test]
-#[cfg_attr(
-    feature = "probe-evaluator-io",
-    ignore = "the probe build turns the IO features ON; tests/evaluator-io.bats \
-              runs this case there and requires it to FAIL"
-)]
 fn no_evaluator_feature_admits_io() {
     let root = scratch("evaluator-io");
 

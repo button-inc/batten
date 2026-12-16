@@ -2103,7 +2103,7 @@ run = "{{vars.batten}} check --rule 'bound grade other' --fail-on-warning"
 # no transcripts records `sessions 0`, which is an answer.
 # CLOUD-418's obligation made runnable, ported off
 # `mise-tasks/evaluator-io-check.sh` under CLOUD-1717. The one thing that is not
-# a decision: building the test with `probe-evaluator-io` on and reading what the
+# a decision: building the test with `--features regorus/http` on and reading what the
 # harness said.
 #
 # THE VERDICT IS THE HARNESS'S OWN LINE, NEVER THE EXIT CODE. `cargo test` exits
