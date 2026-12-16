@@ -14518,7 +14518,7 @@ fn stage_took(
         "mutate schema: stage {stage} took {:.1}s",
         since.elapsed().as_secs_f64()
     )?;
-    batten_ambient::stop::at(&format!("stage {stage}"));
+    batten_facts::stop::at(&format!("stage {stage}"));
     Ok(std::time::Instant::now())
 }
 

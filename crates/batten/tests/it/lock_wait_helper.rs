@@ -19,7 +19,7 @@ use crate::common;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use batten_ambient::lock_wait::{Mode, Stop, wait_with_helper};
+use batten_facts::lock_wait::{Mode, Stop, wait_with_helper};
 
 /// The helper spawner, run as the real batten binary: `exec`'s placed spawn,
 /// the one the binary itself installs.
@@ -194,7 +194,7 @@ fn a_foreign_holder_released_with_no_close_event_hands_the_lock_over() {
         return;
     }
     // The binary installs this at startup; this process stands in for it.
-    drop(batten_ambient::lock_wait::install(helper));
+    drop(batten_facts::lock_wait::install(helper));
     let (path, file) = lock_file("lock-foreign-unlock");
     let mut holder = std::process::Command::new("sh")
         .args([
@@ -212,19 +212,14 @@ fn a_foreign_holder_released_with_no_close_event_hands_the_lock_over() {
         .expect("the holder says it holds");
     assert_eq!(line.trim(), "held");
     let mut stdin = holder.stdin.take().expect("piped");
-    let taken = batten_ambient::lock_wait::acquire_announced(
-        file,
-        &path,
-        Mode::Exclusive,
-        None,
-        &mut || {
+    let taken =
+        batten_facts::lock_wait::acquire_announced(file, &path, Mode::Exclusive, None, &mut || {
             // Unlock, descriptor kept open: a release with no close.
             stdin.write_all(b"\n").expect("tell the holder to unlock");
-        },
-    )
-    .expect("the wait ends");
+        })
+        .expect("the wait ends");
     assert!(
-        matches!(taken, batten_ambient::lock_wait::Taken::Held(_)),
+        matches!(taken, batten_facts::lock_wait::Taken::Held(_)),
         "the foreign holder's release is the waiter's lock"
     );
     drop(stdin);
@@ -266,7 +261,7 @@ fn the_helper_waits_in_the_waiters_own_mode() {
         "the helper is asked for the waiter's mode"
     );
     assert_eq!(
-        batten_ambient::lock_wait::helper_args(Mode::Shared),
+        batten_facts::lock_wait::helper_args(Mode::Shared),
         ["__lock-wait", "shared"],
         "and told it, as `helped` reads it"
     );
@@ -366,22 +361,17 @@ fn the_wait_is_named_before_the_helper_is_asked() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    drop(batten_ambient::lock_wait::install(named_first));
+    drop(batten_facts::lock_wait::install(named_first));
     let (path, file) = lock_file("lock-named-first");
     let holder = reopen(&path);
     holder.try_lock().expect("the holder takes the lock first");
     *HOLDER.lock().expect("the holder slot") = Some(holder);
-    let taken = batten_ambient::lock_wait::acquire_announced(
-        file,
-        &path,
-        Mode::Exclusive,
-        None,
-        &mut || {
+    let taken =
+        batten_facts::lock_wait::acquire_announced(file, &path, Mode::Exclusive, None, &mut || {
             NAMED.store(true, std::sync::atomic::Ordering::SeqCst);
-        },
-    )
-    .expect("the wait ends");
-    assert!(matches!(taken, batten_ambient::lock_wait::Taken::Held(_)));
+        })
+        .expect("the wait ends");
+    assert!(matches!(taken, batten_facts::lock_wait::Taken::Held(_)));
     assert!(
         ASKED_AFTER_NAMED.load(std::sync::atomic::Ordering::SeqCst),
         "the helper was asked before the wait was named"

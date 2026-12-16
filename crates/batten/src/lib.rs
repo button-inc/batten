@@ -4910,34 +4910,35 @@ fn open_drain_lock(path: &Path) -> std::io::Result<std::fs::File> {
 /// Propagates a blocking `lock` that fails outright. A contended `try_lock` is
 /// `Ok(false)`, never an error: losing a race is an answer.
 ///
-/// The verb's wait is [`batten_ambient::lock_wait::acquire`]'s, on the holder's release, never
+/// The verb's wait is [`batten_facts::lock_wait::acquire`]'s, on the holder's release, never
 /// a blocking `flock` (CLOUD-2789); a lock this thread already holds is an
 /// error rather than a wait on itself.
 fn take_write_lock(
     path: &Path,
     surface: facts::Surface,
-) -> Result<Option<batten_ambient::lock_wait::Held>> {
+) -> Result<Option<batten_facts::lock_wait::Held>> {
     let lock = open_drain_lock(path)?;
     let may_block = !matches!(surface, facts::Surface::Hook) && host::var(DRAIN_MARKER).is_none();
     if may_block {
-        return match batten_ambient::lock_wait::acquire(
+        return match batten_facts::lock_wait::acquire(
             lock,
             path,
-            batten_ambient::lock_wait::Mode::Exclusive,
+            batten_facts::lock_wait::Mode::Exclusive,
             None,
         )? {
-            batten_ambient::lock_wait::Taken::Held(held) => Ok(Some(held)),
-            batten_ambient::lock_wait::Taken::Stopped
-            | batten_ambient::lock_wait::Taken::Reentrant => Err(anyhow::anyhow!(
-                "the state write lock {} is already held by this thread",
-                path.display()
-            )),
+            batten_facts::lock_wait::Taken::Held(held) => Ok(Some(held)),
+            batten_facts::lock_wait::Taken::Stopped | batten_facts::lock_wait::Taken::Reentrant => {
+                Err(anyhow::anyhow!(
+                    "the state write lock {} is already held by this thread",
+                    path.display()
+                ))
+            }
         };
     }
     // A LOCK CALL THAT ERRS IS A LOST RACE HERE, as it always was: the hook
     // has a per-call budget and writes nothing it cannot own.
     Ok(
-        batten_ambient::lock_wait::try_acquire(lock, batten_ambient::lock_wait::Mode::Exclusive)
+        batten_facts::lock_wait::try_acquire(lock, batten_facts::lock_wait::Mode::Exclusive)
             .ok()
             .flatten(),
     )
@@ -8109,7 +8110,7 @@ fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
     // THE PASS IS A RECORDED WAIT (CLOUD-1544 T9): a retention pass that never
     // returns leaves `wait retention` as the lap record's last line.
     crate::recorder::record_wait_entry(root, "retention");
-    batten_ambient::stop::at("R1");
+    batten_facts::stop::at("R1");
     let pruned = retain_local(root, budget, branch, err);
     let _ = writeln!(err, "step counters pruned={pruned}");
     retain_shared_at_entry(root, budget, branch, err);
@@ -15824,7 +15825,7 @@ fn provision_the_lap(
     // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
     // that never returns leaves `wait worktree` as the record's last line.
     crate::recorder::record_wait_entry(owner, "worktree");
-    batten_ambient::stop::at("WT1");
+    batten_facts::stop::at("WT1");
     let (tree, _) = lap_tree::provision(owner, &from)?;
     writeln!(
         out,

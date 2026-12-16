@@ -55,10 +55,10 @@ fn artifact(deps: &Path, stem: &str, hash: &str, age: u64) {
 /// lets it go at once (CLOUD-2789).
 fn released(lock: &std::path::Path) {
     let probe = std::fs::File::open(lock).unwrap();
-    let taken = batten_ambient::lock_wait::acquire(
+    let taken = batten_facts::lock_wait::acquire(
         probe,
         lock,
-        batten_ambient::lock_wait::Mode::Exclusive,
+        batten_facts::lock_wait::Mode::Exclusive,
         None,
     )
     .expect("the lock is taken once the sibling's child execs");

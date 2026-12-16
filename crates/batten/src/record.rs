@@ -1260,7 +1260,7 @@ pub fn retain_recent(
         units.remove_group(step, branch, &keep)?;
         removed += 1;
         // K14, BETWEEN TWO GROUPS OF A RETENTION PASS (conformance X8).
-        batten_ambient::stop::at("K14");
+        batten_facts::stop::at("K14");
     }
     Ok(removed)
 }
@@ -2465,7 +2465,7 @@ const DECIDE_LOCK: &str = "batten-record-decide.lock";
 ///
 /// IT WAITS, AND SAYS SO FIRST. Losing the race and abstaining would be the
 /// same fail-open by another route, so a contended caller waits — on the
-/// holder's release, through [`batten_ambient::lock_wait`], never a blocking `flock`
+/// holder's release, through [`batten_facts::lock_wait`], never a blocking `flock`
 /// (CLOUD-2789). The line it writes before waiting is a pointer and the only
 /// output contention ever produces, and it is what lets a case observe the
 /// wait without timing it. A decide this thread already holds is refused
@@ -2478,8 +2478,8 @@ const DECIDE_LOCK: &str = "batten-record-decide.lock";
 pub(crate) fn hold_decide(
     family: &str,
     err: &mut dyn Write,
-) -> Result<Option<batten_ambient::lock_wait::Held>> {
-    use batten_ambient::lock_wait::{Mode, Taken};
+) -> Result<Option<batten_facts::lock_wait::Held>> {
+    use batten_facts::lock_wait::{Mode, Taken};
 
     let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return Ok(None);
@@ -2505,7 +2505,7 @@ pub(crate) fn hold_decide(
     };
     // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
     crate::recorder::record_wait_entry(Path::new("."), "decide-lock");
-    let taken = batten_ambient::lock_wait::acquire_announced(
+    let taken = batten_facts::lock_wait::acquire_announced(
         open()?,
         &path,
         Mode::Exclusive,

@@ -35,14 +35,14 @@ fn main() -> ExitCode {
     }
     // AS A LOCK-WAIT HELPER (CLOUD-2789): a waiter off Linux re-enters this
     // binary to block on a lock it can end; the argv is the mode and the path.
-    if let Some(code) = batten_ambient::lock_wait::helped(std::env::args_os()) {
+    if let Some(code) = batten_facts::lock_wait::helped(std::env::args_os()) {
         return code;
     }
     // AND AS ITS WAITER: a held lock off Linux is waited on through such a
     // helper, started by `exec`'s placed spawn. Installed once, here, because
     // only this binary has the helper entry above; a library or a test harness
     // installs none and is refused by name instead of spawning itself.
-    let _installed = batten_ambient::lock_wait::install(batten::exec::spawn_lock_helper);
+    let _installed = batten_facts::lock_wait::install(batten::exec::spawn_lock_helper);
     // THE PROCESS HOOKS (CLOUD-2821, CLOUD-2904): the output-wait sink, the
     // shared store, the journal's lap calls and the unit store's drainer, in
     // the library so an in-process lap installs the same set.

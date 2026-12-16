@@ -605,51 +605,40 @@ struct HungUp;
 
 /// `file` locked in `mode`, or [`HungUp`] once stdin reads EOF first: the
 /// waiter closed it on its `Stop`, its return or its death. The lock blocks on
-/// the runtime's pool; the hang-up is stdin reading ready on the runtime.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one blocking lock, and always raced against the waiter's hang-up: every other crate forbids it"
-)]
+/// the runtime's pool through the one lock door, `batten_ambient::lock::raced`;
+/// the hang-up is stdin reading ready on the runtime. With no runtime there is
+/// nothing to race the lock on, so it is not taken: a failed lock, never an
+/// unraced one.
 fn lock_or_hang_up(file: File, mode: Mode) -> Result<std::io::Result<()>, HungUp> {
-    let lock = move || match mode {
-        Mode::Exclusive => file.lock(),
-        Mode::Shared => file.lock_shared(),
-    };
     let Ok(runtime) = batten_fsio::stream::runtime() else {
-        return Ok(lock());
+        return Ok(Err(std::io::Error::other(
+            "no runtime to race the lock against",
+        )));
     };
-    runtime.block_on(async move {
-        let mut locking = std::pin::pin!(compio::runtime::spawn_blocking(lock));
-        #[cfg(unix)]
-        if let Some(stdin) = rustix::io::dup(rustix::stdio::stdin())
-            .ok()
-            .and_then(|fd| compio::runtime::fd::PollFd::new(fd).ok())
-        {
-            let mut hang_up = std::pin::pin!(async move {
-                // DATA IS NOT A HANG-UP: only EOF, or a read that fails, ends
-                // the wait; the waiter never writes, so this turns once.
-                let mut byte = [0_u8; 1];
-                while stdin.read_ready().await.is_ok()
-                    && matches!(rustix::io::read(&stdin, &mut byte), Ok(read) if read > 0)
-                {
-                }
-            });
-            return std::future::poll_fn(|cx| {
-                if let std::task::Poll::Ready(locked) =
-                    std::future::Future::poll(locking.as_mut(), cx)
-                {
-                    return std::task::Poll::Ready(Ok(locked.unwrap_or_else(|_| {
-                        Err(std::io::Error::other("the lock call panicked"))
-                    })));
-                }
-                std::future::Future::poll(hang_up.as_mut(), cx).map(|()| Err(HungUp))
-            })
-            .await;
-        }
-        Ok(locking
-            .await
-            .unwrap_or_else(|_| Err(std::io::Error::other("the lock call panicked"))))
-    })
+    let mode = match mode {
+        Mode::Exclusive => batten_ambient::lock::Mode::Exclusive,
+        Mode::Shared => batten_ambient::lock::Mode::Shared,
+    };
+    batten_ambient::lock::raced(file, mode, &runtime, hang_up()).map_err(|_| HungUp)
+}
+
+/// Completes once stdin reads EOF or fails: the waiter's hang-up. DATA IS NOT
+/// A HANG-UP: the waiter never writes, so the loop turns once. Off unix, or
+/// where stdin cannot be polled, it never completes and the lock alone ends
+/// the race.
+async fn hang_up() {
+    #[cfg(unix)]
+    if let Some(stdin) = rustix::io::dup(rustix::stdio::stdin())
+        .ok()
+        .and_then(|fd| compio::runtime::fd::PollFd::new(fd).ok())
+    {
+        let mut byte = [0_u8; 1];
+        while stdin.read_ready().await.is_ok()
+            && matches!(rustix::io::read(&stdin, &mut byte), Ok(read) if read > 0)
+        {}
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 /// One running helper: reaped, and its stdin closed, on every way out.

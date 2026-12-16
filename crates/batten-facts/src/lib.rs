@@ -27,6 +27,7 @@ pub mod identity;
 /// Rust call sites, parsed — where a token sits, not merely that it appears.
 pub mod invocation;
 pub mod json;
+pub mod lock_wait;
 
 // `batten_facts::json` is the one spelling of JSON in every crate, this one
 // included (CLOUD-3135).
@@ -37,6 +38,7 @@ pub mod pattern_table;
 pub mod register;
 pub mod scratch;
 pub mod source;
+pub mod stop;
 pub mod unit_store;
 pub mod units;
 /// The `use` graph: which module reaches which, resolved through the root's own

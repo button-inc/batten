@@ -246,9 +246,7 @@ dependencies = [
 name = "batten-ambient"
 version = "0.0.225"
 dependencies = [
- "batten-fsio",
  "compio",
- "rustix",
 ]
 
 [[package]]

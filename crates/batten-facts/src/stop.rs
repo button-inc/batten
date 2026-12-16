@@ -116,11 +116,13 @@ pub fn nth(point: &str) {
             }
             return;
         }
-        if crate::host::var_os(STOP).is_none_or(|named| named != point) {
+        if batten_ambient::host::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }
-        let (Some(count), Some(target)) = (crate::host::var_os(COUNT), crate::host::var(NTH))
-        else {
+        let (Some(count), Some(target)) = (
+            batten_ambient::host::var_os(COUNT),
+            batten_ambient::host::var(NTH),
+        ) else {
             return;
         };
         let Ok(target) = target.parse::<u64>() else {
@@ -217,11 +219,13 @@ pub fn at(point: &str) {
             arm(None);
             std::panic::panic_any(Stopped(point.to_owned()));
         }
-        if crate::host::var_os(STOP).is_none_or(|named| named != point) {
+        if batten_ambient::host::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }
-        let (Some(report), Some(go)) = (crate::host::var_os(REPORT), crate::host::var_os(GO))
-        else {
+        let (Some(report), Some(go)) = (
+            batten_ambient::host::var_os(REPORT),
+            batten_ambient::host::var_os(GO),
+        ) else {
             return;
         };
         if let Ok(mut fifo) = std::fs::OpenOptions::new().write(true).open(&report) {
@@ -260,7 +264,7 @@ pub fn fail(point: &str) -> std::io::Result<()> {
             POINTS.iter().any(|(id, _)| *id == point),
             "stop point {point} is not in crate::stop::POINTS"
         );
-        if crate::host::var_os(FAIL).is_some_and(|named| named == point) {
+        if batten_ambient::host::var_os(FAIL).is_some_and(|named| named == point) {
             return Err(std::io::Error::other(format!(
                 "conformance fail at {point}"
             )));

@@ -7079,6 +7079,13 @@ writer = "mise run crate-reach-record"
 id = "crate-allow-batten-fsio"
 regex = '^$'
 
+# CLOUD-3135. The one owner of ambient authority reaches NO internal crate: it
+# is a leaf every crate depends on, so anything it pulled in would be coupled
+# to everything. A door that needs a runtime takes it as a parameter.
+[[pattern]]
+id = "crate-allow-batten-ambient"
+regex = '^$'
+
 [[pattern]]
 id = "crate-allow-batten-stream"
 regex = '^$'

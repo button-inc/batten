@@ -779,9 +779,9 @@ impl Units {
         }
         // K3, THE ROW WRITTEN AND NOT COMMITTED (conformance X1–X4, X15): a
         // case holds or fails here; a release build passes straight through.
-        batten_ambient::stop::at("K3");
-        batten_ambient::stop::nth("N1");
-        batten_ambient::stop::fail("K3").map_err(fail)?;
+        batten_facts::stop::at("K3");
+        batten_facts::stop::nth("N1");
+        batten_facts::stop::fail("K3").map_err(fail)?;
         txn.commit().map_err(fail)?;
         self.committed();
         // PUBLISHED WHEN WRITTEN (CLOUD-1544): the store wakes the publisher, so
@@ -836,9 +836,9 @@ impl Units {
             stamp_group(&txn, step, branch)?;
         }
         // K13, THE ROWS WRITTEN AND NOT COMMITTED (conformance X1–X4, X15).
-        batten_ambient::stop::at("K13");
-        batten_ambient::stop::nth("N1");
-        batten_ambient::stop::fail("K13").map_err(fail)?;
+        batten_facts::stop::at("K13");
+        batten_facts::stop::nth("N1");
+        batten_facts::stop::fail("K13").map_err(fail)?;
         txn.commit().map_err(fail)?;
         self.committed();
         if let Some(notify) = *self.on_put.lock().map_err(fail)? {

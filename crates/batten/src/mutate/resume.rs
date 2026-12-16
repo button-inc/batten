@@ -722,7 +722,7 @@ pub fn settle(
     // THE FOLD IS A RECORDED WAIT (CLOUD-1544 T9): a journal fold that never
     // returns leaves `wait fold <step>` as the lap record's last line.
     crate::exec::note_wait(root, &format!("fold {step}"));
-    batten_ambient::stop::at("F1");
+    batten_facts::stop::at("F1");
     // M6 IS READ BEFORE ANY REWRITE (CLOUD-3123): a replayed case's reported
     // time replaced by its recorded time would make M6h read 1 every lap.
     if let Ok(state) = step_state(root, step) {
