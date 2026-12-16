@@ -576,13 +576,12 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
 ///
 /// # Shown able to fail (CLOUD-418)
 ///
-/// `--features probe-evaluator-io` turns regorus's `http` feature on and the
-/// `http.send` assertion below goes red. That is the whole point of the test and
-/// it is in the diff rather than asserted: `tests/evaluator-io.bats` builds it
-/// both ways and refuses a build that stays green with the feature on. Under the
-/// shipped feature set the probe is off and costs the closure nothing —
-/// `regorus`'s `http` feature is `[]`, gating only the builtin's registration,
-/// so `Cargo.lock` is byte-identical either way.
+/// `evaluator-io-probe` asks the same question of the same engine with regorus's
+/// `http` feature on, and `evaluator-io-record` requires that case to go red: a
+/// probe build that stays green is the finding (`policy/evaluator-io-probe.rego`).
+/// It is its own crate so the `http` build recompiles regorus and the probe and
+/// never `batten` (CLOUD-2907). `regorus`'s `http` feature is `[]`, gating only
+/// the builtin's registration, so `Cargo.lock` is byte-identical either way.
 ///
 /// The `jsonschema` half below gets no feature-flipped twin, and the manifest
 /// records why: `regorus/jsonschema` admits a second copy of a crate this
@@ -593,9 +592,11 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
 /// The `count` control is the other half of discriminating: it proves the
 /// harness can make a module deny at all, so a `CouldNotLook` above is the
 /// builtin's absence rather than a broken fixture.
-// THE PROBE BUILD (`evaluator-io-record`) runs this case with `regorus/http` on
-// from its own command line and requires it to FAIL; no `batten` feature names
-// that build, so the workspace-hack never folds the network builtin in.
+// THE DISCRIMINATOR IS ITS OWN CRATE (CLOUD-2907): `evaluator-io-record` builds
+// `evaluator-io-probe` with `regorus/http` on and requires its same-shaped case
+// to FAIL, so the `http` build recompiles regorus and the probe and never this
+// crate. No `batten` feature names that build, so the workspace-hack never folds
+// the network builtin in.
 #[test]
 fn no_evaluator_feature_admits_io() {
     let root = scratch("evaluator-io");

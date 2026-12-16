@@ -19667,6 +19667,7 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
+  "crates/evaluator-io-probe",
   "crates/batten/Cargo.toml",
   "crates/batten-base/Cargo.toml",
   "crates/batten-core/Cargo.toml",
@@ -19795,6 +19796,7 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
+  "crates/evaluator-io-probe",
   "crates/batten/tests/fixtures/ci",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -20325,21 +20327,21 @@ run = [
   "probe",
   "evaluator-io-probe",
   "--input",
-  "test=no_evaluator_feature_admits_io",
+  "test=the_network_builtin_does_not_answer",
   "--",
   "cargo",
   "test",
   "--quiet",
   "-p",
-  "batten",
+  "evaluator-io-probe",
   "--features",
   "regorus/http",
   "--test",
-  "policy_modules",
-  "no_evaluator_feature_admits_io",
-  "--",
-  "--include-ignored",
+  "no_network",
+  "the_network_builtin_does_not_answer",
 ]
+# ITS OWN CRATE (CLOUD-2907): `evaluator-io-probe` depends on regorus alone, so
+# the `http` build recompiles regorus and the probe, never the `batten` stack.
 # KEYED, ITS RECORD REPLAYED (CLOUD-2789): the probe build was a second feature
 # set compiled every lap. A hit now stores the `evaluator-io-probe` record its
 # pass wrote, so `record-verdicts` reads it with nothing built. UNTRACED: cargo
@@ -20356,8 +20358,8 @@ inputs = [
   ".cargo",
   "crates/*/Cargo.toml",
   "vendor/regorus",
-  "crates/batten/tests/policy_modules.rs",
-  "crates/batten/src/policy.rs",
+  "crates/evaluator-io-probe",
+  "crates/workspace-hack",
 ]
 tools = [
   ["batten", "step", "config", "--", "pattern"],
@@ -21142,6 +21144,7 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
+  "crates/evaluator-io-probe",
   "crates/batten/Cargo.toml",
   "crates/batten-base/Cargo.toml",
   "crates/batten-core/Cargo.toml",
@@ -21268,6 +21271,7 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
+  "crates/evaluator-io-probe",
   "crates/batten-stream",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21389,6 +21393,7 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
+  "crates/evaluator-io-probe",
   "crates/batten-stream",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21510,6 +21515,7 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
+  "crates/evaluator-io-probe",
   "crates/batten/tests/fixtures/ci",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21746,6 +21752,7 @@ inputs = [
   # refused all twelve as undeclared, so `deny` exited 2 with every check ok.
   "crates/batten-ambient",
   "crates/workspace-hack",
+  "crates/evaluator-io-probe",
   "crates/batten-core/tests",
   # Target autodiscovery LISTS a member's `tests` and `examples` where they
   # exist, which is a read rather than a probe: the trace refused all four. A

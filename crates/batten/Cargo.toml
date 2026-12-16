@@ -53,40 +53,14 @@ path = "src/main.rs"
 name = "batten"
 path = "src/lib.rs"
 
-# The negative case for `no_evaluator_feature_admits_io`, and nothing else
-# (CLOUD-831 §7). A gate that is never shown to fail ships as coverage
-# (CLOUD-418): the IO-free test asserts a module cannot reach `http.send`, and
-# without a build where it CAN that assertion discriminates nothing.
-#
-# OFF in every shipped and every default build. `tests/evaluator-io.bats` is the
-# only caller, and it requires the test to FAIL here — a probe build that stays
-# green is the finding, not a pass.
-#
-# IT COSTS THE CLOSURE NOTHING, which is why this is affordable at all and why
-# the `evaluator-closure-check` gate is not weakened by its existence. Measured
-# against regorus 0.11.0, 2026-08-21: `http = []` — a bare feature gating only
-# the builtin's registration, pulling no package and leaving `Cargo.lock`
-# byte-identical. And both gates that read the graph —
-# `evaluator-closure-check` and `macos-link-check` — walk ACTIVATED edges from
-# `cargo metadata`'s default-feature resolve, so an off-by-default feature is
-# invisible to them by construction rather than by luck.
-#
-# WHY `regorus/jsonschema` IS NOT HERE, stated rather than left as an omission.
-# It was measured on the same day and REJECTED: it names `dep:jsonschema` at
-# `^0.47`, while this crate's dev-dependency resolves `0.49`, so enabling it
-# admits a SECOND copy of the crate — 69 lines of lockfile churn and a duplicate
-# `fancy-regex` behind it. A probe feature that changes the shipped lock is no
-# longer free, and a duplicate version is a finding `cargo deny` is entitled to
-# refuse. `no_evaluator_feature_admits_io` still asserts the jsonschema builtin
-# is absent under the shipped set; what it does not get is a second
-# feature-flipped negative case, and one discriminator is what CLOUD-418 asks
-# for. Recorded on CLOUD-831 so the wider spelling is not reintroduced as a
-# completeness fix.
 [features]
-# NO PROBE FEATURE HERE (CLOUD-2907 A1): the evaluator-IO probe builds with
-# `--features regorus/http` on its own command line. A feature declared here is
-# one cargo-hakari folds into the workspace-hack, which put `regorus/http` (the
-# network builtin) into every build, the shipped engine's included.
+# NO PROBE FEATURE HERE (CLOUD-2907 A1): the evaluator-IO discriminator is the
+# `evaluator-io-probe` crate, built with `--features regorus/http` on its own
+# command line so only regorus and the probe compile a second time. A feature
+# declared here is one cargo-hakari folds into the workspace-hack, which put
+# `regorus/http` (the network builtin) into every build, the shipped engine's
+# included. `regorus/jsonschema` gets no probe at all: it would admit a second
+# copy of `jsonschema` (CLOUD-831).
 # Builds in the lease cases that write to a real remote, each naming its ref in a
 # `BATTEN_LIVE_*` variable it then requires. A `cfg!` arm rather than a variable
 # probed at run time, so the default build states it does not run them and a

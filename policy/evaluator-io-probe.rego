@@ -8,9 +8,13 @@
 # fixture stopped compiling, or the assertion were reworded into a tautology, the
 # test would stay green over an evaluator that had lost the property entirely.
 #
-# So the producer builds the same test with `probe-evaluator-io` on — which turns
-# `regorus/http` on and nothing else — and this module REQUIRES IT TO HAVE
-# FAILED. A probe build that passed is the finding.
+# So the producer builds `evaluator-io-probe`'s same-shaped case (the same
+# `http.send` module, required to be refused as an unknown function) with
+# `--features regorus/http`, and this module REQUIRES IT TO HAVE FAILED. A probe
+# build that passed is the finding. Its own crate since CLOUD-2907: the `http`
+# build recompiles regorus and the probe, never the `batten` stack. What it
+# proves is that regorus's feature gates the builtin; batten's
+# `no_evaluator_feature_admits_io` asserts the absence on every shipped build.
 #
 # THE PROBE FEATURE COSTS THE CLOSURE NOTHING, which is what makes running it
 # affordable and what stops it weakening the gate it defends. `regorus`'s `http`
@@ -60,7 +64,7 @@ lines := input.tree.records["evaluator-io-probe"]
 violation contains {
 	"rule": "test cover never",
 	"verdict": "test judge never",
-	"subjects": [{"path": "crates/batten/tests/policy_modules.rs"}, {"artifact": "no_evaluator_feature_admits_io"}],
+	"subjects": [{"path": "crates/evaluator-io-probe/tests/no_network.rs"}, {"artifact": "the_network_builtin_does_not_answer"}],
 } if {
 	"probe passed" in lines
 }
@@ -71,7 +75,7 @@ violation contains {
 violation contains {
 	"rule": "test cover never",
 	"verdict": "test run unread",
-	"subjects": [{"path": "crates/batten/tests/policy_modules.rs"}, {"artifact": "no_evaluator_feature_admits_io"}],
+	"subjects": [{"path": "crates/evaluator-io-probe/tests/no_network.rs"}, {"artifact": "the_network_builtin_does_not_answer"}],
 } if {
 	"probe unread" in lines
 }
