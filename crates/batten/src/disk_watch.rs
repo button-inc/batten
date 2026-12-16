@@ -802,6 +802,11 @@ mod tests {
             min_free_mb: Some(0),
             max_free_mb: Some(1),
             caches: Vec::new(),
+            classes: vec![crate::config_model::PruneClass::of(
+                crate::config_model::PruneReader::CargoGraph,
+                None,
+                None,
+            )],
         };
         let (second, observed) = std::sync::mpsc::channel();
         let reads = AtomicUsize::new(0);
@@ -923,6 +928,11 @@ mod tests {
             min_free_mb: Some(10),
             max_free_mb: Some(11),
             caches: Vec::new(),
+            classes: vec![crate::config_model::PruneClass::of(
+                crate::config_model::PruneReader::CargoGraph,
+                None,
+                None,
+            )],
         };
         // READINGS ARE THE EVENTS THE CASE WAITS ON, never a clock. The first
         // starts the collection; the 200th releases the other collector's lock;
@@ -983,6 +993,11 @@ mod tests {
             min_free_mb: Some(10),
             max_free_mb: Some(11),
             caches: Vec::new(),
+            classes: vec![crate::config_model::PruneClass::of(
+                crate::config_model::PruneReader::CargoGraph,
+                None,
+                None,
+            )],
         };
         (repo, stale, config)
     }

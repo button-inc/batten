@@ -27,6 +27,7 @@ fn rules(root: &str) -> Prune {
         min_free_mb: None,
         max_free_mb: None,
         caches: Vec::new(),
+        classes: CARGO.to_vec(),
     }
 }
 
@@ -116,6 +117,8 @@ fn request<'a>(
         below_min: false,
         dead_scratch: None,
         foreign: &[],
+        classes: CARGO,
+        repo: None,
     }
 }
 
@@ -2706,3 +2709,10 @@ fn a_pressed_hook_traces_its_pass_under_the_trace_variable() {
         "below the minimum, the traced pass reports itself once"
     );
 }
+
+/// The cargo class alone: every case here runs over a cargo tree.
+const CARGO: &[batten::config_model::PruneClass] = &[batten::config_model::PruneClass::of(
+    batten::config_model::PruneReader::CargoGraph,
+    None,
+    None,
+)];
