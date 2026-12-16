@@ -2645,7 +2645,7 @@ mod tests {
         );
         assert!(apply_with(&entry, &cache, false, Some(&link)).is_err());
         assert_eq!(
-            fs::read(&linked).unwrap(),
+            crate::fsio::read(&linked).unwrap(),
             b"a different tool's longer binary"
         );
         assert!(
@@ -3942,7 +3942,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
                 .is_symlink()
         );
         assert_eq!(
-            fs::read(tree.join("lib/data")).unwrap(),
+            crate::fsio::read(tree.join("lib/data")).unwrap(),
             b"d",
             "not written through"
         );

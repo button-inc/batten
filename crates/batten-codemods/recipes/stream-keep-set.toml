@@ -14,3 +14,21 @@ steps = [
     "stderr",
   ], to = "streamed_output_keeping({base}::capture::Keep { stdin: $stdin, stdout: $stdout, stderr: $stderr })" },
 ]
+# Each set stream is its own reason to keep; a chain that set none is left.
+fixtures = [
+  { before = '''
+fn run() {
+    let a = c().stdin(f).stderr(p).streamed_output();
+    let b = c().arg("x").streamed_output();
+    let d = c().stdin(f).streamed_output();
+    let e = c().stdout(o).streamed_output();
+}
+''', after = '''
+fn run() {
+    let a = c().stdin(f).stderr(p).streamed_output_keeping(crate::capture::Keep { stdin: true, stdout: false, stderr: true });
+    let b = c().arg("x").streamed_output();
+    let d = c().stdin(f).streamed_output_keeping(crate::capture::Keep { stdin: true, stdout: false, stderr: false });
+    let e = c().stdout(o).streamed_output_keeping(crate::capture::Keep { stdin: false, stdout: true, stderr: false });
+}
+''' },
+]

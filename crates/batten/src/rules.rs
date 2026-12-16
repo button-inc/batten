@@ -10250,7 +10250,7 @@ fn reference_rule(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::PathSet;
+    use crate::path_set::PathSet;
     #[cfg(test)]
     #[cfg(test)]
     use crate::rules::RuleExt as _;

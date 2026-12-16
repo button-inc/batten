@@ -6313,7 +6313,7 @@ pub fn shell_introduced(root: &std::path::Path, envelope: &Envelope) -> ShellInt
     let current = match std::fs::metadata(&on_disk) {
         Err(why) if why.kind() == std::io::ErrorKind::NotFound => None,
         Ok(meta) if meta.is_file() && meta.len() <= MAX_PROSPECTIVE_BYTES => {
-            let Ok(bytes) = std::fs::read(&on_disk) else {
+            let Ok(bytes) = crate::fsio::read(&on_disk) else {
                 return Look::CouldNotLook;
             };
             Some(bytes)
@@ -12349,7 +12349,7 @@ fn default_binary(manifest: Option<&str>) -> Option<String> {
 
 /// [`default_binary`]'s reading of one manifest.
 fn manifest_binary(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::fsio::read_to_string(path).ok()?;
     let doc: toml::Table = toml::from_str(&text).ok()?;
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
     let mut binaries: Vec<String> = Vec::new();
@@ -13939,7 +13939,7 @@ fn fingerprint(meta: &std::fs::Metadata) -> String {
 /// A file's bytes as a BLAKE3 hex digest; an unreadable file is its own
 /// marker, which differs from every digest, so it can only read as changed.
 fn content_digest(path: &Path) -> String {
-    std::fs::read(path).map_or_else(
+    crate::fsio::read(path).map_or_else(
         |_| String::from("unreadable"),
         |bytes| blake3::hash(&bytes).to_hex().to_string(),
     )
@@ -15549,7 +15549,7 @@ mod tests {
     /// or one without it read as keeping it.
     #[test]
     fn pipefail_keeps_a_piped_verdict() {
-        let parsed = |command: &str| match super::segments(command) {
+        let parsed = |command: &str| match crate::shell::segments(command) {
             crate::facts::Look::Is(parsed) => parsed,
             _ => panic!("parses"),
         };

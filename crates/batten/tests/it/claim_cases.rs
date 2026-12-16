@@ -143,7 +143,7 @@ fn scratch_base() -> std::path::PathBuf {
     if shm.is_dir() {
         shm.to_path_buf()
     } else {
-        std::env::temp_dir()
+        crate::common::outside_tmp()
     }
 }
 

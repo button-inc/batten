@@ -2011,7 +2011,7 @@ mod tests {
             Merge::Merged { applied: 2, .. }
         ));
         let shard = shards_dir(&dir).join("shard.jsonl");
-        let text = std::fs::read_to_string(&shard).unwrap();
+        let text = crate::fsio::read_to_string(&shard).unwrap();
         let first = text.lines().next().unwrap();
         std::fs::write(&shard, format!("{first}\n")).unwrap();
         assert!(
@@ -2050,7 +2050,7 @@ mod tests {
             append(&dir, "shard", &entry_for("TODO", Disposition::Acted)).unwrap();
         }
         let shard = shards_dir(&dir).join("shard.jsonl");
-        let whole = std::fs::read_to_string(&shard).unwrap();
+        let whole = crate::fsio::read_to_string(&shard).unwrap();
         let ends: Vec<usize> = whole.match_indices('\n').map(|(at, _)| at + 1).collect();
         let torn = ends[1] + (ends[2] - ends[1]) / 2;
         std::fs::write(&shard, &whole[..ends[0]]).unwrap();

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "41cda501363812a16ee4ea8280670345969c95dd5080eff3cb2def3708bb6bec" }
+engine = { source = "bb53a02bfd4b107ff11da1c4c403f9994d9f077580bfcc88a55e1fb4a0b82edb" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -19165,6 +19165,10 @@ name = "ambient-stop-owner"
 file = "crates/batten-codemods/recipes/ambient-stop-owner.toml"
 
 [[codemod]]
+name = "ambient-runtime"
+file = "crates/batten-codemods/recipes/ambient-runtime.toml"
+
+[[codemod]]
 name = "fsio-reads"
 file = "crates/batten-codemods/recipes/fsio-reads.toml"
 
@@ -20743,7 +20747,6 @@ inputs = [
   # this key; a `src` edit no longer does.
   "crates/batten/tests",
   "crates/batten/examples",
-  "crates/batten-codemods/tests",
   "crates/batten-codemods/examples",
   "Cargo.toml",
   "Cargo.lock",

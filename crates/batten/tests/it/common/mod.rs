@@ -128,7 +128,7 @@ fn run_name() -> String {
 /// is needed, and a killed case's directory goes at the next start, as
 /// [`collect_leaked_state`] does for leaked state.
 fn run_scratch() -> &'static Path {
-    static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
+    static RUN: std::sync::OnceLock<(PathBuf, batten_ambient::lock_wait::Held)> =
         std::sync::OnceLock::new();
     static OWN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     let own = OWN.get_or_init(|| {
@@ -350,7 +350,7 @@ pub(crate) fn reap_exited(run: &Path) {
 /// helper and [`batten`], never through the process environment.
 #[must_use]
 pub(crate) fn outside_tmp() -> PathBuf {
-    static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
+    static RUN: std::sync::OnceLock<(PathBuf, batten_ambient::lock_wait::Held)> =
         std::sync::OnceLock::new();
     RUN.get_or_init(|| {
         collect_leaked_state();
@@ -403,16 +403,16 @@ pub(crate) const SUITE_TMP: &str = "batten-suite";
 
 /// `parent`'s directory for this run, created, held shared for the process's
 /// life, and with every finished sibling run reaped first.
-fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
+fn held_run(parent: &Path) -> (PathBuf, batten_ambient::lock_wait::Held) {
     {
         let parent = parent.to_path_buf();
         fs::create_dir_all(&parent).expect("create the scratch parent");
         // OFF LINUX A HELD LOCK IS WAITED ON THROUGH A HELPER PROCESS, which is
         // the batten binary; a test binary installs none of its own.
-        let _ = batten_facts::lock_wait::install(lock_helper);
+        let _ = batten_ambient::lock_wait::install(lock_helper);
         let run = run_name();
         let lock = parent.join(format!("{run}{RUN_LOCK}"));
-        let held = hold_linked(&lock, batten_facts::lock_wait::Mode::Shared, true)
+        let held = hold_linked(&lock, batten_ambient::lock_wait::Mode::Shared, true)
             .unwrap_or_else(|error| panic!("hold {}: {error}", lock.display()))
             .expect("a waiting hold answers only once it holds");
         // HELD BEFORE THE REAP, so this run is never a finished one to a
@@ -439,7 +439,7 @@ fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
 /// The off-Linux lock-wait helper: the batten binary this suite built.
 fn lock_helper(
     path: &Path,
-    mode: batten_facts::lock_wait::Mode,
+    mode: batten_ambient::lock_wait::Mode,
 ) -> std::io::Result<std::process::Child> {
     batten::exec::spawn_lock_helper_as(Path::new(batten_exe()), path, mode)
 }
@@ -455,10 +455,10 @@ fn lock_helper(
 /// again; nothing here waits on a clock.
 pub(crate) fn hold_linked(
     path: &Path,
-    mode: batten_facts::lock_wait::Mode,
+    mode: batten_ambient::lock_wait::Mode,
     wait: bool,
-) -> std::io::Result<Option<batten_facts::lock_wait::Held>> {
-    use batten_facts::lock_wait::{Taken, acquire, try_acquire};
+) -> std::io::Result<Option<batten_ambient::lock_wait::Held>> {
+    use batten_ambient::lock_wait::{Taken, acquire, try_acquire};
     loop {
         let file = fs::OpenOptions::new()
             .create(true)
@@ -568,7 +568,7 @@ pub(crate) fn reap_finished(parent: &Path, own: &str) {
             continue;
         }
         let lock = parent.join(format!("{run}{RUN_LOCK}"));
-        let Ok(Some(held)) = hold_linked(&lock, batten_facts::lock_wait::Mode::Exclusive, false)
+        let Ok(Some(held)) = hold_linked(&lock, batten_ambient::lock_wait::Mode::Exclusive, false)
         else {
             continue;
         };
@@ -6676,9 +6676,9 @@ fn a_lock_child_holds_then_acts() {
     // THROUGH THE LOCK DOOR (`lock_wait::acquire`, via [`hold_linked`]): a
     // wait parks on the holder's release, never a bare blocking `flock`.
     let (mode, wait) = match mode.as_str() {
-        "shared" => (batten_facts::lock_wait::Mode::Shared, true),
-        "try-exclusive" => (batten_facts::lock_wait::Mode::Exclusive, false),
-        _ => (batten_facts::lock_wait::Mode::Exclusive, true),
+        "shared" => (batten_ambient::lock_wait::Mode::Shared, true),
+        "try-exclusive" => (batten_ambient::lock_wait::Mode::Exclusive, false),
+        _ => (batten_ambient::lock_wait::Mode::Exclusive, true),
     };
     let held = hold_linked(Path::new(&at), mode, wait)
         .expect("take the lock")

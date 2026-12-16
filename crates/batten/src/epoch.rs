@@ -1364,7 +1364,7 @@ mod rule_surface_tests {
             .map(|entry| entry.unwrap().path())
             .collect();
         assert_eq!(entries.len(), 1, "one entry for one rule");
-        let stored = fs::read_to_string(&entries[0]).unwrap();
+        let stored = crate::fsio::read_to_string(&entries[0]).unwrap();
         let (value, rest) = stored.split_once('\n').unwrap();
         assert_eq!(value, cold);
         assert!(
@@ -1468,7 +1468,7 @@ mod rule_surface_tests {
     #[test]
     fn the_filed_here_module_is_narrowed() {
         let path = "policy/filed-here.rego";
-        let source = fs::read_to_string(
+        let source = crate::fsio::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join(path),

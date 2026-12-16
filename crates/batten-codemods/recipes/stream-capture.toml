@@ -13,3 +13,37 @@ steps = [
   { primitive = "rename-method-calls", from = "wait_with_output", to = "streamed_wait" },
   { primitive = "import-for-calls", item = "use {base}::capture::StreamedChild as _;", method = "streamed_wait" },
 ]
+# One real `.output()` among decoys of every near shape: a string, a comment,
+# a field, a longer method. The trait is imported once where the rename
+# landed; the second fixture is the rewrite run again, which changes nothing.
+fixtures = [
+  { before = '''
+use std::process::Command;
+
+fn run(ran: &Ran) -> usize {
+    let note = "call .output() here"; // .wait_with_output() too
+    let dir = ran.output_dir();
+    let held = ran.output;
+    let out = Command::new("git").output().unwrap();
+    note.len() + dir.len() + held.len() + out.stdout.len()
+}
+''', after = '''
+use crate::capture::Streamed as _;
+use std::process::Command;
+
+fn run(ran: &Ran) -> usize {
+    let note = "call .output() here"; // .wait_with_output() too
+    let dir = ran.output_dir();
+    let held = ran.output;
+    let out = Command::new("git").streamed_output().unwrap();
+    note.len() + dir.len() + held.len() + out.stdout.len()
+}
+''' },
+  { before = '''
+use crate::capture::Streamed as _;
+fn run() { let out = c().streamed_output(); }
+''', after = '''
+use crate::capture::Streamed as _;
+fn run() { let out = c().streamed_output(); }
+''' },
+]

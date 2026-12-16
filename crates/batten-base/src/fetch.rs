@@ -32,7 +32,7 @@
 //!   keeps `provision`'s verify-before-write without holding the bytes.
 //! * **One compio runtime, never tokio's.** The socket, the CONNECT tunnel and
 //!   the TLS session are tasks of the call's current-thread compio runtime
-//!   (`batten_fsio::stream::runtime`), hyper riding them through `cyper-core`,
+//!   (`batten_ambient::runtime::shared`), hyper riding them through `cyper-core`,
 //!   so no verb carries a second IO stack and the mediated path constructs
 //!   none at all — CLOUD-689's 100 ms per-call ceiling is untouched because
 //!   `hook` never reaches here.
@@ -275,7 +275,7 @@ pub fn get(url: &str, headers: &[(String, String)]) -> Result<Response> {
 ///
 /// As [`get`], or the bound passed first.
 pub fn get_within(url: &str, headers: &[(String, String)], within: Duration) -> Result<Response> {
-    let runtime = batten_fsio::stream::runtime()
+    let runtime = batten_ambient::runtime::shared()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let call = Call {
         url,
@@ -466,7 +466,7 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
     // affordable: `initialize`, the initialized notification and the call itself
     // are three requests, and building a runtime per request would pay the
     // construction cost three times for one logical exchange.
-    let runtime = batten_fsio::stream::runtime()
+    let runtime = batten_ambient::runtime::shared()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let answer = runtime.block_on(async {
         let mut answers = Vec::with_capacity(calls.len());
@@ -510,7 +510,7 @@ pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
     }) {
         return Ok(answers);
     }
-    let runtime = batten_fsio::stream::runtime()
+    let runtime = batten_ambient::runtime::shared()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let answers = runtime.block_on(async {
         let mut pending: Vec<_> = calls
@@ -1220,7 +1220,8 @@ mod tests {
         use compio::io::{AsyncRead as _, AsyncWriteExt as _};
         // THE PROXY IS A TASK ON THE CASE'S OWN RUNTIME (CLOUD-3135), never a
         // thread: one runtime drives both ends of the loopback exchange.
-        let runtime = batten_fsio::stream::runtime().unwrap_or_else(|err| panic!("runtime: {err}"));
+        let runtime =
+            batten_ambient::runtime::shared().unwrap_or_else(|err| panic!("runtime: {err}"));
         let (asked, outcome) = runtime.block_on(async {
             let listener = compio::net::TcpListener::bind("127.0.0.1:0")
                 .await
@@ -1288,7 +1289,8 @@ mod tests {
             .and_then(|address| address.try_into().ok())
             .unwrap_or_else(|| panic!("the listener has an address"));
         let _queued = std::net::TcpStream::connect(at).unwrap_or_else(|err| panic!("{err}"));
-        let runtime = batten_fsio::stream::runtime().unwrap_or_else(|err| panic!("runtime: {err}"));
+        let runtime =
+            batten_ambient::runtime::shared().unwrap_or_else(|err| panic!("runtime: {err}"));
         let outcome = runtime.block_on(bound::total(
             Duration::from_millis(50),
             compio::net::TcpStream::connect(at),

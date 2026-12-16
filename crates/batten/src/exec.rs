@@ -1023,7 +1023,7 @@ fn output_stall(stderr: bool) {
         if let Some(sink) = OUTPUT_WAIT.get() {
             sink(Path::new("."), "output");
         }
-        batten_facts::stop::at("P1");
+        batten_ambient::stop::at("P1");
     }
     #[cfg(not(unix))]
     {
@@ -1354,9 +1354,9 @@ pub(crate) fn lead_group(builder: &mut compio::process::Command) {
 }
 
 /// Start a lock-wait helper (CLOUD-2789): this binary re-entered as `batten
-/// __lock-wait <mode> <path>` ([`batten_facts::lock_wait::helped`]), stdin piped so
+/// __lock-wait <mode> <path>` ([`batten_ambient::lock_wait::helped`]), stdin piped so
 /// the waiter can end it, both outputs discarded. The spawner the binary
-/// installs ([`batten_facts::lock_wait::install`]), so the one spawn `lock_wait`
+/// installs ([`batten_ambient::lock_wait::install`]), so the one spawn `lock_wait`
 /// needs is placed here, at the crate's spawn boundary, and `lock_wait` stays a
 /// leaf.
 ///
@@ -1365,7 +1365,7 @@ pub(crate) fn lead_group(builder: &mut compio::process::Command) {
 /// When this program cannot be named or the helper cannot start.
 pub fn spawn_lock_helper(
     path: &Path,
-    mode: batten_facts::lock_wait::Mode,
+    mode: batten_ambient::lock_wait::Mode,
 ) -> std::io::Result<std::process::Child> {
     spawn_lock_helper_as(&std::env::current_exe()?, path, mode)
 }
@@ -1378,10 +1378,10 @@ pub fn spawn_lock_helper(
 pub fn spawn_lock_helper_as(
     program: &Path,
     path: &Path,
-    mode: batten_facts::lock_wait::Mode,
+    mode: batten_ambient::lock_wait::Mode,
 ) -> std::io::Result<std::process::Child> {
     batten_ambient::process::declared(program)
-        .args(batten_facts::lock_wait::helper_args(mode))
+        .args(batten_ambient::lock_wait::helper_args(mode))
         .arg(path)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -4056,7 +4056,7 @@ fn dispatch_decided(
     // ONE COMPLETION RUNTIME FOR THE DISPATCH (CLOUD-2692): every command is
     // spawned in it and teed by its tasks, a wave's commands run at once as its
     // futures, and `beside` runs with them, dropped when the dispatch ends.
-    let runtime = batten_fsio::stream::runtime().context("exec: build the runtime")?;
+    let runtime = batten_ambient::runtime::shared().context("exec: build the runtime")?;
     runtime.block_on(async move {
         let _beside = beside.map(|start| compio::runtime::spawn(start()));
         dispatch_on(repo_root, bundle, settings, published, run, decided).await
@@ -4672,11 +4672,11 @@ mod tests {
         ));
         let leaf = v1.join("lap-7");
         assert_eq!(
-            std::fs::read_to_string(leaf.join("memory.limit_in_bytes")).unwrap(),
+            crate::fsio::read_to_string(leaf.join("memory.limit_in_bytes")).unwrap(),
             (total - LAP_MEMORY_HEADROOM).to_string()
         );
         assert_eq!(
-            std::fs::read_to_string(leaf.join("cgroup.procs")).unwrap(),
+            crate::fsio::read_to_string(leaf.join("cgroup.procs")).unwrap(),
             "4242"
         );
         assert!(
@@ -4692,7 +4692,7 @@ mod tests {
         let total = 16u64 << 30;
         assert!(cap_lap_memory(None, &dir.join("v2leaf"), "lap-7", 1, total));
         assert_eq!(
-            std::fs::read_to_string(dir.join("v2leaf/memory.max")).unwrap(),
+            crate::fsio::read_to_string(dir.join("v2leaf/memory.max")).unwrap(),
             (total - LAP_MEMORY_HEADROOM).to_string()
         );
     }
@@ -4721,7 +4721,7 @@ mod tests {
             LAP_MEMORY_HEADROOM
         ));
         assert_eq!(
-            std::fs::read_to_string(dir.join("v2leaf/memory.max")).unwrap(),
+            crate::fsio::read_to_string(dir.join("v2leaf/memory.max")).unwrap(),
             "max"
         );
     }
@@ -5285,7 +5285,7 @@ mod tests {
 
     /// `body` on a completion runtime of its own, as a drain runs.
     fn on_runtime<T>(body: impl std::future::Future<Output = T>) -> T {
-        batten_fsio::stream::runtime()
+        batten_ambient::runtime::shared()
             .expect("a runtime")
             .block_on(body)
     }

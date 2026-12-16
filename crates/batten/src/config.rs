@@ -7185,7 +7185,7 @@ pub fn config_raw(text: &str) -> Option<String> {
 pub(crate) fn committed_config_view() -> String {
     // THE ONE READ OF THE CHECKOUT CONFIG in the crate's sources (CLOUD-2960).
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../batten.toml");
-    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let text = crate::fsio::read_to_string(path).unwrap_or_default();
     config_view(&text).unwrap_or_default()
 }
 

@@ -1735,7 +1735,7 @@ mod tests {
         let done = register_user(&home, None, false).unwrap();
         assert_eq!(done.written, done.authoritative);
         let after: batten_facts::json::Value =
-            batten_facts::json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            batten_facts::json::from_str(&crate::fsio::read_to_string(&path).unwrap()).unwrap();
         assert!(after.get("permissions").is_some(), "{after}");
         let harness = crate::config_model::Harness::ClaudeCode;
         let owned = owned_events(
@@ -2054,7 +2054,7 @@ mod tests {
         let dir = scratch("link-gate-hooks-path");
         crate::gitwrite::init_on_main(&dir).unwrap();
         let config = dir.join(".git").join("config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
+        let mut text = crate::fsio::read_to_string(&config).unwrap();
         text.push_str("[core]\n\thooksPath = githooks\n");
         std::fs::write(&config, text).unwrap();
         std::fs::write(

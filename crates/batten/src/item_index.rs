@@ -123,7 +123,7 @@ fn declared_name(item: &ast::Item) -> Option<String> {
 /// tree (a body, a field list) is not read, so a `fn` inside an `impl` the
 /// macro writes is not taken for a module item. Without it an item a macro
 /// declares was unknown to the index, and a test naming one could follow no
-/// move: measured on #1276, `crate::verdict::Native` spliced as written.
+/// move: measured on #1276, `crate::error::Native` spliced as written.
 fn macro_declared_names(call: &ast::MacroCall) -> Vec<String> {
     use ra_ap_syntax::SyntaxKind;
     let Some(tree) = call.token_tree() else {
@@ -1346,7 +1346,7 @@ fn respell_paths(body: &str, reader: &Reader, index: &Index) -> String {
 /// target, as [`respell_through_shims`]' second pass respells it.
 ///
 /// A branch that moved `Native` from `verdict.rs` to `error.rs` and left a
-/// private `use` behind made the base spelling `crate::verdict::Native` a
+/// private `use` behind made the base spelling `crate::error::Native` a
 /// privacy error at HEAD, so a modified test's base body failed to compile on
 /// a path rather than on an assertion: measured on #1276, 300 of the
 /// remaining compile errors. A `use` naming one is regenerated one `use` per
@@ -1836,7 +1836,7 @@ mod tests {
 
     /// Fails by: a base body spliced in a spelling through a shim HEAD
     /// retired, which then fails to compile on the path, not the assertion
-    /// (#1276's `crate::verdict::Native`). Only the body's span is respelled.
+    /// (#1276's `crate::error::Native`). Only the body's span is respelled.
     #[test]
     fn a_span_is_respelled_through_its_trees_shims() -> anyhow::Result<()> {
         let text = "fn a() { crate::verdict::Native::A; }\nfn b() { crate::verdict::Native::A; }\n";
@@ -2190,7 +2190,7 @@ mod tests {
 
     /// Fails by: a base body naming an item the branch moved, leaving a private
     /// `use` at its old home, is spliced as written and fails to compile on the
-    /// path (#1276: `crate::verdict::Native`, `crate::refusal::{…, Severity}`).
+    /// path (#1276: `crate::error::Native`, `crate::refusal::{…, Severity}`).
     #[test]
     fn a_span_naming_a_moved_item_is_respelled_at_its_home() -> anyhow::Result<()> {
         let lib = (

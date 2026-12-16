@@ -4952,35 +4952,34 @@ fn open_drain_lock(path: &Path) -> std::io::Result<std::fs::File> {
 /// Propagates a blocking `lock` that fails outright. A contended `try_lock` is
 /// `Ok(false)`, never an error: losing a race is an answer.
 ///
-/// The verb's wait is [`batten_facts::lock_wait::acquire`]'s, on the holder's release, never
+/// The verb's wait is [`batten_ambient::lock_wait::acquire`]'s, on the holder's release, never
 /// a blocking `flock` (CLOUD-2789); a lock this thread already holds is an
 /// error rather than a wait on itself.
 fn take_write_lock(
     path: &Path,
     surface: facts::Surface,
-) -> Result<Option<batten_facts::lock_wait::Held>> {
+) -> Result<Option<batten_ambient::lock_wait::Held>> {
     let lock = open_drain_lock(path)?;
     let may_block = !matches!(surface, facts::Surface::Hook) && host::var(DRAIN_MARKER).is_none();
     if may_block {
-        return match batten_facts::lock_wait::acquire(
+        return match batten_ambient::lock_wait::acquire(
             lock,
             path,
-            batten_facts::lock_wait::Mode::Exclusive,
+            batten_ambient::lock_wait::Mode::Exclusive,
             None,
         )? {
-            batten_facts::lock_wait::Taken::Held(held) => Ok(Some(held)),
-            batten_facts::lock_wait::Taken::Stopped | batten_facts::lock_wait::Taken::Reentrant => {
-                Err(anyhow::anyhow!(
-                    "the state write lock {} is already held by this thread",
-                    path.display()
-                ))
-            }
+            batten_ambient::lock_wait::Taken::Held(held) => Ok(Some(held)),
+            batten_ambient::lock_wait::Taken::Stopped
+            | batten_ambient::lock_wait::Taken::Reentrant => Err(anyhow::anyhow!(
+                "the state write lock {} is already held by this thread",
+                path.display()
+            )),
         };
     }
     // A LOCK CALL THAT ERRS IS A LOST RACE HERE, as it always was: the hook
     // has a per-call budget and writes nothing it cannot own.
     Ok(
-        batten_facts::lock_wait::try_acquire(lock, batten_facts::lock_wait::Mode::Exclusive)
+        batten_ambient::lock_wait::try_acquire(lock, batten_ambient::lock_wait::Mode::Exclusive)
             .ok()
             .flatten(),
     )
@@ -8152,7 +8151,7 @@ fn retain_at_entry(root: &Path, branch: &str, err: &mut dyn Write) {
     // THE PASS IS A RECORDED WAIT (CLOUD-1544 T9): a retention pass that never
     // returns leaves `wait retention` as the lap record's last line.
     crate::recorder::record_wait_entry(root, "retention");
-    batten_facts::stop::at("R1");
+    batten_ambient::stop::at("R1");
     let pruned = retain_local(root, budget, branch, err);
     let _ = writeln!(err, "step counters pruned={pruned}");
     retain_shared_at_entry(root, budget, branch, err);
@@ -8246,7 +8245,7 @@ const WAKE_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 /// plan's next step.
 fn task_wake() -> Result<ExitCode> {
     let runtime =
-        anyhow::Context::context(batten_fsio::stream::runtime(), "task wake: no runtime")?;
+        anyhow::Context::context(batten_ambient::runtime::shared(), "task wake: no runtime")?;
     // THE DELAY IS THE VERB (operator ruling, 8 Dec): `WAKE_AFTER` bounds it,
     // and its end is the notice that starts the next turn. Served by the
     // crate's one clock on the call's compio runtime (CLOUD-3135).
@@ -8256,7 +8255,7 @@ fn task_wake() -> Result<ExitCode> {
     // `BATTEN_PLAN` names, printed where the woken turn reads it.
     let step = host::var(WAKE_PLAN)
         .map(std::ffi::OsString::from)
-        .and_then(|plan| std::fs::read_to_string(plan).ok())
+        .and_then(|plan| crate::fsio::read_to_string(plan).ok())
         .and_then(|text| plan_next_step(&text));
     let _ = writeln!(
         std::io::stdout(),
@@ -8300,7 +8299,7 @@ fn wake_state(root: &Path, plan: Option<&str>) -> String {
             .map_or_default(|(_, out)| out)
     };
     let step = plan
-        .and_then(|plan| std::fs::read_to_string(plan).ok())
+        .and_then(|plan| crate::fsio::read_to_string(plan).ok())
         .and_then(|text| plan_next_step(&text))
         .unwrap_or_default();
     let head = git(&["rev-parse", "HEAD"]);
@@ -14918,7 +14917,7 @@ fn gate_engine(root: &Path) -> Vec<(String, Option<String>)> {
     // checkout into its `./target` (observed: `land` running `cargo build -p
     // batten` there, holding the checkout's lock).
     if release_pinned(
-        std::fs::read_to_string(root.join(config_model::CONFIG_FILE))
+        crate::fsio::read_to_string(root.join(config_model::CONFIG_FILE))
             .ok()
             .as_deref(),
     ) {
@@ -15870,7 +15869,7 @@ fn provision_the_lap(
     // THE WORKTREE COMMAND IS A RECORDED WAIT (CLOUD-1544 T9): provisioning
     // that never returns leaves `wait worktree` as the record's last line.
     crate::recorder::record_wait_entry(owner, "worktree");
-    batten_facts::stop::at("WT1");
+    batten_ambient::stop::at("WT1");
     let (tree, _) = lap_tree::provision(owner, &from)?;
     writeln!(
         out,
@@ -30190,7 +30189,7 @@ fn receipt_safe_key(key: &str) -> bool {
 
 /// One receipt's last non-empty line, split into its fields.
 fn receipt_fields(path: &Path) -> Option<Vec<String>> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::fsio::read_to_string(path).ok()?;
     let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
     Some(line.split_whitespace().map(str::to_owned).collect())
 }
@@ -31206,7 +31205,7 @@ fn report_directives(envelope: &hook::Envelope, advice: &mut Vec<advisory::Advic
     // the branch, kept by `record named corrections`. Each present one is a
     // count subject and a path subject; neither's text is emitted.
     let lines = |path: &Path| {
-        std::fs::read_to_string(path).map_or(0, |text| {
+        crate::fsio::read_to_string(path).map_or(0, |text| {
             text.lines().filter(|line| !line.trim().is_empty()).count()
         })
     };
@@ -31690,7 +31689,7 @@ fn note_turn_wake(envelope: &hook::Envelope) {
     if !backgrounded || !is_wake_command(command) {
         // A CALL AFTER THE WAKE overtakes it: the wake's notice lands between
         // this turn's tool calls and starts no turn (8 Dec, measured).
-        let last = std::fs::read_to_string(&path).unwrap_or_default();
+        let last = crate::fsio::read_to_string(&path).unwrap_or_default();
         if last
             .lines()
             .last()
@@ -31765,7 +31764,7 @@ fn turn_wake_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Re
     // unscoped, the gate refused every Stop of every consumer that never ran
     // `batten task wake` (seven `answer_operator` cases' fixture sessions). A
     // session's first backgrounded wake writes its record and arms the gate.
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = crate::fsio::read_to_string(&path) else {
         return None;
     };
     let lines: Vec<&str> = text.lines().collect();
@@ -33529,7 +33528,8 @@ fn mint_receipts(
         // `{field:<mint>:<n>}` reads THIS SUBJECT's receipt from the same store
         // this row is about to write into: the last line, field `n`, 1-based.
         let resolve_field = |source: &str, index: usize| -> Option<String> {
-            let text = std::fs::read_to_string(store.join(format!("{source}.{suffix}"))).ok()?;
+            let text =
+                crate::fsio::read_to_string(store.join(format!("{source}.{suffix}"))).ok()?;
             let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
             line.split_whitespace()
                 .nth(index.checked_sub(1)?)
@@ -40279,7 +40279,7 @@ mod tests {
         };
         let tree = "bc821dde476aaa724ad087359158ebad20b0483981495d759c604966ccacd762";
         let attested = |binary: &Path| {
-            std::fs::read_to_string(binary).is_ok_and(|out| super::version_attests(&out, tree))
+            crate::fsio::read_to_string(binary).is_ok_and(|out| super::version_attests(&out, tree))
         };
         let stale = tool("stale", "8876e79b68bc");
         let fresh = tool("fresh", "bc821dde476a");
@@ -41097,7 +41097,7 @@ mod tests {
             "ref: refs/remotes/origin/main\n",
         )
         .expect("remote head");
-        let config = std::fs::read_to_string(dot_git.join("config")).expect("config");
+        let config = crate::fsio::read_to_string(dot_git.join("config")).expect("config");
         std::fs::write(
             dot_git.join("config"),
             format!("{config}[remote \"origin\"]\n\turl = .\n"),
@@ -41470,7 +41470,10 @@ mod tests {
         // Cargo's relink: a new inode at the same path.
         std::fs::remove_file(&exe).unwrap();
         std::fs::write(&exe, "relinked\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&copy).unwrap(), "built from a\n");
+        assert_eq!(
+            crate::fsio::read_to_string(&copy).unwrap(),
+            "built from a\n"
+        );
         let modified =
             |path: &std::path::Path| std::fs::metadata(path).unwrap().modified().unwrap();
         assert!(
@@ -41480,7 +41483,7 @@ mod tests {
         assert_eq!(crate::engine::stamp_of(&copy).as_deref(), Some("a"));
         let next = super::gate_copy_attested(&root, &exe, "b", &attested).expect("a second copy");
         assert!(!copy.exists(), "one engine kept");
-        assert_eq!(std::fs::read_to_string(&next).unwrap(), "relinked\n");
+        assert_eq!(crate::fsio::read_to_string(&next).unwrap(), "relinked\n");
     }
 
     /// A LAP BUILDS A MOVED ENGINE ONCE, FOR EVERY GATE STEP (CLOUD-2783): an
@@ -41845,7 +41848,7 @@ mod tests {
             .expect("read HEAD")
             .expect("HEAD names a commit");
         let config = repo.join(".git").join("config");
-        let mut text = std::fs::read_to_string(&config).expect("read the config");
+        let mut text = crate::fsio::read_to_string(&config).expect("read the config");
         for part in [
             "[remote \"",
             &crate::lease::remote_name(),

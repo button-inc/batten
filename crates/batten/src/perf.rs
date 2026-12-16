@@ -1529,7 +1529,7 @@ fn count(
     let Some(status) = status else {
         return Ok(None);
     };
-    let Ok(text) = std::fs::read_to_string(&file) else {
+    let Ok(text) = crate::fsio::read_to_string(&file) else {
         return Ok(None);
     };
     let Some(cmd) = text.lines().find_map(|line| line.strip_prefix("cmd:")) else {

@@ -15,7 +15,7 @@ use std::path::Path;
 ///
 /// The file cannot be read.
 pub fn artifact_digest(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
+    let bytes = crate::fsio::read(path)?;
     Ok(loaded_digest(&bytes))
 }
 

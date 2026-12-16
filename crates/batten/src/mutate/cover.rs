@@ -91,7 +91,8 @@ pub fn pristine(root: &Path, dest: &Path) -> Result<String> {
         // other file, untracked and ignored ones too, is copied by the kernel,
         // never held whole, so no one file's size sets the sweep's peak.
         if is_rust(&path) {
-            let bytes = std::fs::read(root.join(&path)).with_context(|| format!("read {path}"))?;
+            let bytes =
+                crate::fsio::read(root.join(&path)).with_context(|| format!("read {path}"))?;
             crate::durable::replace(&to, &bytes).with_context(|| format!("copy {path}"))?;
             digest_one(&mut digest, &path, &bytes);
         } else {
@@ -110,7 +111,7 @@ pub fn pristine(root: &Path, dest: &Path) -> Result<String> {
 pub fn source_digest(root: &Path) -> Result<String> {
     let mut digest = blake3::Hasher::new();
     for path in rust_sources(root)? {
-        let bytes = std::fs::read(root.join(&path)).with_context(|| format!("read {path}"))?;
+        let bytes = crate::fsio::read(root.join(&path)).with_context(|| format!("read {path}"))?;
         digest_one(&mut digest, &path, &bytes);
     }
     Ok(digest.finalize().to_hex().to_string())
@@ -378,18 +379,18 @@ mod tests {
             "the snapshot's digest is the checkout's when nothing moved"
         );
         assert_eq!(
-            std::fs::read_to_string(dest.join("src/a.rs")).unwrap(),
+            crate::fsio::read_to_string(dest.join("src/a.rs")).unwrap(),
             "fn a() {}\n"
         );
         assert!(dest.join("src/new.rs").is_file(), "an untracked source");
         assert_eq!(
-            std::fs::read_to_string(dest.join("notes.txt")).unwrap(),
+            crate::fsio::read_to_string(dest.join("notes.txt")).unwrap(),
             "n\n",
             "a non-source is carried for the keys that read it"
         );
         std::fs::write(repo.join("src/a.rs"), "fn a() {}\nfn b() {}\n").unwrap();
         assert_eq!(
-            std::fs::read_to_string(dest.join("src/a.rs")).unwrap(),
+            crate::fsio::read_to_string(dest.join("src/a.rs")).unwrap(),
             "fn a() {}\n",
             "the snapshot does not follow the checkout"
         );
@@ -451,7 +452,7 @@ mod tests {
         assert!(!dest.join("target").exists(), "the root's build output");
         #[cfg(unix)]
         assert_eq!(
-            std::fs::read_to_string(dest.join("src/linked/s.rs")).unwrap(),
+            crate::fsio::read_to_string(dest.join("src/linked/s.rs")).unwrap(),
             "fn s() {}\n",
             "a file under a symlinked directory"
         );

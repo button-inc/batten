@@ -614,7 +614,7 @@ fn generated_on_disk(
             .iter()
             .map(|entry| (entry.path.as_str(), entry.check.as_deref())),
         &mut tracked.iter().map(String::as_str),
-        &|file| std::fs::read_to_string(root.join(file)).ok(),
+        &|file| crate::fsio::read_to_string(root.join(file)).ok(),
     )
 }
 
@@ -684,7 +684,7 @@ fn spawns_on_disk(root: &Path, tracked: &BTreeSet<String>) -> Vec<SpawnEntry> {
         .iter()
         .filter(|path| engine_source(path))
         .filter_map(|path| {
-            let bytes = std::fs::read(root.join(path)).ok()?;
+            let bytes = crate::fsio::read(root.join(path)).ok()?;
             Some(spawn_sites(path, &String::from_utf8_lossy(&bytes)))
         })
         .flatten()
@@ -1404,7 +1404,7 @@ impl<'a> TreeReader<'a> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         read.entry(path.to_owned())
             .or_insert_with(|| {
-                std::fs::read(self.root.join(path)).ok().map(|bytes| {
+                crate::fsio::read(self.root.join(path)).ok().map(|bytes| {
                     String::from_utf8_lossy(&bytes)
                         .lines()
                         .map(str::to_owned)

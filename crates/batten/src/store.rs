@@ -1716,7 +1716,7 @@ mod tests {
         // A second root, reachable from a ref: a walk would now find two. HEAD
         // on an unborn branch makes the next commit one with no parent.
         let head = repo.join(".git/HEAD");
-        let was = std::fs::read_to_string(&head).unwrap();
+        let was = crate::fsio::read_to_string(&head).unwrap();
         std::fs::write(&head, "ref: refs/heads/other\n").unwrap();
         crate::gitwrite::commit_paths(&repo, &[], "another root").unwrap();
         std::fs::write(&head, was).unwrap();

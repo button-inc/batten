@@ -3033,7 +3033,7 @@ fn case_a0b(case: &Case) -> Outcome {
 /// runs nothing and keys only that open unit; the lap after it is A1.
 #[cfg(target_os = "linux")]
 fn record_left_open(case: &Case) -> Outcome {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let (dir, ledger) = fixture(&own(case, ""));
     let green = lap(&dir, &case.id);
     assert!(green.status.success(), "{}", stderr(&green));
@@ -4041,7 +4041,7 @@ fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
     // two before the held one still publishing (10 Dec: `u89 u88 u9 u87` in
     // the killed lap's capture, `u98,u99` re-run).
     let row = format!(
-        "[[step]]\nid = \"f-u\"\ngroup = \"lap\"\njournal = \"nextest\"\n\
+        "[[step]]\nid = \"fixture-unit\"\ngroup = \"lap\"\njournal = \"nextest\"\n\
          run = [\"env\", \"CONFORMANCE_LEDGER={}\", \"CARGO_TARGET_DIR={}\", \"cargo\", \
          \"nextest\", \"run\", \"--manifest-path\", \"units/Cargo.toml\", \"--no-tests=fail\"]\n\
          inputs = [\"Cargo.toml\", \"Cargo.lock\", \"units\", \".cargo\"]\n\
@@ -4248,7 +4248,7 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
     // its selection held, so a miss says whether the hold or the pass failed.
     let notes: String = stderr(&out)
         .lines()
-        .filter(|line| line.contains("step graph: ") && line.contains(" f-u "))
+        .filter(|line| line.contains("step graph: ") && line.contains(" fixture-unit "))
         .filter_map(|line| line.split("stderr:").nth(1))
         .filter_map(|rest| rest.split([',', ' ']).next())
         .filter_map(|handle| find_file(&states.1, &format!("stderr-{handle}")))
@@ -4317,7 +4317,8 @@ fn seeded_base(
     id: &str,
     (host, state): (&crate::common::state_host::Host, &std::path::Path),
 ) {
-    let green = lap_wired_env(
+    // SETUP, SO IN PROCESS (the testing trophy): the base is not the subject.
+    let green = wired_in_process(
         one,
         id,
         (host, state),
@@ -4768,11 +4769,11 @@ fn lock_held(_: &Case) -> Outcome {
 
 /// T9, a fold: a one-unit journaled nextest step (the smallest suite that
 /// reaches the fold), held at the engine's `F1` stop as it folds its passed
-/// cases. The lap record's last line is `wait fold f-u`; killed there, the
+/// cases. The lap record's last line is `wait fold fixture-unit`; killed there, the
 /// same command again proceeds.
 #[cfg(target_os = "linux")]
 fn fold_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let (dir, ledger) = fixture(&own(case, "-fold"));
     // THE UNITS CRATE BUILDS INSIDE ITS OWN INPUTS: ignored, so a killed
     // lap's build output is never a moved input to the lap after it.
@@ -4786,7 +4787,7 @@ fn fold_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
         (GO, go_path.as_ref()),
     ];
     let mut held = lap_held(&dir, &mark, ("", false), (report, go), None, None, &envs);
-    let named = await_record_last(&dir, "wait fold f-u", &mut held);
+    let named = await_record_last(&dir, "wait fold fixture-unit", &mut held);
     held.kill().expect("SIGKILL the held lap");
     held.wait().expect("reap the held lap");
     let again = lap(&dir, &mark);
@@ -4799,7 +4800,7 @@ fn fold_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
 /// again proceeds. `--hold` never leases, pushes or readies.
 #[cfg(target_os = "linux")]
 fn worktree_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let pool = Pool::new(&format!("{}-worktree", case.id.to_lowercase()));
     let (dir, state) = pool.container();
     // THE BRANCH IS ON THE ORIGIN, as a lapped branch is: `land lap` leases
@@ -4843,7 +4844,7 @@ fn worktree_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
 /// command again proceeds.
 #[cfg(target_os = "linux")]
 fn output_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     use std::io::Write as _;
     let (reader, mut writer) = std::io::pipe().expect("a pipe");
     // A DEFAULT PIPE IS 16 PAGE SLOTS, and poll reports it full once every
@@ -4873,7 +4874,7 @@ fn output_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
 /// again proceeds.
 #[cfg(target_os = "linux")]
 fn retention_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
     commit_file(
         dir,
@@ -7460,7 +7461,7 @@ fn every_engine_stop_point_killed_recovers_in_the_same_container() {
         return;
     }
     let cells: Vec<(&str, Option<Vec<String>>)> = every(
-        batten_facts::stop::POINTS,
+        batten_ambient::stop::POINTS,
         &|&(point, _)| (point, x1_cell(point)),
         "a cell's thread",
     );
@@ -7481,10 +7482,10 @@ fn every_engine_stop_point_killed_recovers_in_the_same_container() {
 
 /// The store writes one uninterrupted lap of `dir` makes, counted by `N1`.
 fn writes_of(dir: &Path) -> u64 {
-    batten_facts::stop::arm_nth(Some(("N1", u64::MAX)));
+    batten_ambient::stop::arm_nth(Some(("N1", u64::MAX)));
     in_process_lap(dir);
-    let writes = batten_facts::stop::seen();
-    batten_facts::stop::arm_nth(None);
+    let writes = batten_ambient::stop::seen();
+    batten_ambient::stop::arm_nth(None);
     writes
 }
 
@@ -7548,9 +7549,9 @@ fn runs_until_done(case: &Case, n: u64, bound: u64) -> u64 {
         runs += 1;
         // STOPPED AT THE NEXT WRITE, uncommitted: `n` writes are durable and
         // the run stops after exactly `n` (N1 stops before its commit).
-        batten_facts::stop::arm_nth(Some(("N1", n + 1)));
+        batten_ambient::stop::arm_nth(Some(("N1", n + 1)));
         let stopped = !in_process_lap(&dir);
-        batten_facts::stop::arm_nth(None);
+        batten_ambient::stop::arm_nth(None);
         if !stopped || runs > bound {
             return runs;
         }
@@ -7579,9 +7580,9 @@ fn x1_cell(point: &str) -> Option<Vec<String>> {
         None,
         None,
         &[
-            (batten_facts::stop::STOP, point),
-            (batten_facts::stop::REPORT, &report_s),
-            (batten_facts::stop::GO, &go_s),
+            (batten_ambient::stop::STOP, point),
+            (batten_ambient::stop::REPORT, &report_s),
+            (batten_ambient::stop::GO, &go_s),
         ],
     );
     // A POINT NEVER REACHED must not hang the reader: once the lap exits, a
@@ -7640,7 +7641,7 @@ fn x1_cell(point: &str) -> Option<Vec<String>> {
 fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let name = format!("x1w-{point}");
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
@@ -7705,7 +7706,7 @@ fn case_x1(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let pairs: Vec<(&str, bool)> = batten_facts::stop::POINTS
+    let pairs: Vec<(&str, bool)> = batten_ambient::stop::POINTS
         .iter()
         .flat_map(|&(point, _)| [(point, false), (point, true)])
         .collect();
@@ -7742,7 +7743,7 @@ fn case_x1(_case: &Case) -> Outcome {
 /// and leaves no process, and that a second fresh container afterwards runs
 /// nothing: every receipt the recovery needed reached the store.
 fn x2_cell(point: &str) -> Option<usize> {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let pool = Pool::new(&format!("x2-{}", point.to_lowercase()));
     let (dir, state) = pool.container();
     let root = common::scratch(&format!("scenario-x2-{point}-fifos"));
@@ -7816,7 +7817,7 @@ fn x2_cell(point: &str) -> Option<usize> {
 /// run completes. It must complete within `|need|` + 1 runs, and no unit runs
 /// twice: each unit's receipt was pushed before the stop that followed it.
 fn case_x4(case: &Case) -> Outcome {
-    use batten_facts::stop::{COUNT, GO, NTH, REPORT, STOP};
+    use batten_ambient::stop::{COUNT, GO, NTH, REPORT, STOP};
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
@@ -7900,7 +7901,7 @@ fn case_x2(_case: &Case) -> Outcome {
         return measured(&[]);
     }
     let cells: Vec<(&str, bool)> = every(
-        batten_facts::stop::POINTS,
+        batten_ambient::stop::POINTS,
         &|&(point, _)| (point, x2_cell(point).is_some()),
         "an X2 cell held its invariants",
     );
@@ -7923,7 +7924,7 @@ fn case_x2(_case: &Case) -> Outcome {
 /// nothing (I1). A recovery that exits before reaching the point again ends the
 /// chain there: it is that depth's recovery.
 fn x3_cell(point: &str) -> Option<usize> {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let (dir, ledger) = fixture(&format!("x3-{point}"));
     let root = dir.parent().expect("the fixture's root").to_path_buf();
     let case = format!("x3-{point}-{}", std::process::id());
@@ -7981,7 +7982,7 @@ fn case_x3(_case: &Case) -> Outcome {
         return measured(&[]);
     }
     let cells: Vec<(&str, Option<usize>)> = every(
-        batten_facts::stop::POINTS,
+        batten_ambient::stop::POINTS,
         &|&(point, _)| (point, x3_cell(point)),
         "an X3 cell held its invariants",
     );
@@ -8161,7 +8162,7 @@ fn record_after_a_stop(case: &Case) -> Outcome {
     let mut outcome = measured(&[]);
     let mut per_step: Option<String> = None;
     // THE LOCAL POINTS IN TURN, THE PUBLISHED ONES BESIDE THEM (CLOUD-2904): a
-    // local point is armed in this process ([`batten_facts::stop::arm`]), so two
+    // local point is armed in this process ([`batten_ambient::stop::arm`]), so two
     // at once would each stop the other's step; reached in process, each is
     // cheap. K4 and K5 hold their own laps and arm nothing.
     let (published, local) = batten_ambient::thread::both(
@@ -8248,11 +8249,11 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
         // first step runs as a library call with its point armed, and unwinds
         // there, leaving what a kill there leaves; no lap is held or killed. K6
         // stops with its start record written and its unit not yet run.
-        batten_facts::stop::arm(Some(point));
+        batten_ambient::stop::arm(Some(point));
         let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             common::run_in(&dir, &["step", "run", UNITS[0].step])
         }));
-        batten_facts::stop::arm(None);
+        batten_ambient::stop::arm(None);
         assert!(
             stopped.is_err(),
             "{point}: the step reached its armed point"
@@ -8700,7 +8701,7 @@ fn stopped_retention_and_publish(case: &Case) -> Outcome {
 /// X8 at K14, judged in a test of its own (CLOUD-2904): three branches of
 /// groups, then a budget of one byte, killed in the retention pass.
 fn stopped_retention(case: &Case) -> Outcome {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
     // K14: three branches of groups, then a budget of one byte.
     let (dir, ledger) = fixture(&own(case, "-k14"));
@@ -8754,7 +8755,7 @@ fn stopped_retention(case: &Case) -> Outcome {
 fn stopped_publish(case: &Case) -> Outcome {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
     // K15: a wired lap killed before its slot's compare-and-swap.
     let name = own(case, "-k15");
@@ -8912,7 +8913,7 @@ fn worktree_stop_cleared(
     kind: &str,
     (report, go): (&Path, &Path),
 ) -> Result<(), String> {
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let pool = Pool::new(&format!("{}-{kind}", case.id.to_lowercase()));
     let (dir, state) = pool.container();
     // A CHECKOUT THAT LANDS HAS AN IDENTITY: `land lap` carries its own receipt
@@ -9171,7 +9172,7 @@ fn two_laps_at_once(case: &Case) -> Outcome {
 fn killed_mid_put(case: &Case) -> bool {
     use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let name = own(case, "-k3");
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
@@ -9431,7 +9432,7 @@ fn local_kind(case: &Case, label: &'static str) -> (bool, bool, Option<&'static 
             &[
                 ("LAND_VERIFY", wrapped.as_str()),
                 (
-                    batten_facts::stop::FAIL,
+                    batten_ambient::stop::FAIL,
                     if label == "io" { "K3" } else { "" },
                 ),
             ],
@@ -9562,7 +9563,9 @@ fn wired_again(
     // ONE LAP OVER THOSE RECEIPTS, every step a hit, so no unit runs: it
     // leaves the lap's own records the measured lap is compared against (A1:
     // a second lap at H writes nothing).
-    let first = lap_wired_env(&dir, &tag, (&pool.host, &state), &verify, &envs);
+    // SETUP, SO IN PROCESS (the testing trophy): only the measured lap below is
+    // the subject; this one leaves its records through the library.
+    let first = wired_in_process(&dir, &tag, (&pool.host, &state), &verify, &envs);
     assert!(first.status.success(), "{}", stderr(&first));
     change(&dir);
     let from = ran(&pool.ledger, 0).len();

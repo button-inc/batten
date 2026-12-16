@@ -1272,8 +1272,8 @@ fn publish_over(
     // THE WAIT IS NAMED IN THE LAP RECORD BEFORE IT STARTS (conformance T2, T3).
     crate::recorder::record_wait_entry(repo, "push receipts");
     // K15, THE PACK BUILT AND THE SWAP NOT SENT (conformance X1–X4).
-    batten_facts::stop::at("K15");
-    batten_facts::stop::fail("K15")?;
+    batten_ambient::stop::at("K15");
+    batten_ambient::stop::fail("K15")?;
     match lease::swap(remote, &update, &pack)? {
         Outcome::Applied => {
             if crate::gitwrite::write_objects(repo, &objects).is_ok() {
@@ -1639,7 +1639,7 @@ fn publish_batch(
 /// step's slot or start record is no unit's verdict and is not counted.
 fn pushed_receipt(key: &[u8]) {
     if key.ends_with(b"\0pass") || key.ends_with(b"\0fail") {
-        batten_facts::stop::nth("U1");
+        batten_ambient::stop::nth("U1");
     }
 }
 
@@ -2599,7 +2599,7 @@ fn destination(path: &str, stores: &Stores, head: &str) -> Option<std::path::Pat
         }
         OVERRIDE => {
             let target = receipts_dir.join("overrides").join(name);
-            let local = std::fs::read(&target).ok();
+            let local = crate::fsio::read(&target).ok();
             local.is_none_or(|bytes| !spent(&bytes)).then_some(target)
         }
         // A step receipt is a row, filed by `step_into`, never a file.
@@ -2746,8 +2746,9 @@ fn since_additions(mutate: &Path, theirs: &BTreeMap<String, Vec<u8>>) -> BTreeMa
         for commit in crate::since::recorded(mutate, &step) {
             let path = format!("{SINCE}/{step}.{commit}");
             if !theirs.contains_key(&path) {
-                let at = std::fs::read(mutate.join(crate::since::DIR).join(&step).join(&commit))
-                    .unwrap_or_default();
+                let at =
+                    crate::fsio::read(mutate.join(crate::since::DIR).join(&step).join(&commit))
+                        .unwrap_or_default();
                 added.insert(path, at);
             }
         }
@@ -2973,7 +2974,10 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
     while let Some(next) = pending.pop() {
         // A ROOT MAY BE ONE FILE, a format a partial archive carries.
         if next.is_file() && next != store {
-            entries.insert(next.strip_prefix(dir)?.to_path_buf(), std::fs::read(&next)?);
+            entries.insert(
+                next.strip_prefix(dir)?.to_path_buf(),
+                crate::fsio::read(&next)?,
+            );
             continue;
         }
         let Ok(listing) = std::fs::read_dir(&next) else {
@@ -2985,7 +2989,10 @@ fn tarred(dir: &Path, roots: &[std::path::PathBuf]) -> Result<Vec<u8>> {
                 pending.push(entry.path());
             } else if kind.is_file() && entry.path() != store {
                 let path = entry.path();
-                entries.insert(path.strip_prefix(dir)?.to_path_buf(), std::fs::read(&path)?);
+                entries.insert(
+                    path.strip_prefix(dir)?.to_path_buf(),
+                    crate::fsio::read(&path)?,
+                );
             }
         }
     }
@@ -3338,7 +3345,7 @@ fn held_mutate(remote: &str, repo: &Path, name: &str) -> Result<Held> {
 fn merge_reach(local: &Path, pulled: &Path) -> Result<usize> {
     std::fs::create_dir_all(local)?;
     let proven = |dir: &Path| {
-        std::fs::read_to_string(dir.join("depends"))
+        crate::fsio::read_to_string(dir.join("depends"))
             .is_ok_and(|text| text.lines().any(|line| line.starts_with('P')))
     };
     let mut merged = 0;
@@ -4030,7 +4037,8 @@ mod tests {
         reach_record(&pulled, "new", true, "theirs");
         reach_record(&pulled, "anon", false, "theirs");
         assert_eq!(merge_reach(&local, &pulled).unwrap(), 2, "stale and new");
-        let read = |name: &str| std::fs::read_to_string(local.join(name).join("depends")).unwrap();
+        let read =
+            |name: &str| crate::fsio::read_to_string(local.join(name).join("depends")).unwrap();
         assert!(
             read("mine").starts_with("Dlocal"),
             "a proven local record stands"
@@ -4414,7 +4422,7 @@ mod tests {
         assert_eq!(unpack_reach(&set, &mine).unwrap(), 3);
         let reach = mine.join(REACH_DIR);
         for name in ["a", "b", "c", "d", "e"] {
-            let depends = std::fs::read_to_string(reach.join(name).join("depends")).unwrap();
+            let depends = crate::fsio::read_to_string(reach.join(name).join("depends")).unwrap();
             assert!(depends.lines().any(|line| line.starts_with('P')), "{name}");
         }
         assert!(

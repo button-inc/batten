@@ -783,7 +783,7 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         )
         .expect("the recipe");
         assert_eq!(run(&recipe, &root, true).expect("a run").rewritten, 2);
-        let read = |path: &str| std::fs::read_to_string(root.join(path)).expect("read");
+        let read = |path: &str| crate::fsio::read_to_string(root.join(path)).expect("read");
         assert_eq!(
             read("k/src/a.rs"),
             "fn f() { let t = crate::fsio::read_to_string(p); }\n"
@@ -808,13 +808,13 @@ steps = [{ primitive = "redirect-calls", from = ["std::fs::read_to_string"], to 
         let dry = run(&recipe, &root, false).expect("a dry run");
         assert_eq!((dry.scanned, dry.parsed, dry.rewritten), (2, 1, 1));
         assert_eq!(
-            std::fs::read_to_string(root.join("hit.rs")).expect("read"),
+            crate::fsio::read_to_string(root.join("hit.rs")).expect("read"),
             "fn f() { a::host::v(); }\n",
             "a dry run writes nothing"
         );
         assert_eq!(run(&recipe, &root, true).expect("a run").rewritten, 1);
         assert_eq!(
-            std::fs::read_to_string(root.join("hit.rs")).expect("read"),
+            crate::fsio::read_to_string(root.join("hit.rs")).expect("read"),
             "fn f() { z::host::v(); }\n"
         );
         assert_eq!(run(&recipe, &root, false).expect("again").rewritten, 0);

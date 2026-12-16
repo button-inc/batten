@@ -61,27 +61,6 @@ impl std::fmt::Debug for Stream {
     }
 }
 
-/// The one blocking pool every completion runtime in this process shares
-/// (15 Dec): built per runtime, each read's runtime started a worker whose
-/// 24 MB stack was mapped and unmapped again, ten in one journaled case.
-static POOL: std::sync::OnceLock<compio::driver::AsyncifyPool> = std::sync::OnceLock::new();
-
-/// A completion runtime sized for the sequential reads this crate makes: a
-/// small ring and the process's shared pool, never a 1,024-entry ring and a
-/// pool of its own per call.
-///
-/// # Errors
-///
-/// No runtime can be built here; the caller reads blocking.
-pub fn runtime() -> io::Result<compio::runtime::Runtime> {
-    let mut proactor = compio::driver::ProactorBuilder::new();
-    proactor.capacity(16);
-    proactor.reuse_thread_pool(pool().clone());
-    compio::runtime::RuntimeBuilder::new()
-        .with_proactor(proactor)
-        .build()
-}
-
 /// Open `path` for a streamed read.
 ///
 /// # Errors
@@ -324,18 +303,6 @@ fn fold<T>(
             ControlFlow::Break(done) => return Ok(done),
         }
     }
-}
-
-/// The process's one blocking pool, shared by every [`runtime`].
-fn pool() -> &'static compio::driver::AsyncifyPool {
-    POOL.get_or_init(|| compio::driver::ProactorBuilder::new().create_or_get_thread_pool())
-}
-
-/// Run `work` on the runtime's blocking pool, never awaited: work a caller
-/// must not wait for, such as removing a dead tree off a case's clock
-/// (CLOUD-3129). `false` when the pool would not take it, so nothing runs.
-pub fn off_clock(work: impl FnOnce() + Send + 'static) -> bool {
-    pool().dispatch(work).is_ok()
 }
 
 #[cfg(test)]

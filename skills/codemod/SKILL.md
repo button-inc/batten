@@ -21,8 +21,9 @@ the parser rejects is **could-not-look**, never silently skipped.
 ## The loop
 
 1. **Test first, on a fixture built to break a splicer.** A primitive's test goes
-   in `crates/batten/tests/it/codemod.rs`; a recipe's in
-   `crates/batten-codemods/tests/recipes.rs`. Put the target spelling inside a string,
+   in `crates/batten/tests/it/codemod.rs`; a recipe's as
+   `fixtures` in its own TOML under `crates/batten-codemods/recipes/`, which
+   `batten codemod run` checks before it writes. Put the target spelling inside a string,
    a comment, a `use`, a longer path (`x::fs::read`), a method of the same name
    and a macro argument — before the real call. Assert the real call changes
    and every decoy is kept byte-for-byte. A text replace must fail this test.

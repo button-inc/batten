@@ -722,7 +722,7 @@ pub fn settle(
     // THE FOLD IS A RECORDED WAIT (CLOUD-1544 T9): a journal fold that never
     // returns leaves `wait fold <step>` as the lap record's last line.
     crate::exec::note_wait(root, &format!("fold {step}"));
-    batten_facts::stop::at("F1");
+    batten_ambient::stop::at("F1");
     // M6 IS READ BEFORE ANY REWRITE (CLOUD-3123): a replayed case's reported
     // time replaced by its recorded time would make M6h read 1 every lap.
     if let Ok(state) = step_state(root, step) {
@@ -3748,7 +3748,7 @@ fn another_journaled_step_leaves_a_steps_passes_to_its_seed() {
     assert!(census.unswept);
     assert!(!other.join(HIT).exists(), "a start clears its own state");
     assert_eq!(
-        std::fs::read_to_string(suite.join(PASS).join("uses_alpha")).unwrap(),
+        crate::fsio::read_to_string(suite.join(PASS).join("uses_alpha")).unwrap(),
         "passed",
         "and leaves the other step's passes for its seed"
     );
@@ -4196,13 +4196,13 @@ mod tests {
             .unwrap()
             .flatten()
             .find(|entry| {
-                std::fs::read_to_string(entry.path())
+                crate::fsio::read_to_string(entry.path())
                     .unwrap()
                     .ends_with(&after.0)
             })
             .unwrap()
             .path();
-        let stamped = std::fs::read_to_string(&entry).unwrap();
+        let stamped = crate::fsio::read_to_string(&entry).unwrap();
         std::fs::write(&entry, stamped.strip_suffix(&after.0).unwrap()).unwrap();
         assert_eq!(
             digest(&same),
@@ -4256,7 +4256,7 @@ mod tests {
             (
                 parsed,
                 left,
-                std::fs::read_to_string(dir.join(super::PENDING).join(key)).ok(),
+                crate::fsio::read_to_string(dir.join(super::PENDING).join(key)).ok(),
                 std::fs::read_dir(dir.join(super::PENDING)).map_or(0, Iterator::count),
             ),
             (
@@ -4363,7 +4363,7 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .collect();
         let ok_key = super::case_key(super::Key::Dep("k-ok"), &[]);
-        let took = std::fs::read_to_string(dir.join(super::PENDING).join(&ok_key)).unwrap();
+        let took = crate::fsio::read_to_string(dir.join(super::PENDING).join(&ok_key)).unwrap();
         assert_eq!(
             (recorded, pending, took),
             (1, vec![ok_key.clone()], String::from("2000")),
@@ -4753,12 +4753,12 @@ mod tests {
         std::fs::write(&fresh, "a rebuild")?;
         std::fs::rename(&fresh, &exe)?;
         assert_eq!(
-            std::fs::read_to_string(&pinned)?,
+            crate::fsio::read_to_string(&pinned)?,
             "the build the run started with"
         );
         // A second run pins afresh, over the first run's.
         assert_eq!(
-            std::fs::read_to_string(pinned_wrapper(&state, &exe, &exe)?)?,
+            crate::fsio::read_to_string(pinned_wrapper(&state, &exe, &exe)?)?,
             "a rebuild"
         );
         std::fs::remove_dir_all(&dir)?;
@@ -4780,7 +4780,7 @@ mod tests {
         let gone = dir.join("batten (deleted)");
         let pinned = pinned_wrapper(&state, &gone, &image)?;
         assert_eq!(
-            std::fs::read_to_string(pinned)?,
+            crate::fsio::read_to_string(pinned)?,
             "the build this run is running"
         );
         Ok(())
@@ -5051,7 +5051,7 @@ mod tests {
         let test: Vec<String> = [program, "--exact", "a"].map(str::to_owned).to_vec();
         note_ran(&state, program, &test, 7);
         assert_eq!(
-            std::fs::read_to_string(state.join(RAN).join(expect_name("a", &binary))).unwrap(),
+            crate::fsio::read_to_string(state.join(RAN).join(expect_name("a", &binary))).unwrap(),
             "tree-1\n--exact\x1fa\n7"
         );
     }

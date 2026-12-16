@@ -6863,6 +6863,9 @@ fn record_into(
         ),
     };
     let runner = runner_pid();
+    if traced.is_some() {
+        trace::adopt_tracer();
+    }
     let mut ran = run(traced.as_deref())?;
     // A CASE THAT ASKED FOR ITS OWN TRACER RUNS AGAIN UNTRACED (U3): under
     // this one it took the branch no judging run takes.
@@ -6888,6 +6891,7 @@ fn record_into(
     match (traced, tree, why_untraced) {
         (Some(_), Some(tree), _) => {
             record_trace(&dir, trace::await_trace(&trace).as_deref(), &tree)?;
+            trace::reap_tracers();
             let _ = std::fs::remove_file(&trace);
         }
         (_, _, reason) => crate::durable::replace(
@@ -14518,7 +14522,7 @@ fn stage_took(
         "mutate schema: stage {stage} took {:.1}s",
         since.elapsed().as_secs_f64()
     )?;
-    batten_facts::stop::at(&format!("stage {stage}"));
+    batten_ambient::stop::at(&format!("stage {stage}"));
     Ok(std::time::Instant::now())
 }
 
@@ -17840,7 +17844,7 @@ mod tests {
         std::fs::write(dir.join(DEPENDS), format!("{functions}{FIXTURE_FROM}")).unwrap();
         let none = std::collections::BTreeMap::new();
         assert_eq!(seal_tested(&base, &root, &none, &format).unwrap().0, 0);
-        let line = std::fs::read_to_string(dir.join(TESTED)).unwrap();
+        let line = crate::fsio::read_to_string(dir.join(TESTED)).unwrap();
         assert!(
             read_tested(&line).is_some_and(|(_, digest, from)| digest == UNTAKEN
                 && from.is_some_and(|from| from.writer == "seal_tested")),
@@ -17978,7 +17982,7 @@ mod tests {
         let ids: std::collections::BTreeMap<String, String> =
             [(String::from("src/lib.rs"), String::from("id-1"))].into();
         assert_eq!(seal_tested(&base, &root, &ids, &format).unwrap().0, 1);
-        let line = std::fs::read_to_string(dir.join(TESTED)).unwrap();
+        let line = crate::fsio::read_to_string(dir.join(TESTED)).unwrap();
         let fields: Vec<&str> = line.trim_end().split('\t').collect();
         assert_eq!(fields.len(), 3, "key, digest and provenance: {line}");
         let words: Vec<&str> = fields[2].split(' ').collect();
@@ -18088,7 +18092,7 @@ mod tests {
         .expect("the live tree gives the case a digest");
         let key = format.key();
         for dir in ["bare", "stale"] {
-            let stored = std::fs::read_to_string(base.join(dir).join(TESTED)).unwrap();
+            let stored = crate::fsio::read_to_string(base.join(dir).join(TESTED)).unwrap();
             assert!(
                 read_tested(&stored).is_some_and(|(read_in, digest, from)| read_in == key
                     && digest == live
@@ -18097,7 +18101,7 @@ mod tests {
             );
         }
         assert_eq!(
-            std::fs::read_to_string(base.join("foreign").join(TESTED)).unwrap(),
+            crate::fsio::read_to_string(base.join("foreign").join(TESTED)).unwrap(),
             "other\tkept",
             "a digest read in another format is that format's"
         );
@@ -18200,7 +18204,7 @@ mod tests {
         std::fs::write(dir.join(OVER), "t7").unwrap();
         std::fs::write(dir.join(DONE), "0").unwrap();
         seal_dir(&dir, "d1", None, None, None, &no_identity()).unwrap();
-        let record = std::fs::read_to_string(dir.join(DEPENDS)).unwrap();
+        let record = crate::fsio::read_to_string(dir.join(DEPENDS)).unwrap();
         let from = record
             .lines()
             .find_map(|line| line.strip_prefix('P'))
@@ -18304,7 +18308,10 @@ mod tests {
             !base.join("a").exists(),
             "another tree's unsealed record is cleared"
         );
-        assert_eq!(std::fs::read_to_string(base.join(TREE)).unwrap(), "tree-2");
+        assert_eq!(
+            crate::fsio::read_to_string(base.join(TREE)).unwrap(),
+            "tree-2"
+        );
     }
 
     /// CLOUD-2882: under CI a restored reach record is never carried: the
@@ -19285,7 +19292,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(
-                std::fs::read_to_string(base.join(LISTED)).unwrap(),
+                crate::fsio::read_to_string(base.join(LISTED)).unwrap(),
                 "",
                 "{label}: no record could reach it, so it is not listed"
             );
@@ -19420,7 +19427,7 @@ mod tests {
         assert!(!base.join(SEALED).exists(), "the tree is not sealed");
         seal_reach(&base, &reach, &digests, &identity, &seconds, true).unwrap();
         assert_eq!(
-            unproven(&std::fs::read_to_string(base.join("one").join(DEPENDS)).unwrap()),
+            unproven(&crate::fsio::read_to_string(base.join("one").join(DEPENDS)).unwrap()),
             "Dd1\nFfb\nSkey-0\nT1.5\n"
         );
         assert!(
@@ -19432,11 +19439,11 @@ mod tests {
             "a keyless site stays unsealed"
         );
         assert_eq!(
-            std::fs::read_to_string(base.join(LISTED)).unwrap(),
+            crate::fsio::read_to_string(base.join(LISTED)).unwrap(),
             "key-0\n"
         );
         assert_eq!(
-            std::fs::read_to_string(base.join(SEALED)).unwrap(),
+            crate::fsio::read_to_string(base.join(SEALED)).unwrap(),
             "tree-1"
         );
     }
@@ -19541,7 +19548,7 @@ mod tests {
             "a failed case is not sealed"
         );
         assert_eq!(
-            unproven(&std::fs::read_to_string(by_recorder.join("kept").join(DEPENDS)).unwrap()),
+            unproven(&crate::fsio::read_to_string(by_recorder.join("kept").join(DEPENDS)).unwrap()),
             "Dheld\n",
             "a sealed record is not rewritten"
         );
@@ -19569,7 +19576,7 @@ mod tests {
         )
         .unwrap();
         let untimed = |base: &std::path::Path| {
-            std::fs::read_to_string(base.join("one").join(DEPENDS))
+            crate::fsio::read_to_string(base.join("one").join(DEPENDS))
                 .unwrap()
                 .lines()
                 .filter(|line| !line.starts_with('T') && !line.starts_with('P'))
@@ -19691,8 +19698,9 @@ mod tests {
         ]
         .into();
         seal_reach(&base, &reach, &digests, &no_identity(), &seconds, false).unwrap();
-        let sealed =
-            |dir: &str| unproven(&std::fs::read_to_string(base.join(dir).join(DEPENDS)).unwrap());
+        let sealed = |dir: &str| {
+            unproven(&crate::fsio::read_to_string(base.join(dir).join(DEPENDS)).unwrap())
+        };
         assert_eq!(sealed("carried"), "Dd1\nT2.5\n");
         assert_eq!(
             sealed("resumed"),
@@ -20377,7 +20385,7 @@ mod tests {
             "debug/build/dep-3/output",
         ] {
             assert_eq!(
-                std::fs::read_to_string(own.join(name)).unwrap(),
+                crate::fsio::read_to_string(own.join(name)).unwrap(),
                 "the schema build's",
                 "{name} is seeded"
             );
@@ -20407,7 +20415,7 @@ mod tests {
             "debug/build/dep-3/output",
         ] {
             assert_eq!(
-                std::fs::read_to_string(schema.join(name)).unwrap(),
+                crate::fsio::read_to_string(schema.join(name)).unwrap(),
                 "the schema build's",
                 "{name} is the schema build's still"
             );
@@ -20418,7 +20426,7 @@ mod tests {
         // tag seeds nothing.
         seed_handback_target(&schema, &own);
         assert_eq!(
-            std::fs::read_to_string(own.join("debug/build/dep-3/output")).unwrap(),
+            crate::fsio::read_to_string(own.join("debug/build/dep-3/output")).unwrap(),
             "built from classic",
             "a seeded target is seeded once"
         );
@@ -20943,7 +20951,10 @@ mod tests {
         let test = [String::from("sh"), String::from("-c"), script];
         assert_eq!(record_into(&base, &test, None).unwrap(), 0);
         assert_eq!(
-            std::fs::read_to_string(&counter).unwrap().lines().count(),
+            crate::fsio::read_to_string(&counter)
+                .unwrap()
+                .lines()
+                .count(),
             1,
             "an untraced case is run once, refusal mark or not"
         );
@@ -21388,7 +21399,7 @@ mod tests {
         // sweep is the workspace's whole source parsed twice in a debug build.
         let threads = std::thread::available_parallelism().map_or(4, usize::from);
         let each = |path: &std::path::PathBuf| {
-            let source = std::fs::read_to_string(path).unwrap();
+            let source = crate::fsio::read_to_string(path).unwrap();
             renders_switched(&source, None).map(|(count, error)| {
                 (
                     count,
@@ -22209,11 +22220,11 @@ mod tests {
         std::fs::write(work.join("was-file"), "gitdir: elsewhere").unwrap();
         sync(&root, &work, &BTreeSet::new()).unwrap();
         assert_eq!(
-            std::fs::read_to_string(work.join("was-file/inside")).unwrap(),
+            crate::fsio::read_to_string(work.join("was-file/inside")).unwrap(),
             "dir now"
         );
         assert_eq!(
-            std::fs::read_to_string(work.join("was-dir")).unwrap(),
+            crate::fsio::read_to_string(work.join("was-dir")).unwrap(),
             "file now"
         );
     }
@@ -22231,9 +22242,12 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
         sync(&root, &work, &BTreeSet::new()).unwrap();
-        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one");
         assert_eq!(
-            std::fs::read_to_string(work.join("sub/b.txt")).unwrap(),
+            crate::fsio::read_to_string(work.join("a.txt")).unwrap(),
+            "one"
+        );
+        assert_eq!(
+            crate::fsio::read_to_string(work.join("sub/b.txt")).unwrap(),
             "two"
         );
         assert!(
@@ -22246,7 +22260,10 @@ mod tests {
         );
         std::fs::write(root.join("a.txt"), "uno").unwrap();
         sync(&root, &work, &BTreeSet::new()).unwrap();
-        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "uno");
+        assert_eq!(
+            crate::fsio::read_to_string(work.join("a.txt")).unwrap(),
+            "uno"
+        );
         #[cfg(unix)]
         {
             assert_eq!(
@@ -22264,7 +22281,7 @@ mod tests {
         let file = base.join("w");
         write_if_changed(&file, "a").unwrap();
         write_if_changed(&file, "b").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "b");
+        assert_eq!(crate::fsio::read_to_string(&file).unwrap(), "b");
         journal(&base.join("j"), "x\n").unwrap();
         journal(&base.join("j"), "y\n").unwrap();
         assert_eq!(journal_text(&base.join("j")), "x\ny\n");
@@ -22288,7 +22305,7 @@ mod tests {
             "a run's fixture scratch does not"
         );
         assert_eq!(
-            std::fs::read_to_string(work.join("a.txt")).unwrap(),
+            crate::fsio::read_to_string(work.join("a.txt")).unwrap(),
             "rendered",
             "a rendered file is the build's to write"
         );
@@ -22332,9 +22349,9 @@ mod tests {
         )
         .unwrap();
         assert!(schema.files.contains_key("crates/x/src/m.rs"));
-        let m = std::fs::read_to_string(work.join("crates/x/src/m.rs")).unwrap();
+        let m = crate::fsio::read_to_string(work.join("crates/x/src/m.rs")).unwrap();
         assert!(m.contains("crate::__batten_mutant(0) { a != b }"), "{m}");
-        let lib = std::fs::read_to_string(work.join("crates/x/src/lib.rs")).unwrap();
+        let lib = crate::fsio::read_to_string(work.join("crates/x/src/lib.rs")).unwrap();
         assert_eq!(lib, format!("pub mod m;\n{}", prelude(schema.probes.len())));
         assert_eq!(schema.probes.len(), 1, "m.rs's one function");
         // Fails by: a file the build refused probed again because no build
@@ -29461,7 +29478,7 @@ pub fn repo() -> u8 {{ scratch() }}
             files: [(file.to_owned(), Rendered::default())].into(),
             ..Schema::default()
         };
-        let contents = || std::fs::read_to_string(work.join(file)).unwrap();
+        let contents = || crate::fsio::read_to_string(work.join(file)).unwrap();
         let shown = shown_over(&judging(Some(&reuse)), &[0], &schema).unwrap();
         assert!(shown.is_some(), "every run reuses the build");
         assert_eq!(contents(), "original");
@@ -29871,11 +29888,11 @@ pub fn repo() -> u8 {{ scratch() }}
         let reuse = restore(&state, "tree-1").expect("its own rendering");
         assert_eq!(reuse.ids, BTreeSet::from([String::from("batten")]));
         assert_eq!(
-            std::fs::read_to_string(target.join("debug/deps/batten-1")).unwrap(),
+            crate::fsio::read_to_string(target.join("debug/deps/batten-1")).unwrap(),
             "test binary"
         );
         assert_eq!(
-            std::fs::read_to_string(target.join("debug/batten")).unwrap(),
+            crate::fsio::read_to_string(target.join("debug/batten")).unwrap(),
             "launched"
         );
     }
@@ -30082,13 +30099,13 @@ pub fn repo() -> u8 {{ scratch() }}
         // IN PLACE, as a build writes its output: the same file, truncated.
         std::fs::write(&binary, "a hand-back's mutant").unwrap();
         assert_eq!(
-            std::fs::read_to_string(dir.join(PACKED).join("debug/deps/x-1")).unwrap(),
+            crate::fsio::read_to_string(dir.join(PACKED).join("debug/deps/x-1")).unwrap(),
             "the clean build",
             "the pack keeps what was packed"
         );
         restore(&state, &tree).expect("the pack over this rendering");
         assert_eq!(
-            std::fs::read_to_string(&binary).unwrap(),
+            crate::fsio::read_to_string(&binary).unwrap(),
             "the clean build",
             "a restore puts the clean build back"
         );
@@ -30173,12 +30190,13 @@ pub fn repo() -> u8 {{ scratch() }}
         assert_eq!(reuse.ids, BTreeSet::from([String::from("p")]));
         let dir = state.join("reuse");
         assert_eq!(
-            std::fs::read_to_string(dir.join(PACKED_TREE)).unwrap(),
+            crate::fsio::read_to_string(dir.join(PACKED_TREE)).unwrap(),
             "tree-1"
         );
-        let packed: Known =
-            batten_facts::json::from_str(&std::fs::read_to_string(dir.join(PACKED_KNOWN)).unwrap())
-                .unwrap();
+        let packed: Known = batten_facts::json::from_str(
+            &crate::fsio::read_to_string(dir.join(PACKED_KNOWN)).unwrap(),
+        )
+        .unwrap();
         assert_eq!(packed.unviable, BTreeSet::from([3]));
         assert_eq!(packed.handed, BTreeSet::from([4]));
         assert_eq!(packed.unprobed, unprobed);
@@ -32554,7 +32572,7 @@ pub fn repo() -> u8 {{ scratch() }}
         let mirror = tree.join("src/lib.rs");
         for run in 0..2 {
             let seen = synced_run(&live, &tree, || {
-                let seen = std::fs::read_to_string(&mirror)?;
+                let seen = crate::fsio::read_to_string(&mirror)?;
                 // A RUN THAT NEVER RESTORED ITS FILE, as a stopped one leaves it.
                 std::fs::write(&mirror, "pub fn f() { mutated() }\n")?;
                 Ok(seen)
@@ -33522,7 +33540,7 @@ pub fn repo() -> u8 {{ scratch() }}
         let kept = keep_handback_error(&state, 7, "why\n", &state.join("absent"));
         assert_eq!(kept, state.join("errors"));
         assert_eq!(
-            std::fs::read_to_string(kept.join("handback-7.log")).unwrap(),
+            crate::fsio::read_to_string(kept.join("handback-7.log")).unwrap(),
             "why\n"
         );
     }

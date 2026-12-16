@@ -287,7 +287,8 @@ pub fn supply_local_writes(writes: LocalWrites) {
 /// **A path that will not open is a transport failure** — could-not-look, exit
 /// `3`, the class of an https remote that does not answer.
 mod local {
-    use super::{Advertisement, Object, Outcome, Result, Update, objects_in};
+    use super::{Advertisement, Object, Outcome, Update, objects_in};
+    use crate::Result;
     use std::collections::BTreeMap;
     use std::path::Path;
 

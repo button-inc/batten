@@ -3271,7 +3271,7 @@ pub fn verify_raced(
     // THE GATE IS THE RUNTIME POOL'S ONE BLOCKING JOB AND EACH ARM A TASK
     // (CLOUD-3135): the arms race it on this thread's runtime, woken by the
     // bell, never a scope of threads polling a flag.
-    let runtime = batten_fsio::stream::runtime().context("land: build the race's runtime")?;
+    let runtime = batten_ambient::runtime::shared().context("land: build the race's runtime")?;
     let raced = runtime.block_on(async {
         let gate_job = gate_on_pool(
             (root, branch, gate),
@@ -3982,7 +3982,7 @@ fn read_until_stopped(
     // run in process under a fixture sent its trunk read to the network.
     // `None` in production, as `in_scope` says.
     let scope = crate::rest::scope();
-    let runtime = batten_fsio::stream::runtime().ok()?;
+    let runtime = batten_ambient::runtime::shared().ok()?;
     // THE READ IS THE RUNTIME POOL'S, ITS WAIT A TASK (CLOUD-3135), never a
     // thread of its own: the answer ends the wait the moment it lands, and the
     // stop flag is read at its cadence. An abandoned read ends at its own
@@ -6191,7 +6191,7 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
         };
-        batten_fsio::stream::runtime()
+        batten_ambient::runtime::shared()
             .expect("a runtime")
             .block_on(stall_arm(&stall.git_dir, &stall, None, &arms));
         drop(arms);
@@ -6250,7 +6250,7 @@ mod forge_tests {
             bell: &Bell::default(),
         };
         let pair = (&trunk, String::from(BASE));
-        batten_fsio::stream::runtime()
+        batten_ambient::runtime::shared()
             .expect("a runtime")
             .block_on(watch_arm(
                 &crate::scratch::scratch(case),
@@ -6302,7 +6302,7 @@ mod forge_tests {
             stop: &stop,
             bell: &Bell::default(),
         };
-        batten_fsio::stream::runtime()
+        batten_ambient::runtime::shared()
             .expect("a runtime")
             .block_on(watch_arm(
                 &crate::scratch::scratch("land-watch-branch"),
@@ -6531,8 +6531,9 @@ mod forge_tests {
 
 #[cfg(test)]
 mod lap_tests {
-    use super::{Basis, Progress, Step, lap_progress, progress, progress_of, stalled, still};
+    use super::{Basis, Progress, lap_progress, progress, progress_of, stalled, still};
     use crate::exit::ExitCode::{Internal, Success, Usage, Violation};
+    use crate::pipeline::Step;
 
     /// CLOUD-2707: only a committed, pushed head outside the lap is advised
     /// toward `land`; the lap, a dirty tree, an unpushed head and an unreadable remote
@@ -7080,8 +7081,9 @@ mod tests {
     /// decided nothing), or on any step but verify.
     #[test]
     fn held_after_ends_a_held_lap_only_on_a_final_verify() {
-        use super::{Step, held_after};
+        use super::held_after;
         use crate::exit::ExitCode;
+        use crate::pipeline::Step;
         assert_eq!(
             held_after(Step::Verify, ExitCode::Success),
             Some(ExitCode::Success)
@@ -7108,8 +7110,9 @@ mod tests {
     /// (CLOUD-2789).
     #[test]
     fn only_a_held_landing_ends_on_its_final_verify() {
-        use super::{Hold, Step};
+        use super::Hold;
         use crate::exit::ExitCode;
+        use crate::pipeline::Step;
         assert_eq!(
             Hold::new(true).after(Step::Verify, ExitCode::Violation),
             Some(ExitCode::Violation)
@@ -7123,7 +7126,8 @@ mod tests {
     /// The held line names the head, the entry, and each step in the order run.
     #[test]
     fn a_held_line_carries_every_phase_in_order() {
-        use super::{Step, held_line};
+        use super::held_line;
+        use crate::pipeline::Step;
         assert_eq!(
             held_line("abc", 12, &[(Step::Replay, 34), (Step::Verify, 56)]),
             format!(
@@ -7679,9 +7683,13 @@ mod tests {
         super::record_line(&root, "work", "engine used x").unwrap();
         let git_dir = crate::git::git_dir(&root).unwrap();
         let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), "work");
-        let path =
-            crate::recorder::record_path(&git_dir, super::LAP_RECORD, "work", claim.as_deref());
-        let mut torn = std::fs::read_to_string(&path).unwrap();
+        let path = crate::recorder::record_path(
+            &git_dir,
+            crate::config_model::LAP_RECORD,
+            "work",
+            claim.as_deref(),
+        );
+        let mut torn = crate::fsio::read_to_string(&path).unwrap();
         torn.push_str("engine us");
         std::fs::write(&path, torn).unwrap();
         super::record_line(&root, "work", "engine used y").unwrap();
@@ -8145,7 +8153,7 @@ mod tests {
     fn a_body_gate_refusal_stops_the_lap_rather_than_lapping_it() {
         use crate::exit::ExitCode::{Internal, Success, Violation};
         assert_eq!(
-            super::progress(super::Step::Ready, Violation),
+            super::progress(crate::pipeline::Step::Ready, Violation),
             super::Progress::Stop
         );
         // **AND `Internal` LAPS, which is the split this case used to assert
@@ -8156,17 +8164,17 @@ mod tests {
         // pull request — and no lap changes any of those. `Internal` is a forge
         // read that did not answer, and a lap is exactly how you re-ask.
         assert_eq!(
-            super::progress(super::Step::Ready, Internal),
+            super::progress(crate::pipeline::Step::Ready, Internal),
             super::Progress::Lap
         );
         assert_eq!(
-            super::progress(super::Step::Ready, Success),
+            super::progress(crate::pipeline::Step::Ready, Success),
             super::Progress::Proceed
         );
         // And the contrast that makes it a claim rather than a default: the push
         // laps on the same code, because a raced push IS cleared by a rebase.
         assert_eq!(
-            super::progress(super::Step::Push, Violation),
+            super::progress(crate::pipeline::Step::Push, Violation),
             super::Progress::Lap
         );
     }
@@ -8904,7 +8912,8 @@ mod tests {
 /// The held landing's timings (CLOUD-2783).
 #[cfg(test)]
 mod hold_tests {
-    use super::{Hold, Step};
+    use super::Hold;
+    use crate::pipeline::Step;
     #[cfg(test)]
     /// Fails by: a lap that keeps the last lap's phases, or records no entry.
     #[test]

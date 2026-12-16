@@ -3601,6 +3601,7 @@ fn unlogged(dir: &Path) -> R<Repository> {
 /// A command outside that subset, a short `data`, or a write gix refuses.
 pub(crate) fn fast_import(dir: &Path, stream: &[u8]) -> R<()> {
     let repo = unlogged(dir)?;
+    let mut tips: std::collections::BTreeMap<String, ObjectId> = std::collections::BTreeMap::new();
     let mut at = 0;
     let line = |at: &mut usize| -> Option<String> {
         let rest = stream.get(*at..)?;
@@ -3635,10 +3636,13 @@ pub(crate) fn fast_import(dir: &Path, stream: &[u8]) -> R<()> {
         )?;
         let header = line(&mut at).unwrap_or_default();
         let message = data(&mut at, &header)?;
-        let mut parent = repo
-            .try_find_reference(name)
-            .map_err(s)?
-            .and_then(|mut found| found.peel_to_id().ok().map(gix::Id::detach));
+        let mut parent = match tips.get(name) {
+            Some(tip) => Some(*tip),
+            None => repo
+                .try_find_reference(name)
+                .map_err(s)?
+                .and_then(|mut found| found.peel_to_id().ok().map(gix::Id::detach)),
+        };
         let mut edits: Vec<(String, gix::ObjectId)> = Vec::new();
         loop {
             let save = at;
@@ -3650,6 +3654,11 @@ pub(crate) fn fast_import(dir: &Path, stream: &[u8]) -> R<()> {
                 continue;
             }
             if let Some(rev) = next.strip_prefix("from ") {
+                // A ref this stream already moved names its in-memory tip.
+                if let Some(tip) = tips.get(rev.trim_end_matches("^0")) {
+                    parent = Some(*tip);
+                    continue;
+                }
                 parent = Some(
                     repo.rev_parse_single(rev)
                         .map_err(s)?
@@ -3675,6 +3684,12 @@ pub(crate) fn fast_import(dir: &Path, stream: &[u8]) -> R<()> {
             }
         }
         let id = imported_commit(&repo, parent, &edits, &committer, message)?;
+        tips.insert(name.to_owned(), id);
+    }
+    // EACH REF WRITTEN ONCE, AT ITS FINAL TIP: a ref update per commit was a
+    // lock, a write and a rename per commit, 2,000 of them for the scale
+    // fixture's history.
+    for (name, id) in tips {
         repo.reference(name, id, PreviousValue::Any, "fast-import")
             .map_err(s)?;
     }

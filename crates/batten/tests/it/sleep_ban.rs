@@ -446,7 +446,7 @@ fn waits_over_the_tree() {
 /// library by a text scan for the marker.
 fn test_code_lines(source: &str) -> std::collections::BTreeSet<usize> {
     use ra_ap_syntax::AstNode as _;
-    let file = ra_ap_syntax::SourceFile::parse(source, ra_ap_syntax::Edition::Edition2024).tree();
+    let file = batten_facts::source::rust_parse(source, ra_ap_syntax::Edition::Edition2024).tree();
     // ONE PASS OVER THE TEXT (15 Dec): the attributes arrive in source order,
     // so the newlines are counted forward from the last one, never again from
     // the file's start for each: 28% of the whole-tree sweep was that recount.
@@ -581,7 +581,7 @@ fn sleep_children(source: &str) -> Vec<usize> {
     if !source.contains("sleep") {
         return Vec::new();
     }
-    let file = ra_ap_syntax::SourceFile::parse(source, ra_ap_syntax::Edition::Edition2024).tree();
+    let file = batten_facts::source::rust_parse(source, ra_ap_syntax::Edition::Edition2024).tree();
     let line_of = |node: &ra_ap_syntax::SyntaxNode| {
         source[..usize::from(node.text_range().start())]
             .matches('\n')
@@ -840,7 +840,7 @@ fn bounded_waits(source: &str) -> Vec<(usize, &'static str)> {
     if !source.contains("timeout") {
         return Vec::new();
     }
-    let file = ra_ap_syntax::SourceFile::parse(source, ra_ap_syntax::Edition::Edition2024).tree();
+    let file = batten_facts::source::rust_parse(source, ra_ap_syntax::Edition::Edition2024).tree();
     let line_of = |node: &ra_ap_syntax::SyntaxNode| {
         source[..usize::from(node.text_range().start())]
             .matches('\n')

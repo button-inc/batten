@@ -51,7 +51,7 @@ fn brief(check: &str) -> String {
 /// an existing goal.
 #[test]
 fn a_send_message_with_a_new_check_leaves_the_archive_goal_unchanged() {
-    let dir = std::env::temp_dir().join(format!("dispatch-archive-{}", std::process::id()));
+    let dir = crate::common::outside_tmp().join(format!("dispatch-archive-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let created = batten_facts::json::json!({ "prompt": brief("cargo nextest run --workspace") });
     let result = format!(r#"{{"session_id":"{SESSION}"}}"#);

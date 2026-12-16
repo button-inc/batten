@@ -2392,7 +2392,7 @@ mod tests {
         let after = BTreeMap::from([("a.rs".to_owned(), "head a\n".to_owned())]);
         restore(&tree, &after).unwrap();
         assert_eq!(
-            std::fs::read_to_string(tree.join("a.rs")).unwrap(),
+            crate::fsio::read_to_string(tree.join("a.rs")).unwrap(),
             "head a\n"
         );
     }
@@ -2878,8 +2878,14 @@ mod tests {
             .set_modified(old)?;
         sync_tree(&from, &to)?;
         assert_eq!(std::fs::metadata(to.join("src/same.rs"))?.modified()?, old);
-        assert_eq!(std::fs::read_to_string(to.join("src/changed.rs"))?, "new");
-        assert_eq!(std::fs::read_to_string(to.join("src/added.rs"))?, "added");
+        assert_eq!(
+            crate::fsio::read_to_string(to.join("src/changed.rs"))?,
+            "new"
+        );
+        assert_eq!(
+            crate::fsio::read_to_string(to.join("src/added.rs"))?,
+            "added"
+        );
         assert!(!to.join("src/gone.rs").exists());
         assert!(to.join(".git/HEAD").exists());
         std::fs::remove_dir_all(&dir)?;
@@ -3724,7 +3730,7 @@ mod tests {
         let restored = std::cell::Cell::new(false);
         let broken = |asked: &Splices| {
             restored.set(asked.iter().all(|(path, (head_text, _))| {
-                std::fs::read_to_string(tree.join(path)).is_ok_and(|text| text == *head_text)
+                crate::fsio::read_to_string(tree.join(path)).is_ok_and(|text| text == *head_text)
             }));
             Some((
                 BUILD_FAILED,
@@ -4032,7 +4038,8 @@ mod cut_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod structural_tests {
-    use super::{ExitCode, run};
+    use super::run;
+    use crate::exit::ExitCode;
 
     /// Fails by: `--structural` running the modified test's replay, which
     /// stages a tree and waits for a build it promised not to (`&&` read as
@@ -4181,7 +4188,7 @@ pub mod select {
             if stem == "main" {
                 continue;
             }
-            if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(text) = crate::fsio::read_to_string(&path) {
                 out.insert(stem.to_owned(), text);
             }
         }
@@ -4223,7 +4230,7 @@ pub mod select {
         {
             let ident = krate.file_name().to_string_lossy().replace('-', "_");
             let src = krate.path().join("src");
-            let exports = fs::read_to_string(src.join("lib.rs"))
+            let exports = crate::fsio::read_to_string(src.join("lib.rs"))
                 .ok()
                 .and_then(|text| match use_facts(&text) {
                     Look::Is(facts) => Some(facts.exports),
@@ -4250,7 +4257,7 @@ pub mod select {
                         .entry(ident.clone())
                         .or_default()
                         .insert(module.clone());
-                    let Ok(text) = fs::read_to_string(&file) else {
+                    let Ok(text) = crate::fsio::read_to_string(&file) else {
                         continue;
                     };
                     let Look::Is(facts) = use_facts(&text) else {

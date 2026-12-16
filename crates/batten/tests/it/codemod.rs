@@ -298,7 +298,8 @@ mod tests {
 
 /// Fails by: the import put only at the file level (`repair` cannot see it,
 /// and a test-only call leaves it unused in the library build), put at the
-/// wrong indentation, put in a module with no call, or added twice.
+/// wrong indentation, put in a module with no call, added twice, or put in a
+/// `use super::*;` module whose parent holds or receives it.
 #[test]
 fn an_import_lands_in_every_module_that_calls_and_only_there() {
     let edited =
@@ -315,12 +316,17 @@ fn an_import_lands_in_every_module_that_calls_and_only_there() {
                 "    use std::path::Path;",
                 "    use batten::stream::Streamed as _;\n    use std::path::Path;",
                 1
-            )
-            .replacen(
-                "    use super::*;",
-                "    use batten::stream::Streamed as _;\n    use super::*;",
-                1
-            )
+            ),
+        "a `use super::*;` module takes the file's import, never its own copy"
+    );
+    // A TRAIT THE GLOB ALREADY BRINGS IS NOT IMPORTED AGAIN (#1276): with the
+    // file importing it, `mod tests { use super::*; }` is left alone, where a
+    // second import is unused under `-D warnings` and re-added every run.
+    let held = "use batten::stream::Streamed as _;\nfn f() { c().streamed_output(); }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() { c().streamed_output(); }\n}\n";
+    assert_eq!(
+        codemod::import_for_calls(held, Edition::E2021, ITEM, "streamed_output").unwrap(),
+        held,
+        "the glob already brings it"
     );
     assert_eq!(
         codemod::import_for_calls(&edited, Edition::E2021, ITEM, "streamed_output").unwrap(),

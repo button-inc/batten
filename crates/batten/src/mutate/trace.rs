@@ -694,7 +694,7 @@ pub(crate) fn await_trace(path: &Path) -> Option<String> {
     let mut watch = Some(watch);
     wait_whole(read, || {
         if let Some(watch) = watch.take() {
-            let Ok(runtime) = batten_fsio::stream::runtime() else {
+            let Ok(runtime) = batten_ambient::runtime::shared() else {
                 return false;
             };
             let Ok(ready) = runtime.enter(|| compio::runtime::fd::PollFd::new(watch)) else {
@@ -713,6 +713,79 @@ pub(crate) fn await_trace(path: &Path) -> Option<String> {
         while rustix::io::read(ready, &mut events).is_ok_and(|read| read > 0) {}
         woke_by_a_close(woke.as_ref())
     })
+}
+
+/// Make this process the subreaper of the tracer it is about to start.
+///
+/// `-DD` DOUBLE-FORKS THE TRACER ([`trace_args`]): its first parent exits at
+/// once, so it is an orphan from the start and climbs to the nearest child
+/// subreaper — the lap's step process, which never reaps one. One zombie per
+/// traced case piled up there, 8422 in one `mutate cargo` (CLOUD-2904).
+/// Adopted here instead, [`reap_tracers`] takes it with the case's trace.
+#[cfg(target_os = "linux")]
+pub(crate) fn adopt_tracer() {
+    let _ = rustix::process::set_child_subreaper(Some(rustix::process::getpid()));
+}
+
+/// No tracer runs off Linux, so there is nothing to adopt.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn adopt_tracer() {}
+
+/// Reap every tracer [`adopt_tracer`] adopted, once its trace is read: each
+/// waited at most [`TRACER_REAP`]. `-f` keeps a tracer alive while any traced
+/// descendant is, so a case that left a process running holds its tracer;
+/// that one climbs on when this process exits, as every tracer did before.
+#[cfg(target_os = "linux")]
+pub(crate) fn reap_tracers() {
+    for pid in adopted_tracers() {
+        if let Ok(exit) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) {
+            let timeout = rustix::event::Timespec {
+                tv_sec: 0,
+                tv_nsec: i64::from(TRACER_REAP.subsec_nanos()),
+            };
+            let mut fds = [rustix::event::PollFd::new(
+                &exit,
+                rustix::event::PollFlags::IN,
+            )];
+            let _ = rustix::event::poll(&mut fds, Some(&timeout));
+        }
+        let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG);
+    }
+}
+
+/// No tracer runs off Linux, so there is nothing to reap.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn reap_tracers() {}
+
+/// The longest [`reap_tracers`] waits for one tracer to exit after its trace
+/// is whole: it writes the case's exit line, then exits.
+#[cfg(target_os = "linux")]
+const TRACER_REAP: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// This process's children whose command is the tracer's: only adopted ones,
+/// since a tracer is never a direct child (`-DD`).
+#[cfg(target_os = "linux")]
+fn adopted_tracers() -> Vec<rustix::process::Pid> {
+    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
+        return Vec::new();
+    };
+    tasks
+        .flatten()
+        .filter_map(|task| {
+            crate::fsio::stream::bounded_text(task.path().join("children"), 1 << 16).ok()
+        })
+        .flat_map(|children| {
+            children
+                .split_whitespace()
+                .filter_map(|pid| pid.parse::<i32>().ok())
+                .collect::<Vec<_>>()
+        })
+        .filter(|pid| {
+            crate::fsio::stream::bounded_text(format!("/proc/{pid}/comm"), 64)
+                .is_ok_and(|comm| comm.trim_end() == "strace")
+        })
+        .filter_map(rustix::process::Pid::from_raw)
+        .collect()
 }
 
 /// Whether a wake was a close: the grace running out is `None` and a failed
@@ -1099,6 +1172,34 @@ mod tests {
             || (cfg!(target_os = "linux")
                 && super::traced_in(&crate::fsio::read_to_string("/proc/self/status").unwrap()));
         assert_eq!(super::traced_already(), expected);
+    }
+
+    // Fails by: the detached tracer left a zombie under this process once its
+    // trace was read (`reap_tracers` a no-op), or never adopted here, climbing
+    // to the step's subreaper as 8422 did in one `mutate cargo`. A host with no
+    // tracer, or one already traced, abstains: nothing is started.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_trace_leaves_no_tracer_behind() {
+        let Some(strace) = super::Host::here().tracer() else {
+            return;
+        };
+        let dir = crate::scratch::scratch("trace-reap");
+        let trace = dir.join("t");
+        super::adopt_tracer();
+        let status = batten_ambient::process::command(&batten_ambient::process::Program::Declared(
+            strace.into(),
+        ))
+        .args(super::trace_args(&trace, "true", &[]))
+        .status()
+        .expect("start the traced case");
+        assert!(status.success());
+        assert!(super::await_trace(&trace).is_some_and(|text| super::trace_whole(&text)));
+        super::reap_tracers();
+        assert!(
+            super::adopted_tracers().is_empty(),
+            "a tracer was left unreaped"
+        );
     }
 
     // Fails by: an escaped quote or backslash refused (the path cut short as

@@ -2995,7 +2995,7 @@ fn orphaned(verb: &str, parent: rustix::process::Pid) -> ! {
     for leader in &live {
         terminate_group(*leader);
     }
-    if let Ok(runtime) = batten_fsio::stream::runtime() {
+    if let Ok(runtime) = batten_ambient::runtime::shared() {
         runtime.block_on(async {
             let exits: Vec<_> = exits
                 .into_iter()
@@ -8134,7 +8134,7 @@ mod tests {
             .path_of("crates/x/presets/demo/a.rego")
             .expect("a source under the root has a copy");
         overlay.mark(&copy).expect("mark names the target");
-        let named = fs::read_to_string(dir.join(crate::preset::OVERLAY_TARGET))
+        let named = crate::fsio::read_to_string(dir.join(crate::preset::OVERLAY_TARGET))
             .expect("mark writes `.target`");
         assert_eq!(named.trim(), "demo/a.rego");
         assert!(

@@ -605,21 +605,21 @@ struct HungUp;
 
 /// `file` locked in `mode`, or [`HungUp`] once stdin reads EOF first: the
 /// waiter closed it on its `Stop`, its return or its death. The lock blocks on
-/// the runtime's pool through the one lock door, `batten_ambient::lock::raced`;
+/// the runtime's pool through the one lock door, `crate::lock::raced`;
 /// the hang-up is stdin reading ready on the runtime. With no runtime there is
 /// nothing to race the lock on, so it is not taken: a failed lock, never an
 /// unraced one.
 fn lock_or_hang_up(file: File, mode: Mode) -> Result<std::io::Result<()>, HungUp> {
-    let Ok(runtime) = batten_fsio::stream::runtime() else {
+    let Ok(runtime) = crate::runtime::shared() else {
         return Ok(Err(std::io::Error::other(
             "no runtime to race the lock against",
         )));
     };
     let mode = match mode {
-        Mode::Exclusive => batten_ambient::lock::Mode::Exclusive,
-        Mode::Shared => batten_ambient::lock::Mode::Shared,
+        Mode::Exclusive => crate::lock::Mode::Exclusive,
+        Mode::Shared => crate::lock::Mode::Shared,
     };
-    batten_ambient::lock::raced(file, mode, &runtime, hang_up()).map_err(|_| HungUp)
+    crate::lock::raced(file, mode, &runtime, hang_up()).map_err(|_| HungUp)
 }
 
 /// Completes once stdin reads EOF or fails: the waiter's hang-up. DATA IS NOT
@@ -743,14 +743,14 @@ mod tests {
 
     /// A waiter for `path` exclusive, parked, while `act` runs once it has
     /// parked: the two sides at once through the one thread door
-    /// (`batten_ambient::thread::both`), and the waiter's answer back.
+    /// (`crate::thread::both`), and the waiter's answer back.
     fn waited_through(
         path: &Path,
         stop: Option<&Stop>,
         act: impl FnOnce() + Send,
     ) -> std::io::Result<Taken> {
         let (ready, parked) = std::sync::mpsc::channel();
-        let (taken, ()) = batten_ambient::thread::both(
+        let (taken, ()) = crate::thread::both(
             move || {
                 let mut park = move || {
                     let _ = ready.send(());

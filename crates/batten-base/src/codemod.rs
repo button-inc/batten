@@ -934,36 +934,38 @@ pub fn import_for_calls(
         });
     }
     let root = parse.syntax_node();
-    // Each scope a call sits in, once: an inline module's item list, or the file.
-    let mut scopes: Vec<Vec<ast::Item>> = Vec::new();
+    let file: Vec<ast::Item> = parse.tree().items().collect();
+    // Each scope a call sits in, once: an inline module, or the file.
+    let mut scopes: Vec<(Option<ast::Module>, Vec<ast::Item>)> = Vec::new();
     let mut seen: Vec<Option<usize>> = Vec::new();
     for call in root
         .descendants()
         .filter_map(ast::MethodCallExpr::cast)
         .filter(|call| call.name_ref().is_some_and(|name| name.text() == method))
     {
-        let module = call
-            .syntax()
-            .ancestors()
-            .filter_map(ast::Module::cast)
-            .find_map(|module| module.item_list());
+        let module = enclosing_module(call.syntax());
         // A SCOPE'S IDENTITY: the module's item list by where it starts, or
         // the file itself, which no item list can be mistaken for.
-        let (key, items): (Option<usize>, Vec<ast::Item>) = match module {
-            Some(list) => (
-                Some(usize::from(list.syntax().text_range().start())),
-                list.items().collect(),
-            ),
-            None => (None, parse.tree().items().collect()),
-        };
+        let list = module.as_ref().and_then(ast::Module::item_list);
+        let key = list
+            .as_ref()
+            .map(|list| usize::from(list.syntax().text_range().start()));
+        let items = list.map_or_else(|| file.clone(), |list| list.items().collect());
         if !seen.contains(&key) {
             seen.push(key);
-            scopes.push(items);
+            scopes.push((module, items));
         }
     }
+    // A SCOPE THIS RUN IMPORTS INTO counts as holding the item for a child
+    // that globs it with `use super::*;`, exactly as one already importing it.
+    let importing: Vec<Option<usize>> = scopes
+        .iter()
+        .filter(|(module, _)| !in_scope(module.as_ref(), &file, item, edition, &[]))
+        .map(|(module, _)| scope_key(module.as_ref()))
+        .collect();
     let mut inserts: Vec<(usize, String)> = Vec::new();
-    for items in scopes {
-        if already_imported(&held_leaves(&items), item, edition) == Some(true) {
+    for (module, items) in scopes {
+        if in_scope(module.as_ref(), &file, item, edition, &importing) {
             continue;
         }
         let Some(anchor) = items
@@ -987,6 +989,65 @@ pub fn import_for_calls(
         edited.insert_str(at, &text);
     }
     Ok(edited)
+}
+
+/// The innermost inline module (one with a body) around `node`, if any.
+fn enclosing_module(node: &ra_ap_syntax::SyntaxNode) -> Option<ast::Module> {
+    node.ancestors()
+        .filter_map(ast::Module::cast)
+        .find(|module| module.item_list().is_some())
+}
+
+/// A scope's identity: its module's item list by where it starts, or `None`
+/// for the file.
+fn scope_key(module: Option<&ast::Module>) -> Option<usize> {
+    module
+        .and_then(ast::Module::item_list)
+        .map(|list| usize::from(list.syntax().text_range().start()))
+}
+
+/// Whether `item` is in scope in `module` (the file when `None`): imported
+/// there, or brought in by its `use super::*;` from a parent where it is,
+/// a parent in `importing` (this run imports into it) counting as one.
+///
+/// A TRAIT A GLOB ALREADY BRINGS (#1276): `stream-capture` imported
+/// `Streamed` into a `mod tests` whose `use super::*;` had it, the import was
+/// unused under `-D warnings`, and the recipe re-added it on every run, never
+/// settling.
+fn in_scope(
+    module: Option<&ast::Module>,
+    file: &[ast::Item],
+    item: &str,
+    edition: Edition,
+    importing: &[Option<usize>],
+) -> bool {
+    let Some(module) = module else {
+        return already_imported(&held_leaves(file), item, edition) == Some(true);
+    };
+    let items: Vec<ast::Item> = module
+        .item_list()
+        .map_or_else(Vec::new, |list| list.items().collect());
+    if already_imported(&held_leaves(&items), item, edition) == Some(true) {
+        return true;
+    }
+    let globs_super = items.iter().any(|held| {
+        matches!(held, ast::Item::Use(_))
+            && held
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect::<String>()
+                .ends_with("usesuper::*;")
+    });
+    let parent = module
+        .syntax()
+        .parent()
+        .and_then(|parent| enclosing_module(&parent));
+    // THE PARENT HOLDS IT already, or receives it in this run.
+    globs_super
+        && (importing.contains(&scope_key(parent.as_ref()))
+            || in_scope(parent.as_ref(), file, item, edition, importing))
 }
 
 /// Rewrite each call of `method` by what its receiver chain already called:

@@ -127,7 +127,7 @@ mod tests {
 
         let shown = Shown::originals(&root, &work, &files).unwrap();
         assert_eq!(
-            std::fs::read_to_string(work.join("src/lib.rs")).unwrap(),
+            crate::fsio::read_to_string(work.join("src/lib.rs")).unwrap(),
             "fn f() {}\n"
         );
         assert_eq!(modified(&work.join("src/lib.rs")), built);
@@ -138,7 +138,7 @@ mod tests {
         );
         drop(shown);
         assert_eq!(
-            std::fs::read_to_string(work.join("src/lib.rs")).unwrap(),
+            crate::fsio::read_to_string(work.join("src/lib.rs")).unwrap(),
             "fn f() { probe(); }\n"
         );
         assert_eq!(modified(&work.join("src/lib.rs")), built);
@@ -166,7 +166,7 @@ mod tests {
         let missing = BTreeSet::from([String::from("b.rs")]);
         assert!(Shown::originals(&root, &work, &missing).is_err());
         assert_eq!(
-            std::fs::read_to_string(work.join("b.rs")).unwrap(),
+            crate::fsio::read_to_string(work.join("b.rs")).unwrap(),
             "rendered\n"
         );
     }

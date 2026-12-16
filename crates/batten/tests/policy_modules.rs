@@ -273,7 +273,8 @@ deny contains "builtin in theclosure" if {
 "#;
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-policy-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-policy-{name}-{}", std::process::id()));
     fs::create_dir_all(&dir).expect("scratch");
     dir
 }

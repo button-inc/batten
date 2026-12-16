@@ -14,6 +14,9 @@
 //! - [`thread`]: the one CPU fan-out; a wait is a compio task, never a thread.
 //! - [`clock`]: the one timer; every timed wait is its pause or bound.
 //! - [`lock`]: the one blocking file lock, only ever raced.
+//! - [`runtime`]: the one completion runtime and its shared blocking pool.
+//! - [`lock_wait`]: the one way to wait for an advisory lock, hang-up raced.
+//! - [`stop`]: the engine's named stop points, a conformance case's seam.
 //!
 //! DOORS ONLY, AND NO INTERNAL CRATE BELOW IT (`crate-allow-batten-ambient`):
 //! a leaf every crate depends on must stay small and stable, or that
@@ -24,6 +27,9 @@ pub mod clock;
 pub mod exit;
 pub mod host;
 pub mod lock;
+pub mod lock_wait;
 pub mod process;
 pub mod reactor;
+pub mod runtime;
+pub mod stop;
 pub mod thread;

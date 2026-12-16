@@ -1041,7 +1041,7 @@ fn record_at_start(
     // containers; a lap never blocks its own work on the network for it.
     // K2 (conformance X6b): a lap stopped here has found its base and written
     // no record, so the next run writes it.
-    batten_facts::stop::at("K2");
+    batten_ambient::stop::at("K2");
     let _ = record_write(root, step, &run, at, &record);
 }
 
@@ -1145,7 +1145,7 @@ fn before_close(answer: &Answer, err: &mut dyn Write) {
         counters(err, "step counters minted=0 unreceipted=1");
     }
     if answer.recording().is_some() {
-        batten_facts::stop::at("receipt-close");
+        batten_ambient::stop::at("receipt-close");
     }
 }
 
@@ -1729,7 +1729,7 @@ fn config_said(root: &Path, ask: &ConfigAsk<'_>) -> Option<String> {
     if !(fact.diverged.is_empty() && fact.untracked.is_empty()) || fact.entries.is_empty() {
         return None;
     }
-    let read = || std::fs::read_to_string(root.join(CONFIG_FILE)).ok();
+    let read = || crate::fsio::read_to_string(root.join(CONFIG_FILE)).ok();
     // THE BLOB ID NAMES THE BYTES (CLOUD-2904): the file agrees with its
     // index entry, checked above, so the entry's id is its content key, and
     // a hit reads, parses and hashes none of its bytes (13M of the release
@@ -3064,7 +3064,7 @@ fn pin_moved_under_at(start: &Path, step: &str, err: &mut dyn Write) -> Option<R
     // 14, 7 Dec: `test:skill-contract` read /home/user/batten/batten.toml).
     let root = crate::git::worktree_root(start).ok()?;
     let path = Path::new(&root).join(crate::config_model::CONFIG_FILE);
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = crate::fsio::read_to_string(&path).ok()?;
     let refused = pin_refusal(&text, &path.display().to_string())?;
     let _ = writeln!(
         err,
@@ -3282,7 +3282,7 @@ fn before_the_build(
         record_at_start(Path::new("."), (step, args), command, at);
         // K6 (conformance X6b): a run stopped here owes its unit, its start
         // record written, so the next run runs the unit and closes it once.
-        batten_facts::stop::at("K6");
+        batten_ambient::stop::at("K6");
     }
     None
 }
@@ -4182,7 +4182,7 @@ type MissIo<'run> = (
     &'run crate::config_model::ExecConfig,
     &'run [(String, String)],
     &'run mut Vec<u8>,
-    Option<&'run batten_facts::lock_wait::Held>,
+    Option<&'run batten_ambient::lock_wait::Held>,
 );
 
 /// How a miss runs: the journaled argv and its checkout, the suite's archive,
@@ -4349,6 +4349,7 @@ fn run_unwatched(
             // `Cannot find executable 'hk'` and failed the step.
             let (resolved, mut operands) = resolved_for_trace(program);
             operands.extend(rest.iter().cloned());
+            crate::mutate::trace::adopt_tracer();
             std::iter::once(strace.clone())
                 .chain(crate::mutate::trace::trace_args(file, &resolved, &operands))
                 .collect()
@@ -4435,6 +4436,7 @@ fn run_sharded(
         let spawned: Vec<String> = match (traced, argv.split_first()) {
             (Some((strace, file)), Some((program, rest))) => {
                 let file = file.with_extension(format!("shard{k}"));
+                crate::mutate::trace::adopt_tracer();
                 let spawned = std::iter::once(strace.clone())
                     .chain(crate::mutate::trace::trace_args(&file, program, rest))
                     .collect();
@@ -5274,7 +5276,7 @@ fn listing_of(trace: &Path, ext: &str) -> std::path::PathBuf {
 /// any other runner of the same step lets go; released when the guard drops.
 /// `None` where the git dir or the lock cannot be had.
 ///
-/// THE WAIT IS [`batten_facts::lock_wait`]'S (CLOUD-2789): on the other runner's
+/// THE WAIT IS [`batten_ambient::lock_wait`]'S (CLOUD-2789): on the other runner's
 /// release, never a blocking `flock`, and a lock this process already holds
 /// is refused as re-entry rather than waited on for ever.
 ///
@@ -5284,7 +5286,7 @@ fn listing_of(trace: &Path, ext: &str) -> std::path::PathBuf {
 /// gone and the lock is still held, its recorded group is sent SIGKILL and the
 /// wait goes on until every holder has let go. A wait on a live holder is also
 /// woken by that holder's death, for the same check.
-fn step_lock(step: &str) -> Option<batten_facts::lock_wait::Held> {
+fn step_lock(step: &str) -> Option<batten_ambient::lock_wait::Held> {
     let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
     let root = crate::git::repo_root(Path::new(".")).ok();
     step_lock_ending(&git_dir, root.as_deref(), step)
@@ -5292,7 +5294,7 @@ fn step_lock(step: &str) -> Option<batten_facts::lock_wait::Held> {
 
 /// [`step_lock`] under an explicit git dir, for a case to hold.
 #[cfg(test)]
-fn step_lock_at(git_dir: &Path, step: &str) -> Option<batten_facts::lock_wait::Held> {
+fn step_lock_at(git_dir: &Path, step: &str) -> Option<batten_ambient::lock_wait::Held> {
     step_lock_ending(git_dir, None, step)
 }
 
@@ -5306,8 +5308,8 @@ fn step_lock_ending(
     git_dir: &Path,
     root: Option<&Path>,
     step: &str,
-) -> Option<batten_facts::lock_wait::Held> {
-    use batten_facts::lock_wait::{Mode, Stop, Taken};
+) -> Option<batten_ambient::lock_wait::Held> {
+    use batten_ambient::lock_wait::{Mode, Stop, Taken};
     let digest = crate::tools::digest(step.as_bytes());
     let path = git_dir.join(format!("{LOCKS}-{digest}"));
     let open = || {
@@ -5347,7 +5349,7 @@ fn step_lock_ending(
             );
         }
         let taken =
-            batten_facts::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref())
+            batten_ambient::lock_wait::acquire(open()?, &path, Mode::Exclusive, waker.as_ref())
                 .ok()?;
         match taken {
             Taken::Held(held) => {
@@ -5776,7 +5778,9 @@ fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
     let cwd = std::env::current_dir()
         .ok()
         .map(|dir| crate::git::canonical(&dir));
-    let Some(accessed) = crate::mutate::trace::await_trace(file)
+    let read = crate::mutate::trace::await_trace(file);
+    crate::mutate::trace::reap_tracers();
+    let Some(accessed) = read
         .as_deref()
         .and_then(|text| crate::mutate::trace::accesses(text, cwd.as_deref()))
     else {
@@ -6656,7 +6660,7 @@ fn schedule<'a>(
     let mut because = BTreeMap::new();
     let mut peak = 0_usize;
     let mut worst = 0_i32;
-    let Ok(runtime) = batten_fsio::stream::runtime() else {
+    let Ok(runtime) = batten_ambient::runtime::shared() else {
         for (_, row) in waiting {
             lines.push(format!("{} skipped (no runtime)", row.id));
             because.insert(row.id.clone(), String::from("(no runtime)"));
@@ -7054,7 +7058,7 @@ mod tests {
         let said = std::sync::Mutex::new(Vec::<String>::new());
         // THE RUN HAS ALREADY ENDED: `until` is ready, so the watch's one pass
         // over the journal is the whole case.
-        batten_fsio::stream::runtime()
+        batten_ambient::runtime::shared()
             .expect("a runtime")
             .block_on(watch_progress(
                 ("suite", 4),

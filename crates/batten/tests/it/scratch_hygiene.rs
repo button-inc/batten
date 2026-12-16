@@ -407,8 +407,8 @@ const REAPED_LOCK: &str = "BATTEN_REAPED_LOCK";
 /// child panics instead of reopening and holding the fresh lock.
 #[test]
 fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
-    use batten_facts::lock_wait::{Mode, try_acquire};
-    use batten_facts::stop::{GO, REPORT, STOP};
+    use batten_ambient::lock_wait::{Mode, try_acquire};
+    use batten_ambient::stop::{GO, REPORT, STOP};
     use std::io::Write as _;
     // A FIFO and an unlink under a live holder are unix's: off it the case
     // abstains, and its body still compiles there (`cfg!`, CLOUD-1148).
@@ -476,7 +476,7 @@ fn a_reaped_wait_holds() {
             .expect("the lock"),
     );
     let _installs = crate::common::outside_tmp();
-    let held = crate::common::hold_linked(&lock, batten_facts::lock_wait::Mode::Shared, true)
+    let held = crate::common::hold_linked(&lock, batten_ambient::lock_wait::Mode::Shared, true)
         .expect("the wait ends")
         .expect("a waiting hold answers once it holds");
     drop(held);
@@ -500,7 +500,7 @@ fn this_process_never_resolves_the_real_data_home() {
         "the suite runs under nextest, which gives each test process its own data home"
     );
     let resolved = batten::state::data_dir().expect("a data directory");
-    let suite = std::env::temp_dir().join(crate::common::SUITE_TMP);
+    let suite = crate::common::outside_tmp().join(crate::common::SUITE_TMP);
     let named = crate::common::named_data_homes();
     assert!(
         resolved.starts_with(&suite) || named.iter().any(|home| resolved.starts_with(home)),

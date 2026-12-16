@@ -99,7 +99,7 @@ fn root_in(parent: &Path) -> PathBuf {
     // never did. The tree is claimed by a rename on the path and removed on the
     // runtime's blocking pool, which the case never waits on.
     if !claimed.is_empty() {
-        let _ = batten_fsio::stream::off_clock(move || collect(&claimed));
+        let _ = batten_ambient::reactor::off_clock(move || collect(&claimed));
     }
     own
 }

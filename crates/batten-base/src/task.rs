@@ -1122,7 +1122,7 @@ pub fn singleton_acquire_at(
     // in for an exit condition (CLOUD-1177): the bound is `attempts`, a count the
     // caller declares. The pause is the one clock's (CLOUD-3135), on a compio
     // runtime where one can be built.
-    let runtime = batten_fsio::stream::runtime().ok();
+    let runtime = batten_ambient::runtime::shared().ok();
     let pause = |duration| batten_ambient::clock::hold(duration, runtime.as_ref());
     acquire_pausing(lock, pid, recheck, attempts, pause)
 }

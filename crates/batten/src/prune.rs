@@ -1214,7 +1214,7 @@ mod tests {
     /// rather than failing).
     #[test]
     fn a_walk_is_halted_only_by_a_set_flag() {
-        let flag = match batten_facts::lock_wait::Stop::new() {
+        let flag = match batten_ambient::lock_wait::Stop::new() {
             Ok(flag) => flag,
             Err(why) => panic!("a stop: {why}"),
         };

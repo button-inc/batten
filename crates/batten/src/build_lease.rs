@@ -92,10 +92,10 @@ pub fn take(target: &Path, side: Side, pid: u32) -> std::io::Result<Taken> {
             .truncate(false)
             .write(true)
             .open(&lock)?;
-        let batten_facts::lock_wait::Taken::Held(held) = batten_facts::lock_wait::acquire(
+        let batten_ambient::lock_wait::Taken::Held(held) = batten_ambient::lock_wait::acquire(
             file,
             &lock,
-            batten_facts::lock_wait::Mode::Exclusive,
+            batten_ambient::lock_wait::Mode::Exclusive,
             None,
         )?
         else {

@@ -15,10 +15,14 @@ publish = false
 
 [dependencies]
 batten-ambient = { path = "../batten-ambient", version = "=0.0.225" }
-batten = { path = "../batten", version = "=0.0.225" }
 rustfix = "0.9.8"
 serde_json = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+# The example's restructuring tools (`levels`, `suggest`, `impl-plan`, `file`)
+# read batten's module graph; the library (`fix`) needs none of it.
+[dev-dependencies]
+batten = { path = "../batten", version = "=0.0.225" }
 
 [lints]
 workspace = true

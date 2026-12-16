@@ -897,7 +897,7 @@ const STOP_CHECK_SLICE: f64 = 1.0 / 128.0;
 /// the same one in slices, checking between them. An arm that is never stopped
 /// sleeps the identical total.
 pub fn pause_until(seconds: f64, stop: &std::sync::atomic::AtomicBool) {
-    let runtime = crate::fsio::stream::runtime().ok();
+    let runtime = batten_ambient::runtime::shared().ok();
     sliced(seconds, stop, &|slice| {
         batten_ambient::clock::hold(std::time::Duration::from_secs_f64(slice), runtime.as_ref());
     });

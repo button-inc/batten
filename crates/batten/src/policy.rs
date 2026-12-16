@@ -8794,7 +8794,7 @@ pub fn case(root: &Path, config_root: &Path, module: &str, case: &str) -> Result
     // every other row compiles to, and the load below was all of a miss's
     // cost. A module that will not parse here goes on to the load, which
     // reports it as it always did.
-    if let Ok(text) = std::fs::read_to_string(root.join(module)) {
+    if let Ok(text) = crate::fsio::read_to_string(root.join(module)) {
         let mut engine = new_engine();
         let name = format!("test_{case}");
         if engine.add_policy(module.to_owned(), text).is_ok()

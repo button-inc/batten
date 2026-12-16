@@ -116,22 +116,29 @@ pub fn nth(point: &str) {
             }
             return;
         }
-        if batten_ambient::host::var_os(STOP).is_none_or(|named| named != point) {
+        if crate::host::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }
-        let (Some(count), Some(target)) = (
-            batten_ambient::host::var_os(COUNT),
-            batten_ambient::host::var(NTH),
-        ) else {
+        let (Some(count), Some(target)) = (crate::host::var_os(COUNT), crate::host::var(NTH))
+        else {
             return;
         };
         let Ok(target) = target.parse::<u64>() else {
             return;
         };
-        // One byte a visit, through `durable` so a held run's count is never torn:
-        // `append` writes the empty line as its newline alone.
+        // One byte a visit, one `O_APPEND` write synced, so a held run's count
+        // is never torn. Here, not through `batten_fsio`, which depends on
+        // this crate.
         let count = std::path::Path::new(&count);
-        if batten_fsio::durable::append(count, "").is_err() {
+        let appended = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(count)
+            .and_then(|mut file| {
+                std::io::Write::write_all(&mut file, b"\n")?;
+                file.sync_all()
+            });
+        if appended.is_err() {
             return;
         }
         if std::fs::metadata(count).is_ok_and(|meta| meta.len() == target) {
@@ -219,13 +226,11 @@ pub fn at(point: &str) {
             arm(None);
             std::panic::panic_any(Stopped(point.to_owned()));
         }
-        if batten_ambient::host::var_os(STOP).is_none_or(|named| named != point) {
+        if crate::host::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }
-        let (Some(report), Some(go)) = (
-            batten_ambient::host::var_os(REPORT),
-            batten_ambient::host::var_os(GO),
-        ) else {
+        let (Some(report), Some(go)) = (crate::host::var_os(REPORT), crate::host::var_os(GO))
+        else {
             return;
         };
         if let Ok(mut fifo) = std::fs::OpenOptions::new().write(true).open(&report) {
@@ -264,7 +269,7 @@ pub fn fail(point: &str) -> std::io::Result<()> {
             POINTS.iter().any(|(id, _)| *id == point),
             "stop point {point} is not in crate::stop::POINTS"
         );
-        if batten_ambient::host::var_os(FAIL).is_some_and(|named| named == point) {
+        if crate::host::var_os(FAIL).is_some_and(|named| named == point) {
             return Err(std::io::Error::other(format!(
                 "conformance fail at {point}"
             )));

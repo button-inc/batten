@@ -957,7 +957,9 @@ mod tests {
             "an unlisted env was installed"
         );
         assert_eq!(
-            std::fs::read_to_string(dir.join("locked")).unwrap().trim(),
+            crate::fsio::read_to_string(dir.join("locked"))
+                .unwrap()
+                .trim(),
             "1"
         );
         assert_eq!(evaluate(&dir, &rows)[0].line(), "toolchain ok");

@@ -1,10 +1,8 @@
-//! Run one saved codemod recipe ([`batten_codemods`]) over a tree.
+//! The restructuring tools a recipe is not: `impl-plan`, `fix`, `file`,
+//! `levels` and `suggest`. A named recipe is `batten codemod run <name>`.
 //!
-//! `cargo run --release -q -p batten-codemods --example codemod -- <recipe> [root]`, `root`
-//! defaulting to `crates/batten`. Files under a crate's `src/` name it `crate`;
-//! tests, examples and benches name it `batten`. Prints counts only, never the
-//! diff. With no recipe named, lists them. A file that cannot be read, parsed
-//! or written is counted as refused, never skipped silently.
+//! `cargo run --release -q -p batten-codemods --example codemod -- <tool> …`.
+//! Prints counts and pointers only, never the diff.
 
 use std::io::Write as _;
 
@@ -40,125 +38,11 @@ fn main() -> std::io::Result<()> {
     if asked == "levels" || asked == "suggest" {
         return run_graph(&mut out, &asked, &mut args);
     }
-    if let Some(chosen) = recipe::named_tree(&asked) {
-        let root = args.next().unwrap_or_else(|| String::from("."));
-        return run_tree(&mut out, chosen, std::path::Path::new(&root));
-    }
-    let Some(chosen) = recipe::named(&asked) else {
-        for known in recipe::RECIPES {
-            writeln!(out, "{}\t{}", known.name, known.summary)?;
-        }
-        for known in recipe::TREE_RECIPES {
-            writeln!(out, "{}\t{}", known.name, known.summary)?;
-        }
-        return Ok(());
-    };
-    let root = args.next().unwrap_or_else(|| String::from("crates/batten"));
-    let (mut read, mut rewritten, mut refused) = (0_usize, 0_usize, 0_usize);
-    for path in walk(std::path::Path::new(&root)) {
-        let spelled = path.to_string_lossy();
-        // A suffix ending `/` names a directory: every file under it is skipped.
-        if chosen.skip.iter().any(|suffix| {
-            if suffix.ends_with('/') {
-                spelled.contains(suffix)
-            } else {
-                spelled.ends_with(suffix)
-            }
-        }) {
-            continue;
-        }
-        let Ok(text) = batten::fsio::read_to_string(&path) else {
-            refused += 1;
-            continue;
-        };
-        read += 1;
-        let base = if spelled.contains("/src/") {
-            "crate"
-        } else {
-            "batten"
-        };
-        match (chosen.apply)(&text, base) {
-            Ok(edited) if edited != text => {
-                if batten::durable::replace(&path, edited).is_ok() {
-                    rewritten += 1;
-                } else {
-                    refused += 1;
-                }
-            }
-            Ok(_) => {}
-            Err(_) => refused += 1,
-        }
-    }
+    // A NAMED RECIPE IS `batten codemod run <name>` (#1276): the Rust-coded
+    // registry this driver ran is retired; recipes are data.
     writeln!(
         out,
-        "{}: files read {read}, rewritten {rewritten}, refused {refused}",
-        chosen.name
-    )
-}
-
-/// A tree recipe over `root`: every `.rs` file and every `Cargo.toml` read
-/// once, keyed by their path relative to `root`, then each changed file
-/// written. A file that cannot be read is refused and the run writes nothing,
-/// since a resolver missing a file could respell a path to the wrong home.
-fn run_tree(
-    out: &mut impl std::io::Write,
-    chosen: &recipe::TreeRecipe,
-    root: &std::path::Path,
-) -> std::io::Result<()> {
-    let (mut files, mut manifests) = (
-        std::collections::BTreeMap::new(),
-        std::collections::BTreeMap::new(),
-    );
-    let mut refused = 0_usize;
-    for path in walk_matching(root, &|path| {
-        path.extension().is_some_and(|ext| ext == "rs")
-            || path.file_name().is_some_and(|name| name == "Cargo.toml")
-    }) {
-        let Ok(text) = batten::fsio::read_to_string(&path) else {
-            refused += 1;
-            continue;
-        };
-        let relative = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .into_owned();
-        if relative.ends_with("Cargo.toml") {
-            manifests.insert(relative, text);
-        } else {
-            files.insert(relative, text);
-        }
-    }
-    if refused > 0 {
-        return writeln!(
-            out,
-            "{}: files read {}, rewritten 0, refused {refused}",
-            chosen.name,
-            files.len()
-        );
-    }
-    let mut rewritten = 0_usize;
-    for (relative, edited) in (chosen.apply)(&files, &manifests) {
-        if chosen.skip.iter().any(|suffix| relative.ends_with(suffix)) {
-            continue;
-        }
-        // A recipe may create a file (a split module), whose directory may
-        // not exist yet.
-        let target = root.join(&relative);
-        let parent_ready = target
-            .parent()
-            .is_none_or(|parent| std::fs::create_dir_all(parent).is_ok());
-        if parent_ready && batten::durable::replace(&target, edited).is_ok() {
-            rewritten += 1;
-        } else {
-            refused += 1;
-        }
-    }
-    writeln!(
-        out,
-        "{}: files read {}, rewritten {rewritten}, refused {refused}",
-        chosen.name,
-        files.len()
+        "usage: codemod impl-plan|fix|file|levels|suggest …; a named recipe is `batten codemod run <name>`"
     )
 }
 

@@ -193,7 +193,7 @@ pub(crate) fn seed_reach(
         &[
             (batten::mutate::resume::SEED_ENV, "1"),
             (batten::mutate::schema::PHASE, "reach"),
-            (batten::lap_counts::STEP, "f-u"),
+            (batten::lap_counts::STEP, "fixture-unit"),
             ("BATTEN_TASK_PID", SEED_TASK_PID),
         ],
     )
