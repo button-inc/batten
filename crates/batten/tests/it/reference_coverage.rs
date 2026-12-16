@@ -36,8 +36,6 @@ use crate::common;
 
 use std::collections::BTreeSet;
 
-use common::batten;
-
 // THE FILE-GRANULARITY RETIREMENT ARMS (CLOUD-1059). Two paths die, so two arms:
 // a program and its suite are separate subjects, and one arm covering both would
 // claim a conservation nobody checked. Their grammar is disjoint from the case
@@ -71,7 +69,7 @@ use common::batten;
 /// Ids rather than long names: a positional has no `--long`, and a reference that
 /// omitted one would otherwise be invisible here.
 fn spec_flag_ids() -> BTreeSet<String> {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["spec", "--format", "json"])
         .streamed_output()
         .expect("run batten spec --format json");
@@ -115,7 +113,7 @@ fn collect_flag_ids(node: &batten_facts::json::Value, into: &mut BTreeSet<String
 /// gate judging a stale render would answer about a surface that no longer
 /// exists.
 fn rendered_reference() -> String {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "markdown"])
         .streamed_output()
         .expect("run batten generate markdown");
@@ -323,7 +321,7 @@ fn a_render_that_did_not_happen_is_never_read_as_coverage() {
     // binary refuses to perform: it must exit non-zero and emit no table, and the
     // empty reading that leaves must report as missing coverage rather than as a
     // clean tree.
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "markdown", "--no-such-flag"])
         .streamed_output()
         .expect("run batten generate markdown with a bad flag");

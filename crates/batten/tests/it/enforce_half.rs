@@ -48,7 +48,7 @@ fn repo(name: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
 
 /// `batten <args>` in `dir`, with the step cache on.
 fn batten(dir: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .current_dir(dir)
         .env_remove("CI")
@@ -282,7 +282,10 @@ fn stepped(dir: &Path) -> bool {
         ],
     );
     assert_eq!(code(&out), Some(0), "{}{}", stdout(&out), stderr(&out));
-    stdout(&out).contains("warn-me")
+    // THE STEP'S OWN ANSWER, NEVER THE CHILD'S OUTPUT (CLOUD-3135): run in
+    // this process the step tees its child to the process's own stdout, and
+    // the subject is whether it ran, which the step says as `miss —`.
+    stderr(&out).lines().any(|line| line.starts_with("miss — "))
 }
 
 #[test]

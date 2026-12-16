@@ -123,7 +123,7 @@ fn under_the_laps_gate_linearity_reads_the_tip_replay_set() {
     let origin = common::feature_origin(&dir);
     let clone = common::feature_clone(&dir, &origin, "lapped", false);
     let lapped = |clone: &Path| {
-        common::batten()
+        crate::common::in_process()
             .args(["land", "linear", "main"])
             .env("BATTEN_LAND_GATE", "1")
             .current_dir(clone)

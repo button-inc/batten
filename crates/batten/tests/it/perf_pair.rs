@@ -182,7 +182,7 @@ fn a_measurement_builds_the_repository_it_was_asked_about() {
     )
     .unwrap();
 
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["perf", "measure"])
         .current_dir(&repo)
         .env("PATH", path)

@@ -46,7 +46,7 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{batten, git_in, scratch};
+use common::{git_in, scratch};
 
 // THE FILE-GRANULARITY RETIREMENT ARMS (CLOUD-1059). Two paths die, so two arms:
 // a program and its suite are separate subjects, and one arm covering both would
@@ -98,7 +98,7 @@ fn latest_release_tag(root: &Path) -> Option<String> {
 
 /// The schema this build derives from the config types.
 fn derived_schema() -> Vec<u8> {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema"])
         .streamed_output()
         .expect("run batten generate schema");

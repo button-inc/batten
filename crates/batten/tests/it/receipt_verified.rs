@@ -47,7 +47,7 @@ use crate::common;
 use std::fs;
 use std::path::Path;
 
-use common::{Fixture, batten, git_in, scratch};
+use common::{Fixture, git_in, scratch};
 
 /// A repository with one commit and an `origin/main` pointing at it.
 ///
@@ -290,7 +290,7 @@ fn a_moved_trunk_expires_the_receipt_taken_against_the_old_one() {
 
 /// Record `check` under a lap's speculation on `base` (CLOUD-2253 A3).
 fn record_speculating(dir: &Path, check: &str, base: &str) {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["receipt", "record", check])
         .env("BATTEN_SPEC_BASE", base)
         .current_dir(dir)

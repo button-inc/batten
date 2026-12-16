@@ -54,7 +54,7 @@ fn tools_outdated(dir: &Path, held: Option<&str>) -> (i32, String) {
     if let Some(held) = held {
         args.extend(["--held", held]);
     }
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(&args)
         .current_dir(dir)
         .env("PATH", path)

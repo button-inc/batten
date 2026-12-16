@@ -173,7 +173,7 @@ fn land_linear(dir: &Path) -> Output {
 
 fn lease_carries(dir: &Path) -> Output {
     let head = sha(dir, "HEAD");
-    batten()
+    crate::common::in_process()
         .env_remove("LEASE_TRUNK")
         .args(["lease", "carries", &head])
         .current_dir(dir)

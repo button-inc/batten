@@ -285,7 +285,7 @@ fn a_reference_that_spells_an_option_is_refused_and_writes_nothing() {
     // clap as a value and skips that check entirely, which is the issue's "it
     // can be set without a command line at all". Testing only the flag would
     // have asserted clap's argument parsing and called it a trust boundary.
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check"])
         .current_dir(&repo)
         .env("BATTEN_CONFIG_FROM", &reference)
@@ -432,7 +432,7 @@ fn the_env_form_selects_the_same_ref_as_the_flag() {
         "version = 1\n",
         &[("lib.rs", "TODO\n")],
     );
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["check"])
         .current_dir(&repo)
         .env("BATTEN_CONFIG_FROM", "origin/main")

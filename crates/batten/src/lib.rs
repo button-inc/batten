@@ -11260,11 +11260,7 @@ fn run_wiring_reclaim(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    use etcetera::BaseStrategy as _;
-
-    let home = etcetera::choose_base_strategy()
-        .ok()
-        .map(|strategy| strategy.home_dir().to_path_buf());
+    let home = hook::home_dir();
     wiring_reclaim_on(
         hook_authority_root(),
         home.as_deref(),

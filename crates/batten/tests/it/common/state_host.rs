@@ -301,6 +301,99 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
     host
 }
 
+/// [`https_host`] IN MEMORY (CLOUD-3135, the testing trophy): the same
+/// repositories, request log, faults and traffic, answered on this thread by
+/// [`batten::fetch::stand_in`] through the same [`handle`], with no socket, no
+/// TLS and no certificate minted. For every case whose subject is what the
+/// store holds, never the transport that reached it.
+///
+/// A held reply ([`Fault::NeverAnswer`], [`Fault::ApplyNeverAnswer`]) is a
+/// connection left open, which only a real socket has: a case holding one
+/// keeps [`https_host`], its transport being the subject.
+pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
+    let base = format!("https://{case}.store.invalid");
+    let host = Host {
+        base: base.clone(),
+        // NO CERTIFICATE IS READ: nothing dials, so the bundle is never opened.
+        ca: scratch(&format!("{case}-tls")).join("unused-ca.pem"),
+        log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        applied: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        arrived: std::sync::Arc::new(std::sync::Condvar::new()),
+        traffic: std::sync::Arc::new(std::sync::Mutex::new(Traffic::default())),
+        faults: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+    };
+    let (seen, done, signal, counted, queued) = (
+        std::sync::Arc::clone(&host.log),
+        std::sync::Arc::clone(&host.applied),
+        std::sync::Arc::clone(&host.arrived),
+        std::sync::Arc::clone(&host.traffic),
+        std::sync::Arc::clone(&host.faults),
+    );
+    // EVERY THREAD OF THE CASE'S PROCESS (16 Dec): a publish's drainer calls
+    // the store off the case's thread, which a per-thread stand-in never
+    // answered, so it reached the network. Any other host is DECLINED, so a
+    // download the case needs (a tool's release) still goes out.
+    batten::fetch::stand_in_everywhere(std::sync::Arc::new(move |calls| {
+        calls
+            .iter()
+            .map(|call| {
+                let Some(target) = call.url.strip_prefix(&base) else {
+                    return Err(anyhow::Error::new(batten::fetch::Declined));
+                };
+                let target = target.to_owned();
+                seen.lock().unwrap().push(target.clone());
+                signal.notify_all();
+                let fault = take_fault(&mut queued.lock().unwrap(), &target);
+                let path = target.trim_start_matches('/');
+                let handled = handle(
+                    &target,
+                    call.body.map_or_else(Vec::new, <[u8]>::to_vec),
+                    fault,
+                    |body| {
+                        repos
+                            .iter()
+                            .find(|(prefix, _)| path.starts_with(&format!("{prefix}/")))
+                            .map(|(prefix, bare)| answer(bare, &path[prefix.len()..], body))
+                    },
+                );
+                counted.lock().unwrap().record(&handled);
+                if handled.applied {
+                    done.lock().unwrap().push(target.clone());
+                    signal.notify_all();
+                }
+                match handled.reply {
+                    Reply::Head(head, body) => Ok(response_of(&head, body.unwrap_or_default())),
+                    Reply::Drop => Err(anyhow::anyhow!("connection closed with no reply")),
+                    Reply::Hold => Err(anyhow::anyhow!(
+                        "a held reply needs a socket: this case keeps `https_host`"
+                    )),
+                }
+            })
+            .collect()
+    }));
+    host
+}
+
+/// A [`batten::fetch::Response`] from a reply's head and body: its status
+/// line's code and its headers, names lowercased as the client keeps them.
+fn response_of(head: &str, body: Vec<u8>) -> batten::fetch::Response {
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or(500);
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    batten::fetch::Response {
+        status,
+        body,
+        headers,
+    }
+}
+
 /// Serve `repos` on `listener` from the reactor, recording into `host`.
 ///
 /// A TASK PER CONNECTION, as a real store serves: one client that stalls

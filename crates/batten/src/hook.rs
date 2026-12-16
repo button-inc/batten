@@ -2268,9 +2268,16 @@ pub(crate) fn disposable_here_in(home: Option<&Path>, env: &EnvRead) -> bool {
 /// resolves.
 pub(crate) fn home_dir() -> Option<PathBuf> {
     use etcetera::BaseStrategy as _;
-    etcetera::choose_base_strategy()
-        .ok()
-        .map(|strategy| strategy.home_dir().to_path_buf())
+    // `HOME` THROUGH THE HOST SEAM FIRST (CLOUD-3135): etcetera reads the
+    // process environment, which a stated scope never reaches.
+    batten_ambient::host::var("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            etcetera::choose_base_strategy()
+                .ok()
+                .map(|strategy| strategy.home_dir().to_path_buf())
+        })
 }
 
 fn wiring_command_of(harness: Harness) -> String {

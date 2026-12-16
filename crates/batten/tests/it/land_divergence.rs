@@ -423,7 +423,7 @@ fn forge(name: &str, routes: &[(&str, u16, &str)]) -> std::path::PathBuf {
 
 /// `batten record divergence` in `dir` against `forge`, measuring from `SINCE`.
 fn measure(dir: &std::path::Path, forge: &std::path::Path) -> std::process::Output {
-    common::batten()
+    crate::common::in_process()
         .args([
             "record",
             "divergence",
@@ -777,7 +777,7 @@ fn the_environment_names_the_window_when_no_flag_does() {
         ],
     );
 
-    let measured = common::batten()
+    let measured = crate::common::in_process()
         .args(["record", "divergence"])
         .env("LAND_CI_WORKFLOW", "ci.yml")
         .env("LAND_WORKFLOW", "land.yml")
@@ -801,7 +801,7 @@ fn a_workflow_named_nowhere_is_a_usage_refusal() {
     // Rule 1: which workflow grades a landing is the consumer's fact. With neither
     // the flag nor `$LAND_CI_WORKFLOW`, the verb refuses rather than guessing.
     let dir = repo("unnamed");
-    let refused = common::batten()
+    let refused = crate::common::in_process()
         .args(["record", "divergence", "--land-workflow", "land.yml"])
         .env_remove("LAND_CI_WORKFLOW")
         .env("GH_REPO", SLUG)

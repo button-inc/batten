@@ -153,7 +153,7 @@ fn run_left(name: &str, report: Option<&str>) -> std::path::PathBuf {
 
 /// `batten record suites` in `dir`, reading the default profile's report.
 fn record(dir: &Path) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(["record", "suites"])
         .env("NEXTEST_PROFILE", "default")
         .current_dir(dir)

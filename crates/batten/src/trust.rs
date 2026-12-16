@@ -1472,6 +1472,14 @@ pub const CENSUS: &[FieldCoverage] = &[
         coverage: Coverage::Compared(&[WeakeningKind::StageRemoved]),
     },
     FieldCoverage {
+        field: "codemods",
+        coverage: Coverage::NoMonotoneReading(
+            "a `[[codemod]]` row names a recipe a person applies with `batten codemod run`; \
+             no gate reads it, so adding or removing one lowers no bar. A recipe's own \
+             rewrite reaches the tree only as an ordinary diff, which every gate judges",
+        ),
+    },
+    FieldCoverage {
         field: "filed_rows",
         coverage: Coverage::Compared(&[WeakeningKind::FiledRowsUnreviewed]),
     },

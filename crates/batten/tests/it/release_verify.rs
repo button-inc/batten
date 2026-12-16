@@ -353,7 +353,7 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
         "HTTP/2 201\ncontent-type: application/json\n\n{\"state\":\"success\"}\n",
     );
     common::write(&forge, "routes", "/statuses/\tstatus\n");
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "path", &head, "--post"])
@@ -407,7 +407,7 @@ fn release_path_reports_a_refused_post_rather_than_posting_it() {
         "HTTP/2 500\ncontent-type: application/json\n\n{\"message\":\"no\"}\n",
     );
     common::write(&forge, "routes", "/statuses/\tstatus\n");
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "path", &head, "--post"])
@@ -488,7 +488,7 @@ const ABSENT: &str = "release verify: v9.9.9 is not cut yet";
 fn verify_uncut(name: &str, extra: &[(&str, &str, &str)], flags: &[&str]) -> (Option<i32>, String) {
     let repo = pinned_repo(name);
     let forge = uncut_forge(&format!("{name}-forge"), extra);
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "verify", "v9.9.9"])
@@ -584,7 +584,7 @@ fn release_path_uncut_at(
             ),
         ],
     );
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(&global)
@@ -1128,7 +1128,7 @@ fn release_discard_deletes_a_draft_and_its_tag_over_the_forge() {
         "routes",
         "DELETE \tgone\n/releases/tags/\tmissing\n/releases?\tlist\n",
     );
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .env("BATTEN_REST_FIXTURE", &forge)
         .args(["release", "discard", "v1.0.1"])

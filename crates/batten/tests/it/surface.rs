@@ -60,7 +60,7 @@ use common::{at_root, batten, git_in};
 const SHELLS: [&str; 3] = ["bash", "zsh", "fish"];
 
 fn generate(shell: &str) -> Output {
-    batten()
+    crate::common::in_process()
         .args(["generate", "completions", "--shell", shell])
         .streamed_output()
         .expect("run batten generate completions")
@@ -147,7 +147,7 @@ fn an_unknown_shell_is_a_usage_error() {
 fn a_bare_noun_lists_its_sub_verbs_and_performs_no_action() {
     // §2: a noun never performs a default action. `clap` renders the listing on
     // its error path, so this is a usage error with an empty stdout.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("generate")
         .streamed_output()
         .expect("run batten generate");
@@ -164,7 +164,7 @@ fn the_spec_carries_the_new_verbs_with_their_declared_effects() {
     // The surface is the source; `batten spec` is the derivation an agent reads.
     // A verb that exists but is absent from (or misclassified in) the spec is
     // the drift the one-declaration design exists to prevent.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -300,7 +300,7 @@ fn declared_pages() -> BTreeSet<String> {
 fn emitted_spec() -> &'static batten_facts::json::Value {
     static SPEC: std::sync::OnceLock<batten_facts::json::Value> = std::sync::OnceLock::new();
     SPEC.get_or_init(|| {
-        let output = batten()
+        let output = crate::common::in_process()
             .arg("spec")
             .streamed_output()
             .expect("run batten spec");
@@ -539,14 +539,14 @@ fn the_markdown_reference_is_emitted_whole_and_byte_stably() {
     // §6 stability the publish-time render depends on: the reference is
     // regenerated on every release, and a renderer that varied would make each
     // release's asset differ for no reason.
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "markdown"])
         .streamed_output()
         .expect("run batten generate markdown");
     assert_eq!(output.status.code(), Some(0));
     assert!(!output.stdout.is_empty(), "the reference rendered empty");
 
-    let again = batten()
+    let again = crate::common::in_process()
         .args(["generate", "markdown"])
         .streamed_output()
         .expect("run batten generate markdown");

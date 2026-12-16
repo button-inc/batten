@@ -103,7 +103,7 @@ fn scratch(name: &str, git: bool, config: Option<&str>) -> PathBuf {
 /// check judges a wired fixture (CLOUD-2676). No session and no disposable
 /// home, so only the committed half can write.
 fn seed_wiring(dir: &Path) {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["wiring", "register", "--all"])
         .current_dir(dir)
         .env_remove("CLAUDE_PID")
@@ -268,7 +268,7 @@ fn the_mediator_is_compared_against_the_build_this_tree_actually_writes() {
         "the only build is the redirected one"
     );
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("doctor")
         .arg("mediator")
         .current_dir(&dir)
@@ -927,7 +927,7 @@ fn a_passing_check_omits_the_reason_rather_than_nulling_it() {
 
 /// The table as the binary itself renders it, read out of `--help`.
 fn rendered_table() -> String {
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("--help")
         .streamed_output()
         .expect("run batten --help");
@@ -981,7 +981,7 @@ const EXPECTED: [(i32, &str); 4] = [
 
 #[test]
 fn doctor_is_declared_read_in_the_spec() {
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -1641,7 +1641,7 @@ fn plain_doctor_ignores_a_merged_home_registration() {
 }
 
 fn doctor_with_home(dir: &Path, home: &Path, extra: &[&str]) -> Output {
-    batten()
+    crate::common::in_process()
         .arg("doctor")
         .args(extra)
         .current_dir(dir)

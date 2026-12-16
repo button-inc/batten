@@ -128,7 +128,7 @@ fn sweep(name: &str, tags: &[&str], forge: Forge, dispatches: usize) -> (PathBuf
 
 /// `batten release backfill` with the declared workflow, branch and pattern.
 fn backfill(dir: &Path, forge: &Path, extra: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args([
             "release",
             "backfill",
@@ -246,7 +246,7 @@ fn a_non_tag_argument_is_refused_before_anything_is_dispatched() {
 #[test]
 fn a_dry_run_prints_the_plan_in_order_and_asks_the_forge_nothing() {
     let (dir, forge) = sweep("dry", &["v0.0.110", "v0.0.9"], Forge::Refuses, 0);
-    let out = common::batten()
+    let out = crate::common::in_process()
         .args([
             "release",
             "backfill",
@@ -334,7 +334,7 @@ fn a_run_that_never_appears_or_never_finishes_is_bounded() {
 #[test]
 fn no_forge_remote_is_could_not_look_and_dispatches_nothing() {
     let (dir, forge) = sweep("no-remote", &["v0.0.1"], Forge::Concludes("success"), 1);
-    let out = common::batten()
+    let out = crate::common::in_process()
         .args([
             "release",
             "backfill",

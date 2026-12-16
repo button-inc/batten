@@ -844,7 +844,7 @@ fn a_repo_local_config_write_from_a_linked_worktree_lands_where_git_reads_it() {
     let target = linked.to_str().expect("utf8 path");
     git_in(&dir, &["worktree", "add", "--quiet", "--detach", target]);
 
-    let repaired = batten()
+    let repaired = crate::common::in_process()
         .args(["attribution", "signing"])
         .current_dir(&linked)
         .envs(scopes)

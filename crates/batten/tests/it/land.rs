@@ -568,7 +568,7 @@ fn lap_record(repo: &Path, branch: &str) -> String {
 
 /// `batten land verify`, with the consumer's gate named in the environment.
 fn land_verify(repo: &Path, command: &str) -> (i32, String, String) {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "verify"])
         .env("LAND_VERIFY", command)
         .current_dir(repo)
@@ -900,7 +900,7 @@ fn land_verify_beating(
     // NO INHERITED GROUP OWNER: under `verify` this suite runs inside a mise
     // task that exports `MISE_TASK_PGID_MANAGED`, and a gate that inherits it
     // declines to lead its own group, so the stall's cancel has none to signal.
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "verify"])
         .env_remove("MISE_TASK_PGID_MANAGED")
         .env("LAND_VERIFY", gate)
@@ -1262,7 +1262,7 @@ fn known_red_gate_stops(name: &str, task: &str, beats: &str, beat_ms: &str) {
     }
     let engine = common::batten_exe();
     let step = format!("{engine} step run red -- {}", failing.display());
-    let seeded = batten()
+    let seeded = crate::common::in_process()
         .args(["step", "run", "red", "--", &failing.display().to_string()])
         .current_dir(&repo)
         .env_remove("CI")
@@ -1309,7 +1309,7 @@ fn known_red_gate_stops(name: &str, task: &str, beats: &str, beat_ms: &str) {
 /// `batten land verify` with a receipt name declared, over a gate that REFUSES —
 /// so an exit `0` can only have come from the receipt.
 fn land_verify_receipted(repo: &Path, gate: &str) -> (i32, String, String) {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "verify"])
         .env("LAND_VERIFY", gate)
         .env("LAND_VERIFY_RECEIPT", "verify")
@@ -1381,7 +1381,7 @@ fn a_receipt_for_an_earlier_head_runs_the_gate() {
 /// `$LAND_VERIFY` is a gate that always REFUSES, which is what makes the stop
 /// arm reachable without a real gate; the mirror below passes one that succeeds.
 fn land_lap(repo: &Path, gate: &str) -> (i32, String, String) {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "lap", "refs/heads/main"])
         .env("LAND_VERIFY", gate)
         .env("LAND_WORKFLOW", "fast-forward.yml")
@@ -1423,7 +1423,7 @@ fn replay_under_a_refusing_disk(clone: &Path) -> (i32, String) {
         "version = 1\n\n[prune]\nroot = \"target\"\nkeep = 2\nmin_free_mb = 100\nmax_free_mb = 200\n\n[[prune.class]]\nreader = \"cargo-graph\"\n\n[[prune.class]]\nreader = \"cargo-mutants-copy\"\n",
     )
     .expect("write batten.toml");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "replay", "main"])
         .env("TARGET_PRUNE_FREE_MB", "5")
         .current_dir(clone)
@@ -1720,7 +1720,7 @@ fn a_refused_second_land_does_not_move_the_live_laps_tree() {
     common::git_in(&repo, &["add", "moved.txt"]);
     common::git_in(&repo, &["commit", "-qm", "move on"]);
 
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "lap", "refs/heads/main"])
         .env("LAND_VERIFY", "true")
         .env("LAND_WORKFLOW", "fast-forward.yml")
@@ -1761,7 +1761,7 @@ fn a_held_landing_lock_refuses_before_any_entry_work() {
     std::fs::create_dir_all(&lock).unwrap();
     std::fs::write(lock.join("pid"), format!("{}\n", std::process::id())).unwrap();
 
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "lap", "refs/heads/main"])
         .env("LAND_VERIFY", "true")
         .env("LAND_WORKFLOW", "fast-forward.yml")
@@ -1789,7 +1789,7 @@ fn a_held_landing_lock_refuses_before_any_entry_work() {
 
 /// `batten land fast-forward`, with the workflow named in the environment.
 fn land_fast_forward(repo: &Path, workflow: &str) -> (i32, String, String) {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "fast-forward"])
         .env("LAND_WORKFLOW", workflow)
         // NO FORGE, deliberately. Both arms below resolve before any request is
@@ -2274,7 +2274,7 @@ fn staged_clone(name: &str, stages: &str) -> (std::path::PathBuf, String) {
 
 /// `batten land lap --hold`, with no entry gates and the committed gate.
 fn held_lap(clone: &Path) -> (i32, String, String) {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["land", "lap", "refs/heads/main", "--hold"])
         .env("LAND_VERIFY", clone.join("pass").display().to_string())
         .env("LAND_WORKFLOW", "fast-forward.yml")

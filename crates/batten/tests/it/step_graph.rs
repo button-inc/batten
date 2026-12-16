@@ -716,7 +716,7 @@ fn a_staged_run_reads_the_index_git_names() {
     };
     with_other(&["read-tree", "HEAD"]);
     with_other(&["add", "a.txt"]);
-    let out = common::batten()
+    let out = crate::common::in_process()
         .args(["step", "graph", "run", "--staged", "files"])
         .current_dir(&graph.dir)
         .env("GRAPH_LOG", &graph.log)
@@ -901,7 +901,7 @@ fn killed_lap_of(name: &str, table: &str) -> (Graph, u32) {
 
 /// `step graph run g` again in the fixture, `$FIRST` naming the killed body.
 fn second_lap(graph: &Graph, first: u32) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(["step", "graph", "run", "g"])
         .current_dir(&graph.dir)
         .env("GRAPH_LOG", &graph.log)
@@ -1033,7 +1033,7 @@ fn a_step_run_whose_lap_owner_is_gone_starts_nothing() {
     // NO PROCESS EVER HOLDS THIS PID: Linux's absolute `pid_max` is 2^22, and
     // a pid is always below it.
     let owner: u32 = 1 << 22;
-    let out = common::batten()
+    let out = crate::common::in_process()
         .args(["step", "run", "hold"])
         .current_dir(&graph.dir)
         .env("GRAPH_LOG", &graph.log)

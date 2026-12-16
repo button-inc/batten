@@ -161,7 +161,7 @@ fn latest(seconds: Option<u64>) -> String {
 
 /// `batten <args>` in `dir` against the fixture forge, naming the repository.
 fn against(dir: &Path, forge: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)

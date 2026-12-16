@@ -534,6 +534,16 @@ fn arg_of(decl: &FlagDecl) -> Arg {
         // resolver as its own layer instead.
         if let EnvDecl::Clap(name) = decl.env {
             arg = arg.env(name);
+            // THROUGH THE HOST SEAM TOO (CLOUD-3135): clap reads the process
+            // environment, which a stated scope (`host::with_env`) never
+            // reaches, so an in-process caller's `BATTEN_*` went unread. Empty
+            // is unset, as clap reads it.
+            if let Some(value) = batten_ambient::host::var(name).filter(|value| !value.is_empty()) {
+                // `&'static` because clap's `OsStr` takes no owned `String`
+                // without its `string` feature; one parse per process, so the
+                // leak is one value, bounded.
+                arg = arg.default_value(&*Box::leak(value.into_boxed_str()));
+            }
         }
         // Hidden is a `--help` property only: the flag still parses, still
         // appears in `batten spec`, and still reaches the completions.

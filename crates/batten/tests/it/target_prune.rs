@@ -121,7 +121,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, batten, stderr, stdout};
+use common::{Fixture, stderr, stdout};
 
 /// The band every case declares: wide enough that a reading of `FREE` asks the
 /// collection for more than any fixture holds, so the superseded pass always
@@ -353,7 +353,7 @@ fn the_followed_build_is_never_collected() {
         "the only build is the redirected one"
     );
 
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("target")
         .arg("prune")
         .env("TARGET_PRUNE_FREE_MB", FREE)

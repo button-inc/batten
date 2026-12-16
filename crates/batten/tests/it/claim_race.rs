@@ -36,7 +36,7 @@
 
 use batten::race::{self, Keys, Pull};
 
-use crate::common::{Fixture, GixRepo, Ran, Said, batten, declared_patterns, run, scratch, write};
+use crate::common::{Fixture, GixRepo, Ran, Said, declared_patterns, run, scratch, write};
 
 /// The answer channel, from a spawned process or an in-process [`Ran`].
 fn stdout(output: &impl Said) -> String {
@@ -367,7 +367,7 @@ fn the_retired_variable_no_longer_decides_anything() {
         .base_commit()
         .build();
     let plain = run(&dir, &["claim", "race"]);
-    let spent = batten()
+    let spent = crate::common::in_process()
         .args(["claim", "race"])
         .current_dir(&dir)
         .env("BATTEN_CLAIM_RACE_BYPASS", "1")

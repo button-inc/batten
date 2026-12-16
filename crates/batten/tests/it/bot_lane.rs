@@ -72,9 +72,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::common::{
-    Fixture, batten, declared_patterns, run_with_stdin, scratch, stderr, stdout, write,
-};
+use crate::common::{Fixture, declared_patterns, run_with_stdin, scratch, stderr, stdout, write};
 
 /// What the stubbed forge answers about the pull request under test.
 ///
@@ -247,7 +245,7 @@ fn write_forge(dir: &Path, forge: &Forge) {
 /// Run `batten` in `repo` against the forge fixture.
 fn lane_run(repo: &Path, args: &[&str]) -> (Option<i32>, String, String) {
     let forge = repo.parent().unwrap().join("forge");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(args)
         .current_dir(repo)
         .env("BATTEN_REST_FIXTURE", forge)

@@ -262,7 +262,7 @@ fn forge(name: &str, assets: &[String], manifest: Option<&str>) -> PathBuf {
 
 /// `batten <args>` in `dir` against the fixture forge, naming the repository.
 fn against(dir: &Path, forge: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)

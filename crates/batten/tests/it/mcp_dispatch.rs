@@ -259,7 +259,7 @@ fn a_credential_file_that_will_not_read_names_the_variable_and_never_the_path() 
         "\n[mcp.source.credential]\nfile_from = \"BATTEN_TEST_TOKEN_FILE\"\n",
     );
     let secret_dir = repo.join("nowhere");
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mcp", "call", "srv", "get_thing"])
         .current_dir(&repo)
         .env("BATTEN_TEST_TOKEN_FILE", secret_dir.join("absent.txt"))
@@ -288,7 +288,7 @@ fn a_resolved_credential_reaches_no_output_on_any_path() {
         "mcp-credential-quiet",
         "\n[mcp.source.credential]\nenv = \"BATTEN_TEST_TOKEN\"\nscheme = \"Bearer\"\n",
     );
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mcp", "call", "srv", "get_thing"])
         .current_dir(&repo)
         .env("BATTEN_TEST_TOKEN", token)

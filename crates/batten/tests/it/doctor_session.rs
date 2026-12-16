@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, stdout};
+use common::stdout;
 
 /// A mediated module that DEREFERENCES a session-start fact.
 ///
@@ -160,7 +160,7 @@ fn mint(dir: &Path) {
 }
 
 fn session(dir: &Path) -> Output {
-    batten()
+    crate::common::in_process()
         .args(["doctor", "session"])
         .current_dir(dir)
         .env_remove("BATTEN_STRICTNESS")

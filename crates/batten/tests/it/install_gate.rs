@@ -904,7 +904,7 @@ fn setup_from_outside_the_checkout_sets_up_the_prepared_one() {
     let session = "cloud-2953-setup-outside";
     start_as(&dir, session);
     let outside = common::scratch_outside_tree("install-gate", "setup-outside");
-    let ran = common::batten()
+    let ran = crate::common::in_process()
         .env("CLAUDE_CODE_SESSION_ID", session)
         .current_dir(&outside)
         .args(["startup", "--session"])
@@ -1002,7 +1002,7 @@ fn a_hold_at_the_checkouts_parent_is_cleared_by_the_admitted_dispatch() {
     );
     let said = session_call(&parent, session, "batten startup --repair");
     assert!(!held(&said), "the hold admits its dispatch: {said}");
-    let ran = common::batten()
+    let ran = crate::common::in_process()
         .env("CLAUDE_CODE_SESSION_ID", session)
         .current_dir(&parent)
         .args(["startup", "--session"])

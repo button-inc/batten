@@ -93,7 +93,7 @@ fn run_sums(dir: &Path, forge: &Path, extra: &[&str]) -> Output {
     let mut args = vec!["release", "sums"];
     args.extend_from_slice(extra);
     args.extend(["--manifest", manifest.as_str(), "--out-dir"]);
-    common::batten()
+    crate::common::in_process()
         .args(&args)
         .arg(&out)
         .env("GH_REPO", REPO)

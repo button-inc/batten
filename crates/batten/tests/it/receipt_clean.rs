@@ -63,7 +63,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, stdout};
+use common::stdout;
 
 /// A repository with one commit, so HEAD resolves and a receipt could name it.
 fn repo(name: &str) -> PathBuf {
@@ -86,7 +86,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn clean(dir: &Path) -> Output {
-    batten()
+    crate::common::in_process()
         .arg("receipt")
         .arg("clean")
         .current_dir(dir)
@@ -223,7 +223,7 @@ fn a_dirty_tree_cannot_have_a_receipt_written_for_it_at_all() {
     // hole.
     let dir = repo("record-refuses");
     common::write(&dir, "mid-run-edit.rs", "fn main() {}\n");
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("receipt")
         .arg("record")
         .arg("verify")

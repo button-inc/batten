@@ -214,7 +214,7 @@ fn each_layer_is_named_by_its_token_when_it_wins() {
     assert_eq!(document(&local)["strictness"]["source"], "local-file");
 
     // `env` — above the local file.
-    let env_output = common::batten()
+    let env_output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(&bare)
         .env("BATTEN_STRICTNESS", "strict")
@@ -236,7 +236,7 @@ fn each_layer_is_named_by_its_token_when_it_wins() {
 /// The `--json` document from a run with `BATTEN_STRICTNESS` exported, as raw
 /// bytes and parsed — the byte-stability half needs the bytes themselves.
 fn document_with_strictness_env(dir: &Path, value: &str) -> (Vec<u8>, BTreeMap<String, Value>) {
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["config", "show", "--json"])
         .current_dir(dir)
         .env("BATTEN_STRICTNESS", value)

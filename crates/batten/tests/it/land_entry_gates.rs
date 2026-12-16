@@ -98,7 +98,7 @@ fn asked(dir: &std::path::Path) -> String {
 
 /// Run `batten land lap` against the fixture with `gates` declared.
 fn lap(dir: &std::path::Path, gates: &str) -> (i32, String, String) {
-    let output = common::batten()
+    let output = crate::common::in_process()
         .arg("land")
         .arg("lap")
         .arg("main")

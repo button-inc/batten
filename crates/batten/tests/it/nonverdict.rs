@@ -510,7 +510,7 @@ const VERDICT_STEPS: &str = "Run mise run ,Run mise exec -- ";
 /// roster, the fan-in and the verdict spellings arrive through the environment,
 /// which is the path the scheduled job and the `[[record]]` writer take.
 fn classify(dir: &std::path::Path, forge: &std::path::Path) -> std::process::Output {
-    common::batten()
+    crate::common::in_process()
         .args(["record", "nonverdict"])
         .env("GH_REPO", "acme/widgets")
         .env("CI_REQUIRED_CHECKS", ROSTER)
@@ -564,7 +564,7 @@ fn a_flag_outranks_the_environment_it_defaults_from() {
     for name in ROSTER.split(',') {
         argv.extend(["--required-check", name]);
     }
-    let measured = common::batten()
+    let measured = crate::common::in_process()
         .args(argv)
         .args([
             "--exclude-job",
@@ -611,7 +611,7 @@ fn the_vendored_route_runs_on_its_flags_alone() {
         "--verdict-step",
         "Run mise exec -- ",
     ]);
-    let measured = common::batten()
+    let measured = crate::common::in_process()
         .args(argv)
         .env_remove("CI_REQUIRED_CHECKS")
         .env_remove("CI_FANIN_CHECK")
@@ -676,7 +676,7 @@ fn an_unreadable_run_list_is_could_not_look_and_an_empty_roster_is_refused() {
     assert_eq!(blind.status.code(), Some(3), "{}", said(&blind));
     assert!(said(&blind).contains("could not look"), "{}", said(&blind));
 
-    let refused = common::batten()
+    let refused = crate::common::in_process()
         .args(["record", "nonverdict", "--verdict-step", "Run mise run "])
         .env_remove("CI_REQUIRED_CHECKS")
         .env("GH_REPO", "acme/widgets")
@@ -694,7 +694,7 @@ fn an_unreadable_run_list_is_could_not_look_and_an_empty_roster_is_refused() {
 
     // And with the roster but no verdict spelling anywhere, every failure would
     // read as a non-verdict: refused before any request, naming both homes.
-    let unspelled = common::batten()
+    let unspelled = crate::common::in_process()
         .args(["record", "nonverdict"])
         .env("CI_REQUIRED_CHECKS", ROSTER)
         .env_remove("CI_VERDICT_STEPS")

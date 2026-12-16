@@ -197,6 +197,25 @@ fn f(p: &str) -> String {
     );
 }
 
+/// A REDIRECT NAMED TO SOME FUNCTIONS moves only the calls inside them, macro
+/// arguments included, and leaves the same call in any other function.
+///
+/// Fails by: `within` ignored (the kept function rewritten), or applied to
+/// the call expressions alone (the macro argument in a named one kept).
+#[test]
+fn a_redirect_within_named_functions_moves_only_theirs() {
+    const SOURCE: &str = "fn moved() { let h = host(a); assert!(host(b).ok()); }\n\
+                          fn kept() { let h = host(c); }\n";
+    let edited =
+        codemod::redirect_calls_within(SOURCE, Edition::E2021, (&["host"], "memory"), &["moved"])
+            .unwrap();
+    assert_eq!(
+        edited,
+        "fn moved() { let h = memory(a); assert!(memory(b).ok()); }\n\
+         fn kept() { let h = host(c); }\n"
+    );
+}
+
 /// A file whose only mention of the trait is in a string, a comment, and an
 /// inline module's own `use`: none of them puts it in scope at the top.
 const UNIMPORTED: &str = "\

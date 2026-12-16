@@ -82,7 +82,7 @@ fn said(output: &Output) -> String {
 /// `batten lease <args>` against the fixture's forge, with no lease remote
 /// and nothing from a runner's own environment.
 fn lease(dir: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .arg("lease")
         .args(args)
         .env("GH_REPO", REPO)

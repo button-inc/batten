@@ -8655,6 +8655,33 @@ pub trait Suite: Send + Sync {
         args: &[String],
         env: &[(String, String)],
     ) -> anyhow::Result<super::Ran>;
+
+    /// Build a lap's suite archive for `command` at `root` into `archive`:
+    /// each test binary's file name with its digest, as nextest's
+    /// `binaries-only` list and [`crate::artifact::artifact_digest`] give it.
+    ///
+    /// # Errors
+    ///
+    /// The archive could not be built or its binaries read.
+    fn archive(
+        &self,
+        root: &std::path::Path,
+        command: &[String],
+        archive: &std::path::Path,
+    ) -> Result<std::collections::BTreeMap<String, String>, String>;
+
+    /// Run a lap's journaled command at `root` as `run` configured it: held
+    /// cases left out, expected ones passed onto `run.report`, every other
+    /// case kept through [`super::resume::run_case`]. True when it passed.
+    ///
+    /// # Errors
+    ///
+    /// The run could not be made.
+    fn run_journaled(
+        &self,
+        root: &std::path::Path,
+        run: &super::resume::JournaledRun,
+    ) -> anyhow::Result<bool>;
 }
 
 /// The suite a case installed with [`with_suite`]; cargo and nextest when none.
@@ -15746,8 +15773,19 @@ pub fn write_reach_report(base: &std::path::Path, cases: &[(Case, f64)]) -> anyh
     let state = base
         .parent()
         .ok_or_else(|| anyhow::anyhow!("the reach directory has no state above it"))?;
-    let at = reach_report(state);
-    std::fs::create_dir_all(at.parent().unwrap_or(state))?;
+    write_run_report(&reach_report(state), cases)
+}
+
+/// A nextest `JUnit` report at `at` passing each of `cases` in its seconds:
+/// what a fake suite run leaves where the run's passes are read.
+///
+/// # Errors
+///
+/// The report could not be written.
+pub fn write_run_report(at: &std::path::Path, cases: &[(Case, f64)]) -> anyhow::Result<()> {
+    if let Some(dir) = at.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n<testsuite name=\"reach\">\n",
     );

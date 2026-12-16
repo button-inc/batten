@@ -28,7 +28,7 @@ use crate::common;
 use std::path::Path;
 use std::process::Output;
 
-use common::{batten, git_in, scratch, stdout, write};
+use common::{git_in, scratch, stdout, write};
 
 /// A repository whose `batten.toml` carries `rows`.
 fn fixture(name: &str, rows: &str) -> std::path::PathBuf {
@@ -51,7 +51,7 @@ fn registered(dir: &Path) {
 }
 
 fn startup(dir: &Path, args: &[&str]) -> Output {
-    batten()
+    crate::common::in_process()
         .current_dir(dir)
         .arg("startup")
         .args(args)
@@ -504,7 +504,7 @@ fn out_code(output: &Output) -> i32 {
 
 /// Run `batten wiring gate` in `dir` with `args`.
 fn wiring_gate(dir: &Path, args: &[&str]) -> Output {
-    batten()
+    crate::common::in_process()
         .current_dir(dir)
         .args(["wiring", "gate"])
         .args(args)

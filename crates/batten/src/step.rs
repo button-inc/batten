@@ -3978,6 +3978,19 @@ fn archive_suite(
         let _ = writeln!(err, "step run: the suite cannot be archived; not recording");
         return Err(Ok(ExitCode::Internal));
     };
+    // THE SUITE TOOL AT ITS BOUNDARY (CLOUD-3135): an installed fake builds
+    // the archive and names its binaries, as nextest's do, so a case's lap
+    // keys its cases on the digests its seed recorded.
+    if let Some(suite) = crate::mutate::schema::installed_suite() {
+        let tree = crate::git::worktree_root(Path::new(".")).unwrap_or(root);
+        return match suite.archive(&tree, command, &archive) {
+            Ok(artifacts) => Ok(Some((archive, artifacts))),
+            Err(why) => {
+                let _ = writeln!(err, "step run: the suite cannot be archived ({why})");
+                Err(Ok(ExitCode::Internal))
+            }
+        };
+    }
     let built = run_published((&archiving, None), settings, published, report);
     if !matches!(built, Ok(ExitCode::Success)) {
         drop(std::fs::remove_file(&writing));
@@ -4327,6 +4340,23 @@ fn run_unwatched(
     // the command, so a run whose `step run` was killed still holds it while
     // any of its processes lives, and no second body starts beside it.
     let _inherited = held.map(|held| Inherited::open(held.file()));
+    // A JOURNALED RUN THROUGH AN INSTALLED SUITE (CLOUD-3135): the fake runs
+    // the lap from what `wrap` decided, held, expected and wrapped, with each
+    // wrapped case kept by the real journal.
+    if let (Some(suite), Some((_, root)), Some(run)) = (
+        crate::mutate::schema::installed_suite(),
+        journaled,
+        crate::mutate::resume::last_wrap(),
+    ) {
+        let ran = suite.run_journaled(root.path(), &run).map(|passed| {
+            if passed {
+                ExitCode::Success
+            } else {
+                ExitCode::Violation
+            }
+        });
+        return (ran, Vec::new());
+    }
     let sharded = shards
         .filter(|count| *count > 1)
         .zip(journaled)

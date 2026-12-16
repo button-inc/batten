@@ -616,7 +616,7 @@ fn a_blank_program_root_is_refused_at_load() {
         .git()
         .base_commit()
         .build();
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("check")
         .current_dir(&repo)
         .env("GIT_CEILING_DIRECTORIES", common::target_tmp())

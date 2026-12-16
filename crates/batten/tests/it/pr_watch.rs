@@ -163,7 +163,7 @@ impl Fixture {
         // The masked ambient PATH (CLOUD-1951; `common::ambient_path`).
         entries.extend(std::env::split_paths(&common::ambient_path()));
         let path = std::env::join_paths(entries).expect("the stub directory joins into a PATH");
-        let output = common::batten()
+        let output = crate::common::in_process()
             .arg("pr")
             .arg("watch")
             .args(args)

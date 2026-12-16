@@ -46,7 +46,7 @@ fn requests(dir: &std::path::Path) -> String {
 
 /// Run `batten land fast-forward` against the fixture.
 fn fast_forward(dir: &std::path::Path) -> std::process::Output {
-    common::batten()
+    crate::common::in_process()
         .arg("land")
         .arg("fast-forward")
         .env("GH_REPO", REPO)

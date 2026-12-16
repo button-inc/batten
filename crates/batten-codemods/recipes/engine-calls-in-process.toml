@@ -1,0 +1,33 @@
+requires = "^1.2"
+summary = "a spawned `batten()` whose chain only sets its environment, directory and arguments runs in process: its root becomes `crate::common::in_process()`, the same builder methods over `host::with_env`, so every method it chained is kept (CLOUD-3135, the testing trophy)"
+edition = "2024"
+# The process boundary IS the subject in these files: argv, exit codes and
+# framing (`cli.rs`), and what a spawned child sees (`harness_isolation.rs`,
+# `scratch_hygiene.rs`). A chain that pipes stdin or output, or spawns, is a
+# process boundary wherever it is and is never matched.
+skip = [
+  "common/mod.rs",
+  "binary_spawn_ratchet.rs",
+  "cli.rs",
+  "harness_isolation.rs",
+  "scratch_hygiene.rs",
+]
+roots = ["crates/batten/tests/"]
+steps = [
+  { primitive = "redirect-chain-root", root = "batten", methods = [
+    "env",
+    "env_remove",
+    "envs",
+    "args",
+    "arg",
+    "current_dir",
+  ], terminals = [
+    "streamed_output",
+    "output",
+  ], to = "crate::common::in_process()" },
+]
+fixtures = [
+  { before = "fn f() { let o = batten().env(\"A\", \"1\").env_remove(\"B\").args([\"x\"]).current_dir(d).streamed_output().expect(\"r\"); }\n", after = "fn f() { let o = crate::common::in_process().env(\"A\", \"1\").env_remove(\"B\").args([\"x\"]).current_dir(d).streamed_output().expect(\"r\"); }\n" },
+  { before = "fn f() { let c = batten().env(\"A\", \"1\").stdin(p).spawn(); }\n", after = "fn f() { let c = batten().env(\"A\", \"1\").stdin(p).spawn(); }\n" },
+  { before = "fn f() {\n    // PROCESS-BOUNDARY: the floor is read before parse.\n    let o = batten().args(a).current_dir(d).streamed_output();\n}\n", after = "fn f() {\n    // PROCESS-BOUNDARY: the floor is read before parse.\n    let o = batten().args(a).current_dir(d).streamed_output();\n}\n" },
+]

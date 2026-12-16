@@ -52,7 +52,7 @@ use common::{Fixture, at_root, batten};
 
 /// The schema as the binary derives it, parsed.
 fn derived_schema() -> batten_facts::json::Value {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema"])
         .streamed_output()
         .expect("run batten generate schema");
@@ -94,7 +94,7 @@ fn the_committed_schema_is_the_one_the_binary_derives() {
     // Rust suite too and cannot land while `hk` alone is skipped.
     let committed = fs::read_to_string(at_root("schema/batten.schema.json"))
         .expect("read the committed schema");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema"])
         .streamed_output()
         .expect("run batten generate schema");
@@ -109,12 +109,12 @@ fn the_committed_schema_is_the_one_the_binary_derives() {
 fn the_schema_is_byte_stable_across_runs() {
     // §6: identical input, identical bytes. Without this the drift gate would
     // fail at random and teach everyone to re-run it until it passed.
-    let first = batten()
+    let first = crate::common::in_process()
         .args(["generate", "schema"])
         .streamed_output()
         .unwrap()
         .stdout;
-    let second = batten()
+    let second = crate::common::in_process()
         .args(["generate", "schema"])
         .streamed_output()
         .unwrap()
@@ -437,7 +437,7 @@ fn the_schema_cannot_express_per_kind_requirements() {
 
 /// The override schema as the binary derives it, parsed.
 fn derived_override_schema() -> batten_facts::json::Value {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema", "--surface", "override"])
         .streamed_output()
         .expect("run batten generate schema --surface override");
@@ -461,7 +461,7 @@ fn show_in(dir: &std::path::Path) -> Output {
 fn the_committed_override_schema_is_the_one_the_binary_derives() {
     let committed = fs::read_to_string(at_root("schema/batten.local.schema.json"))
         .expect("read the committed override schema");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema", "--surface", "override"])
         .streamed_output()
         .expect("run batten generate schema --surface override");
@@ -878,7 +878,7 @@ const SURFACES: [(&str, &str); 2] = [
 
 /// The schema the binary derives for `surface`.
 fn derived_for(surface: &str) -> Vec<u8> {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema", "--surface", surface])
         .streamed_output()
         .expect("run batten generate schema --surface");

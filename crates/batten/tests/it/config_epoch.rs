@@ -237,7 +237,7 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
     let working = value(&epoch(&dir));
     assert_ne!(base, working, "the working-tree epoch must have moved");
 
-    let from_ref = batten()
+    let from_ref = crate::common::in_process()
         .args(["config", "epoch", "--config-from", "origin/main"])
         .current_dir(&dir)
         .env_remove("BATTEN_CONFIG_FROM")
@@ -255,7 +255,7 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
 
 #[test]
 fn config_epoch_is_declared_read_in_the_spec() {
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");

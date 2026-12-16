@@ -495,8 +495,8 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
 /// No runtime can be built.
 pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
     #[cfg(any(test, debug_assertions))]
-    if let Some(answers) = STAND_IN.with(|slot| {
-        slot.borrow().as_ref().map(|remote| {
+    {
+        let ask = |remote: &dyn Fn(&[Call<'_>]) -> Result<Vec<Response>>| {
             calls
                 .iter()
                 .map(|call| {
@@ -506,10 +506,57 @@ pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
                     })
                 })
                 .collect::<Vec<_>>()
-        })
-    }) {
-        return Ok(answers);
+        };
+        let answered = STAND_IN
+            .with(|slot| slot.borrow().as_ref().map(|remote| ask(remote.as_ref())))
+            .or_else(|| {
+                STAND_IN_EVERYWHERE
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.clone())
+                    .map(|remote| ask(remote.as_ref()))
+            });
+        if let Some(mut answers) = answered {
+            // A CALL THE STAND-IN DECLINES GOES TO THE NETWORK ([`Declined`]):
+            // a fake store answers its own host, never a download elsewhere.
+            let declined: Vec<usize> = answers
+                .iter()
+                .enumerate()
+                .filter(|(_, answer)| {
+                    answer
+                        .as_ref()
+                        .err()
+                        .is_some_and(anyhow::Error::is::<Declined>)
+                })
+                .map(|(at, _)| at)
+                .collect();
+            if !declined.is_empty() {
+                let passed: Vec<Call<'_>> = declined.iter().map(|&at| calls[at]).collect();
+                for (at, answer) in declined.into_iter().zip(network(&passed)?) {
+                    answers[at] = answer;
+                }
+            }
+            return Ok(answers);
+        }
     }
+    network(calls)
+}
+
+/// A stand-in's answer that a call is not its to answer, so the call goes to
+/// the network ([`spend_together`]).
+#[derive(Debug)]
+pub struct Declined;
+
+impl std::fmt::Display for Declined {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("fetch: the stand-in declined the call")
+    }
+}
+
+impl std::error::Error for Declined {}
+
+/// `calls` over the real transport, together on one runtime.
+fn network(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
     let runtime = batten_ambient::runtime::shared()
         .map_err(|err| anyhow::anyhow!("fetch: cannot start a runtime: {err}"))?;
     let answers = runtime.block_on(async {
@@ -563,6 +610,27 @@ thread_local! {
 #[cfg(any(test, debug_assertions))]
 pub fn stand_in(remote: StandIn) {
     STAND_IN.with(|slot| slot.replace(Some(remote)));
+}
+
+/// A stand-in every thread of the process shares ([`stand_in_everywhere`]).
+#[cfg(any(test, debug_assertions))]
+pub type SharedStandIn = std::sync::Arc<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>> + Send + Sync>;
+
+/// The process's shared stand-in, consulted where a thread has none of its own.
+#[cfg(any(test, debug_assertions))]
+static STAND_IN_EVERYWHERE: std::sync::Mutex<Option<SharedStandIn>> = std::sync::Mutex::new(None);
+
+/// Answer every thread's calls from `remote` until another replaces it (16
+/// Dec): the library makes some calls off the caller's thread (a publish's
+/// drainer), which [`stand_in`]'s per-thread slot never answered, so they
+/// reached the network. A thread's own stand-in still wins. For a test process
+/// that is one case, as nextest runs each case; a unit test sharing a process
+/// with others keeps [`stand_in`].
+#[cfg(any(test, debug_assertions))]
+pub fn stand_in_everywhere(remote: SharedStandIn) {
+    if let Ok(mut slot) = STAND_IN_EVERYWHERE.lock() {
+        *slot = Some(remote);
+    }
 }
 
 /// How many redirects are followed before the fetch gives up.

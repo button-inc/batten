@@ -1088,7 +1088,7 @@ fn an_unknown_base_ref_is_a_usage_error() {
 fn config_lint_is_declared_read_in_the_spec() {
     // §5: the derived agent allowlist is `filter(effect == read)`, so a lint that
     // only inspects must say so or it is needlessly excluded.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
@@ -1166,7 +1166,7 @@ fn the_two_verbs_agree_on_where_a_weakening_is() {
     );
     let lint_out = stdout(&lint(&repo, &["--config-from", "origin/main"]));
 
-    let check = batten()
+    let check = crate::common::in_process()
         .args(["check", "--config-from", "origin/main"])
         .current_dir(&repo)
         .env_remove("BATTEN_CONFIG_FROM")

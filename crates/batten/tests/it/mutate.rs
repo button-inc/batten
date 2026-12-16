@@ -269,7 +269,7 @@ fn run_with(
     gates: &str,
     extra: &[(&str, &Path)],
 ) -> (i32, String, String) {
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", verb])
         .current_dir(root)
         // A forge runner's own `$CI`, and the step cache's bypass, either of
@@ -317,7 +317,7 @@ fn census(root: &Path, gates: &str) -> (i32, String, String) {
 #[test]
 fn a_malformed_shard_is_refused_before_the_sweep() {
     let root = toy("shard-malformed");
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "nope")
@@ -338,7 +338,7 @@ fn a_malformed_shard_is_refused_before_the_sweep() {
 #[test]
 fn a_malformed_shard_is_refused_before_the_registered_runner() {
     let root = toy("shard-malformed-registered");
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "nope")
@@ -372,7 +372,7 @@ fn a_mutation_whose_sed_times_out_is_not_unappliable() {
         &std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default()),
     )))
     .expect("join PATH");
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "toy")
@@ -939,7 +939,7 @@ fn a_filter_naming_no_case_is_still_a_filter_fault_and_not_a_timeout() {
         "no-case-not-timeout",
         &["#MUTANT limit-ignored|s/^LIMIT=10$/LIMIT=999/|no_case_is_named_this"],
     );
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "toy")
@@ -1166,7 +1166,7 @@ fn a_declaring_task_block_absent_from_the_set_is_uncovered() {
 #[test]
 fn an_unnamed_manifest_resolves_no_task_gate() {
     let root = two_task_repo("task-unnamed");
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "task-a")
@@ -2465,7 +2465,7 @@ fn cargo_mutants_is_never_spawned_by_the_sweep() {
         return;
     }
     let root = rust_gate_repo("since-rust-runner");
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "toy,other")
@@ -2691,7 +2691,7 @@ fn a_row_in_a_source_cargo_mutants_owns_is_refused() {
     write(&root, "src/owned.rs", &rust);
     track(&root);
     for verb in ["sweep", "census"] {
-        let answer = common::batten()
+        let answer = crate::common::in_process()
             .args(["mutate", verb])
             .current_dir(&root)
             .env("MUTANT_GATES", "toy,other,src/owned.rs")
@@ -3287,7 +3287,7 @@ fn a_declared_profile_keeps_its_setup_scripts_and_none_of_its_verdict_settings()
          = \"all()\"\nsetup = \"ready\"\n",
     );
     track(&root);
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", "toy")
@@ -3316,7 +3316,7 @@ fn a_declared_cargo_row_without_nextest_reads_one_runner_absent() {
         !only_cargo.join("cargo-nextest").exists(),
         "this case needs a cargo directory without nextest"
     );
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("PATH", only_cargo)
@@ -3511,7 +3511,7 @@ fn native_repo(native: &Native, mutant: Mutant, case: &str) -> (PathBuf, PathBuf
 fn sweep_with(root: &Path, gate: &str, bin: &Path) -> (i32, String, String) {
     let mut entries = vec![bin.as_os_str().to_owned()];
     entries.extend(std::env::split_paths(&common::ambient_path()).map(PathBuf::into_os_string));
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(root)
         .env("MUTANT_GATES", gate)
@@ -3874,7 +3874,7 @@ fn a_harness_missing_from_path_did_not_run_and_the_sweep_still_reports() {
     let (root, _) = native_repo(&TOFU, Mutant::Kill, "missing");
     let empty = root.join(".empty-bin");
     fs::create_dir_all(&empty).expect("make an empty bin");
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "sweep"])
         .current_dir(&root)
         .env("MUTANT_GATES", TOFU.subject)
@@ -3976,7 +3976,7 @@ fn a_preset_outside_the_declared_directory_is_no_subject() {
         "package batten.some_preset\n",
     );
     track(&root);
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "census"])
         .current_dir(&root)
         .env("MUTANT_GATES", "nothing")
@@ -4386,7 +4386,7 @@ fn this_repositorys_own_census_is_closed() {
             .any(|line| line.starts_with("MUTANT_GATES =")),
         "one committed authority: the manifest no longer restates the set"
     );
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "census"])
         .current_dir(&root)
         .env_remove("MUTANT_GATES")
@@ -4411,7 +4411,7 @@ fn this_repositorys_own_census_is_closed() {
 fn a_run_with_no_cargo_mutants_glob_could_not_look() {
     // `rusty.rs` is edited since HEAD: a `.rs` source did change.
     let root = rust_gate_repo("no-runners-registered");
-    let answer = common::batten()
+    let answer = crate::common::in_process()
         .args(["mutate", "cargo"])
         .current_dir(&root)
         .env("BATTEN_LAP_BASE", "HEAD")

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "abb420297fa133b9152c2a946ec37c2da5f33c53a6156503fed28046ccbd1165" }
+engine = { source = "80bfc6f879c056f2d6e822133c8d8b95e7e820529ac46b195d2a65bf34c66352" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -19140,6 +19140,14 @@ file = "crates/batten-codemods/recipes/test-spawns-through-door.toml"
 [[codemod]]
 name = "suite-temp-root"
 file = "crates/batten-codemods/recipes/suite-temp-root.toml"
+
+[[codemod]]
+name = "engine-calls-in-process"
+file = "crates/batten-codemods/recipes/engine-calls-in-process.toml"
+
+[[codemod]]
+name = "store-in-memory"
+file = "crates/batten-codemods/recipes/store-in-memory.toml"
 
 [[codemod]]
 name = "conformance-dispatch"

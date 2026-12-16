@@ -2591,7 +2591,7 @@ fn a_lap_whose_volume_cannot_be_freed_stops_before_the_gate() {
     let marker = dir.join(".git/refs/tags/gate-ran");
     common::declare_land_gate(&dir, "git tag gate-ran");
     let verify = |free: &str| {
-        common::batten()
+        crate::common::in_process()
             .current_dir(&dir)
             .env("TMPDIR", own_temp(&dir))
             .args(["land", "verify"])

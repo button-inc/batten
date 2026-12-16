@@ -39,7 +39,7 @@ use std::process::Output;
 
 use crate::common;
 
-use common::{Fixture, batten};
+use common::Fixture;
 
 /// stdout as text, for a snapshot that freezes what a consumer parses.
 fn stdout_of(output: &Output) -> String {
@@ -122,7 +122,7 @@ fn golden_exit_code_table() {
 /// derived artifacts happen to render identically.
 #[test]
 fn golden_json_schema() {
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");

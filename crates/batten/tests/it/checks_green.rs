@@ -393,7 +393,7 @@ fn forge(name: &str, status: u16, body: &str) -> std::path::PathBuf {
 
 /// `batten checks green --sha FETCH_SHA --repo FETCH_REPO` against `forge`.
 fn fetched(forge: &std::path::Path) -> std::process::Output {
-    common::batten()
+    crate::common::in_process()
         .args(["checks", "green", "--sha", FETCH_SHA, "--repo", FETCH_REPO])
         .args(roster())
         .env("BATTEN_REST_FIXTURE", forge)

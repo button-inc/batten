@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use crate::facts::{Format, Look};
+use crate::facts::Format;
 
 /// One recipe available to a repository, by the name `codemod run` takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,6 +267,9 @@ pub enum Step {
         from: Vec<String>,
         /// The function the calls become.
         to: String,
+        /// Only inside functions of these names; every function when empty.
+        #[serde(default)]
+        within: Vec<String>,
     },
     /// A path respelled in `use` items and path expressions (not macro tokens:
     /// that is `rewrite-token-paths`).
@@ -305,6 +308,19 @@ pub enum Step {
         /// The method that ends the chain.
         terminal: String,
         /// The replacement, `$<method>` for each method's argument.
+        to: String,
+    },
+    /// The zero-argument `root()` of every chain ending at one of
+    /// `terminals`, calling only `methods` between, respelled `to`; the chain
+    /// itself kept.
+    RedirectChainRoot {
+        /// The call the chain starts from, by its last path segment.
+        root: String,
+        /// The methods a chain may call, each any number of times.
+        methods: Vec<String>,
+        /// The methods that may end the chain.
+        terminals: Vec<String>,
+        /// What the root call becomes, as written.
         to: String,
     },
     /// Match chunks named `<chunk_prefix>*` split into one `<case_prefix>_<id>`
@@ -362,9 +378,9 @@ pub enum NotARecipe {
 /// is not a [`Recipe`].
 pub fn parse(path: &str, text: &str) -> Result<Recipe, NotARecipe> {
     let format = Format::for_path(path).ok_or(NotARecipe::UnknownFormat)?;
-    let Look::Is(node) = format.read(text) else {
-        return Err(NotARecipe::Unparsed);
-    };
+    // THE ONE DOCUMENT ACQUISITION (CLOUD-849): `rules::parse_node`, never a
+    // second `Format::read` with its own error mapping.
+    let node = crate::rules::parse_node(format, text).map_err(|_| NotARecipe::Unparsed)?;
     let recipe: Recipe = batten_facts::json::from_value(node.to_json())
         .map_err(|err| NotARecipe::Schema(err.to_string()))?;
     let wanted = semver::VersionReq::parse(&recipe.requires)
@@ -412,9 +428,10 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             Step::RenameMethodCalls { from, to } => {
                 crate::codemod::rename_method_calls(&text, edition, from, to)?
             }
-            Step::RedirectCalls { from, to } => {
+            Step::RedirectCalls { from, to, within } => {
                 let from: Vec<&str> = from.iter().map(String::as_str).collect();
-                crate::codemod::redirect_calls(&text, edition, &from, to)?
+                let within: Vec<&str> = within.iter().map(String::as_str).collect();
+                crate::codemod::redirect_calls_within(&text, edition, (&from, to), &within)?
             }
             Step::RewritePaths { from, to } => {
                 crate::codemod::rewrite_paths(&text, edition, from, to)?
@@ -449,6 +466,21 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             } => {
                 let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
                 crate::codemod::collapse_chain(&text, edition, (root, &methods, terminal), to)?
+            }
+            Step::RedirectChainRoot {
+                root,
+                methods,
+                terminals,
+                to,
+            } => {
+                let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
+                let terminals: Vec<&str> = terminals.iter().map(String::as_str).collect();
+                crate::codemod::redirect_chain_root(
+                    &text,
+                    edition,
+                    (root, &methods, &terminals),
+                    to,
+                )?
             }
         };
     }
@@ -501,6 +533,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             }
             Step::SplitDispatch { chunk_prefix, .. } => vec![chunk_prefix.clone()],
             Step::CollapseChain { terminal, .. } => vec![terminal.clone()],
+            Step::RedirectChainRoot { root, .. } => vec![format!("{root}()")],
         })
         .filter(|literal| !literal.is_empty())
         .collect();
@@ -562,9 +595,10 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
                 from: from.clone(),
                 to: to.clone(),
             },
-            Step::RedirectCalls { from, to } => Step::RedirectCalls {
+            Step::RedirectCalls { from, to, within } => Step::RedirectCalls {
                 from: from.iter().map(spell).collect(),
                 to: spell(to),
+                within: within.clone(),
             },
             Step::RewritePaths { from, to } => Step::RewritePaths {
                 from: spell(from),
@@ -588,6 +622,17 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
                 root: root.clone(),
                 methods: methods.clone(),
                 terminal: terminal.clone(),
+                to: spell(to),
+            },
+            Step::RedirectChainRoot {
+                root,
+                methods,
+                terminals,
+                to,
+            } => Step::RedirectChainRoot {
+                root: root.clone(),
+                methods: methods.clone(),
+                terminals: terminals.clone(),
                 to: spell(to),
             },
             other @ (Step::DropExpects { .. }

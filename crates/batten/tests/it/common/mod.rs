@@ -3231,7 +3231,11 @@ pub(crate) fn set_ref(dir: &Path, reference: &str, rev: &str) {
 pub(crate) fn branch_here(dir: &Path, branch: &str) {
     use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit};
     let reference = format!("refs/heads/{branch}");
-    set_ref(dir, &reference, "HEAD");
+    // AN UNBORN HEAD ONLY MOVES, as `git checkout -b` does on a repository
+    // with no commits: there is nothing for the branch to point at yet.
+    if batten::git::head_commit(dir).is_ok() {
+        set_ref(dir, &reference, "HEAD");
+    }
     let repo = gix::open(dir).expect("open in process");
     repo.edit_reference(RefEdit {
         change: Change::Update {
@@ -6352,6 +6356,130 @@ where
         stdout: ran.out.into_bytes(),
         stderr: ran.err.into_bytes(),
     })
+}
+
+/// The engine called in this process with a spawn's own builder methods
+/// (CLOUD-3135, the testing trophy): `in_process().env(..).args(..)
+/// .current_dir(..).streamed_output()` is the verb under a stated
+/// environment scope ([`batten_ambient::host::with_env`]), so a case the
+/// `binary-spawns-in-process` recipe moves keeps every method it chained.
+#[derive(Default)]
+pub(crate) struct InProcess {
+    env: batten_ambient::host::HostEnv,
+    args: Vec<String>,
+    dir: Option<PathBuf>,
+}
+
+/// A builder for one in-process call ([`InProcess`]).
+pub(crate) fn in_process() -> InProcess {
+    InProcess::default()
+}
+
+impl InProcess {
+    /// `name` answers `value` for the call.
+    pub(crate) fn env(
+        mut self,
+        name: impl AsRef<std::ffi::OsStr>,
+        value: impl AsRef<std::ffi::OsStr>,
+    ) -> Self {
+        self.env = self.env.set(
+            &name.as_ref().to_string_lossy(),
+            value.as_ref().to_string_lossy().into_owned(),
+        );
+        self
+    }
+
+    /// `name` is unset for the call.
+    pub(crate) fn env_remove(mut self, name: impl AsRef<std::ffi::OsStr>) -> Self {
+        self.env = self.env.unset(&name.as_ref().to_string_lossy());
+        self
+    }
+
+    /// Each pair answers for the call.
+    pub(crate) fn envs<I, K, V>(self, vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<std::ffi::OsStr>,
+        V: AsRef<std::ffi::OsStr>,
+    {
+        vars.into_iter()
+            .fold(self, |call, (name, value)| call.env(name, value))
+    }
+
+    /// One more argument.
+    pub(crate) fn arg(mut self, arg: impl AsRef<std::ffi::OsStr>) -> Self {
+        self.args.push(arg.as_ref().to_string_lossy().into_owned());
+        self
+    }
+
+    /// More arguments.
+    pub(crate) fn args<I>(self, args: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: AsRef<std::ffi::OsStr>,
+    {
+        args.into_iter().fold(self, Self::arg)
+    }
+
+    /// The state pins under `dir`, as the spawn's [`state_dir`] sets them.
+    pub(crate) fn state_dir(self, dir: &Path) -> Self {
+        self.envs(batten::testing::state_pins(dir))
+            .env("LOCALAPPDATA", dir.join("cache"))
+    }
+
+    /// The directory the verb runs in.
+    pub(crate) fn current_dir(mut self, dir: impl AsRef<Path>) -> Self {
+        self.dir = Some(dir.as_ref().to_path_buf());
+        self
+    }
+
+    /// The verb's answer, as the spawn's `streamed_output()` gave it.
+    ///
+    /// # Errors
+    ///
+    /// No directory was named and this process's own cannot be read.
+    pub(crate) fn streamed_output(self) -> std::io::Result<Output> {
+        let dir = match self.dir {
+            Some(dir) => dir,
+            None => std::env::current_dir()?,
+        };
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        // THE HIDDEN SWEEP VERB IS DISPATCHED BEFORE ARGV PARSES in `main`, so
+        // its in-process form is the library entry `main` calls, never the
+        // parser, which does not know it.
+        if args.first() == Some(&batten::mutate::schema::RUN_ARG) {
+            let path = args.get(1).copied().unwrap_or_default();
+            let jobs = args.get(2).and_then(|j| j.parse().ok()).unwrap_or(3);
+            let floor = args
+                .get(3)
+                .and_then(|f| f.parse().ok())
+                .unwrap_or(batten::mutate::schema::REACH_PUBLISH_FLOOR);
+            let mut out = Vec::new();
+            let code = batten_ambient::host::with_env(self.env, || {
+                batten::mutate::schema::swept_in(&dir, (path, jobs, floor), &mut out)
+            });
+            return Ok(Output {
+                status: exit_status(i32::from(code)),
+                stdout: out,
+                stderr: Vec::new(),
+            });
+        }
+        let ran = batten_ambient::host::with_env(self.env, || run_in(&dir, &args));
+        Ok(Output {
+            status: exit_status(ran.code),
+            stdout: ran.out.into_bytes(),
+            stderr: ran.err.into_bytes(),
+        })
+    }
+
+    /// [`Self::streamed_output`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::streamed_output`].
+    pub(crate) fn output(self) -> std::io::Result<Output> {
+        self.streamed_output()
+    }
 }
 
 /// An [`std::process::ExitStatus`] that exited `code`.

@@ -357,7 +357,7 @@ fn message_mode_refuses_a_pending_message_before_the_commit_exists() {
 fn message_mode_refuses_the_identity_git_is_about_to_stamp() {
     let dir = fixture("attribution-message-identity");
     write(&dir, "msg", "fix(x): a change\n");
-    let out = batten()
+    let out = crate::common::in_process()
         .args(["attribution", "check", "--message", "msg"])
         .current_dir(&dir)
         .env("GIT_AUTHOR_NAME", "Vendorbot")
@@ -379,7 +379,7 @@ fn message_mode_refuses_the_identity_git_is_about_to_stamp() {
 fn message_mode_refuses_a_denied_committer_under_a_clean_author() {
     let dir = fixture("attribution-message-committer");
     write(&dir, "msg", "fix(x): a change\n");
-    let out = batten()
+    let out = crate::common::in_process()
         .args(["attribution", "check", "--message", "msg"])
         .current_dir(&dir)
         .env("GIT_COMMITTER_NAME", "Vendorbot")

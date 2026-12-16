@@ -821,7 +821,63 @@ pub fn wrap(
         &config,
         config_text(config_root, &wrapper, &journal, (skip, unwrapped))?,
     )?;
+    if let Ok(mut last) = LAST_WRAP.lock() {
+        *last = Some(JournaledRun {
+            journal,
+            skip: skip.to_vec(),
+            unwrapped: unwrapped.to_vec(),
+            report: report_path(config_root),
+        });
+    }
     Ok(with_config(command, &config.to_string_lossy()))
+}
+
+/// What [`wrap`] configured for the run it wrapped, as data (CLOUD-3135): the
+/// journal each wrapped case keeps its answer in, the cases the run leaves
+/// out, the cases it runs bare and reads off its report, and that report.
+/// A fake suite ([`schema::Suite::run_journaled`]) runs the lap from it,
+/// never from the argv and config text nextest would parse.
+#[derive(Debug, Clone)]
+pub struct JournaledRun {
+    /// The journal every wrapped case keeps its answer in.
+    pub journal: PathBuf,
+    /// The cases held, so left out of the run.
+    pub skip: Vec<(String, String)>,
+    /// The expected cases run without the wrapper, their passes read off
+    /// [`Self::report`].
+    pub unwrapped: Vec<(String, String)>,
+    /// Where the run's `JUnit` report is read from.
+    pub report: Option<PathBuf>,
+}
+
+/// The run this process last wrapped ([`wrap`]).
+static LAST_WRAP: std::sync::Mutex<Option<JournaledRun>> = std::sync::Mutex::new(None);
+
+/// The run this process last wrapped, if any.
+#[must_use]
+pub fn last_wrap() -> Option<JournaledRun> {
+    LAST_WRAP.lock().ok().and_then(|last| last.clone())
+}
+
+/// One case of `run`, kept as its wrapper keeps it ([`case_with`]): the
+/// binary `program` with the case's argv `test`, `passes` standing in for the
+/// case's own process. The answer is the wrapper's exit: 0 a pass, held or run.
+///
+/// # Errors
+///
+/// The journal cannot be read or written.
+pub fn run_case(
+    run: &JournaledRun,
+    program: &str,
+    test: &[&str],
+    passes: &dyn Fn() -> bool,
+) -> Result<u8> {
+    let mut args = vec![
+        run.journal.to_string_lossy().into_owned(),
+        program.to_owned(),
+    ];
+    args.extend(test.iter().map(|arg| (*arg).to_owned()));
+    case_with(&args, &|_, _| Ok((u8::from(!passes()), true)))
 }
 
 /// The wrapper every case execs, PINNED under `state` rather than named where

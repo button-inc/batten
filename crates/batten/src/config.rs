@@ -5725,6 +5725,10 @@ mod tests {
         // `Pipeline::validate` refuses them (exit Usage) before any stage
         // spends, as it does the preset's shipped composition.
         ("stages", "Pipeline::validate"),
+        // #1276: a `[[codemod]]` row names a recipe file, and `codemod run` and
+        // `doctor`'s codemods check parse it (`codemod_recipe::parse`), which
+        // refuses a malformed recipe before any file is rewritten.
+        ("codemods", "codemod_recipe::parse"),
     ];
 
     #[test]

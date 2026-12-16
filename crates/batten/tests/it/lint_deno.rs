@@ -100,7 +100,7 @@ impl Repo {
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )
         .expect("a PATH entry carries no separator");
-        common::batten()
+        crate::common::in_process()
             .args(&argv)
             .current_dir(&self.dir)
             .env("PATH", path)

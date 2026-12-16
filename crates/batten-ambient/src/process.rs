@@ -73,7 +73,18 @@ pub fn compio_declared(program: impl AsRef<std::ffi::OsStr>) -> compio::process:
     reason = "the one door: every other crate forbids naming this type"
 )]
 pub fn command(program: &Program) -> std::process::Command {
-    std::process::Command::new(program.program())
+    let mut command = std::process::Command::new(program.program());
+    // THE STATED SCOPE REACHES THE CHILD (CLOUD-3135): a value set or unset
+    // by `host::with_env` is this process's environment as the engine reads
+    // it, so a child it starts inherits it, as one would from a real
+    // environment. A caller's own `.env` after this still wins.
+    for (name, value) in crate::host::overrides() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command
 }
 
 /// A child builder on compio's runtime for `program`.
@@ -83,5 +94,46 @@ pub fn command(program: &Program) -> std::process::Command {
     reason = "the one door: every other crate forbids naming this type"
 )]
 pub fn compio_command(program: &Program) -> compio::process::Command {
-    compio::process::Command::new(program.program())
+    let mut command = compio::process::Command::new(program.program());
+    // As [`command`]: the stated scope reaches the child.
+    for (name, value) in crate::host::overrides() {
+        match value {
+            Some(value) => command.env(name, value),
+            None => command.env_remove(name),
+        };
+    }
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    /// A STATED SCOPE IS A CHILD'S ENVIRONMENT (CLOUD-3135): a value the scope
+    /// sets reaches the child's builder, one it unsets is removed there, and a
+    /// caller's own `.env` still wins. Read off the builder, so nothing runs.
+    ///
+    /// Fails by: the door building its child from the process environment
+    /// alone, so an in-process caller's scope never reached a child (the reach
+    /// suite of `mutate_schema` ran with none of its variables, 16 Dec).
+    #[test]
+    fn a_stated_scope_reaches_every_child_the_door_builds() {
+        let scope = crate::host::HostEnv::default()
+            .set("BATTEN_DOOR_SET", "scoped")
+            .unset("BATTEN_DOOR_UNSET");
+        let envs = crate::host::with_env(scope, || {
+            let mut child = super::declared("true");
+            child.env("BATTEN_DOOR_CALLER", "own");
+            child
+                .get_envs()
+                .map(|(name, value)| {
+                    (
+                        name.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        });
+        assert_eq!(envs["BATTEN_DOOR_SET"].as_deref(), Some("scoped"));
+        assert_eq!(envs["BATTEN_DOOR_UNSET"], None);
+        assert_eq!(envs["BATTEN_DOOR_CALLER"].as_deref(), Some("own"));
+    }
 }

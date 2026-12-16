@@ -134,7 +134,7 @@ impl Session {
     fn check_with(&self, extra: &[&str]) -> (Option<i32>, String) {
         let settings = self.dir.join("settings.json").display().to_string();
         let logs = self.dir.join("logs").display().to_string();
-        let out = common::batten()
+        let out = crate::common::in_process()
             .current_dir(&self.dir)
             .args(["mcp", "posture", "--settings", &settings, "--logs", &logs])
             .args(extra)

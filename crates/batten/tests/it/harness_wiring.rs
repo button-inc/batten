@@ -846,7 +846,7 @@ fn a_missing_surface_names_its_file_and_fix() {
     common::init_repo(&repo);
     common::write(&repo, "batten.toml", "version = 1\n");
     let home = common::scratch("harness-wiring-file-and-fix-home");
-    let seeded = common::batten()
+    let seeded = crate::common::in_process()
         .current_dir(&repo)
         .args(["wiring", "register", "--all"])
         .env("HOME", &home)
@@ -858,7 +858,7 @@ fn a_missing_surface_names_its_file_and_fix() {
     std::fs::remove_file(repo.join(".cursor/hooks.json")).expect("the cursor surface was written");
 
     let run = |args: &[&str]| {
-        common::batten()
+        crate::common::in_process()
             .current_dir(&repo)
             .args(args)
             .env("HOME", &home)
@@ -905,7 +905,7 @@ fn cursor_row(name: &str, body: &batten_facts::json::Value) -> batten_facts::jso
     common::write(&repo, "batten.toml", "version = 1\n");
     common::write(&repo, ".cursor/hooks.json", &body.to_string());
     let home = common::scratch(&format!("{name}-home"));
-    let output = common::batten()
+    let output = crate::common::in_process()
         .current_dir(&repo)
         .args(["doctor", "hooks", "--json"])
         .env("HOME", &home)

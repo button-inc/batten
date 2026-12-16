@@ -670,7 +670,7 @@ fn a_lap_refuses_to_run_from_the_trunk() {
     let dir = common::scratch("land-lap-from-trunk");
     common::init_repo(&dir);
 
-    let output = common::batten()
+    let output = crate::common::in_process()
         .arg("land")
         .arg("lap")
         .arg("main")

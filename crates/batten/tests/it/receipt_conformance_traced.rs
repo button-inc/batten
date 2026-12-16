@@ -164,9 +164,40 @@ fn g5() {
 pub(crate) struct PromiseSuite {
     /// How many cases the fixture holds.
     pub units: usize,
+    /// The ledger a case appends its name to when it runs, as the fixture
+    /// crate's own case does under the step's `CONFORMANCE_LEDGER`.
+    pub ledger: Option<std::path::PathBuf>,
 }
 
+/// The one test binary the fixture's archive holds: `units`' target `u`, so
+/// its id reads `units::u`, the binary the seed records its cases under.
+const PROMISE_BINARY: &str = "u-fake";
+
+/// The digest the fake archive gives [`PROMISE_BINARY`]: one build, so every
+/// lap keys its cases on the same one.
+const PROMISE_DIGEST: &str = "promise-suite-units-u";
+
 impl PromiseSuite {
+    /// Where the fake archive puts its binary under `root`.
+    fn binary(root: &Path) -> std::path::PathBuf {
+        root.join("target")
+            .join("promise-suite")
+            .join(PROMISE_BINARY)
+    }
+
+    /// Case `n` ran: its name appended to the ledger.
+    fn ran(&self, n: usize) {
+        use std::io::Write as _;
+        if let Some(ledger) = &self.ledger {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(ledger)
+                .expect("open the ledger");
+            writeln!(file, "u{n}").expect("append to the ledger");
+        }
+    }
+
     /// A run that passed, saying nothing.
     fn passed() -> batten::mutate::Ran {
         batten::mutate::Ran {
@@ -242,6 +273,58 @@ impl batten::mutate::schema::Suite for PromiseSuite {
         }
         batten::mutate::schema::write_reach_report(base, &timed)?;
         Ok(Self::passed())
+    }
+
+    fn archive(
+        &self,
+        root: &Path,
+        _: &[String],
+        archive: &Path,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let binary = Self::binary(root);
+        for (at, text) in [(binary.as_path(), "units::u"), (archive, "")] {
+            if let Some(dir) = at.parent() {
+                std::fs::create_dir_all(dir).map_err(|why| why.to_string())?;
+            }
+            std::fs::write(at, text).map_err(|why| why.to_string())?;
+        }
+        Ok([(PROMISE_BINARY.to_owned(), PROMISE_DIGEST.to_owned())].into())
+    }
+
+    fn run_journaled(
+        &self,
+        root: &Path,
+        run: &batten::mutate::resume::JournaledRun,
+    ) -> anyhow::Result<bool> {
+        let program = Self::binary(root).to_string_lossy().into_owned();
+        let mut passed = Vec::new();
+        for n in 0..self.units {
+            let case = (format!("u{n}"), String::from("units::u"));
+            if run.skip.contains(&case) {
+                continue;
+            }
+            if run.unwrapped.contains(&case) {
+                self.ran(n);
+            } else {
+                let code = batten::mutate::resume::run_case(
+                    run,
+                    &program,
+                    &["--exact", &case.0, "--nocapture"],
+                    &|| {
+                        self.ran(n);
+                        true
+                    },
+                )?;
+                if code != 0 {
+                    return Ok(false);
+                }
+            }
+            passed.push((case, 0.001));
+        }
+        if let Some(report) = &run.report {
+            batten::mutate::schema::write_run_report(report, &passed)?;
+        }
+        Ok(true)
     }
 }
 

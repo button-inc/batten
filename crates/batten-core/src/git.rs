@@ -3955,14 +3955,28 @@ pub fn stamped_identity(dir: &Path, var: &str) -> Result<String> {
     // caller trimmed the time back off. The identity is read as an identity now,
     // so there is no timestamp to append and none to remove — the trim that used
     // to live beside the invocation has nothing left to do.
-    let identity = match var {
-        "GIT_AUTHOR_IDENT" => repo.author(),
-        "GIT_COMMITTER_IDENT" => repo.committer(),
+    let (identity, role) = match var {
+        "GIT_AUTHOR_IDENT" => (repo.author(), "AUTHOR"),
+        "GIT_COMMITTER_IDENT" => (repo.committer(), "COMMITTER"),
         _ => return Err(refusal()),
-    }
-    .ok_or_else(refusal)?
-    .map_err(|_| refusal())?;
-    Ok(format!("{} <{}>", identity.name, identity.email))
+    };
+    // THE ENVIRONMENT OUTRANKS CONFIG, as git stamps it, READ THROUGH THE HOST
+    // SEAM (CLOUD-3135): gix reads `GIT_<ROLE>_NAME`/`_EMAIL` off the process
+    // environment, which a stated scope (`host::with_env`) never reaches, so
+    // an in-process caller's identity went unseen.
+    let name = batten_ambient::host::var(&format!("GIT_{role}_NAME"));
+    let email = batten_ambient::host::var(&format!("GIT_{role}_EMAIL"));
+    let configured = identity
+        .and_then(Result::ok)
+        .map(|identity| (identity.name.to_string(), identity.email.to_string()));
+    let (name, email) = match (name, email, configured) {
+        (Some(name), Some(email), _) => (name, email),
+        (name, email, Some((config_name, config_email))) => {
+            (name.unwrap_or(config_name), email.unwrap_or(config_email))
+        }
+        _ => return Err(refusal()),
+    };
+    Ok(format!("{name} <{email}>"))
 }
 
 /// [`git_dir`], or `None` where `dir` is in no repository, building no error

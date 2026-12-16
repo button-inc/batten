@@ -379,7 +379,7 @@ fn the_materialized_fixture_validates_against_the_derived_schema() {
     // judges. Without this the port could introduce a config shape the schema
     // Batten publishes to consumers rejects.
     let dir = materialize("schema");
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema"])
         .streamed_output()
         .expect("run batten generate schema");

@@ -72,7 +72,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{Fixture, batten, git_in, scratch};
+use common::{Fixture, git_in, scratch};
 
 /// One task's table from the committed manifest, parsed.
 ///
@@ -949,7 +949,7 @@ fn record(dir: &Path, check: &str) {
 }
 
 fn status(dir: &Path, args: &[&str]) -> (i32, String) {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["receipt", "status"])
         .args(args)
         .current_dir(dir)

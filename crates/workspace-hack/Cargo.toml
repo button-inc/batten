@@ -12,6 +12,14 @@ description = "workspace-hack package, managed by hakari"
 # You can choose to publish this crate: see https://docs.rs/cargo-hakari/latest/cargo_hakari/publishing.
 publish = false
 
+# THE WORKSPACE-HACK CARRIES NO CODE (CLOUD-2907 A1): it names one feature set
+# for every member. It inherits the workspace's lints, as every crate but the
+# ambient owner does (`ambient_authority_is_waived_nowhere_but_its_one_owner`),
+# and with them `unsafe_code = "forbid"`. Outside the hakari section, so
+# `cargo hakari generate` keeps it.
+[lints]
+workspace = true
+
 # The parts of the file between the BEGIN HAKARI SECTION and END HAKARI SECTION comments
 # are managed by hakari.
 
@@ -180,9 +188,3 @@ rustix = { version = "1", default-features = false, features = ["pipe", "stdio",
 signal-hook = { version = "0.4", default-features = false, features = ["iterator"] }
 
 ### END HAKARI SECTION
-
-# THE WORKSPACE-HACK CARRIES NO CODE (CLOUD-2907 A1): it exists to name one
-# feature set for every member. It forbids `unsafe` like every manifest but
-# fuzz/ (`every_manifest_forbids_unsafe_but_fuzz`).
-[lints.rust]
-unsafe_code = "forbid"

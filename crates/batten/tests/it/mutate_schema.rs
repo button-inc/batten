@@ -190,7 +190,7 @@ fn a_sweep_judges_every_verdict_and_a_second_reuses_the_first() {
 /// code, stdout and stderr. OFF CI (CLOUD-2850): under `CI` no stored verdict
 /// answers, and these cases are about the ones that do.
 fn sweep_over(repo: &std::path::Path, file: &str) -> (Option<i32>, String, String) {
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["__mutate-schema", file, "2"])
         .current_dir(repo)
         .env_remove("CI")
@@ -381,7 +381,7 @@ fn a_sweep_under_a_supervising_task_moves_its_signal() {
         "{}",
         common::stderr(&registered)
     );
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["__mutate-schema", &file, "2"])
         .env("BATTEN_TASK_PID", "515151")
         .current_dir(&repo)
@@ -842,7 +842,7 @@ fn independent_crates_are_refused_in_one_round() {
     crate::common::commit_all(&repo, "seed");
     let file = common::scratch("mutate-schema-one-round-listing").join("listing.json");
     std::fs::write(&file, batten_facts::json::Value::Array(listed).to_string()).unwrap();
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["__mutate-schema", &file.to_string_lossy(), "2"])
         .current_dir(&repo)
         .env_remove("CI")
@@ -947,7 +947,7 @@ if std::path::Path::new(\"pin\").exists() {\n            assert_eq!(got, 2);\n  
 
 /// `batten mutate cargo` over `repo`'s change since `base`, off CI.
 fn cargo_sweep(repo: &std::path::Path, base: &str) -> (Option<i32>, String) {
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["mutate", "cargo"])
         .current_dir(repo)
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
@@ -967,7 +967,7 @@ fn cargo_sweep(repo: &std::path::Path, base: &str) -> (Option<i32>, String) {
 
 /// [`cargo_sweep`] as shard `shard` (`k/n`) of the judging.
 fn cargo_sweep_on(repo: &std::path::Path, base: &str, shard: &str) -> (Option<i32>, String) {
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["mutate", "cargo"])
         .current_dir(repo)
         .env("MUTANT_RUNNERS", "cargo-mutants=**/*.rs")
@@ -1364,7 +1364,7 @@ fn one_case_at_a_time(name: &str) -> (std::path::PathBuf, String) {
 /// The fixture sweep over `file` in `repo`, run to its end: what it said,
 /// once its exit and verdicts are checked.
 fn relaunched(repo: &std::path::Path, file: &str) -> String {
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["__mutate-schema", file, "2"])
         .current_dir(repo)
         .env_remove("CI")
@@ -1603,7 +1603,7 @@ fn reach_record_prints_a_line_per_phase() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = seeded("mutate-schema-phases");
     let file = listing("mutate-schema-phases-listing");
-    let output = common::batten()
+    let output = crate::common::in_process()
         .args(["__mutate-schema", &file, "2"])
         .current_dir(&repo)
         .env_remove("CI")
@@ -1636,7 +1636,7 @@ fn an_in_flight_seal_is_made_and_handed_off_during_the_suite() {
         let file = listing(&format!("{name}-listing"));
         let mut args = vec!["__mutate-schema", file.as_str(), "2"];
         args.extend(floor);
-        let output = common::batten()
+        let output = crate::common::in_process()
             .args(&args)
             .current_dir(&repo)
             .env_remove("CI")
@@ -1696,7 +1696,7 @@ fn a_carried_pass_takes_its_selection_digest_from_the_store() {
     let repo = seeded("mutate-schema-retest");
     let file = listing("mutate-schema-retest-listing");
     let sweep = || {
-        let output = common::batten()
+        let output = crate::common::in_process()
             .args(["__mutate-schema", &file, "2"])
             .current_dir(&repo)
             .env_remove("CI")

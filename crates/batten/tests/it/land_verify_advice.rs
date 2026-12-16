@@ -84,7 +84,7 @@ fn repo(name: &str, declare_classifier: bool) -> std::path::PathBuf {
 /// Run `batten land verify` in `dir` with the gate configured.
 fn verify(dir: &std::path::Path, gate: &str) -> (i32, String) {
     common::declare_land_gate(dir, gate);
-    let output = common::batten()
+    let output = crate::common::in_process()
         .arg("land")
         .arg("verify")
         .current_dir(dir)

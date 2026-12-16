@@ -111,7 +111,7 @@ fn repo(name: &str) -> (PathBuf, PathBuf) {
 /// `batten <args>` in `dir`, with git's global scope pointed at `global` and the
 /// system scope off, so the engine reads exactly the scopes the case wrote.
 fn batten_in(dir: &Path, global: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", global)

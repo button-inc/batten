@@ -17,8 +17,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::common::smart_http::{commit, written};
+pub(crate) use crate::common::state_host::Host;
 use crate::common::state_host::answer;
-pub(crate) use crate::common::state_host::{Host, https_host};
 use crate::common::{Fixture, StateHome as _, batten, git_in, scratch, stdout};
 use batten::land::receipts;
 use batten::lease;
@@ -482,8 +482,10 @@ pub(crate) fn verb(
     state_repo: &str,
     verb: &str,
 ) -> std::process::Output {
-    let mut command = batten();
-    command
+    // IN THIS PROCESS (CLOUD-3135): the store answers in memory on this
+    // process's threads (`state_host::memory_host`), which a spawned engine
+    // never reaches.
+    crate::common::in_process()
         .args(["receipt", verb])
         .current_dir(repo)
         .env(batten::session::STATE_REPO_ENV, state_repo)
@@ -493,8 +495,7 @@ pub(crate) fn verb(
         .env("GIT_AUTHOR_NAME", "Fixture Producer")
         .env("GIT_AUTHOR_EMAIL", "producer@example.com")
         .env("GIT_COMMITTER_NAME", "Fixture Producer")
-        .env("GIT_COMMITTER_EMAIL", "producer@example.com");
-    command
+        .env("GIT_COMMITTER_EMAIL", "producer@example.com")
         .state_dir(state)
         .streamed_output()
         .expect("run batten receipt")
@@ -509,7 +510,7 @@ pub(crate) fn verb(
 fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
     let case = "receipt-publish-binary";
     let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         case,
         vec![
             (ORIGIN_PATH, origin.clone()),
@@ -583,7 +584,7 @@ fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
 fn the_compiled_publish_refuses_a_state_repo_that_is_origin() {
     let case = "receipt-publish-binary-is-origin";
     let origin = state_repo(&format!("{case}-origin"));
-    let host = https_host(case, vec![(ORIGIN_PATH, origin.clone())]);
+    let host = crate::common::state_host::memory_host(case, vec![(ORIGIN_PATH, origin.clone())]);
     let one = wired_clone(case, &host);
     let state = scratch(&format!("{case}-state")).join("state");
     record(&one, &state, "verify");
@@ -623,7 +624,7 @@ fn the_compiled_publish_refuses_a_state_repo_that_is_origin() {
 fn a_deleted_claim_stays_deleted() {
     let case = "receipt-publish-binary-claims";
     let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         case,
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
@@ -769,8 +770,8 @@ fn in_container_naming(
         std::iter::once(repo.join("bin")).chain(std::env::split_paths(&inherited)),
     )
     .unwrap();
-    let mut command = batten();
-    command
+    // IN THIS PROCESS, as [`verb`]: the store answers in memory.
+    crate::common::in_process()
         .args(args)
         .current_dir(repo)
         .env("PATH", path)
@@ -784,8 +785,10 @@ fn in_container_naming(
         .env("GIT_AUTHOR_NAME", "Fixture Producer")
         .env("GIT_AUTHOR_EMAIL", "producer@example.com")
         .env("GIT_COMMITTER_NAME", "Fixture Producer")
-        .env("GIT_COMMITTER_EMAIL", "producer@example.com");
-    command.state_dir(state).streamed_output().unwrap()
+        .env("GIT_COMMITTER_EMAIL", "producer@example.com")
+        .state_dir(state)
+        .streamed_output()
+        .unwrap()
 }
 
 /// Fails by: step receipts (`batten-records/step-receipts`) left out of the
@@ -797,7 +800,7 @@ fn in_container_naming(
 fn a_second_container_hits_the_step_the_first_ran() {
     let case = "receipt-carry-step";
     let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         case,
         vec![
             (ORIGIN_PATH, origin.clone()),
@@ -1050,7 +1053,7 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
 fn no_publish_of_any_ref_reaches_origin() {
     let case = "receipt-carry-never-origin";
     let origin = state_repo(&format!("{case}-origin"));
-    let host = https_host(case, vec![(ORIGIN_PATH, origin.clone())]);
+    let host = crate::common::state_host::memory_host(case, vec![(ORIGIN_PATH, origin.clone())]);
     let one = wired_clone(case, &host);
     crate::common::write(&one, "batten.toml", &format!("{CONFIG}{STEP_ROW}"));
     crate::common::write(&one, "input.txt", "one\n");
@@ -1183,7 +1186,7 @@ fn a_published_pack_carries_each_object_once() {
 fn the_advisory_pull_never_stops_a_session_that_cannot_reach_the_state_repo() {
     let case = "receipt-pull-advisory-unreachable";
     let origin = state_repo(&format!("{case}-origin"));
-    let host = https_host(case, vec![(ORIGIN_PATH, origin)]);
+    let host = crate::common::state_host::memory_host(case, vec![(ORIGIN_PATH, origin)]);
     let one = wired_clone(case, &host);
     let state = scratch(&format!("{case}-state")).join("state");
 
@@ -1416,7 +1419,7 @@ fn a_branch_cut_after_a_landing_reads_the_landed_rows() {
 fn a_start_pushes_what_a_killed_process_left_unexported() {
     let case = "store-start-pushes";
     let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         case,
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );

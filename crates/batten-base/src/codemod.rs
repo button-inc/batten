@@ -129,17 +129,18 @@ pub fn rename_method_calls(
 /// Only a call expression's own callee path is matched, compared as written
 /// with whitespace removed. A path in a `use`, a comment, a string literal, a
 /// longer path (`fs::read_to_string_lossy`) or a method call of the same name
-/// is left alone.
+/// is left alone. With `within` non-empty, only calls inside a function of
+/// one of those names are redirected.
 ///
 /// # Errors
 ///
 /// [`CouldNotLook`] when the parser reports any error over `source` under
 /// `edition`. The source is then not rewritten at all.
-pub fn redirect_calls(
+pub fn redirect_calls_within(
     source: &str,
     edition: Edition,
-    from: &[&str],
-    to: &str,
+    (from, to): (&[&str], &str),
+    within: &[&str],
 ) -> Result<String, CouldNotLook> {
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
@@ -218,6 +219,28 @@ pub fn redirect_calls(
             }
         }
     }
+    // ONLY INSIDE THE FUNCTIONS NAMED, where any are: a rewrite that holds for
+    // some cases of a file and not others (a case whose subject is a killed
+    // process keeps its real host) names the ones it moves.
+    if !within.is_empty() {
+        let spans: Vec<std::ops::Range<usize>> = root
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .filter(|function| {
+                ast::HasName::name(function)
+                    .is_some_and(|name| within.contains(&name.text().to_string().as_str()))
+            })
+            .map(|function| {
+                let range = function.syntax().text_range();
+                usize::from(range.start())..usize::from(range.end())
+            })
+            .collect();
+        ranges.retain(|range| {
+            spans
+                .iter()
+                .any(|span| span.start <= range.start && range.end <= span.end)
+        });
+    }
     if ranges.is_empty() {
         return Ok(source.to_owned());
     }
@@ -229,6 +252,20 @@ pub fn redirect_calls(
         edited.replace_range(range, to);
     }
     Ok(edited)
+}
+
+/// [`redirect_calls`] everywhere in `source`.
+///
+/// # Errors
+///
+/// The source does not parse.
+pub fn redirect_calls(
+    source: &str,
+    edition: Edition,
+    from: &[&str],
+    to: &str,
+) -> Result<String, CouldNotLook> {
+    redirect_calls_within(source, edition, (from, to), &[])
 }
 
 /// How many attributes in `source` escape `lint`: each `#[expect(..)]` or
@@ -1199,6 +1236,101 @@ pub fn collapse_chain(
         edited.replace_range(range, &text);
     }
     Ok(edited)
+}
+
+/// Respell the zero-argument `root()` call of every method chain that ends at
+/// one of `terminals` and calls only `methods` between them, each any number
+/// of times with any arguments, as `to` (CLOUD-3135): the chain's methods and
+/// their arguments are kept byte for byte, only its root changes. A chain that
+/// calls any other method (`.stdin(..)`, `.spawn()`) is left whole.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn redirect_chain_root(
+    source: &str,
+    edition: Edition,
+    (root, methods, terminals): (&str, &[&str], &[&str]),
+    to: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut roots: Vec<std::ops::Range<usize>> = Vec::new();
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter(|call| {
+            call.name_ref()
+                .is_some_and(|name| terminals.contains(&name.text().to_string().as_str()))
+        })
+    {
+        let mut receiver = call.receiver();
+        let mut allowed = true;
+        while let Some(ast::Expr::MethodCallExpr(inner)) = receiver.clone() {
+            if !inner
+                .name_ref()
+                .is_some_and(|name| methods.contains(&name.text().to_string().as_str()))
+            {
+                allowed = false;
+                break;
+            }
+            receiver = inner.receiver();
+        }
+        let Some(ast::Expr::CallExpr(base)) = receiver.filter(|_| allowed) else {
+            continue;
+        };
+        // A CHAIN MARKED AS ITS CASE'S PROCESS BOUNDARY STAYS A SPAWN: the
+        // `// PROCESS-BOUNDARY: <reason>` comment in the statement holding it,
+        // or just above it, says the process is the subject.
+        if marked_boundary(call.syntax()) {
+            continue;
+        }
+        let rooted = base
+            .arg_list()
+            .is_some_and(|list| list.args().next().is_none())
+            && base.expr().is_some_and(|callee| {
+                let text = callee.syntax().to_string();
+                text == root || text.ends_with(&format!("::{root}"))
+            });
+        if rooted {
+            let range = base.syntax().text_range();
+            roots.push(usize::from(range.start())..usize::from(range.end()));
+        }
+    }
+    roots.sort_by_key(|range| std::cmp::Reverse(range.start));
+    roots.dedup();
+    let mut edited = source.to_owned();
+    for range in roots {
+        edited.replace_range(range, to);
+    }
+    Ok(edited)
+}
+
+/// Whether the statement holding `node` carries a `PROCESS-BOUNDARY` comment,
+/// inside it or in the comments directly above it.
+fn marked_boundary(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    const MARK: &str = "PROCESS-BOUNDARY";
+    let Some(statement) = node
+        .ancestors()
+        .find(|ancestor| ast::Stmt::can_cast(ancestor.kind()))
+    else {
+        return false;
+    };
+    if statement.text().to_string().contains(MARK) {
+        return true;
+    }
+    std::iter::successors(statement.prev_sibling_or_token(), |item| {
+        item.prev_sibling_or_token()
+    })
+    .take_while(|item| item.kind().is_trivia())
+    .any(|item| item.to_string().contains(MARK))
 }
 
 /// Replace each target's name token on the tree itself.

@@ -52,7 +52,7 @@ use crate::common;
 
 use std::path::PathBuf;
 
-use common::{batten, stderr};
+use common::stderr;
 
 /// A repository whose committed authority is `config`.
 ///
@@ -71,7 +71,7 @@ fn scratch(name: &str, config: &str) -> PathBuf {
 }
 
 fn check(dir: &std::path::Path) -> std::process::Output {
-    batten()
+    crate::common::in_process()
         .arg("check")
         .current_dir(dir)
         .env_remove("BATTEN_STRICTNESS")
@@ -131,7 +131,15 @@ fn a_floor_above_this_build_is_reported_on_load() {
         "floor-above",
         "version = 1\nmin_batten_version = \"999.0.0\"\n",
     );
-    let output = check(&dir);
+    // PROCESS-BOUNDARY: the floor is read by `enter` before any verb parses,
+    // and an in-process run starts past it (`Entry::in_process`).
+    let output = common::batten()
+        .arg("check")
+        .current_dir(&dir)
+        .env_remove("BATTEN_STRICTNESS")
+        .env_remove("BATTEN_CONFIG_FROM")
+        .streamed_output()
+        .expect("run batten check");
     let said = stderr(&output);
     assert!(
         said.contains("requires batten 999.0.0 or newer"),
@@ -253,7 +261,7 @@ fn an_unknown_key_in_a_dotted_row_costs_the_row_not_the_file() {
 fn the_dropped_handler_is_named_and_its_neighbour_survives() {
     let dir = scratch("dotted-row-named", HANDLERS);
 
-    let out = batten()
+    let out = crate::common::in_process()
         .args(["config", "show"])
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")
@@ -317,7 +325,7 @@ this_key_does_not_exist_in_any_version = true
 "#,
     );
 
-    let out = batten()
+    let out = crate::common::in_process()
         .args(["config", "show"])
         .current_dir(&dir)
         .env_remove("BATTEN_STRICTNESS")

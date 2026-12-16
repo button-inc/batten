@@ -798,7 +798,12 @@ fn lap_wired(
     lap_wired_env(dir, case, wiring, args, &[])
 }
 
-/// [`lap_wired`] with `envs` set on the command as well.
+/// [`lap_wired`] with `envs` set as well.
+///
+/// IN THIS PROCESS (CLOUD-3135, the testing trophy): a lap a case does not
+/// kill is the library's, so its store answers in memory on this thread
+/// ([`crate::common::state_host::memory_host`]). A case whose subject is a
+/// killed process spawns through [`lap_wired_command`] itself.
 fn lap_wired_env(
     dir: &Path,
     case: &str,
@@ -806,9 +811,7 @@ fn lap_wired_env(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Output {
-    lap_wired_command(dir, case, wiring, args, envs)
-        .streamed_output()
-        .expect("run batten")
+    wired_in_process(dir, case, wiring, args, envs)
 }
 
 /// `args` in this process under `dir`'s wiring (CLOUD-2904, the testing
@@ -1363,12 +1366,11 @@ fn case_a6b(case: &Case) -> Outcome {
 // clone at a commit carrying both writers' inputs answers every unit
 // from the store (none lost), with no command but the plain ones.
 fn case_p8b(_case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second};
     let slot = [(batten::land::receipts::SLOT_ENV, "5")];
     let origin = state_repo("scenario-p8b-origin");
     let state_git = state_repo("scenario-p8b");
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         "scenario-p8b",
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
     );
@@ -2618,11 +2620,11 @@ fn case_t2(case: &Case) -> Outcome {
 // judges every unit against the local store, exits not green, and
 // says how many receipts it could not push.
 fn case_t4(case: &Case) -> Outcome {
-    use crate::common::state_host::{Fault, https_host};
+    use crate::common::state_host::Fault;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let origin = state_repo("scenario-t4-origin");
     let state_git = state_repo("scenario-t4");
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         "scenario-t4",
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
     );
@@ -2662,11 +2664,11 @@ fn case_t4(case: &Case) -> Outcome {
 // drainer's later pass carries what the failed one left, so the lap
 // exits with `unpushed=0` and green.
 fn case_t5(case: &Case) -> Outcome {
-    use crate::common::state_host::{Fault, https_host};
+    use crate::common::state_host::Fault;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let origin = state_repo("scenario-t5-origin");
     let state_git = state_repo("scenario-t5");
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         "scenario-t5",
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
     );
@@ -4133,10 +4135,9 @@ fn packages_into(dir: &Path, ledger: &Path) {
 /// `a`'s source changes. The measured lap runs `a`'s test and `b`'s, which
 /// reaches `a` through its dependency, and not `c`'s.
 fn case_g5(case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, "");
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         &name,
         vec![
             (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
@@ -4223,7 +4224,10 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
     let first = lap_wired_env(&one, name, (&host, &states.0), &verify, &no_seed);
     assert!(first.status.success(), "{}", stderr(&first));
     let seeded = batten::mutate::schema::with_suite(
-        crate::receipt_conformance_traced::PromiseSuite { units },
+        crate::receipt_conformance_traced::PromiseSuite {
+            units,
+            ledger: None,
+        },
         || crate::receipt_conformance_traced::seed_reach(&one, name, (&host, &states.0)),
     );
     assert!(
@@ -4315,11 +4319,13 @@ fn seeded_base(
     (host, state): (&crate::common::state_host::Host, &std::path::Path),
 ) {
     // SETUP, SO IN PROCESS (the testing trophy): the base is not the subject.
-    let green = wired_in_process(
+    // THE SAME FAKE SUITE AS THE SEED AND THE MEASURED LAP: a real base lap
+    // keyed its passes on real binary digests no faked lap reads (n4, 16 Dec).
+    let green = promise_step(
         one,
+        &one.with_file_name(format!("ledger-{id}")),
         id,
         (host, state),
-        &["land", "verify"],
         &[(batten::mutate::resume::SEED_ENV, "1")],
     );
     assert!(green.status.success(), "{}", stderr(&green));
@@ -4344,6 +4350,7 @@ fn reach_seeded(
     let seeded = batten::mutate::schema::with_suite(
         crate::receipt_conformance_traced::PromiseSuite {
             units: PROMISE_UNITS,
+            ledger: None,
         },
         || crate::receipt_conformance_traced::seed_reach(one, id, (host, state)),
     );
@@ -6321,14 +6328,13 @@ fn scenario_a2_over(
     extend: impl FnOnce(&Path, &Path),
     before_measure: impl FnOnce(&Path, &Path),
 ) -> Outcome {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{
         ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second, wired_second_as,
     };
     let tag = |suffix: &str| own(case, &format!("{label}{suffix}"));
     let origin = state_repo(&tag("-origin"));
     let state_git = state_repo(&tag(""));
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         &tag(""),
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
@@ -8482,12 +8488,11 @@ fn stopped_push(
     label: &str,
     fault: Option<crate::common::state_host::Fault>,
 ) -> Vec<String> {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, &format!("-{label}"));
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         &name,
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
@@ -8544,14 +8549,13 @@ fn off_target_over(
     (label, how): (&str, &[&str]),
     before_measure: impl FnOnce(&Path, &Path),
 ) -> Outcome {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{
         ORIGIN_PATH, STATE_PATH, state_repo, wired_clone, wired_second, wired_second_as,
     };
     let tag = |suffix: &str| own(case, &format!("{label}{suffix}"));
     let origin = state_repo(&tag("-origin"));
     let state_git = state_repo(&tag(""));
-    let host = https_host(
+    let host = crate::common::state_host::memory_host(
         &tag(""),
         vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())],
     );
@@ -8593,12 +8597,14 @@ fn off_target_over(
 
 /// X7: a torn local store with the store reachable.
 fn torn_store_refetched(case: &Case) -> Outcome {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, "");
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let host = crate::common::state_host::memory_host(
+        &name,
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+    );
     let one = wired_clone(&name, &host);
     let ledger = one.with_file_name("ledger-x7");
     units_into(&one, &ledger);
@@ -9222,12 +9228,15 @@ fn killed_mid_put(case: &Case) -> bool {
 
 /// X7b: a torn local store with the store unreachable.
 fn torn_store_unreachable(case: &Case) -> Outcome {
-    use crate::common::state_host::{Fault, https_host};
+    use crate::common::state_host::Fault;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, "");
     let origin = state_repo(&format!("{name}-origin"));
     let state_git = state_repo(&name);
-    let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+    let host = crate::common::state_host::memory_host(
+        &name,
+        vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+    );
     let one = wired_clone(&name, &host);
     let ledger = one.with_file_name("ledger-x7b");
     units_into(&one, &ledger);
@@ -9366,13 +9375,15 @@ fn operations_fail(case: &Case) -> Outcome {
 /// `fault`, then the same command again. Whether the second is red, and
 /// whether it left anything unpushed.
 fn remote_kind(case: &Case, label: &str, fault: crate::common::state_host::Fault) -> (bool, bool) {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     {
         let name = own(case, &format!("-{label}"));
         let origin = state_repo(&format!("{name}-origin"));
         let state_git = state_repo(&name);
-        let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+        let host = crate::common::state_host::memory_host(
+            &name,
+            vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+        );
         let one = wired_clone(&name, &host);
         let ledger = one.with_file_name(format!("ledger-{label}"));
         units_into(&one, &ledger);
@@ -9396,14 +9407,16 @@ fn remote_kind(case: &Case, label: &str, fault: crate::common::state_host::Fault
 /// lap is red, whether it left anything unpushed, and the kind if its fault
 /// never bit.
 fn local_kind(case: &Case, label: &'static str) -> (bool, bool, Option<&'static str>) {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let bin = common::batten_exe();
     {
         let name = own(case, &format!("-{label}"));
         let origin = state_repo(&format!("{name}-origin"));
         let state_git = state_repo(&name);
-        let host = https_host(&name, vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)]);
+        let host = crate::common::state_host::memory_host(
+            &name,
+            vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git)],
+        );
         let one = wired_clone(&name, &host);
         let ledger = one.with_file_name(format!("ledger-{label}"));
         units_into(&one, &ledger);
@@ -10778,11 +10791,12 @@ fn promise_fixture(
     PathBuf,
     PathBuf,
 ) {
-    use crate::common::state_host::https_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, "");
     let state_git = state_repo(&name);
-    let host = https_host(
+    // THE STORE IN MEMORY (CLOUD-3135): what it holds is every promise case's
+    // subject, the TLS transport reaching it none's.
+    let host = crate::common::state_host::memory_host(
         &name,
         vec![
             (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
@@ -10806,11 +10820,55 @@ fn promise_lap(
     owed: usize,
     envs: &[(&str, &str)],
 ) -> Outcome {
+    promise_lap_by(Lap::Verify, (dir, ledger, host, state), id, owed, envs)
+}
+
+/// How a promise case's lap runs its journaled step.
+#[derive(Clone, Copy)]
+enum Lap {
+    /// `land verify`, the real suite: the step a child process, as a lap
+    /// runs every node (N1, measured against bare nextest).
+    Verify,
+    /// The journaled step alone, in this process, over [`PromiseSuite`]:
+    /// the fake its seed ran on, so both key the same binary (N2–N4).
+    Faked,
+}
+
+/// The fixture's journaled step run in this process over the fake suite its
+/// seed ran on (CLOUD-3135): what the step keeps and holds is the subject,
+/// the suite tool and the lap around the step are not.
+fn promise_step(
+    dir: &Path,
+    ledger: &Path,
+    id: &str,
+    wiring: (&crate::common::state_host::Host, &Path),
+    envs: &[(&str, &str)],
+) -> Output {
+    batten::mutate::schema::with_suite(
+        crate::receipt_conformance_traced::PromiseSuite {
+            units: PROMISE_UNITS,
+            ledger: Some(ledger.to_path_buf()),
+        },
+        || wired_in_process(dir, id, wiring, &["step", "run", "fixture-unit"], envs),
+    )
+}
+
+/// [`promise_lap`], its step run as `lap` says.
+fn promise_lap_by(
+    lap: Lap,
+    (dir, ledger, host, state): (&Path, &Path, &crate::common::state_host::Host, &Path),
+    id: &str,
+    owed: usize,
+    envs: &[(&str, &str)],
+) -> Outcome {
     forget_report(state);
     let from = ran(ledger, 0).len();
     let mut vars = vec![(batten::mutate::resume::SEED_ENV, "1")];
     vars.extend_from_slice(envs);
-    let out = wired_in_process(dir, id, (host, state), &["land", "verify"], &vars);
+    let out = match lap {
+        Lap::Verify => wired_in_process(dir, id, (host, state), &["land", "verify"], &vars),
+        Lap::Faked => promise_step(dir, ledger, id, (host, state), &vars),
+    };
     let started = started_under(state);
     let mut outcome = measured(&[]);
     for (name, value) in [
@@ -10893,7 +10951,13 @@ fn case_n2(case: &Case) -> Outcome {
     let passed = ran(&ledger, from).len();
     let pending = tally_under(&state, "pending");
     let owed = PROMISE_UNITS - passed;
-    let mut outcome = promise_lap((&dir, &ledger, &host, &state), &case.id, owed, &[]);
+    let mut outcome = promise_lap_by(
+        Lap::Faked,
+        (&dir, &ledger, &host, &state),
+        &case.id,
+        owed,
+        &[],
+    );
     outcome
         .counters
         .insert(String::from("killed_passed"), passed.to_string());
@@ -10920,8 +10984,9 @@ fn case_n2(_: &Case) -> Outcome {
 fn case_n3(case: &Case) -> Outcome {
     let (dir, ledger, host, state, _) = promise_fixture(case);
     seeded_base(&dir, &case.id, (&host, &state));
-    let first = promise_lap((&dir, &ledger, &host, &state), &case.id, 0, &[]);
-    let mut outcome = promise_lap((&dir, &ledger, &host, &state), &case.id, 0, &[]);
+    let wiring = (dir.as_path(), ledger.as_path(), &host, state.as_path());
+    let first = promise_lap_by(Lap::Faked, wiring, &case.id, 0, &[]);
+    let mut outcome = promise_lap_by(Lap::Faked, wiring, &case.id, 0, &[]);
     outcome.counters.insert(
         String::from("first_started"),
         first.counters.get("started").cloned().unwrap_or_default(),
@@ -10936,7 +11001,7 @@ fn case_n4(case: &Case) -> Outcome {
     let (dir, ledger, host, state, _) = promise_fixture(case);
     seeded_base(&dir, &case.id, (&host, &state));
     commit_file(&dir, "units/u/0.txt", "changed\n");
-    let mut outcome = promise_lap((&dir, &ledger, &host, &state), &case.id, 1, &[]);
+    let mut outcome = promise_lap_by(Lap::Faked, (&dir, &ledger, &host, &state), &case.id, 1, &[]);
     let units = ran(
         &ledger,
         ran(&ledger, 0).len() - outcome.counters["ran"].parse::<usize>().unwrap_or(0),

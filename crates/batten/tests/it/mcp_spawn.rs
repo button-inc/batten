@@ -312,7 +312,7 @@ fn a_host_that_cannot_replace_a_process_refuses_the_launch() {
     if cfg!(unix) {
         return;
     }
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["mcp", "spawn", "fixture", "--", "cmd", "/c", "exit", "0"])
         .streamed_output()
         .expect("run batten mcp spawn");

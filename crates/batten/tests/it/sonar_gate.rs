@@ -226,7 +226,7 @@ fn split(line: &str) -> Vec<String> {
 
 /// One step, run as the task runs it, against the fixture forge.
 fn step(dir: &Path, forge: &Path, argv: &[String]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(argv)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)

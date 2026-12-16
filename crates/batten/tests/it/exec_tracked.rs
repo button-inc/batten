@@ -24,7 +24,9 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn exec(dir: &Path, args: &[&str]) -> Output {
-    common::batten()
+    // PROCESS-BOUNDARY: the subject is the argv the child receives, and the
+    // child's own output reaches the process's stdout, never a writer.
+    crate::common::batten()
         .arg("exec")
         .args(args)
         .current_dir(dir)
