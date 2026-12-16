@@ -6,7 +6,7 @@
 /// `items`' order; `None` for an item whose `each` panicked.
 ///
 /// THE WORKSPACE'S ONE CPU FAN-OUT (CLOUD-3135): waiting on a child, a pipe or
-/// a clock is a task on `batten_fsio::stream::runtime`, never a thread; only
+/// a clock is a task on the call's runtime (`crate::reactor`), never a thread; only
 /// work that computes is spread here, and no other crate may spawn a thread.
 pub fn fan_out<T: Sync, R: Send>(
     items: &[T],

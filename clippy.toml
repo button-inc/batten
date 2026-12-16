@@ -192,15 +192,13 @@ disallowed-methods = [
   { path = "std::sync::Condvar::wait_timeout_while", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): wait for the condition with `wait_while`" },
   { path = "std::sync::Condvar::wait_timeout_ms", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): wait for the signal with `wait`" },
   # NO THREAD OUTSIDE ITS OWNER (CLOUD-2692, CLOUD-3135): a wait on a child, a
-  # pipe, a file or a clock is a task of the call's runtime
-  # (`batten_fsio::stream::runtime`, bounded by `pr_watch::clock::within`).
-  # Threads exist only in two owners, each site carrying an `#[expect]`:
-  # `batten_fsio::stream` (`fan_out`/`fan_out_arriving` for compute, `off_clock`
-  # for work no caller waits on) and `exec` (`lifeline`, `Coalesced`, the signal
-  # listeners). Any other `#[expect]` names the conversion it owes, and the list
-  # only shrinks.
-  { path = "std::thread::spawn", reason = "a wait is a task of the call's runtime (CLOUD-2692); compute is `batten_fsio::stream::fan_out`, unwaited work `stream::off_clock`, a process-lifetime watch `exec::lifeline` (CLOUD-3135)" },
-  { path = "std::thread::scope", reason = "concurrency over IO is tasks on one runtime; compute is `batten_fsio::stream::fan_out` (CLOUD-3135)" },
+  # pipe, a file or a clock is a task of the call's runtime, bounded by
+  # `batten_ambient::clock::within`. Threads exist in ONE owner,
+  # `batten_ambient`, and nowhere else carries a waiver: `thread::fan_out` and
+  # `fan_out_arriving` for compute, `thread::both` for a structured join of
+  # two, `reactor::spawn` for a task no caller waits on.
+  { path = "std::thread::spawn", reason = "a wait is a task of the call's runtime (CLOUD-2692): `batten_ambient::reactor::spawn`; compute is `batten_ambient::thread::fan_out`, a join of two `thread::both` (CLOUD-3135)" },
+  { path = "std::thread::scope", reason = "compute is `batten_ambient::thread::fan_out`, a join of two `batten_ambient::thread::both`; concurrency over IO is tasks on one runtime (CLOUD-3135)" },
   { path = "std::thread::Builder::spawn", reason = "a named thread is still a thread: see `std::thread::spawn` (CLOUD-3135)" },
   { path = "std::thread::Builder::spawn_scoped", reason = "a named thread is still a thread: see `std::thread::scope` (CLOUD-3135)" },
   { path = "std::thread::park_timeout", reason = "a timed wait is an inventory row (CLOUD-1177, CLOUD-2789): `park` until the thread that owns the event unparks you" },
