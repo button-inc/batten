@@ -3632,6 +3632,11 @@ fn piped_through_status(
     let finished =
         crate::capture::drained(&runtime, child, Some(stdin.as_bytes().to_vec())).ok()?;
     let mut output = String::from_utf8_lossy(&finished.stdout).into_owned();
+    // A PASSED STDERR THAT WAS PIPED (a collection was open): what the child
+    // said goes where an inheriting child's would have, through `Console`.
+    if diagnostics == Diagnostics::Pass && !finished.stderr.is_empty() {
+        let _ = std::io::Write::write_all(&mut stderr(), &finished.stderr);
+    }
     if diagnostics == Diagnostics::Keep {
         // STDOUT FIRST, because that is where a verdict is written and a caller
         // parsing one must not skip a diagnostic to find it.
@@ -3815,6 +3820,10 @@ impl Diagnostics {
         match self {
             Self::Drop => Stdio::null(),
             Self::Keep => Stdio::piped(),
+            // PIPED WHILE AN IN-PROCESS CALLER COLLECTS (#1276): an inheriting
+            // child writes past the collection, so its bytes are taken and
+            // written through `Console` once it exits ([`piped_argv`]).
+            Self::Pass if offered(None, true) => Stdio::piped(),
             Self::Pass => Stdio::from(stderr()),
         }
     }

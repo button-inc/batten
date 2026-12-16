@@ -1,5 +1,5 @@
 requires = "^1.3"
-summary = "every print macro writes through `exec::stdout()` / `exec::stderr()`, the one owner, and every waiver of `print_stdout` / `print_stderr` goes, since both lints are `forbid` and a waiver is itself the error (#1276, CLOUD-2904)"
+summary = "every print macro writes through `exec::stdout()` / `exec::stderr()`, the one owner, and every waiver of `print_stdout` / `print_stderr` goes: both lints are `deny`, and `output write loose` holds their waivers at zero (#1276, CLOUD-2904)"
 edition = "2024"
 roots = ["crates/batten/examples/", "crates/batten/tests/"]
 bases = [{ under = "crates/batten/", base = "batten" }]
