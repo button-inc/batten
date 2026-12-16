@@ -6143,7 +6143,9 @@ no_fix_reason = "class 3 (a port onto a rule kind): migrate the predicate onto a
 [[rule]]
 id = "waiver add refused"
 kind = "ratchet"
-glob = "crates/*/src/**/*.rs"
+# Every crate but `batten-ambient`, the one owner of ambient authority
+# (CLOUD-3135): elsewhere the lint is `forbid`, so no waiver compiles at all.
+glob = "crates/{batten,batten-base,batten-core,batten-facts,batten-fsio,batten-stream,batten-codemods}/src/**/*.rs"
 pattern = "clippy::disallowed_methods"
 direction = "non_increasing"
 base = "origin/main"

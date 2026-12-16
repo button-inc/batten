@@ -899,52 +899,8 @@ const STOP_CHECK_SLICE: f64 = 1.0 / 128.0;
 pub fn pause_until(seconds: f64, stop: &std::sync::atomic::AtomicBool) {
     let runtime = crate::fsio::stream::runtime().ok();
     sliced(seconds, stop, &|slice| {
-        clock::hold(std::time::Duration::from_secs_f64(slice), runtime.as_ref());
+        batten_ambient::clock::hold(std::time::Duration::from_secs_f64(slice), runtime.as_ref());
     });
-}
-
-/// THE CRATE'S ONE CLOCK, in its two faces, under ONE inventory row
-/// (CLOUD-1177, CLOUD-2782).
-///
-/// The async face, [`clock::pause_for`], is what the disk watcher's loop awaits
-/// on its own compio runtime; the blocking face, [`clock::hold`], serves
-/// [`pause_until`] on a runtime it builds, and falls back to the thread only
-/// where no runtime can be built, as `batten-fsio`'s reads do. Two faces of one
-/// clock rather than two clocks: `waiver add refused` holds the crate's count of
-/// exemptions where it was, and the reason below names both bounds it serves.
-pub mod clock {
-    // HOW MANY WAITS THIS PROCESS HAS SERVED, for a case to assert the pause
-    // went through the clock without reading the clock itself (CLOUD-2789).
-    // The process's, never a thread's (CLOUD-3135): nextest runs one case to a
-    // process, so the count is the case's.
-    #[cfg(test)]
-    pub(crate) static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-    /// Wait `duration` on the current compio runtime.
-    pub async fn pause_for(duration: std::time::Duration) {
-        compio::time::sleep(duration).await;
-    }
-
-    /// `event`'s output, or `None` when `bound` passes first: the one bounded
-    /// wait on an event, so every timed wait in the crate is this clock's
-    /// (CLOUD-1177, CLOUD-2692). The event is polled first, so one already
-    /// ended is never reported as timed out.
-    pub async fn within<F: std::future::Future>(
-        bound: std::time::Duration,
-        event: F,
-    ) -> Option<F::Output> {
-        compio::time::timeout(bound, event).await.ok()
-    }
-
-    /// Wait `duration` on `runtime`, or on the thread where none could be built.
-    pub fn hold(duration: std::time::Duration, runtime: Option<&compio::runtime::Runtime>) {
-        #[cfg(test)]
-        HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        match runtime {
-            Some(runtime) => runtime.block_on(pause_for(duration)),
-            None => std::thread::sleep(duration),
-        }
-    }
 }
 
 /// [`pause_until`]'s slicing over `sleep`, which is handed each slice: every
@@ -1022,9 +978,9 @@ mod tests {
         assert_eq!(slices(5.0, 2), vec![STOP_CHECK_SLICE; 2]);
     }
 
-    /// The holds this thread has served through [`clock::hold`].
+    /// The holds this process has served through `batten_ambient::clock::hold`.
     fn held() -> u32 {
-        clock::HELD.load(std::sync::atomic::Ordering::Relaxed)
+        batten_ambient::clock::held()
     }
 
     /// The real pause serves its wait through the crate's one clock, and a

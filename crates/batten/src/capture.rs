@@ -2707,7 +2707,7 @@ pub fn drive(
         // THE BOUNDED WAIT KEEPS ITS OWN ANSWER: a wait that ended inside the
         // bound is never polled again.
         let bounded = match timing.bound {
-            Some(bound) => crate::pr_watch::clock::within(bound, &mut waiting).await,
+            Some(bound) => batten_ambient::clock::within(bound, &mut waiting).await,
             None => Some(waiting.as_mut().await),
         };
         let (ended, timed_out) = if let Some(ended) = bounded {
@@ -2717,7 +2717,7 @@ pub fn drive(
             // suite's runner ending its cases), then the kill.
             let termed = if let Some(grace) = timing.term_grace {
                 signal_group(id, Ending::Term);
-                crate::pr_watch::clock::within(grace, &mut waiting).await
+                batten_ambient::clock::within(grace, &mut waiting).await
             } else {
                 None
             };
@@ -2735,7 +2735,7 @@ pub fn drive(
             signal_group(id, Ending::Kill);
         }
         for task in reading.into_iter().flatten() {
-            if let Some(Ok(Err(why))) = crate::pr_watch::clock::within(timing.drain, task).await {
+            if let Some(Ok(Err(why))) = batten_ambient::clock::within(timing.drain, task).await {
                 return Err(why);
             }
         }

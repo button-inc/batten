@@ -359,7 +359,7 @@ fn watch_on<'scope>(
 fn blocking_floor(stop: &batten_ambient::lock_wait::Stop, mut tick: impl FnMut()) {
     while !stop.is_raised() {
         tick();
-        crate::pr_watch::clock::hold(PERIOD, None);
+        batten_ambient::clock::hold(PERIOD, None);
     }
 }
 
@@ -404,7 +404,7 @@ fn run(
             // and this thread's first turn. A sample after the stop collects
             // nothing: [`Sampler::sample`] reads the halt before a pass.
             loop {
-                crate::pr_watch::clock::pause_for(PERIOD).await;
+                batten_ambient::clock::pause_for(PERIOD).await;
                 sampler.sample();
                 if stop.is_raised() {
                     break;

@@ -1120,10 +1120,10 @@ pub fn singleton_acquire_at(
     // the interval separating the two sightings a reclaim requires, and the one
     // between two asks for a lock somebody else holds. Neither is a poll standing
     // in for an exit condition (CLOUD-1177): the bound is `attempts`, a count the
-    // caller declares. The thread's own sleep is handed over by name rather than
-    // wrapped, since a wrapper's one-call body has a mutant no case can tell from
-    // the real pause.
-    let pause = std::thread::sleep;
+    // caller declares. The pause is the one clock's (CLOUD-3135), on a compio
+    // runtime where one can be built.
+    let runtime = batten_fsio::stream::runtime().ok();
+    let pause = |duration| batten_ambient::clock::hold(duration, runtime.as_ref());
     acquire_pausing(lock, pid, recheck, attempts, pause)
 }
 

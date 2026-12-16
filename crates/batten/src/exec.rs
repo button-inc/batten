@@ -829,7 +829,7 @@ impl Drain {
         let ended = if self.task.is_finished() {
             Some(self.task.await)
         } else {
-            crate::pr_watch::clock::within(deadline, self.task).await
+            batten_ambient::clock::within(deadline, self.task).await
         };
         let timed_out = match ended {
             Some(Ok(result)) => {

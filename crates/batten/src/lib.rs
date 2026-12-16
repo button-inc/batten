@@ -8207,7 +8207,7 @@ fn task_wake() -> Result<ExitCode> {
     // THE DELAY IS THE VERB (operator ruling, 8 Dec): `WAKE_AFTER` bounds it,
     // and its end is the notice that starts the next turn. Served by the
     // crate's one clock on the call's compio runtime (CLOUD-3135).
-    runtime.block_on(crate::pr_watch::clock::pause_for(WAKE_AFTER));
+    runtime.block_on(batten_ambient::clock::pause_for(WAKE_AFTER));
     // THE REMINDER IS THE PLAN'S, NOT THE CALLER'S (operator, 8 Dec: "remind
     // you of the next step in your plan"): the first `[open]` step of the plan
     // `BATTEN_PLAN` names, printed where the woken turn reads it.

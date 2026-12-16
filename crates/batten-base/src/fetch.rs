@@ -59,22 +59,26 @@ const TOTAL_TIMEOUT: Duration = Duration::from_mins(1);
 /// How long to wait for the connection alone.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// THE FETCH'S BOUNDS, ONE INVENTORY ROW (CLOUD-1177, CLOUD-2789): every
-/// timed wait this module makes, in the three faces it needs, under the one
-/// exemption `waiver add refused` counts — the shape `pr_watch::clock` set.
+/// THE FETCH'S BOUNDS (CLOUD-1177, CLOUD-2789): every timed wait this module
+/// makes goes through `batten_ambient::clock`, the one clock (CLOUD-3135).
 /// None has an event to wait on instead: a host that never answers a connect,
-/// a server that accepts and then says nothing, and a pool's background work
-/// after the verdict is already decided.
+/// and a server that accepts and then says nothing.
 mod bound {
     use std::time::Duration;
 
+    /// The bound passed before the work ended.
+    #[derive(Debug)]
+    pub(super) struct TimedOut;
+
     /// Await `work`, or its expiry at `within`: the connect and the whole
-    /// exchange alike, on the call's compio runtime (CLOUD-3135).
+    /// exchange alike, on the call's compio runtime.
     pub(super) async fn total<F: std::future::Future>(
         within: Duration,
         work: F,
-    ) -> Result<F::Output, compio::time::Elapsed> {
-        compio::time::timeout(within, work).await
+    ) -> Result<F::Output, TimedOut> {
+        batten_ambient::clock::within(within, work)
+            .await
+            .ok_or(TimedOut)
     }
 }
 
@@ -1190,35 +1194,42 @@ mod tests {
     /// Run [`tunnel`] against a loopback proxy that reads the CONNECT and
     /// answers `reply`, then hangs up.
     fn through_proxy(reply: Vec<u8>) -> std::result::Result<(), String> {
-        use std::io::{Read as _, Write as _};
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|err| panic!("bind: {err}"));
-        let at = listener
-            .local_addr()
-            .unwrap_or_else(|err| panic!("address: {err}"));
-        let proxy = std::thread::spawn(move || {
-            let (mut conn, _) = listener
-                .accept()
-                .unwrap_or_else(|err| panic!("accept: {err}"));
-            let (mut asked, mut byte) = (Vec::new(), [0_u8; 1]);
-            while !asked.ends_with(b"\r\n\r\n") && conn.read(&mut byte).unwrap_or(0) == 1 {
-                asked.push(byte[0]);
-            }
-            let _ = conn.write_all(&reply);
-            asked
-        });
+        use compio::io::{AsyncRead as _, AsyncWriteExt as _};
+        // THE PROXY IS A TASK ON THE CASE'S OWN RUNTIME (CLOUD-3135), never a
+        // thread: one runtime drives both ends of the loopback exchange.
         let runtime = batten_fsio::stream::runtime().unwrap_or_else(|err| panic!("runtime: {err}"));
-        let outcome = runtime.block_on(async {
+        let (asked, outcome) = runtime.block_on(async {
+            let listener = compio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .unwrap_or_else(|err| panic!("bind: {err}"));
+            let at = listener
+                .local_addr()
+                .unwrap_or_else(|err| panic!("address: {err}"));
+            let proxy = compio::runtime::spawn(async move {
+                let (mut conn, _) = listener
+                    .accept()
+                    .await
+                    .unwrap_or_else(|err| panic!("accept: {err}"));
+                let mut asked = Vec::new();
+                while !asked.ends_with(b"\r\n\r\n") {
+                    let compio::BufResult(read, byte) = conn.read(Vec::with_capacity(1)).await;
+                    if read.unwrap_or(0) != 1 {
+                        break;
+                    }
+                    asked.extend_from_slice(&byte);
+                }
+                let _ = conn.write_all(reply).await;
+                asked
+            });
             let mut stream = compio::net::TcpStream::connect(at)
                 .await
                 .unwrap_or_else(|err| panic!("connect: {err}"));
-            tunnel(&mut stream, "example.com:443")
+            let outcome = tunnel(&mut stream, "example.com:443")
                 .await
-                .map_err(|err| err.to_string())
+                .map_err(|err| err.to_string());
+            let asked = proxy.await.unwrap_or_else(|_| panic!("the proxy panicked"));
+            (asked, outcome)
         });
-        let asked = proxy
-            .join()
-            .unwrap_or_else(|_| panic!("the proxy panicked"));
         assert!(asked.starts_with(b"CONNECT example.com:443 HTTP/1.1\r\n"));
         outcome
     }

@@ -2998,7 +2998,7 @@ fn orphaned(verb: &str, parent: rustix::process::Pid) -> ! {
                 .into_iter()
                 .filter_map(|exit| compio::runtime::fd::PollFd::new(exit).ok())
                 .collect();
-            let _ = crate::pr_watch::clock::within(ORPHAN_GRACE, async {
+            let _ = batten_ambient::clock::within(ORPHAN_GRACE, async {
                 for exit in &exits {
                     let _ = exit.read_ready().await;
                 }

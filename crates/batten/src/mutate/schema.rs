@@ -8505,7 +8505,7 @@ async fn seal_while_running(
 ) {
     let mut last_seal = 0;
     loop {
-        crate::pr_watch::clock::pause_for(WATCH_PAUSE).await;
+        batten_ambient::clock::pause_for(WATCH_PAUSE).await;
         let finished = done_count(base);
         if !sealing_at(finished, &mut last_seal, in_flight.floor) {
             continue;

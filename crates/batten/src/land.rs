@@ -3786,9 +3786,8 @@ async fn pause_on(bell: &Bell, seconds: f64) {
     if !(seconds.is_finite() && seconds > 0.0) {
         return;
     }
-    let _ =
-        crate::pr_watch::clock::within(std::time::Duration::from_secs_f64(seconds), bell.rung())
-            .await;
+    let _ = batten_ambient::clock::within(std::time::Duration::from_secs_f64(seconds), bell.rung())
+        .await;
 }
 
 /// A future an arm's seam answers with, borrowing what the race lends it.
@@ -3982,7 +3981,7 @@ fn read_until_stopped(
                 return None;
             }
             let slice = std::time::Duration::from_secs_f64(READ_STOP_SECS);
-            if let Some(done) = crate::pr_watch::clock::within(slice, reading.as_mut()).await {
+            if let Some(done) = batten_ambient::clock::within(slice, reading.as_mut()).await {
                 return done.ok().flatten();
             }
         }

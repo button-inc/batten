@@ -708,7 +708,7 @@ pub(crate) fn await_trace(path: &Path) -> Option<String> {
         // ONE WAKE IS THE WATCH READING READY WITHIN WHAT IS LEFT OF THE GRACE
         // (CLOUD-2789), never a thread forwarding closes onto a channel.
         let left = until.saturating_duration_since(std::time::Instant::now());
-        let woke = runtime.block_on(crate::pr_watch::clock::within(left, ready.read_ready()));
+        let woke = runtime.block_on(batten_ambient::clock::within(left, ready.read_ready()));
         let mut events = [0_u8; 1024];
         while rustix::io::read(ready, &mut events).is_ok_and(|read| read > 0) {}
         woke_by_a_close(woke.as_ref())

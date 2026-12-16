@@ -15,6 +15,7 @@
 //! - [`lock_wait`]: the one blocking file lock, always raced against a stop.
 //! - [`stop`]: kill points, armed in process or across a process boundary.
 
+pub mod clock;
 pub mod host;
 pub mod lock_wait;
 pub mod process;
