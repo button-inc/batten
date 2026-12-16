@@ -2240,32 +2240,25 @@ fn ten_branches() -> Outcome {
     assert!(first.status.success(), "{}", stderr(&first));
     let containers: Vec<(PathBuf, PathBuf)> = (0..10).map(|_| pool.container()).collect();
     let from = ran(&pool.ledger, 0).len();
-    let each: Vec<bool> = std::thread::scope(|scope| {
-        let handles: Vec<_> = containers
-            .iter()
-            .enumerate()
-            .map(|(n, (dir, state))| {
-                let (host, tag) = (&pool.host, &tag);
-                scope.spawn(move || {
-                    let pulled = lap_wired(dir, tag, (host, state), &["receipt", "pull"]);
-                    assert!(pulled.status.success(), "{}", stderr(&pulled));
-                    common::git_in(dir, &["checkout", "-q", "-b", &format!("e4-{n}")]);
-                    commit_file(dir, UNITS[0].file, &format!("branch {n}\n"));
-                    // THE LEDGER IS SHARED and the engine prints no
-                    // per-lap count, so each lap answers whether it
-                    // exited green: each branch's distinct `f-a` must
-                    // run, so ten green laps summing to ten is one each.
-                    lap_wired(dir, tag, (host, state), &["land", "verify"])
-                        .status
-                        .success()
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("a branch's lap"))
-            .collect()
-    });
+    let numbered: Vec<(usize, &(PathBuf, PathBuf))> = containers.iter().enumerate().collect();
+    let (host, tag) = (&pool.host, &tag);
+    let each: Vec<bool> = every(
+        &numbered,
+        &|&(n, (dir, state))| {
+            let pulled = lap_wired(dir, tag, (host, state), &["receipt", "pull"]);
+            assert!(pulled.status.success(), "{}", stderr(&pulled));
+            common::git_in(dir, &["checkout", "-q", "-b", &format!("e4-{n}")]);
+            commit_file(dir, UNITS[0].file, &format!("branch {n}\n"));
+            // THE LEDGER IS SHARED and the engine prints no per-lap count, so
+            // each lap answers whether it exited green: each branch's
+            // distinct `f-a` must run, so ten green laps summing to ten is
+            // one each.
+            lap_wired(dir, tag, (host, state), &["land", "verify"])
+                .status
+                .success()
+        },
+        "a branch's lap",
+    );
     let total = ran(&pool.ledger, from).len();
     // `ran` IS EACH LAP'S, as "each `ran=1`" states it: every green lap ran
     // its own branch's `f-a` at least once, so ten green laps that sum to ten
@@ -2752,12 +2745,10 @@ fn case_f4(case: &Case) -> Outcome {
 // 300-test crate is built, laped, traced or run to ask it.
 fn case_f3(case: &Case) -> Outcome {
     use crate::receipt_publish::change_published_over;
-    let (big, small) = std::thread::scope(|scope| {
-        let small =
-            scope.spawn(|| change_published_over(&own(case, "-small"), JOURNALED_UNITS / 10));
-        let big = change_published_over(&own(case, "-big"), JOURNALED_UNITS);
-        (big, small.join().expect("the small store"))
-    });
+    let (small, big) = batten_ambient::thread::both(
+        || change_published_over(&own(case, "-small"), JOURNALED_UNITS / 10),
+        || change_published_over(&own(case, "-big"), JOURNALED_UNITS),
+    );
     let added = JOURNALED_UNITS - JOURNALED_UNITS / 10;
     let mut outcome = measured(&[
         ("bytes_read", &big.bytes_read.to_string()),
@@ -4357,11 +4348,10 @@ fn case_f6(case: &Case) -> Outcome {
     // lap over a store with one unit left open is a pull and a publish, asked
     // of the library at 300 units and at 2.
     use crate::receipt_publish::fresh_lap_over;
-    let (big, small) = std::thread::scope(|scope| {
-        let small = scope.spawn(|| fresh_lap_over(&own(case, "-small"), 2));
-        let big = fresh_lap_over(&own(case, "-big"), JOURNALED_UNITS);
-        (big, small.join().expect("the small store"))
-    });
+    let (small, big) = batten_ambient::thread::both(
+        || fresh_lap_over(&own(case, "-small"), 2),
+        || fresh_lap_over(&own(case, "-big"), JOURNALED_UNITS),
+    );
     let mut outcome = measured(&[
         ("keys", &big.keys.to_string()),
         ("bytes_read", &big.bytes_read.to_string()),
@@ -7493,16 +7483,11 @@ fn every_engine_stop_point_killed_recovers_in_the_same_container() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let cells: Vec<(&str, Option<Vec<String>>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = batten_facts::stop::POINTS
-            .iter()
-            .map(|&(point, _)| scope.spawn(move || (point, x1_cell(point))))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("a cell's thread"))
-            .collect()
-    });
+    let cells: Vec<(&str, Option<Vec<String>>)> = every(
+        batten_facts::stop::POINTS,
+        &|&(point, _)| (point, x1_cell(point)),
+        "a cell's thread",
+    );
     let reached: Vec<&str> = cells
         .iter()
         .filter_map(|(point, rerun)| rerun.as_ref().map(|_| *point))
@@ -7625,27 +7610,33 @@ fn x1_cell(point: &str) -> Option<Vec<String>> {
     );
     // A POINT NEVER REACHED must not hang the reader: once the lap exits, a
     // writer opens and closes the fifo, and the empty read says so.
-    let closer = {
-        let report = report.clone();
-        std::thread::spawn(move || {
+    // The closer ends in every path: the lap exits on its own when it never
+    // holds, and is killed by the reading side when it does.
+    let (status, held) = batten_ambient::thread::both(
+        || {
             let status = child.wait().expect("reap the lap");
             drop(std::fs::OpenOptions::new().write(true).open(&report));
             status
-        })
-    };
-    let pid = std::fs::read_to_string(&report).expect("read the report fifo");
-    if pid.trim().is_empty() {
-        let status = closer.join().expect("the closer");
+        },
+        || {
+            let pid = std::fs::read_to_string(&report).expect("read the report fifo");
+            if pid.trim().is_empty() {
+                return None;
+            }
+            let before = ran(&ledger, 0);
+            let held = watch(&pid);
+            kill_marked(&case);
+            // THE CLOSER'S WRITE-OPEN NEEDS A READER: the pid is already
+            // read, so a second read is its partner, ending when the closer
+            // closes.
+            let _ = std::fs::read_to_string(&report);
+            Some((before, held))
+        },
+    );
+    let Some((before, held)) = held else {
         assert!(status.success(), "{point}: an unheld lap is green");
         return None;
-    }
-    let before = ran(&ledger, 0);
-    let held = watch(&pid);
-    kill_marked(&case);
-    // THE CLOSER'S WRITE-OPEN NEEDS A READER: the pid is already read, so a
-    // second read is its partner, ending when the closer closes.
-    let _ = std::fs::read_to_string(&report);
-    let _ = closer.join().expect("the closer");
+    };
     await_gone(&held);
     let again = lap(&dir, &case);
     assert_eq!(
@@ -7738,29 +7729,25 @@ fn case_x1(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let cells: Vec<(String, bool)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = batten_facts::stop::POINTS
-            .iter()
-            .flat_map(|&(point, _)| [(point, false), (point, true)])
-            .map(|(point, wired)| {
-                scope.spawn(move || {
-                    let reached = if wired {
-                        x1_wired_cell(point)
-                    } else {
-                        x1_cell(point)
-                    };
-                    (
-                        format!("{point}{}", if wired { "w" } else { "" }),
-                        reached.is_some(),
-                    )
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("an X1 cell held its invariants"))
-            .collect()
-    });
+    let pairs: Vec<(&str, bool)> = batten_facts::stop::POINTS
+        .iter()
+        .flat_map(|&(point, _)| [(point, false), (point, true)])
+        .collect();
+    let cells: Vec<(String, bool)> = every(
+        &pairs,
+        &|&(point, wired)| {
+            let reached = if wired {
+                x1_wired_cell(point)
+            } else {
+                x1_cell(point)
+            };
+            (
+                format!("{point}{}", if wired { "w" } else { "" }),
+                reached.is_some(),
+            )
+        },
+        "an X1 cell held its invariants",
+    );
     let reached: Vec<&str> = cells
         .iter()
         .filter(|(_, reached)| *reached)
@@ -7936,16 +7923,11 @@ fn case_x2(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let cells: Vec<(&str, bool)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = batten_facts::stop::POINTS
-            .iter()
-            .map(|&(point, _)| scope.spawn(move || (point, x2_cell(point).is_some())))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("an X2 cell held its invariants"))
-            .collect()
-    });
+    let cells: Vec<(&str, bool)> = every(
+        batten_facts::stop::POINTS,
+        &|&(point, _)| (point, x2_cell(point).is_some()),
+        "an X2 cell held its invariants",
+    );
     let reached: Vec<&str> = cells
         .iter()
         .filter(|(_, reached)| *reached)
@@ -8022,16 +8004,11 @@ fn case_x3(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
     }
-    let cells: Vec<(&str, Option<usize>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = batten_facts::stop::POINTS
-            .iter()
-            .map(|&(point, _)| scope.spawn(move || (point, x3_cell(point))))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("an X3 cell held its invariants"))
-            .collect()
-    });
+    let cells: Vec<(&str, Option<usize>)> = every(
+        batten_facts::stop::POINTS,
+        &|&(point, _)| (point, x3_cell(point)),
+        "an X3 cell held its invariants",
+    );
     let reached = cells.iter().filter(|(_, depth)| depth.is_some()).count();
     let mut outcome = measured(&[("reached", &reached.to_string())]);
     let k3 = cells
@@ -8211,23 +8188,21 @@ fn record_after_a_stop(case: &Case) -> Outcome {
     // local point is armed in this process ([`batten_facts::stop::arm`]), so two
     // at once would each stop the other's step; reached in process, each is
     // cheap. K4 and K5 hold their own laps and arm nothing.
-    let (local, published) = std::thread::scope(|scope| {
-        let published: Vec<_> = ["K4", "K5"]
-            .into_iter()
-            .map(|point| scope.spawn(move || record_published_after_a_stopped_push(case, point)))
-            .collect();
-        let local: Vec<_> = ["K2", "K3", "K6"]
-            .into_iter()
-            .map(|point| (point, stopped_at(case, point)))
-            .collect();
-        (
-            local,
-            published
+    let (published, local) = batten_ambient::thread::both(
+        || {
+            every(
+                &["K4", "K5"],
+                &|&point| record_published_after_a_stopped_push(case, point),
+                "a stop point",
+            )
+        },
+        || {
+            ["K2", "K3", "K6"]
                 .into_iter()
-                .map(|run| run.join().expect("a stop point"))
-                .collect::<Vec<_>>(),
-        )
-    });
+                .map(|point| (point, stopped_at(case, point)))
+                .collect::<Vec<_>>()
+        },
+    );
     for (point, (next, after, left_open)) in local {
         // ONE RECORD PER STEP AT HEAD, NONE COUNTED TWICE (the case author's
         // 6 Dec ruling, measured): before K6 nothing was written, so the next
@@ -8682,9 +8657,10 @@ fn torn_store_refetched(case: &Case) -> Outcome {
 fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String> {
     let lap =
         rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid");
-    let waiter = {
-        let report = report.to_path_buf();
-        std::thread::spawn(move || {
+    // The waiter ends in every path: the lap exits on its own before any
+    // stop, and the reading side kills it once a stop reports.
+    let (out, reported) = batten_ambient::thread::both(
+        || {
             use std::os::unix::fs::OpenOptionsExt as _;
             let out = crate::common::finished(child);
             // NON-BLOCKING: with no reader left (the stop was reached and
@@ -8692,18 +8668,22 @@ fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String>
             let _ = std::fs::OpenOptions::new()
                 .write(true)
                 .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-                .open(&report);
+                .open(report);
             out
-        })
-    };
-    let pid = std::fs::read_to_string(report).expect("the stop reports");
-    if pid.trim().is_empty() {
-        let out = waiter.join().expect("the lap's waiter");
+        },
+        || {
+            let pid = std::fs::read_to_string(report).expect("the stop reports");
+            if pid.trim().is_empty() {
+                return None;
+            }
+            let pidfd = watch(&pid);
+            let _ = rustix::process::kill_process(lap, rustix::process::Signal::KILL);
+            Some((pid, pidfd))
+        },
+    );
+    let Some((pid, pidfd)) = reported else {
         return Err(out.map_or_else(|e| e.to_string(), |out| stderr(&out)));
-    }
-    let pidfd = watch(&pid);
-    let _ = rustix::process::kill_process(lap, rustix::process::Signal::KILL);
-    let _ = waiter.join();
+    };
     let _ = rustix::process::kill_process(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
         rustix::process::Signal::KILL,
@@ -8882,20 +8862,19 @@ fn two_swaps_keep_the_union(
         common::git_in(dir, &["checkout", "-q", "-b", branch]);
         commit_file(dir, UNITS[0].file, &format!("{branch}\n"));
     }
-    let green = std::thread::scope(|scope| {
-        let laps: Vec<_> = clones
-            .iter()
-            .enumerate()
-            .map(|(n, (dir, _))| {
-                scope.spawn(move || {
-                    let state = common::scratch(&own(case, &format!("-race-{n}"))).join("state");
-                    let out = lap_wired(dir, "X8", (host, &state), &["land", "verify"]);
-                    out.status.success() && stdout_or_err_unpushed_zero(&out)
-                })
-            })
-            .collect();
-        laps.into_iter().all(|lap| lap.join().unwrap_or(false))
-    });
+    let numbered: Vec<(usize, &Path)> = clones
+        .iter()
+        .enumerate()
+        .map(|(n, (dir, _))| (n, dir.as_path()))
+        .collect();
+    // A lap that panicked counts as not green, as a failed join did.
+    let green = batten_ambient::thread::fan_out(&numbered, numbered.len().max(1), &|&(n, dir)| {
+        let state = common::scratch(&own(case, &format!("-race-{n}"))).join("state");
+        let out = lap_wired(dir, "X8", (host, &state), &["land", "verify"]);
+        out.status.success() && stdout_or_err_unpushed_zero(&out)
+    })
+    .into_iter()
+    .all(|lap| lap.unwrap_or(false));
     let three = wired_second(&own(case, "-three"), one, host);
     let state = common::scratch(&own(case, "-three-state")).join("state");
     let pulled = lap_wired(&three, "X8", (host, &state), &["receipt", "pull"]);
@@ -9192,15 +9171,16 @@ fn two_laps_at_once(case: &Case) -> Outcome {
         if kind == "k20b" {
             commit_file(&dir, UNITS[1].file, "a new commit, the old lap alive\n");
         }
-        let second = std::thread::scope(|scope| {
-            let second = scope.spawn(|| lap(&dir, &mark));
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(&go)
-                .and_then(|mut fifo| fifo.write_all(b"g"))
-                .expect("release the first lap");
-            second.join().expect("the second lap")
-        });
+        let (second, ()) = batten_ambient::thread::both(
+            || lap(&dir, &mark),
+            || {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&go)
+                    .and_then(|mut fifo| fifo.write_all(b"g"))
+                    .expect("release the first lap");
+            },
+        );
         let first = crate::common::finished(first).expect("the first lap");
         let codes = [first.status.code(), second.status.code()];
         let proceeded = codes.iter().filter(|code| **code == Some(0)).count();
@@ -9365,34 +9345,41 @@ fn operations_fail(case: &Case) -> Outcome {
     let mut manual = 0;
     let mut broken = false;
     let mut unbitten = Vec::new();
-    std::thread::scope(|scope| {
-        // THE REMOTE KINDS AT ONCE (CLOUD-2904): each builds its own host,
-        // clone and state under a name of its own, and its laps are processes
-        // with their own environment, so no kind reads another's.
-        let remotes: Vec<_> = [
-            ("fail", Fault::Fail),
-            ("rate", Fault::RateLimited),
-            ("expired", Fault::Expired),
-            ("reset", Fault::Reset),
-        ]
-        .into_iter()
-        .map(|(label, fault)| scope.spawn(move || remote_kind(case, label, fault)))
-        .collect();
-        // THE LOCAL KINDS ONE AT A TIME, beside the remote ones: each bites
-        // the lap's own process (its handles, its mount, its store's stop
-        // seam), and run beside each other one of them did not bite.
-        for label in ["handles", "full", "io"] {
-            let (red, unpushed, unbit) = local_kind(case, label);
-            manual += usize::from(red);
-            broken |= unpushed;
-            unbitten.extend(unbit);
-        }
-        for handle in remotes {
-            let (red, unpushed) = handle.join().expect("a remote kind");
-            manual += usize::from(red);
-            broken |= unpushed;
-        }
-    });
+    // THE REMOTE KINDS AT ONCE (CLOUD-2904): each builds its own host, clone
+    // and state under a name of its own, and its laps are processes with
+    // their own environment, so no kind reads another's. THE LOCAL KINDS ONE
+    // AT A TIME, beside the remote ones: each bites the lap's own process
+    // (its handles, its mount, its store's stop seam), and run beside each
+    // other one of them did not bite.
+    let (remotes, locals) = batten_ambient::thread::both(
+        || {
+            every(
+                &[
+                    ("fail", Fault::Fail),
+                    ("rate", Fault::RateLimited),
+                    ("expired", Fault::Expired),
+                    ("reset", Fault::Reset),
+                ],
+                &|&(label, fault)| remote_kind(case, label, fault),
+                "a remote kind",
+            )
+        },
+        || {
+            ["handles", "full", "io"]
+                .into_iter()
+                .map(|label| local_kind(case, label))
+                .collect::<Vec<_>>()
+        },
+    );
+    for (red, unpushed, unbit) in locals {
+        manual += usize::from(red);
+        broken |= unpushed;
+        unbitten.extend(unbit);
+    }
+    for (red, unpushed) in remotes {
+        manual += usize::from(red);
+        broken |= unpushed;
+    }
     let mut outcome = measured(&[("manual", &manual.to_string())]);
     if broken {
         outcome.broken.insert(String::from("behaviour"));
@@ -10952,4 +10939,14 @@ fn case_n3(_: &Case) -> Outcome {
 #[cfg(not(target_os = "linux"))]
 fn case_n4(_: &Case) -> Outcome {
     unreachable!("case_n4 needs a seeded base, built on linux")
+}
+
+/// `each` over every item at once, one thread per item, answers in `items`'
+/// order: the cells run side by side as the case reads them. A cell that
+/// panicked fails the case with `what`.
+fn every<T: Sync, R: Send>(items: &[T], each: &(dyn Fn(&T) -> R + Sync), what: &str) -> Vec<R> {
+    batten_ambient::thread::fan_out(items, items.len().max(1), each)
+        .into_iter()
+        .map(|answer| answer.unwrap_or_else(|| panic!("{what}")))
+        .collect()
 }
