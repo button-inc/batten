@@ -1049,6 +1049,41 @@ fn poll_writable(stream: &impl std::os::fd::AsFd) -> bool {
     }
 }
 
+/// Where a tee'd child's bytes go while an in-process caller collects them
+/// ([`collect_child_output`]): `None` is this process's own streams.
+static COLLECTED: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+
+/// Run `body` with every tee'd child's output collected rather than written to
+/// this process's streams, and hand the bytes back beside its answer (#1276).
+///
+/// A SPAWNED GRAPH'S CHILDREN WROTE TO ITS STDERR, which its caller captured
+/// and stored; run in process, the same children wrote to the CALLER's
+/// stream, so an in-process lap stored only the graph's verdict lines and
+/// never the gate's own words. The previous collection is restored after.
+pub(crate) fn collect_child_output<T>(body: impl FnOnce() -> T) -> (T, Vec<u8>) {
+    let before = COLLECTED
+        .lock()
+        .ok()
+        .and_then(|mut held| held.replace(Vec::new()));
+    let answer = body();
+    let collected = COLLECTED
+        .lock()
+        .ok()
+        .and_then(|mut held| std::mem::replace(&mut *held, before))
+        .unwrap_or_default();
+    (answer, collected)
+}
+
+/// `buf` into the collection [`collect_child_output`] holds, when one is open.
+fn collected(buf: &[u8]) -> bool {
+    COLLECTED.lock().is_ok_and(|mut held| {
+        held.as_mut().is_some_and(|bytes| {
+            bytes.extend_from_slice(buf);
+            true
+        })
+    })
+}
+
 /// A function every chunk a tee'd child writes is shown to, set once per
 /// process ([`on_child_write`]).
 static WRITE_HOOK: std::sync::OnceLock<fn(&[u8])> = std::sync::OnceLock::new();
@@ -1081,6 +1116,9 @@ impl Write for ChildSink {
             return Ok(buf.len());
         }
         output_stall(self.stream.is_stderr());
+        if collected(buf) {
+            return Ok(buf.len());
+        }
         if self.stream.is_stderr() {
             self.dress(&mut std::io::stderr(), buf)?;
         } else {
@@ -4473,6 +4511,9 @@ fn report_bundle(
         && settings.style.style_only() == OutputStyle::KeepOrder
     {
         for outcome in outcomes {
+            if collected(&outcome.out_bytes) && collected(&outcome.err_bytes) {
+                continue;
+            }
             std::io::stdout().write_all(&outcome.out_bytes)?;
             std::io::stdout().flush()?;
             std::io::stderr().write_all(&outcome.err_bytes)?;

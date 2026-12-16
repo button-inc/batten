@@ -2956,7 +2956,12 @@ fn graph_in_process(
     std::env::set_current_dir(root)
         .with_context(|| format!("land: {} will not enter", root.display()))?;
     let mut lines = Vec::new();
-    let ran = crate::step::run_graph(groups, None, &mut lines);
+    // THE GATE'S OWN WORDS IN ITS LOG (#1276): the nodes' children write into
+    // the collection, as a spawned graph's wrote into the stderr its caller
+    // stored, and the graph's own lines follow them.
+    let (ran, children) =
+        crate::exec::collect_child_output(|| crate::step::run_graph(groups, None, &mut lines));
+    let lines = [children, lines].concat();
     std::env::set_current_dir(&here)
         .with_context(|| format!("land: {} will not re-enter", here.display()))?;
     crate::exec::publish(Vec::new());

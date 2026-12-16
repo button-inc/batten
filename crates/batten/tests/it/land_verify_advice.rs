@@ -119,6 +119,50 @@ fn a_gate_s_output_is_stored_and_pointed_at() {
     );
 }
 
+/// THE BYTE SEAM'S CONTRACT CASE (rules/rust.md, the trophy's e2e tier): one
+/// refusing gate, run by a spawned `batten land verify` and by the in-process
+/// lap, and both store the gate's own words behind the log pointer and stream
+/// neither. In process, a node's children write into
+/// `exec::collect_child_output` rather than the caller's stream; this holds
+/// that collection to what a spawned lap's captured stderr carried.
+///
+/// Fails by: the in-process log carrying only the graph's verdict lines, or
+/// the collection leaking the gate's output into the caller's stream.
+// PROCESS-BOUNDARY: the spawned lap is the reference the in-process one is held to.
+// CONTRACT: collect_child_output
+#[test]
+fn an_in_process_lap_stores_what_a_spawned_one_does() {
+    let spawned_dir = repo("land-verify-contract-spawned", false);
+    let gate = failing_gate(&spawned_dir, "payload-line-from-the-gate");
+    common::declare_land_gate(&spawned_dir, &gate);
+    let spawned = common::batten()
+        .args(["land", "verify"])
+        .current_dir(&spawned_dir)
+        .streamed_output()
+        .expect("run the spawned lap");
+    let spawned_said = format!("{}{}", common::stdout(&spawned), common::stderr(&spawned));
+
+    let in_process_dir = repo("land-verify-contract-in-process", false);
+    let gate = failing_gate(&in_process_dir, "payload-line-from-the-gate");
+    let (code, in_process_said) = verify(&in_process_dir, &gate);
+
+    assert_eq!(
+        spawned.status.code(),
+        Some(code),
+        "{spawned_said}\n{in_process_said}"
+    );
+    for said in [&spawned_said, &in_process_said] {
+        assert!(
+            !said.contains("payload-line-from-the-gate"),
+            "the log is not streamed: {said}"
+        );
+        assert!(
+            gate_log_view(said).contains("payload-line-from-the-gate"),
+            "the view gives the gate's own words back: {said}"
+        );
+    }
+}
+
 /// A **linked worktree** whose own branch declares the classifier, off a main
 /// checkout that declares none.
 ///

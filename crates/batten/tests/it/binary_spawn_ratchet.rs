@@ -158,7 +158,13 @@ fn tool_census(source: &str) -> (usize, usize) {
 /// subject (`// PROCESS-BOUNDARY: <reason>`); a seam adopted lowers the count.
 /// The fakes the suite's cases lean on, each by the name its contract case is
 /// marked with. A new fake is added here, and with it owes its contract case.
-const FAKES: &[&str] = &["in_process", "memory_host", "PromiseSuite", "kill_point"];
+const FAKES: &[&str] = &[
+    "in_process",
+    "memory_host",
+    "PromiseSuite",
+    "kill_point",
+    "collect_child_output",
+];
 
 /// EVERY FAKE HAS ITS CONTRACT CASE (AGENTS.md rule 2; rules/rust.md): the
 /// trophy's thin e2e tier, one case per fake running the same scenario
