@@ -21715,6 +21715,9 @@ inputs = [
   "Cargo.toml",
   "Cargo.lock",
   ".config/hakari.toml",
+  # Cargo's own config, which `cargo metadata` reads under hakari (the trace's
+  # three undeclared paths: `.cargo`, `.cargo/config`, `.cargo/config.toml`).
+  ".cargo",
   "crates",
   "vendor/regorus/Cargo.toml",
 ]
