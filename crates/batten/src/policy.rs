@@ -6607,6 +6607,18 @@ fn extend_call_schema(document: &mut batten_facts::json::Value) {
             "step-programs".to_owned(),
             batten_facts::json::json!({"type": ["array", "null"], "items": entry}),
         );
+        // THE JOURNAL LINES A COMPACTED SESSION OWES A READ OF (17 Dec).
+        call.insert(
+            "directives-owed".to_owned(),
+            batten_facts::json::json!({
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "properties": {
+                    "unread": {"type": "integer"},
+                    "journal": {"type": "string"},
+                },
+            }),
+        );
     }
 }
 

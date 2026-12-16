@@ -93,13 +93,9 @@ test_a_script_writing_rust_source_is_refused if {
 }
 
 test_an_in_place_stream_edit_of_rust_source_is_refused if {
-	every edit in [
-		stream("sed", ["-i", "s/a/b/", "src/x.rs"]),
-		stream("sed", ["--in-place", "s/a/b/", "src/x.rs"]),
-		stream("perl", ["-pi", "-e", "s/a/b/", "src/x.rs"]),
-	] {
-		some _ in violation with input as edit
-	}
+	some _ in violation with input as stream("sed", ["-i", "s/a/b/", "src/x.rs"])
+	some _ in violation with input as stream("sed", ["--in-place", "s/a/b/", "src/x.rs"])
+	some _ in violation with input as stream("perl", ["-pi", "-e", "s/a/b/", "src/x.rs"])
 }
 
 test_an_in_place_edit_after_a_list_operator_is_refused if {

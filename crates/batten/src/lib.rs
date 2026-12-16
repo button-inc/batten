@@ -28029,6 +28029,7 @@ fn post_tool(
     if let Some(escaped) = protected_escape(harness, envelope, out, err)? {
         return Ok(Some(escaped));
     }
+    note_directive_read(envelope);
     if spilled.is_empty() {
         record_post_tool(overrides, envelope, harness, advice);
     } else {
@@ -31224,6 +31225,19 @@ fn report_directives(envelope: &hook::Envelope, advice: &mut Vec<advisory::Advic
     if subjects.is_empty() {
         return;
     }
+    // OWED UNTIL READ WHOLE (17 Dec, operator: "prove how you're going to quit
+    // being an amnesic fuck over every compaction"): a pointer alone let a
+    // compacted session read the journal's tail and carry on. The line count
+    // is recorded as owed, each `Read` of the journal pays for the lines it
+    // returned ([`note_directive_read`]), and `policy/directive-read-whole.rego`
+    // refuses every other tool while any line is unpaid.
+    let owed = lines(&journal);
+    if owed > 0 {
+        let _ = crate::fsio::durable::replace(
+            directives_owed_path(&git_dir, &branch),
+            format!("{owed}\n"),
+        );
+    }
     push_finding(
         advice,
         severity::AdvisoryTier::Caution,
@@ -31233,6 +31247,79 @@ fn report_directives(envelope: &hook::Envelope, advice: &mut Vec<advisory::Advic
             refusal::Fix::None,
         ),
     );
+}
+
+/// The receipt family holding the journal lines a compacted session still owes
+/// a read of: the journal's line count, then one `<first> <count>` line per
+/// `Read` that returned part of it.
+const DIRECTIVES_OWED: &str = "directives-owed";
+
+/// Where [`DIRECTIVES_OWED`] lives for `branch`.
+fn directives_owed_path(git_dir: &Path, branch: &str) -> PathBuf {
+    record::family_path(git_dir, branch, DIRECTIVES_OWED)
+}
+
+/// How many journal lines a compacted session has not yet read, and the
+/// journal's path, or `None` where nothing is owed (no compaction, or every
+/// line read): the `directives-owed` fact `policy/directive-read-whole.rego`
+/// reads.
+pub(crate) fn directives_owed(root: &Path) -> Option<(u64, PathBuf)> {
+    let branch = git::current_branch(root).ok().flatten()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let text =
+        crate::fsio::stream::bounded_text(directives_owed_path(&git_dir, &branch), 1 << 20).ok()?;
+    let mut lines = text.lines();
+    let total: u64 = lines.next()?.trim().parse().ok()?;
+    let mut read = vec![false; usize::try_from(total).ok()?];
+    for range in lines {
+        let mut parts = range.split_whitespace().map(str::parse::<u64>);
+        let (Some(Ok(first)), Some(Ok(count))) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        for line in first.saturating_sub(1)..first.saturating_sub(1).saturating_add(count) {
+            if let Some(seen) = usize::try_from(line).ok().and_then(|at| read.get_mut(at)) {
+                *seen = true;
+            }
+        }
+    }
+    let unread = u64::try_from(read.iter().filter(|seen| !**seen).count()).ok()?;
+    let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
+    (unread > 0).then_some((unread, journal))
+}
+
+/// Pay for the journal lines a `Read` returned (see [`report_directives`]):
+/// the call's own `file_path` must be the journal, and the lines are the ones
+/// its response says it returned, never the ones it asked for.
+fn note_directive_read(envelope: &hook::Envelope) {
+    if envelope.raw_tool != "Read" {
+        return;
+    }
+    let Some(asked) = envelope
+        .input
+        .get("file_path")
+        .and_then(|path| path.as_str())
+    else {
+        return;
+    };
+    let root = Path::new(".");
+    let (Some(branch), Ok(git_dir)) = (
+        git::current_branch(root).ok().flatten(),
+        crate::git::store_git_dir(root),
+    ) else {
+        return;
+    };
+    let journal = recorder::record_path(&git_dir, DIRECTIVES, &branch, None);
+    if git::canonical(Path::new(asked)) != git::canonical(&journal) {
+        return;
+    }
+    let file = &envelope.result["file"];
+    let (Some(first), Some(count)) = (file["startLine"].as_u64(), file["numLines"].as_u64()) else {
+        return;
+    };
+    let owed = directives_owed_path(&git_dir, &branch);
+    if owed.is_file() {
+        let _ = crate::fsio::durable::append(&owed, &format!("{first} {count}\n"));
+    }
 }
 
 /// The receipt family recording that the unlanded pointer spoke (CLOUD-2332).

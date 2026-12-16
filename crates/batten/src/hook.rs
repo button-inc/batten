@@ -10520,6 +10520,23 @@ fn call_document_wanting(
                 task_programs(&envelope.command, facts.task_bodies),
             );
         }
+        // THE DIRECTIVES A COMPACTED SESSION HAS NOT READ (17 Dec): the count
+        // of journal lines still unread and the journal's path, `null` when
+        // nothing is owed. Read by `policy/directive-read-whole.rego`.
+        if wants.reads("directives-owed") {
+            call.insert(
+                "directives-owed".to_owned(),
+                crate::directives_owed(std::path::Path::new(".")).map_or(
+                    Value::Null,
+                    |(unread, journal)| {
+                        batten_facts::json::json!({
+                            "unread": unread,
+                            "journal": journal.display().to_string(),
+                        })
+                    },
+                ),
+            );
+        }
         // WHAT EVERY RECEIPTED STEP RUNS (step 21): the stage set, derived.
         if wants.reads("step-programs") {
             call.insert("step-programs".to_owned(), step_programs(facts.task_bodies));

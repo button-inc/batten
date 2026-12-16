@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "7feb918512ccacf93a470edb8eb9e1a08ebed29189672bc4c429b6d15373569c" }
+engine = { source = "26803d44d3544012e3816af8bababdd6c37db9e083c23a07a12f13a1323bb137" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -22680,3 +22680,17 @@ base = "origin/main"
 severity = "deny"
 scope = "tree"
 no_fix_reason = "class 3 (a port per site): route the child through `exec`'s runner, or a scripted fixture in a test; a new waiver is the defect this row exists to refuse"
+
+# A compacted session reads the operator's directives journal WHOLE before any
+# other tool call (17 Dec, operator: "prove how you're going to quit being an
+# amnesic fuck over the trophy and every goddamn compaction"). The session-start
+# pointer alone was half obeyed: the tail was read and the summary trusted.
+# `deny`, because a pointer is what failed; the journal's own Read is never
+# refused, so the remedy is always open.
+[[rule]]
+id = "directive read missing"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the remedy is reading the journal the finding names"
+kind = "policy"
+scope = "mediated_call"
+module = "policy/directive-read-whole.rego"
+severity = "deny"

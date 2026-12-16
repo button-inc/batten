@@ -197,3 +197,87 @@ fn design_corrections_survive_a_compaction() {
         "a pointer, never the payload: {compacted}"
     );
 }
+
+/// The journal's own path, as the hook names it.
+fn journal_path(repo: &Path) -> PathBuf {
+    let mut queue = vec![repo.join(".git")];
+    while let Some(dir) = queue.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                queue.push(path);
+            } else if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("directives."))
+            {
+                return path;
+            }
+        }
+    }
+    panic!("no directives journal under {}", repo.display());
+}
+
+fn pre_bash(repo: &Path) -> String {
+    said(
+        repo,
+        &batten_facts::json::json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": common::session_id("s1"),
+            "tool_name": "Bash",
+            "tool_input": {"command": "true"},
+        }),
+    )
+}
+
+fn read_lines(repo: &Path, journal: &Path, first: u64, count: u64) {
+    let _ = said(
+        repo,
+        &batten_facts::json::json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": common::session_id("s1"),
+            "tool_name": "Read",
+            "tool_input": {"file_path": journal.to_string_lossy()},
+            "tool_response": {"type": "text", "file": {
+                "filePath": journal.to_string_lossy(),
+                "startLine": first, "numLines": count, "totalLines": 3,
+            }},
+        }),
+    );
+}
+
+/// Fails by: a compaction that owes nothing, a tail read paying for the whole
+/// journal, any call but the journal's Read refused while lines are unread, or
+/// the refusal outliving the last line read.
+#[test]
+fn every_journal_line_is_read_before_any_other_call() {
+    let repo = common::Fixture::new("directives-read-whole")
+        .config(
+            "version = 1\n\n[[rule]]\nid = \"directive read missing\"\nkind = \"policy\"\n\
+             scope = \"mediated_call\"\nmodule = \"policy/directive-read-whole.rego\"\n\
+             severity = \"deny\"\n",
+        )
+        .file(
+            "policy/directive-read-whole.rego",
+            include_str!("../../../../policy/directive-read-whole.rego"),
+        )
+        .git()
+        .base_commit()
+        .build();
+    for text in ["first", "second", "third"] {
+        prompt(&repo, text);
+    }
+    let _ = start(&repo, "compact");
+    assert!(pre_bash(&repo).contains("3 unread"), "owed at compaction");
+
+    let journal = journal_path(&repo);
+    read_lines(&repo, &journal, 3, 1);
+    assert!(
+        pre_bash(&repo).contains("2 unread"),
+        "a tail read pays its own line only"
+    );
+
+    read_lines(&repo, &journal, 1, 2);
+    let after = pre_bash(&repo);
+    assert!(!after.contains("directive read missing"), "{after}");
+}
