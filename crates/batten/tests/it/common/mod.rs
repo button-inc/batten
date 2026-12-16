@@ -6258,7 +6258,15 @@ impl Ran {
                     use std::fmt::Write as _;
                     let _ = writeln!(err, "{failure:#}");
                 }
-                if failure.downcast_ref::<batten::UsageError>().is_some() {
+                // AS `main` MAPS THEM: a deny on the exit-code contract is an
+                // `Err` carrying a `Denial` (exit 2), and a passthrough carries
+                // its own byte. Reading either as internal turned every
+                // in-process refusal into a 3.
+                if let Some(passthrough) = failure.downcast_ref::<batten::Passthrough>() {
+                    i32::from(passthrough.byte())
+                } else if failure.downcast_ref::<batten::Denial>().is_some() {
+                    batten::exit::ExitCode::Violation.code()
+                } else if failure.downcast_ref::<batten::UsageError>().is_some() {
                     batten::exit::ExitCode::Usage.code()
                 } else {
                     batten::exit::ExitCode::Internal.code()
