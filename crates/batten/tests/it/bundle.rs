@@ -443,13 +443,9 @@ fn live_child(name: &str, line: &str) -> (PathBuf, PathBuf) {
 
 /// End the child [`live_child`] recorded, so its spin does not outlive the
 /// case that killed its writer.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the live child is a real process the case left running, and ending it is a signal to its pid"
-)]
 fn end_live_child(note: &Path) {
     if let Ok(pid) = fs::read_to_string(note) {
-        let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+        let _ = crate::common::kill(["-KILL", pid.trim()]).status();
     }
 }
 
@@ -521,15 +517,7 @@ fn a_second_process_reads_a_live_capture_and_never_passes_the_watermark() {
     );
 
     // Killed rather than waited on: this case is about the live window.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the live-window case needs the writer killed rather than reaped, which is a signal to a pid"
-    )]
-    drop(
-        Command::new("kill")
-            .args(["-KILL", &pid.to_string()])
-            .status(),
-    );
+    drop(crate::common::kill(["-KILL", &pid.to_string()]).status());
     let _ = batten.wait();
     end_live_child(&child_pid);
 }
@@ -578,12 +566,7 @@ fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
         .to_path_buf();
     await_in(&live, || committed(&watermark).filter(|length| *length > 0));
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: auto-release on death is the property under test, so the holder has to actually die"
-    )]
-    let killed = Command::new("kill")
-        .args(["-KILL", &pid.to_string()])
+    let killed = crate::common::kill(["-KILL", &pid.to_string()])
         .status()
         .expect("kill batten");
     assert!(killed.success());

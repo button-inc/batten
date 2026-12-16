@@ -939,14 +939,8 @@ impl Hung {
 
 /// Send `signal` to `pid`, by name, best effort: the pid may already be gone.
 #[cfg(unix)]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: delivering a real signal to a real pid is what the forwarding and teardown are asserted against"
-)]
 fn kill(pid: u32, signal: &str) {
-    let _ = std::process::Command::new("kill")
-        .args([&format!("-{signal}"), &pid.to_string()])
-        .status();
+    let _ = crate::common::kill([&format!("-{signal}"), &pid.to_string()]).status();
 }
 
 /// **THE MIRROR, and without it this fix is indistinguishable from deleting the

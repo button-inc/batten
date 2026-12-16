@@ -91,13 +91,7 @@ fn a_teed_child_is_reaped_when_its_output_cannot_be_written() {
         .expect("run batten exec");
     let survivors = carrying(&marker);
     for pid in &survivors {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays: a survivor the case found is ended so a red run leaks no process"
-        )]
-        let _ = std::process::Command::new("kill")
-            .args(["-9", pid])
-            .status();
+        let _ = crate::common::kill(["-9", pid]).status();
     }
     assert_ne!(
         output.status.code(),

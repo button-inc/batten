@@ -23557,7 +23557,9 @@ no_fix_reason = "class 2 (a codemod): spell it `batten_facts::json::…`; `json-
 [[rule]]
 id = "waiver add ahead"
 kind = "ratchet"
-glob = "crates/**/*.rs"
+# Every crate but `batten-ambient`, the one owner whose doors carry the only
+# waivers there will be.
+glob = "crates/{batten,batten-base,batten-core,batten-facts,batten-fsio,batten-stream,batten-codemods}/**/*.rs"
 pattern = "clippy::disallowed_types,\n"
 direction = "non_increasing"
 base = "origin/main"

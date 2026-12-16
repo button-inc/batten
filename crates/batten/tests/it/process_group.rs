@@ -77,13 +77,8 @@ fn script_named(dir: &Path, name: &str, body: &str) -> PathBuf {
 ///
 /// `kill -0` rather than `/proc`: the question is POSIX and `/proc` is Linux's
 /// answer to it, and this suite already runs on macOS.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: `kill -0` is the POSIX spelling of the question, and this suite runs on macOS too where `/proc` is not an answer"
-)]
 fn alive(pid: i32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
+    crate::common::kill(["-0", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -107,12 +102,7 @@ fn await_in_wait(pid: u32) {
 
 /// Send `signal` to `pid`, by name (`TERM`, `INT`, `KILL`).
 fn signal(pid: u32, name: &str) {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: delivering a real signal to a real pid is the whole of what the forwarding protocol is asserted against"
-    )]
-    let sent = Command::new("kill")
-        .args([&format!("-{name}"), &pid.to_string()])
+    let sent = crate::common::kill([&format!("-{name}"), &pid.to_string()])
         .status()
         .expect("run kill");
     assert!(sent.success(), "could not send {name} to {pid}");

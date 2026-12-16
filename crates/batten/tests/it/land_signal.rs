@@ -100,8 +100,7 @@ fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -
         "the child reports it is armed before it is signalled"
     );
     meanwhile();
-    let sent = std::process::Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
+    let sent = crate::common::kill(["-TERM", &child.id().to_string()])
         .status()
         .expect("run kill");
     assert!(sent.success(), "the signal is delivered");
