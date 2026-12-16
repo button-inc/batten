@@ -8,12 +8,12 @@ cases:
       enabled: true
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p["fixed"] if {
-          input.enabled
-        }
+          p["fixed"] if {
+            input.enabled
+          }
     query: data.test
     want_result:
       p:
@@ -30,13 +30,13 @@ cases:
           deploy: 3
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p[a][b] if {
-          some a, obj in input.nested
-          some b, _ in obj
-        }
+          p[a][b] if {
+            some a, obj in input.nested
+            some b, _ in obj
+          }
     query: data.test
     want_result:
       p:
@@ -52,12 +52,12 @@ cases:
       enabled: true
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p["fixed"] := 7 if {
-          input.enabled
-        }
+          p["fixed"] := 7 if {
+            input.enabled
+          }
     query: data.test
     want_result:
       p:
@@ -74,13 +74,13 @@ cases:
           deploy: 3
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p[a][b] := v if {
-          some a, obj in input.nested
-          some b, v in obj
-        }
+          p[a][b] := v if {
+            some a, obj in input.nested
+            some b, v in obj
+          }
     query: data.test
     want_result:
       p:
@@ -99,12 +99,12 @@ cases:
         BAZ: 3
     modules:
       - |
-        package test
-        import future.keywords.in
+          package test
+          import future.keywords.in
 
-        violations[k] {
-          some k, _ in input.servers
-        }
+          violations[k] {
+            some k, _ in input.servers
+          }
     query: data.test.violations
     want_result:
       set!: ["BAR", "BAZ", "FOO"]
@@ -118,12 +118,12 @@ cases:
         BAZ: 3
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        violations[k] if {
-          some k, _ in input.servers
-        }
+          violations[k] if {
+            some k, _ in input.servers
+          }
     query: data.test.violations
     want_result:
       BAR: true
@@ -139,12 +139,12 @@ cases:
         BAZ: 3
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        violations contains k if {
-          some k, _ in input.servers
-        }
+          violations contains k if {
+            some k, _ in input.servers
+          }
     query: data.test.violations
     want_result:
       set!: ["BAR", "BAZ", "FOO"]

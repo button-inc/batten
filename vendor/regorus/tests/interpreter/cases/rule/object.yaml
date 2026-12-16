@@ -6,12 +6,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        x[a] = b {
-          a = "hello"
-          b = "world"
-        }
+          x[a] = b {
+            a = "hello"
+            b = "world"
+          }
     query: data.test
     want_result:
       x:
@@ -21,15 +21,14 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        x[a] = b {
-          a = ["hello", "world"][_]
-          b = 1
-        }
+          x[a] = b {
+            a = ["hello", "world"][_]
+            b = 1
+          }
     query: data.test
     want_result:
       x:
         "hello": 1
         "world": 1
-        

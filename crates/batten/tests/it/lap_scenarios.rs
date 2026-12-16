@@ -710,10 +710,15 @@ fn spawn_land_lap_shell(dir: &Path, leak: &Path) -> std::process::Child {
     let url = dir.display().to_string();
     common::git_in(dir, &["remote", "add", "origin", &url]);
     common::declare_land_gate(dir, &lap_gate());
-    let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
-    let mut shell = std::process::Command::new("sh");
+    // A NON-BATTEN PARENT over land, waiting on it as `sh -c '…; :'` did.
+    let exe = common::batten_exe();
+    let mut shell = common::parent_of(&[
+        exe.as_ref(),
+        "land".as_ref(),
+        "lap".as_ref(),
+        "refs/heads/main".as_ref(),
+    ]);
     shell
-        .args(["-c", &script])
         .env("LAND_WORKFLOW", "fast-forward.yml")
         .env_remove("LAND_ENTRY_GATES")
         .env("LAP_K_STAGE", "fmt")

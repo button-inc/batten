@@ -18,10 +18,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        f() := {"a": 1}
+          f() := {"a": 1}
     query: data.test.f
     want_result:
       a: 1
@@ -30,12 +30,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        f() := {"a": 1}
+          f() := {"a": 1}
 
-        f() := {"a": 1}
+          f() := {"a": 1}
     query: data.test.f
     want_result:
       a: 1
@@ -44,12 +44,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        f() := {"a": 1}
+          f() := {"a": 1}
 
-        f() := {"b": 2}
+          f() := {"b": 2}
     query: data.test.f
     error: "rules should not produce multiple outputs"
 
@@ -57,12 +57,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        f() := {"a": {"x": 1}}
+          f() := {"a": {"x": 1}}
 
-        f() := {"a": {"y": 2}}
+          f() := {"a": {"y": 2}}
     query: data.test.f
     error: "rules should not produce multiple outputs"
 
@@ -73,12 +73,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p["a"] := 1
+          p["a"] := 1
 
-        p["b"] := 2
+          p["b"] := 2
     query: data.test.p
     want_result:
       a: 1
@@ -88,12 +88,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p["a"] := 1
+          p["a"] := 1
 
-        p["a"] := 1
+          p["a"] := 1
     query: data.test.p
     want_result:
       a: 1
@@ -102,12 +102,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p["a"] := 1
+          p["a"] := 1
 
-        p["a"] := 2
+          p["a"] := 2
     query: data.test.p
     error: "rule conflicts with rule at"
 
@@ -115,12 +115,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p["a"] := {"x": 1}
+          p["a"] := {"x": 1}
 
-        p["a"] := {"y": 2}
+          p["a"] := {"y": 2}
     query: data.test.p
     error: "rule conflicts with rule at"
 
@@ -131,12 +131,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p.q.r := 1
+          p.q.r := 1
 
-        p.q.s := 2
+          p.q.s := 2
     query: data.test.p
     want_result:
       q:
@@ -147,12 +147,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p.q.r := 1
+          p.q.r := 1
 
-        p.q.r := 2
+          p.q.r := 2
     query: data.test.p
     error: "rule conflicts with rule at"
 
@@ -160,12 +160,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        p.q := {"r": 1}
+          p.q := {"r": 1}
 
-        p.q := {"s": 2}
+          p.q := {"s": 2}
     query: data.test.p
     error: "rule conflicts with rule at"
 
@@ -176,14 +176,14 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        m := {"a": 1, "b": 2}
+          m := {"a": 1, "b": 2}
 
-        p[k] := v if {
-          some k, v in m
-        }
+          p[k] := v if {
+            some k, v in m
+          }
     query: data.test.p
     want_result:
       a: 1
@@ -193,15 +193,15 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        vals := [7, 7]
+          vals := [7, 7]
 
-        p[k] := v if {
-          some v in vals
-          k := "a"
-        }
+          p[k] := v if {
+            some v in vals
+            k := "a"
+          }
     query: data.test.p
     want_result:
       a: 7
@@ -210,14 +210,14 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
+          package test
+          import rego.v1
 
-        vals := [1, 2]
+          vals := [1, 2]
 
-        p[k] := v if {
-          some v in vals
-          k := "a"
-        }
+          p[k] := v if {
+            some v in vals
+            k := "a"
+          }
     query: data.test.p
     error: "rules must not produce multiple outputs"

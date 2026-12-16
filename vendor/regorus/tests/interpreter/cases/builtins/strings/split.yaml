@@ -8,7 +8,7 @@ cases:
     query: "x := split(\"test\", \"\")"
     want_result:
       x: ["t", "e", "s", "t"]
-      
+
   - note: empty separator, empty string
     data: {}
     modules: []

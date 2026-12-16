@@ -8,7 +8,6 @@
 
 cases:
   # ── LoadContext ────────────────────────────────────────────────────────────
-
   - note: load_context_undefined
     description: LoadContext returns Undefined when no context is set
     literals: []

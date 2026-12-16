@@ -17,7 +17,7 @@ cases:
       - 1
       - 2
       - 3
-      - 0  # comparison value
+      - 0 # comparison value
     instruction_params:
       loop_params:
         - mode: "Every"
@@ -28,25 +28,25 @@ cases:
           body_start: 8
           loop_end: 12
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create input array [1, 2, 3] in register 0
-      - "Load { dest: 1, literal_idx: 0 }"  # Load 1 into register 1
-      - "ArrayPush { arr: 0, value: 1 }"    # Push 1 to array
-      - "Load { dest: 2, literal_idx: 1 }"  # Load 2 into register 2
-      - "ArrayPush { arr: 0, value: 2 }"    # Push 2 to array
-      - "Load { dest: 3, literal_idx: 2 }"  # Load 3 into register 3
-      - "ArrayPush { arr: 0, value: 3 }"    # Push 3 to array
-      - "LoopStart { params_index: 0 }"     # Start universal loop using parameter table index 0
-      - "Load { dest: 7, literal_idx: 3 }"  # Load comparison value 0 into register 7
+      - "ArrayNew { dest: 0 }" # Create input array [1, 2, 3] in register 0
+      - "Load { dest: 1, literal_idx: 0 }" # Load 1 into register 1
+      - "ArrayPush { arr: 0, value: 1 }" # Push 1 to array
+      - "Load { dest: 2, literal_idx: 1 }" # Load 2 into register 2
+      - "ArrayPush { arr: 0, value: 2 }" # Push 2 to array
+      - "Load { dest: 3, literal_idx: 2 }" # Load 3 into register 3
+      - "ArrayPush { arr: 0, value: 3 }" # Push 3 to array
+      - "LoopStart { params_index: 0 }" # Start universal loop using parameter table index 0
+      - "Load { dest: 7, literal_idx: 3 }" # Load comparison value 0 into register 7
       - "Gt { dest: 8, left: 5, right: 7 }" # Check if current value > 0
-      - "AssertCondition { condition: 8 }"  # Assert the condition result for universal logic
-      - "LoopNext { body_start: 8, loop_end: 12 }"  # Continue to next iteration or exit early if condition fails
-      - "Return { value: 6 }"               # Return result (true if all elements satisfied condition)
+      - "AssertCondition { condition: 8 }" # Assert the condition result for universal logic
+      - "LoopNext { body_start: 8, loop_end: 12 }" # Continue to next iteration or exit early if condition fails
+      - "Return { value: 6 }" # Return result (true if all elements satisfied condition)
     want_result: true
 
   - note: universal_one_fails
     description: Universal quantification where one element fails condition
     example_rego: |
-      # Check if every element in array is greater than 1  
+      # Check if every element in array is greater than 1
       every x in [1, 2, 3] {
         x > 1  # false (1 is not > 1)
       }
@@ -54,7 +54,7 @@ cases:
       - 1
       - 2
       - 3
-      - 1  # comparison value
+      - 1 # comparison value
     instruction_params:
       loop_params:
         - mode: "Every"
@@ -65,19 +65,19 @@ cases:
           body_start: 8
           loop_end: 12
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create input array [1, 2, 3] in register 0
-      - "Load { dest: 1, literal_idx: 0 }"  # Load 1 into register 1
-      - "ArrayPush { arr: 0, value: 1 }"    # Push 1 to array
-      - "Load { dest: 2, literal_idx: 1 }"  # Load 2 into register 2
-      - "ArrayPush { arr: 0, value: 2 }"    # Push 2 to array
-      - "Load { dest: 3, literal_idx: 2 }"  # Load 3 into register 3
-      - "ArrayPush { arr: 0, value: 3 }"    # Push 3 to array
-      - "LoopStart { params_index: 0 }"     # Start universal loop using parameter table index 0
-      - "Load { dest: 7, literal_idx: 3 }"  # Load comparison value 1 into register 7
+      - "ArrayNew { dest: 0 }" # Create input array [1, 2, 3] in register 0
+      - "Load { dest: 1, literal_idx: 0 }" # Load 1 into register 1
+      - "ArrayPush { arr: 0, value: 1 }" # Push 1 to array
+      - "Load { dest: 2, literal_idx: 1 }" # Load 2 into register 2
+      - "ArrayPush { arr: 0, value: 2 }" # Push 2 to array
+      - "Load { dest: 3, literal_idx: 2 }" # Load 3 into register 3
+      - "ArrayPush { arr: 0, value: 3 }" # Push 3 to array
+      - "LoopStart { params_index: 0 }" # Start universal loop using parameter table index 0
+      - "Load { dest: 7, literal_idx: 3 }" # Load comparison value 1 into register 7
       - "Gt { dest: 8, left: 5, right: 7 }" # Check if current value > 1
-      - "AssertCondition { condition: 8 }"  # Assert the condition result for universal logic
-      - "LoopNext { body_start: 8, loop_end: 12 }"  # Continue to next iteration or exit early on failure
-      - "Return { value: 6 }"               # Return result (false since first element failed condition)
+      - "AssertCondition { condition: 8 }" # Assert the condition result for universal logic
+      - "LoopNext { body_start: 8, loop_end: 12 }" # Continue to next iteration or exit early on failure
+      - "Return { value: 6 }" # Return result (false since first element failed condition)
     want_result: false
 
   - note: universal_empty_collection
@@ -88,7 +88,7 @@ cases:
         x > 0  # true (vacuously true - all 0 elements satisfy condition)
       }
     literals:
-      - 0  # comparison value
+      - 0 # comparison value
     instruction_params:
       loop_params:
         - mode: "Every"
@@ -99,12 +99,12 @@ cases:
           body_start: 2
           loop_end: 5
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create empty input array in register 0
-      - "LoopStart { params_index: 0 }"     # Start universal loop
-      - "Load { dest: 7, literal_idx: 0 }"  # Load comparison value 0 into register 7
+      - "ArrayNew { dest: 0 }" # Create empty input array in register 0
+      - "LoopStart { params_index: 0 }" # Start universal loop
+      - "Load { dest: 7, literal_idx: 0 }" # Load comparison value 0 into register 7
       - "Gt { dest: 8, left: 5, right: 7 }" # Check if current value > 0
-      - "LoopNext { body_start: 2, loop_end: 5 }"  # Continue to next iteration
-      - "Return { value: 6 }"               # Return result (true for empty collection - vacuous truth)
+      - "LoopNext { body_start: 2, loop_end: 5 }" # Continue to next iteration
+      - "Return { value: 6 }" # Return result (true for empty collection - vacuous truth)
     want_result: true
 
   - note: universal_null_handling
@@ -127,17 +127,17 @@ cases:
           body_start: 8
           loop_end: 12
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create input array in register 0
-      - "Load { dest: 1, literal_idx: 0 }"  # Load 2
-      - "ArrayPush { arr: 0, value: 1 }"    # Push 2 to array
-      - "LoadNull { dest: 2 }"              # Load null value
-      - "ArrayPush { arr: 0, value: 2 }"    # Push null to array
-      - "Load { dest: 3, literal_idx: 1 }"  # Load 4
-      - "ArrayPush { arr: 0, value: 3 }"    # Push 4 to array
-      - "LoopStart { params_index: 0 }"     # Start universal loop
-      - "LoadNull { dest: 7 }"              # Load null for comparison
+      - "ArrayNew { dest: 0 }" # Create input array in register 0
+      - "Load { dest: 1, literal_idx: 0 }" # Load 2
+      - "ArrayPush { arr: 0, value: 1 }" # Push 2 to array
+      - "LoadNull { dest: 2 }" # Load null value
+      - "ArrayPush { arr: 0, value: 2 }" # Push null to array
+      - "Load { dest: 3, literal_idx: 1 }" # Load 4
+      - "ArrayPush { arr: 0, value: 3 }" # Push 4 to array
+      - "LoopStart { params_index: 0 }" # Start universal loop
+      - "LoadNull { dest: 7 }" # Load null for comparison
       - "Ne { dest: 8, left: 5, right: 7 }" # Check if current value != null
-      - "AssertCondition { condition: 8 }"  # Assert the condition result for universal logic
-      - "LoopNext { body_start: 8, loop_end: 12 }"  # Continue to next iteration
-      - "Return { value: 6 }"               # Return result
+      - "AssertCondition { condition: 8 }" # Assert the condition result for universal logic
+      - "LoopNext { body_start: 8, loop_end: 12 }" # Continue to next iteration
+      - "Return { value: 6 }" # Return result
     want_result: false

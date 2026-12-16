@@ -20,7 +20,6 @@ cases:
   # =========================================================================
   # AllOf basic cases
   # =========================================================================
-
   - note: allof_all_true
     description: "allOf with two true children → true"
     literals: []

@@ -152,7 +152,10 @@ its exit, push. Declared work dies too: **"unsaved?" is `batten doctor session`*
 2. **Rules ship with their mechanism, which never retires the judgement.** A rule
    without a runnable gate is half a change. **A green gate says "nothing it can
    SEE is wrong", never "nothing is wrong"**: say why no case escapes, which
-   `mutate` SHOWS and a surviving mutant refutes; escapes are owed the gate.
+   mutation SHOWS and a surviving mutant refutes; escapes are owed the gate.
+   **The mutation harness is cargo-mutants.** A `#MUTANT` row exists only for a
+   non-Rust source cargo-mutants cannot reach (rego, YAML, TOML); Rust never
+   gets one.
    **Testing trophy**: mostly integration — the library's interface called
    in-process over a fixture, the binary only at the process boundary — DRY: one
    fast case per behaviour.

@@ -6,54 +6,54 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        default x = 5
+          default x = 5
 
-        a = b
+          a = b
 
-        default b = -6
+          default b = -6
 
-        c = d
+          c = d
 
-        d {
-          x == 3
-        }
+          d {
+            x == 3
+          }
 
-        d {
-          x == 4
-        }
+          d {
+            x == 4
+          }
 
-        default y = 10
+          default y = 10
 
-        z = y {
-          y
-        }
+          z = y {
+            y
+          }
 
-        y = 20
+          y = 20
 
-        default d = "has_default"
+          default d = "has_default"
 
-        default object["key"] = "string"
+          default object["key"] = "string"
 
-        default complex[true] = "bool_true"
+          default complex[true] = "bool_true"
 
-        default complex[false] = "bool_false"
+          default complex[false] = "bool_false"
 
-        complex["hello"] = "world"
+          complex["hello"] = "world"
 
-        default empty_array = []
-        default empty_set = set()
-        default empty_object = {}
-        default null_value = null
-        default true_value = true
-        default false_value = false
-        default string_value = "abc"
-        default composite_value = [ 1, {2}, {"a": 5}]
-        default array_compr = [5 | true]
-        default set_compr = {5 | true}
-        default object_compr = {"a":5 | true}
-        default empty_array_1 = [1 | not 1]
+          default empty_array = []
+          default empty_set = set()
+          default empty_object = {}
+          default null_value = null
+          default true_value = true
+          default false_value = false
+          default string_value = "abc"
+          default composite_value = [ 1, {2}, {"a": 5}]
+          default array_compr = [5 | true]
+          default set_compr = {5 | true}
+          default object_compr = {"a":5 | true}
+          default empty_array_1 = [1 | not 1]
     query: data.test
     want_result:
       x: 5
@@ -65,16 +65,16 @@ cases:
       d: "has_default"
       object:
         object!:
-        - key: "key"
-          value: "string"
+          - key: "key"
+            value: "string"
       complex:
         object!:
-        - key: true
-          value: "bool_true"
-        - key: false
-          value: "bool_false"
-        - key: "hello"
-          value: "world"
+          - key: true
+            value: "bool_true"
+          - key: false
+            value: "bool_false"
+          - key: "hello"
+            value: "world"
       empty_array: []
       empty_set:
         set!: []
@@ -99,8 +99,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = x
+          package t
+          default a = x
     query: data
     error: invalid `var` in default value
 
@@ -108,8 +108,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = [ {x} ]
+          package t
+          default a = [ {x} ]
     query: data
     error: invalid `var` in default value
 
@@ -117,8 +117,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = { x : 5 }
+          package t
+          default a = { x : 5 }
     query: data
     error: invalid `var` in default value
 
@@ -126,8 +126,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = { "x" : x }
+          package t
+          default a = { "x" : x }
     query: data
     error: invalid `var` in default value
 
@@ -135,9 +135,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        x = 5
-        default a = [ x | 1 ]
+          package t
+          x = 5
+          default a = [ x | 1 ]
     query: data.t.a
     want_result: [5]
 
@@ -145,9 +145,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        x = 5
-        default a = [ 1 | true; x ]
+          package t
+          x = 5
+          default a = [ 1 | true; x ]
     query: data.t.a
     want_result: [1]
 
@@ -155,9 +155,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        x = 5
-        default a = { x | 1 }
+          package t
+          x = 5
+          default a = { x | 1 }
     query: data.t.a
     want_result:
       set!: [5]
@@ -166,9 +166,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        x = 5
-        default a = { 1 | true; x }
+          package t
+          x = 5
+          default a = { 1 | true; x }
     query: data.t.a
     want_result:
       set!: [1]
@@ -177,9 +177,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        x = "a"
-        default a = { x : 5 | true }
+          package t
+          x = "a"
+          default a = { x : 5 | true }
     query: data.t.a
     want_result:
       a: 5
@@ -188,9 +188,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        x = 5
-        default a = { "x" : x | true }
+          package t
+          x = 5
+          default a = { "x" : x | true }
     query: data.t.a
     want_result:
       x: 5
@@ -199,9 +199,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        x = 5
-        default a = { "a" : 5 | x }
+          package t
+          x = 5
+          default a = { "a" : 5 | x }
     query: data.t.a
     want_result:
       a: 5
@@ -210,8 +210,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = incr(5)
+          package t
+          default a = incr(5)
     query: data
     error: invalid `call` in default value
 
@@ -219,8 +219,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = -b
+          package t
+          default a = -b
     query: data
     error: invalid `unaryexpr` in default value
 
@@ -228,8 +228,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = {"b" : 5}.b
+          package t
+          default a = {"b" : 5}.b
     query: data
     error: invalid `ref` in default value
 
@@ -237,8 +237,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = ["abc"][0]
+          package t
+          default a = ["abc"][0]
     query: data
     error: invalid `ref` in default value
 
@@ -246,8 +246,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = ({5} | {6})
+          package t
+          default a = ({5} | {6})
     query: data
     error: invalid `binexpr` in default value
 
@@ -255,8 +255,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = (5 > 6)
+          package t
+          default a = (5 > 6)
     query: data
     error: invalid `boolexpr` in default value
 
@@ -264,8 +264,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = (5 + 6)
+          package t
+          default a = (5 + 6)
     query: data
     error: invalid `arithexpr` in default value
 
@@ -273,9 +273,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        # This is rejected by parser.
-        default a = (x = 5)
+          package t
+          # This is rejected by parser.
+          default a = (x = 5)
     query: data
     error: expecting `)`
 
@@ -283,10 +283,10 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        import future.keywords
-        # Following is rejected by parser
-        default a = 5 in {5}
+          package t
+          import future.keywords
+          # Following is rejected by parser
+          default a = 5 in {5}
     query: data
     error: unexpected keyword `in`
 
@@ -294,8 +294,8 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        default a = [5 | some a; a = 5]
+          package t
+          default a = [5 | some a; a = 5]
     query: data.t.a
     want_result: [5]
 
@@ -303,9 +303,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        import future.keywords
-        default a = [5 | every x in [1,2,3] { true }]
+          package t
+          import future.keywords
+          default a = [5 | every x in [1,2,3] { true }]
     query: data.t.a
     want_result: [5]
     skip: true
@@ -314,9 +314,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        import future.keywords
-        default a = [5 | some x in {5}]
+          package t
+          import future.keywords
+          default a = [5 | some x in {5}]
     query: data.t.a
     skip: true
     want_result: [5]
@@ -325,8 +325,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        default deny := true
+          package test
+          default deny := true
     query: data.test.deny
     want_result: true
 
@@ -334,8 +334,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        default deny := {"result": false, "reasons": []}
+          package test
+          default deny := {"result": false, "reasons": []}
     query: data.test.deny
     want_result:
       result: false
@@ -345,8 +345,8 @@ cases:
     data: {}
     modules:
       - |
-        package graph.mypolicy
-        default deny := {"result": false, "reasons": []}
+          package graph.mypolicy
+          default deny := {"result": false, "reasons": []}
     query: data.graph.mypolicy.deny
     want_result:
       result: false
@@ -356,9 +356,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        import future.keywords
-        default a = [5 | some 5, x in {5}]
+          package t
+          import future.keywords
+          default a = [5 | some 5, x in {5}]
     query: data.t.a
     want_result: [5]
     skip: true
@@ -367,9 +367,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        import future.keywords
-        default a = [5 | some 5, 5 in x]
+          package t
+          import future.keywords
+          default a = [5 | some 5, 5 in x]
     query: data.t.a
     want_result: []
     skip: true
@@ -378,10 +378,10 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        import future.keywords
-        x = true
-        default a = [5 | not x]
+          package t
+          import future.keywords
+          x = true
+          default a = [5 | not x]
     query: data.t.a
     want_result: []
 
@@ -389,9 +389,9 @@ cases:
     data: {}
     modules:
       - |
-        package t
-        import future.keywords
-        x = true
-        default a = [5 | x]
+          package t
+          import future.keywords
+          x = true
+          default a = [5 | x]
     query: data.t.a
     want_result: [5]

@@ -97,6 +97,16 @@ an author writing their own reason is the judged party answering the gate. A
 spawn the crate can replace in process is a defect, not an inventory row
 (CLOUD-2255 removed `sed` and `git` from the mutation runner on that ground).
 
+**MUTATION OF RUST IS CARGO-MUTANTS, AND ONLY CARGO-MUTANTS** (CLOUD-2253). No
+`#MUTANT` row ever mutates a Rust source, and none is written to: the only
+`#MUTANT` text in a `.rs` file is fixture data inside the row runner's own
+tests (`tests/it/mutate.rs`), describing toy rego, shell and TOML sources.
+`MUTANT_RUNNERS` hands every Rust source to cargo-mutants, and
+`mutation_markers.rs` refuses a hand-rolled Rust marker at build time. A row is the
+non-Rust fallback, for the rego, YAML and TOML sources cargo-mutants cannot
+mutate (`rules/policy-modules.md`). Read <https://mutants.rs/> before changing
+how it runs.
+
 **On a deny, find the related sites with Serena's `find_referencing_symbols` over
 `std::process::Command` — not `grep`.** rust-analyzer is live here and does true
 name resolution; a string scan does not. That is not a preference: `surface.rs`

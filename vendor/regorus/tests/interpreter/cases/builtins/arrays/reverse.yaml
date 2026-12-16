@@ -6,20 +6,20 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        y = [
-          array.reverse([1, 2, 3]),
-          array.reverse([]),
-          array.reverse(array.reverse([1, 2, 3])),
-        ]
+          package test
+          y = [
+            array.reverse([1, 2, 3]),
+            array.reverse([]),
+            array.reverse(array.reverse([1, 2, 3])),
+          ]
 
-        # Undefined
-        r { false }
-        u3 = array.reverse(r)
+          # Undefined
+          r { false }
+          u3 = array.reverse(r)
     query: data.test
     want_result:
-      y :
-        - [3, 2,1]
+      y:
+        - [3, 2, 1]
         - []
         - [1, 2, 3]
 
@@ -27,8 +27,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = array.reverse(1)
+          package test
+          x = array.reverse(1)
     query: data.test
     error: "`array.reverse` expects array argument."
 
@@ -36,8 +36,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = array.reverse()
+          package test
+          x = array.reverse()
     query: data.test
     error: "expects 1 argument"
 
@@ -45,7 +45,7 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = array.reverse([2], [3])
+          package test
+          x = array.reverse([2], [3])
     query: data.test
     error: "`array.reverse` expects 1 argument"

@@ -6,9 +6,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.now_ns() > 1257894000000000000
+          a := time.now_ns() > 1257894000000000000
     query: data.test
     want_result:
       a: true
@@ -17,13 +17,13 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := res {
-          first := time.now_ns()
-          second := time.now_ns()
-          res := second == first
-        }
+          a := res {
+            first := time.now_ns()
+            second := time.now_ns()
+            res := second == first
+          }
     query: data.test
     want_result:
       a: true

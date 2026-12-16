@@ -6,13 +6,13 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        v1 = indexof("Hello world", "llo") # valid substring
-        v2 = indexof("Hello world", "hel") # case sensitive
-        v3 = indexof("Hello world", "l") # single character
-        v4 = indexof("", ",") # empty string
-        v5 = indexof("", "") # empty substring and string
+          v1 = indexof("Hello world", "llo") # valid substring
+          v2 = indexof("Hello world", "hel") # case sensitive
+          v3 = indexof("Hello world", "l") # single character
+          v4 = indexof("", ",") # empty string
+          v5 = indexof("", "") # empty substring and string
 
     query: data.test
     want_result:
@@ -26,9 +26,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        v1 = indexof("μx", "x")
+          v1 = indexof("μx", "x")
 
     query: data.test
     want_result:
@@ -38,9 +38,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        v1 = indexof("μ", "μμ")
+          v1 = indexof("μ", "μμ")
 
     query: data.test
     want_result:
@@ -50,9 +50,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        v1 = indexof("skön var våren", "vår")
+          v1 = indexof("skön var våren", "vår")
 
     query: data.test
     want_result:
@@ -62,9 +62,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x { false }
-        y = indexof(x, "")
+          package test
+          x { false }
+          y = indexof(x, "")
     query: data.test
     want_result: {}
 
@@ -72,9 +72,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x { false }
-        y = indexof(",", x)
+          package test
+          x { false }
+          y = indexof(",", x)
     query: data.test
     want_result: {}
 

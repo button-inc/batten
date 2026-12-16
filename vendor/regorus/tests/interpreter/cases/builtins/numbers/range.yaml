@@ -6,18 +6,18 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        r1 = numbers.range(1, 5)
-        r2 = numbers.range(5, 1)
-        r3 = numbers.range(-1, -5)
-        r4 = numbers.range(-5, -1)
+          package test
+          r1 = numbers.range(1, 5)
+          r2 = numbers.range(5, 1)
+          r3 = numbers.range(-1, -5)
+          r4 = numbers.range(-5, -1)
 
-        # Single item range
-        r5 = numbers.range(8, 8)
+          # Single item range
+          r5 = numbers.range(8, 8)
 
-        y { false }
-        r8 = numbers.range(y, 10)
-        r9 = numbers.range(10, y)
+          y { false }
+          r8 = numbers.range(y, 10)
+          r9 = numbers.range(10, y)
 
     query: data.test
     want_result:
@@ -31,26 +31,26 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        r6 = numbers.range(1.01, 5)
+          package test
+          r6 = numbers.range(1.01, 5)
     error: must be integer
     query: data
-    
+
   - note: non integer start
     data: {}
     modules:
       - |
-        package test
-        r7 = numbers.range(1, 5.01)
+          package test
+          r7 = numbers.range(1, 5.01)
     error: must be integer
     query: data
-    
+
   - note: less-args
     data: {}
     modules:
       - |
-        package test
-        x = numbers.range(1)
+          package test
+          x = numbers.range(1)
     query: data.test.x
     error: "`numbers.range` expects 2 arguments"
 
@@ -58,8 +58,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = numbers.range(1, 2, 3)
+          package test
+          x = numbers.range(1, 2, 3)
     query: data.test.x
     error: "`numbers.range` expects 2 arguments"
 
@@ -67,8 +67,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = numbers.range("1", 2)
+          package test
+          x = numbers.range("1", 2)
     query: data.test.x
     error: "`numbers.range` expects numeric argument"
 
@@ -76,7 +76,7 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = numbers.range(1, "2")
+          package test
+          x = numbers.range(1, "2")
     query: data.test.x
     error: "`numbers.range` expects numeric argument"

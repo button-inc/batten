@@ -20,16 +20,15 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        
-        import rego.v1
-        
-        x := data.y if {
-          true
-        } else := 2 if {
-          true
-        }        
+          package test
+
+          import rego.v1
+
+          x := data.y if {
+            true
+          } else := 2 if {
+            true
+          }
     query: data.test
     want_result:
       x: 2
-        

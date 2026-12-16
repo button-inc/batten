@@ -331,6 +331,9 @@ pub const TARGETS: &[&str] = &[
     "aarch64-unknown-linux-musl",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
+    // Git Bash on a Windows runner: the action runs this script there too, so
+    // the bootstrap serves dist's Windows zip (CLOUD-3135).
+    "x86_64-pc-windows-gnu",
 ];
 
 /// The programs the bootstrap may run, and nothing else (CLOUD-2203). Its
@@ -344,6 +347,11 @@ pub const BOOTSTRAP_PROGRAMS: &[&str] = &[
     "shasum",
     "tar",
     "rm",
+    // Windows only: Git Bash's `tar` cannot read a zip, so the archive is
+    // expanded by the PowerShell every Windows image ships, at the native path
+    // `cygpath` spells.
+    "powershell.exe",
+    "cygpath",
 ];
 
 /// What the bootstrap asks the release for: `dist`'s own stem and extension,
@@ -355,7 +363,9 @@ pub fn bootstrap_asset(name: &str) -> String {
     format!(
         "{}{}",
         crate::dist::tag_archive_stem(name, "$tag", "$target"),
-        crate::dist::archive_ext("x86_64-unknown-linux-gnu")
+        // The extension is the platform's, set beside `$target`: `.tar.gz`, or
+        // `.zip` for Windows (`dist::archive_ext`).
+        "$ext"
     )
 }
 
@@ -592,8 +602,9 @@ aarch64 | arm64) arch=aarch64 ;;
 *) fail "no release for $os/$arch" 1 ;;
 esac
 case "$os" in
-Linux) target="$arch-unknown-linux-musl" ;;
-Darwin) target="$arch-apple-darwin" ;;
+Linux) target="$arch-unknown-linux-musl" ext=.tar.gz exe={name} ;;
+Darwin) target="$arch-apple-darwin" ext=.tar.gz exe={name} ;;
+MINGW* | MSYS*) target="$arch-pc-windows-gnu" ext=.zip exe={name}.exe ;;
 *) fail "no release for $os/$arch" 1 ;;
 esac
 tmp=$(mktemp -d)
@@ -629,8 +640,11 @@ else
 	sum=$(shasum -a 256 "$tmp/$asset")
 fi
 [ "${{sum%% *}}" = "$want" ] || fail "$asset does not match the sha256 $tag published" 1
-tar -xzf "$tmp/$asset" -C "$tmp" {name}
-"$tmp/{name}" engine install "$@"
+case "$ext" in
+.zip) powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -Path '$(cygpath -w "$tmp/$asset")' -DestinationPath '$(cygpath -w "$tmp")' -Force" ;;
+*) tar -xzf "$tmp/$asset" -C "$tmp" {name} ;;
+esac
+"$tmp/$exe" engine install "$@"
 "#
     )
 }
@@ -745,7 +759,11 @@ mod tests {
     /// A `SHA256SUMS` body naming `digest` for every bootstrap target at v1.2.3.
     fn sums_of(digest: &str) -> String {
         TARGETS.iter().fold(String::new(), |mut sums, target| {
-            let _ = writeln!(sums, "{digest}  batten-v1.2.3-{target}.tar.gz");
+            let _ = writeln!(
+                sums,
+                "{digest}  batten-v1.2.3-{target}{}",
+                crate::dist::archive_ext(target)
+            );
             sums
         })
     }
@@ -960,7 +978,7 @@ mod tests {
     #[test]
     fn the_bootstrap_asset_is_dists_name_with_the_tags_version() {
         let asset = bootstrap_asset("batten");
-        assert_eq!(asset, "batten-$tag-$target.tar.gz");
+        assert_eq!(asset, "batten-$tag-$target$ext");
         for target in TARGETS {
             // `$target` first: `$tag` is a prefix of it.
             let concrete = asset.replace("$target", target).replace("$tag", "v1.2.3");

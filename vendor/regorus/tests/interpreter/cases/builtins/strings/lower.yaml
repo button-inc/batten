@@ -6,15 +6,15 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        v1 = lower("") # empty string
-        v2 = lower("a")
-        v3 = lower("A")
-        v4 = lower("AbCd")
-        v5 = lower("aBcD109")
-        v6 = lower("aabAB09_")
-        v7 = lower("longStrinGwitHmixofsmaLLandcAps")
+          v1 = lower("") # empty string
+          v2 = lower("a")
+          v3 = lower("A")
+          v4 = lower("AbCd")
+          v5 = lower("aBcD109")
+          v6 = lower("aabAB09_")
+          v7 = lower("longStrinGwitHmixofsmaLLandcAps")
 
     query: data.test
     want_result:
@@ -30,11 +30,11 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        v1 = lower("Σ")
-        v2 = lower("ὈΔΥΣΣΕΎΣ")
-        v3 = lower("LONG\u2C6FSTRING\u2C6FWITH\u2C6FNONASCII\u2C6FCHARS")
+          v1 = lower("Σ")
+          v2 = lower("ὈΔΥΣΣΕΎΣ")
+          v3 = lower("LONG\u2C6FSTRING\u2C6FWITH\u2C6FNONASCII\u2C6FCHARS")
 
     query: data.test
     want_result:

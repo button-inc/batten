@@ -119,7 +119,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 use batten::hook::EventExt as _;
 use batten::hook::HarnessExt as _;
 
@@ -590,17 +589,14 @@ fn a_step_that_hangs_is_killed_at_its_declared_bound() {
         .trim()
         .parse()
         .expect("a pid");
-    // `ps` rather than `/proc`, which the macOS leg does not have. A killed
-    // orphan is reaped by init on its own schedule, so a zombie is dead too.
-    let state = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &grandchild.to_string()])
-        .streamed_output()
-        .expect("run ps");
-    let state = String::from_utf8_lossy(&state.stdout).trim().to_owned();
-    assert!(
-        state.is_empty() || state.starts_with('Z'),
-        "the step's own child outlived the bound: pid {grandchild} is {state}"
-    );
+    // GONE, A ZOMBIE INCLUDED, by the shared exit watch (a pidfd or kqueue,
+    // never `ps`): a killed orphan is reaped by init on its own schedule. A
+    // child that outlived the bound never fires it and hangs the case, which
+    // the judge's cut files as the timeout it is.
+    batten_ambient::exit::of(grandchild.unsigned_abs())
+        .expect("a live pid")
+        .wait()
+        .expect("the step's own child is gone");
 }
 
 #[test]

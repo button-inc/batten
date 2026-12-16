@@ -7,10 +7,10 @@ cases:
   - note: keywords_in_refs/package field
     modules:
       - |
-        package test
-        allow if {
-          input.v0.package.format == "npm"
-        }
+          package test
+          allow if {
+            input.v0.package.format == "npm"
+          }
     input:
       v0:
         package:
@@ -21,8 +21,8 @@ cases:
   - note: keywords_in_refs/as field
     modules:
       - |
-        package test
-        x = input.as.type
+          package test
+          x = input.as.type
     input:
       as:
         type: string
@@ -32,8 +32,8 @@ cases:
   - note: keywords_in_refs/default field
     modules:
       - |
-        package test
-        x = input.default.value
+          package test
+          x = input.default.value
     input:
       default:
         value: 42
@@ -43,8 +43,8 @@ cases:
   - note: keywords_in_refs/else field
     modules:
       - |
-        package test
-        x = input.else.value
+          package test
+          x = input.else.value
     input:
       else:
         value: hello
@@ -54,8 +54,8 @@ cases:
   - note: keywords_in_refs/import field
     modules:
       - |
-        package test
-        x = input.import.name
+          package test
+          x = input.import.name
     input:
       import:
         name: foo
@@ -65,8 +65,8 @@ cases:
   - note: keywords_in_refs/not field
     modules:
       - |
-        package test
-        x = input.not.allowed
+          package test
+          x = input.not.allowed
     input:
       not:
         allowed: false
@@ -76,8 +76,8 @@ cases:
   - note: keywords_in_refs/null field
     modules:
       - |
-        package test
-        x = input.null.value
+          package test
+          x = input.null.value
     input:
       "null":
         value: 1
@@ -87,8 +87,8 @@ cases:
   - note: keywords_in_refs/some field
     modules:
       - |
-        package test
-        x = input.some.field
+          package test
+          x = input.some.field
     input:
       some:
         field: bar
@@ -98,8 +98,8 @@ cases:
   - note: keywords_in_refs/true field
     modules:
       - |
-        package test
-        x = input.true.x
+          package test
+          x = input.true.x
     input:
       "true":
         x: 2
@@ -109,8 +109,8 @@ cases:
   - note: keywords_in_refs/false field
     modules:
       - |
-        package test
-        x = input.false.x
+          package test
+          x = input.false.x
     input:
       "false":
         x: 3
@@ -120,8 +120,8 @@ cases:
   - note: keywords_in_refs/with field
     modules:
       - |
-        package test
-        x = input.with.config
+          package test
+          x = input.with.config
     input:
       with:
         config: test
@@ -131,14 +131,14 @@ cases:
   - note: keywords_in_refs/future keywords (if, in, every, contains)
     modules:
       - |
-        package test
-        import future.keywords
-        x if {
-          input.if.condition == true
-          input.in.set == "member"
-          input.every.item == "x"
-          input.contains.key == "val"
-        }
+          package test
+          import future.keywords
+          x if {
+            input.if.condition == true
+            input.in.set == "member"
+            input.every.item == "x"
+            input.contains.key == "val"
+          }
     input:
       if:
         condition: true
@@ -154,8 +154,8 @@ cases:
   - note: keywords_in_refs/chained keywords
     modules:
       - |
-        package test
-        x = input.package.import.default
+          package test
+          x = input.package.import.default
     input:
       package:
         import:
@@ -166,8 +166,8 @@ cases:
   - note: keywords_in_refs/data path with keyword
     modules:
       - |
-        package test
-        x = data.mydata.package.name
+          package test
+          x = data.mydata.package.name
     data:
       mydata:
         package:
@@ -178,16 +178,16 @@ cases:
   - note: keywords_in_refs/rego v1 all keywords
     modules:
       - |
-        package test
-        import rego.v1
-        allow if {
-          input.package.format == "npm"
-          input.default.value == 1
-          input.if.enabled == true
-          input.in.set == "member"
-          input.not.flag == false
-          input.with.config == "ok"
-        }
+          package test
+          import rego.v1
+          allow if {
+            input.package.format == "npm"
+            input.default.value == 1
+            input.if.enabled == true
+            input.in.set == "member"
+            input.not.flag == false
+            input.with.config == "ok"
+          }
     input:
       package:
         format: npm
@@ -207,8 +207,8 @@ cases:
   - note: keywords_in_refs/future keywords without import
     modules:
       - |
-        package test
-        x = [input.if.flag, input.in.value, input.every.item, input.contains.key]
+          package test
+          x = [input.if.flag, input.in.value, input.every.item, input.contains.key]
     input:
       if:
         flag: true
@@ -224,20 +224,20 @@ cases:
   - note: keywords_in_refs/package path keywords
     modules:
       - |
-        package words.if.default
-        value = 7
+          package words.if.default
+          value = 7
       - |
-        package test
-        x = data.words.if.default.value
+          package test
+          x = data.words.if.default.value
     query: data.test.x
     want_result: 7
 
   - note: keywords_in_refs/import path keywords
     modules:
       - |
-        package test
-        import data.catalog.if.default as kw
-        x = kw.value
+          package test
+          import data.catalog.if.default as kw
+          x = kw.value
     data:
       catalog:
         if:
@@ -249,17 +249,17 @@ cases:
   - note: keywords_in_refs/rule head keyword path
     modules:
       - |
-        package test
-        policy.default.level := 3
+          package test
+          policy.default.level := 3
     query: data.test.policy.default.level
     want_result: 3
 
   - note: keywords_in_refs/mixed dot keyword and dynamic bracket
     modules:
       - |
-        package test
-        x = input.package[segment].value
-        segment = "import"
+          package test
+          x = input.package[segment].value
+          segment = "import"
     input:
       package:
         import:

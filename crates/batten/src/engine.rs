@@ -595,8 +595,8 @@ pub const REPAIR_PINNED: &str = "mise exec -- batten engine install";
 ///
 /// One whole string, as [`REPAIR_PINNED`] is: the `&&` inside it is this
 /// engine's, and equality means no other composition rides it.
-/// `engine_install.rs`'s `the_locked_repair_runs_cold_to_an_installed_engine`
-/// executes it against a cold mise.
+/// `engine_install.rs`'s `the_floor_admits_only_the_whole_repair_spellings`
+/// holds the floor's admission of it; what mise does with it is mise's.
 pub const REPAIR_LOCKED: &str = "env MISE_LOCKFILE=true MISE_LOCKED=true mise install rust \
      && env MISE_LOCKFILE=true MISE_LOCKED=true MISE_EXEC_AUTO_INSTALL=false \
      mise exec -- batten engine install";

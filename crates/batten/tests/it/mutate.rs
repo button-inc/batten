@@ -113,8 +113,6 @@
 use crate::common;
 // Only the unix cases capture a child, so only they need the adapter's trait.
 #[cfg(unix)]
-use batten::capture::Streamed as _;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -432,45 +430,50 @@ fn every_declared_row_applies_in_process_and_changes_its_file() {
 /// THE IN-PROCESS APPLIER IS SED, BYTE FOR BYTE, ON EVERY DECLARED ROW (CLOUD-2255).
 ///
 /// The differential that proves the conversion did not change what any row
-/// mutates: each row's script through the host's `sed` and through
-/// [`batten::mutate::substitute`] must produce identical bytes. This is the only
-/// place `sed` is still run, and only as the oracle; a host without it fails.
-#[cfg(unix)]
+/// mutates: each row's script through [`batten::mutate::substitute`] must
+/// produce the bytes real `sed` produced, whose digests are COMMITTED in
+/// `tests/fixtures/sed-oracle.tsv`. `sed` is the oracle, never the subject, so
+/// it runs where fixtures are made (`mise run fixtures:sed-oracle`), never in
+/// the suite: no host program is spawned here (CLOUD-3135). A row with no
+/// oracle digest fails, naming the task, so a new row is never compared to
+/// nothing.
 #[test]
 fn the_in_process_applier_matches_sed_on_every_declared_row() {
-    use std::process::{Command, Stdio};
-
     let root = common::at_root("");
-    // sed READS A COPY BY PATH: piping the whole file to its stdin before reading
-    // its stdout deadlocks once the output pipe fills.
-    let copy = common::scratch("mutate-sed-oracle").join("source");
-    let mut differ = Vec::new();
+    let oracle: std::collections::BTreeMap<(String, String), String> = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sed-oracle.tsv"),
+    )
+    .expect("the committed sed oracle")
+    .lines()
+    .filter_map(|line| {
+        let mut fields = line.splitn(3, '\t');
+        Some((
+            (fields.next()?.to_owned(), fields.next()?.to_owned()),
+            fields.next()?.to_owned(),
+        ))
+    })
+    .collect();
+    let (mut differ, mut unrecorded) = (Vec::new(), Vec::new());
     for path in &declared_runner_sources(&root) {
         let Ok(text) = std::fs::read_to_string(root.join(path)) else {
             continue;
         };
-        std::fs::write(&copy, &text).expect("copy the source");
         for row in batten::mutate::rows_of(&root, path) {
-            // A MISSING ORACLE FAILS, never skips: a unix host without `sed`
-            // would otherwise pass this case having compared nothing.
-            let out = Command::new("sed")
-                .arg("-e")
-                .arg(&row.script)
-                .arg(&copy)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .streamed_output_keeping(batten::capture::Keep {
-                    stdin: true,
-                    stdout: false,
-                    stderr: true,
-                })
-                .expect("`sed` is the oracle this case compares against");
-            let sed = String::from_utf8_lossy(&out.stdout).into_owned();
-            if batten::mutate::substitute(&text, &row.script).as_deref() != Some(sed.as_str()) {
+            let Some(sed) = oracle.get(&(path.clone(), row.slug.clone())) else {
+                unrecorded.push(format!("{path} {}", row.slug));
+                continue;
+            };
+            let ours = batten::mutate::substitute(&text, &row.script)
+                .map(|applied| batten_facts::digest::sha256_hex(applied.as_bytes()));
+            if ours.as_deref() != Some(sed.as_str()) {
                 differ.push(format!("{path} {}", row.slug));
             }
         }
     }
+    assert!(
+        unrecorded.is_empty(),
+        "rows with no sed digest; run `mise run fixtures:sed-oracle`: {unrecorded:#?}"
+    );
     assert!(
         differ.is_empty(),
         "the applier differs from sed: {differ:#?}"

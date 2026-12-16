@@ -3,9 +3,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a = b
-        b = 5
+          package test
+          a = b
+          b = 5
     query: data.test
     want_result:
       a: 5
@@ -15,10 +15,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a = b
-        b = c
-        c = a
+          package test
+          a = b
+          b = c
+          c = a
     query: data.test
     error: recursion detected
 
@@ -26,12 +26,12 @@ cases:
     data: {}
     modules:
       - |
-        package a
-        x = data.b.y * 2
+          package a
+          x = data.b.y * 2
       - |
-        package b
-        y = 10
-        z = data.a.x + 5
+          package b
+          y = 10
+          z = data.a.x + 5
     query: data
     want_result:
       a:
@@ -44,10 +44,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a.b.c = 1
-        a.b.d = a.b.e
-        a.b.e = a.b.c
+          package test
+          a.b.c = 1
+          a.b.d = a.b.e
+          a.b.e = a.b.c
     query: data.test
     want_result:
       a:

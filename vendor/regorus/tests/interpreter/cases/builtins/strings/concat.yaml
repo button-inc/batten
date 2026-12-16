@@ -6,19 +6,19 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        # Arrays
-        a1 = concat(", ", ["Hello", "world"])
-        a2 = concat("", ["Hello", "world"]) # empty delimiter
-        a3 = concat(",", []) # empty array
-        a4 = concat("", []) # empty array and delimiter
+          # Arrays
+          a1 = concat(", ", ["Hello", "world"])
+          a2 = concat("", ["Hello", "world"]) # empty delimiter
+          a3 = concat(",", []) # empty array
+          a4 = concat("", []) # empty array and delimiter
 
-        # Sets
-        s1 = concat(", ", {"world", "Hello"})
-        s2 = concat("", {"world", "Hello"}) # empty delimiter
-        s3 = concat(",", set()) # empty set
-        s4 = concat("", set()) # empty set and delimiter
+          # Sets
+          s1 = concat(", ", {"world", "Hello"})
+          s2 = concat("", {"world", "Hello"}) # empty delimiter
+          s3 = concat(",", set()) # empty set
+          s4 = concat("", set()) # empty set and delimiter
 
     query: data.test
     want_result:
@@ -35,9 +35,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x { false }
-        y = concat(x, [])
+          package test
+          x { false }
+          y = concat(x, [])
     query: data.test
     want_result: {}
 
@@ -45,9 +45,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x { false }
-        y = concat(",", x)
+          package test
+          x { false }
+          y = concat(",", x)
     query: data.test
     want_result: {}
 
@@ -86,7 +86,6 @@ cases:
     modules: ["package test\nx=concat({}, [])"]
     query: data.test
     error: "`concat` expects string argument."
-
 
   - note: invalid-null-collection
     data: {}

@@ -21,9 +21,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load [1, 2, 3] into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call count(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load [1, 2, 3] into register 0
+      - "BuiltinCall { params_index: 0 }" # Call count(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 3
 
   - note: builtin_count_string
@@ -40,16 +40,16 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load "hello" into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call count(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load "hello" into register 0
+      - "BuiltinCall { params_index: 0 }" # Call count(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 5
 
   - note: builtin_count_object
     description: Test count builtin with object argument
     example_rego: "count({\"a\": 1, \"b\": 2})"
     literals:
-      - {"a": 1, "b": 2}
+      - { "a": 1, "b": 2 }
     instruction_params:
       builtin_infos:
         - name: "count"
@@ -59,9 +59,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load object into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call count(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load object into register 0
+      - "BuiltinCall { params_index: 0 }" # Call count(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 2
 
   - note: builtin_count_empty_array
@@ -78,9 +78,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load empty array into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call count(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load empty array into register 0
+      - "BuiltinCall { params_index: 0 }" # Call count(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 0
 
   # Max Function Tests
@@ -98,9 +98,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load [1, 5, 3] into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call max(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load [1, 5, 3] into register 0
+      - "BuiltinCall { params_index: 0 }" # Call max(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 5
 
   - note: builtin_max_empty_array
@@ -117,9 +117,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load empty array into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call max(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load empty array into register 0
+      - "BuiltinCall { params_index: 0 }" # Call max(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: "#undefined"
 
   # Min Function Tests
@@ -137,9 +137,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load [1, 5, 3] into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call min(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load [1, 5, 3] into register 0
+      - "BuiltinCall { params_index: 0 }" # Call min(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 1
 
   # Sum Function Tests
@@ -157,9 +157,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load [1, 2, 3, 4] into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call sum(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load [1, 2, 3, 4] into register 0
+      - "BuiltinCall { params_index: 0 }" # Call sum(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 10
 
   - note: builtin_sum_empty_array
@@ -176,9 +176,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load empty array into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call sum(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load empty array into register 0
+      - "BuiltinCall { params_index: 0 }" # Call sum(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 0
 
   # String Functions Tests
@@ -196,9 +196,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load "hello" into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call upper(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load "hello" into register 0
+      - "BuiltinCall { params_index: 0 }" # Call upper(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: "HELLO"
 
   - note: builtin_lower_string
@@ -215,9 +215,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load "WORLD" into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call lower(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load "WORLD" into register 0
+      - "BuiltinCall { params_index: 0 }" # Call lower(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: "world"
 
   # Multi-argument Builtin Tests
@@ -236,10 +236,10 @@ cases:
           builtin_index: 0
           args: [0, 1]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load "hello world" into register 0
-      - "Load { dest: 1, literal_idx: 1 }"      # Load "world" into register 1
-      - "BuiltinCall { params_index: 0 }"       # Call contains(register[0], register[1]), result in register 2
-      - "Return { value: 2 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load "hello world" into register 0
+      - "Load { dest: 1, literal_idx: 1 }" # Load "world" into register 1
+      - "BuiltinCall { params_index: 0 }" # Call contains(register[0], register[1]), result in register 2
+      - "Return { value: 2 }" # Return result
     want_result: true
 
   - note: builtin_contains_string_false
@@ -257,10 +257,10 @@ cases:
           builtin_index: 0
           args: [0, 1]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load "hello" into register 0
-      - "Load { dest: 1, literal_idx: 1 }"      # Load "world" into register 1
-      - "BuiltinCall { params_index: 0 }"       # Call contains(register[0], register[1]), result in register 2
-      - "Return { value: 2 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load "hello" into register 0
+      - "Load { dest: 1, literal_idx: 1 }" # Load "world" into register 1
+      - "BuiltinCall { params_index: 0 }" # Call contains(register[0], register[1]), result in register 2
+      - "Return { value: 2 }" # Return result
     want_result: false
 
   # Array Function Tests
@@ -278,9 +278,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load unsorted array into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call sort(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load unsorted array into register 0
+      - "BuiltinCall { params_index: 0 }" # Call sort(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: [1, 1, 3, 4, 5]
 
   # Type Function Tests
@@ -298,9 +298,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load "hello" into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call type_name(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load "hello" into register 0
+      - "BuiltinCall { params_index: 0 }" # Call type_name(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: "string"
 
   - note: builtin_type_number
@@ -317,9 +317,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load 42 into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call type_name(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load 42 into register 0
+      - "BuiltinCall { params_index: 0 }" # Call type_name(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: "number"
 
   - note: builtin_type_array
@@ -336,9 +336,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load array into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call type_name(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load array into register 0
+      - "BuiltinCall { params_index: 0 }" # Call type_name(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: "array"
 
   # Complex Builtin Chain Tests
@@ -361,10 +361,10 @@ cases:
           builtin_index: 1
           args: [1]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load "HELLO" into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call lower(register[0]), result in register 1
-      - "BuiltinCall { params_index: 1 }"       # Call upper(register[1]), result in register 2
-      - "Return { value: 2 }"                   # Return final result
+      - "Load { dest: 0, literal_idx: 0 }" # Load "HELLO" into register 0
+      - "BuiltinCall { params_index: 0 }" # Call lower(register[0]), result in register 1
+      - "BuiltinCall { params_index: 1 }" # Call upper(register[1]), result in register 2
+      - "Return { value: 2 }" # Return final result
     want_result: "HELLO"
 
   # Number Function Tests
@@ -382,9 +382,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load 42 into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call abs(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load 42 into register 0
+      - "BuiltinCall { params_index: 0 }" # Call abs(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 42
 
   - note: builtin_abs_negative
@@ -401,9 +401,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load -42 into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call abs(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load -42 into register 0
+      - "BuiltinCall { params_index: 0 }" # Call abs(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: 42
 
   # Set Function Tests - Commented out due to set literal parsing issues
@@ -427,9 +427,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load 42 into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call nonexistent_function(register[0]), should error
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load 42 into register 0
+      - "BuiltinCall { params_index: 0 }" # Call nonexistent_function(register[0]), should error
+      - "Return { value: 1 }" # Return result
     want_error: "Missing builtin function: nonexistent_function"
 
   # Test sets and union builtin
@@ -437,14 +437,11 @@ cases:
     description: Test union builtin with set of sets
     example_rego: "union([{1, 2}, {2, 3}])"
     literals:
-      - 
-        set!:
-          - 
-            set!:
+      - set!:
+          - set!:
               - 1
               - 2
-          - 
-            set!:
+          - set!:
               - 2
               - 3
     instructions:
@@ -480,9 +477,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load true into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call is_boolean(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load true into register 0
+      - "BuiltinCall { params_index: 0 }" # Call is_boolean(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: true
 
   - note: builtin_is_boolean_false
@@ -499,9 +496,9 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load false into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call is_boolean(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load false into register 0
+      - "BuiltinCall { params_index: 0 }" # Call is_boolean(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: true
 
   - note: builtin_is_boolean_number
@@ -518,7 +515,7 @@ cases:
           builtin_index: 0
           args: [0]
     instructions:
-      - "Load { dest: 0, literal_idx: 0 }"      # Load 42 into register 0
-      - "BuiltinCall { params_index: 0 }"       # Call is_boolean(register[0]), result in register 1
-      - "Return { value: 1 }"                   # Return result
+      - "Load { dest: 0, literal_idx: 0 }" # Load 42 into register 0
+      - "BuiltinCall { params_index: 0 }" # Call is_boolean(register[0]), result in register 1
+      - "Return { value: 1 }" # Return result
     want_result: false

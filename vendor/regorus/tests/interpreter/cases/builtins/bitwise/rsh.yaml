@@ -6,9 +6,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        x = bits.rsh(1, "str")
+          x = bits.rsh(1, "str")
     query: data.test
     error: "`bits.rsh` expects numeric argument. Got `\"str\"` instead"
 
@@ -16,9 +16,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        x = bits.rsh("str", 1)
+          x = bits.rsh("str", 1)
     query: data.test
     error: "`bits.rsh` expects numeric argument. Got `\"str\"` instead"
 
@@ -26,9 +26,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        x = bits.rsh(1, 1, 1)
+          x = bits.rsh(1, 1, 1)
     query: data.test
     error: "`bits.rsh` expects 2 arguments"
 
@@ -36,9 +36,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        x = bits.rsh(1)
+          x = bits.rsh(1)
     query: data.test
     error: "`bits.rsh` expects 2 arguments"
 
@@ -46,9 +46,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        x = bits.rsh(9, 2)
+          x = bits.rsh(9, 2)
     query: data.test
     want_result:
-      x : 2
+      x: 2

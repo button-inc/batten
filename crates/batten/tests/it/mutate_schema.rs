@@ -1794,13 +1794,20 @@ fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
         .stdout(std::process::Stdio::null())
         .spawn()
         .expect("start the owner");
-    let mut starter = std::process::Command::new("sh");
+    // AN ORPHANER over the recorder, as a shell that backgrounds it, says its
+    // pid, waits for a line and exits: the recorder is then reparented.
+    let mut starter = common::orphaner_of(
+        &[
+            common::batten_exe().as_ref(),
+            "__schema-record".as_ref(),
+            "tail".as_ref(),
+            "-f".as_ref(),
+            "/dev/null".as_ref(),
+        ],
+        None,
+        true,
+    );
     starter
-        .args([
-            "-c",
-            "\"$0\" __schema-record tail -f /dev/null </dev/null >/dev/null 2>&1 & echo $!; read -r _; exit 0",
-        ])
-        .arg(common::batten_exe())
         .env(batten::mutate::schema::REACH, &reach)
         .env("BATTEN_SUITE_OWNER", owner.id().to_string())
         .stdin(std::process::Stdio::piped())
@@ -1808,10 +1815,17 @@ fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
     std::os::unix::process::CommandExt::process_group(&mut starter, 0);
     let mut shell = starter.spawn().expect("start the shell");
     let group = shell.id();
+    // The pid is the first line that parses as one: libtest's own lines come
+    // first.
     let mut line = String::new();
-    std::io::BufReader::new(shell.stdout.take().expect("its stdout"))
-        .read_line(&mut line)
-        .expect("the recorder's pid");
+    let mut said = std::io::BufReader::new(shell.stdout.take().expect("its stdout"));
+    while line.trim().parse::<i32>().is_err() {
+        line.clear();
+        assert!(
+            said.read_line(&mut line).expect("the recorder's pid") > 0,
+            "the orphaner ended without a pid"
+        );
+    }
     // THE RECORDER STARTED UNDER ITS SHELL, as one starts under its nextest:
     // its record directory exists only once it is past its owner watch.
     while !std::fs::read_dir(&reach)

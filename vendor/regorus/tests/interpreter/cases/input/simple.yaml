@@ -4,24 +4,24 @@
 cases:
   - note: input-basic-1
     data: {}
-    input:  {
-      x: 1
+    input: {
+      x: 1,
     }
     modules:
       - |
-        package test
+          package test
 
-        x[a] {
-          a = y
-        }
+          x[a] {
+            a = y
+          }
 
-        y[a] {
-          a = input.x + 5
-        }
+          y[a] {
+            a = input.x + 5
+          }
 
     query: data.test
     want_result:
-      y: 
+      y:
         set!: [6]
-      x: 
-        set!: [ set!: [6] ]
+      x:
+        set!: [set!: [6]]

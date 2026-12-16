@@ -13,18 +13,18 @@ cases:
         environment: "production"
     modules:
       - |
-        package azure.policy.allow
-        
-        import rego.v1
-        
-        __target__ := "target.tests.azure_policy"
-        
-        default allow := false
-        
-        allow if {
-          input.type == "Microsoft.Storage/storageAccounts"
-          input.properties.supportsHttpsTrafficOnly == true
-        }
+          package azure.policy.allow
+
+          import rego.v1
+
+          __target__ := "target.tests.azure_policy"
+
+          default allow := false
+
+          allow if {
+            input.type == "Microsoft.Storage/storageAccounts"
+            input.properties.supportsHttpsTrafficOnly == true
+          }
     query: data.azure.policy.allow.allow
     want_result: true
 
@@ -40,18 +40,18 @@ cases:
         minimumTlsVersion: "TLS1_0"
     modules:
       - |
-        package azure.policy.deny
-        
-        import rego.v1
-        
-        __target__ := "target.tests.azure_policy"
-        
-        deny := {
-          "message": "HTTPS traffic must be enabled"
-        } if {
-          input.type == "Microsoft.Storage/storageAccounts"
-          input.properties.supportsHttpsTrafficOnly == false
-        }
+          package azure.policy.deny
+
+          import rego.v1
+
+          __target__ := "target.tests.azure_policy"
+
+          deny := {
+            "message": "HTTPS traffic must be enabled"
+          } if {
+            input.type == "Microsoft.Storage/storageAccounts"
+            input.properties.supportsHttpsTrafficOnly == false
+          }
     query: data.azure.policy.deny.deny
     want_result:
       message: "HTTPS traffic must be enabled"
@@ -63,18 +63,18 @@ cases:
       name: "test"
     modules:
       - |
-        package azure.policy.invalid
-        
-        import rego.v1
-        
-        __target__ := "target.tests.azure_policy"
-        
-        default allow := false
-        
-        allow if {
-          input.type == "Microsoft.Storage/storageAccounts"
-          input.properties.supportsHttpsTrafficOnly == true
-        }
+          package azure.policy.invalid
+
+          import rego.v1
+
+          __target__ := "target.tests.azure_policy"
+
+          default allow := false
+
+          allow if {
+            input.type == "Microsoft.Storage/storageAccounts"
+            input.properties.supportsHttpsTrafficOnly == true
+          }
     query: data.azure.policy.invalid.allow
     want_result: false
 
@@ -88,17 +88,17 @@ cases:
         supportsHttpsTrafficOnly: true
     modules:
       - |
-        package azure.policy["version.1"]
+          package azure.policy["version.1"]
 
-        import rego.v1
+          import rego.v1
 
-        __target__ := "target.tests.azure_policy"
+          __target__ := "target.tests.azure_policy"
 
-        default allow := false
+          default allow := false
 
-        allow if {
-          input.type == "Microsoft.Storage/storageAccounts"
-          input.properties.supportsHttpsTrafficOnly == true
-        }
+          allow if {
+            input.type == "Microsoft.Storage/storageAccounts"
+            input.properties.supportsHttpsTrafficOnly == true
+          }
     query: data.azure.policy["version.1"].allow
     want_result: true

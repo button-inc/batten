@@ -36,7 +36,7 @@ cases:
     instructions:
       - "LoadData { dest: 0 }"
       - "Return { value: 0 }"
-    want_result: {}  # Default empty since harness may not set data
+    want_result: {} # Default empty since harness may not set data
 
   - note: load_input_with_values
     description: LoadInput returns populated input object
@@ -46,7 +46,7 @@ cases:
     instructions:
       - "LoadInput { dest: 0 }"
       - "Return { value: 0 }"
-    want_result: {}  # Default empty
+    want_result: {} # Default empty
 
   - note: load_data_and_index
     description: LoadData followed by indexing
@@ -59,7 +59,7 @@ cases:
       - "Load { dest: 1, literal_idx: 0 }"
       - "Index { dest: 2, container: 0, key: 1 }"
       - "Return { value: 2 }"
-    want_result: "#undefined"  # users doesn't exist in empty data
+    want_result: "#undefined" # users doesn't exist in empty data
 
   - note: load_input_and_index
     description: LoadInput followed by indexing
@@ -75,7 +75,7 @@ cases:
       - "Load { dest: 3, literal_idx: 1 }"
       - "Index { dest: 4, container: 2, key: 3 }"
       - "Return { value: 4 }"
-    want_result: "#undefined"  # user doesn't exist in empty input
+    want_result: "#undefined" # user doesn't exist in empty input
 
   - note: load_data_multiple_times
     description: LoadData can be called multiple times
@@ -112,7 +112,7 @@ cases:
       - "LoadInput { dest: 1 }"
       - "Eq { dest: 2, left: 0, right: 1 }"
       - "Return { value: 2 }"
-    want_result: true  # Both empty {}
+    want_result: true # Both empty {}
 
   - note: load_data_in_loop
     description: LoadData inside loop body
@@ -219,7 +219,7 @@ cases:
       - "LoadFalse { dest: 3 }"
       - "Or { dest: 4, left: 2, right: 3 }"
       - "Return { value: 4 }"
-    want_result: "#undefined"  # flag is undefined
+    want_result: "#undefined" # flag is undefined
 
   - note: load_data_chained_index
     description: Deep path indexing on data

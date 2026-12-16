@@ -5,7 +5,7 @@
 cases:
   - note: automatic_array_comprehension_advances_after_missing_yields
     literals: &literals
-      - [{}, {"k": "ok"}, {}]
+      - [{}, { "k": "ok" }, {}]
       - k
     instruction_params:
       comprehension_begin_params:
@@ -39,8 +39,8 @@ cases:
           body_start: 3
           comprehension_end: 6
     instructions: *instructions
-    want_result: {set!: ["ok"]}
-    want_result_strict: {set!: ["ok"]}
+    want_result: { set!: ["ok"] }
+    want_result_strict: { set!: ["ok"] }
 
   - note: automatic_object_comprehension_advances_after_missing_yields
     literals: *literals
@@ -54,12 +54,12 @@ cases:
           body_start: 3
           comprehension_end: 6
     instructions: *instructions
-    want_result: {"ok": "ok"}
-    want_result_strict: {"ok": "ok"}
+    want_result: { "ok": "ok" }
+    want_result_strict: { "ok": "ok" }
 
   - note: generic_index_move_object_set_keep_undefined_overwrite_semantics
     literals:
-      - {"k": 1}
+      - { "k": 1 }
       - absent
       - k
     instructions:

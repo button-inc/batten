@@ -261,7 +261,6 @@ mod init;
 mod install_gate;
 mod install_local;
 mod install_script;
-mod install_web;
 mod inverted_board_cases;
 mod issue_key;
 mod judge_kind;

@@ -6,9 +6,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, 0, 0)
+          a := time.add_date(1703444325734390000, 0, 0, 0)
     query: data.test
     want_result:
       a: 1703444325734390000
@@ -17,10 +17,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 1, 0, 0)
-        b := time.add_date(1703444325734390000, 60, 0, 0)
+          a := time.add_date(1703444325734390000, 1, 0, 0)
+          b := time.add_date(1703444325734390000, 60, 0, 0)
     query: data.test
     want_result:
       a: 1735066725734390000
@@ -30,10 +30,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, -1, 0, 0)
-        b := time.add_date(1703444325734390000, -60, 0, 0)
+          a := time.add_date(1703444325734390000, -1, 0, 0)
+          b := time.add_date(1703444325734390000, -60, 0, 0)
     query: data.test
     want_result:
       a: 1671908325734390000
@@ -43,9 +43,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 2147483647, 0, 0)
+          a := time.add_date(1703444325734390000, 2147483647, 0, 0)
     query: data.test
     want_result: {}
 
@@ -53,9 +53,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, -2147483647, 0, 0)
+          a := time.add_date(1703444325734390000, -2147483647, 0, 0)
     query: data.test
     want_result: {}
 
@@ -63,10 +63,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, 1, 0)
-        b := time.add_date(1703444325734390000, 0, 12, 0)
+          a := time.add_date(1703444325734390000, 0, 1, 0)
+          b := time.add_date(1703444325734390000, 0, 12, 0)
     query: data.test
     want_result:
       a: 1706122725734390000
@@ -76,10 +76,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, -1, 0)
-        b := time.add_date(1703444325734390000, 0, -12, 0)
+          a := time.add_date(1703444325734390000, 0, -1, 0)
+          b := time.add_date(1703444325734390000, 0, -12, 0)
     query: data.test
     want_result:
       a: 1700852325734390000
@@ -89,10 +89,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, 15, 0)
-        b := time.add_date(1703444325734390000, 0, 19, 0)
+          a := time.add_date(1703444325734390000, 0, 15, 0)
+          b := time.add_date(1703444325734390000, 0, 19, 0)
     query: data.test
     want_result:
       a: 1742842725734390000
@@ -102,10 +102,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, -15, 0)
-        b := time.add_date(1703444325734390000, 0, -19, 0)
+          a := time.add_date(1703444325734390000, 0, -15, 0)
+          b := time.add_date(1703444325734390000, 0, -19, 0)
     query: data.test
     want_result:
       a: 1664045925734390000
@@ -115,10 +115,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, 0, 5)
-        b := time.add_date(1703444325734390000, 0, 0, 16)
+          a := time.add_date(1703444325734390000, 0, 0, 5)
+          b := time.add_date(1703444325734390000, 0, 0, 16)
     query: data.test
     want_result:
       a: 1703876325734390000
@@ -128,10 +128,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, 0, -5)
-        b := time.add_date(1703444325734390000, 0, 0, -16)
+          a := time.add_date(1703444325734390000, 0, 0, -5)
+          b := time.add_date(1703444325734390000, 0, 0, -16)
     query: data.test
     want_result:
       a: 1703012325734390000
@@ -141,10 +141,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, 0, 31)
-        b := time.add_date(1703444325734390000, 0, 0, 37)
+          a := time.add_date(1703444325734390000, 0, 0, 31)
+          b := time.add_date(1703444325734390000, 0, 0, 37)
     query: data.test
     want_result:
       a: 1706122725734390000
@@ -154,10 +154,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 0, 0, -31)
-        b := time.add_date(1703444325734390000, 0, 0, -37)
+          a := time.add_date(1703444325734390000, 0, 0, -31)
+          b := time.add_date(1703444325734390000, 0, 0, -37)
     query: data.test
     want_result:
       a: 1700765925734390000
@@ -167,15 +167,15 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, 213, 6, 5)
-        b := time.add_date(1703444325734390000, 5, 0, 6)
-        c := time.add_date(1703444325734390000, 0, 3, 16)
-        d := time.add_date(1703444325734390000, 7, 3, 0)
-        e := time.add_date(1703444325734390000, 10, 2, 16)
-        f := time.add_date(1703444325734390000, 10, 14, 16)
-        g := time.add_date(1703444325734390000, 10, 14, 75)
+          a := time.add_date(1703444325734390000, 213, 6, 5)
+          b := time.add_date(1703444325734390000, 5, 0, 6)
+          c := time.add_date(1703444325734390000, 0, 3, 16)
+          d := time.add_date(1703444325734390000, 7, 3, 0)
+          e := time.add_date(1703444325734390000, 10, 2, 16)
+          f := time.add_date(1703444325734390000, 10, 14, 16)
+          g := time.add_date(1703444325734390000, 10, 14, 75)
     query: data.test
     want_result:
       a: 8441261925734390000
@@ -190,15 +190,15 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, -213, -6, -5)
-        b := time.add_date(1703444325734390000, -5, 0, -6)
-        c := time.add_date(1703444325734390000, 0, -3, -16)
-        d := time.add_date(1703444325734390000, -7, -3, 0)
-        e := time.add_date(1703444325734390000, -10, -2, -16)
-        f := time.add_date(1703444325734390000, -10, -14, -16)
-        g := time.add_date(1703444325734390000, -10, -14, -75)
+          a := time.add_date(1703444325734390000, -213, -6, -5)
+          b := time.add_date(1703444325734390000, -5, 0, -6)
+          c := time.add_date(1703444325734390000, 0, -3, -16)
+          d := time.add_date(1703444325734390000, -7, -3, 0)
+          e := time.add_date(1703444325734390000, -10, -2, -16)
+          f := time.add_date(1703444325734390000, -10, -14, -16)
+          g := time.add_date(1703444325734390000, -10, -14, -75)
     query: data.test
     want_result:
       a: -5034459674265610000
@@ -213,15 +213,15 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date(1703444325734390000, -213, 6, -5)
-        b := time.add_date(1703444325734390000, 5, 0, -6)
-        c := time.add_date(1703444325734390000, 0, -3, -16)
-        d := time.add_date(1703444325734390000, 8, -3, 0)
-        e := time.add_date(1703444325734390000, -10, 2, 16)
-        f := time.add_date(1703444325734390000, -10, 14, -16)
-        g := time.add_date(1703444325734390000, 10, 14, -75)
+          a := time.add_date(1703444325734390000, -213, 6, -5)
+          b := time.add_date(1703444325734390000, 5, 0, -6)
+          c := time.add_date(1703444325734390000, 0, -3, -16)
+          d := time.add_date(1703444325734390000, 8, -3, 0)
+          e := time.add_date(1703444325734390000, -10, 2, 16)
+          f := time.add_date(1703444325734390000, -10, 14, -16)
+          g := time.add_date(1703444325734390000, 10, 14, -75)
     query: data.test
     want_result:
       a: -5002923674265610000
@@ -236,18 +236,18 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date()
+          a := time.add_date()
     query: data.test
-    error: '`time.add_date` expects 4 arguments'
+    error: "`time.add_date` expects 4 arguments"
 
   - note: invalid-type
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.add_date("1703444325734390000", 0, 0, 0)
+          a := time.add_date("1703444325734390000", 0, 0, 0)
     query: data.test
     error: '`time.add_date` expects `ns` to be a `number` or `array[number, string]`. Got `"1703444325734390000"` instead'

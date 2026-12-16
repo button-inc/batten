@@ -6,10 +6,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a.b.c = 1
-        a.b.d = 2
-        y = a.b
+          package test
+          a.b.c = 1
+          a.b.d = 2
+          y = a.b
     query: data.test
     want_result:
       a:
@@ -24,10 +24,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a.b.c = 1
-        y = a.b
-        a.b.d = 2
+          package test
+          a.b.c = 1
+          y = a.b
+          a.b.d = 2
     query: data.test
     want_result:
       a:
@@ -42,14 +42,14 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a.b.c = 1
-        y = a.b
-        a.b.d = 2
-        a[p][q] = 3 {
-          p = "b"
-          q = "e"
-        }
+          package test
+          a.b.c = 1
+          y = a.b
+          a.b.d = 2
+          a[p][q] = 3 {
+            p = "b"
+            q = "e"
+          }
     query: data.test
     want_result:
       a:

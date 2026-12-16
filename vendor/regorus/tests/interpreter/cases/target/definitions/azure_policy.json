@@ -15,12 +15,20 @@
       "required": ["type", "subscriptionId"]
     },
     {
-      "type": "object", 
+      "type": "object",
       "properties": {
         "type": { "const": "Microsoft.Storage/storageAccounts" },
         "name": { "type": "string" },
         "location": { "type": "string" },
-        "kind": { "enum": ["Storage", "StorageV2", "BlobStorage", "FileStorage", "BlockBlobStorage"] },
+        "kind": {
+          "enum": [
+            "Storage",
+            "StorageV2",
+            "BlobStorage",
+            "FileStorage",
+            "BlockBlobStorage"
+          ]
+        },
         "properties": {
           "type": "object",
           "properties": {
@@ -33,8 +41,14 @@
                 "services": {
                   "type": "object",
                   "properties": {
-                    "blob": { "type": "object", "properties": { "enabled": { "type": "boolean" } } },
-                    "file": { "type": "object", "properties": { "enabled": { "type": "boolean" } } }
+                    "blob": {
+                      "type": "object",
+                      "properties": { "enabled": { "type": "boolean" } }
+                    },
+                    "file": {
+                      "type": "object",
+                      "properties": { "enabled": { "type": "boolean" } }
+                    }
                   }
                 }
               }
@@ -70,7 +84,11 @@
                       "destinationPortRange": { "type": "string" },
                       "sourceAddressPrefix": { "type": "string" },
                       "destinationAddressPrefix": { "type": "string" },
-                      "priority": { "type": "integer", "minimum": 100, "maximum": 4096 }
+                      "priority": {
+                        "type": "integer",
+                        "minimum": 100,
+                        "maximum": 4096
+                      }
                     }
                   }
                 }

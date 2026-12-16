@@ -6,13 +6,13 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a = [1, 2, 3, 4]
+          a = [1, 2, 3, 4]
 
-        p = x {
-          count(a, x)
-        }
+          p = x {
+            count(a, x)
+          }
 
     query: data.test.p = x
     want_result:

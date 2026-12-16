@@ -1110,63 +1110,16 @@ fn the_timeout_is_what_ends_it_rather_than_an_instant_failure() {
 #[cfg(target_os = "linux")]
 #[test]
 fn host_ca_configuration_reaches_the_fetch() {
-    use std::net::TcpListener;
-    use std::process::{Command, Stdio};
-
     let env = Env::new("provision-https");
     let tls = env.artifacts.join("tls");
     fs::create_dir_all(&tls).unwrap();
     let at = |name: &str| tls.join(name).to_str().unwrap().to_owned();
 
-    common::mint_ca_and_server_certificate(&tls);
+    // Served from the reactor with the CA it mints, over `tls` itself; the
+    // listener holds its own port, so no parallel run can take it.
+    let server = common::tls_www(&tls, &tls);
+    let port = server.port;
     fs::write(tls.join("payload.bin"), BINARY).unwrap();
-
-    // Bind to find a free port, then release it for the listener. A fixed port
-    // would collide with a parallel test run.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut server = Command::new("openssl")
-        .args([
-            "s_server",
-            "-accept",
-            &port.to_string(),
-            "-cert",
-            "cert.pem",
-            "-key",
-            "key.pem",
-            "-WWW",
-        ])
-        .current_dir(&tls)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("start the local TLS listener");
-
-    // WAIT FOR THE LISTENER ON ITS OWN WORD, never on a clock (CLOUD-2789):
-    // `s_server` says `ACCEPT` on stdout once it is listening, which is the
-    // event, so this blocks on that line. An EOF before it is a listener that
-    // never came up. Without `-quiet`, because that is what silences it.
-    let mut said = std::io::BufReader::new(server.stdout.take().expect("piped stdout"));
-    let mut line = String::new();
-    let mut ready = false;
-    while std::io::BufRead::read_line(&mut said, &mut line).unwrap_or(0) > 0 {
-        if line.trim() == "ACCEPT" {
-            ready = true;
-            break;
-        }
-        line.clear();
-    }
-    assert!(ready, "the TLS listener never came up");
-    // Drained to its end, so a chatty listener never blocks on a full pipe;
-    // the drain ends with the listener's EOF when the case stops it.
-    let _ = batten_ambient::reactor::off_clock(move || {
-        let mut rest = [0_u8; 4096];
-        while std::io::Read::read(&mut said, &mut rest).unwrap_or(0) > 0 {}
-    });
 
     // The CA is passed as an environment value rather than a flag, because that
     // is the surface under test: `fetch.rs` reads `SSL_CERT_FILE`, and a case
@@ -1195,8 +1148,7 @@ fn host_ca_configuration_reaches_the_fetch() {
     let untrusted = apply(&env, &url, "");
     let trusted = apply(&env, &url, &at("ca.pem"));
 
-    let _ = server.kill();
-    let _ = server.wait();
+    drop(server);
 
     assert_eq!(
         untrusted.status.code(),

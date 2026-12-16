@@ -24,7 +24,10 @@
             "type": "object",
             "properties": {
               "skuId": { "type": "string" },
-              "disabledPlans": { "type": "array", "items": { "type": "string" } }
+              "disabledPlans": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
             }
           }
         },
@@ -71,7 +74,14 @@
         "appId": { "type": "string" },
         "displayName": { "type": "string" },
         "publisherDomain": { "type": "string" },
-        "signInAudience": { "enum": ["AzureADMyOrg", "AzureADMultipleOrgs", "AzureADandPersonalMicrosoftAccount", "PersonalMicrosoftAccount"] },
+        "signInAudience": {
+          "enum": [
+            "AzureADMyOrg",
+            "AzureADMultipleOrgs",
+            "AzureADandPersonalMicrosoftAccount",
+            "PersonalMicrosoftAccount"
+          ]
+        },
         "requiredResourceAccess": {
           "type": "array",
           "items": {
@@ -113,41 +123,82 @@
         "@odata.type": { "const": "#microsoft.graph.conditionalAccessPolicy" },
         "id": { "type": "string" },
         "displayName": { "type": "string" },
-        "state": { "enum": ["enabled", "disabled", "enabledForReportingButNotEnforced"] },
+        "state": {
+          "enum": ["enabled", "disabled", "enabledForReportingButNotEnforced"]
+        },
         "conditions": {
           "type": "object",
           "properties": {
             "users": {
               "type": "object",
               "properties": {
-                "includeUsers": { "type": "array", "items": { "type": "string" } },
-                "excludeUsers": { "type": "array", "items": { "type": "string" } },
-                "includeGroups": { "type": "array", "items": { "type": "string" } },
-                "excludeGroups": { "type": "array", "items": { "type": "string" } }
+                "includeUsers": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "excludeUsers": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "includeGroups": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "excludeGroups": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
               }
             },
             "applications": {
               "type": "object",
               "properties": {
-                "includeApplications": { "type": "array", "items": { "type": "string" } },
-                "excludeApplications": { "type": "array", "items": { "type": "string" } }
+                "includeApplications": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "excludeApplications": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
               }
             },
             "locations": {
               "type": "object",
               "properties": {
-                "includeLocations": { "type": "array", "items": { "type": "string" } },
-                "excludeLocations": { "type": "array", "items": { "type": "string" } }
+                "includeLocations": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                },
+                "excludeLocations": {
+                  "type": "array",
+                  "items": { "type": "string" }
+                }
               }
             },
-            "riskLevels": { "type": "array", "items": { "enum": ["low", "medium", "high", "none"] } }
+            "riskLevels": {
+              "type": "array",
+              "items": { "enum": ["low", "medium", "high", "none"] }
+            }
           }
         },
         "grantControls": {
           "type": "object",
           "properties": {
             "operator": { "enum": ["AND", "OR"] },
-            "builtInControls": { "type": "array", "items": { "enum": ["block", "mfa", "compliantDevice", "domainJoinedDevice", "approvedApplication", "compliantApplication"] } }
+            "builtInControls": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "block",
+                  "mfa",
+                  "compliantDevice",
+                  "domainJoinedDevice",
+                  "approvedApplication",
+                  "compliantApplication"
+                ]
+              }
+            }
           }
         }
       },
@@ -166,7 +217,10 @@
     "requireMfa": {
       "type": "object",
       "properties": {
-        "methods": { "type": "array", "items": { "enum": ["sms", "voice", "app", "oath"] } }
+        "methods": {
+          "type": "array",
+          "items": { "enum": ["sms", "voice", "app", "oath"] }
+        }
       }
     },
     "audit": {

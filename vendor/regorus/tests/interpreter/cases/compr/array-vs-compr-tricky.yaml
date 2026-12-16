@@ -8,12 +8,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = {1}
-        y = {2}
-        # If there is one term and the term has an | operator, it will be parsed
-        # as a compr.
-        z = [ x | y ] #, 5] # in {5}, 6]
+          package test
+          x = {1}
+          y = {2}
+          # If there is one term and the term has an | operator, it will be parsed
+          # as a compr.
+          z = [ x | y ] #, 5] # in {5}, 6]
     query: data.test
     sort_bindings: true
     want_result:
@@ -28,12 +28,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = {1}
-        y = {2}
-        # If there is a comma following the expression to the right of |
-        # ie "y ," then enclosing expression will be parsed as array.
-        z = [ x | y, 5] # in {5}, 6]
+          package test
+          x = {1}
+          y = {2}
+          # If there is a comma following the expression to the right of |
+          # ie "y ," then enclosing expression will be parsed as array.
+          z = [ x | y, 5] # in {5}, 6]
     query: data.test
     sort_bindings: true
     want_result:
@@ -49,14 +49,14 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import future.keywords.in
-        x = {1}
-        y = {2}
-        # In the following case, the "y, 5 in {5}" which is to the right of |
-        # will be parsed as a membership expression. Since this expression is not
-        # followed by a ",", the enclosing expression will be parsed as a compr.
-        z = [ x | y, 5 in {5}] #, 6]
+          package test
+          import future.keywords.in
+          x = {1}
+          y = {2}
+          # In the following case, the "y, 5 in {5}" which is to the right of |
+          # will be parsed as a membership expression. Since this expression is not
+          # followed by a ",", the enclosing expression will be parsed as a compr.
+          z = [ x | y, 5 in {5}] #, 6]
     query: data.test
     sort_bindings: true
     want_result:
@@ -70,13 +70,13 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import future.keywords.in
-        x = {1}
-        y = {2}
-        # Unlike the previous case, the "y, 5 in {5}" is followed by a ",".
-        # Therefore, the enclosing expression will be parsed as an array.
-        z = [ x | y, 5 in {5}, 6]
+          package test
+          import future.keywords.in
+          x = {1}
+          y = {2}
+          # Unlike the previous case, the "y, 5 in {5}" is followed by a ",".
+          # Therefore, the enclosing expression will be parsed as an array.
+          z = [ x | y, 5 in {5}, 6]
     query: data.test
     sort_bindings: true
     want_result:
@@ -93,13 +93,13 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import future.keywords.in
-        x = {1}
-        y = {2}
-        # If the first expression "x - {10}"is something higher than an in-expr
-        # (e.g arithexpr) then the enclosing expression will be parsed as an array.
-        z = [ x - {10} | y, 5 in {5}] #, 6]
+          package test
+          import future.keywords.in
+          x = {1}
+          y = {2}
+          # If the first expression "x - {10}"is something higher than an in-expr
+          # (e.g arithexpr) then the enclosing expression will be parsed as an array.
+          z = [ x - {10} | y, 5 in {5}] #, 6]
     query: data.test
     sort_bindings: true
     want_result:
@@ -115,13 +115,13 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import future.keywords.in
-        x = {1}
-        y = {2}
-        # The way to get the previous case parsed as a compr is to enclose the first
-        # expression in parentheses.
-        z = [ (x - {10}) | y, 5 in {5}] #, 6]
+          package test
+          import future.keywords.in
+          x = {1}
+          y = {2}
+          # The way to get the previous case parsed as a compr is to enclose the first
+          # expression in parentheses.
+          z = [ (x - {10}) | y, 5 in {5}] #, 6]
     query: data.test
     sort_bindings: true
     want_result:

@@ -20,8 +20,9 @@ aarch64 | arm64) arch=aarch64 ;;
 *) fail "no release for $os/$arch" 1 ;;
 esac
 case "$os" in
-Linux) target="$arch-unknown-linux-musl" ;;
-Darwin) target="$arch-apple-darwin" ;;
+Linux) target="$arch-unknown-linux-musl" ext=.tar.gz exe=batten ;;
+Darwin) target="$arch-apple-darwin" ext=.tar.gz exe=batten ;;
+MINGW* | MSYS*) target="$arch-pc-windows-gnu" ext=.zip exe=batten.exe ;;
 *) fail "no release for $os/$arch" 1 ;;
 esac
 tmp=$(mktemp -d)
@@ -36,7 +37,7 @@ get() {
 	esac
 }
 tag="${BATTEN_VERSION:-v0.0.225}"
-asset="batten-$tag-$target.tar.gz"
+asset="batten-$tag-$target$ext"
 want=
 if [ -n "${BATTEN_VERSION:-}" ]; then
 	get "$base/releases/download/$tag/SHA256SUMS" "$tmp/SHA256SUMS" 1
@@ -52,6 +53,7 @@ else
 	batten-v0.0.225-aarch64-unknown-linux-musl.tar.gz) want=a68e91f715ac1d617918579b0f5d2158aecac241371cc08edf3d9fc1f7b17cbb ;;
 	batten-v0.0.225-x86_64-apple-darwin.tar.gz) want=731e95f37b0807a194bb58d0198f3481d10e56bb61244ea3120cea538d60c616 ;;
 	batten-v0.0.225-aarch64-apple-darwin.tar.gz) want=ef636a3bc382052190bee19ae2bf868bfab6bbbfa78f79af0ed7f964fd51eaf6 ;;
+	batten-v0.0.225-x86_64-pc-windows-gnu.zip) want=e4904163f73db72bc94d8c7f89590099720e62fdf69fe913b315cec2bf7897e1 ;;
 	esac
 	missing=2
 fi
@@ -63,5 +65,8 @@ else
 	sum=$(shasum -a 256 "$tmp/$asset")
 fi
 [ "${sum%% *}" = "$want" ] || fail "$asset does not match the sha256 $tag published" 1
-tar -xzf "$tmp/$asset" -C "$tmp" batten
-"$tmp/batten" engine install "$@"
+case "$ext" in
+.zip) powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -Path '$(cygpath -w "$tmp/$asset")' -DestinationPath '$(cygpath -w "$tmp")' -Force" ;;
+*) tar -xzf "$tmp/$asset" -C "$tmp" batten ;;
+esac
+"$tmp/$exe" engine install "$@"

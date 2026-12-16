@@ -560,16 +560,14 @@ fails loudly rather than substituting another version.
 
 ### Inputs
 
-| input               | default               | meaning                                                           |
-| ------------------- | --------------------- | ----------------------------------------------------------------- |
-| `command`           | `check`               | the verb to run                                                   |
-| `args`              | `""`                  | extra arguments, split on whitespace                              |
-| `working-directory` | `.`                   | where the verb runs, and therefore which `batten.toml` governs    |
-| `stdin`             | `""`                  | text piped to the verb; `hook` reads its payload there            |
-| `version`           | `""`                  | empty means this action ref's own version                         |
-| `github-token`      | `${{ github.token }}` | reads the release asset                                           |
-| `cache`             | `true`                | restore and save the downloaded binary                            |
-| `fail`              | `true`                | fail the step on a non-zero code; `false` reports it as an output |
+| input               | default | meaning                                                           |
+| ------------------- | ------- | ----------------------------------------------------------------- |
+| `command`           | `check` | the verb to run                                                   |
+| `args`              | `""`    | extra arguments, split on whitespace                              |
+| `working-directory` | `.`     | where the verb runs, and therefore which `batten.toml` governs    |
+| `stdin`             | `""`    | text piped to the verb; `hook` reads its payload there            |
+| `version`           | `""`    | empty means this action ref's own version                         |
+| `fail`              | `true`  | fail the step on a non-zero code; `false` reports it as an output |
 
 ### Outputs
 
@@ -623,59 +621,32 @@ The Action does **not** prepend its install directory to `PATH`. A `$GITHUB_PATH
 write changes how every later step in the job resolves a command, which is a
 hazard disproportionate to the convenience; use the `binary` output instead.
 
-### The cache key
+### How the Action installs Batten
 
-The downloaded binary is cached under
-
-```text
-key:  batten-<version>-<target>
-path: ~/.cache/batten/<version>/<target>
-```
-
-where `<target>` is the Rust target triple the runner maps to — `x86_64`/`aarch64`
-`-unknown-linux-musl` on Linux (the statically linked build, so it runs on any
-image regardless of glibc), `-apple-darwin` on macOS, `x86_64-pc-windows-gnu` on
-Windows.
-
-Both the version and the target are in the key and there are **no restore keys**:
-a near-miss would restore a different version's binary under this one's name,
-which is precisely the confusion a policy engine must not create. An entry is
-therefore valid for exactly as long as its version is. Set `cache: false` to skip
-restore and save entirely; the download is a little over a megabyte.
+The Action runs the `install.sh` committed at its ref, and nothing else. That
+script is batten's own render of `install.lock`: the release the ref pins and
+each platform archive's sha256, baked in. It downloads the archive for the
+runner (`x86_64`/`aarch64` `-unknown-linux-musl` on Linux, the statically linked
+build, so it runs on any image regardless of glibc; `-apple-darwin` on macOS;
+`x86_64-pc-windows-gnu` on Windows), refuses it unless the digest matches, and
+hands over to `batten engine install`, which follows your own pin from there.
+The Action parses no file and resolves no version itself: batten pins batten.
 
 ### The plain CLI alternative
 
-Nothing above requires the Action. The same thing by hand, with no third-party
-action in the path:
+Nothing above requires the Action. The same bootstrap by hand, with no
+third-party action in the path:
 
 ```yaml
 - name: Install Batten
-  env:
-    GH_TOKEN: ${{ github.token }}
-    VERSION: 0.0.61
-    TARGET: x86_64-unknown-linux-musl
-  run: |
-    set -euo pipefail
-    asset="batten-v$VERSION-$TARGET.tar.gz"
-    id=$(gh api "repos/button-inc/batten/releases/tags/v$VERSION" \
-      --jq ".assets[] | select(.name == \"$asset\") | .id")
-    gh api "repos/button-inc/batten/releases/assets/$id" \
-      -H "Accept: application/octet-stream" > "$asset"
-    tar -xzf "$asset" -C /usr/local/bin batten
+  run: curl -fsSL https://raw.githubusercontent.com/button-inc/batten/v0.0.61/install.sh | sh
 - run: batten check
 ```
 
-The asset name is a contract, not a convenience — `batten dist` builds it and
-the release workflow uploads it under exactly that name — so this stays correct
-independently of the Action.
+Fetch it at a tag, as above, so the release it installs and the digest it checks
+are the ones that tag baked.
 
-### Tokens, and what a `GITHUB_TOKEN` will not do
-
-`github-token` defaults to `${{ github.token }}`, which needs `contents: read`.
-Inside this repository that is enough to read a release asset. **From another
-repository it is not**: the job token is scoped to the repository running the
-workflow, so a consumer reading releases on `button-inc/batten` from elsewhere
-passes a token of their own.
+### What a `GITHUB_TOKEN` will not do
 
 The note worth carrying past the install step: **events created with
 `GITHUB_TOKEN` do not trigger further workflow runs.** GitHub suppresses them

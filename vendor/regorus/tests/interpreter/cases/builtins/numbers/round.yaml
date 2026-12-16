@@ -6,14 +6,14 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = [round(-9.4), round(-9.5), round(-9.6),
-             round(9.4), round(9.5), round(9.6),
-             round(8), round(-8)]
+          package test
+          x = [round(-9.4), round(-9.5), round(-9.6),
+               round(9.4), round(9.5), round(9.6),
+               round(8), round(-8)]
 
-        # Undefined
-        y { false }
-        z = round(y)
+          # Undefined
+          y { false }
+          z = round(y)
     query: data.test.x
     want_result: [-9, -10, -10, 9, 10, 10, 8, -8]
 
@@ -21,8 +21,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = round(-9, 10)
+          package test
+          x = round(-9, 10)
     query: data.test.x
     error: "`round` expects 1 argument"
 
@@ -30,7 +30,7 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = round("-9")
+          package test
+          x = round("-9")
     query: data.test.x
     error: "`round` expects numeric argument"

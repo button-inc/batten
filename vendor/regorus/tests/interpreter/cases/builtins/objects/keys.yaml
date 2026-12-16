@@ -6,22 +6,22 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        obj = {
-          "a": 5,
-          "b": 6,
-          "c": 7,
-          {1}: 8,
-          {"a":5}: 9,
-          true: false,
-          5 : 10,
-          null: 5,
-        }
+          obj = {
+            "a": 5,
+            "b": 6,
+            "c": 7,
+            {1}: 8,
+            {"a":5}: 9,
+            true: false,
+            5 : 10,
+            null: 5,
+          }
 
-        results = {
-          "v1": object.keys(obj),
-        }
+          results = {
+            "v1": object.keys(obj),
+          }
     query: data.test.results
     want_result:
       v1:
@@ -34,4 +34,3 @@ cases:
           - true
           - 5
           - null
-        

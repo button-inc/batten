@@ -26,21 +26,21 @@ cases:
           body_start: 7
           comprehension_end: 27
       loop_params:
-        - mode: "ForEach"  # Outer loop for comprehension
+        - mode: "ForEach" # Outer loop for comprehension
           collection: 5
           key_reg: 10
           value_reg: 11
           result_reg: 12
           body_start: 7
           loop_end: 27
-        - mode: "Every"  # Middle loop
+        - mode: "Every" # Middle loop
           collection: 8
           key_reg: 20
           value_reg: 21
           result_reg: 22
           body_start: 13
           loop_end: 24
-        - mode: "Any"  # Inner loop
+        - mode: "Any" # Inner loop
           collection: 13
           key_reg: 30
           value_reg: 31
@@ -55,21 +55,21 @@ cases:
       - "Load { dest: 2, literal_idx: 1 }"
       - "ArrayPush { arr: 5, value: 2 }"
       - "ComprehensionBegin { params_index: 0 }"
-      - "LoopStart { params_index: 0 }"  # ForEach outer
+      - "LoopStart { params_index: 0 }" # ForEach outer
       # Build middle collection [1, 2]
       - "ArrayNew { dest: 8 }"
       - "Load { dest: 3, literal_idx: 0 }"
       - "ArrayPush { arr: 8, value: 3 }"
       - "Load { dest: 4, literal_idx: 1 }"
       - "ArrayPush { arr: 8, value: 4 }"
-      - "LoopStart { params_index: 1 }"  # Every middle
+      - "LoopStart { params_index: 1 }" # Every middle
       # Build inner collection [1, 2]
       - "ArrayNew { dest: 13 }"
       - "Load { dest: 6, literal_idx: 0 }"
       - "ArrayPush { arr: 13, value: 6 }"
       - "Load { dest: 7, literal_idx: 1 }"
       - "ArrayPush { arr: 13, value: 7 }"
-      - "LoopStart { params_index: 2 }"  # Any inner
+      - "LoopStart { params_index: 2 }" # Any inner
       # Check condition: inner == mid
       - "Eq { dest: 40, left: 31, right: 21 }"
       - "AssertCondition { condition: 40 }"
@@ -129,19 +129,19 @@ cases:
       - "ArrayNew { dest: 0 }"
       - "Load { dest: 1, literal_idx: 0 }"
       - "ArrayPush { arr: 0, value: 1 }"
-      - "LoopStart { params_index: 0 }"  # Level 1
+      - "LoopStart { params_index: 0 }" # Level 1
       - "ArrayNew { dest: 2 }"
       - "Load { dest: 3, literal_idx: 1 }"
       - "ArrayPush { arr: 2, value: 3 }"
-      - "LoopStart { params_index: 1 }"  # Level 2
+      - "LoopStart { params_index: 1 }" # Level 2
       - "ArrayNew { dest: 4 }"
       - "Load { dest: 5, literal_idx: 2 }"
       - "ArrayPush { arr: 4, value: 5 }"
-      - "LoopStart { params_index: 2 }"  # Level 3
+      - "LoopStart { params_index: 2 }" # Level 3
       - "ArrayNew { dest: 6 }"
       - "Load { dest: 7, literal_idx: 3 }"
       - "ArrayPush { arr: 6, value: 7 }"
-      - "LoopStart { params_index: 3 }"  # Level 4
+      - "LoopStart { params_index: 3 }" # Level 4
       # Compute sum: a + b + c + d
       - "Add { dest: 43, left: 11, right: 21 }"
       - "Add { dest: 44, left: 43, right: 31 }"
@@ -173,27 +173,27 @@ cases:
       - 4
     instruction_params:
       comprehension_begin_params:
-        - mode: "Array"  # Outer comprehension
+        - mode: "Array" # Outer comprehension
           collection_reg: 0
           key_reg: 10
           value_reg: 11
           body_start: 15
           comprehension_end: 23
-        - mode: "Array"  # Inner comprehension
+        - mode: "Array" # Inner comprehension
           collection_reg: 14
           key_reg: 20
           value_reg: 21
           body_start: 18
           comprehension_end: 20
       loop_params:
-        - mode: "ForEach"  # Outer loop
+        - mode: "ForEach" # Outer loop
           collection: 8
           key_reg: 10
           value_reg: 11
           result_reg: 13
           body_start: 15
           loop_end: 23
-        - mode: "ForEach"  # Inner loop for comprehension
+        - mode: "ForEach" # Inner loop for comprehension
           collection: 12
           key_reg: 20
           value_reg: 21
@@ -215,17 +215,17 @@ cases:
       - "Load { dest: 6, literal_idx: 3 }"
       - "ArrayPush { arr: 4, value: 6 }"
       - "ArrayPush { arr: 8, value: 4 }"
-      - "ComprehensionBegin { params_index: 0 }"  # Start outer comprehension
-      - "LoopStart { params_index: 0 }"  # ForEach over outer array
-      - "Move { dest: 12, src: 11 }"  # inner := outer
-      - "ComprehensionBegin { params_index: 1 }"  # Start inner comprehension
-      - "LoopStart { params_index: 1 }"  # ForEach over inner array
-      - "ComprehensionYield { value_reg: 21 }"  # Yield y
+      - "ComprehensionBegin { params_index: 0 }" # Start outer comprehension
+      - "LoopStart { params_index: 0 }" # ForEach over outer array
+      - "Move { dest: 12, src: 11 }" # inner := outer
+      - "ComprehensionBegin { params_index: 1 }" # Start inner comprehension
+      - "LoopStart { params_index: 1 }" # ForEach over inner array
+      - "ComprehensionYield { value_reg: 21 }" # Yield y
       - "LoopNext { body_start: 18, loop_end: 20 }"
-      - "ComprehensionEnd"  # End inner comprehension
-      - "ComprehensionYield { value_reg: 14 }"  # Yield inner comprehension result
+      - "ComprehensionEnd" # End inner comprehension
+      - "ComprehensionYield { value_reg: 14 }" # Yield inner comprehension result
       - "LoopNext { body_start: 15, loop_end: 23 }"
-      - "ComprehensionEnd"  # End outer comprehension
+      - "ComprehensionEnd" # End outer comprehension
       - "Return { value: 0 }"
     want_result: [[1, 2], [3, 4]]
 

@@ -116,15 +116,15 @@ cases:
           body_start: 7
           loop_end: 11
     instructions:
-      - "ArrayNew { dest: 5 }"  # Collection [1, 2]
+      - "ArrayNew { dest: 5 }" # Collection [1, 2]
       - "Load { dest: 1, literal_idx: 0 }"
       - "ArrayPush { arr: 5, value: 1 }"
       - "Load { dest: 2, literal_idx: 1 }"
       - "ArrayPush { arr: 5, value: 2 }"
-      - "ArrayNew { dest: 0 }"  # Result array
+      - "ArrayNew { dest: 0 }" # Result array
       - "LoopStart { params_index: 0 }"
       # HostAwait with dynamic ID based on loop value
-      - "Load { dest: 13, literal_idx: 2 }"  # Load base ID
+      - "Load { dest: 13, literal_idx: 2 }" # Load base ID
       - "HostAwait { dest: 14, arg: 11, id: 13 }"
       - "ArrayPush { arr: 0, value: 14 }"
       - "LoopNext { body_start: 7, loop_end: 11 }"

@@ -10,15 +10,15 @@ cases:
   - note: undefined_add
     description: Test addition with undefined value
     example_rego: "input.nonexistent + 5"
-    input: {}  # Empty input to create undefined access
+    input: {} # Empty input to create undefined access
     literals:
       - "nonexistent"
       - 5
     instructions:
-      - "LoadInput { dest: 0 }"              # Load input into register 0
-      - "Load { dest: 1, literal_idx: 0 }"   # Load string "nonexistent" for indexing
-      - "Load { dest: 2, literal_idx: 1 }"   # Load 5 into register 2
-      - "Index { dest: 3, container: 0, key: 1 }"  # Access input.nonexistent (undefined)
+      - "LoadInput { dest: 0 }" # Load input into register 0
+      - "Load { dest: 1, literal_idx: 0 }" # Load string "nonexistent" for indexing
+      - "Load { dest: 2, literal_idx: 1 }" # Load 5 into register 2
+      - "Index { dest: 3, container: 0, key: 1 }" # Access input.nonexistent (undefined)
       - "Add { dest: 4, left: 3, right: 2 }" # undefined + 5
       - "Return { value: 4 }"
     want_result: "#undefined"
@@ -335,7 +335,7 @@ cases:
     want_result: "#undefined"
 
   - note: undefined_right_operand_comparison
-    description: Test comparison with right operand undefined  
+    description: Test comparison with right operand undefined
     example_rego: "5 == input.nonexistent"
     input: {}
     literals:

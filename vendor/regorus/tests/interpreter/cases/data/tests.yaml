@@ -13,20 +13,20 @@ cases:
         "2": 100
     modules:
       - |
-        package test
+          package test
 
-        p = v {
-          q = data.play
-          # 2 is not converted to "2" since refr doesn't being with `data`
-          v = q[2]
-        }
+          p = v {
+            q = data.play
+            # 2 is not converted to "2" since refr doesn't being with `data`
+            v = q[2]
+          }
 
-        a = [
-          data[1],
-          data[1.2],
-          data.test[2],
-          data.test[2.2]
-        ]
+          a = [
+            data[1],
+            data[1.2],
+            data.test[2],
+            data.test[2.2]
+          ]
     query: data.test
     want_result:
       "2": 100
@@ -36,34 +36,32 @@ cases:
         - "world"
         - 100
         - 200
-        
+
   - note: overriding refs in data produces no error
     data:
       test:
         rule1: 0
     modules:
       - |
-        package test
+          package test
 
-        rule1 = 6
+          rule1 = 6
     query: data.test.rule1
     want_result: 0
-      
+
   - note: rule named data
     data:
       test:
         rule1: 8
     modules:
       - |
-        package test
+          package test
 
-        data.test.rule1 = 9
-        data.test.rule1 = 9
+          data.test.rule1 = 9
+          data.test.rule1 = 9
     query: data.test
     want_result:
       rule1: 8
       data:
         test:
           rule1: 9
-    
-    

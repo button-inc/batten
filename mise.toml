@@ -1001,6 +1001,16 @@ run = [
   "cargo test --test it snapshots::",
 ]
 
+[tasks."fixtures:sed-oracle"]
+description = "Regenerate crates/batten/tests/fixtures/sed-oracle.tsv: real sed's output digest for every declared #MUTANT row (CLOUD-3135)"
+# SED IS THE ORACLE, NEVER THE SUBJECT: the suite compares
+# `batten::mutate::substitute` to these committed digests and spawns nothing;
+# `sed` runs here, where fixtures are made. Rows come from the census's own
+# parser (the lib's `mutate::tests::dump_declared_rows`), never re-parsed here.
+run = [
+  '''cargo test -q -p batten --lib -- --ignored --exact mutate::tests::dump_declared_rows --nocapture | awk -F'\t' '$1 == "ROW"' | while IFS="$(printf '\t')" read -r _ path slug script; do printf '%s\t%s\t%s\n' "$path" "$slug" "$(sed -e "$script" "$path" | sha256sum | cut -d' ' -f1)"; done > crates/batten/tests/fixtures/sed-oracle.tsv''',
+]
+
 [tasks.fix]
 description = "Everything `fmt` does, plus clippy's autofixes and the derived artifacts — the one command that empties a messy tree"
 # The symmetric partner to `lint`: where `lint` reports every fixable thing,

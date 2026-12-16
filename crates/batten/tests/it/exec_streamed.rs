@@ -13,22 +13,25 @@ use batten::capture::{Keep, Streamed as _};
 /// deadlocking against the wait.
 #[test]
 fn streamed_output_is_output_with_every_stream_pumped() {
-    // `sh`, `cat` and `/dev/zero`: a unix contract, compiled everywhere.
     if !cfg!(unix) {
         return;
     }
-    let ran = std::process::Command::new("sh")
-        .args([
-            "-c",
-            "cat; head -c 200000 /dev/zero | tr '\\0' o; head -c 200000 /dev/zero | tr '\\0' e >&2; exit 3",
-        ])
+    // The producer echoes its stdin (closed, so nothing), floods each stream
+    // past a pipe's 64 KiB, and exits 3; its flood is what follows the last
+    // newline of each stream, after libtest's own lines.
+    let ran = crate::common::flooding_producer()
         .streamed_output()
-        .expect("sh runs");
+        .expect("the producer runs");
+    let flood = |stream: &[u8]| {
+        let at = stream
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |at| at + 1);
+        stream[at..].to_vec()
+    };
     assert_eq!(ran.status.code(), Some(3));
-    assert_eq!(ran.stdout.len(), 200_000);
-    assert!(ran.stdout.iter().all(|byte| *byte == b'o'));
-    assert_eq!(ran.stderr.len(), 200_000);
-    assert!(ran.stderr.iter().all(|byte| *byte == b'e'));
+    assert_eq!(flood(&ran.stdout), vec![b'o'; 200_000]);
+    assert_eq!(flood(&ran.stderr), vec![b'e'; 200_000]);
 }
 
 /// Fails by: a stream the caller set overwritten (here a stdin read from a

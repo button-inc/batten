@@ -62,7 +62,7 @@ cases:
     example_rego: "5 + {\"a\": 1}"
     literals:
       - 5
-      - {"a": 1}
+      - { "a": 1 }
     instructions:
       - "Load { dest: 0, literal_idx: 0 }"
       - "Load { dest: 1, literal_idx: 1 }"

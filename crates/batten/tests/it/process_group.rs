@@ -26,7 +26,7 @@ use crate::common;
 use std::fs;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 
 use common::{Fixture, StateHome as _, scratch};
 
@@ -628,29 +628,22 @@ fn a_session_leader_declines_even_with_the_opt_in_on() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let installed = Command::new("sh")
-        .args(["-c", "command -v setsid >/dev/null"])
-        .status()
-        .expect("probe for setsid")
-        .success();
-    assert!(
-        installed,
-        "`setsid` is util-linux, installed on every Linux leg"
-    );
-
     let dir = repo("pgroup-session", true);
     let home = scratch("pgroup-session-home");
     fs::create_dir_all(&home).expect("create home");
     let (child, note) = reporting_child(&dir);
 
     // Built by hand rather than through `common::batten()`, because the program
-    // being run is `setsid` and Batten is its argument. `--wait` keeps the status
-    // meaningful: without it `setsid` returns the moment it has forked.
-    let mut command = Command::new("setsid");
+    // being run is a SESSION LEADER and Batten is its argument: this test binary
+    // re-executed, `setsid` then the argv waited on, as `setsid --wait` does, so
+    // the status is the argv's.
+    let mut command = common::session_leader_of(&[
+        common::batten_exe().as_ref(),
+        "exec".as_ref(),
+        "--".as_ref(),
+        child.as_os_str(),
+    ]);
     command
-        .arg("--wait")
-        .arg(common::batten_exe())
-        .args(["exec", "--", child.to_str().expect("utf-8")])
         .current_dir(&dir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -905,13 +898,23 @@ fn a_group_its_leader_and_registrant_left_is_an_orphan() {
     let note = Note::at(dir.join("member.pid"));
     let leash = leash(&dir);
     // The member blocks on the case's leash, so no clock keeps it alive.
-    let mut leader = Command::new("sh")
-        .args([
-            "-c",
-            "read _ < \"$LEASH\" & printf '%s' \"$!\" 1<>\"$MEMBER_PID\"",
-        ])
-        .env("MEMBER_PID", &note.path)
-        .env("LEASH", &leash.path)
+    // THE LEADER ORPHANS ITS MEMBER: a reader blocked on the leash, its pid
+    // written into the note, the leader then gone. The member is this test
+    // binary re-executed as the reader, `READ_FROM` inherited from the leader.
+    let exe = std::env::current_exe().expect("this test binary");
+    let mut leader = common::orphaner_of(
+        &[
+            exe.as_os_str(),
+            "common::a_reader_child_copies_its_input_to_stdout".as_ref(),
+            "--exact".as_ref(),
+            "--ignored".as_ref(),
+            "--quiet".as_ref(),
+        ],
+        Some(&note.path),
+        false,
+    );
+    let mut leader = leader
+        .env(common::READ_FROM, &leash.path)
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

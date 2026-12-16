@@ -6,10 +6,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        len := count(uuid.rfc4122("1"))
-        parsed := uuid.parse(uuid.rfc4122("1"))
+          len := count(uuid.rfc4122("1"))
+          parsed := uuid.parse(uuid.rfc4122("1"))
     query: data.test
     want_result:
       len: 36
@@ -21,12 +21,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        s1 := true { uuid.rfc4122("1") != uuid.rfc4122("2") }
-        s2 := true { uuid.rfc4122("1") == uuid.rfc4122("1") }
-        s3 := true { uuid.rfc4122("2") == uuid.rfc4122("2") }
-        s4 := true { uuid.rfc4122("2") != uuid.rfc4122("3") }
+          s1 := true { uuid.rfc4122("1") != uuid.rfc4122("2") }
+          s2 := true { uuid.rfc4122("1") == uuid.rfc4122("1") }
+          s3 := true { uuid.rfc4122("2") == uuid.rfc4122("2") }
+          s4 := true { uuid.rfc4122("2") != uuid.rfc4122("3") }
     query: data.test
     want_result:
       s1: true
@@ -38,8 +38,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        id := uuid.rfc4122(42)
+          id := uuid.rfc4122(42)
     query: data.test
-    error: '`uuid.rfc4122` expects string argument. Got `42` instead'
+    error: "`uuid.rfc4122` expects string argument. Got `42` instead"

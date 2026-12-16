@@ -9,7 +9,6 @@ cases:
   # =========================================================================
   # ValueConditionGuard — short-circuit on undefined value
   # =========================================================================
-
   - note: value_condition_guard_undefined_value
     description: "undefined value register → dest=false (short-circuit)"
     literals: []
@@ -412,7 +411,7 @@ cases:
 
   - note: policy_contains_key_match
     literals:
-      - {"Name": "test", "Value": 42}
+      - { "Name": "test", "Value": 42 }
       - "name"
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
@@ -423,7 +422,7 @@ cases:
 
   - note: policy_contains_key_no_match
     literals:
-      - {"Name": "test"}
+      - { "Name": "test" }
       - "missing"
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
@@ -442,7 +441,7 @@ cases:
 
   - note: policy_not_contains_key_missing
     literals:
-      - {"Name": "test"}
+      - { "Name": "test" }
       - "missing"
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
@@ -1098,7 +1097,7 @@ cases:
   - note: policy_contains_key_multiple_keys
     description: "object with multiple keys, one matches CI"
     literals:
-      - {"Alpha": 1, "Beta": 2, "Gamma": 3}
+      - { "Alpha": 1, "Beta": 2, "Gamma": 3 }
       - "beta"
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
@@ -1120,7 +1119,7 @@ cases:
   - note: policy_contains_key_undefined_right
     description: "defined object, undefined right → false"
     literals:
-      - {"Name": "test"}
+      - { "Name": "test" }
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
       - "PolicyContainsKey { dest: 0, left: 1, right: 2 }"
@@ -1130,7 +1129,7 @@ cases:
   - note: policy_not_contains_key_present
     description: "key IS present → false"
     literals:
-      - {"Name": "test"}
+      - { "Name": "test" }
       - "name"
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
@@ -1142,7 +1141,7 @@ cases:
   - note: policy_not_contains_key_undefined_right
     description: "defined object, undefined right → false"
     literals:
-      - {"Name": "test"}
+      - { "Name": "test" }
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
       - "PolicyNotContainsKey { dest: 0, left: 1, right: 2 }"
@@ -1519,7 +1518,7 @@ cases:
 
   - note: policy_contains_object_key_match
     description: "object LHS — contains checks keys only, CI match"
-    literals: [{"Alpha": 1, "beta": 2}, "ALPHA"]
+    literals: [{ "Alpha": 1, "beta": 2 }, "ALPHA"]
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
       - "Load { dest: 2, literal_idx: 1 }"
@@ -1529,7 +1528,7 @@ cases:
 
   - note: policy_contains_object_key_no_match
     description: "object LHS — key not present"
-    literals: [{"Alpha": 1, "beta": 2}, "gamma"]
+    literals: [{ "Alpha": 1, "beta": 2 }, "gamma"]
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
       - "Load { dest: 2, literal_idx: 1 }"
@@ -1539,7 +1538,7 @@ cases:
 
   - note: policy_contains_object_value_not_checked
     description: "object LHS — value exists but is not a key, so no match"
-    literals: [{"Alpha": "target"}, "target"]
+    literals: [{ "Alpha": "target" }, "target"]
     instructions:
       - "Load { dest: 1, literal_idx: 0 }"
       - "Load { dest: 2, literal_idx: 1 }"

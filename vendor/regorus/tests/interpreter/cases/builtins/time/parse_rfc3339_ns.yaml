@@ -6,10 +6,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.parse_rfc3339_ns("1985-04-12T23:20:50.52Z")
-        b := time.parse_rfc3339_ns("1996-12-19T16:39:57-08:00")
+          a := time.parse_rfc3339_ns("1985-04-12T23:20:50.52Z")
+          b := time.parse_rfc3339_ns("1996-12-19T16:39:57-08:00")
 
     query: data.test
     want_result:
@@ -20,8 +20,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.parse_rfc3339_ns(482196050520000000)
+          a := time.parse_rfc3339_ns(482196050520000000)
     query: data.test
-    error: '`time.parse_rfc3339_ns` expects string argument. Got `482196050520000000` instead'
+    error: "`time.parse_rfc3339_ns` expects string argument. Got `482196050520000000` instead"

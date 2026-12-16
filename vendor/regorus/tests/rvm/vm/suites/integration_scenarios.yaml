@@ -10,7 +10,7 @@ cases:
     description: Role-based access control - check admin role
     example_rego: "allow { user.roles[_] == \"admin\" }"
     literals:
-      - {"roles": ["user", "admin", "developer"]}
+      - { "roles": ["user", "admin", "developer"] }
       - "roles"
       - "admin"
     instruction_params:
@@ -38,7 +38,7 @@ cases:
     description: RBAC check fails when role not present
     example_rego: "allow { user.roles[_] == \"superadmin\" }"
     literals:
-      - {"roles": ["user", "developer"]}
+      - { "roles": ["user", "developer"] }
       - "roles"
       - "superadmin"
     instruction_params:
@@ -66,8 +66,12 @@ cases:
     description: Filter resources by owner ID
     example_rego: "[x | x = resources[_]; x.owner == user.id]"
     literals:
-      - [{"name": "res1", "owner": "user123"}, {"name": "res2", "owner": "user456"}, {"name": "res3", "owner": "user123"}]
-      - {"id": "user123"}
+      - [
+          { "name": "res1", "owner": "user123" },
+          { "name": "res2", "owner": "user456" },
+          { "name": "res3", "owner": "user123" },
+        ]
+      - { "id": "user123" }
       - "owner"
       - "id"
     instruction_params:
@@ -93,13 +97,19 @@ cases:
       - "ArrayPush { arr: 8, value: 2 }"
       - "LoopNext { body_start: 4, loop_end: 12 }"
       - "Return { value: 8 }"
-    want_result: [{"name": "res1", "owner": "user123"}, {"name": "res3", "owner": "user123"}]
+    want_result: [
+      { "name": "res1", "owner": "user123" },
+      { "name": "res3", "owner": "user123" },
+    ]
 
   - note: filtering_empty_result
     description: Filter returns empty array when no matches
     example_rego: "[x | x = resources[_]; x.owner == \"nonexistent\"]"
     literals:
-      - [{"name": "res1", "owner": "user123"}, {"name": "res2", "owner": "user456"}]
+      - [
+          { "name": "res1", "owner": "user123" },
+          { "name": "res2", "owner": "user456" },
+        ]
       - "owner"
       - "nonexistent"
     instruction_params:
@@ -129,7 +139,7 @@ cases:
     description: Transform values by multiplying above threshold
     example_rego: "{k: v * 2 | v = data.metrics[k]; v > threshold}"
     literals:
-      - {"cpu": 50, "memory": 80, "disk": 30}
+      - { "cpu": 50, "memory": 80, "disk": 30 }
       - 40
       - 2
       - {}
@@ -159,13 +169,13 @@ cases:
       - "ObjectSet { obj: 4, key: 1, value: 8 }"
       - "LoopNext { body_start: 4, loop_end: 10 }"
       - "Return { value: 4 }"
-    want_result: {"cpu": 100, "memory": 160}
+    want_result: { "cpu": 100, "memory": 160 }
 
   - note: transform_all_values
     description: Transform all values in map
     example_rego: "{k: v + 10 | v = data[k]}"
     literals:
-      - {"a": 1, "b": 2, "c": 3}
+      - { "a": 1, "b": 2, "c": 3 }
       - 10
       - {}
     instruction_params:
@@ -191,7 +201,7 @@ cases:
       - "ObjectSet { obj: 4, key: 1, value: 5 }"
       - "LoopNext { body_start: 4, loop_end: 7 }"
       - "Return { value: 4 }"
-    want_result: {"a": 11, "b": 12, "c": 13}
+    want_result: { "a": 11, "b": 12, "c": 13 }
 
   - note: nested_filtering_and_transform
     description: Filter then transform (chained operations)
@@ -227,7 +237,7 @@ cases:
     description: Validate multiple fields meet criteria
     example_rego: "valid { user.age >= 18; user.verified == true; user.status == \"active\" }"
     literals:
-      - {"age": 25, "verified": true, "status": "active"}
+      - { "age": 25, "verified": true, "status": "active" }
       - "age"
       - 18
       - "verified"
@@ -257,7 +267,7 @@ cases:
     description: Multi-field validation fails when one criterion not met
     example_rego: "valid { user.age >= 18; user.verified == true; user.status == \"active\" }"
     literals:
-      - {"age": 25, "verified": false, "status": "active"}
+      - { "age": 25, "verified": false, "status": "active" }
       - "age"
       - 18
       - "verified"
@@ -287,7 +297,7 @@ cases:
     description: Check if value is in allowed set
     example_rego: "allowed { input.action in {\"read\", \"write\", \"delete\"} }"
     literals:
-      - {"action": "read"}
+      - { "action": "read" }
       - "action"
       - "read"
       - "write"
@@ -313,7 +323,7 @@ cases:
     description: Check fails when value not in allowed set
     example_rego: "allowed { input.action in {\"read\", \"write\", \"delete\"} }"
     literals:
-      - {"action": "execute"}
+      - { "action": "execute" }
       - "action"
       - "read"
       - "write"
@@ -339,7 +349,11 @@ cases:
     description: Count items matching condition
     example_rego: "count([x | x = items[_]; x.status == \"active\"])"
     literals:
-      - [{"id": 1, "status": "active"}, {"id": 2, "status": "inactive"}, {"id": 3, "status": "active"}]
+      - [
+          { "id": 1, "status": "active" },
+          { "id": 2, "status": "inactive" },
+          { "id": 3, "status": "active" },
+        ]
       - "status"
       - "active"
     instruction_params:
@@ -363,14 +377,22 @@ cases:
       - "ArrayPush { arr: 6, value: 2 }"
       - "LoopNext { body_start: 4, loop_end: 10 }"
       - "Return { value: 6 }"
-    want_result: [{"id": 1, "status": "active"}, {"id": 3, "status": "active"}]
+    want_result: [
+      { "id": 1, "status": "active" },
+      { "id": 3, "status": "active" },
+    ]
 
   - note: hierarchical_permission_check
     description: Check nested permission structure
     example_rego: "allow { data.permissions[input.user][input.resource] == \"allow\" }"
     literals:
-      - {"permissions": {"alice": {"doc1": "allow", "doc2": "deny"}, "bob": {"doc1": "deny"}}}
-      - {"user": "alice", "resource": "doc1"}
+      - {
+          "permissions": {
+            "alice": { "doc1": "allow", "doc2": "deny" },
+            "bob": { "doc1": "deny" },
+          },
+        }
+      - { "user": "alice", "resource": "doc1" }
       - "permissions"
       - "user"
       - "resource"

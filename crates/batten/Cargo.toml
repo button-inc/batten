@@ -244,6 +244,9 @@ regex-automata = { version = "0.4", default-features = false, features = [
 
 [dev-dependencies]
 gix-testtools.workspace = true
+# The TLS fixtures' CA and server certificate, minted in process: no `openssl`
+# child (CLOUD-3135). `ring` is already in the lock.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # `artifact_digest`'s ELF fixtures are written at test time, never committed (CLOUD-2784).
 object = { workspace = true, features = ["write_core", "elf"] }
 # The permission policy `rebase.rs`'s fixtures write a gix index with (CLOUD-2980).

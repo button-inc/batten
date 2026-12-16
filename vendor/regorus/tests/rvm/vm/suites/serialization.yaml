@@ -81,7 +81,7 @@ cases:
       - "Load { dest: 4, literal_idx: 3 }"
       - "ObjectCreate { params_index: 0 }"
       - "Return { value: 0 }"
-    want_result: {"a": 1, "b": 2}
+    want_result: { "a": 1, "b": 2 }
 
   - note: serialization_set_operations
     description: Serialize set creation and operations
@@ -203,7 +203,7 @@ cases:
     description: Serialize indexing instructions
     example_rego: "data.users[0].name"
     literals:
-      - {"users": [{"name": "Alice"}, {"name": "Bob"}]}
+      - { "users": [{ "name": "Alice" }, { "name": "Bob" }] }
       - "users"
       - 0
       - "name"
@@ -283,7 +283,7 @@ cases:
       - "ObjectCreate { params_index: 0 }"
       - "ArrayCreate { params_index: 1 }"
       - "Return { value: 0 }"
-    want_result: [1, "text", true, false, null, [2, 3], {"k": "v"}]
+    want_result: [1, "text", true, false, null, [2, 3], { "k": "v" }]
 
   - note: serialization_large_program_50_instructions
     description: Large program with many instructions (stress test)
@@ -366,7 +366,7 @@ cases:
       - "d"
       - "e"
       - [1, 2, 3]
-      - {"key": "value"}
+      - { "key": "value" }
       - true
       - false
       - null
@@ -420,4 +420,4 @@ cases:
       - "ObjectCreate { params_index: 1 }"
       - "ArrayCreate { params_index: 2 }"
       - "Return { value: 0 }"
-    want_result: [{"a": [1, {"b": [2, 3]}]}]
+    want_result: [{ "a": [1, { "b": [2, 3] }] }]

@@ -16,7 +16,7 @@ cases:
       - 1
       - 2
       - 3
-      - 2  # comparison value
+      - 2 # comparison value
     instruction_params:
       loop_params:
         - mode: "Existential"
@@ -27,23 +27,23 @@ cases:
           body_start: 8
           loop_end: 12
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create input array [1, 2, 3] in register 0
-      - "Load { dest: 1, literal_idx: 0 }"  # Load 1 into register 1
-      - "ArrayPush { arr: 0, value: 1 }"    # Push 1 to array
-      - "Load { dest: 2, literal_idx: 1 }"  # Load 2 into register 2
-      - "ArrayPush { arr: 0, value: 2 }"    # Push 2 to array
-      - "Load { dest: 3, literal_idx: 2 }"  # Load 3 into register 3
-      - "ArrayPush { arr: 0, value: 3 }"    # Push 3 to array
-      - "LoopStart { params_index: 0 }"     # Start existential loop using parameter table index 0
-      - "Load { dest: 7, literal_idx: 3 }"  # Load comparison value 2 into register 7
+      - "ArrayNew { dest: 0 }" # Create input array [1, 2, 3] in register 0
+      - "Load { dest: 1, literal_idx: 0 }" # Load 1 into register 1
+      - "ArrayPush { arr: 0, value: 1 }" # Push 1 to array
+      - "Load { dest: 2, literal_idx: 1 }" # Load 2 into register 2
+      - "ArrayPush { arr: 0, value: 2 }" # Push 2 to array
+      - "Load { dest: 3, literal_idx: 2 }" # Load 3 into register 3
+      - "ArrayPush { arr: 0, value: 3 }" # Push 3 to array
+      - "LoopStart { params_index: 0 }" # Start existential loop using parameter table index 0
+      - "Load { dest: 7, literal_idx: 3 }" # Load comparison value 2 into register 7
       - "Gt { dest: 8, left: 5, right: 7 }" # Check if current value > 2
-      - "AssertCondition { condition: 8 }"  # Assert the condition result for existential logic
-      - "LoopNext { body_start: 8, loop_end: 12 }"  # Continue to next iteration or exit early if condition met
-      - "Return { value: 6 }"               # Return result (true if any element satisfied condition)
+      - "AssertCondition { condition: 8 }" # Assert the condition result for existential logic
+      - "LoopNext { body_start: 8, loop_end: 12 }" # Continue to next iteration or exit early if condition met
+      - "Return { value: 6 }" # Return result (true if any element satisfied condition)
     want_result: true
 
   - note: existential_none_satisfy
-    description: Existential quantification where no element satisfies condition  
+    description: Existential quantification where no element satisfies condition
     example_rego: |
       # Check if any element in array is greater than 5
       some x in [1, 2]
@@ -51,7 +51,7 @@ cases:
     literals:
       - 1
       - 2
-      - 5  # comparison value
+      - 5 # comparison value
     instruction_params:
       loop_params:
         - mode: "Existential"
@@ -62,17 +62,17 @@ cases:
           body_start: 6
           loop_end: 10
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create input array [1, 2] in register 0
-      - "Load { dest: 1, literal_idx: 0 }"  # Load 1 into register 1
-      - "ArrayPush { arr: 0, value: 1 }"    # Push 1 to array
-      - "Load { dest: 2, literal_idx: 1 }"  # Load 2 into register 2
-      - "ArrayPush { arr: 0, value: 2 }"    # Push 2 to array
-      - "LoopStart { params_index: 0 }"     # Start existential loop using parameter table index 0
-      - "Load { dest: 7, literal_idx: 2 }"  # Load comparison value 5 into register 7
+      - "ArrayNew { dest: 0 }" # Create input array [1, 2] in register 0
+      - "Load { dest: 1, literal_idx: 0 }" # Load 1 into register 1
+      - "ArrayPush { arr: 0, value: 1 }" # Push 1 to array
+      - "Load { dest: 2, literal_idx: 1 }" # Load 2 into register 2
+      - "ArrayPush { arr: 0, value: 2 }" # Push 2 to array
+      - "LoopStart { params_index: 0 }" # Start existential loop using parameter table index 0
+      - "Load { dest: 7, literal_idx: 2 }" # Load comparison value 5 into register 7
       - "Gt { dest: 8, left: 5, right: 7 }" # Check if current value > 5
-      - "AssertCondition { condition: 8 }"  # Assert the condition result for existential logic
-      - "LoopNext { body_start: 6, loop_end: 10 }"  # Continue to next iteration
-      - "Return { value: 6 }"               # Return result (false since no element satisfied condition)
+      - "AssertCondition { condition: 8 }" # Assert the condition result for existential logic
+      - "LoopNext { body_start: 6, loop_end: 10 }" # Continue to next iteration
+      - "Return { value: 6 }" # Return result (false since no element satisfied condition)
     want_result: false
 
   - note: existential_empty_collection
@@ -82,7 +82,7 @@ cases:
       some x in []
       x > 0  # false (no elements to check)
     literals:
-      - 0  # comparison value
+      - 0 # comparison value
     instruction_params:
       loop_params:
         - mode: "Existential"
@@ -93,13 +93,13 @@ cases:
           body_start: 2
           loop_end: 6
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create empty input array in register 0
-      - "LoopStart { params_index: 0 }"     # Start existential loop using parameter table index 0
-      - "Load { dest: 7, literal_idx: 0 }"  # Load comparison value 0 into register 7
+      - "ArrayNew { dest: 0 }" # Create empty input array in register 0
+      - "LoopStart { params_index: 0 }" # Start existential loop using parameter table index 0
+      - "Load { dest: 7, literal_idx: 0 }" # Load comparison value 0 into register 7
       - "Gt { dest: 8, left: 5, right: 7 }" # Check if current value > 0
-      - "AssertCondition { condition: 8 }"  # Assert the condition result for existential logic
-      - "LoopNext { body_start: 2, loop_end: 6 }"  # Continue to next iteration
-      - "Return { value: 6 }"               # Return result (false for empty collection)
+      - "AssertCondition { condition: 8 }" # Assert the condition result for existential logic
+      - "LoopNext { body_start: 2, loop_end: 6 }" # Continue to next iteration
+      - "Return { value: 6 }" # Return result (false for empty collection)
     want_result: false
 
   - note: existential_simplified_arrays
@@ -113,7 +113,7 @@ cases:
       - 3
       - 7
       - 4
-      - 5  # comparison value
+      - 5 # comparison value
     instruction_params:
       loop_params:
         - mode: "Existential"
@@ -124,29 +124,29 @@ cases:
           body_start: 8
           loop_end: 12
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create array [3, 7, 4] in register 0
-      - "Load { dest: 1, literal_idx: 0 }"  # Load 3
-      - "ArrayPush { arr: 0, value: 1 }"    # Push 3 to array
-      - "Load { dest: 2, literal_idx: 1 }"  # Load 7
-      - "ArrayPush { arr: 0, value: 2 }"    # Push 7 to array
-      - "Load { dest: 3, literal_idx: 2 }"  # Load 4
-      - "ArrayPush { arr: 0, value: 3 }"    # Push 4 to array
-      - "LoopStart { params_index: 0 }"     # Start existential loop using parameter table index 0
+      - "ArrayNew { dest: 0 }" # Create array [3, 7, 4] in register 0
+      - "Load { dest: 1, literal_idx: 0 }" # Load 3
+      - "ArrayPush { arr: 0, value: 1 }" # Push 3 to array
+      - "Load { dest: 2, literal_idx: 1 }" # Load 7
+      - "ArrayPush { arr: 0, value: 2 }" # Push 7 to array
+      - "Load { dest: 3, literal_idx: 2 }" # Load 4
+      - "ArrayPush { arr: 0, value: 3 }" # Push 4 to array
+      - "LoopStart { params_index: 0 }" # Start existential loop using parameter table index 0
       - "Load { dest: 7, literal_idx: 3 }" # Load comparison value 5
       - "Gt { dest: 8, left: 5, right: 7 }" # Check if current value > 5
       - "AssertCondition { condition: 8 }" # Assert the condition for existential logic
-      - "LoopNext { body_start: 8, loop_end: 12 }"  # Continue to next iteration
-      - "Return { value: 6 }"              # Return result
+      - "LoopNext { body_start: 8, loop_end: 12 }" # Continue to next iteration
+      - "Return { value: 6 }" # Return result
     want_result: true
 
   - note: some_basic_failure
     description: Basic existential loop that fails
-    example_rego: "some x in [1, 2, 3]; x > 5"  # false because no element > 5
+    example_rego: "some x in [1, 2, 3]; x > 5" # false because no element > 5
     literals:
       - 1
       - 2
       - 3
-      - 5  # comparison value
+      - 5 # comparison value
     instruction_params:
       loop_params:
         - mode: "Existential"
@@ -157,18 +157,17 @@ cases:
           body_start: 8
           loop_end: 12
     instructions:
-      - "ArrayNew { dest: 0 }"              # Create array [1, 2, 3] in register 0
-      - "Load { dest: 1, literal_idx: 0 }"  # Load 1 into register 1
-      - "ArrayPush { arr: 0, value: 1 }"    # Push 1 to array
-      - "Load { dest: 2, literal_idx: 1 }"  # Load 2 into register 2
-      - "ArrayPush { arr: 0, value: 2 }"    # Push 2 to array
-      - "Load { dest: 3, literal_idx: 2 }"  # Load 3 into register 3
-      - "ArrayPush { arr: 0, value: 3 }"    # Push 3 to array
-      - "LoopStart { params_index: 0 }"     # Start existential loop using parameter table index 0
-      - "Load { dest: 7, literal_idx: 3 }"  # Load comparison value 5 into register 7
+      - "ArrayNew { dest: 0 }" # Create array [1, 2, 3] in register 0
+      - "Load { dest: 1, literal_idx: 0 }" # Load 1 into register 1
+      - "ArrayPush { arr: 0, value: 1 }" # Push 1 to array
+      - "Load { dest: 2, literal_idx: 1 }" # Load 2 into register 2
+      - "ArrayPush { arr: 0, value: 2 }" # Push 2 to array
+      - "Load { dest: 3, literal_idx: 2 }" # Load 3 into register 3
+      - "ArrayPush { arr: 0, value: 3 }" # Push 3 to array
+      - "LoopStart { params_index: 0 }" # Start existential loop using parameter table index 0
+      - "Load { dest: 7, literal_idx: 3 }" # Load comparison value 5 into register 7
       - "Gt { dest: 8, left: 5, right: 7 }" # Check if current value > 5, store result in register 8
-      - "AssertCondition { condition: 8 }"  # Assert the condition (fails for all elements)
-      - "LoopNext { body_start: 8, loop_end: 12 }"  # Continue to next iteration or exit
-      - "Return { value: 6 }"               # Return boolean result from loop
+      - "AssertCondition { condition: 8 }" # Assert the condition (fails for all elements)
+      - "LoopNext { body_start: 8, loop_end: 12 }" # Continue to next iteration or exit
+      - "Return { value: 6 }" # Return boolean result from loop
     want_result: false
-

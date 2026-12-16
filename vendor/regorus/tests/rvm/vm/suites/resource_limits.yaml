@@ -16,7 +16,7 @@ cases:
       - 4
       - 5
       - 0
-    max_instructions: 10  # Limit low enough that execution exceeds it before completion
+    max_instructions: 10 # Limit low enough that execution exceeds it before completion
     instruction_params:
       loop_params:
         - mode: "Any"

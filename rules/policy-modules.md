@@ -879,7 +879,14 @@ tier's subject, and it costs the case its 10 ms budget (`.config/nextest.toml`).
 A spawn is held to `binary_spawn_ratchet` (CLOUD-2904).
 
 `batten step run policy-test` runs the first tier for every registered module and enabled
-preset. **A module in `$MUTANT_GATES` DECLARES the suite its mutations must
+preset.
+
+**WHY A REGO MODULE CARRIES ROWS AT ALL: cargo-mutants is the mutation
+harness, and it mutates Rust only.** A `.rego` module (like the YAML and TOML
+sweep routes) is a source cargo-mutants cannot reach, so it declares its own
+mutations as `#MUTANT` rows that `batten mutate sweep` applies. That is the row
+mechanism's whole remit: the non-Rust fallback, never a second harness for Rust
+(`rules/rust.md`). **A module in `$MUTANT_GATES` DECLARES the suite its mutations must
 redden** — `#MUTANT-SUITE crates/batten/tests/<x>.rs`, beside its `#MUTANT` rows —
 and a declared mutation whose named case does not exist is reported rather than
 silently counted.

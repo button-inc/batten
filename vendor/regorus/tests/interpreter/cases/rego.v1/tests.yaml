@@ -5,10 +5,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        import rego.v1
-        import future.keywords.in
+          import rego.v1
+          import future.keywords.in
 
     query: data
     error: "this import shadows previous import"
@@ -17,10 +17,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        import future.keywords.in
-        import rego.v1
+          import future.keywords.in
+          import rego.v1
 
     query: data
     error: "this import shadows previous import"
@@ -29,10 +29,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        import rego.v1
-        import rego.v1
+          import rego.v1
+          import rego.v1
 
     query: data
     error: "this import shadows previous import"
@@ -41,10 +41,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        import future.keywords
-        import future.keywords
+          import future.keywords
+          import future.keywords
 
     query: data.test
     want_result: {}
@@ -53,11 +53,11 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        allow {
-          1 > 2
-        }
+          package test
+          import rego.v1
+          allow {
+            1 > 2
+          }
     query: data
     error: "`if` keyword is required before rule body"
 
@@ -65,26 +65,26 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        allow if {
-          1 < 2
-        }
+          package test
+          import rego.v1
+          allow if {
+            1 < 2
+          }
     query: data.test
     want_result:
-        allow: true
+      allow: true
 
   - note: if-required-before-else-body
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        allow if {
-          1 > 2
-        } else = 5 {
-          1 < 2
-        }
+          package test
+          import rego.v1
+          allow if {
+            1 > 2
+          } else = 5 {
+            1 < 2
+          }
     query: data
     error: "`if` keyword is required before rule body"
 
@@ -92,13 +92,13 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        allow if {
-          1 > 2
-        } else = 5 if {
-          1 < 2
-        }
+          package test
+          import rego.v1
+          allow if {
+            1 > 2
+          } else = 5 if {
+            1 < 2
+          }
     query: data.test
     want_result:
       allow: 5
@@ -108,9 +108,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p { true }
+          package test
+          import rego.v1
+          p { true }
     query: data
     error: "`if` keyword is required before rule body"
 
@@ -118,9 +118,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a { true }
+          package test
+          import rego.v1
+          p.a { true }
     query: data
     error: "`if` keyword is required before rule body"
 
@@ -128,9 +128,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a.b { true }
+          package test
+          import rego.v1
+          p.a.b { true }
     query: data
     error: "`if` keyword is required before rule body"
 
@@ -138,9 +138,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p if true
+          package test
+          import rego.v1
+          p if true
     query: data.test
     want_result:
       p: true
@@ -149,9 +149,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a if true
+          package test
+          import rego.v1
+          p.a if true
     query: data.test
     want_result:
       p:
@@ -161,9 +161,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a.b if true
+          package test
+          import rego.v1
+          p.a.b if true
     query: data.test
     want_result:
       p:
@@ -174,9 +174,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p contains "a"
+          package test
+          import rego.v1
+          p contains "a"
     query: data.test
     want_result:
       p:
@@ -186,9 +186,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p := 1
+          package test
+          import rego.v1
+          p := 1
     query: data.test
     want_result:
       p: 1
@@ -197,9 +197,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a := 1
+          package test
+          import rego.v1
+          p.a := 1
     query: data.test
     want_result:
       p:
@@ -209,9 +209,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a.b := 1
+          package test
+          import rego.v1
+          p.a.b := 1
     query: data.test
     want_result:
       p:
@@ -222,9 +222,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p
+          package test
+          import rego.v1
+          p
     query: data.test
     error: rule must have a body
 
@@ -232,9 +232,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a
+          package test
+          import rego.v1
+          p.a
     query: data.test
     error: "`contains` keyword is required for partial set rules"
 
@@ -242,9 +242,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a.b
+          package test
+          import rego.v1
+          p.a.b
     query: data.test
     error: rule must have a body
 
@@ -252,9 +252,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p { true }
+          package test
+          import rego.v1
+          p { true }
     query: data.test
     error: "`if` keyword is required before rule body"
 
@@ -262,9 +262,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p if { true }
+          package test
+          import rego.v1
+          p if { true }
     query: data.test
     want_result:
       p: true
@@ -273,9 +273,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a
+          package test
+          import rego.v1
+          p.a
     query: data.test
     error: "`contains` keyword is required for partial set rules"
 
@@ -283,9 +283,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p contains "a"
+          package test
+          import rego.v1
+          p contains "a"
     query: data.test
     want_result:
       p:
@@ -295,9 +295,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a { true }
+          package test
+          import rego.v1
+          p.a { true }
     query: data.test
     error: "`if` keyword is required before rule body"
 
@@ -305,9 +305,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p contains "a" if { true }
+          package test
+          import rego.v1
+          p contains "a" if { true }
     query: data.test
     want_result:
       p:
@@ -317,9 +317,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a.b
+          package test
+          import rego.v1
+          p.a.b
     query: data.test
     error: "rule must have a body or assignment"
 
@@ -327,9 +327,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a.b := true
+          package test
+          import rego.v1
+          p.a.b := true
     query: data.test
     want_result:
       p:
@@ -340,9 +340,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a.b { true }
+          package test
+          import rego.v1
+          p.a.b { true }
     query: data.test
     error: "`if` keyword is required before rule body"
 
@@ -350,9 +350,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        p.a.b if { true }
+          package test
+          import rego.v1
+          p.a.b if { true }
     query: data.test
     want_result:
       p:
@@ -363,8 +363,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        data = 1
+          package test
+          data = 1
     query: data.test
     want_result:
       data: 1
@@ -373,9 +373,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        data = 1
+          package test
+          import rego.v1
+          data = 1
     query: data.test
     error: data cannot be shadowed
 
@@ -383,8 +383,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        input = 1
+          package test
+          input = 1
     query: data.test
     want_result:
       input: 1
@@ -393,9 +393,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        input = 1
+          package test
+          import rego.v1
+          input = 1
     query: data.test
     error: input cannot be shadowed
 
@@ -403,16 +403,16 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x {
-          input := 1
-          input > 0
-        }
-        y {
-           # This evaluates to false
-           input = 1
-           input > 0
-        }
+          package test
+          x {
+            input := 1
+            input > 0
+          }
+          y {
+             # This evaluates to false
+             input = 1
+             input > 0
+          }
     query: data.test
     want_result:
       x: true
@@ -421,12 +421,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        x if {
-          input := 1
-          input > 0
-        }
+          package test
+          import rego.v1
+          x if {
+            input := 1
+            input > 0
+          }
     query: data.test
     error: input cannot be shadowed
 
@@ -434,11 +434,11 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x {
-          data := 1
-          data > 0
-        }
+          package test
+          x {
+            data := 1
+            data > 0
+          }
     query: data.test
     want_result:
       x: true
@@ -447,12 +447,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        x if {
-          data := 1
-          data > 0
-        }
+          package test
+          import rego.v1
+          x if {
+            data := 1
+            data > 0
+          }
     query: data.test
     error: data cannot be shadowed
 
@@ -460,10 +460,10 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import rego.v1
-        x if {
-          cast_array([1])
-        }
+          package test
+          import rego.v1
+          x if {
+            cast_array([1])
+          }
     query: data.test
     error: could not find function cast_array

@@ -6,12 +6,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.diff(1703444325734390000, 1257894000000000000)
+          a := time.diff(1703444325734390000, 1257894000000000000)
     query: data.test
     want_result:
-      a: 
+      a:
         - 14
         - 1
         - 13
@@ -23,12 +23,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.diff([1703444325734390000, "UTC"], [1257894000000000000, ""])
+          a := time.diff([1703444325734390000, "UTC"], [1257894000000000000, ""])
     query: data.test
     want_result:
-      a: 
+      a:
         - 14
         - 1
         - 13
@@ -40,12 +40,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.diff(1257894000000000000, 1703444325734390000)
+          a := time.diff(1257894000000000000, 1703444325734390000)
     query: data.test
     want_result:
-      a: 
+      a:
         - 14
         - 1
         - 13
@@ -57,12 +57,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.diff(time.parse_ns("2006-01-02", "2020-02-02"), time.parse_ns("2006-01-02", "2020-03-01"))
+          a := time.diff(time.parse_ns("2006-01-02", "2020-02-02"), time.parse_ns("2006-01-02", "2020-03-01"))
     query: data.test
     want_result:
-      a: 
+      a:
         - 0
         - 0
         - 28
@@ -74,8 +74,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        a := time.diff("1703444325734390000", 1257894000000000000)
+          a := time.diff("1703444325734390000", 1257894000000000000)
     query: data.test
     error: '`time.diff` expects `ns` to be a `number` or `array[number, string]`. Got `"1703444325734390000"` instead'

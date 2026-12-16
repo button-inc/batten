@@ -347,48 +347,49 @@ async fn read_request_async(stream: &mut impl compio::io::AsyncRead) -> Option<(
 
 /// Serve `repos` (URL path to bare repository) over loopback HTTPS.
 pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
-    use rustls_pki_types::pem::PemObject as _;
-
     let tls = scratch(&format!("{case}-tls")).join("tls");
     std::fs::create_dir_all(&tls).unwrap();
     crate::common::mint_ca_and_server_certificate(&tls);
-    let chain: Vec<rustls_pki_types::CertificateDer<'static>> =
-        rustls_pki_types::CertificateDer::pem_file_iter(tls.join("cert.pem"))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
-    let key = rustls_pki_types::PrivateKeyDer::from_pem_file(tls.join("key.pem")).unwrap();
-    let config = std::sync::Arc::new(
-        rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
-            rustls_graviola::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .unwrap(),
-    );
+    let config = crate::common::tls_server_config(&tls);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!(
         "https://127.0.0.1:{}",
         listener.local_addr().unwrap().port()
     );
-    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = std::sync::Arc::clone(&log);
-    let applied = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let done = std::sync::Arc::clone(&applied);
-    let arrived = std::sync::Arc::new(std::sync::Condvar::new());
-    let signal = std::sync::Arc::clone(&arrived);
-    let traffic = std::sync::Arc::new(std::sync::Mutex::new(Traffic::default()));
-    let counted = std::sync::Arc::clone(&traffic);
-    let faults = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let queued = std::sync::Arc::clone(&faults);
-    // A TASK PER CONNECTION on the reactor, as a real store serves: one client
-    // that stalls mid-request must not hold every other client's request
-    // behind it, which a serial loop did once 32 writers published at once
-    // (conformance P4). Socket waits are tasks, never threads (CLOUD-3135);
-    // only `handle`, which still runs git, goes to the runtime's blocking pool.
-    // Each request is still applied whole before its `applied` event.
+    let host = Host {
+        base,
+        ca: tls.join("ca.pem"),
+        log: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        applied: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        arrived: std::sync::Arc::new(std::sync::Condvar::new()),
+        traffic: std::sync::Arc::new(std::sync::Mutex::new(Traffic::default())),
+        faults: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+    };
+    serve(listener, config, repos, &host);
+    host
+}
+
+/// Serve `repos` on `listener` from the reactor, recording into `host`.
+///
+/// A TASK PER CONNECTION, as a real store serves: one client that stalls
+/// mid-request must not hold every other client's request behind it, which a
+/// serial loop did once 32 writers published at once (conformance P4). Socket
+/// waits are tasks, never threads (CLOUD-3135); only `handle`, which still runs
+/// git, goes to the runtime's blocking pool. Each request is still applied
+/// whole before its `applied` event.
+fn serve(
+    listener: std::net::TcpListener,
+    config: std::sync::Arc<rustls::ServerConfig>,
+    repos: Vec<(&'static str, PathBuf)>,
+    host: &Host,
+) {
+    let (seen, done, signal, counted, queued) = (
+        std::sync::Arc::clone(&host.log),
+        std::sync::Arc::clone(&host.applied),
+        std::sync::Arc::clone(&host.arrived),
+        std::sync::Arc::clone(&host.traffic),
+        std::sync::Arc::clone(&host.faults),
+    );
     let repos = std::sync::Arc::new(repos);
     listener
         .set_nonblocking(true)
@@ -458,15 +459,6 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
         }
     });
     assert!(serving, "a reactor runs to serve the state host");
-    Host {
-        base,
-        ca: tls.join("ca.pem"),
-        log,
-        applied,
-        arrived,
-        traffic,
-        faults,
-    }
 }
 
 /// The smart-HTTP content type of a response to `target`: an advertisement for

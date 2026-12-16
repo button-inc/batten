@@ -156,12 +156,9 @@ fn a_holder_that_dies_hands_the_lock_over() {
         return;
     }
     let (path, file) = lock_file("lock-helper-dies");
-    // `--no-fork`: the shell REPLACES flock, so the one process holding the
-    // descriptor is the one killed — a forked child would hold it on.
-    let mut holder = std::process::Command::new("flock")
-        .args(["--no-fork", "-x"])
-        .arg(&path)
-        .args(["sh", "-c", "echo held; read _"])
+    // ONE PROCESS holds the descriptor, so the one killed is the one holding:
+    // this test binary re-executed into the lock holder, never `flock(1)`.
+    let mut holder = crate::common::lock_child(&path, "exclusive")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -196,12 +193,9 @@ fn a_foreign_holder_released_with_no_close_event_hands_the_lock_over() {
     // The binary installs this at startup; this process stands in for it.
     drop(batten_facts::lock_wait::install(helper));
     let (path, file) = lock_file("lock-foreign-unlock");
-    let mut holder = std::process::Command::new("sh")
-        .args([
-            "-c",
-            r#"exec 9>"$0"; flock -x 9; echo held; read _; flock -u 9; read _"#,
-        ])
-        .arg(&path)
+    // Holds, says `held`, unlocks on its first stdin line while still alive,
+    // and exits at stdin's end: the foreign unlock, then the holder's exit.
+    let mut holder = crate::common::lock_child(&path, "exclusive")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

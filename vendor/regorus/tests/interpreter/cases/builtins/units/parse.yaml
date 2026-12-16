@@ -6,38 +6,38 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        # Supportex by OPA
-        a = [  "E", "e", "P", "p", "T", "t" , "G" , "g" , "M" , "K" , "k" , "m" ]
+          # Supportex by OPA
+          a = [  "E", "e", "P", "p", "T", "t" , "G" , "g" , "M" , "K" , "k" , "m" ]
 
-        # Not supported by OPA
-        b =  [ "Q", "R", "Y", "Z", "h", "da", "d", "c",
-               "μ", "n",  "f", "a", "z", "y", "r", "q"
-        ]
+          # Not supported by OPA
+          b =  [ "Q", "R", "Y", "Z", "h", "da", "d", "c",
+                 "μ", "n",  "f", "a", "z", "y", "r", "q"
+          ]
 
-        c = [
-         "ki", "Ki", "kI", "KI",
-         "mi", "Mi", "mI", "MI",
-         "gi", "Gi", "gI", "GI",
-         "ti", "Ti", "tI", "TI",
-         "pi", "Pi", "pI", "PI",
-         "ei", "Ei", "eI", "EI",
-        ]
+          c = [
+           "ki", "Ki", "kI", "KI",
+           "mi", "Mi", "mI", "MI",
+           "gi", "Gi", "gI", "GI",
+           "ti", "Ti", "tI", "TI",
+           "pi", "Pi", "pI", "PI",
+           "ei", "Ei", "eI", "EI",
+          ]
 
-        d = [
-         "zi", "Zi", "zI", "ZI",
-         "yi", "Yi", "yI", "YI",	  	  
-        ]
-        
-        results = {
-          "p1" : [ units.parse(s) | s = concat("", ["1", a[_]]) ],
-          "p2" : [ units.parse(s) | s = concat("", ["1", b[_]]) ],
-          "p3" : [ units.parse(s) | s = concat("", ["1", c[_]]) ],
-          "p4" : [ units.parse(s) | s = concat("", ["1", d[_]]) ],
-          # No suffix, quoted.
-          "p5" : [ units.parse("1"), units.parse("\"1\"") ]
-        }        
+          d = [
+           "zi", "Zi", "zI", "ZI",
+           "yi", "Yi", "yI", "YI",
+          ]
+
+          results = {
+            "p1" : [ units.parse(s) | s = concat("", ["1", a[_]]) ],
+            "p2" : [ units.parse(s) | s = concat("", ["1", b[_]]) ],
+            "p3" : [ units.parse(s) | s = concat("", ["1", c[_]]) ],
+            "p4" : [ units.parse(s) | s = concat("", ["1", d[_]]) ],
+            # No suffix, quoted.
+            "p5" : [ units.parse("1"), units.parse("\"1\"") ]
+          }
     query: data.test.results
     want_result:
       p1:
@@ -107,22 +107,22 @@ cases:
         - 1208925819614629174706176
         - 1208925819614629174706176
       p5: [1, 1]
-        
+
   - note: extra argument
     data: {}
     modules:
       - |
-        package test
-        a = units.parse("1m", "")
+          package test
+          a = units.parse("1m", "")
     query: data.test
     error: expects 1 argument
-         
+
   - note: zero arguments
     data: {}
     modules:
       - |
-        package test
-        a = units.parse()
+          package test
+          a = units.parse()
     query: data.test
     error: expects 1 argument
 
@@ -130,8 +130,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a = units.parse(["1"])
+          package test
+          a = units.parse(["1"])
     query: data.test
     error: expects string argument
 
@@ -139,8 +139,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a = units.parse("1 m")
+          package test
+          a = units.parse("1 m")
     query: data.test
     error: spaces not allowed in resource string
 
@@ -148,8 +148,7 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        a = units.parse("1mb")
+          package test
+          a = units.parse("1mb")
     query: data.test
     want_result: {}
-    

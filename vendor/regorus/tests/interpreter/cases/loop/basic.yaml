@@ -5,17 +5,17 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        x1 = y {
-          y = [ [a, b] | a = [1, 2, 3, 4][b] ]
-        }
-        x2 = y {
-          y = [ [a, b] | a = {1, 2, 3, 4}[b] ]
-        }
-        x3 = y {
-          y = [ [a, b] | a = {"p":"q", "r": "s"}[b] ]
-        }
+          x1 = y {
+            y = [ [a, b] | a = [1, 2, 3, 4][b] ]
+          }
+          x2 = y {
+            y = [ [a, b] | a = {1, 2, 3, 4}[b] ]
+          }
+          x3 = y {
+            y = [ [a, b] | a = {"p":"q", "r": "s"}[b] ]
+          }
     query: data.test
     want_result:
       x1: [[1, 0], [2, 1], [3, 2], [4, 3]]
@@ -26,53 +26,53 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        import future.keywords
+          package test
+          import future.keywords
 
-        a = [1, "hello"]
-        # Implicit value
-        b1 {
-            a[_] + 1
-        }
+          a = [1, "hello"]
+          # Implicit value
+          b1 {
+              a[_] + 1
+          }
 
-        # Literals
-        b2 := true { a[_] + 1 }
-        b3 := false { a[_] + 1 }
-        b4 := 1 { a[_] + 1 }
-        b5 := null { a[_] + 1 }
-        b6 := "hello" { a[_] + 1 }
-        b7 := `world` { a[_] + 1 }
+          # Literals
+          b2 := true { a[_] + 1 }
+          b3 := false { a[_] + 1 }
+          b4 := 1 { a[_] + 1 }
+          b5 := null { a[_] + 1 }
+          b6 := "hello" { a[_] + 1 }
+          b7 := `world` { a[_] + 1 }
 
-        # constant refs
-        c[null] := true { a[_] + 1 }
-        c["hello"] := false { a[_] + 1 }
-        c[`world`] := 1 { a[_] + 1 }
-        c[true] := null { a[_] + 1 }
-        c[false] := "hello" { a[_] + 1 }
-        c[7] := `world` { a[_] + 1 }
+          # constant refs
+          c[null] := true { a[_] + 1 }
+          c["hello"] := false { a[_] + 1 }
+          c[`world`] := 1 { a[_] + 1 }
+          c[true] := null { a[_] + 1 }
+          c[false] := "hello" { a[_] + 1 }
+          c[7] := `world` { a[_] + 1 }
 
-        # Old style set must should also be considered for early return.
-        old.style { a[_] + 1 }
+          # Old style set must should also be considered for early return.
+          old.style { a[_] + 1 }
 
-        # Multi part constant refactor
-        multi[1]["hello"] := 5 { a[_] +1 }
-        
-        # Two elements must be produced
-        d = [1 | [1,2][_] ]
+          # Multi part constant refactor
+          multi[1]["hello"] := 5 { a[_] +1 }
 
-        # Non simple ref must not result in early return.
-        f[p] = 5 {
-          p := a[_]
-        }
+          # Two elements must be produced
+          d = [1 | [1,2][_] ]
 
-        f1[p] = 5 {
-          a[p]
-        }
+          # Non simple ref must not result in early return.
+          f[p] = 5 {
+            p := a[_]
+          }
 
-        # Contains syntax
-        g contains p if {
-          p := a[_]
-        }
+          f1[p] = 5 {
+            a[p]
+          }
+
+          # Contains syntax
+          g contains p if {
+            p := a[_]
+          }
     query: data.test
     want_result:
       a: [1, "hello"]
@@ -104,4 +104,3 @@ cases:
           "hello": 5
       old:
         set!: ["style"]
-        

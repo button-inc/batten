@@ -21,7 +21,7 @@
       "required": ["name", "resourceType", "spec"]
     },
     {
-      "type": "object", 
+      "type": "object",
       "properties": {
         "name": { "type": "string" },
         "resourceType": { "const": "storage" },
@@ -159,7 +159,11 @@
               },
               "then": {
                 "properties": {
-                  "targetSize": { "type": "integer", "minimum": 0, "maximum": 100 },
+                  "targetSize": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
                   "metric": { "enum": ["cpu", "memory", "requests"] }
                 },
                 "required": ["targetSize", "metric"]

@@ -220,4 +220,4 @@ cases:
       - "LoopNext { body_start: 22, loop_end: 36 }"
       - "ComprehensionEnd"
       - "Return { value: 12 }"
-    want_result: {"a": true}
+    want_result: { "a": true }

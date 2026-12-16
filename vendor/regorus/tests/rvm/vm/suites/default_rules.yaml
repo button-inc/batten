@@ -14,39 +14,39 @@ cases:
       - true
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 (false)
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 (false)
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 0 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load true result
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: false  # Should return default value when condition fails
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 0 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load true result
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: false # Should return default value when condition fails
 
   - note: vm_default_rule_boolean_true
-    description: Test VM default rule evaluation with boolean true value  
+    description: Test VM default rule evaluation with boolean true value
     example_rego: "default enabled := true; enabled := false if { false }"
     literals:
       - true
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 (true)
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 (true)
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 1 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load false result
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: true  # Should return default value when condition fails
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 1 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load false result
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: true # Should return default value when condition fails
 
   - note: vm_default_rule_string_value
     description: Test VM default rule evaluation with string value
@@ -57,18 +57,18 @@ cases:
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 ("default")
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 ("default")
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 2 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load success result
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: "default"  # Should return default value when condition fails
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 2 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load success result
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: "default" # Should return default value when condition fails
 
   - note: vm_default_rule_number_value
     description: Test VM default rule evaluation with numeric value
@@ -79,18 +79,18 @@ cases:
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 (0)
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 (0)
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 2 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load 10 result
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: 0  # Should return default value when condition fails
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 2 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load 10 result
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: 0 # Should return default value when condition fails
 
   - note: vm_default_rule_array_value
     description: Test VM default rule evaluation with array value
@@ -101,41 +101,41 @@ cases:
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 (["default"])
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 (["default"])
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 2 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load success array
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: ["default"]  # Should return default value when condition fails
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 2 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load success array
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: ["default"] # Should return default value when condition fails
 
   - note: vm_default_rule_object_value
     description: Test VM default rule evaluation with object value
     example_rego: "default config := {\"mode\": \"safe\"}; config := {\"mode\": \"fast\"} if { false }"
     literals:
-      - {"mode": "safe"}
-      - {"mode": "fast"}
+      - { "mode": "safe" }
+      - { "mode": "fast" }
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 ({"mode": "safe"})
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 ({"mode": "safe"})
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 2 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load fast config
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 2 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load fast config
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
     want_result:
-      mode: "safe"  # Should return default value when condition fails
+      mode: "safe" # Should return default value when condition fails
 
   - note: vm_default_rule_null_value
     description: Test VM default rule evaluation with null value
@@ -146,18 +146,18 @@ cases:
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 (null)
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 (null)
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 2 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load string value
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: null  # Should return default value when condition fails
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 2 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load string value
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: null # Should return default value when condition fails
 
   - note: vm_default_rule_multiple_definitions_fail
     description: Test VM default rule when multiple definitions all fail
@@ -169,26 +169,26 @@ cases:
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2], [7]]  # Two rule definitions
-        default_literal_index: 0  # Points to literal index 0 ("fallback")
+        definitions: [[2], [7]] # Two rule definitions
+        default_literal_index: 0 # Points to literal index 0 ("fallback")
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
       # First definition
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 3 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load first result
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 3 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load first result
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
       # Second definition
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 4, literal_idx: 3 }"     # Load false condition
-      - "AssertCondition { condition: 4 }"     # Assert condition (will fail)
-      - "Load { dest: 5, literal_idx: 2 }"     # Load second result
-      - "Move { dest: 1, src: 5 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: "fallback"  # Should return default value when all definitions fail
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 4, literal_idx: 3 }" # Load false condition
+      - "AssertCondition { condition: 4 }" # Assert condition (will fail)
+      - "Load { dest: 5, literal_idx: 2 }" # Load second result
+      - "Move { dest: 1, src: 5 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: "fallback" # Should return default value when all definitions fail
 
   - note: vm_default_rule_successful_condition
     description: Test VM rule evaluation when condition succeeds (should not use default)
@@ -198,18 +198,18 @@ cases:
       - true
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 (false) - should not be used
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 (false) - should not be used
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 1 }"     # Load true condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will succeed)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load true result
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: true  # Should return successful rule result, not default
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 1 }" # Load true condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will succeed)
+      - "Load { dest: 3, literal_idx: 1 }" # Load true result
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: true # Should return successful rule result, not default
 
   - note: vm_default_rule_complex_object
     description: Test VM default rule with complex nested object
@@ -220,40 +220,40 @@ cases:
           "retries": 3,
           "features": {
             "logging": true,
-            "monitoring": false
+            "monitoring": false,
           },
-          "endpoints": ["api1", "api2"]
+          "endpoints": ["api1", "api2"],
         }
       - {
           "timeout": 60,
           "retries": 5,
           "features": {
             "logging": false,
-            "monitoring": true
+            "monitoring": true,
           },
-          "endpoints": ["api3", "api4"]
+          "endpoints": ["api3", "api4"],
         }
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        default_literal_index: 0  # Points to literal index 0 (complex default object)
+        definitions: [[2]] # Rule definition starts at instruction 2
+        default_literal_index: 0 # Points to literal index 0 (complex default object)
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 2 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 1 }"     # Load success object
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 2 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 1 }" # Load success object
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
     want_result:
       timeout: 30
       retries: 3
       features:
         logging: true
         monitoring: false
-      endpoints: ["api1", "api2"]  # Should return default complex object
+      endpoints: ["api1", "api2"] # Should return default complex object
 
   - note: vm_no_default_rule_undefined
     description: Test VM rule without default returns undefined when definition fails
@@ -263,15 +263,15 @@ cases:
       - false
     rule_infos:
       - rule_type: "Complete"
-        definitions: [[2]]  # Rule definition starts at instruction 2
-        # No default_literal_index - should return undefined
+        definitions: [[2]] # Rule definition starts at instruction 2
+    # No default_literal_index - should return undefined
     instructions:
-      - "CallRule { dest: 0, rule_index: 0 }"  # Call the complete rule
-      - "Return { value: 0 }"                  # Return result
-      - "RuleInit { result_reg: 1, rule_index: 0 }"  # Initialize rule execution
-      - "Load { dest: 2, literal_idx: 1 }"     # Load false condition
-      - "AssertCondition { condition: 2 }"     # Assert condition (will fail)
-      - "Load { dest: 3, literal_idx: 0 }"     # Load true result
-      - "Move { dest: 1, src: 3 }"             # Move result to result register
-      - "RuleReturn"                           # Return from rule
-    want_result: "#undefined"  # Should return undefined when no default and definition fails
+      - "CallRule { dest: 0, rule_index: 0 }" # Call the complete rule
+      - "Return { value: 0 }" # Return result
+      - "RuleInit { result_reg: 1, rule_index: 0 }" # Initialize rule execution
+      - "Load { dest: 2, literal_idx: 1 }" # Load false condition
+      - "AssertCondition { condition: 2 }" # Assert condition (will fail)
+      - "Load { dest: 3, literal_idx: 0 }" # Load true result
+      - "Move { dest: 1, src: 3 }" # Move result to result register
+      - "RuleReturn" # Return from rule
+    want_result: "#undefined" # Should return undefined when no default and definition fails

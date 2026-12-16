@@ -12,7 +12,6 @@ cases:
   # =========================================================================
   # Basic coalescing behavior
   # =========================================================================
-
   - note: undefined_becomes_null
     description: Undefined register value is replaced with null
     literals: []

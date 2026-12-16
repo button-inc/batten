@@ -6,41 +6,41 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        default x = 5
+          default x = 5
 
-        y := "string"
+          y := "string"
 
-        assign_rule_forward = v {
-          v = [1, 2, 3]
-        }
+          assign_rule_forward = v {
+            v = [1, 2, 3]
+          }
 
-        assign_rule_reverse = w {
-          {9, 8, 7} = w
-        }
+          assign_rule_reverse = w {
+            {9, 8, 7} = w
+          }
 
-        assign_rule_shadowing = x {
-          x := 10
-        }
+          assign_rule_shadowing = x {
+            x := 10
+          }
 
-        assign_comparison_true {
+          assign_comparison_true {
+            x = 100
+          }
+
+          assign_comparison_reverse_true {
+            100 = x
+          }
+
+          assign_comparison_false {
+            x = 20
+          }
+
+          assign_comparison_reverse_false {
+            20 = x
+          }
+
           x = 100
-        }
-
-        assign_comparison_reverse_true {
-          100 = x
-        }
-
-        assign_comparison_false {
-          x = 20
-        }
-  
-        assign_comparison_reverse_false {
-          20 = x
-        }
-
-        x = 100
 
     query: data.test
     want_result:

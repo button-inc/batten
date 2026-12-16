@@ -3692,9 +3692,9 @@ fn release_survey(
         let dist_name = format!("{stem}{suffix}");
 
         // What the generated bootstrap asks for (CLOUD-2203), with the version
-        // and the target substituted as its shell does. Only a tarball target
-        // has a bootstrap at all; a zip target is binstall's alone.
-        if suffix != ".zip" {
+        // and the target substituted as its shell does. Every target has a
+        // bootstrap, a zip one (Windows, under Git Bash) included (CLOUD-3135).
+        {
             // The bootstrap names the TAG verbatim (CLOUD-2906); `$target` is
             // substituted first because `$tag` is a prefix of it.
             let tag = crate::version::parse(version).map_or_else(
@@ -3703,7 +3703,8 @@ fn release_survey(
             );
             let asked = install::bootstrap_asset(name)
                 .replace("$target", target)
-                .replace("$tag", &tag);
+                .replace("$tag", &tag)
+                .replace("$ext", suffix);
             if asked != dist_name {
                 found.push(install::Disagreement::AssetName {
                     target: target.clone(),

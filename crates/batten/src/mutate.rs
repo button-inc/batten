@@ -7063,6 +7063,34 @@ pub fn disk_short(at: &Path, disk_mb: u64, floor_mb: u64) -> Result<Option<u64>>
 mod tests {
     use super::*;
 
+    /// Every declared runner row in this repository, one
+    /// `ROW\t<path>\t<slug>\t<script>` line each, for `mise run
+    /// fixtures:sed-oracle` to run real `sed` over (CLOUD-3135). The rows come
+    /// from [`rows_of`], the census's own parser; the task never re-parses a
+    /// source. Rust sources are cargo-mutants', so they are left out, as the
+    /// declared runner leaves them.
+    #[test]
+    #[ignore = "run by `mise run fixtures:sed-oracle`, never in the suite"]
+    fn dump_declared_rows() {
+        use std::io::Write as _;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("the workspace root");
+        let mut out = std::io::stdout().lock();
+        for path in crate::git::tracked_paths(root).expect("the tracked tree") {
+            let rust = Path::new(&path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
+            if path.starts_with("crates/") && rust {
+                continue;
+            }
+            for row in rows_of(root, &path) {
+                writeln!(out, "ROW\t{path}\t{}\t{}", row.slug, row.script).expect("a row");
+            }
+        }
+    }
+
     /// `--gate` SWEEPS ONLY THE NAMED GATES, AND REFUSES ONE THE SET LACKS
     /// (CLOUD-2904). Fails by: the selector ignored (every gate swept), a gate
     /// left in that was not named, the set's order lost, or an unknown name

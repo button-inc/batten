@@ -1622,18 +1622,23 @@ fn a_lapping_land_ends_when_its_parent_is_killed() {
     let repo = repo("land-lap-orphaned");
     let url = repo.display().to_string();
     common::git_in(&repo, &["remote", "add", "origin", &url]);
-    let script = format!("{} land lap refs/heads/main; :", common::batten_exe());
-    let mut parent = std::process::Command::new("sh")
-        .args(["-c", &script])
-        .env("LAND_VERIFY", "true")
-        .env("LAND_WORKFLOW", "fast-forward.yml")
-        .env_remove("LAND_ENTRY_GATES")
-        .current_dir(&repo)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("spawn the shell over land");
+    // A NON-BATTEN PARENT over land, waiting on it as `sh -c '…; :'` did.
+    let exe = common::batten_exe();
+    let mut parent = common::parent_of(&[
+        exe.as_ref(),
+        "land".as_ref(),
+        "lap".as_ref(),
+        "refs/heads/main".as_ref(),
+    ])
+    .env("LAND_VERIFY", "true")
+    .env("LAND_WORKFLOW", "fast-forward.yml")
+    .env_remove("LAND_ENTRY_GATES")
+    .current_dir(&repo)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null())
+    .spawn()
+    .expect("spawn the shell over land");
     let lines = std::io::BufRead::lines(std::io::BufReader::new(
         parent.stdout.take().expect("land's stdout"),
     ));

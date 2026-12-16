@@ -1,9 +1,9 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
-  cases:
-    - data: {}
-      modules:
-        - |
+cases:
+  - data: {}
+    modules:
+      - |
           package test
 
           add {
@@ -22,11 +22,11 @@
           div {
           21 / 5 == 4.2
           }
-      note: arithmetic/basic
-      query: data.test
-      sort_bindings: true
-      want_result:
-        add: true
-        sub: true
-        mul: true
-        div: true
+    note: arithmetic/basic
+    query: data.test
+    sort_bindings: true
+    want_result:
+      add: true
+      sub: true
+      mul: true
+      div: true

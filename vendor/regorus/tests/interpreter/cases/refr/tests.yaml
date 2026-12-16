@@ -4,10 +4,10 @@ cases:
   - note: ref
     modules:
       - |
-        package test
-        x = [k |
-          [1, 2, 3][[1, 2, 3][k]]
-        ]
+          package test
+          x = [k |
+            [1, 2, 3][[1, 2, 3][k]]
+          ]
 
     query: data.test
     want_result:
@@ -15,11 +15,11 @@ cases:
   - note: literal-dot package and nested package materialize as distinct components
     modules:
       - |
-        package graph["a.b"]
-        literal := 1
+          package graph["a.b"]
+          literal := 1
       - |
-        package graph.a.b
-        nested := 2
+          package graph.a.b
+          nested := 2
     query: data
     want_result:
       graph:
@@ -31,11 +31,11 @@ cases:
   - note: missing literal-dot package does not read a nested package
     modules:
       - |
-        package graph.a.b
-        value := "nested"
+          package graph.a.b
+          value := "nested"
       - |
-        package consumer
-        import rego.v1
-        result := data.graph["a.b"].value
+          package consumer
+          import rego.v1
+          result := data.graph["a.b"].value
     query: data.consumer.result
     no_result: true

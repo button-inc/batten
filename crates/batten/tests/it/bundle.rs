@@ -1,7 +1,8 @@
 //! CLOUD-430: `:::` bundles, and reading a capture that is still being written.
 //!
 //! Unix-only per CLOUD-113: every case here spawns a `#!/bin/sh` fixture, and
-//! two of them reach for `flock(1)` to be a genuinely independent reader.
+//! two of them use a second process holding the lock (`common::spool_reader`)
+//! to be a genuinely independent reader.
 //!
 //! The concurrency cases use **real second processes**, never two threads, and
 //! that is the acceptance clause rather than a preference: the property is about
@@ -18,7 +19,7 @@ use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 use common::{StateHome as _, scratch};
 
@@ -299,15 +300,6 @@ fn the_record_is_in_declaration_order_whatever_order_they_finish_in() {
 
 // --- the live capture ----------------------------------------------------------
 
-/// Whether `flock(1)` is installed, so a shell can be a real reader.
-fn has_flock() -> bool {
-    Command::new("sh")
-        .args(["-c", "command -v flock >/dev/null"])
-        .status()
-        .expect("probe for flock")
-        .success()
-}
-
 /// The live spool's three paths for one stream of one command.
 fn spool_paths(home: &Path, stream: &str, pid: u32, index: usize) -> (PathBuf, PathBuf, PathBuf) {
     // DERIVED, NOT FOUND (CLOUD-2789): the repo-name segment is the one the
@@ -341,29 +333,19 @@ fn spool_paths(home: &Path, stream: &str, pid: u32, index: usize) -> (PathBuf, P
 /// reader would say nothing about a lock the kernel releases when its holder
 /// dies.
 fn read_spool(lock: &Path, watermark: &Path, data: &Path, from: u64) -> String {
-    let out = Command::new("flock")
-        .args([
-            "-s",
-            lock.to_str().expect("utf-8"),
-            "sh",
-            "-c",
-            &format!(
-                "w=$(cat {}); dd if={} bs=1 skip={from} count=$((w - {from})) 2>/dev/null",
-                watermark.display(),
-                data.display()
-            ),
-        ])
+    let read_into = data.with_extension(format!("read-{from}"));
+    let out = common::spool_reader(lock, "shared", (watermark, data, from), &read_into)
         .streamed_output()
         .expect("read the spool");
     // THE READER'S OWN FAILURE IS NAMED, never read as an empty spool: under a
-    // full suite a `flock`, `sh`, `cat` or `dd` that could not run printed
-    // nothing, and the case then reported a watermark it never got to read.
+    // full suite a reader that could not run wrote nothing, and the case then
+    // reported a watermark it never got to read.
     assert!(
         out.status.success(),
         "the locked reader did not run: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    String::from_utf8_lossy(&fs::read(&read_into).expect("what the reader read")).into_owned()
 }
 
 /// Block until `ready` answers, re-asked at every change the kernel reports
@@ -372,7 +354,7 @@ fn read_spool(lock: &Path, watermark: &Path, data: &Path, from: u64) -> String {
 /// BEFORE each ask, so a change between an ask and the wait is never missed,
 /// and nothing here reads a clock: a condition that never comes hangs the case,
 /// and the mutation judge's per-case cut files that as the timeout it is.
-/// Linux only, as `flock(1)` already makes every caller.
+/// Linux only: inotify is the wait.
 fn await_in<T>(dir: &Path, mut ready: impl FnMut() -> Option<T>) -> T {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     let deepest = || {
@@ -443,16 +425,11 @@ fn end_live_child(note: &Path) {
 
 #[test]
 fn a_second_process_reads_a_live_capture_and_never_passes_the_watermark() {
-    // `flock(1)` is util-linux: on every Linux leg and on no macOS one. So the
-    // platform is a `cfg!` arm, and a Linux host without it FAILS rather than
-    // passing over a reader it never ran (CLOUD-2059).
+    // Linux only: the waits are inotify's. The reader is this test binary
+    // re-executed holding the lock, never `flock(1)` (CLOUD-3135).
     if !cfg!(target_os = "linux") {
         return;
     }
-    assert!(
-        has_flock(),
-        "`flock(1)` is util-linux, installed on every Linux leg"
-    );
     let home = scratch("live-read-home");
     fs::create_dir_all(&home).expect("create home");
     // Speaks, then holds the stream open. The capture is live for as long as the
@@ -527,16 +504,11 @@ fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
     // it asserts is the property that matters to a reader — after an uncatchable
     // kill, the lock is free and the watermark still names exactly how much of
     // the spool is real.
-    // `flock(1)` is util-linux: on every Linux leg and on no macOS one. So the
-    // platform is a `cfg!` arm, and a Linux host without it FAILS rather than
-    // passing over a reader it never ran (CLOUD-2059).
+    // Linux only: the waits are inotify's. The reader is this test binary
+    // re-executed holding the lock, never `flock(1)` (CLOUD-3135).
     if !cfg!(target_os = "linux") {
         return;
     }
-    assert!(
-        has_flock(),
-        "`flock(1)` is util-linux, installed on every Linux leg"
-    );
     let home = scratch("live-killed-home");
     fs::create_dir_all(&home).expect("create home");
     let (child, child_pid) = live_child("live-killed-child", "durable");
@@ -567,18 +539,8 @@ fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
 
     // The lock is takeable — immediately, and without `-w`, which is what makes
     // this an assertion about auto-release rather than about patience.
-    let taken = Command::new("flock")
-        .args([
-            "-n",
-            lock.to_str().expect("utf-8"),
-            "sh",
-            "-c",
-            &format!(
-                "w=$(cat {}); head -c \"$w\" {}",
-                watermark.display(),
-                data.display()
-            ),
-        ])
+    let read_into = data.with_extension("read-after-kill");
+    let taken = common::spool_reader(&lock, "try-exclusive", (&watermark, &data, 0), &read_into)
         .streamed_output()
         .expect("take the lock a dead writer held");
     assert!(
@@ -586,7 +548,7 @@ fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
         "a dead writer's advisory lock must not outlive it"
     );
     assert_eq!(
-        String::from_utf8_lossy(&taken.stdout),
+        String::from_utf8_lossy(&fs::read(&read_into).expect("what the reader read")),
         "durable\n",
         "and the watermark still names a defined prefix"
     );

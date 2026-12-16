@@ -6,12 +6,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
+          package test
 
-        v1 = endswith("Hello, world", "ld")
-        v2 = endswith("Hello world", "") # empty substring
-        v3 = endswith("", "ld") # empty string
-        v4 = endswith("", "") # empty substring and string
+          v1 = endswith("Hello, world", "ld")
+          v2 = endswith("Hello world", "") # empty substring
+          v3 = endswith("", "ld") # empty string
+          v4 = endswith("", "") # empty substring and string
 
     query: data.test
     want_result:
@@ -24,9 +24,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x { false }
-        y = endswith(x, "")
+          package test
+          x { false }
+          y = endswith(x, "")
     query: data.test
     want_result: {}
 
@@ -34,9 +34,9 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x { false }
-        y = endswith(",", x)
+          package test
+          x { false }
+          y = endswith(",", x)
     query: data.test
     want_result: {}
 
@@ -75,9 +75,6 @@ cases:
     modules: ["package test\nx=endswith({}, ``)"]
     query: data.test
     error: "`endswith` expects string argument."
-
-
-
 
   - note: invalid-null-substring
     data: {}

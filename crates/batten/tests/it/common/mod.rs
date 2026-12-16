@@ -2113,7 +2113,9 @@ pub(crate) fn task_bash(dir: &Path, body: &str) -> Batten {
         std::iter::once(dir.join("bin")).chain(std::env::split_paths(&inherited)),
     )
     .expect("a PATH entry carries no separator");
-    let mut command = std::process::Command::new("bash");
+    // THE SHELL IS THE SUBJECT: a tier's body is a mise task, and mise runs a
+    // task's body under the bash it declares, so the body is run as declared.
+    let mut command = batten_ambient::process::declared("bash");
     command
         .args(["-c", body])
         .current_dir(dir)
@@ -4600,164 +4602,154 @@ pub(crate) fn spawn_copy(command: &mut std::process::Command) -> std::process::C
 /// end-entity certificate as its own issuer, so the old shape would fail the
 /// trusted arm for a reason that has nothing to do with the property under test.
 pub(crate) fn mint_ca_and_server_certificate(tls: &Path) {
-    use std::process::Command;
-
-    let at = |name: &str| tls.join(name).to_str().unwrap().to_owned();
-    let openssl = |args: &[&str]| {
-        let run = Command::new("openssl")
-            .args(args)
-            .current_dir(tls)
-            .streamed_output()
-            .expect("openssl is required for the TLS fixture");
-        assert!(
-            run.status.success(),
-            "openssl {:?}: {}",
-            args.first(),
-            String::from_utf8_lossy(&run.stderr)
-        );
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose,
+        IsCa, KeyPair, KeyUsagePurpose,
     };
-
-    openssl(&[
-        "req",
-        "-x509",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        &at("ca.key"),
-        "-out",
-        &at("ca.pem"),
-        "-days",
-        "1",
-        "-subj",
-        "/CN=Batten Fixture CA",
-        "-addext",
-        "basicConstraints=critical,CA:TRUE",
-        "-addext",
-        "keyUsage=critical,keyCertSign,cRLSign",
-    ]);
-    openssl(&[
-        "req",
-        "-newkey",
-        "rsa:2048",
-        "-nodes",
-        "-keyout",
-        &at("key.pem"),
-        "-out",
-        &at("csr.pem"),
-        "-subj",
-        "/CN=localhost",
-    ]);
+    // MINTED IN PROCESS (CLOUD-3135): no `openssl` child. A CA with critical
+    // `basicConstraints` and `keyCertSign`/`cRLSign`, and a leaf it signed.
+    let ca_key = KeyPair::generate().expect("a CA key");
+    let mut ca = CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
+    ca.distinguished_name
+        .push(DnType::CommonName, "Batten Fixture CA");
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+    let ca_pem = ca_key.serialize_pem();
+    let issuer = CertifiedIssuer::self_signed(ca, ca_key).expect("the self-signed CA");
     // The SAN is what the verifier matches the URL's host against, so a
     // certificate without it fails the trusted arm however well it chains.
-    std::fs::write(
-        tls.join("ext.cnf"),
-        "subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\n\
-         extendedKeyUsage=serverAuth\n",
-    )
-    .unwrap();
-    openssl(&[
-        "x509",
-        "-req",
-        "-in",
-        &at("csr.pem"),
-        "-CA",
-        &at("ca.pem"),
-        "-CAkey",
-        &at("ca.key"),
-        "-CAcreateserial",
-        "-out",
-        &at("cert.pem"),
-        "-days",
-        "1",
-        "-extfile",
-        &at("ext.cnf"),
-    ]);
+    let key = KeyPair::generate().expect("a server key");
+    let mut leaf =
+        CertificateParams::new(vec![String::from("localhost"), String::from("127.0.0.1")])
+            .expect("server parameters");
+    leaf.distinguished_name
+        .push(DnType::CommonName, "localhost");
+    leaf.is_ca = IsCa::ExplicitNoCa;
+    leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    let cert = leaf
+        .signed_by(&key, &issuer)
+        .expect("the CA signs the server");
+    for (name, pem) in [
+        ("ca.pem", issuer.pem()),
+        ("ca.key", ca_pem),
+        ("cert.pem", cert.pem()),
+        ("key.pem", key.serialize_pem()),
+    ] {
+        fs::write(tls.join(name), pem).unwrap_or_else(|err| panic!("write {name}: {err}"));
+    }
 }
 
-/// A loopback HTTPS host serving the files under `root`, by `openssl s_server
-/// -WWW`, with a certificate only the CA [`mint_ca_and_server_certificate`] wrote
-/// into `tls` signs. Killed on drop.
-///
-/// `-WWW` answers `200` for a file it cannot open, with the error as the body
-/// (`provision.rs` measured it), so a case served here can never see a `404`.
+/// A loopback HTTPS host serving the files under `root` from the reactor, with
+/// a certificate only the CA [`mint_ca_and_server_certificate`] wrote into
+/// `tls` signs: `200` and the file, or `404` for a path with no file. Its
+/// listener binds its own port and keeps it, so no parallel case can take the
+/// port between choosing and listening. Stopped on drop: a connection after
+/// that is closed unanswered.
 pub(crate) struct TlsWww {
     /// The loopback port it listens on.
     pub(crate) port: u16,
-    child: std::process::Child,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Drop for TlsWww {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
-/// Mint a CA into `tls` and serve `root` over HTTPS with it.
+/// The rustls server configuration over `tls`'s `cert.pem` and `key.pem`, as
+/// [`mint_ca_and_server_certificate`] wrote them.
+pub(crate) fn tls_server_config(tls: &Path) -> std::sync::Arc<rustls::ServerConfig> {
+    use rustls_pki_types::pem::PemObject as _;
+    let chain: Vec<rustls_pki_types::CertificateDer<'static>> =
+        rustls_pki_types::CertificateDer::pem_file_iter(tls.join("cert.pem"))
+            .expect("the server certificate")
+            .map(|cert| cert.expect("a certificate"))
+            .collect();
+    let key = rustls_pki_types::PrivateKeyDer::from_pem_file(tls.join("key.pem"))
+        .expect("the server key");
+    std::sync::Arc::new(
+        rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+            rustls_graviola::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("the provider's protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .expect("the server certificate and key"),
+    )
+}
+
+/// Mint a CA into `tls` and serve `root` over HTTPS with it, from the reactor:
+/// a task per connection, never a thread or an `openssl` child (CLOUD-3135).
 pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
-    use std::process::{Command, Stdio};
-
     mint_ca_and_server_certificate(tls);
-    // The port is free when chosen and released before `s_server` takes it, so
-    // a parallel case can take it in between. `s_server` then exits 0 without
-    // listening (measured: `BIO_bind: Address already in use`, status 0), which
-    // is a lost race, not a broken listener: a fresh port is tried, a bounded
-    // number of times. Lap 24's schema sweep failed `engine_pin` on it.
-    let mut exits = Vec::new();
-    for _ in 0..TLS_PORT_TRIES {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let child = Command::new("openssl")
-            .args(["s_server", "-accept", &port.to_string(), "-cert"])
-            .arg(tls.join("cert.pem"))
-            .arg("-key")
-            .arg(tls.join("key.pem"))
-            .arg("-WWW")
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("start the local TLS listener");
-        match tls_listening(TlsWww { port, child }) {
-            Ok(host) => return host,
-            Err(status) => exits.push(status),
+    let config = tls_server_config(tls);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("the bound port").port();
+    listener
+        .set_nonblocking(true)
+        .expect("a non-blocking listener for the reactor");
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = std::sync::Arc::clone(&stopped);
+    let root = root.to_path_buf();
+    let serving = batten_ambient::reactor::spawn(move || async move {
+        let Ok(listener) = compio::net::TcpListener::from_std(listener) else {
+            return;
+        };
+        let acceptor = compio::tls::TlsAcceptor::from(config);
+        while let Ok((stream, _)) = listener.accept().await {
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return;
+            }
+            let (acceptor, root) = (acceptor.clone(), root.clone());
+            compio::runtime::spawn(async move {
+                use compio::io::{AsyncRead as _, AsyncWrite as _, AsyncWriteExt as _};
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let mut head = Vec::new();
+                while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let compio::BufResult(read, chunk) =
+                        stream.read(Vec::with_capacity(4096)).await;
+                    match read {
+                        Ok(0) | Err(_) => return,
+                        Ok(_) => head.extend_from_slice(&chunk),
+                    }
+                }
+                let request = String::from_utf8_lossy(&head);
+                let target = request.split_whitespace().nth(1).unwrap_or("/");
+                let path = target
+                    .split('?')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('/');
+                let response = match fs::read(root.join(path)) {
+                    Ok(body) => {
+                        let mut response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        if !request.starts_with("HEAD") {
+                            response.extend_from_slice(&body);
+                        }
+                        response
+                    }
+                    Err(_) => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                let _ = stream.write_all(response).await;
+                let _ = stream.shutdown().await;
+            })
+            .detach();
         }
-    }
-    panic!("the TLS listener exited before it bound on {TLS_PORT_TRIES} ports: {exits:?}");
-}
-
-/// Fresh ports `tls_www` tries before a listener that keeps exiting is a failure.
-const TLS_PORT_TRIES: usize = 8;
-
-/// `host` once its listener holds its port, or the status it exited with first.
-///
-/// WAITED ON THE LISTENER'S OWN WORD (CLOUD-2789): `s_server` says `ACCEPT`
-/// on stdout once it is listening, so this blocks on that line, never on a
-/// clock. A listener that exits first — its port taken by another process —
-/// closes stdout instead, and that EOF hands back the status it exited with.
-/// Without `-quiet`, because that is what silences it. Once listening, the rest
-/// of stdout is drained on a thread, so a chatty listener never blocks on a
-/// full pipe.
-fn tls_listening(mut host: TlsWww) -> Result<TlsWww, std::process::ExitStatus> {
-    use std::io::{BufRead as _, Read as _};
-    let mut said = std::io::BufReader::new(host.child.stdout.take().expect("piped stdout"));
-    let mut line = String::new();
-    while said.read_line(&mut line).unwrap_or(0) > 0 {
-        if line.trim() == "ACCEPT" {
-            let _ = batten_ambient::reactor::off_clock(move || {
-                let mut rest = [0_u8; 4096];
-                while said.read(&mut rest).unwrap_or(0) > 0 {}
-            });
-            return Ok(host);
-        }
-        line.clear();
-    }
-    Err(host.child.wait().expect("reap the listener that exited"))
+    });
+    assert!(serving, "a reactor runs to serve the TLS host");
+    TlsWww { port, stopped }
 }
 
 /// A directory link on every host the suite runs on: Windows names the kind at
@@ -5013,40 +5005,6 @@ pub(crate) fn targz(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
         .expect("finish the tar")
         .finish()
         .expect("finish the gzip")
-}
-
-/// Serve plain HTTP on `listener` from the reactor, ONE CONNECTION AT A TIME
-/// (a case's requests come in order, and a concurrent fake would let a missing
-/// one pass as timing): each request's head, read up to its blank line, goes to
-/// `answer`, whose bytes are written whole before the connection closes. Socket
-/// waits are reactor tasks, never a thread (CLOUD-3135); the server ends with
-/// the test process.
-pub(crate) fn serve_http(
-    listener: std::net::TcpListener,
-    answer: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
-) {
-    listener
-        .set_nonblocking(true)
-        .expect("a non-blocking listener for the reactor");
-    let serving = batten_ambient::reactor::spawn(move || async move {
-        use compio::io::{AsyncRead as _, AsyncWrite as _, AsyncWriteExt as _};
-        let Ok(listener) = compio::net::TcpListener::from_std(listener) else {
-            return;
-        };
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let mut head = Vec::new();
-            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
-                let compio::BufResult(read, chunk) = stream.read(Vec::with_capacity(4096)).await;
-                match read {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => head.extend_from_slice(&chunk),
-                }
-            }
-            let _ = stream.write_all(answer(&head)).await;
-            let _ = stream.shutdown().await;
-        }
-    });
-    assert!(serving, "a reactor runs to serve the fake host");
 }
 
 /// When `pid` exits, open `fifo` for writing WITHOUT BLOCKING: a reader parked
@@ -6588,25 +6546,243 @@ impl Kill {
     }
 }
 
-/// The variable naming the file [`reader_of`]'s child reads in place of stdin.
-const READ_FROM: &str = "BATTEN_TEST_READ_FROM";
-
-/// A child that copies its stdin to stdout until the stdin closes or a kill
-/// ends it, then exits 0. It is this test binary re-executed into
-/// [`a_reader_child_copies_its_input_to_stdout`], never a helper program
-/// (CLOUD-3135). Its stdout also carries libtest's own lines.
-pub(crate) fn reader() -> std::process::Command {
+/// This test binary re-executed into the ignored helper `name` in this
+/// module: THE ONE WAY A CASE GETS A CHILD OF A GIVEN SHAPE (a reader, a lock
+/// holder, a parent, a session leader, an orphaner), never a helper program or
+/// a shell (CLOUD-3135). Its stdout opens with libtest's own lines.
+pub(crate) fn helper_child(name: &str) -> std::process::Command {
     let exe = std::env::current_exe().expect("this test binary");
     let mut child =
         batten_ambient::process::command(&batten_ambient::process::Program::Engine(exe));
     let _ = child.args([
-        "common::a_reader_child_copies_its_input_to_stdout",
+        format!("common::{name}").as_str(),
         "--exact",
         "--ignored",
         "--quiet",
         "--nocapture",
     ]);
     child
+}
+
+/// The argv a [`parent_of`], [`session_leader_of`] or [`orphaner_of`] child
+/// runs, NUL-separated.
+const HELPER_ARGV: &str = "BATTEN_TEST_HELPER_ARGV";
+/// Where an [`orphaner_of`] child writes the pid it started; stdout without it.
+const HELPER_PID_TO: &str = "BATTEN_TEST_HELPER_PID_TO";
+/// Set: an [`orphaner_of`] child reads one stdin line before it leaves.
+const HELPER_HOLD: &str = "BATTEN_TEST_HELPER_HOLD";
+
+/// `child` carrying `argv` for its helper to run.
+fn with_argv(mut child: std::process::Command, argv: &[&std::ffi::OsStr]) -> std::process::Command {
+    let mut joined = std::ffi::OsString::new();
+    for (at, arg) in argv.iter().enumerate() {
+        if at > 0 {
+            joined.push("\0");
+        }
+        joined.push(arg);
+    }
+    let _ = child.env(HELPER_ARGV, joined);
+    child
+}
+
+/// The argv its case handed this helper.
+fn helper_argv() -> std::process::Command {
+    let joined = batten_ambient::host::var(HELPER_ARGV).expect("an argv");
+    let mut parts = joined.split('\0');
+    let mut command = batten_ambient::process::declared(parts.next().expect("a program"));
+    let _ = command.args(parts);
+    command
+}
+
+/// A NON-BATTEN PARENT running `argv` as its child and waiting for it, then
+/// exiting 0, as `sh -c '<argv>; :'` did: killing it orphans the child.
+pub(crate) fn parent_of(argv: &[&std::ffi::OsStr]) -> std::process::Command {
+    with_argv(helper_child("a_parent_child_runs_its_argv"), argv)
+}
+
+#[test]
+#[ignore = "a helper child, run only as a re-executed process"]
+fn a_parent_child_runs_its_argv() {
+    let _ = helper_argv().status();
+    std::process::exit(0);
+}
+
+/// A SESSION LEADER running `argv` and exiting with its status: `setsid(1)
+/// --wait`, run as declared. A NEW SESSION IS THE SUBJECT, and only two
+/// things make one: the `setsid()` syscall, which this tree bans outright as
+/// the daemon's first step (`clippy.toml`), and the `setsid(1)` program. std
+/// has no stable way to start a child in a new session.
+pub(crate) fn session_leader_of(argv: &[&std::ffi::OsStr]) -> std::process::Command {
+    let mut leader = batten_ambient::process::declared("setsid");
+    let _ = leader.arg("--wait").args(argv);
+    leader
+}
+
+/// AN ORPHANER: starts `argv` with its stdio closed, writes the pid it started
+/// (to `pid_to`, else stdout), optionally waits for one stdin line, and
+/// LEAVES WITHOUT WAITING, so the started process is reparented, as
+/// `<argv> & echo $!` in a shell that then exits does.
+pub(crate) fn orphaner_of(
+    argv: &[&std::ffi::OsStr],
+    pid_to: Option<&Path>,
+    hold: bool,
+) -> std::process::Command {
+    let mut child = with_argv(helper_child("an_orphaner_child_starts_then_leaves"), argv);
+    if let Some(pid_to) = pid_to {
+        let _ = child.env(HELPER_PID_TO, pid_to);
+    }
+    if hold {
+        let _ = child.env(HELPER_HOLD, "1");
+    }
+    child
+}
+
+#[test]
+#[ignore = "a helper child, run only as a re-executed process"]
+fn an_orphaner_child_starts_then_leaves() {
+    use std::io::{BufRead as _, Write as _};
+    let started = helper_argv()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start the argv");
+    let pid = started.id().to_string();
+    if let Some(to) = batten_ambient::host::var_os(HELPER_PID_TO) {
+        fs::write(to, &pid).expect("write the pid");
+    } else {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{pid}").expect("say the pid");
+        out.flush().expect("flush the pid");
+    }
+    if batten_ambient::host::var_os(HELPER_HOLD).is_some() {
+        let _ = std::io::stdin().lock().lines().next();
+    }
+    // LEFT, NEVER WAITED: the orphan is the subject.
+    std::mem::forget(started);
+    std::process::exit(0);
+}
+
+/// A PRODUCER of a fixed shape: stdin echoed to stdout, then 200,000 `o` on
+/// stdout and 200,000 `e` on stderr, exit 3. No newline in the flood, so it is
+/// exactly what follows stdout's last newline (libtest's own lines precede).
+pub(crate) fn flooding_producer() -> std::process::Command {
+    helper_child("a_producer_child_echoes_then_floods")
+}
+
+#[test]
+#[ignore = "a helper child, run only as a re-executed process"]
+fn a_producer_child_echoes_then_floods() {
+    use std::io::Write as _;
+    let mut out = std::io::stdout().lock();
+    batten::stream::pump(std::io::stdin().lock(), &mut [&mut out]).expect("echo stdin");
+    out.write_all(&vec![b'o'; 200_000]).expect("flood stdout");
+    out.flush().expect("flush stdout");
+    let mut err = std::io::stderr().lock();
+    err.write_all(&vec![b'e'; 200_000]).expect("flood stderr");
+    err.flush().expect("flush stderr");
+    std::process::exit(3);
+}
+
+/// The lock [`lock_child`]'s child takes, and how: `shared`, `exclusive`, or
+/// `try-exclusive` (fails at once when held, as `flock -n` does).
+const LOCK_AT: &str = "BATTEN_TEST_LOCK_AT";
+const LOCK_MODE: &str = "BATTEN_TEST_LOCK_MODE";
+/// Under the lock, write a spool's bytes `from..watermark` to a file and exit,
+/// in place of holding: `<watermark path>\n<data path>\n<from>\n<out path>`.
+/// A file, because the child's stdout also carries libtest's own lines.
+const LOCK_SPOOL: &str = "BATTEN_TEST_LOCK_SPOOL";
+
+/// A SECOND PROCESS holding the advisory lock on `lock` in `mode`: the subject
+/// of these cases is what the kernel does when a holder dies or unlocks, which
+/// no in-process lock can show. This test binary re-executed into
+/// [`a_lock_child_holds_then_acts`], never `flock(1)` or a shell (CLOUD-3135).
+/// It says `held` once it holds, unlocks on its first stdin line, and exits at
+/// stdin's end.
+pub(crate) fn lock_child(lock: &Path, mode: &str) -> std::process::Command {
+    let mut child = helper_child("a_lock_child_holds_then_acts");
+    let _ = child.env(LOCK_AT, lock).env(LOCK_MODE, mode);
+    child
+}
+
+/// [`lock_child`] that, once it holds, writes `data`'s bytes from `from` up to
+/// the offset `watermark` names into `out`, and exits: a reader of a live
+/// spool.
+pub(crate) fn spool_reader(
+    lock: &Path,
+    mode: &str,
+    (watermark, data, from): (&Path, &Path, u64),
+    out: &Path,
+) -> std::process::Command {
+    let mut child = lock_child(lock, mode);
+    let _ = child.env(
+        LOCK_SPOOL,
+        format!(
+            "{}\n{}\n{from}\n{}",
+            watermark.display(),
+            data.display(),
+            out.display()
+        ),
+    );
+    child
+}
+
+#[test]
+#[ignore = "a helper child, run only as a re-executed process"]
+fn a_lock_child_holds_then_acts() {
+    use std::io::{BufRead as _, Write as _};
+    let at = batten_ambient::host::var_os(LOCK_AT).expect("a lock path");
+    let mode = batten_ambient::host::var(LOCK_MODE).unwrap_or_default();
+    // THROUGH THE LOCK DOOR (`lock_wait::acquire`, via [`hold_linked`]): a
+    // wait parks on the holder's release, never a bare blocking `flock`.
+    let (mode, wait) = match mode.as_str() {
+        "shared" => (batten_facts::lock_wait::Mode::Shared, true),
+        "try-exclusive" => (batten_facts::lock_wait::Mode::Exclusive, false),
+        _ => (batten_facts::lock_wait::Mode::Exclusive, true),
+    };
+    let held = hold_linked(Path::new(&at), mode, wait)
+        .expect("take the lock")
+        .expect("the lock is free");
+    let mut out = std::io::stdout().lock();
+    if let Some(spool) = batten_ambient::host::var(LOCK_SPOOL) {
+        let mut parts = spool.lines();
+        let (watermark, data, from) = (
+            parts.next().expect("a watermark path"),
+            parts.next().expect("a data path"),
+            parts
+                .next()
+                .and_then(|from| from.parse::<usize>().ok())
+                .unwrap_or(0),
+        );
+        let read_into = parts.next().expect("an out path");
+        let upto: usize = fs::read_to_string(watermark)
+            .expect("read the watermark")
+            .trim()
+            .parse()
+            .expect("a watermark offset");
+        let bytes = fs::read(data).expect("read the spool");
+        fs::write(read_into, bytes.get(from..upto).unwrap_or_default())
+            .expect("write what the spool held");
+        return;
+    }
+    writeln!(out, "held").expect("say it holds");
+    out.flush().expect("flush the word");
+    let mut lines = std::io::stdin().lock().lines();
+    let _ = lines.next();
+    // UNLOCKED ON THE FIRST LINE, the process still alive.
+    drop(held);
+    for _ in lines {}
+}
+
+/// The variable naming the file [`reader_of`]'s child reads in place of stdin.
+pub(crate) const READ_FROM: &str = "BATTEN_TEST_READ_FROM";
+
+/// A child that copies its stdin to stdout until the stdin closes or a kill
+/// ends it, then exits 0. It is this test binary re-executed into
+/// [`a_reader_child_copies_its_input_to_stdout`], never a helper program
+/// (CLOUD-3135). Its stdout also carries libtest's own lines.
+pub(crate) fn reader() -> std::process::Command {
+    helper_child("a_reader_child_copies_its_input_to_stdout")
 }
 
 /// [`reader`] over `path` instead of stdin: a fifo blocks it until a writer
@@ -6622,9 +6798,9 @@ pub(crate) fn reader_of(path: &Path) -> std::process::Command {
 fn a_reader_child_copies_its_input_to_stdout() {
     let mut out = std::io::stdout().lock();
     if let Some(path) = batten_ambient::host::var_os(READ_FROM) {
-        let mut file = std::fs::File::open(path).expect("the file the reader was named");
-        std::io::copy(&mut file, &mut out).expect("copy the file");
+        let file = std::fs::File::open(path).expect("the file the reader was named");
+        batten::stream::pump(file, &mut [&mut out]).expect("copy the file");
     } else {
-        std::io::copy(&mut std::io::stdin().lock(), &mut out).expect("copy stdin");
+        batten::stream::pump(std::io::stdin().lock(), &mut [&mut out]).expect("copy stdin");
     }
 }

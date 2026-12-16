@@ -6,12 +6,12 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = [abs(-9), abs(9), abs(-9.1), abs(9.1)]
+          package test
+          x = [abs(-9), abs(9), abs(-9.1), abs(9.1)]
 
-        # Undefined
-        y { false }
-        z = abs(y)
+          # Undefined
+          y { false }
+          z = abs(y)
     query: data.test
     want_result:
       x: [9, 9, 9.1, 9.1]
@@ -20,8 +20,8 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = abs(-9, 10)
+          package test
+          x = abs(-9, 10)
     query: data.test.x
     error: "`abs` expects 1 argument"
 
@@ -29,7 +29,7 @@ cases:
     data: {}
     modules:
       - |
-        package test
-        x = abs("-9")
+          package test
+          x = abs("-9")
     query: data.test.x
     error: "`abs` expects numeric argument"

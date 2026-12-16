@@ -138,9 +138,9 @@ cases:
   - note: else_function_rule
     description: Function rule respects else chain and caches final value
     literals:
-      - 0  # function rule index
-      - 1  # argument value (unused)
-      - 2  # return value from else body
+      - 0 # function rule index
+      - 1 # argument value (unused)
+      - 2 # return value from else body
     instruction_params:
       function_call_params:
         - func: 0

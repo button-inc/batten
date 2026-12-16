@@ -13,7 +13,6 @@ cases:
   # =========================================================================
   # Undefined values are skipped
   # =========================================================================
-
   - note: push_undefined_is_skipped
     description: Pushing an undefined value leaves the array unchanged
     literals: []

@@ -12,7 +12,6 @@ cases:
   # =========================================================================
   # Basic behavior — true continues, everything else returns undefined
   # =========================================================================
-
   - note: true_continues
     description: When condition is true, execution continues and the next value is returned
     literals:
