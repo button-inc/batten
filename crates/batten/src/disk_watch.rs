@@ -274,7 +274,7 @@ impl Sampler<'_> {
 
 /// One trace line to stderr, best effort: tracing never fails the watcher.
 fn trace(line: &str) {
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{line}\n").as_bytes());
+    let _ = std::io::Write::write_all(&mut crate::exec::stderr(), format!("{line}\n").as_bytes());
 }
 
 /// How often the watcher samples at the least: every millisecond, on every
@@ -1152,7 +1152,6 @@ mod tests {
     /// sampling after its first wake never reaches it.
     #[test]
     fn the_achieved_period_is_measured() {
-        use std::io::Write as _;
         const SAMPLES: usize = 1000;
         let (repo, _stale, config) = stale_repo("disk-watch-period");
         let stamps = Arc::new(std::sync::Mutex::new(Vec::with_capacity(SAMPLES)));
@@ -1189,7 +1188,7 @@ mod tests {
         gaps.sort_unstable();
         let p99 = gaps.get(gaps.len() * 99 / 100).copied().unwrap_or_default();
         let _ = writeln!(
-            std::io::stderr(),
+            crate::exec::stderr(),
             "disk-watch-period samples={} p50-us={} p99-us={p99}",
             stamps.len(),
             gaps.get(gaps.len() / 2).copied().unwrap_or_default()

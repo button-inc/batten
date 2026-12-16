@@ -1961,11 +1961,11 @@ mod tests {
             child_path().expect("run only as a child, with its store path in the environment");
         let _held =
             open_in(&path, ConcurrencyMode::ExclusiveWriter).expect("a unit-store fixture step");
-        let mut out = std::io::stdout();
+        let mut out = batten_ambient::stdio::stdout();
         writeln!(out, "opened").expect("a unit-store fixture step");
         out.flush().expect("a unit-store fixture step");
         let mut rest = String::new();
-        let _ = std::io::stdin().read_line(&mut rest);
+        let _ = batten_ambient::stdio::stdin().read_line(&mut rest);
     }
 
     #[test]

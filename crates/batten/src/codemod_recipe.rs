@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 2, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 3, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -310,6 +310,35 @@ pub enum Step {
         /// The replacement, `$<method>` for each method's argument.
         to: String,
     },
+    /// Every call of a macro named in `from` respelled by `to`, whose `$args`
+    /// is the call's arguments and `$,args` is `, ` and them or nothing
+    /// (schema 1.3).
+    RespellMacro {
+        /// The macro names, without `!`.
+        from: Vec<String>,
+        /// The replacement, as written.
+        to: String,
+    },
+    /// `lint` removed from every `allow`/`expect` list, an attribute left with
+    /// nothing else removed whole (schema 1.3).
+    DropLintWaivers {
+        /// The lint, as an attribute spells it.
+        lint: String,
+    },
+    /// Each of `functions`, bottom-up, takes `param` first, and each of its
+    /// calls passes `arg` first: one value threaded down a call chain, as a
+    /// verb's `&mut Input` is (schema 1.3).
+    AddLeadingArgument {
+        /// The functions, by name, callee before caller.
+        functions: Vec<String>,
+        /// The parameter as written, `name: Type`.
+        param: String,
+        /// The argument each call passes, as written.
+        arg: String,
+        /// The argument a call in test code passes, as written: a fixture,
+        /// since a test has no caller's value in scope.
+        test_arg: String,
+    },
     /// The zero-argument `root()` of every chain ending at one of
     /// `terminals`, calling only `methods` between, respelled `to`; the chain
     /// itself kept.
@@ -467,6 +496,19 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
                 let methods: Vec<&str> = methods.iter().map(String::as_str).collect();
                 crate::codemod::collapse_chain(&text, edition, (root, &methods, terminal), to)?
             }
+            Step::AddLeadingArgument {
+                functions,
+                param,
+                arg,
+                test_arg,
+            } => threaded(&text, edition, functions, (param, arg, test_arg))?,
+            Step::RespellMacro { from, to } => {
+                let from: Vec<&str> = from.iter().map(String::as_str).collect();
+                crate::codemod::respell_macro(&text, edition, &from, to)?
+            }
+            Step::DropLintWaivers { lint } => {
+                crate::codemod::drop_lint_waivers(&text, edition, lint)?
+            }
             Step::RedirectChainRoot {
                 root,
                 methods,
@@ -483,6 +525,22 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
                 )?
             }
         };
+    }
+    Ok(text)
+}
+
+/// `source` with one leading argument threaded through each of `functions`,
+/// callee before caller.
+fn threaded(
+    source: &str,
+    edition: crate::codemod::Edition,
+    functions: &[String],
+    (param, arg, test_arg): (&str, &str, &str),
+) -> Result<String, crate::codemod::CouldNotLook> {
+    let mut text = source.to_owned();
+    for function in functions {
+        text =
+            crate::codemod::add_leading_argument(&text, edition, function, (param, arg, test_arg))?;
     }
     Ok(text)
 }
@@ -526,13 +584,17 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             }
             Step::RedirectSpawns { program, .. } => vec![program.clone()],
             Step::RespellConstructors { .. } => vec![String::from("Command")],
-            Step::DropExpects { lint } | Step::DropExpectsWithout { lint, .. } => vec![last(lint)],
+            Step::DropExpects { lint }
+            | Step::DropExpectsWithout { lint, .. }
+            | Step::DropLintWaivers { lint } => vec![last(lint)],
             Step::RedirectCalls { from, .. } => from.iter().map(|path| last(path)).collect(),
             Step::ImportForCalls { method, .. } | Step::ChainFlags { method, .. } => {
                 vec![method.clone()]
             }
             Step::SplitDispatch { chunk_prefix, .. } => vec![chunk_prefix.clone()],
             Step::CollapseChain { terminal, .. } => vec![terminal.clone()],
+            Step::AddLeadingArgument { functions, .. } => functions.clone(),
+            Step::RespellMacro { from, .. } => from.clone(),
             Step::RedirectChainRoot { root, .. } => vec![format!("{root}()")],
         })
         .filter(|literal| !literal.is_empty())
@@ -637,7 +699,13 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
             },
             other @ (Step::DropExpects { .. }
             | Step::DropExpectsWithout { .. }
-            | Step::SplitDispatch { .. }) => other.clone(),
+            | Step::SplitDispatch { .. }
+            | Step::AddLeadingArgument { .. }
+            | Step::DropLintWaivers { .. }) => other.clone(),
+            Step::RespellMacro { from, to } => Step::RespellMacro {
+                from: from.clone(),
+                to: spell(to),
+            },
         })
         .collect();
     Recipe {

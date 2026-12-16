@@ -1493,7 +1493,7 @@ fn lock_tree(tree: &Path, wait: bool, stop: Halt<'_>) -> Option<TreeLock> {
         let mut parked = || {
             if tracing() {
                 let _ = std::io::Write::write_all(
-                    &mut std::io::stderr(),
+                    &mut crate::exec::stderr(),
                     format!("disk-wait {}\n", tree.display()).as_bytes(),
                 );
             }
@@ -1691,7 +1691,8 @@ fn ranked(units: &[Unit]) -> Vec<usize> {
 pub fn collect(request: &Request<'_>) -> Pass {
     let (pass, traced) = pass_of(request);
     if tracing() {
-        let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{traced}\n").as_bytes());
+        let _ =
+            std::io::Write::write_all(&mut crate::exec::stderr(), format!("{traced}\n").as_bytes());
     }
     pass
 }
@@ -2320,7 +2321,7 @@ pub(crate) fn collect_toward_max_in(
     // is told where to declare one instead of a pass that silently frees 0.
     if prune.classes.is_empty() {
         let _ = std::io::Write::write_all(
-            &mut std::io::stderr(),
+            &mut crate::exec::stderr(),
             b"batten note prune class missing at batten.toml; read [[prune.class]] -- no build output is declared reclaimable, so the collector frees nothing.\n",
         );
         return None;

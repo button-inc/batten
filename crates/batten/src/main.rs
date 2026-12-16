@@ -26,7 +26,7 @@ fn main() -> ExitCode {
     // after the launcher's path is the tool's argv — so reading `-v` or `--quiet`
     // out of it would answer a flag meant for somebody else's program.
     if let Some(failure) = batten::provision::launched(std::env::args_os()) {
-        return report(&failure, Mode::default(), &mut io::stderr());
+        return report(&failure, Mode::default(), &mut batten::exec::stderr());
     }
     // AS CARGO'S `RUSTC_WRAPPER`, for the same reason and before the same
     // parsing (CLOUD-2197): everything after the compiler's path is rustc's.
@@ -81,7 +81,7 @@ fn main() -> ExitCode {
     // `batten exec -- sh -c 'echo hi'` hung forever while `exit 0` passed, which is
     // the worst possible way to find out. `Stdout`/`Stderr` lock per write instead,
     // which costs a mutex acquire and removes the footgun.
-    let mut err = io::stderr();
+    let mut err = batten::exec::stderr();
     // A bad `BATTEN_LOG_LEVEL` is itself a usage error, reported under the
     // default mode: loud and uncoloured, the reading that cannot hide a message.
     let (mode, resolution) = match output::resolve(&flags) {
@@ -268,7 +268,7 @@ fn real_main(
     // stdout is the answer channel. Deliberately unlocked, for the reason given on
     // the stderr handle above; flushed explicitly before exit so buffered output is
     // never dropped.
-    let mut out = io::stdout();
+    let mut out = batten::exec::stdout();
     let code = batten::run(cli, entry, mode, &mut out, err)?;
     out.flush()?;
     Ok(code)

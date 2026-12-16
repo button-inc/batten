@@ -14,7 +14,7 @@
 //! Prints one line: mode, input bytes, wall ms, peak RSS KiB, digest prefix.
 
 // A measurement program: a failed read is the run's answer, printed and fatal.
-#![allow(clippy::print_stdout, clippy::print_stderr, clippy::expect_used)]
+#![allow(clippy::expect_used)]
 
 use std::io::{BufReader, Read, Write};
 
@@ -133,7 +133,7 @@ fn main() {
             .map(|bytes| bytes.len())
             .max()
             .unwrap_or(0);
-        println!("o200k-longest\t{longest} bytes");
+        _ = writeln!(batten::exec::stdout(), "o200k-longest\t{longest} bytes");
         return;
     }
     if mode == "bpe-load" {
@@ -147,7 +147,8 @@ fn main() {
         let counted_at = std::time::Instant::now();
         let tokens = tokenizer.count(&text);
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "bpe-load\t{loaded:.1}ms load+first count\t{counted:.2}ms for {tokens} tokens\t{}KiB\tfirst={first}",
             peak_rss_kib()
         );
@@ -168,7 +169,8 @@ fn main() {
         let split_at = std::time::Instant::now();
         let pieces = regex.find_iter(&text).count();
         let split = split_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "o200k-regex\t{compiled:.1}ms compile\t{split:.2}ms for {pieces} pieces\t{}KiB",
             peak_rss_kib()
         );
@@ -184,7 +186,8 @@ fn main() {
         let counted_at = std::time::Instant::now();
         let tokens = batten::o200k::tokens(&text);
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "static-load\t{loaded:.2}ms first call\t{counted:.2}ms for {tokens} tokens\t{}KiB\tfirst={first}",
             peak_rss_kib()
         );
@@ -200,7 +203,8 @@ fn main() {
         let counted_at = std::time::Instant::now();
         let tokens = bpe.encode_ordinary(&text).len();
         let counted = counted_at.elapsed().as_secs_f64() * 1000.0;
-        println!(
+        _ = writeln!(
+            batten::exec::stdout(),
             "o200k-load\t{loaded:.1}ms load\t{counted:.2}ms for {tokens} tokens\t{}KiB",
             peak_rss_kib()
         );
@@ -215,7 +219,8 @@ fn main() {
         other => panic!("unknown mode {other}"),
     };
     let wall = started.elapsed().as_secs_f64() * 1000.0;
-    println!(
+    _ = writeln!(
+        batten::exec::stdout(),
         "{mode}\t{len}\t{wall:.1}ms\t{}KiB\t{digest}",
         peak_rss_kib()
     );

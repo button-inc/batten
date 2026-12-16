@@ -1013,9 +1013,9 @@ fn output_stall(stderr: bool) {
             return;
         }
         let ready = if stderr {
-            poll_writable(&std::io::stderr())
+            poll_writable(&crate::exec::stderr())
         } else {
-            poll_writable(&std::io::stdout())
+            poll_writable(&crate::exec::stdout())
         };
         if ready || OUTPUT_STALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
@@ -1104,6 +1104,35 @@ fn collected(buf: &[u8], stderr: bool) -> bool {
     })
 }
 
+/// THE PROCESS'S STREAMS ARE `batten_ambient::stdio`'s (#1276): this
+/// module installs the collector a write is offered to first, so a verb run in
+/// process lands in [`collect_child_output`]'s collection exactly as a spawned
+/// one's output landed in its caller's pipes.
+pub use batten_ambient::stdio::Console;
+
+/// This process's stdout, offered to the in-process collection first.
+#[must_use]
+pub fn stdout() -> Console {
+    batten_ambient::stdio::collect_with(offered);
+    batten_ambient::stdio::stdout()
+}
+
+/// This process's stderr, offered to the in-process collection first.
+#[must_use]
+pub fn stderr() -> Console {
+    batten_ambient::stdio::collect_with(offered);
+    batten_ambient::stdio::stderr()
+}
+
+/// The collector [`batten_ambient::stdio`] offers each write to: `Some` bytes
+/// are taken when a collection is open; `None` asks whether one is.
+fn offered(buf: Option<&[u8]>, stderr: bool) -> bool {
+    match buf {
+        Some(buf) => collected(buf, stderr),
+        None => COLLECTED.lock().is_ok_and(|held| held.is_some()),
+    }
+}
+
 /// A function every chunk a tee'd child writes is shown to, set once per
 /// process ([`on_child_write`]).
 static WRITE_HOOK: std::sync::OnceLock<fn(&[u8])> = std::sync::OnceLock::new();
@@ -1126,7 +1155,7 @@ impl Write for ChildSink {
                     let line: Vec<u8> = self.pending.drain(..=end).collect();
                     if is_progress_line(&String::from_utf8_lossy(&line)) {
                         output_stall(true);
-                        std::io::stderr().write_all(&line)?;
+                        crate::exec::stderr().write_all(&line)?;
                     }
                 }
             }
@@ -1140,9 +1169,9 @@ impl Write for ChildSink {
             return Ok(buf.len());
         }
         if self.stream.is_stderr() {
-            self.dress(&mut std::io::stderr(), buf)?;
+            self.dress(&mut crate::exec::stderr(), buf)?;
         } else {
-            self.dress(&mut std::io::stdout(), buf)?;
+            self.dress(&mut crate::exec::stdout(), buf)?;
         }
         Ok(buf.len())
     }
@@ -1152,9 +1181,9 @@ impl Write for ChildSink {
             return Ok(());
         }
         if self.stream.is_stderr() {
-            std::io::stderr().flush()
+            crate::exec::stderr().flush()
         } else {
-            std::io::stdout().flush()
+            crate::exec::stdout().flush()
         }
     }
 }
@@ -3786,7 +3815,7 @@ impl Diagnostics {
         match self {
             Self::Drop => Stdio::null(),
             Self::Keep => Stdio::piped(),
-            Self::Pass => Stdio::inherit(),
+            Self::Pass => Stdio::from(stderr()),
         }
     }
 }
@@ -4534,10 +4563,10 @@ fn report_bundle(
             if collected(&outcome.out_bytes, false) && collected(&outcome.err_bytes, true) {
                 continue;
             }
-            std::io::stdout().write_all(&outcome.out_bytes)?;
-            std::io::stdout().flush()?;
-            std::io::stderr().write_all(&outcome.err_bytes)?;
-            std::io::stderr().flush()?;
+            crate::exec::stdout().write_all(&outcome.out_bytes)?;
+            crate::exec::stdout().flush()?;
+            crate::exec::stderr().write_all(&outcome.err_bytes)?;
+            crate::exec::stderr().flush()?;
         }
     }
 

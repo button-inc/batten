@@ -46,12 +46,11 @@ fn main() -> anyhow::Result<()> {
     // The binary boundary is the one sanctioned place to write, and an example
     // IS that boundary — but the workspace lint is crate-wide, so the exemption
     // is stated here rather than assumed.
-    #[expect(
-        clippy::print_stdout,
-        reason = "an example target is a binary boundary; this line is the bench's only output"
-    )]
     {
-        println!("refusal-render-bench: bench/refusal-render/RESULTS.md written");
+        _ = writeln!(
+            batten::exec::stdout(),
+            "refusal-render-bench: bench/refusal-render/RESULTS.md written"
+        );
     }
     Ok(())
 }

@@ -392,6 +392,10 @@ mod tests {
     /// case holds, so only the case's close ends it.
     #[test]
     #[ignore = "a helper child, run only as a re-executed process"]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "PROCESS-BOUNDARY: a re-executed helper child blocked on a stdin only its parent's close ends"
+    )]
     fn an_idle_child_reads_stdin_to_its_end() {
         let _ = std::io::read_to_string(std::io::stdin());
     }

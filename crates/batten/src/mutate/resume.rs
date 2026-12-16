@@ -281,7 +281,7 @@ pub fn wrapped(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::pr
     enable_shared_store();
     let code = case(args.get(1..).unwrap_or_default()).unwrap_or_else(|why| {
         let _ = std::io::Write::write_fmt(
-            &mut std::io::stderr(),
+            &mut crate::exec::stderr(),
             format_args!("batten: {CASE_ARG}: {why:#}\n"),
         );
         101
@@ -388,7 +388,7 @@ pub fn journaled(
     let selected = select(root, &state, &resources, command, whole_tree);
     probes_to_supervisor(step_id, killed, selected.as_ref().ok());
     let line = census_said(selected.as_ref());
-    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    let _ = std::io::Write::write_all(&mut crate::exec::stderr(), line.as_bytes());
     record_census(root, step_id, &line);
     // THE KEY'S INPUTS AS THE RUN FOUND THEM, so its end can name what moved
     // them under it ([`moved_since_start`], CLOUD-2961).
@@ -2764,7 +2764,7 @@ fn request_seed(root: &Path) -> Seeded {
                 format!("reach seed: inline, exit {code}\n{}", tail.join("\n"))
             },
         );
-        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{said}\n"));
+        let _ = std::io::Write::write_fmt(&mut crate::exec::stderr(), format_args!("{said}\n"));
         return Seeded::Ran;
     }
     if lap_live(root) {
@@ -3400,7 +3400,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
     {
         replayed(took);
         let _ = std::io::Write::write_fmt(
-            &mut std::io::stderr(),
+            &mut crate::exec::stderr(),
             format_args!("batten: replayed red {code}: the same binary failed this case before\n"),
         );
         return Ok(code);
@@ -3412,7 +3412,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
     {
         replayed(took);
         let _ = std::io::Write::write_fmt(
-            &mut std::io::stderr(),
+            &mut crate::exec::stderr(),
             format_args!(
                 "batten: replayed red {code}: nothing this case reads moved since it failed\n"
             ),
@@ -3941,7 +3941,7 @@ pub fn seed_passes(tree: &crate::git::WorktreeRoot) -> Result<usize> {
         &step_states(root),
         &resources,
         &|env: &str| held_census(root, &resources, env),
-        &mut std::io::stderr(),
+        &mut crate::exec::stderr(),
     )
 }
 

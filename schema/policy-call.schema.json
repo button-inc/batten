@@ -56,6 +56,21 @@
             "null"
           ]
         },
+        "directives-owed": {
+          "additionalProperties": false,
+          "properties": {
+            "journal": {
+              "type": "string"
+            },
+            "unread": {
+              "type": "integer"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "event": {
           "type": "string"
         },

@@ -259,10 +259,16 @@ pub fn compact_utc(seconds: u64) -> String {
     )
 }
 
+/// The one tracked file under `crates/` that is no engine input: the sed
+/// oracle, derived from `batten.toml`, whose pin line the digest writes
+/// (#1276).
+pub const DERIVED_FROM_PIN: &str = "crates/batten/tests/fixtures/sed-oracle.tsv";
+
 /// Whether a tracked path is an engine input: a COPY of `engine::is_input`.
 #[must_use]
 pub fn is_input(path: &str) -> bool {
-    path.starts_with("crates/") || path == "Cargo.toml" || path == "Cargo.lock"
+    (path.starts_with("crates/") || path == "Cargo.toml" || path == "Cargo.lock")
+        && path != DERIVED_FROM_PIN
 }
 
 /// The source digest over `inputs` (tracked path → bytes): a COPY of

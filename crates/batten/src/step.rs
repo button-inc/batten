@@ -2615,7 +2615,7 @@ fn check(
             // lap's `lint:clippy` answering in 0.5 s on every new commit could
             // not be told from a wrong hit without one.
             let _ = writeln!(
-                std::io::stderr().lock(),
+                crate::exec::stderr().lock(),
                 "step observed {step}: no receipt at {}; the last traced pass's reads hold",
                 &key[..key.len().min(12)]
             );
@@ -4222,7 +4222,7 @@ fn progress_beside(step: &str, root: Option<&Path>) -> Option<crate::exec::Besid
                     (&step, crate::mutate::schema::PROGRESS_EVERY),
                     &state,
                     &|line: &str| {
-                        let _ = writeln!(std::io::stderr(), "{line}");
+                        let _ = writeln!(crate::exec::stderr(), "{line}");
                     },
                     std::future::pending::<()>(),
                 )
@@ -6372,7 +6372,7 @@ fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, 
     };
     let mut said = Vec::new();
     let done = answer_before_running(&row.id, &[], &command, None, &mut said)?;
-    let _ = std::io::stderr().write_all(&said);
+    let _ = crate::exec::stderr().write_all(&said);
     let code = match done {
         Ok(code) => code.code(),
         Err(error) => error
@@ -6491,7 +6491,7 @@ fn graph_phase<'a>(
             // command never returns leaves this as the record's last line, so a
             // reader knows which unit holds the lap without a timer ending it.
             {
-                let mut out = std::io::stderr().lock();
+                let mut out = crate::exec::stderr().lock();
                 let _ = writeln!(out, "step graph: wait step {}", row.id);
                 let _ = out.flush();
             }
@@ -6563,7 +6563,7 @@ async fn run_node(
     })
     .await
     .map_err(|_| anyhow::anyhow!("step graph: the in-process node panicked"))?;
-    let _ = std::io::stderr().write_all(&lines);
+    let _ = crate::exec::stderr().write_all(&lines);
     ran
 }
 
@@ -6604,7 +6604,7 @@ pub fn node_verdict(group: &str, id: &str, code: i32, seconds: f64, report: &[u8
 fn logged_or_said(id: &str, code: i32, report: &[u8]) -> Option<String> {
     let log = logged(report);
     if let Some(line) = unlogged_red(id, code, log.is_some(), report) {
-        let _ = writeln!(std::io::stderr().lock(), "{line}");
+        let _ = writeln!(crate::exec::stderr().lock(), "{line}");
     }
     log
 }
@@ -6629,7 +6629,10 @@ fn unlogged_red(id: &str, code: i32, has_pointer: bool, report: &[u8]) -> Option
 /// Says on stderr why graph node `id` never spawned: its verdict line
 /// carries `-`, so this is the only pointer it has (#1276).
 fn not_run(id: &str, why: &str) {
-    let _ = writeln!(std::io::stderr().lock(), "step graph: {id} not run — {why}");
+    let _ = writeln!(
+        crate::exec::stderr().lock(),
+        "step graph: {id} not run — {why}"
+    );
 }
 
 /// A node's verdict line as it ends (CLOUD-2838), after `step graph: `:

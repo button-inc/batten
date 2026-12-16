@@ -2538,8 +2538,8 @@ fn spawn_command(
     let mut sinks: (crate::capture::Sinks, crate::capture::Sinks) = (Vec::new(), Vec::new());
     match said {
         Said::Streamed => {
-            let _ = command.stdout(std::process::Stdio::from(std::io::stderr()));
-            let _ = command.stderr(std::process::Stdio::from(std::io::stderr()));
+            let _ = command.stdout(std::process::Stdio::from(crate::exec::stderr()));
+            let _ = command.stderr(std::process::Stdio::from(crate::exec::stderr()));
         }
         Said::Captured | Said::Kept => {
             let _ = command.stdout(std::process::Stdio::piped());
@@ -2624,7 +2624,7 @@ enum Echo {
 fn sinks_of(file: fs::File, echo: Echo) -> Vec<Box<dyn std::io::Write + Send>> {
     let mut sinks: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(file)];
     if echo == Echo::Shown {
-        sinks.push(Box::new(std::io::stderr()));
+        sinks.push(Box::new(crate::exec::stderr()));
     }
     sinks
 }
@@ -2955,7 +2955,7 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
         });
         let ended = move || {
             let _ = std::io::Write::write_fmt(
-                &mut std::io::stderr(),
+                &mut crate::exec::stderr(),
                 format_args!(
                     "{verb}: suite owner {} is gone; could not look, ending its suite\n",
                     owner.as_raw_nonzero()
@@ -2987,7 +2987,7 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
 #[cfg(target_os = "linux")]
 fn orphaned(verb: &str, parent: rustix::process::Pid) -> ! {
     let _ = std::io::Write::write_fmt(
-        &mut std::io::stderr(),
+        &mut crate::exec::stderr(),
         format_args!(
             "{verb}: parent {} is gone; could not look, ending this run and its suites\n",
             parent.as_raw_nonzero()
@@ -3653,9 +3653,8 @@ fn selection_of(ran: &Ran, suite: &Suite, want: &str, dir: &Path, junit: &Path) 
     };
     if ran.outcome == Outcome::TimedOut {
         if let Some(stopped) = stopped_at(&ran.output) {
-            use std::io::Write as _;
             let _ = crate::mutate::progress!(
-                std::io::stderr(),
+                crate::exec::stderr(),
                 "mutate sweep: {want} timed out at `{stopped}`"
             );
         }
@@ -7114,12 +7113,11 @@ mod tests {
     #[test]
     #[ignore = "run by `mise run fixtures:sed-oracle`, never in the suite"]
     fn dump_declared_rows() {
-        use std::io::Write as _;
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(Path::parent)
             .expect("the workspace root");
-        let mut out = std::io::stdout().lock();
+        let mut out = crate::exec::stdout().lock();
         for path in crate::git::tracked_paths(root).expect("the tracked tree") {
             let rust = Path::new(&path)
                 .extension()
@@ -10357,7 +10355,7 @@ mod tests {
     #[test]
     #[ignore = "a helper child, run only as a re-executed process"]
     fn an_idle_child_reads_stdin_to_its_end() {
-        let _ = std::io::read_to_string(std::io::stdin());
+        let _ = std::io::read_to_string(batten_ambient::stdio::stdin());
     }
 
     #[test]

@@ -157,7 +157,7 @@ pub fn library_text(
         Overlaid::Unreadable(copy) => {
             use std::io::Write as _;
             let _ = writeln!(
-                std::io::stderr(),
+                crate::exec::stderr(),
                 "batten: library overlay: {} will not read; could-not-look",
                 copy.display()
             );
@@ -210,7 +210,7 @@ impl PresetModuleExt for PresetModule {
                 Overlaid::Unreadable(copy) => {
                     use std::io::Write as _;
                     let _ = writeln!(
-                        std::io::stderr(),
+                        crate::exec::stderr(),
                         "batten: preset overlay: {} will not read; could-not-look",
                         copy.display()
                     );

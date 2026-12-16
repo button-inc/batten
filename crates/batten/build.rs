@@ -288,7 +288,11 @@ fn digest(repo: &gix::Repository, top: &Path) -> Option<String> {
         let Ok(path) = std::str::from_utf8(entry.path(&index)) else {
             continue;
         };
-        if !(path == "Cargo.toml" || path == "Cargo.lock" || path.starts_with("crates/")) {
+        // NOT the sed oracle, as `build_identity::is_input` (#1276): derived
+        // from `batten.toml`, whose pin line this digest writes.
+        if !(path == "Cargo.toml" || path == "Cargo.lock" || path.starts_with("crates/"))
+            || path == "crates/batten/tests/fixtures/sed-oracle.tsv"
+        {
             continue;
         }
         let Ok(bytes) = std::fs::read(top.join(path)) else {

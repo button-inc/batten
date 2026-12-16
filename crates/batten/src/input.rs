@@ -6,6 +6,9 @@
 //! scoped through [`crate::Entry::with_stdin`], and a verb that reads through it
 //! answers from that text as it would from a pipe carrying those bytes.
 //!
+//! A VERB'S ONE READER OF STDIN: the process's own comes through
+//! `batten_ambient::stdio`, the door `clippy.toml` leaves it.
+//!
 //! A VALUE, NEVER A THREAD-SCOPED SEAM (CLOUD-3135): the input rides from the
 //! entry into each verb as a parameter, so it is right wherever the verb runs,
 //! an async task resumed on another thread included.
@@ -57,7 +60,7 @@ impl Input {
         if self.scoped.is_some() {
             return false;
         }
-        std::io::IsTerminal::is_terminal(&std::io::stdin())
+        batten_ambient::stdio::stdin_is_terminal()
     }
 
     /// [`Self::read_to_string`] appended to `buf`, as `Read::read_to_string`
@@ -77,7 +80,7 @@ impl Input {
     pub fn stream(&mut self) -> Box<dyn std::io::Read + '_> {
         match self.scoped.take() {
             Some(text) => Box::new(std::io::Cursor::new(text.into_bytes())),
-            None => Box::new(std::io::stdin().lock()),
+            None => Box::new(batten_ambient::stdio::stdin()),
         }
     }
 
@@ -92,7 +95,7 @@ impl Input {
             return Ok(text);
         }
         let mut raw = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
+        std::io::Read::read_to_string(&mut batten_ambient::stdio::stdin(), &mut raw)?;
         Ok(raw)
     }
 }

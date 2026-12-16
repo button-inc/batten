@@ -10,8 +10,6 @@
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::io::Write as _;
-
 use crate::common;
 use batten::capture::Streamed as _;
 
@@ -122,7 +120,7 @@ fn child_loads_the_module() {
     }
     // The parent's pipe, unbuffered by libtest under `--nocapture`.
     writeln!(
-        std::io::stdout(),
+        batten::exec::stdout(),
         "{ENGINES}{}",
         policy::engines_constructed()
     )

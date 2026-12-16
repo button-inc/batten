@@ -2210,21 +2210,37 @@ pub const LAP_PID: &str = batten_facts::unit_store::LAP_PID_ENV;
 /// dispatches: the git dir its receipts live in.
 pub const LAP_STORE: &str = batten_facts::unit_store::LAP_STORE_ENV;
 
-/// Whether this process runs under a lap over its own store, read once per
-/// process: [`in_lap_for`] over the environment and the store at `.`.
+/// Whether this process runs under a lap over its own store:
+/// [`in_lap_for`] over the environment and the store at `.`, answered once
+/// per directory and environment it read. Never once per process (#1276): an
+/// in-process caller enters several fixtures and scopes several
+/// environments, and the first one's answer stood for every later call.
 pub fn in_this_lap() -> bool {
-    static HERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *HERE.get_or_init(|| {
-        let here = crate::git::store_git_dir(Path::new(".")).ok();
-        in_lap_for(
-            batten_ambient::host::var(LAP_PID).is_some(),
-            batten_ambient::host::var(LAP_STORE)
-                .map(std::ffi::OsString::from)
-                .as_deref()
-                .map(Path::new),
-            here.as_deref(),
-        )
-    })
+    type Asked = (Option<std::path::PathBuf>, Option<String>, Option<String>);
+    static ANSWERS: std::sync::Mutex<Vec<(Asked, bool)>> = std::sync::Mutex::new(Vec::new());
+    let pid = batten_ambient::host::var(LAP_PID);
+    let store = batten_ambient::host::var(LAP_STORE);
+    let asked: Asked = (std::path::absolute(".").ok(), pid.clone(), store.clone());
+    if let Some(answer) = ANSWERS.lock().ok().and_then(|held| {
+        held.iter()
+            .find(|(seen, _)| *seen == asked)
+            .map(|(_, answer)| *answer)
+    }) {
+        return answer;
+    }
+    let here = crate::git::store_git_dir(Path::new(".")).ok();
+    let answer = in_lap_for(
+        pid.is_some(),
+        store
+            .map(std::ffi::OsString::from)
+            .as_deref()
+            .map(Path::new),
+        here.as_deref(),
+    );
+    if let Ok(mut held) = ANSWERS.lock() {
+        held.push((asked, answer));
+    }
+    answer
 }
 
 /// Whether a process is in a lap: one published a pid, and the store it runs
@@ -2965,7 +2981,17 @@ fn graph_in_process(
     std::env::set_current_dir(&here)
         .with_context(|| format!("land: {} will not re-enter", here.display()))?;
     crate::exec::publish(Vec::new());
-    std::io::Write::write_all(&mut std::io::stderr(), &lines).context("land: echo the gate")?;
+    // ITS PROGRESS LINES ONLY, as a spawned gate's capture echoed them
+    // (`ChildSink`'s discard with echo): the gate's own words are in the log,
+    // never streamed.
+    let progress: Vec<u8> = lines
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter(|line| crate::exec::is_progress_line(&String::from_utf8_lossy(line)))
+        .flatten()
+        .copied()
+        .collect();
+    std::io::Write::write_all(&mut crate::exec::stderr(), &progress)
+        .context("land: echo the gate")?;
     Ok((ran?.code(), lines))
 }
 

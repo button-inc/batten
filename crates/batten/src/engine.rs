@@ -263,9 +263,12 @@ pub fn stamp_path(binary: &Path) -> PathBuf {
     binary.with_file_name(name)
 }
 
-/// Whether a tracked path is an engine input.
+/// Whether a tracked path is an engine input. NOT the sed oracle (#1276): it
+/// is derived from `batten.toml`, whose pin line is this digest's own output,
+/// so counting it made the pin and the oracle chase each other forever.
 fn is_input(path: &str) -> bool {
-    path.starts_with("crates/") || path == "Cargo.toml" || path == "Cargo.lock"
+    (path.starts_with("crates/") || path == "Cargo.toml" || path == "Cargo.lock")
+        && path != crate::build_identity::DERIVED_FROM_PIN
 }
 
 /// The source digest of the tree at `root`.

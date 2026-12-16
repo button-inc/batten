@@ -626,6 +626,10 @@ fn lock_or_hang_up(file: File, mode: Mode) -> Result<std::io::Result<()>, HungUp
 /// A HANG-UP: the waiter never writes, so the loop turns once. Off unix, or
 /// where stdin cannot be polled, it never completes and the lock alone ends
 /// the race.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "PROCESS-BOUNDARY: the waiter's own stdin is its parent's hang-up signal, a descriptor no in-process input stands in for"
+)]
 async fn hang_up() {
     #[cfg(unix)]
     if let Some(stdin) = rustix::io::dup(rustix::stdio::stdin())

@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "26803d44d3544012e3816af8bababdd6c37db9e083c23a07a12f13a1323bb137" }
+engine = { source = "ac29a538a8e16f629a60b77a77e6f44c8db2473936d5afad8eeb2353ceb06beb" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -12267,6 +12267,7 @@ gates = [
   "sed-line-address",
   "rust-scripted-rewrite",
   "one-build-cache",
+  "directive-read-whole",
 ]
 
 # WHICH RECEIPTS A HEAD MUST CARRY TO BE CALLED VERIFIED (CLOUD-1338).
@@ -19154,6 +19155,30 @@ name = "kill-point-in-process"
 file = "crates/batten-codemods/recipes/kill-point-in-process.toml"
 
 [[codemod]]
+name = "stdin-input-record"
+file = "crates/batten-codemods/recipes/stdin-input-record.toml"
+
+[[codemod]]
+name = "stdin-input-dispatch"
+file = "crates/batten-codemods/recipes/stdin-input-dispatch.toml"
+
+[[codemod]]
+name = "print-through-console"
+file = "crates/batten-codemods/recipes/print-through-console.toml"
+
+[[codemod]]
+name = "stdin-through-door"
+file = "crates/batten-codemods/recipes/stdin-through-door.toml"
+
+[[codemod]]
+name = "console-owner"
+file = "crates/batten-codemods/recipes/console-owner.toml"
+
+[[codemod]]
+name = "stdin-input-lint"
+file = "crates/batten-codemods/recipes/stdin-input-lint.toml"
+
+[[codemod]]
 name = "conformance-dispatch"
 file = "crates/batten-codemods/recipes/conformance-dispatch.toml"
 
@@ -21654,6 +21679,20 @@ regex = '_BYPASS: &str = "'
 severity = "deny"
 scope = "tree"
 no_fix_reason = "class 3 (a design choice): no variable switches a gate off; a wrong refusal is waived or admitted, both of which leave a record (CLOUD-2984)"
+
+# #1276. The three streams have one owner each (`batten::input::Input`,
+# `batten::exec::stdout()` / `stderr()`); a print macro waived past the
+# `print_stdout` / `print_stderr` / `dbg_macro` lints is the same escape, so a
+# waiver of any of them is held at zero. Each regex closes on a one-character
+# class, so this row never matches its own text.
+[[rule]]
+id = "output write loose"
+kind = "forbid"
+glob = "crates/**/*.rs"
+regex = 'clippy::(print_stdou[t]|print_stder[r]|dbg_macr[o])'
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design choice): write through the stream's owner rather than waive the lint; #1276 took this count to zero"
 
 [[rule]]
 id = "hook skip loose"

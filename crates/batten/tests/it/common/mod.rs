@@ -2766,17 +2766,20 @@ pub(crate) fn owner_admits(dir: &Path, rule: &str, verdict: &str, subject: &str)
     writeln!(file, "{entry}").expect("the ledger line");
 }
 
-/// `batten` spawned over `dir`, `input` piped to its stdin.
+/// `batten` run in process over `dir`, `input` scoped as its stdin.
 ///
-/// STILL A SPAWN (16 Dec): moved in process, 129 cases went red, because the
-/// `record`, `lint` and `doctor` toolchain verbs read `std::io::stdin()`
-/// directly rather than the [`batten::input::Input`] the entry carries. It
-/// moves to [`InProcess::stdin_text`] once those verbs take their input as a
-/// value (task 58); the stdin scenario of the `in_process` contract case
-/// already holds the two forms alike for a verb that does.
+/// IN PROCESS SINCE EVERY VERB TAKES ITS STDIN AS A VALUE (#1276): `record`,
+/// `lint` and `doctor` read [`batten::input::Input`], and `clippy.toml` bans
+/// every other spelling of the three streams. The stdin scenario of the
+/// `in_process` contract case holds this alike with a piped spawn.
 #[must_use]
 pub(crate) fn run_with_stdin(dir: &Path, args: &[&str], input: &str) -> Output {
-    stdin_run(&mut batten(), dir, args, input)
+    in_process()
+        .args(args)
+        .current_dir(dir)
+        .stdin_text(input)
+        .output()
+        .expect("an in-process run answers")
 }
 
 /// One post-tool event, as the host sends it, through the hook in `dir`.
@@ -3372,7 +3375,6 @@ pub(crate) fn git_init_template() -> Option<&'static Path> {
 
 /// Establish the template once per process, or report that this process could
 /// not — see [`git_init_template`] for why the answer is an `Option`.
-#[allow(clippy::print_stderr)]
 fn build_git_init_template() -> Option<PathBuf> {
     let published = target_tmp().join(format!("git-init-template-{}", git_stamp()));
     if is_template(&published) {
@@ -3439,13 +3441,14 @@ fn build_git_init_template() -> Option<PathBuf> {
         // to see. The allowance sits on the function rather than here because
         // a statement-scoped one does not reach this macro — clippy reports it
         // as an unused attribute.
-        eprintln!(
+        _ = writeln!(
+            batten::exec::stderr(),
             "note: the template publish at {} failed ({error}; staged .git \
                  present: {staged_git}) and {} is not a complete template \
                  (contents: {listing}), so this process forks `git init` per \
                  fixture instead — see CLOUD-1832",
             staging.display(),
-            published.display(),
+            published.display()
         );
         return None;
     }
@@ -5412,7 +5415,13 @@ pub(crate) fn record_task(
     // does under `dir = "{{cwd}}"`; nextest gives this case its own process.
     std::env::set_current_dir(dir).expect("enter the fixture");
     let overrides = batten::loader::resolve::Overrides::default();
-    let record = match batten::record::derive_reading(&family, &inputs, &overrides, Some(stdin)) {
+    let record = match batten::record::derive_reading(
+        &mut batten::input::Input::new(Some(String::new()), None, None),
+        &family,
+        &inputs,
+        &overrides,
+        Some(stdin),
+    ) {
         Ok(record) => record,
         Err(why) => return (Some(1), format!("{why:#}")),
     };
@@ -6618,7 +6627,27 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
             };
         }
     };
+    // REFUSED WHERE A SPAWN IS REFUSED, BEFORE THE VERB RUNS (#1276): a
+    // fixture falling through to this checkout, or this checkout itself.
+    refuse_fall_through_at(dir);
+    refuse_in_checkout(dir);
+    // ENTERED AND LEFT, AS A SPAWN LEAVES ITS CALLER'S DIRECTORY (#1276): the
+    // case's own relative paths after the run resolve where they did before.
+    let caller = std::env::current_dir().ok();
     std::env::set_current_dir(dir).expect("enter the fixture");
+    let ran = run_entered(&command_line, cli, entry);
+    if let Some(caller) = caller {
+        let _ = std::env::set_current_dir(caller);
+    }
+    ran
+}
+
+/// [`run_in_entry`] inside the fixture it entered.
+fn run_entered(
+    command_line: &[std::ffi::OsString],
+    cli: batten::cli::Cli,
+    entry: batten::Entry,
+) -> Ran {
     // THE HOOKS THE BINARY'S `main` INSTALLS (#1276): the shared store's
     // export, the drainer and the in-process node runner. Without them an
     // in-process verb published its branch receipt and never the unit rows
@@ -6904,12 +6933,12 @@ fn an_orphaner_child_starts_then_leaves() {
     if let Some(to) = batten_ambient::host::var_os(HELPER_PID_TO) {
         fs::write(to, &pid).expect("write the pid");
     } else {
-        let mut out = std::io::stdout().lock();
+        let mut out = batten::exec::stdout().lock();
         writeln!(out, "{pid}").expect("say the pid");
         out.flush().expect("flush the pid");
     }
     if batten_ambient::host::var_os(HELPER_HOLD).is_some() {
-        let _ = std::io::stdin().lock().lines().next();
+        let _ = batten_ambient::stdio::stdin().lock().lines().next();
     }
     // LEFT, NEVER WAITED: the orphan is the subject.
     std::mem::forget(started);
@@ -6927,11 +6956,12 @@ pub(crate) fn flooding_producer() -> std::process::Command {
 #[ignore = "a helper child, run only as a re-executed process"]
 fn a_producer_child_echoes_then_floods() {
     use std::io::Write as _;
-    let mut out = std::io::stdout().lock();
-    batten::stream::pump(std::io::stdin().lock(), &mut [&mut out]).expect("echo stdin");
+    let mut out = batten::exec::stdout().lock();
+    batten::stream::pump(batten_ambient::stdio::stdin().lock(), &mut [&mut out])
+        .expect("echo stdin");
     out.write_all(&vec![b'o'; 200_000]).expect("flood stdout");
     out.flush().expect("flush stdout");
-    let mut err = std::io::stderr().lock();
+    let mut err = batten::exec::stderr().lock();
     err.write_all(&vec![b'e'; 200_000]).expect("flood stderr");
     err.flush().expect("flush stderr");
     std::process::exit(3);
@@ -6996,7 +7026,7 @@ fn a_lock_child_holds_then_acts() {
     let held = hold_linked(Path::new(&at), mode, wait)
         .expect("take the lock")
         .expect("the lock is free");
-    let mut out = std::io::stdout().lock();
+    let mut out = batten::exec::stdout().lock();
     if let Some(spool) = batten_ambient::host::var(LOCK_SPOOL) {
         let mut parts = spool.lines();
         let (watermark, data, from) = (
@@ -7020,7 +7050,7 @@ fn a_lock_child_holds_then_acts() {
     }
     writeln!(out, "held").expect("say it holds");
     out.flush().expect("flush the word");
-    let mut lines = std::io::stdin().lock().lines();
+    let mut lines = batten_ambient::stdio::stdin().lock().lines();
     let _ = lines.next();
     // UNLOCKED ON THE FIRST LINE, the process still alive.
     drop(held);
@@ -7049,11 +7079,12 @@ pub(crate) fn reader_of(path: &Path) -> std::process::Command {
 #[test]
 #[ignore = "a helper child, run only as a re-executed process"]
 fn a_reader_child_copies_its_input_to_stdout() {
-    let mut out = std::io::stdout().lock();
+    let mut out = batten::exec::stdout().lock();
     if let Some(path) = batten_ambient::host::var_os(READ_FROM) {
         let file = std::fs::File::open(path).expect("the file the reader was named");
         batten::stream::pump(file, &mut [&mut out]).expect("copy the file");
     } else {
-        batten::stream::pump(std::io::stdin().lock(), &mut [&mut out]).expect("copy stdin");
+        batten::stream::pump(batten_ambient::stdio::stdin().lock(), &mut [&mut out])
+            .expect("copy stdin");
     }
 }

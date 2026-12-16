@@ -65,9 +65,15 @@ pedantic = { level = "warn", priority = -1 }
 # churns test files other rows are editing on the same branch.
 assert_is_empty = "allow"
 # Byte-stable machine output and explicit error handling are product requirements.
-print_stdout = "warn"
-print_stderr = "warn"
-dbg_macro = "warn"
+# `deny` (#1276): the three streams have one owner each
+# (`batten::input::Input`, `batten::exec::stdout()` / `stderr()`). Not `forbid`:
+# clap's derive emits `allow(clippy::restriction)`, which no forbidden clippy
+# lint survives (E0453). A waiver of these is held at zero by
+# `batten.toml`'s `output write loose` row instead. Build scripts are exempt
+# by clippy: their stdout is cargo's protocol.
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
 todo = "warn"
 unwrap_used = "warn"
 expect_used = "warn"

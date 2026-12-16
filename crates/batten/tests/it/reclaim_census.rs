@@ -141,7 +141,7 @@ fn recorded(dir: &std::path::Path, boot: Option<&str>, words: &[&str]) -> common
     let answered = batten::record::run(
         command,
         &batten::Overrides::default(),
-        boot,
+        &mut batten::input::Input::new(Some(String::new()), boot.map(str::to_owned), None),
         &mut out,
         &mut err,
     );

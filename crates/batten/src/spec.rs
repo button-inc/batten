@@ -472,6 +472,9 @@ mod tests {
         "claim keys",
         "claim merged",
         "claim race",
+        // The recipes a repository's presets declare, each with its decoy
+        // verdict: a listing, never a rewrite (#1276).
+        "codemod list",
         // Both `commit` rows, unlike attribution's. The noun IS `read`
         // here because its whole subtree is — nothing under it writes —
         // so it can make the claim `attribution` cannot (CLOUD-701).
@@ -971,6 +974,10 @@ mod tests {
             "claim keys".to_owned(),
             "claim merged".to_owned(),
             "claim race".to_owned(),
+            // A named recipe, listed and run (#1276).
+            "codemod".to_owned(),
+            "codemod list".to_owned(),
+            "codemod run".to_owned(),
             "commit".to_owned(),
             "commit check".to_owned(),
             "config".to_owned(),

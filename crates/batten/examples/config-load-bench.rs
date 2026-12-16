@@ -48,7 +48,6 @@
 
 // The one sanctioned place to write to a stream: this target IS a binary
 // boundary, exactly as `main.rs` is, and its whole output is the report.
-#![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use std::path::Path;
 
@@ -58,7 +57,7 @@ fn main() -> std::process::ExitCode {
     // harness this is measuring on behalf of.
     match batten::perf::config_load(Path::new("batten.toml")) {
         Ok(reading) => {
-            print!("{reading}");
+            _ = write!(batten::exec::stdout(), "{reading}");
             std::process::ExitCode::SUCCESS
         }
         // COULD NOT LOOK, in the `::error::` shape the workflow annotates, and
@@ -66,7 +65,7 @@ fn main() -> std::process::ExitCode {
         // there was nothing" over a run that never happened is the failure
         // CLOUD-1208 hit twice in one session.
         Err(reason) => {
-            eprintln!("::error:: {reason}");
+            _ = writeln!(batten::exec::stderr(), "::error:: {reason}");
             std::process::ExitCode::FAILURE
         }
     }

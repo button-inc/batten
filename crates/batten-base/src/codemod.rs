@@ -258,11 +258,18 @@ pub fn redirect_calls_within(
 /// `arg` first at every call of it in `source` (#1276): a value threaded down a
 /// call chain, as a verb's `&mut Input` is, one function per step, bottom-up.
 ///
-/// The definition's parameter list gets `param` after its `(`; each call whose
-/// callee path ends in the segment `function` gets `arg` after its `(`, a `, `
-/// following either where the list already held something. A method call of
-/// the same name, a longer path's other segment, and a macro's token tree are
-/// left alone: a call inside a macro is named by the recipe, never guessed.
+/// `function` is a bare name or a path (`record::decide_record`). The
+/// definition named by its last segment gets `param` after its `(`; each call
+/// whose callee path ends in `function`'s segments, with nothing before them
+/// but `crate`, `self` or `super`, gets `arg` after its `(`, a `, ` following
+/// either where the list already held something. Another module's function of
+/// the same name (`step::run_config` for a bare `run_config`) and a method
+/// call of the same name are left alone. Inside a macro's token tree
+/// (`assert!(f(x))`) only a bare call is threaded: a qualified one is left.
+///
+/// A call in test code (inside a `#[test]` function or a `#[cfg(test)]`
+/// module) passes `test_arg` instead: a test has no caller's value in scope,
+/// so it hands the function a fixture of its own.
 ///
 /// # Errors
 ///
@@ -272,7 +279,7 @@ pub fn add_leading_argument(
     source: &str,
     edition: Edition,
     function: &str,
-    (param, arg): (&str, &str),
+    (param, arg, test_arg): (&str, &str, &str),
 ) -> Result<String, CouldNotLook> {
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
@@ -295,8 +302,9 @@ pub fn add_leading_argument(
             (at, text)
         })
     };
+    let defined = function.rsplit("::").next().unwrap_or(function);
     for definition in root.descendants().filter_map(ast::Fn::cast) {
-        let named = ast::HasName::name(&definition).is_some_and(|name| name.text() == function);
+        let named = ast::HasName::name(&definition).is_some_and(|name| name.text() == defined);
         if !named {
             continue;
         }
@@ -311,19 +319,26 @@ pub fn add_leading_argument(
         let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
             continue;
         };
-        let last = callee
+        if !callee
             .path()
-            .and_then(|path| path.segment())
-            .and_then(|segment| segment.name_ref());
-        if last.is_none_or(|name| name.text() != function) {
+            .is_some_and(|path| names_function(&path, function))
+        {
             continue;
         }
         if let Some(args) = call.arg_list() {
             let empty = args.args().next().is_none();
-            if let Some(insert) = after_open(args.syntax(), arg, empty) {
+            let passed = if in_test_code(call.syntax()) {
+                test_arg
+            } else {
+                arg
+            };
+            if let Some(insert) = after_open(args.syntax(), passed, empty) {
                 inserts.push(insert);
             }
         }
+    }
+    if !function.contains("::") {
+        inserts.extend(macro_calls(&root, function, (arg, test_arg)));
     }
     // Spliced from the end, so each offset still holds when it is used.
     inserts.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
@@ -333,6 +348,119 @@ pub fn add_leading_argument(
         edited.insert_str(at, &text);
     }
     Ok(edited)
+}
+
+/// The inserts for bare calls `function(..)` inside a macro's token tree
+/// (`assert!(f(x))`), which the parser leaves as tokens: an identifier
+/// followed by a parenthesised tree, whose previous token is not `.`, `::` or
+/// `fn` (a method, another path's segment, or a definition).
+fn macro_calls(
+    root: &ra_ap_syntax::SyntaxNode,
+    function: &str,
+    (arg, test_arg): (&str, &str),
+) -> Vec<(usize, String)> {
+    use ra_ap_syntax::SyntaxKind;
+    let trivia = |kind: SyntaxKind| matches!(kind, SyntaxKind::WHITESPACE | SyntaxKind::COMMENT);
+    let mut inserts = Vec::new();
+    for tree in root
+        .descendants()
+        .filter(|node| node.kind() == SyntaxKind::TOKEN_TREE)
+    {
+        let items: Vec<_> = tree
+            .children_with_tokens()
+            .filter(|item| !trivia(item.kind()))
+            .collect();
+        for (at, item) in items.iter().enumerate() {
+            let named = item
+                .as_token()
+                .is_some_and(|token| token.kind() == SyntaxKind::IDENT && token.text() == function);
+            let bare = at
+                .checked_sub(1)
+                .and_then(|before| items.get(before))
+                .is_none_or(|before| {
+                    !matches!(
+                        before.kind(),
+                        SyntaxKind::DOT
+                            | SyntaxKind::COLON2
+                            | SyntaxKind::COLON
+                            | SyntaxKind::FN_KW
+                    )
+                });
+            let Some(args) = items.get(at + 1).and_then(|next| next.as_node()) else {
+                continue;
+            };
+            let Some(open) = args.first_token() else {
+                continue;
+            };
+            if !named || !bare || open.kind() != SyntaxKind::L_PAREN {
+                continue;
+            }
+            let empty = args
+                .children_with_tokens()
+                .filter(|inner| !trivia(inner.kind()))
+                .count()
+                == 2;
+            let passed = if in_test_code(args) { test_arg } else { arg };
+            let text = if empty {
+                passed.to_owned()
+            } else {
+                format!("{passed}, ")
+            };
+            inserts.push((usize::from(open.text_range().end()), text));
+        }
+    }
+    inserts
+}
+
+/// Whether the callee `path` names `function` (`a::b` or a bare `b`): its
+/// segments end with the function's, and whatever precedes them is only
+/// `crate`, `self` or `super`. So a bare `run_config` is not
+/// `step::run_config`, another module's function of the same name.
+fn names_function(path: &ast::Path, function: &str) -> bool {
+    let got: Vec<String> = path
+        .syntax()
+        .text()
+        .to_string()
+        .split("::")
+        .map(|segment| segment.trim().to_owned())
+        .collect();
+    let want: Vec<&str> = function.split("::").collect();
+    if got.len() < want.len() {
+        return false;
+    }
+    let (prefix, tail) = got.split_at(got.len() - want.len());
+    tail.iter().zip(&want).all(|(got, want)| got == want)
+        && prefix
+            .iter()
+            .all(|segment| matches!(segment.as_str(), "crate" | "self" | "super"))
+}
+
+/// Whether `node` sits in test code: under a function carrying `#[test]`, or a
+/// module carrying `#[cfg(test)]`, read off each attribute's own path and
+/// token tree.
+fn in_test_code(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    node.ancestors().any(|ancestor| {
+        let attrs: Vec<ast::Attr> = if let Some(function) = ast::Fn::cast(ancestor.clone()) {
+            ast::HasAttrs::attrs(&function).collect()
+        } else if let Some(module) = ast::Module::cast(ancestor) {
+            ast::HasAttrs::attrs(&module).collect()
+        } else {
+            return false;
+        };
+        attrs.iter().any(|attr| {
+            let Some(meta) = attr.meta() else {
+                return false;
+            };
+            let spelled: String = meta
+                .syntax()
+                .text()
+                .to_string()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            matches!(spelled.as_str(), "test" | "cfg(test)")
+        })
+    })
 }
 
 /// [`redirect_calls`] everywhere in `source`.
@@ -970,6 +1098,166 @@ pub fn drop_expects_without(
     let mut edited = source.to_owned();
     for range in ranges {
         edited.replace_range(range, "");
+    }
+    Ok(edited)
+}
+
+/// Remove `lint` from every `#[allow(..)]`, `#![allow(..)]`, `#[expect(..)]`
+/// and `#![expect(..)]` list (#1276): for a lint raised to `forbid`, where any
+/// waiver is itself the error. The other lints a list names are kept; a list
+/// left with nothing but a `reason` loses the whole attribute.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn drop_lint_waivers(
+    source: &str,
+    edition: Edition,
+    lint: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for attr in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::Attr::cast)
+    {
+        let Some(meta) = attr.meta() else { continue };
+        let Some(kind) = meta.path().map(|path| path.syntax().text().to_string()) else {
+            continue;
+        };
+        if kind != "allow" && kind != "expect" {
+            continue;
+        }
+        let text = meta.syntax().text().to_string();
+        let (Some(open), Some(close)) = (text.find('('), text.rfind(')')) else {
+            continue;
+        };
+        let entries = split_top_level(&text[open + 1..close]);
+        if !entries.iter().any(|entry| entry == lint) {
+            continue;
+        }
+        let kept: Vec<&String> = entries.iter().filter(|entry| *entry != lint).collect();
+        let range = attr.syntax().text_range();
+        let (start, mut end) = (usize::from(range.start()), usize::from(range.end()));
+        if kept.iter().all(|entry| entry.starts_with("reason")) {
+            let rest = &source[end..];
+            let trailing = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            if rest[trailing..].starts_with('\n') {
+                end += trailing + 1;
+                let after = &source[end..];
+                end += after.len() - after.trim_start_matches([' ', '\t']).len();
+            }
+            edits.push((start..end, String::new()));
+        } else {
+            let bang = if attr.excl_token().is_some() { "!" } else { "" };
+            let remaining: Vec<&str> = kept.iter().map(|entry| entry.as_str()).collect();
+            edits.push((
+                start..end,
+                format!("#{bang}[{kind}({})]", remaining.join(", ")),
+            ));
+        }
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in edits {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
+/// `list` split at its top-level commas, each entry trimmed, empties dropped.
+fn split_top_level(list: &str) -> Vec<String> {
+    let (mut entries, mut current, mut depth, mut quoted) =
+        (Vec::new(), String::new(), 0_i32, false);
+    for c in list.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' | '[' | '{' if !quoted => depth += 1,
+            ')' | ']' | '}' if !quoted => depth -= 1,
+            ',' if !quoted && depth == 0 => {
+                entries.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(c);
+    }
+    entries.push(current);
+    entries
+        .into_iter()
+        .map(|entry| entry.trim().to_owned())
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+/// Every call of a macro named in `from` (bare, or under `std::`) respelled
+/// by `to` (#1276): `$args` is the call's own arguments, `$,args` is `, `
+/// and them, or nothing for an empty call. `println!("x {y}")` under
+/// `_ = writeln!(out()$,args)` is `_ = writeln!(out(), "x {y}")`. A string
+/// spelling a macro is a token, never a call, and is left alone.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn respell_macro(
+    source: &str,
+    edition: Edition,
+    from: &[&str],
+    to: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+    {
+        let Some(path) = call.path().map(|path| path.syntax().text().to_string()) else {
+            continue;
+        };
+        let name = path.strip_prefix("std::").unwrap_or(&path);
+        if !from.contains(&name) {
+            continue;
+        }
+        let Some(tree) = call.token_tree() else {
+            continue;
+        };
+        let inner = tree.syntax().text().to_string();
+        let args = inner
+            .get(1..inner.len().saturating_sub(1))
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches(',')
+            .trim()
+            .to_owned();
+        let lead = if args.is_empty() {
+            String::new()
+        } else {
+            format!(", {args}")
+        };
+        let text = to.replace("$,args", &lead).replace("$args", &args);
+        let range = call.syntax().text_range();
+        edits.push((usize::from(range.start())..usize::from(range.end()), text));
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in edits {
+        edited.replace_range(range, &text);
     }
     Ok(edited)
 }

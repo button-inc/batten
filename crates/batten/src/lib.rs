@@ -731,7 +731,9 @@ pub fn run(
             rules::run_all_over,
             RunRequest::spawning(flags.json, &flags.rule).split(flags.half, &flags.keyed_base),
         ),
-        Some(Command::Config { command }) => run_config(&command, &overrides, mode, out, err),
+        Some(Command::Config { command }) => {
+            run_config(&mut input, &command, &overrides, mode, out, err)
+        }
         Some(Command::Spec { format }) => run_spec(format, out),
         // CLOUD-1718. No config is resolved and nothing is read: the §8 chain
         // has nothing to contribute to a fold over two integers, and threading it
@@ -742,7 +744,7 @@ pub fn run(
             unjudgeable,
         }) => Ok(exit::ExitCode::combine(findings, unjudgeable)),
         Some(Command::ShowAgent { json }) => run_show_agent(json, &overrides, out),
-        Some(Command::Doctor { command }) => run_doctor(&command, &overrides, out, err),
+        Some(Command::Doctor { command }) => run_doctor(&mut input, &command, &overrides, out, err),
         Some(Command::Codemod { command }) => run_codemod(&command, out),
         // `init` reads no config — it is the verb that exists because there is
         // none — so the §8 chain is deliberately not threaded through it.
@@ -775,7 +777,7 @@ pub fn run(
             show_input,
             event,
         }) => {
-            let _ = SHOW_INPUT.set(show_input);
+            SHOW_INPUT.store(show_input, std::sync::atomic::Ordering::Relaxed);
             if let Some(event) = event {
                 let _ = hook::NAMED_EVENT.set(event);
             }
@@ -805,7 +807,9 @@ pub fn run(
         // is engine structure, not repo policy, so there is no key for a config to
         // layer and nothing a `batten.local.toml` could weaken.
         Some(Command::Lint { command }) => match command {
-            LintCommand::Brief { path, json } => run_lint_brief(path.as_deref(), json, out),
+            LintCommand::Brief { path, json } => {
+                run_lint_brief(&mut input, path.as_deref(), json, out)
+            }
         },
         // Edits the COMMITTED authority, never a layered view of it: the rows
         // it changes have to exist in the file it writes (CLOUD-2290).
@@ -975,10 +979,16 @@ pub fn run(
                     inputs,
                     rules,
                 },
-        }) => run_record_decide(&family, &inputs, &rules, mode, &overrides, out, err),
-        Some(Command::Record { command }) => {
-            record::run(command, &overrides, input.boot_time(), out, err)
-        }
+        }) => run_record_decide(
+            (&mut input, &overrides),
+            &family,
+            &inputs,
+            &rules,
+            mode,
+            out,
+            err,
+        ),
+        Some(Command::Record { command }) => record::run(command, &overrides, &mut input, out, err),
         Some(Command::Ci { command }) => run_ci(&command, &overrides, out, err),
         // `install` is the engine's own contract check; the leaves CLOUD-843
         // retired onto (`sums`, `backfill`) are `release.rs`'s.
@@ -1718,8 +1728,7 @@ fn run_followed(root: &Path, argv: &[String], pin_name: &str) -> Result<ExitCode
     // (or the child's), so a line there is bytes the passthrough never produced,
     // and a closed stderr must never fail the verb before the pin runs.
     {
-        use std::io::IsTerminal as _;
-        let mut stderr = std::io::stderr();
+        let mut stderr = crate::exec::stderr();
         if stderr.is_terminal() {
             let _ = writeln!(stderr, "{}", follow_line(pin_name));
         }
@@ -2690,7 +2699,7 @@ fn engine_install(config_from: Option<&str>, out: &mut dyn Write) -> Result<Exit
         && let Some(root) = adopt_at
         && let Ok(Some(tag)) = adopt_engine_key(&root, &Overrides::default())
     {
-        writeln!(std::io::stderr(), "{}", adopted_line(&tag))?;
+        writeln!(crate::exec::stderr(), "{}", adopted_line(&tag))?;
     }
     Ok(code)
 }
@@ -4074,7 +4083,7 @@ fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
     // may fetch a release's sums over the network, and the hook does in-process
     // work only (CLOUD-2840). A config that already pins is untouched.
     if let Ok(Some(tag)) = adopt_engine_key(here, overrides) {
-        let _ = writeln!(std::io::stderr(), "{}", adopted_line(&tag));
+        let _ = writeln!(crate::exec::stderr(), "{}", adopted_line(&tag));
     }
     // The session-start actions, fired for the session the task runs for.
     let mut fire_actions = |session: &str| {
@@ -4087,7 +4096,7 @@ fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
                 path: "",
                 session,
             },
-            &mut std::io::stderr(),
+            &mut crate::exec::stderr(),
         );
     };
     Ok(
@@ -8261,7 +8270,7 @@ fn task_wake() -> Result<ExitCode> {
         .and_then(|plan| crate::fsio::read_to_string(plan).ok())
         .and_then(|text| plan_next_step(&text));
     let _ = writeln!(
-        std::io::stdout(),
+        crate::exec::stdout(),
         "next plan step: {}",
         step.as_deref()
             .unwrap_or("none open, or no BATTEN_PLAN named")
@@ -8523,16 +8532,16 @@ fn supplied_epoch(raw: Option<&str>) -> Result<u64> {
 /// The whole of it runs under [`record::hold_decide`], so no other decide can
 /// clear this one's reading between its write and its judgement (CLOUD-2069).
 fn run_record_decide(
+    (input, overrides): (&mut crate::input::Input, &Overrides),
     family: &str,
     inputs: &[String],
     rules: &[String],
     mode: Mode,
-    overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let _held = record::hold_decide(family, err)?;
-    match record::decide_record(family, inputs, overrides)? {
+    match record::decide_record(input, family, inputs, overrides)? {
         record::Decision::Abstained(why) => {
             writeln!(err, "batten: record decide {family}: abstained — {why}")?;
             return Ok(ExitCode::Success);
@@ -17685,7 +17694,7 @@ pub fn rustc_wrapped(
     }
     if args.get(2).is_some_and(|arg| arg == RUSTC_WRAPPER_PROBE) {
         let exe = std::env::current_exe().ok()?;
-        let _ = writeln!(std::io::stdout(), "{}", exe.display());
+        let _ = writeln!(crate::exec::stdout(), "{}", exe.display());
         return Some(std::process::ExitCode::SUCCESS);
     }
     // NOT GATED ON `CARGO`: cargo's own target probe (`rustc - --print=...`)
@@ -17705,7 +17714,7 @@ pub fn rustc_wrapped(
             build_lease::take(&target, build_lease::Side::current(), cargo)
         {
             let _ = writeln!(
-                std::io::stderr(),
+                crate::exec::stderr(),
                 "batten: the shared target was last built by the other side (the lap or the checkout); its workspace units are invalidated, so run the build again"
             );
             return Some(std::process::ExitCode::from(101));
@@ -17749,7 +17758,7 @@ pub fn rustc_wrapped(
     match exec::become_argv(&args[1..]) {
         Ok(never) => match never {},
         Err(why) => {
-            let _ = writeln!(std::io::stderr(), "batten: {why}");
+            let _ = writeln!(crate::exec::stderr(), "batten: {why}");
             Some(std::process::ExitCode::from(101))
         }
     }
@@ -21705,11 +21714,11 @@ fn run_reach_seed(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Resu
                 git::WorktreeRoot::at(root).and_then(|tree| mutate::resume::seed_passes(&tree));
             let _ = match keyed {
                 Ok(keyed) => writeln!(
-                    std::io::stderr(),
+                    crate::exec::stderr(),
                     "mutate cargo: reach seed keyed {keyed} pass(es) at the seal of {k} record(s)"
                 ),
                 Err(why) => writeln!(
-                    std::io::stderr(),
+                    crate::exec::stderr(),
                     "mutate cargo: reach seed keyed nothing at the seal of {k} record(s): {why:#}"
                 ),
             };
@@ -27587,8 +27596,10 @@ fn compose(
     }
 }
 
-/// `adjudicate --show-input`, set once at dispatch (CLOUD-2696).
-static SHOW_INPUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// `adjudicate --show-input`, stored at every dispatch (CLOUD-2696). Never
+/// set-once (#1276): a second in-process call asking for the input was
+/// answered by the first call's flag.
+static SHOW_INPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Store the policy input this call produced and print its pointer, when asked.
 ///
@@ -27597,7 +27608,7 @@ static SHOW_INPUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 /// output goes and the reader follows the pointer. Silent on every failure: a
 /// diagnostic that cannot be stored must not change the decision it describes.
 fn show_policy_input(envelope: &hook::Envelope, facts: &hook::Facts<'_>) {
-    if !SHOW_INPUT.get().copied().unwrap_or(false) {
+    if !SHOW_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let Some(input) = hook::policy_input(envelope, facts) else {
@@ -27616,7 +27627,7 @@ fn show_policy_input(envelope: &hook::Envelope, facts: &hook::Facts<'_>) {
         return;
     };
     let _ = writeln!(
-        std::io::stderr(),
+        crate::exec::stderr(),
         "{}",
         capture::pointer_line(&path, &index, &[&stored])
     );
@@ -38510,11 +38521,16 @@ fn pointer_value(entry: &resolve::Attributed) -> String {
 /// when the input is not UTF-8. A brief is prose; bytes that are not text are a
 /// caller mistake, and answering "no missing sections" over them would be a pass
 /// nobody measured.
-fn run_lint_brief(path: Option<&str>, json: bool, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_lint_brief(
+    input: &mut crate::input::Input,
+    path: Option<&str>,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let text = match path {
         None | Some("-") => {
             let mut buffer = Vec::new();
-            std::io::stdin().read_to_end(&mut buffer)?;
+            input.stream().read_to_end(&mut buffer)?;
             String::from_utf8(buffer).map_err(|_| {
                 UsageError::raise("the brief on stdin is not valid UTF-8".to_owned())
             })?
@@ -38916,6 +38932,7 @@ fn claimed_fork_point(here: &Path, overrides: &Overrides) -> Option<String> {
 /// `batten config`'s verbs. `config lint`'s exact output is pinned over the
 /// compiled binary, so its suite judges a mutant here (CLOUD-2303).
 fn run_config(
+    input: &mut crate::input::Input,
     command: &ConfigCommand,
     overrides: &Overrides,
     mode: Mode,
@@ -39008,7 +39025,7 @@ fn run_config(
             // payload — so lint's behaviour without the flag is byte-identical
             // to what it was.
             if let Some(source) = host_rules {
-                smells.extend(lint::host_drift(Path::new("."), source, overrides)?);
+                smells.extend(lint::host_drift(input, Path::new("."), source, overrides)?);
                 smells.sort();
             }
             if *json {
@@ -39139,6 +39156,7 @@ fn run_codemod(command: &cli::CodemodCommand, out: &mut dyn Write) -> Result<Exi
 }
 
 fn run_doctor(
+    input: &mut crate::input::Input,
     command: &cli::DoctorCommand,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -39154,7 +39172,7 @@ fn run_doctor(
         cli::DoctorCommand::Egress { json } => run_doctor_egress(json, out),
         cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(json, out),
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
-            run_doctor_toolchain(manifest, json, out)
+            run_doctor_toolchain(input, manifest, json, out)
         }
         cli::DoctorCommand::Target { ref target } => doctor::run_target(target, out, err),
         cli::DoctorCommand::Config { json } => run_doctor_config(json, out),
@@ -39195,11 +39213,15 @@ fn run_doctor_forge(overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCo
 /// missing. Never an install path: those are absolute and per-machine, which would
 /// defeat §6 byte-stability and put the layout of somebody's disk into a diagnostic
 /// that promises not to carry one (rule 4).
-fn run_doctor_toolchain(manifest: &str, json: bool, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_doctor_toolchain(
+    input: &mut crate::input::Input,
+    manifest: &str,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     // The caller performs the fetch and this decides, which is the board gates'
     // shape and what keeps the verb spawn-free — see `doctor::diagnose_toolchain`.
-    let mut probe = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut probe)?;
+    let probe = input.read_to_string()?;
     let verdict = doctor::diagnose_toolchain(std::path::Path::new(manifest), &probe);
     if json {
         // A data channel emits its document unconditionally, including on the

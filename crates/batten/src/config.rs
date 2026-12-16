@@ -4050,7 +4050,11 @@ fn check_min_version(config: &Config, source: &str) -> Result<()> {
 /// Best effort: a load that cannot report is still a load, and turning a failed
 /// write into a failed load is the opposite of what this exists for.
 pub(crate) fn report(text: &str) {
-    let _ = crate::output::error(crate::output::Mode::default(), &mut std::io::stderr(), text);
+    let _ = crate::output::error(
+        crate::output::Mode::default(),
+        &mut crate::exec::stderr(),
+        text,
+    );
 }
 
 /// The JSON Schema for `batten.toml`, derived from [`Config`].

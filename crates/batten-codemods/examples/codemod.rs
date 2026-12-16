@@ -4,12 +4,10 @@
 //! `cargo run --release -q -p batten-codemods --example codemod -- <tool> …`.
 //! Prints counts and pointers only, never the diff.
 
-use std::io::Write as _;
-
 use batten_codemods as recipe;
 
 fn main() -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
+    let mut out = batten::exec::stdout();
     let mut args = std::env::args().skip(1);
     let asked = args.next().unwrap_or_default();
     // `impl-plan <src>`: one pointer per impl `move-impl-home` would weigh,

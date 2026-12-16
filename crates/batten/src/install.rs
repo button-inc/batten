@@ -969,7 +969,7 @@ mod tests {
         assert!(
             script
                 .trim_end()
-                .ends_with("\"$tmp/batten\" engine install \"$@\""),
+                .ends_with("\"$tmp/$exe\" engine install \"$@\""),
             "{script}"
         );
         assert!(!script.contains("api.github.com"), "the API is never asked");
@@ -981,7 +981,10 @@ mod tests {
         assert_eq!(asset, "batten-$tag-$target$ext");
         for target in TARGETS {
             // `$target` first: `$tag` is a prefix of it.
-            let concrete = asset.replace("$target", target).replace("$tag", "v1.2.3");
+            let concrete = asset
+                .replace("$target", target)
+                .replace("$tag", "v1.2.3")
+                .replace("$ext", crate::dist::archive_ext(target));
             assert_eq!(
                 concrete,
                 format!(

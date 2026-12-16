@@ -44,7 +44,7 @@ pub fn dispatched(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<
         return None;
     }
     let rest: Vec<String> = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
-    Some(run(&name, &rest, &mut std::io::stderr()))
+    Some(run(&name, &rest, &mut crate::exec::stderr()))
 }
 
 /// What a git hook leaves the entry point to do.

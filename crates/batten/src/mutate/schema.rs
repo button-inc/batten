@@ -6759,7 +6759,7 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
         Ok(code) => code,
         Err(why) => {
             let _ = std::io::Write::write_fmt(
-                &mut std::io::stderr(),
+                &mut crate::exec::stderr(),
                 format_args!("batten: schema record: {why:#}\n"),
             );
             101
@@ -12824,7 +12824,7 @@ pub fn ran(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::proces
     Some(std::process::ExitCode::from(swept_in(
         std::path::Path::new("."),
         (path, jobs, floor),
-        &mut std::io::stdout(),
+        &mut crate::exec::stdout(),
     )))
 }
 
@@ -12872,7 +12872,7 @@ pub fn swept_in(
         Ok(swept) => swept.code,
         Err(why) => {
             let _ = std::io::Write::write_fmt(
-                &mut std::io::stderr(),
+                &mut crate::exec::stderr(),
                 format_args!("batten: mutate schema: {why:#}\n"),
             );
             3

@@ -221,37 +221,36 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// it alone, and a method or another function of the same last name is kept.
 ///
 /// Fails by: the separator missing on a non-empty list, an empty list given a
-/// stray `, `, or a method call `.lines()` matched by name.
+/// stray `, `, a method call `.lines()` matched by name, or a call in test code
+/// passed the caller's value it has no binding for.
 #[test]
 fn a_leading_argument_reaches_the_definition_and_every_call() {
+    const THREAD: (&str, &str, &str) = ("input: &mut Input", "input", "&mut Input::default()");
     const SOURCE: &str = "fn lines() -> String { String::new() }\n\
                           fn picked(name: &str) -> String { lines() + name }\n\
-                          fn other() { let n = picked(\"a\"); let m = x.lines(); }\n";
-    let edited = codemod::add_leading_argument(
-        SOURCE,
-        Edition::E2021,
-        "lines",
-        ("input: &mut Input", "input"),
-    )
-    .unwrap();
+                          fn other() { let n = picked(\"a\"); let m = x.lines(); }\n\
+                          fn kept() { let k = step::picked(\"d\"); let s = self::picked(\"e\"); }\n\
+                          #[cfg(test)] mod tests { fn t() { let _ = picked(\"b\"); } }\n\
+                          #[test] fn u() { assert!(picked(\"c\").is_empty() && x.picked(1)); }\n";
+    let edited = codemod::add_leading_argument(SOURCE, Edition::E2021, "lines", THREAD).unwrap();
     assert_eq!(
         edited,
         "fn lines(input: &mut Input) -> String { String::new() }\n\
          fn picked(name: &str) -> String { lines(input) + name }\n\
-         fn other() { let n = picked(\"a\"); let m = x.lines(); }\n"
+         fn other() { let n = picked(\"a\"); let m = x.lines(); }\n\
+         fn kept() { let k = step::picked(\"d\"); let s = self::picked(\"e\"); }\n\
+         #[cfg(test)] mod tests { fn t() { let _ = picked(\"b\"); } }\n\
+         #[test] fn u() { assert!(picked(\"c\").is_empty() && x.picked(1)); }\n"
     );
-    let edited = codemod::add_leading_argument(
-        &edited,
-        Edition::E2021,
-        "picked",
-        ("input: &mut Input", "input"),
-    )
-    .unwrap();
+    let edited = codemod::add_leading_argument(&edited, Edition::E2021, "picked", THREAD).unwrap();
     assert_eq!(
         edited,
         "fn lines(input: &mut Input) -> String { String::new() }\n\
          fn picked(input: &mut Input, name: &str) -> String { lines(input) + name }\n\
-         fn other() { let n = picked(input, \"a\"); let m = x.lines(); }\n"
+         fn other() { let n = picked(input, \"a\"); let m = x.lines(); }\n\
+         fn kept() { let k = step::picked(\"d\"); let s = self::picked(input, \"e\"); }\n\
+         #[cfg(test)] mod tests { fn t() { let _ = picked(&mut Input::default(), \"b\"); } }\n\
+         #[test] fn u() { assert!(picked(&mut Input::default(), \"c\").is_empty() && x.picked(1)); }\n"
     );
 }
 

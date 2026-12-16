@@ -52,7 +52,6 @@
 //! it. `receipt` gains only the validity arm and never an edge to `lease`.
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::Result;
@@ -1569,7 +1568,7 @@ fn publish_batch(
     // is one row; a row refused ALONE is still X13's verdict, so the outcome
     // per row is unchanged and k bad rows cost about k·log₂ N pushes.
     let _ = writeln!(
-        std::io::stderr(),
+        crate::exec::stderr(),
         "receipt publish: {} rows refused as one batch ({refused}); halving",
         marks.len()
     );
@@ -2182,7 +2181,7 @@ pub fn pull_rows(
         }
         if missing > 0 || settled > 0 {
             let _ = writeln!(
-                std::io::stderr(),
+                crate::exec::stderr(),
                 "receipt pull: {name} imported {imported} of {missing} missing rows, settled {settled}"
             );
         }
@@ -3551,7 +3550,7 @@ pub fn pull_mutate(remote: &str, repo: &Path, name: &str, mutate: &Path) -> Resu
     // on every pull, before and after verdicts were judged per key, and the
     // single sum could not say which part repeated.
     let _ = writeln!(
-        std::io::stderr(),
+        crate::exec::stderr(),
         "mutate pull: verdicts {verdicts} reach {reach} since {since}"
     );
     Ok(Moved {

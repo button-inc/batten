@@ -38,6 +38,16 @@
 disallowed-types = [
   { path = "tokio::signal::unix::Signal", reason = "signals are signal-hook's, one registry: mise's supervisor uses the same crate, so both ends of the pgroup protocol are implemented against one set of semantics (CLOUD-427, CLOUD-747)", allow-invalid = true },
   { path = "tokio::signal::unix::SignalKind", reason = "the other half of the signal-hook ban above (CLOUD-747)", allow-invalid = true },
+  # THE THREE STREAMS, EVERY SPELLING (#1276): a handle by type is the same
+  # escape as the call that made it. Owners: `batten::input::Input` (stdin),
+  # `batten::exec::stdout()` / `stderr()` (out); the print macros are the
+  # workspace's `print_stdout`/`print_stderr`/`dbg_macro` lints.
+  { path = "std::io::Stdin", reason = "stdin is `batten::input::Input` (#1276)" },
+  { path = "std::io::StdinLock", reason = "stdin is `batten::input::Input` (#1276)" },
+  { path = "std::io::Stdout", reason = "stdout is `batten::exec::stdout()` (#1276)" },
+  { path = "std::io::StdoutLock", reason = "stdout is `batten::exec::stdout()` (#1276)" },
+  { path = "std::io::Stderr", reason = "stderr is `batten::exec::stderr()` (#1276)" },
+  { path = "std::io::StderrLock", reason = "stderr is `batten::exec::stderr()` (#1276)" },
 ]
 
 # The shape of the one runtime the mediated path may build (CLOUD-747), and inert
@@ -130,6 +140,13 @@ disallowed-methods = [
   { path = "compio::process::Command::new", reason = "a child is built at one door: `batten_ambient::process::compio_command(&Program::…)`, whose closed enum names every program batten runs (CLOUD-3135)" },
   { path = "std::process::Command::output", reason = "every child stream goes through `batten::stream` (#1276): call `Streamed::streamed_output`, which drives it on a completion runtime (`capture::drained_within`)" },
   { path = "std::process::Child::wait_with_output", reason = "every child stream goes through `capture::drained_within` (CLOUD-2692): its pipes are tasks of one completion runtime, never a thread each" },
+  { path = "std::io::stdin", reason = "a verb's standard input is `batten::input::Input`, passed as a value from the entry (CLOUD-3135): a direct read leaves an in-process caller no way to scope the pipe, so every case feeding one spawns the binary. Only `input.rs` reads the process's own, and a re-executed helper child whose subject is the process" },
+  { path = "rustix::stdio::stdin", reason = "the descriptor spelling of stdin, the same escape as `std::io::stdin` (#1276)" },
+  { path = "rustix::stdio::stdout", reason = "the descriptor spelling of stdout: only `batten::exec::Console` holds it (#1276)" },
+  { path = "rustix::stdio::stderr", reason = "the descriptor spelling of stderr: only `batten::exec::Console` holds it (#1276)" },
+  { path = "std::process::Stdio::inherit", reason = "an inheriting child writes to this process's streams past `batten::exec`'s collection, so an in-process run says less than a spawned one (#1276): pass `Stdio::from(batten::exec::stderr())`, whose owner decides" },
+  { path = "std::io::stdout", reason = "a write to stdout goes through `batten::exec::stdout()` (#1276), which lands in an in-process caller's collection when one is open; a direct write escapes it, so the in-process run says less than a spawned one" },
+  { path = "std::io::stderr", reason = "a write to stderr goes through `batten::exec::stderr()` (#1276), which lands in an in-process caller's collection when one is open; a direct write escapes it, so the in-process run says less than a spawned one" },
   { path = "std::io::copy", reason = "the one copy loop is `batten::stream::pump` (#1276): it flushes each chunk to every sink before the next read, which `io::copy` does not" },
   { path = "std::thread::sleep", reason = "a delay is an inventory row (CLOUD-1177): a poll bounded by a real terminal state is legitimate, a timer standing in for an exit condition is not. Annotate the site with #[expect(clippy::disallowed_methods, reason = \"...\")] naming the bound the delay comes from, in backticks" },
   { path = "tokio::time::sleep", reason = "the async half of the same inventory (CLOUD-1177); it RESOLVES today, because the workspace tokio entry enables `time`", allow-invalid = true },

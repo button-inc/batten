@@ -230,11 +230,10 @@ fn present(env: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<String> {
 /// choosing `normal` for a typo would hide the very setting the caller asked
 /// for.
 pub fn resolve(flags: &Presentation) -> Result<Mode> {
-    use std::io::IsTerminal;
     resolve_with(
         flags,
-        std::io::stdout().is_terminal(),
-        std::io::stderr().is_terminal(),
+        crate::exec::stdout().is_terminal(),
+        crate::exec::stderr().is_terminal(),
         &|key| batten_ambient::host::var(key),
     )
 }

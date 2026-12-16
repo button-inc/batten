@@ -328,6 +328,14 @@
             "to": {
               "description": "The function the calls become.",
               "type": "string"
+            },
+            "within": {
+              "description": "Only inside functions of these names; every function when empty.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
             }
           },
           "additionalProperties": false,
@@ -451,6 +459,129 @@
             "root",
             "methods",
             "terminal",
+            "to"
+          ]
+        },
+        {
+          "description": "Every call of a macro named in `from` respelled by `to`, whose `$args`\nis the call's arguments and `$,args` is `, ` and them or nothing\n(schema 1.3).",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The macro names, without `!`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "respell-macro"
+            },
+            "to": {
+              "description": "The replacement, as written.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "`lint` removed from every `allow`/`expect` list, an attribute left with\nnothing else removed whole (schema 1.3).",
+          "type": "object",
+          "properties": {
+            "lint": {
+              "description": "The lint, as an attribute spells it.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-lint-waivers"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "lint"
+          ]
+        },
+        {
+          "description": "Each of `functions`, bottom-up, takes `param` first, and each of its\ncalls passes `arg` first: one value threaded down a call chain, as a\nverb's `&mut Input` is (schema 1.3).",
+          "type": "object",
+          "properties": {
+            "arg": {
+              "description": "The argument each call passes, as written.",
+              "type": "string"
+            },
+            "functions": {
+              "description": "The functions, by name, callee before caller.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "param": {
+              "description": "The parameter as written, `name: Type`.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "add-leading-argument"
+            },
+            "test_arg": {
+              "description": "The argument a call in test code passes, as written: a fixture,\nsince a test has no caller's value in scope.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions",
+            "param",
+            "arg",
+            "test_arg"
+          ]
+        },
+        {
+          "description": "The zero-argument `root()` of every chain ending at one of\n`terminals`, calling only `methods` between, respelled `to`; the chain\nitself kept.",
+          "type": "object",
+          "properties": {
+            "methods": {
+              "description": "The methods a chain may call, each any number of times.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "redirect-chain-root"
+            },
+            "root": {
+              "description": "The call the chain starts from, by its last path segment.",
+              "type": "string"
+            },
+            "terminals": {
+              "description": "The methods that may end the chain.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "to": {
+              "description": "What the root call becomes, as written.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "root",
+            "methods",
+            "terminals",
             "to"
           ]
         },

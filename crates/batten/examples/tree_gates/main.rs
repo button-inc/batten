@@ -12,7 +12,6 @@
 mod checks;
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::path::Path;
 
 use checks::Closure;
@@ -119,7 +118,7 @@ fn main() -> std::process::ExitCode {
     );
     add("gix modules", checks::git_modules_vacuous(&core));
 
-    let mut err = std::io::stderr().lock();
+    let mut err = batten::exec::stderr().lock();
     for line in checks::distribution_lines(&graph) {
         drop(writeln!(err, "{line}"));
     }

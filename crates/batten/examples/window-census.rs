@@ -53,12 +53,8 @@ fn main() -> anyhow::Result<()> {
         let stream = parse(&body, path, RecordShape::Jsonl)?;
         segments.extend(windows(&stream, &routes).segments);
     }
-    #[expect(
-        clippy::print_stdout,
-        reason = "an example target is a binary boundary; the report is its only output"
-    )]
     {
-        print!("{}", report(paths.len(), &segments));
+        _ = write!(batten::exec::stdout(), "{}", report(paths.len(), &segments));
     }
     Ok(())
 }

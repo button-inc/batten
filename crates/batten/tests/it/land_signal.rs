@@ -123,7 +123,7 @@ fn armed_child() {
         speculation::disarm();
     }
     // The parent's pipe, unbuffered by libtest under `--nocapture`.
-    let mut stdout = std::io::stdout();
+    let mut stdout = batten::exec::stdout();
     writeln!(stdout, "{ARMED}").expect("tell the parent");
     stdout.flush().expect("tell the parent now");
     loop {

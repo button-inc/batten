@@ -912,14 +912,13 @@ fn explained_by_moves(
 /// the caller asked for a comparison one side cannot participate in, and
 /// answering "no drift" there would be a pass over nothing.
 pub fn host_drift(
+    input: &mut crate::input::Input,
     dir: &Path,
     source: &str,
     overrides: &crate::resolve::Overrides,
 ) -> Result<Vec<Smell>> {
     let payload = if source == "-" {
-        let mut buffer = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut buffer)?;
-        buffer
+        input.read_to_string()?
     } else {
         crate::fsio::read_to_string(source).map_err(|err| {
             crate::UsageError::raise(format!("cannot read host rules from {source}: {err}"))
@@ -1470,8 +1469,13 @@ mod tests {
         .expect("the fixture config");
 
         let overrides = crate::resolve::Overrides::default();
-        let found = host_drift(&dir, &payload.display().to_string(), &overrides)
-            .expect("the payload and the config are both readable");
+        let found = host_drift(
+            &mut crate::input::Input::new(Some(String::new()), None, None),
+            &dir,
+            &payload.display().to_string(),
+            &overrides,
+        )
+        .expect("the payload and the config are both readable");
         let ids: Vec<&str> = found.iter().map(|smell| smell.id.as_str()).collect();
         assert_eq!(ids, vec!["ci-required-checks-drift"], "got: {found:?}");
 
@@ -1482,8 +1486,13 @@ mod tests {
             "version = 1\n\n[ci]\nrequired_checks = [\"final\"]\n",
         )
         .expect("the agreeing config");
-        let agreed =
-            host_drift(&dir, &payload.display().to_string(), &overrides).expect("still readable");
+        let agreed = host_drift(
+            &mut crate::input::Input::new(Some(String::new()), None, None),
+            &dir,
+            &payload.display().to_string(),
+            &overrides,
+        )
+        .expect("still readable");
         assert!(agreed.is_empty(), "got: {agreed:?}");
     }
 
