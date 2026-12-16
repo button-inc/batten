@@ -595,7 +595,7 @@ fn staging_fixture(name: &str, stashing: bool) -> PathBuf {
 /// refuse rather than measure.
 fn run_fixture_gate(dir: &Path) {
     // Skips where hk is absent; the door then resolves the same pinned hk.
-    common::require_tool("hk");
+    let _ = common::require_tool("hk");
     let status = batten_ambient::process::command(&batten_ambient::process::Program::Hk)
         .args(["run", "pre-commit"])
         .current_dir(dir)

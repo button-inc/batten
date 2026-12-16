@@ -1041,8 +1041,7 @@ fn sound(dir: &Path, lap_green: bool, not_run: &[&Unit]) -> Result<(), Vec<Strin
     let disagree: Vec<String> = not_run
         .iter()
         .filter_map(|unit| {
-            let passed = std::process::Command::new("cat")
-                .arg(dir.join(unit.file))
+            let passed = common::reader_of(&dir.join(unit.file))
                 .stdout(std::process::Stdio::null())
                 .status()
                 .expect("re-execute the unit")
@@ -6970,10 +6969,8 @@ fn a_process_that_left_the_group_is_counted() {
     common::fifo(&fifo);
     let case = format!("procs-{}", std::process::id());
     assert_eq!(procs_left(&case), 0);
-    let mut cat = std::process::Command::new("cat");
-    cat.arg(&fifo)
-        .stdout(std::process::Stdio::null())
-        .env(MARK, &case);
+    let mut cat = common::reader_of(&fifo);
+    cat.stdout(std::process::Stdio::null()).env(MARK, &case);
     let mut child = detached(&mut cat).spawn().expect("start a detached child");
     // COUNTED ONLY ONCE IT HAS EXEC'D: between fork and exec the child's
     // `environ` is still this process's, without the marker, and a count

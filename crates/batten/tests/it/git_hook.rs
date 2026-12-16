@@ -42,7 +42,9 @@ use std::process::Output;
 /// A pid that is certainly not live: the process that owned it has exited and
 /// been reaped.
 fn dead_pid() -> String {
-    let mut child = std::process::Command::new("true")
+    let mut child = common::reader()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
         .spawn()
         .expect("spawn a short-lived process");
     let pid = child.id();

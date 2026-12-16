@@ -6509,3 +6509,44 @@ impl Kill {
         Ok(Sent(kill_process(pid, signal).is_ok()))
     }
 }
+
+/// The variable naming the file [`reader_of`]'s child reads in place of stdin.
+const READ_FROM: &str = "BATTEN_TEST_READ_FROM";
+
+/// A child that copies its stdin to stdout until the stdin closes or a kill
+/// ends it, then exits 0. It is this test binary re-executed into
+/// [`a_reader_child_copies_its_input_to_stdout`], never a helper program
+/// (CLOUD-3135). Its stdout also carries libtest's own lines.
+pub(crate) fn reader() -> std::process::Command {
+    let exe = std::env::current_exe().expect("this test binary");
+    let mut child =
+        batten_ambient::process::command(&batten_ambient::process::Program::Engine(exe));
+    let _ = child.args([
+        "common::a_reader_child_copies_its_input_to_stdout",
+        "--exact",
+        "--ignored",
+        "--quiet",
+        "--nocapture",
+    ]);
+    child
+}
+
+/// [`reader`] over `path` instead of stdin: a fifo blocks it until a writer
+/// opens, and a path it cannot open fails it (non-zero).
+pub(crate) fn reader_of(path: &Path) -> std::process::Command {
+    let mut child = reader();
+    let _ = child.env(READ_FROM, path);
+    child
+}
+
+#[test]
+#[ignore = "a helper child, run only as a re-executed process"]
+fn a_reader_child_copies_its_input_to_stdout() {
+    let mut out = std::io::stdout().lock();
+    if let Some(path) = batten_ambient::host::var_os(READ_FROM) {
+        let mut file = std::fs::File::open(path).expect("the file the reader was named");
+        std::io::copy(&mut file, &mut out).expect("copy the file");
+    } else {
+        std::io::copy(&mut std::io::stdin().lock(), &mut out).expect("copy stdin");
+    }
+}

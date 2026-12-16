@@ -949,7 +949,7 @@ fn a_lap_taking_the_land_singleton_ends_a_running_reach_seed() {
 
     let repo = common::scratch_repo("pgroup-seed-preempt");
     let _ = common::scratch_state_root();
-    let mut seed = Command::new("cat")
+    let mut seed = common::reader()
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .process_group(0)

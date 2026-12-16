@@ -42,11 +42,15 @@ fn a_kept_stream_is_left_as_the_caller_set_it() {
     let dir = crate::common::scratch("exec-streamed-keep");
     let input = dir.join("in");
     std::fs::write(&input, "from the file").unwrap();
-    let cat = || std::process::Command::new("cat");
-    let kept = cat()
+    // The reader child's stdout also carries libtest's own lines, so each
+    // case asks whether the input arrived, not for the stream byte for byte.
+    let arrived = |out: &[u8]| String::from_utf8_lossy(out).contains("from the file");
+    let kept = crate::common::reader()
         .streamed_output_from(std::fs::File::open(&input).unwrap().into())
         .unwrap();
-    assert_eq!(kept.stdout, b"from the file");
-    let defaulted = cat().streamed_output_keeping(Keep::NONE).unwrap();
-    assert!(defaulted.stdout.is_empty(), "an unnamed stdin is closed");
+    assert!(arrived(&kept.stdout), "the named stdin is read");
+    let defaulted = crate::common::reader()
+        .streamed_output_keeping(Keep::NONE)
+        .unwrap();
+    assert!(!arrived(&defaulted.stdout), "an unnamed stdin is closed");
 }

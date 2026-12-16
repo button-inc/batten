@@ -215,7 +215,7 @@ fn stop_terminates_the_holder_it_names() {
     if cfg!(not(unix)) {
         return;
     }
-    let mut holder = std::process::Command::new("cat")
+    let mut holder = common::reader()
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .spawn()

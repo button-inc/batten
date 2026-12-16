@@ -290,7 +290,7 @@ fn a_developer_machine_repair_writes_only_the_repository_and_warns_of_user_level
 fn register_writes_no_project_file_above_the_repository() {
     let (home, repo) = layout("register-above");
     let parent = repo.parent().expect("the clone has a parent").to_path_buf();
-    let mut session = std::process::Command::new("cat")
+    let mut session = common::reader()
         .current_dir(&parent)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -388,7 +388,7 @@ fn doctor_accepts_an_identical_user_registration_and_refuses_a_differing_one() {
     assert!(merged_registration(&local), "{local:?}");
 
     let parent = repo.parent().expect("the clone has a parent").to_path_buf();
-    let mut session = std::process::Command::new("cat")
+    let mut session = common::reader()
         .current_dir(&parent)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())

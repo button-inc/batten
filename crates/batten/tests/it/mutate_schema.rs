@@ -1805,8 +1805,9 @@ fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).expect("subreaper");
     let reach = common::scratch(&format!("orphaned-recorder-{}", std::process::id())).join("reach");
     std::fs::create_dir_all(&reach).unwrap();
-    let mut owner = std::process::Command::new("cat")
+    let mut owner = common::reader()
         .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
         .spawn()
         .expect("start the owner");
     let mut starter = std::process::Command::new("sh");
