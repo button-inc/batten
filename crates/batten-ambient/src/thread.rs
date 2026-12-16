@@ -73,3 +73,29 @@ pub fn fan_out_arriving<T: Sync, R: Send>(
         }
     });
 }
+
+/// `first` and `second` run at once, on two threads this call owns, and both
+/// answers come back once both end: structured join-two, as `rayon::join` is.
+/// For work whose SUBJECT is concurrency (a waiter parked while another side
+/// acts); a wait on IO is a compio task, never this.
+///
+/// # Panics
+///
+/// When either side panics: its panic is resumed here.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one owner of OS threads: every other crate forbids spawning one"
+)]
+pub fn both<A: Send, B: Send>(
+    first: impl FnOnce() -> A + Send,
+    second: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    std::thread::scope(|scope| {
+        let other = scope.spawn(first);
+        let mine = second();
+        let theirs = other
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        (theirs, mine)
+    })
+}

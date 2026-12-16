@@ -741,6 +741,30 @@ pub fn wait_with_helper(
 mod tests {
     use super::*;
 
+    /// A waiter for `path` exclusive, parked, while `act` runs once it has
+    /// parked: the two sides at once through the one thread door
+    /// (`batten_ambient::thread::both`), and the waiter's answer back.
+    fn waited_through(
+        path: &Path,
+        stop: Option<&Stop>,
+        act: impl FnOnce() + Send,
+    ) -> std::io::Result<Taken> {
+        let (ready, parked) = std::sync::mpsc::channel();
+        let (taken, ()) = batten_ambient::thread::both(
+            move || {
+                let mut park = move || {
+                    let _ = ready.send(());
+                };
+                acquire_announced(reopen(path), path, Mode::Exclusive, stop, &mut park)
+            },
+            move || {
+                parked.recv().unwrap();
+                act();
+            },
+        );
+        taken
+    }
+
     fn lock_file(name: &str) -> (std::path::PathBuf, File) {
         let dir = std::env::temp_dir().join(format!("lock-wait-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -792,27 +816,9 @@ mod tests {
     fn a_stop_raised_during_the_wait_wakes_it() {
         let (path, file) = lock_file("woken");
         assert!(attempt(&file, Mode::Exclusive).unwrap());
-        let stop = std::sync::Arc::new(Stop::new().unwrap());
-        let (ready, parked) = std::sync::mpsc::channel();
-        let waiter = {
-            let stop = std::sync::Arc::clone(&stop);
-            let path = path.clone();
-            std::thread::spawn(move || {
-                let mut park = move || {
-                    let _ = ready.send(());
-                };
-                acquire_announced(
-                    reopen(&path),
-                    &path,
-                    Mode::Exclusive,
-                    Some(&stop),
-                    &mut park,
-                )
-            })
-        };
-        parked.recv().unwrap();
-        stop.raise();
-        assert!(matches!(waiter.join().unwrap().unwrap(), Taken::Stopped));
+        let stop = Stop::new().unwrap();
+        let taken = waited_through(&path, Some(&stop), || stop.raise());
+        assert!(matches!(taken.unwrap(), Taken::Stopped));
         drop(file);
     }
 
@@ -823,19 +829,8 @@ mod tests {
     fn a_release_by_the_holder_hands_the_lock_over() {
         let (path, holder) = lock_file("handover");
         assert!(attempt(&holder, Mode::Exclusive).unwrap());
-        let (ready, parked) = std::sync::mpsc::channel();
-        let waiter = {
-            let path = path.clone();
-            std::thread::spawn(move || {
-                let mut park = move || {
-                    let _ = ready.send(());
-                };
-                acquire_announced(reopen(&path), &path, Mode::Exclusive, None, &mut park)
-            })
-        };
-        parked.recv().unwrap();
-        drop(holder);
-        assert!(matches!(waiter.join().unwrap().unwrap(), Taken::Held(_)));
+        let taken = waited_through(&path, None, move || drop(holder));
+        assert!(matches!(taken.unwrap(), Taken::Held(_)));
     }
 
     /// Fails by: a second lock on a file this process holds waited on rather
@@ -946,19 +941,8 @@ mod tests {
         let Taken::Held(first) = acquire(file, &path, Mode::Exclusive, None).unwrap() else {
             panic!("the first thread takes it");
         };
-        let (ready, parked) = std::sync::mpsc::channel();
-        let waiter = {
-            let path = path.clone();
-            std::thread::spawn(move || {
-                let mut park = move || {
-                    let _ = ready.send(());
-                };
-                acquire_announced(reopen(&path), &path, Mode::Exclusive, None, &mut park)
-            })
-        };
-        parked.recv().unwrap();
-        drop(first);
-        assert!(matches!(waiter.join().unwrap().unwrap(), Taken::Held(_)));
+        let taken = waited_through(&path, None, move || drop(first));
+        assert!(matches!(taken.unwrap(), Taken::Held(_)));
     }
 
     /// Fails by: a lock released only at the LAST close of its description.
@@ -991,19 +975,8 @@ mod tests {
             panic!("the first lock is taken");
         };
         let twin = first.file().try_clone().unwrap();
-        let (ready, parked) = std::sync::mpsc::channel();
-        let waiter = {
-            let path = path.clone();
-            std::thread::spawn(move || {
-                let mut park = move || {
-                    let _ = ready.send(());
-                };
-                acquire_announced(reopen(&path), &path, Mode::Exclusive, None, &mut park)
-            })
-        };
-        parked.recv().unwrap();
-        drop(first);
-        assert!(matches!(waiter.join().unwrap().unwrap(), Taken::Held(_)));
+        let taken = waited_through(&path, None, move || drop(first));
+        assert!(matches!(taken.unwrap(), Taken::Held(_)));
         drop(twin);
     }
 

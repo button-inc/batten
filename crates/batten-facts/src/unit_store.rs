@@ -1505,7 +1505,7 @@ mod tests {
 
     use super::*;
     use std::io::{BufRead, BufReader, Write};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Stdio};
 
     /// Marks a re-executed test binary as a child writer, naming its file.
     const CHILD: &str = "BATTEN_UNIT_STORE_CHILD";
@@ -1515,7 +1515,10 @@ mod tests {
             "{}::{case}",
             module_path!().trim_start_matches("batten_facts::")
         );
-        Command::new(std::env::current_exe().expect("a unit-store fixture step"))
+        // A REAL PROCESS BOUNDARY, through the one door: the subject is a
+        // writer killed mid-write, which only a separate process can be.
+        let binary = std::env::current_exe().expect("a unit-store fixture step");
+        batten_ambient::process::command(&batten_ambient::process::Program::Engine(binary))
             .args([
                 case.as_str(),
                 "--exact",
@@ -1532,7 +1535,7 @@ mod tests {
     }
 
     fn child_path() -> Option<std::path::PathBuf> {
-        std::env::var_os(CHILD).map(Into::into)
+        batten_ambient::host::var_os(CHILD).map(Into::into)
     }
 
     fn key(n: usize) -> Vec<u8> {
