@@ -1745,6 +1745,23 @@ fn path_units(
     }
 }
 
+/// The newest suite archives a pass keeps: the lap's rows share one build key,
+/// and a second covers a row mid-build on another.
+const ARCHIVES_KEPT: usize = 2;
+
+/// The suite archive store `step` writes (`test-archive` in the repository's
+/// state directory), when it exists.
+fn archive_store(repo: &Path) -> Option<PathBuf> {
+    archive_store_at(repo).filter(|store| store.is_dir())
+}
+
+/// Where [`archive_store`] is, whether or not it exists yet.
+fn archive_store_at(repo: &Path) -> Option<PathBuf> {
+    crate::state::repo_state_dir(&crate::git::state_checkout(repo))
+        .ok()
+        .map(|state| state.join(crate::step::ARCHIVE_STORE))
+}
+
 /// Every path under `repo` that `pattern` names, one `/`-separated segment at a
 /// time: a segment with a wildcard matches the entries of each directory
 /// reached so far, any other names one.
@@ -1806,6 +1823,15 @@ fn candidates(
         if let (Some(repo), Some(pattern)) = (repo, class.path.as_deref()) {
             scratch.extend(path_units(repo, pattern, class, &process_alive));
         }
+    }
+    // BATTEN'S OWN SUITE ARCHIVES (CLOUD-2907): one directory per nextest
+    // build key in the state directory, read only by the run that built it, so
+    // all but the newest two are dead. No class path reaches the state
+    // directory, and the store is this engine's layout, not a toolchain's
+    // guessed at: measured 16 Dec, sixteen held 2.4 GB that no pass could see.
+    if let Some(store) = repo.and_then(archive_store) {
+        let class = PruneClass::of(PruneReader::NewestN, None, Some(ARCHIVES_KEPT));
+        scratch.extend(path_units(&store, "*", &class, &process_alive));
     }
     for (tree, _) in locks.iter().filter(|_| declared(PruneReader::CargoGraph)) {
         if halted(halt) {
@@ -3304,6 +3330,38 @@ mod tests {
             !builds.join("a").exists() && !builds.join("b").exists(),
             "{pass:?}"
         );
+    }
+
+    /// Every suite archive the store holds is a unit of a pass, the newest
+    /// [`super::ARCHIVES_KEPT`] kept, with no class declared for them.
+    ///
+    /// Fails by: the store left out of the sweep (sixteen archives, 2.4 GB,
+    /// that no pass could see), or a recent build's archive not kept.
+    #[test]
+    fn the_suite_archive_store_is_swept_but_its_newest() {
+        let repo = scratch("archive-store");
+        crate::gitwrite::init_on_main(&repo).expect("make the repository");
+        let store = super::archive_store_at(&repo).expect("the state directory");
+        let now = std::time::SystemTime::now();
+        for (name, age) in [("old", 300), ("mid", 200), ("new", 100)] {
+            let dir = store.join(name);
+            std::fs::create_dir_all(&dir).expect("make the archive");
+            std::fs::File::open(&dir)
+                .and_then(|file| file.set_modified(now - std::time::Duration::from_secs(age)))
+                .expect("date the archive");
+        }
+        let units = super::candidates(&[], (None, &[], Some(&repo)), None);
+        let kept: Vec<bool> = ["old", "mid", "new"]
+            .iter()
+            .map(|name| {
+                units
+                    .iter()
+                    .find(|unit| unit.fingerprint == store.join(name))
+                    .map(|unit| unit.kept)
+                    .expect("the archive is a unit")
+            })
+            .collect();
+        assert_eq!(kept, [false, true, true]);
     }
 
     /// `pid-owner` keeps a match while its pid runs; a name that is no pid is
