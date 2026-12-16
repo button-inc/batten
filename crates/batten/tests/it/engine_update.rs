@@ -189,7 +189,7 @@ fn run_from(
     ])
     .unwrap();
     let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
-        std::path::PathBuf::from(),
+        std::path::PathBuf::from(binary),
     ));
     common::state_dir(&mut command, &dir.join("state"));
     command

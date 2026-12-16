@@ -7224,7 +7224,7 @@ fn compiled(root: &Path, name: &str, source: &str) -> PathBuf {
     let file = root.join(format!("{name}.rs"));
     std::fs::write(&file, source).expect("write the program");
     let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    let built = batten_ambient::process::declared()
+    let built = batten_ambient::process::declared("rustc")
         .args(["--edition", "2024", "-o"])
         .arg(&exe)
         .arg(&file)
@@ -7293,7 +7293,7 @@ fn compiles_is_read_from_the_shim_ledger() {
     let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     for _ in 0..2 {
-        let out = batten_ambient::process::declared()
+        let out = batten_ambient::process::declared("rustc")
             .arg("--version")
             .env("PATH", &path)
             .streamed_output()

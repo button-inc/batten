@@ -432,20 +432,22 @@ fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
     let reaper = try_acquire(file, Mode::Exclusive)
         .expect("take the lock")
         .expect("no one else holds it");
-    let mut child = batten_ambient::process::command(&batten_ambient::process::Program::Engine())
-        .args([
-            "scratch_hygiene::a_reaped_wait_holds",
-            "--exact",
-            "--ignored",
-            "--quiet",
-            "--test-threads=1",
-        ])
-        .env(REAPED_LOCK, &lock)
-        .env(STOP, "W1")
-        .env(REPORT, &report)
-        .env(GO, &go)
-        .spawn()
-        .expect("start the waiter");
+    let mut child = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
+        std::env::current_exe().expect("this binary"),
+    ))
+    .args([
+        "scratch_hygiene::a_reaped_wait_holds",
+        "--exact",
+        "--ignored",
+        "--quiet",
+        "--test-threads=1",
+    ])
+    .env(REAPED_LOCK, &lock)
+    .env(STOP, "W1")
+    .env(REPORT, &report)
+    .env(GO, &go)
+    .spawn()
+    .expect("start the waiter");
     let held_at = std::fs::read_to_string(&report).expect("the helper reports at W1");
     assert!(!held_at.trim().is_empty(), "the helper named its pid");
     std::fs::remove_file(&lock).expect("the reaper unlinks the lock");

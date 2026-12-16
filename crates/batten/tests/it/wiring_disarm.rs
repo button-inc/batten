@@ -149,7 +149,7 @@ fn an_armed_script_is_replaced_by_a_shim_that_exits_zero() {
     // gets nothing, and only running it can say so. Reading the bytes would
     // assert the shim's text and leave every way a two-line script still fails to
     // run — a lost shebang, a lost mode bit — untested.
-    let run = batten_ambient::process::declared()
+    let run = batten_ambient::process::declared(bench.script("stop.sh"))
         .stdin(std::process::Stdio::null())
         .streamed_output_keeping(batten::capture::Keep {
             stdin: true,

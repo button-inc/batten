@@ -157,7 +157,7 @@ fn the_allowlist_admits_nothing_beside_the_carry() {
 
 #[test]
 fn the_carry_script_passes_its_own_suite() {
-    let output = batten_ambient::process::declared()
+    let output = batten_ambient::process::declared(crate::common::require_tool("node"))
         .args([
             "--test",
             ".github/renovate/sbom-carry.test.mjs",

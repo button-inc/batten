@@ -47,17 +47,19 @@ fn module(tag: &str) -> String {
 
 /// Run the child over `root` in a fresh process: how many engines it built.
 fn engines_in_a_fresh_process(root: &std::path::Path) -> usize {
-    let output = batten_ambient::process::command(&batten_ambient::process::Program::Engine())
-        .args([
-            "policy_cache_shared::child_loads_the_module",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(ROOT, root)
-        .streamed_output()
-        .expect("spawn the child");
+    let output = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
+        std::env::current_exe().expect("this test binary"),
+    ))
+    .args([
+        "policy_cache_shared::child_loads_the_module",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env(ROOT, root)
+    .streamed_output()
+    .expect("spawn the child");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),

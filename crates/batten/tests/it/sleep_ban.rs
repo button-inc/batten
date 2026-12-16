@@ -729,8 +729,6 @@ fn toy(name: &str, body: &str) -> PathBuf {
 /// level under test is the manifest's, and adding the flag would answer a
 /// question nobody is asking.
 fn toy_clippy(dir: &Path) -> (bool, String) {
-    let cargo =
-        batten_ambient::host::var("CARGO").expect("cargo names itself to the test harness it runs");
     let out = batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
         .args(["clippy", "--quiet"])
         .current_dir(dir)

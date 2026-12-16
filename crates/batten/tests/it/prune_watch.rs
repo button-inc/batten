@@ -382,7 +382,7 @@ fn a_unit_a_running_program_executes_is_never_collected() {
     ));
     std::fs::copy(common::batten_exe(), &binary).unwrap();
     let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
-        std::path::PathBuf::from(),
+        std::path::PathBuf::from(&binary),
     ));
     // THE RUNNER RUNS AS ITSELF (`BATTEN_ENGINE=local`): since a checkout's
     // build follows the pin (9 Dec), the copy spawned the pinned engine and sat
@@ -1935,7 +1935,7 @@ fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
     std::fs::create_dir_all(&deps).unwrap();
     let suite = deps.join("suite");
     std::fs::copy("/bin/sh", &suite).expect("stand a suite binary under deps/");
-    let mut running = batten_ambient::process::declared()
+    let mut running = batten_ambient::process::declared(&suite)
         .args(["-c", "read _"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())

@@ -693,7 +693,7 @@ fn a_subtree_entry_runs_its_binary_beside_its_files() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let ran = batten_ambient::process::declared()
+    let ran = batten_ambient::process::declared(env.entry().join("tree/bin/tool"))
         .streamed_output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "payload\n");
@@ -819,7 +819,7 @@ fn a_subtree_entry_links_a_launcher_onto_path() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let ran = batten_ambient::process::declared()
+    let ran = batten_ambient::process::declared(dest.join("demo"))
         .streamed_output()
         .unwrap();
     assert_eq!(
@@ -1325,7 +1325,7 @@ fn a_launcher_hands_the_tool_an_environment_a_manifest_could_not() {
 
     // Run what is on `PATH`, exactly as a shell, a git hook or a session handler
     // would — no batten in the argv, because none of those know about one.
-    let ran = batten_ambient::process::declared()
+    let ran = batten_ambient::process::declared(&linked)
         .env("NO_PROXY", "localhost,pypi.example.invalid")
         .env("DEMO_FALLBACK", "from-the-fallback")
         .env_remove("DEMO_PRIMARY")
@@ -1382,7 +1382,7 @@ fn a_launcher_reached_through_a_symlink_hands_the_tool_that_name() {
 
     let shim = dest.join("named-shim");
     std::os::unix::fs::symlink(dest.join(exe("demo")), &shim).expect("link a shim to the launcher");
-    let mut child = batten_ambient::process::declared()
+    let mut child = batten_ambient::process::declared(&shim)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -1417,7 +1417,7 @@ fn the_prepend_adds_nothing_it_already_carries() {
     env.config(&linking_manifest(&url, &sha, &dest, ENV_ROWS));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
 
-    let ran = batten_ambient::process::declared()
+    let ran = batten_ambient::process::declared(dest.join(exe("demo")))
         .env("NO_PROXY", "api.example.invalid,localhost")
         .streamed_output()
         .expect("run the launcher");
@@ -1443,7 +1443,7 @@ fn a_credential_no_source_carries_is_left_unset() {
     env.config(&linking_manifest(&url, &sha, &dest, ENV_ROWS));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
 
-    let ran = batten_ambient::process::declared()
+    let ran = batten_ambient::process::declared(dest.join(exe("demo")))
         .env_remove("DEMO_PRIMARY")
         .env_remove("DEMO_FALLBACK")
         .env_remove("DEMO_TOKEN")
@@ -1611,7 +1611,7 @@ fn a_conditioned_row_applies_only_where_the_trust_bundle_names_that_authority() 
         let (url, sha) = env.artifact("demo.bin", &bytes);
         env.config(&linking_manifest(&url, &sha, dest, &conditioned_rows(org)));
         assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
-        let ran = batten_ambient::process::declared()
+        let ran = batten_ambient::process::declared(dest.join(exe("demo")))
             .env("SSL_CERT_FILE", &bundle)
             .env_remove("CURL_CA_BUNDLE")
             .env_remove("REQUESTS_CA_BUNDLE")
@@ -1656,7 +1656,7 @@ fn an_unreadable_trust_bundle_does_not_apply_the_bypass() {
     ));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
 
-    let ran = batten_ambient::process::declared()
+    let ran = batten_ambient::process::declared(dest.join(exe("demo")))
         .env(
             "SSL_CERT_FILE",
             env.repo.parent().unwrap().join("nowhere.pem"),
@@ -1835,7 +1835,7 @@ fn launch(env: &Env, dest: &Path, rows: &str, vars: &[(&str, &str)]) -> Output {
     );
     env.config(&linking_manifest(&url, &sha, dest, &rows));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
-    let mut command = batten_ambient::process::declared();
+    let mut command = batten_ambient::process::declared(dest.join("demo"));
     command.current_dir(&env.repo);
     for (name, value) in vars {
         command.env(name, value);

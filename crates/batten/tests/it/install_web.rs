@@ -884,7 +884,7 @@ fn dist_installer(dir: &std::path::Path, target: &str, archive: &[u8]) -> std::p
 
 /// Run cargo-dist in `ws` and require it to succeed.
 fn run_dist(ws: &std::path::Path, args: &[&str]) {
-    let ran = batten_ambient::process::declared()
+    let ran = batten_ambient::process::declared(common::require_bin("cargo-dist", "dist"))
         .args(args)
         .current_dir(ws)
         .streamed_output()

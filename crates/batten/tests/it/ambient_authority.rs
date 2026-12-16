@@ -410,7 +410,12 @@ fn ambient_authority_is_waived_nowhere_but_its_one_owner() {
         let owned = OWNERS
             .iter()
             .any(|owner| path.starts_with(&format!("crates/{owner}/")));
-        if owned || !path.starts_with("crates/") || !path.ends_with(".rs") {
+        if owned
+            || !path.starts_with("crates/")
+            || std::path::Path::new(&path)
+                .extension()
+                .is_none_or(|ext| ext != "rs")
+        {
             continue;
         }
         let Ok(source) = batten::fsio::read_to_string(root.join(&path)) else {

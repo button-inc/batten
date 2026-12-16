@@ -1371,7 +1371,7 @@ impl Settled {
 /// The command [`batten_as`] spawns, configured and not yet run. Private, so
 /// its only callers are that door and [`hook_env`], which reads it.
 fn hook_command(program: &Path) -> Batten {
-    let mut command = batten_ambient::process::declared();
+    let mut command = batten_ambient::process::declared(program);
     for name in declared_env_vars() {
         command.env_remove(name);
     }
@@ -2382,7 +2382,7 @@ pub(crate) fn pkl_ca_selection(
 /// flag, and `pkl_ca.rs`'s census holds every other test file to it.
 #[must_use]
 pub(crate) fn pkl_command() -> Command {
-    let mut command = batten_ambient::process::declared();
+    let mut command = batten_ambient::process::declared(require_tool("pkl"));
     command.args(pkl_argv(
         batten_ambient::host::var("BATTEN_CA_BUNDLE").map(std::ffi::OsString::from),
         batten_ambient::host::var("SSL_CERT_FILE").map(std::ffi::OsString::from),

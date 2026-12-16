@@ -97,7 +97,7 @@ fn opa_binary() -> PathBuf {
 
 /// `opa fmt -l` over git's index at the repository root: its status and listing.
 fn list_unformatted(opa: &Path) -> (bool, String) {
-    let output = batten_ambient::process::declared()
+    let output = batten_ambient::process::declared(opa)
         .args(["fmt", "-l"])
         .args(tracked_modules())
         .current_dir(common::at_root("."))
