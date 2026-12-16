@@ -6579,6 +6579,11 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
         }
     };
     std::env::set_current_dir(dir).expect("enter the fixture");
+    // THE HOOKS THE BINARY'S `main` INSTALLS (#1276): the shared store's
+    // export, the drainer and the in-process node runner. Without them an
+    // in-process verb published its branch receipt and never the unit rows
+    // a step wrote, which the spawn it replaces always did.
+    batten::install_process_hooks();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let answered = batten::run(cli, entry, batten::Mode::default(), &mut out, &mut err);
     Ran::of(answered, &out, &err)

@@ -532,11 +532,17 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         record(&one, &state, "verify");
         let published = verb(&one, &state, &host, STATE_PATH, "publish");
         assert_eq!(published.status.code(), Some(0), "{case}: {published:?}");
+        // EACH SIDE'S OWN HEAD READ AS `<head>`: the two clones are committed
+        // a moment apart, so their SHAs differ whenever a second ticks between
+        // them; what the fake is held to is which rows land, not the clock.
+        let head = git_in(&one, &["rev-parse", "HEAD"]);
+        let head = head.trim();
         let refs = git_in(&state_git, &["for-each-ref", "--format=%(refname)"]);
         refs.lines()
             .map(|name| {
                 let paths = git_in(&state_git, &["ls-tree", "-r", "--name-only", name]);
-                (name.to_owned(), paths.lines().map(str::to_owned).collect())
+                let paths = paths.lines().map(|path| path.replace(head, "<head>"));
+                (name.to_owned(), paths.collect())
             })
             .collect()
     };
@@ -912,7 +918,9 @@ fn a_second_container_hits_the_step_the_first_ran() {
         listed
             .lines()
             .any(|path| path.starts_with(&format!("{}/", batten_facts::unit_store::STEP))),
-        "the step's row was published as it was written: {listed}"
+        "the step's row was published as it was written: {listed}\npublish said: {}{}",
+        String::from_utf8_lossy(&published.stdout),
+        String::from_utf8_lossy(&published.stderr),
     );
 
     let pulled = in_container(&two, &state_two, &host, &["receipt", "pull"]);
