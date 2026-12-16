@@ -1676,7 +1676,8 @@ struct ForwardingThread {
     /// Ends the `Signals` iterator, which is how the worker is asked to stop.
     handle: signal_hook::iterator::Handle,
     /// The worker itself, answering why it escalated, if it did.
-    worker: std::thread::JoinHandle<Option<Escalation>>,
+    /// The worker's answer, sent once its task on the reactor ends.
+    worker: std::sync::mpsc::Receiver<Option<Escalation>>,
     /// The signal Batten was sent, or `0` for none. Read once, after the join.
     received: std::sync::Arc<std::sync::atomic::AtomicI32>,
     /// The group to forward to, published by [`Forwarding::adopt`] once the
@@ -1865,8 +1866,21 @@ pub(crate) fn unwind_on_terminating_signals() {
     *installed = true;
     // EVERY signal, not the first: a registration outlives its iterator, so a
     // watcher that stopped after one would leave the next SIGTERM ignored.
-    std::thread::spawn(move || {
-        for signal in signals.forever() {
+    // A TASK ON THE ONE REACTOR (CLOUD-3135), not a thread of its own: each
+    // signal is awaited on the runtime's blocking pool and the iterator handed
+    // back for the next.
+    let _ = batten_ambient::reactor::spawn(move || async move {
+        let mut signals = signals;
+        loop {
+            let waited = compio::runtime::spawn_blocking(move || {
+                let next = signals.forever().next();
+                (signals, next)
+            })
+            .await;
+            let Ok((back, Some(signal))) = waited else {
+                return;
+            };
+            signals = back;
             if forwarding() {
                 run_on_terminate();
             } else {
@@ -1972,7 +1986,7 @@ impl Forwarding {
         let poke = pair
             .as_ref()
             .and_then(|(_, writer)| writer.try_clone().ok());
-        let worker = std::thread::spawn(move || {
+        let body = move || {
             let first = {
                 let mut stream = signals.forever();
                 let Some(signal) = stream.next() else {
@@ -2039,6 +2053,14 @@ impl Forwarding {
             }
             signal_group(pgid, rustix::process::Signal::KILL);
             Some(Escalation::GraceExpired)
+        };
+        // ON THE ONE REACTOR (CLOUD-3135): the worker's blocking body runs on
+        // its pool, and its answer comes back on a channel `finish` reads
+        // where it used to join a thread of its own.
+        let (done, worker) = std::sync::mpsc::channel();
+        let _ = batten_ambient::reactor::spawn(move || async move {
+            let answer = compio::runtime::spawn_blocking(body).await.ok().flatten();
+            let _ = done.send(answer);
         });
 
         Ok(Self {
@@ -2116,7 +2138,7 @@ impl Forwarding {
         active.handle.close();
         // A worker that panicked has still recorded what it saw before it could,
         // and a panic on the way out is not worth failing a completed command for.
-        let escalated = active.worker.join().ok().flatten();
+        let escalated = active.worker.recv().ok().flatten();
         let received = match active.received.load(Ordering::SeqCst) {
             0 => None,
             signal => Some(signal),
@@ -2766,7 +2788,21 @@ fn cgroup2_mount() -> Option<std::path::PathBuf> {
 /// drainer and the pass promoter are both this; the thread is owned here.
 pub(crate) struct Coalesced {
     name: &'static str,
-    running: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    running: std::sync::Mutex<Option<Run>>,
+}
+
+/// One pass in flight on the reactor.
+struct Run {
+    /// Sent once the pass ends.
+    ended: std::sync::mpsc::Receiver<()>,
+    /// Set once the pass ends, read without waiting.
+    finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Run {
+    fn finished(&self) -> bool {
+        self.finished.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl Coalesced {
@@ -2778,21 +2814,25 @@ impl Coalesced {
         }
     }
 
-    /// Start `work` unless a run is still going; a finished one is joined.
+    /// Start `work` unless a run is still going; a finished one is dropped.
+    /// ON THE ONE REACTOR (CLOUD-3135): the pass runs on its blocking pool,
+    /// never a thread of its own.
     pub(crate) fn wake(&self, work: fn()) {
         let Ok(mut running) = self.running.lock() else {
             return;
         };
-        if running.as_ref().is_some_and(|run| !run.is_finished()) {
+        if running.as_ref().is_some_and(|run| !run.finished()) {
             return;
         }
-        if let Some(done) = running.take() {
-            let _ = done.join();
-        }
-        *running = std::thread::Builder::new()
-            .name(self.name.to_owned())
-            .spawn(work)
-            .ok();
+        let (done, ended) = std::sync::mpsc::channel();
+        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&finished);
+        let started = batten_ambient::reactor::spawn(move || async move {
+            let _ = compio::runtime::spawn_blocking(work).await;
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = done.send(());
+        });
+        *running = started.then_some(Run { ended, finished });
     }
 
     /// Wait for the run in flight, if any.
@@ -2803,7 +2843,7 @@ impl Coalesced {
             .ok()
             .and_then(|mut running| running.take());
         if let Some(run) = run {
-            let _ = run.join();
+            let _ = run.ended.recv();
         }
     }
 }
@@ -2837,11 +2877,12 @@ pub(crate) mod lifeline {
         let wake = WAKE.get_or_init(|| {
             let wake = rustix::event::eventfd(0, rustix::event::EventfdFlags::CLOEXEC).ok()?;
             let listening = wake.try_clone().ok()?;
-            std::thread::Builder::new()
-                .name("lifeline".to_owned())
-                .spawn(move || listen(&listening))
-                .ok()?;
-            Some(wake)
+            // ON THE ONE REACTOR (CLOUD-3135): the listener's poll loop runs on
+            // its blocking pool, not a thread of its own.
+            batten_ambient::reactor::spawn(move || async move {
+                let _ = compio::runtime::spawn_blocking(move || listen(&listening)).await;
+            })
+            .then_some(wake)
         });
         if let Some(wake) = wake {
             let _ = rustix::io::write(wake, &1_u64.to_ne_bytes());

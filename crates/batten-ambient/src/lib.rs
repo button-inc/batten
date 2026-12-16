@@ -24,4 +24,5 @@ pub mod clock;
 pub mod host;
 pub mod lock;
 pub mod process;
+pub mod reactor;
 pub mod thread;
