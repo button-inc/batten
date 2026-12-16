@@ -2385,9 +2385,17 @@ fn spawn_suite_beside(
 
 /// The names this process inherited: what a spawn scrubs from ([`Scrub`]).
 fn inherited() -> Vec<String> {
-    std::env::vars_os()
+    // AND EVERY NAME A SCOPED ENVIRONMENT SETS (#1276): the door hands those to
+    // each child too, so a name set only in scope escaped the scrub.
+    let mut names: Vec<String> = std::env::vars_os()
         .filter_map(|(key, _)| key.into_string().ok())
-        .collect()
+        .collect();
+    for (name, value) in batten_ambient::host::overrides() {
+        if value.is_some() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 /// The command [`spawn_suite`] runs, over the `inherited` names: `env` and the
@@ -3428,6 +3436,10 @@ enum Reach {
     /// The runner printed no summary, so it never ran the suite (CLOUD-1910).
     #[default]
     Silent,
+    /// The runner never started: its spawn failed, so there was no output to
+    /// read a summary from (#1276: this read `Silent`, naming a summary that
+    /// was never possible).
+    Unspawned,
     /// The runner reported its cases; `selected` and `ok` are readable.
     Reported,
     /// The harness reported the named case ERRORED, or emitted an error and no
@@ -3608,7 +3620,10 @@ fn run_suite(
         env: env.iter().cloned().collect(),
     };
     let Ok(ran) = spawn_arm(&arm, &env, suite_bound(suite)) else {
-        return Selection::default();
+        return Selection {
+            reach: Reach::Unspawned,
+            ..Selection::default()
+        };
     };
     let selection = selection_of(&ran, suite, want, dir, &junit);
     let _ = fs::remove_file(&junit);
@@ -4538,7 +4553,10 @@ fn registered_modules(root: &Path) -> std::collections::BTreeSet<String> {
     type Index = std::collections::HashMap<PathBuf, std::collections::BTreeSet<String>>;
     static INDEX: std::sync::OnceLock<std::sync::Mutex<Index>> = std::sync::OnceLock::new();
     let index = INDEX.get_or_init(Default::default);
-    if let Some(found) = index.lock().ok().and_then(|held| held.get(root).cloned()) {
+    // KEYED BY THE ABSOLUTE ROOT: a sweep passes `.`, and two in one process
+    // from two directories shared one entry (#1276).
+    let key = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    if let Some(found) = index.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return found;
     }
     let modules: std::collections::BTreeSet<String> =
@@ -4553,7 +4571,7 @@ fn registered_modules(root: &Path) -> std::collections::BTreeSet<String> {
             },
         );
     if let Ok(mut held) = index.lock() {
-        held.insert(root.to_path_buf(), modules.clone());
+        held.insert(key, modules.clone());
     }
     modules
 }
@@ -4819,6 +4837,10 @@ fn unreported(run: &Selection, suite: &Suite, row: &Row) -> Option<Verdict> {
             want,
             cause: "the runner printed no summary".to_owned(),
         }),
+        Reach::Unspawned => Some(Verdict::SuiteDidNotRun {
+            want: row.want.clone(),
+            cause: "the runner did not start".to_owned(),
+        }),
         Reach::Reported => None,
     }
 }
@@ -4909,13 +4931,15 @@ fn engine_source(root: &Path) -> String {
         std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, String>>,
     > = std::sync::OnceLock::new();
     let taken = TAKEN.get_or_init(Default::default);
-    if let Some(held) = taken.lock().ok().and_then(|held| held.get(root).cloned()) {
+    // KEYED BY THE ABSOLUTE ROOT, as `registered_modules` is.
+    let key = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    if let Some(held) = taken.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return held;
     }
     match crate::engine::digest(root) {
         Ok(digest) => {
             if let Ok(mut held) = taken.lock() {
-                held.insert(root.to_path_buf(), digest.clone());
+                held.insert(key, digest.clone());
             }
             digest
         }
@@ -4976,7 +5000,12 @@ fn case_index(root: &Path, dir: &str, extension: &'static str) -> Vec<(String, V
     type Index =
         std::collections::HashMap<(PathBuf, String, &'static str), Vec<(String, Vec<String>)>>;
     static INDEX: std::sync::OnceLock<std::sync::Mutex<Index>> = std::sync::OnceLock::new();
-    let key = (root.to_path_buf(), dir.to_owned(), extension);
+    // KEYED BY THE ABSOLUTE ROOT, as `registered_modules` is.
+    let key = (
+        std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf()),
+        dir.to_owned(),
+        extension,
+    );
     let index = INDEX.get_or_init(Default::default);
     if let Some(found) = index.lock().ok().and_then(|held| held.get(&key).cloned()) {
         return found;
@@ -5822,7 +5851,11 @@ fn build_if_owed(
     // only uplifts in `SUITE_TARGET`. Read from the uplift directory, no `.d`
     // was found, every subject read as unembedded, and an embedded subject's
     // mutation survived on reused binaries.
-    Some(with_embedded(prebuilt, &root.join("target"), staged.dir()))
+    // And since CLOUD-2907 that is the runners' own build directory, which
+    // `suite_env` names `CARGO_BUILD_BUILD_DIR`: reading `root/target` again
+    // found no `.d`, and an embedded subject's mutation survived (#1276).
+    let build_dir = crate::lap_tree::cache_root(root).join(MUTANT_BUILD_DIR);
+    Some(with_embedded(prebuilt, &build_dir, staged.dir()))
 }
 
 /// `prebuilt` with what the build under `target` embeds of `staged`: every
@@ -9755,7 +9788,12 @@ mod tests {
             reach: Reach::Reported,
         };
         assert!(kept(&reported));
-        for reach in [Reach::TimedOut, Reach::Errored, Reach::Silent] {
+        for reach in [
+            Reach::TimedOut,
+            Reach::Errored,
+            Reach::Silent,
+            Reach::Unspawned,
+        ] {
             assert!(!kept(&Selection { reach, ..reported }), "{reach:?}");
         }
     }

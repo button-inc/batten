@@ -144,7 +144,14 @@ fn pass_home(state: &Path) -> &Path {
 
 /// The run state of the journaled step this process runs, for its promote
 /// driver ([`promote_passed`]).
-static RUN_STATE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// THE LATEST RUN'S, NEVER THE FIRST'S (#1276): a library caller that runs two
+/// steps in one process promoted the second's passes into the first's state.
+static RUN_STATE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// The run state [`RUN_STATE`] holds now.
+fn current_run_state() -> Option<PathBuf> {
+    RUN_STATE.lock().ok().and_then(|held| held.clone())
+}
 
 /// The duration dependency key `key`'s pass was sealed with, in
 /// microseconds, where a run under `state` passed it and timed it. `None` both
@@ -340,7 +347,9 @@ pub fn journaled(
     let root = tree.path();
     enable_shared_store();
     let state = step_state(root, step_id)?;
-    let _ = RUN_STATE.set(state.clone());
+    if let Ok(mut held) = RUN_STATE.lock() {
+        *held = Some(state.clone());
+    }
     let resources = schema::resource_ids(tree)?;
     // A RUN OVER AN ARCHIVE (CLOUD-2995) keys each case on its binary's digest
     // ([`case_target`]), so the journal's key leaves the Rust files out: a
@@ -2319,6 +2328,7 @@ fn stood(started: Option<&str>, now: Option<&str>) -> bool {
 /// What [`stood_digest`] last read: each keyed path's and each of its
 /// directories' stat, and the tree's digest they stood for.
 type TreeMemo = (
+    std::path::PathBuf,
     Vec<(std::path::PathBuf, Option<(u64, std::time::SystemTime)>)>,
     String,
 );
@@ -2339,8 +2349,12 @@ fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
             .ok()
             .and_then(|meta| Some((meta.len(), meta.modified().ok()?)))
     };
+    // KEYED BY THE TREE IT READ (#1276): a root named relative stats the
+    // same paths in whichever directory the next caller runs from.
+    let here = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
     if let Ok(memo) = TREE_MEMO.lock()
-        && let Some((stats, digest)) = memo.as_ref()
+        && let Some((read, stats, digest)) = memo.as_ref()
+        && *read == here
         && stats.iter().all(|(path, was)| stat(path) == *was)
     {
         return Some(digest.clone());
@@ -2363,7 +2377,7 @@ fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
         (path, was)
     });
     if let Ok(mut memo) = TREE_MEMO.lock() {
-        *memo = Some((stats.collect(), digest.clone()));
+        *memo = Some((here, stats.collect(), digest.clone()));
     }
     Some(digest)
 }
@@ -2381,9 +2395,10 @@ fn stood_digest(tree: &crate::git::WorktreeRoot) -> Option<String> {
 /// The state cannot be read or written.
 pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     enable_shared_store();
-    let Some(state) = RUN_STATE.get() else {
+    let Some(state) = current_run_state() else {
         return Ok(0);
     };
+    let state = &state;
     let started = crate::fsio::stream::bounded_text(state.join(RUN), RECORD_BOUND).ok();
     let now = stood_digest(tree);
     if !stood(started.as_deref(), now.as_deref()) {
@@ -2465,9 +2480,10 @@ pub fn pass_of_line(line: &str) -> Option<(String, String, u64)> {
 /// ([`pass_of_line`]), keyed as the wrapper keys it ([`dependency_key`]).
 /// Returns how many it left. A case with no expectation leaves none.
 pub fn pending_from_output(chunk: &[u8]) -> usize {
-    let Some(state) = RUN_STATE.get() else {
+    let Some(state) = current_run_state() else {
         return 0;
     };
+    let state = &state;
     // A LINE SPLIT ACROSS TWO CHUNKS IS READ WHOLE: its head is kept until
     // the chunk holding its end arrives. Read per chunk, 9 of 29 passes a
     // killed lap had earned were lost (conformance N2).

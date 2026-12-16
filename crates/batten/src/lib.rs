@@ -34277,7 +34277,25 @@ fn result_bound() -> u64 {
 /// the reason ordinary work stops (CLOUD-70) — the same fail-open posture the
 /// launcher had at this exact point (`|| exit 0`), and [`anchor`]'s own fallback.
 fn hook_authority_root() -> &'static Path {
-    HOOK_AUTHORITY_ROOT.get_or_init(anchor)
+    // UNPINNED, THE ANCHOR OF THE DIRECTORY ASKING, NEVER THE FIRST ONE'S
+    // (#1276): a library caller running verbs in two repositories in one
+    // process judged the second against the first's root. One anchor per
+    // working directory, kept for the process.
+    type Anchors = Vec<(PathBuf, &'static Path)>;
+    static ANCHORS: std::sync::Mutex<Anchors> = std::sync::Mutex::new(Vec::new());
+    if let Some(pinned) = HOOK_AUTHORITY_ROOT.get() {
+        return pinned;
+    }
+    let here = std::env::current_dir().unwrap_or_default();
+    let Ok(mut anchors) = ANCHORS.lock() else {
+        return Box::leak(anchor().into_boxed_path());
+    };
+    if let Some((_, held)) = anchors.iter().find(|(dir, _)| *dir == here) {
+        return held;
+    }
+    let held: &'static Path = Box::leak(anchor().into_boxed_path());
+    anchors.push((here, held));
+    held
 }
 
 static HOOK_AUTHORITY_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

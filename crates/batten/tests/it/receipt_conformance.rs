@@ -8249,22 +8249,67 @@ fn record_after_a_stop(_: &Case) -> Outcome {
 /// and how many start records the killed lap left open.
 #[cfg(unix)]
 fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
+    stopped_by(case, point, StopBy::Armed)
+}
+
+/// How a step is stopped at its point: the in-memory fake (`stop::arm`, an
+/// unwind in process) or the boundary it stands for (a spawned step killed by `SIGKILL`
+/// where it reports the point).
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum StopBy {
+    Armed,
+    Killed,
+}
+
+/// [`stopped_at`] with the stop chosen.
+#[cfg(unix)]
+fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize) {
     {
-        let (dir, ledger) = fixture(&own(case, &format!("-{}", point.to_lowercase())));
-        let mark = format!("x6b-{}-{}", point.to_lowercase(), std::process::id());
-        // THE POINT IS REACHED IN PROCESS (CLOUD-2904, the testing trophy): the
-        // first step runs as a library call with its point armed, and unwinds
-        // there, leaving what a kill there leaves; no lap is held or killed. K6
-        // stops with its start record written and its unit not yet run.
-        batten_ambient::stop::arm(Some(point));
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            common::run_in(&dir, &["step", "run", UNITS[0].step])
-        }));
-        batten_ambient::stop::arm(None);
-        assert!(
-            stopped.is_err(),
-            "{point}: the step reached its armed point"
-        );
+        let tag = match how {
+            StopBy::Armed => "",
+            StopBy::Killed => "-killed",
+        };
+        let (dir, ledger) = fixture(&own(case, &format!("-{}{tag}", point.to_lowercase())));
+        let mark = format!("x6b-{}{tag}-{}", point.to_lowercase(), std::process::id());
+        match how {
+            // THE POINT IS REACHED IN PROCESS (CLOUD-2904, the testing trophy):
+            // the first step runs as a library call with its point armed, and
+            // unwinds there, leaving what a kill there leaves. K6 stops with its
+            // start record written and its unit not yet run.
+            StopBy::Armed => {
+                batten_ambient::stop::arm(Some(point));
+                let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    common::run_in(&dir, &["step", "run", UNITS[0].step])
+                }));
+                batten_ambient::stop::arm(None);
+                assert!(
+                    stopped.is_err(),
+                    "{point}: the step reached its armed point"
+                );
+            }
+            // PROCESS-BOUNDARY: the real kill the armed stop stands for.
+            StopBy::Killed => {
+                use batten_ambient::stop::{GO, REPORT, STOP};
+                let (report, go) = (dir.join("stop-report"), dir.join("stop-go"));
+                common::fifo(&report);
+                common::fifo(&go);
+                let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
+                let held = common::batten()
+                    .current_dir(&dir)
+                    .args(["step", "run", UNITS[0].step])
+                    .env(MARK, &mark)
+                    .envs([
+                        (STOP, point),
+                        (REPORT, report_at.as_ref()),
+                        (GO, go_at.as_ref()),
+                    ])
+                    .spawn()
+                    .expect("start the step");
+                kill_at_stop(held, &report)
+                    .unwrap_or_else(|out| panic!("{point}: the step reached its point: {out}"));
+            }
+        }
         // THE STORE THE STOPPED STEP OPENED IS RELEASED, so this case and the next
         // run each open it as a fresh process would.
         if let Ok(path) = batten::record::units_path(&dir) {
@@ -8317,6 +8362,29 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
         let after = measure(&lap(&dir, &mark), &ledger, from);
         (next, after, left_open)
     }
+}
+
+/// The `kill_point` fake's contract case: the armed stop leaves what a SIGKILL at the same
+/// point leaves: the same records open, the same next run, the same run after.
+#[cfg(unix)]
+#[test]
+fn an_armed_stop_leaves_what_a_kill_there_leaves() {
+    // CONTRACT: kill_point
+    let case = cases()
+        .case
+        .into_iter()
+        .find(|case| case.id == "X6b")
+        .expect("X6b is a case");
+    let shape = |(next, after, open): (Outcome, Outcome, usize)| {
+        let keep = |o: &Outcome| {
+            ["records", "ran", "at_kill", "after_next"].map(|k| o.counters.get(k).cloned())
+        };
+        (keep(&next), keep(&after), open)
+    };
+    assert_eq!(
+        shape(stopped_by(&case, "K2", StopBy::Armed)),
+        shape(stopped_by(&case, "K2", StopBy::Killed)),
+    );
 }
 
 /// X6b at K4 (the record written locally, never pushed: the first lap runs

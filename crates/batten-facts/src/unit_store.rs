@@ -318,22 +318,31 @@ pub fn open_shared(path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
     let mut shared = SHARED
         .lock()
         .map_err(|_| OpenError::Other("the shared store cache is poisoned".to_owned()))?;
+    let key = shared_key(path);
     if !path.is_file() {
-        shared.remove(path);
+        shared.remove(&key);
     }
-    if let Some(units) = shared.get(path) {
+    if let Some(units) = shared.get(&key) {
         return Ok(std::sync::Arc::clone(units));
     }
     let units = std::sync::Arc::new(open(path)?);
-    shared.insert(path.to_path_buf(), std::sync::Arc::clone(&units));
+    shared.insert(key, std::sync::Arc::clone(&units));
     Ok(units)
+}
+
+/// The key a store is held under: its absolute path. A caller naming it
+/// relative (`./.git/…`, a sweep run from its root) from two directories in
+/// one process named two stores the same, and the second read the first's
+/// records (#1276).
+fn shared_key(path: &Path) -> std::path::PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Forget this process's open of the store at `path`, before its file is
 /// removed.
 pub fn forget_shared(path: &Path) {
     if let Ok(mut shared) = SHARED.lock() {
-        shared.remove(path);
+        shared.remove(&shared_key(path));
     }
 }
 

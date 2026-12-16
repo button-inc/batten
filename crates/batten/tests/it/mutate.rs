@@ -607,14 +607,17 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
         &root,
         "batten.toml",
         &format!(
-            "version = 1\nengine = {{ release = \"v{}\" }}\n\n[[rule]]\nid = \"limit-probe\"\n\
+            "version = 1\nengine = {{ source = \"{}\" }}\n\n[[rule]]\nid = \"limit-probe\"\n\
              kind = \"policy\"\nscope = \"tree\"\nmodule = \"policy/limit.rego\"\nseverity = \"warn\"\n\
              no_fix_reason = \"this row exists to carry its module's own case\"\n\n\
              [[verdict]]\nid = \"the limit moved\"\ngloss = \"the limit is not ten\"\n\
              class = \"What this fixture's probe asserts, at the length explain answers with.\"\n\n\
              [[verdict.route]]\nid = \"read the limit\"\nkind = \"document\"\n\
              target = \"policy/limit.rego\"\n\n[mutate]\ngates = [\"limit\"]\n",
-            env!("CARGO_PKG_VERSION")
+            // THE PIN THE BINARY UNDER TEST ANSWERS (#1276): a tree build
+            // answers its source digest, never a release it would fetch. A copy
+            // carries no stamp beside it, so it answers by the digest it baked.
+            batten::engine::built_digest().expect("the build under test names its digest")
         ),
     );
     write(
@@ -1231,7 +1234,7 @@ fn a_mutation_its_suite_catches_is_a_pass() {
 /// exist — and that counts its runs into `$TOY_BUILD_COUNTER`.
 const ALWAYS_STALE_BUILD: &str = r#"fn main() {
     println!("cargo:rerun-if-changed=no-such-path");
-    if let Some(path) = batten_ambient::host::var("TOY_BUILD_COUNTER").map(std::ffi::OsString::from) {
+    if let Some(path) = std::env::var_os("TOY_BUILD_COUNTER") {
         use std::io::Write as _;
         let mut counter = std::fs::OpenOptions::new()
             .create(true)
