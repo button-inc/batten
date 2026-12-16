@@ -49,7 +49,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 #[cfg(test)]
 use crate::config_check::action::declarable_tokens;

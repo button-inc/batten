@@ -3281,7 +3281,7 @@ fn take_call_lock(dir: &Path) -> Result<Option<std::fs::File>> {
         match fs4::FileExt::try_lock(&lock) {
             Ok(()) => return Ok(Some(lock)),
             Err(fs4::TryLockError::WouldBlock) => {
-                std::thread::sleep(CALL_LOCK_BACKOFF);
+                batten_ambient::clock::hold(CALL_LOCK_BACKOFF, None);
             }
             Err(fs4::TryLockError::Error(err)) => {
                 return Err(anyhow::Error::from(err))

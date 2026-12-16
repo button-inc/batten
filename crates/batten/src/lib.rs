@@ -20774,9 +20774,10 @@ fn run_lease_hold(
         // the lease ceasing to be this clone's — or `misses` reaching three, which
         // is the point past which the remaining TTL runs out anyway. Not a timer:
         // there is nothing here a wall clock is standing in for.
-        std::thread::sleep(std::time::Duration::from_secs(
-            u64::try_from(terms.beat).unwrap_or(30),
-        ));
+        batten_ambient::clock::hold(
+            std::time::Duration::from_secs(u64::try_from(terms.beat).unwrap_or(30)),
+            None,
+        );
         let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         // BEFORE ANYTHING ELSE EACH BEAT: a heartbeat whose land is gone must not
         // renew a lease for nobody. A kill, an OOM, and an un-reaped task stop all
