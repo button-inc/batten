@@ -33,6 +33,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use ra_ap_syntax::ast::HasArgList as _;
 use ra_ap_syntax::ast::HasModuleItem as _;
 use ra_ap_syntax::syntax_editor::{SyntaxEdit, SyntaxEditor};
 use ra_ap_syntax::{AstNode as _, ast};
@@ -569,6 +570,146 @@ pub fn rewrite_paths(
     let mut edited = source.to_owned();
     for range in ranges {
         edited.replace_range(range, to);
+    }
+    Ok(edited)
+}
+
+/// Rewrite each spawn of `program` built as `…Command::new("<program>").<method>(X)`
+/// into `to(X)`: the head of the chain is replaced and every call after it is
+/// kept, so `to` returns a value answering the chain's remaining calls. A
+/// `Command::new` of any other program, a `program` in a string elsewhere,
+/// and a chain whose first call is not `method` are left alone.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn redirect_spawns(
+    source: &str,
+    edition: Edition,
+    (program, method): (&str, &str),
+    to: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let literal = format!("\"{program}\"");
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter(|call| call.name_ref().is_some_and(|name| name.text() == method))
+        .filter_map(|call| {
+            let ast::Expr::CallExpr(new) = call.receiver()? else {
+                return None;
+            };
+            let callee: String = new
+                .expr()?
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect();
+            if !(callee == "Command::new" || callee.ends_with("::Command::new")) {
+                return None;
+            }
+            let mut args = new.arg_list()?.args();
+            let only = args.next()?;
+            if args.next().is_some() || only.syntax().text() != literal.as_str() {
+                return None;
+            }
+            let arg_list = call.arg_list()?;
+            let range = call.syntax().text_range();
+            Some((
+                usize::from(range.start())..usize::from(range.end()),
+                format!("{to}{}", arg_list.syntax().text()),
+            ))
+        })
+        .collect();
+    if edits.is_empty() {
+        return Ok(source.to_owned());
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in edits {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
+/// Remove each `#[expect(<lint>, …)]` (and `#[cfg_attr(…, expect(<lint>, …))]`)
+/// whose item, statement or expression no longer spells `needle`: the waiver
+/// outlived the site it waived, and the compiler would refuse it as
+/// unfulfilled. An attribute whose owner still spells `needle` is kept.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn drop_expects_without(
+    source: &str,
+    edition: Edition,
+    lint: &str,
+    needle: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut ranges: Vec<std::ops::Range<usize>> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::Attr::cast)
+        .filter(|attr| {
+            let text: String = attr
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect();
+            text.contains(&format!("expect({lint},")) || text.contains(&format!("expect({lint})"))
+        })
+        .filter(|attr| {
+            let Some(owner) = attr.syntax().parent() else {
+                return false;
+            };
+            // The owner's text without its own attributes: a waiver's reason
+            // naming the type must not keep it alive.
+            let mut text = owner.text().to_string();
+            for other in owner.children().filter_map(ast::Attr::cast) {
+                text = text.replacen(&other.syntax().text().to_string(), "", 1);
+            }
+            !text.contains(needle)
+        })
+        .map(|attr| {
+            let range = attr.syntax().text_range();
+            let (start, mut end) = (usize::from(range.start()), usize::from(range.end()));
+            // The attribute's own line ending and the indentation after it go
+            // with it, so no blank line is left behind.
+            let rest = &source[end..];
+            let trailing = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+            if rest[trailing..].starts_with('\n') {
+                end += trailing + 1;
+                let after = &source[end..];
+                end += after.len() - after.trim_start_matches([' ', '\t']).len();
+            }
+            start..end
+        })
+        .collect();
+    if ranges.is_empty() {
+        return Ok(source.to_owned());
+    }
+    ranges.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for range in ranges {
+        edited.replace_range(range, "");
     }
     Ok(edited)
 }

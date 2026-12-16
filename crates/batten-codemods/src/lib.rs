@@ -47,6 +47,13 @@ pub const RECIPES: &[Recipe] = &[
         apply: rand_random,
     },
     Recipe {
+        name: "kill-in-process",
+        summary: "`Command::new(\"kill\").args(..)` becomes `common::kill(..)`, a syscall; its waiver goes (CLOUD-3135)",
+        edition: Edition::E2024,
+        skip: &["mutation_markers.rs", "tests/it/common/mod.rs"],
+        apply: kill_in_process,
+    },
+    Recipe {
         name: "host-owner",
         summary: "host reads move below `batten-base`: `batten_facts::host` (CLOUD-3135, modules-ratchet)",
         edition: Edition::E2024,
@@ -283,6 +290,21 @@ fn host_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
         "batten_facts::host",
     )?;
     codemod::rewrite_paths(&text, Edition::E2024, "crate::host", "batten_facts::host")
+}
+
+/// A `kill(1)` child becomes the in-process signal, then any spawn waiver
+/// whose owner now spawns nothing goes with it.
+fn kill_in_process(source: &str, _base: &str) -> Result<String, CouldNotLook> {
+    let text = codemod::redirect_spawns(
+        source,
+        Edition::E2024,
+        ("kill", "args"),
+        "crate::common::kill",
+    )?;
+    if text == source {
+        return Ok(text);
+    }
+    codemod::drop_expects_without(&text, Edition::E2024, "clippy::disallowed_types", "Command")
 }
 
 fn fsio_reads(source: &str, base: &str) -> Result<String, CouldNotLook> {

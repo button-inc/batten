@@ -6551,3 +6551,65 @@ pub(crate) fn kill_tree(pid: i32) -> Vec<i32> {
     }
     stopped.into_iter().collect()
 }
+
+/// `kill -<SIG> <pid>`, IN PROCESS (CLOUD-3135): a signal is a syscall, so no
+/// `kill(1)` child. `.status()` answers as the program's would: success iff
+/// the signal was sent (`-0` asks only whether the process exists).
+#[cfg(unix)]
+pub(crate) fn kill<S: AsRef<str>>(argv: impl IntoIterator<Item = S>) -> Kill {
+    let argv: Vec<String> = argv
+        .into_iter()
+        .map(|arg| arg.as_ref().to_owned())
+        .collect();
+    Kill(argv)
+}
+
+/// The pending `kill`, answered by [`Kill::status`].
+#[cfg(unix)]
+pub(crate) struct Kill(Vec<String>);
+
+/// Whether the signal was sent, as `ExitStatus::success` reads.
+#[cfg(unix)]
+pub(crate) struct Sent(bool);
+
+#[cfg(unix)]
+impl Sent {
+    pub(crate) fn success(&self) -> bool {
+        self.0
+    }
+}
+
+#[cfg(unix)]
+impl Kill {
+    pub(crate) fn status(&self) -> std::io::Result<Sent> {
+        use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+        let [signal, pid] = self.0.as_slice() else {
+            return Err(std::io::Error::other("kill takes -<SIG> and one pid"));
+        };
+        let pid = pid
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| std::io::Error::other("not a pid"))?;
+        let name = signal.trim_start_matches('-');
+        if name == "0" {
+            return Ok(Sent(test_kill_process(pid).is_ok()));
+        }
+        // Numbers only where POSIX fixes them (1, 2, 3, 9, 15); the rest vary
+        // by platform, so they are named.
+        let signal = match name.trim_start_matches("SIG") {
+            "9" | "KILL" => Signal::KILL,
+            "15" | "TERM" => Signal::TERM,
+            "2" | "INT" => Signal::INT,
+            "1" | "HUP" => Signal::HUP,
+            "3" | "QUIT" => Signal::QUIT,
+            "USR1" => Signal::USR1,
+            "USR2" => Signal::USR2,
+            "STOP" => Signal::STOP,
+            "CONT" => Signal::CONT,
+            other => return Err(std::io::Error::other(format!("no signal {other}"))),
+        };
+        Ok(Sent(kill_process(pid, signal).is_ok()))
+    }
+}

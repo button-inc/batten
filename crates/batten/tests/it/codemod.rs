@@ -567,3 +567,57 @@ fn an_identifier_token_is_respelled_in_macro_arguments_and_nowhere_else() {
         "{out}"
     );
 }
+
+/// A `kill` spawn's head is redirected and its chain kept; another program's
+/// spawn, a `kill` in a string and a chain opening with `.arg` are left.
+/// Fails by: a text replace (the string changes), or matching on the method
+/// alone (the `sleep` spawn changes).
+#[test]
+fn a_programs_spawn_head_is_redirected_and_its_chain_kept() {
+    let source = concat!(
+        "fn f(pid: u32) {\n",
+        "    let _ = std::process::Command::new(\"kill\").args([\"-9\", &pid.to_string()]).status();\n",
+        "    let _ = std::process::Command::new(\"sleep\").args([\"1\"]).status();\n",
+        "    let _ = std::process::Command::new(\"kill\").arg(\"-9\").status();\n",
+        "    let s = \"Command::new(\\\"kill\\\").args\";\n",
+        "}\n",
+    );
+    let out = batten::codemod::redirect_spawns(
+        source,
+        batten::codemod::Edition::E2024,
+        ("kill", "args"),
+        "crate::common::kill",
+    )
+    .expect("parses");
+    assert!(
+        out.contains("crate::common::kill([\"-9\", &pid.to_string()]).status()"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Command::new(\"sleep\").args([\"1\"])"),
+        "{out}"
+    );
+    assert!(out.contains("Command::new(\"kill\").arg(\"-9\")"), "{out}");
+    assert!(out.contains("\"Command::new(\\\"kill\\\").args\""), "{out}");
+}
+
+/// A waiver whose owner no longer spells the type goes; one whose owner still
+/// does stays, and a reason naming the type does not keep a waiver alive.
+#[test]
+fn a_waiver_outliving_its_site_is_dropped_and_a_live_one_kept() {
+    let source = concat!(
+        "#[expect(clippy::disallowed_types, reason = \"spawns a Command\")]\n",
+        "fn gone() { let _ = 1; }\n",
+        "#[expect(clippy::disallowed_types, reason = \"spawns\")]\n",
+        "fn kept() { let _ = std::process::Command::new(\"x\"); }\n",
+    );
+    let out = batten::codemod::drop_expects_without(
+        source,
+        batten::codemod::Edition::E2024,
+        "clippy::disallowed_types",
+        "Command",
+    )
+    .expect("parses");
+    assert!(out.starts_with("fn gone()"), "{out}");
+    assert!(out.contains("reason = \"spawns\")]\nfn kept()"), "{out}");
+}
