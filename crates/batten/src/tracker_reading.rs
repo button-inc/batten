@@ -886,12 +886,15 @@ mod tests {
                 &batten_facts::json::json!({"relations": {"duplicateOf": relation}}),
             )
         };
-        assert_eq!(of(serde_json::json!("A-777")), Some("A-777".to_owned()));
         assert_eq!(
-            of(serde_json::json!({"id": "A-777"})),
+            of(batten_facts::json::json!("A-777")),
             Some("A-777".to_owned())
         );
-        assert_eq!(of(serde_json::json!("null")), None);
-        assert_eq!(of(serde_json::json!("")), None);
+        assert_eq!(
+            of(batten_facts::json::json!({"id": "A-777"})),
+            Some("A-777".to_owned())
+        );
+        assert_eq!(of(batten_facts::json::json!("null")), None);
+        assert_eq!(of(batten_facts::json::json!("")), None);
     }
 }

@@ -4119,7 +4119,7 @@ fn shape_census_group(slot: usize) {
             CensusCall::Call { tool, input } => batten_facts::json::json!({
                 "hook_event_name": "PreToolUse",
                 "tool_name": tool,
-                "tool_input": serde_json::from_str::<serde_json::Value>(input)
+                "tool_input": batten_facts::json::from_str::<batten_facts::json::Value>(input)
                     .expect("a census input is JSON"),
             })
             .to_string(),
@@ -4660,7 +4660,7 @@ fn census_payload(call: &CensusCall) -> String {
         CensusCall::Call { tool, input } => batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": tool,
-            "tool_input": serde_json::from_str::<serde_json::Value>(input)
+            "tool_input": batten_facts::json::from_str::<batten_facts::json::Value>(input)
                 .expect("a census input is JSON"),
         })
         .to_string(),
@@ -5612,13 +5612,17 @@ fn the_ladder_is_emitted_in_the_spec_as_taking_no_value() {
             .iter()
             .find(|flag| flag["name"] == id)
             .unwrap_or_else(|| panic!("{id} is in the spec"));
-        assert_eq!(flag["takes_value"], serde_json::json!(false), "{id}");
+        assert_eq!(
+            flag["takes_value"],
+            batten_facts::json::json!(false),
+            "{id}"
+        );
     }
     let named = flags
         .iter()
         .find(|flag| flag["name"] == "log_level")
         .expect("log_level is in the spec");
-    assert_eq!(named["takes_value"], serde_json::json!(true));
+    assert_eq!(named["takes_value"], batten_facts::json::json!(true));
 }
 
 // --- the data channel reaches three more verbs (CLOUD-42) --------------------
@@ -5643,7 +5647,7 @@ fn config_epoch_emits_the_digest_and_the_surface_it_covers() {
     assert_eq!(output.status.code(), Some(0));
     let document: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("epoch -J is JSON");
-    assert_eq!(document["epoch"], serde_json::json!(value));
+    assert_eq!(document["epoch"], batten_facts::json::json!(value));
     let tracked = document["tracked"].as_array().expect("tracked is a list");
     assert!(
         tracked.iter().any(|path| path == "batten.toml"),
@@ -5661,7 +5665,7 @@ fn config_lint_emits_its_document_even_when_clean() {
     let output = batten_with(&dir, &["config", "lint", "-J"], &[]);
     let document: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("lint -J is JSON");
-    assert_eq!(document["smells"], serde_json::json!([]));
+    assert_eq!(document["smells"], batten_facts::json::json!([]));
     assert_eq!(output.status.code(), Some(0));
 }
 
@@ -6126,10 +6130,10 @@ fn a_trailing_arg_takes_values_in_the_emitted_spec() {
         .iter()
         .find(|flag| flag["name"] == "command")
         .expect("exec declares its trailing argument");
-    assert_eq!(command["takes_value"], serde_json::json!(true));
+    assert_eq!(command["takes_value"], batten_facts::json::json!(true));
     // A positional: no long, no short.
-    assert_eq!(command["long"], serde_json::json!(null));
-    assert_eq!(command["short"], serde_json::json!(null));
+    assert_eq!(command["long"], batten_facts::json::json!(null));
+    assert_eq!(command["short"], batten_facts::json::json!(null));
 }
 
 // --- the capture primitive (CLOUD-162) ---------------------------------------
@@ -7169,8 +7173,8 @@ fn receipt_status_json_names_the_pointer_lines_tokens() {
     assert_eq!(output.status.code(), Some(2));
     let document: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("receipt status -J is JSON");
-    assert_eq!(document["check"], serde_json::json!("verify"));
-    assert_eq!(document["verdict"], serde_json::json!("missing"));
+    assert_eq!(document["check"], batten_facts::json::json!("verify"));
+    assert_eq!(document["verdict"], batten_facts::json::json!("missing"));
     let head = crate::common::head(&repo);
     // `subject` carries the git fact judged, and `key` names which fact that is
     // (CLOUD-741). It was `head`, which stopped being true the moment
@@ -7178,8 +7182,8 @@ fn receipt_status_json_names_the_pointer_lines_tokens() {
     // name. A field whose meaning changes with a flag is unparseable in exactly
     // the way this document exists to prevent, so the keying is named beside it
     // rather than left for a consumer to infer from the value's shape.
-    assert_eq!(document["key"], serde_json::json!("head"));
-    assert_eq!(document["subject"], serde_json::json!(head));
+    assert_eq!(document["key"], batten_facts::json::json!("head"));
+    assert_eq!(document["subject"], batten_facts::json::json!(head));
     assert!(
         document.get("head").is_none(),
         "the ambiguous field is gone, not merely joined by a clearer one: {document}"
@@ -7205,12 +7209,12 @@ fn receipt_status_json_names_the_branch_it_judged_under_branch_keying() {
     assert_eq!(output.status.code(), Some(2));
     let document: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("receipt status -J is JSON");
-    assert_eq!(document["key"], serde_json::json!("branch"));
-    assert_eq!(document["verdict"], serde_json::json!("missing"));
+    assert_eq!(document["key"], batten_facts::json::json!("branch"));
+    assert_eq!(document["verdict"], batten_facts::json::json!("missing"));
     let branch = git_in(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
     assert_eq!(
         document["subject"],
-        serde_json::json!(branch),
+        batten_facts::json::json!(branch),
         "the subject is the branch under branch keying, never a commit"
     );
 }
@@ -10268,7 +10272,7 @@ fn a_fork_resumes_at_its_parents_cursor_with_every_finding_intact() {
     assert!(
         session_record(&store_dir, "beta")["cursors"]
             .as_object()
-            .is_none_or(serde_json::Map::is_empty),
+            .is_none_or(batten_facts::json::Map::is_empty),
         "the position belongs to the lineage root, not to each descendant"
     );
     assert_eq!(
@@ -10558,7 +10562,7 @@ fn an_unconfigured_transcript_reports_nothing_at_all() {
     assert!(
         document
             .get("transcript")
-            .is_none_or(serde_json::Value::is_null),
+            .is_none_or(batten_facts::json::Value::is_null),
         "an unconfigured capability emits no key"
     );
 }
@@ -11962,7 +11966,7 @@ fn enforcement_is_identical_across_every_host() {
         batten_facts::json::from_slice(&unnamed.stdout).expect("-J is JSON");
     assert_eq!(
         baseline["findings"],
-        serde_json::json!([{
+        batten_facts::json::json!([{
             "label": "pending",
             "field": "body",
             "verdict": "commit state refused"
@@ -12080,7 +12084,7 @@ fn naming_no_host_declares_nothing_rather_than_borrowing_a_default() {
     assert_eq!(document["caller"]["session"], "unknown");
     assert_eq!(
         document["expects"],
-        serde_json::json!([]),
+        batten_facts::json::json!([]),
         "no host was named, so there are no declarations to report"
     );
 }

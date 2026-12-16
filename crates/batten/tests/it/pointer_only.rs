@@ -3472,7 +3472,7 @@ fn a_canary_is_searchable_as_written() {
              byte scan would miss the leak it is looking for"
         );
         assert_eq!(
-            serde_json::to_string(&token).unwrap(),
+            batten_facts::json::to_string(&token).unwrap(),
             format!("\"{token}\""),
             "a canary must round-trip through JSON unchanged"
         );

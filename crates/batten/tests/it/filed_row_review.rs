@@ -121,7 +121,7 @@ fn report(token: &str, rows: &[(&str, &str)]) -> String {
         "filed_row_review": token,
         "rows": rows
             .iter()
-            .map(|(key, label)| serde_json::json!({"key": key, "label": label}))
+            .map(|(key, label)| batten_facts::json::json!({"key": key, "label": label}))
             .collect::<Vec<_>>(),
     })
     .to_string()

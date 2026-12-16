@@ -689,7 +689,9 @@ fn the_data_channel_reports_the_contained_failure_as_a_class_token_alone() {
     assert_eq!(document["errored"][0]["rule"], "source carry unsafe");
     assert_eq!(document["errored"][0]["class"], "internal");
     assert_eq!(
-        document["errored"][0].as_object().map(serde_json::Map::len),
+        document["errored"][0]
+            .as_object()
+            .map(batten_facts::json::Map::len),
         Some(2),
         "the class token and the id, and no third key a reason could ride in on"
     );

@@ -740,7 +740,7 @@ run = ["batten", "check"]
         assert_eq!(bodies, Look::CouldNotLook);
         assert_eq!(
             crate::hook::task_programs("mise run lint", &bodies),
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
     }
 

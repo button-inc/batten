@@ -359,7 +359,7 @@ fn an_ended_child_dispatches_its_state_as_a_child_session_event() {
     assert_eq!(event.raw_tool, "session.done");
     assert_eq!(
         event.input,
-        serde_json::json!({"session": "session_done", "state": "done", "open": []})
+        batten_facts::json::json!({"session": "session_done", "state": "done", "open": []})
     );
     assert!(
         !event.input.to_string().contains("Run shard"),
@@ -425,13 +425,13 @@ fn a_recorded_answer_decodes_to_its_page_and_a_failed_one_to_could_not_look() {
     // a session with none: `{"ccr":{"first_id":…,"last_id":…}}`). Only a `data`
     // that is not a list stays could-not-look.
     assert!(
-        page_of_result(&serde_json::json!({"ccr": {"note": "no data"}}))
+        page_of_result(&batten_facts::json::json!({"ccr": {"note": "no data"}}))
             .expect("an answered page with no rows")
             .items
             .is_empty()
     );
     assert_eq!(
-        page_of_result(&serde_json::json!({"ccr": {"data": "x"}})),
+        page_of_result(&batten_facts::json::json!({"ccr": {"data": "x"}})),
         None
     );
 }
@@ -444,19 +444,19 @@ fn the_toolbox_is_asked_for_children_and_pages_by_cursor() {
 
     assert_eq!(
         sessions_arguments(None),
-        serde_json::json!({"children": true, "limit": PAGE})
+        batten_facts::json::json!({"children": true, "limit": PAGE})
     );
     assert_eq!(
         sessions_arguments(Some("s9")),
-        serde_json::json!({"children": true, "limit": PAGE, "after_id": "s9"})
+        batten_facts::json::json!({"children": true, "limit": PAGE, "after_id": "s9"})
     );
     assert_eq!(
         events_arguments("s1", Some("e4"), None),
-        serde_json::json!({"session_id": "s1", "limit": PAGE, "before_id": "e4"})
+        batten_facts::json::json!({"session_id": "s1", "limit": PAGE, "before_id": "e4"})
     );
     assert_eq!(
         events_arguments("s1", None, Some("e7")),
-        serde_json::json!({"session_id": "s1", "limit": PAGE, "after_id": "e7"})
+        batten_facts::json::json!({"session_id": "s1", "limit": PAGE, "after_id": "e7"})
     );
 }
 
@@ -545,7 +545,10 @@ fn the_inventory_capture_names_each_childs_state_and_tasks() {
     let document = inventory_document(&reports);
     assert_eq!(document[0]["session"], "session_waiting");
     assert_eq!(document[0]["state"], "waiting");
-    assert_eq!(document[0]["open"], serde_json::json!(["bgwg3bqcd"]));
+    assert_eq!(
+        document[0]["open"],
+        batten_facts::json::json!(["bgwg3bqcd"])
+    );
     assert_eq!(document[0]["exited"]["bt0h7b90r"]["code"], 0);
 
     let dir = state_dir(&common::at_root(".")).expect("the state directory resolves");

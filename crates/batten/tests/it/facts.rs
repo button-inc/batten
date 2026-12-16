@@ -29,7 +29,7 @@ fn a_content_block_envelope_unwraps_to_the_payload_a_bare_one_carries() {
     // And a buffer that says nothing stays nothing, rather than becoming an
     // empty object a caller could read fields off.
     assert_eq!(
-        batten::facts::payload_in(&serde_json::Value::Null),
+        batten::facts::payload_in(&batten_facts::json::Value::Null),
         None,
         "an absent buffer is not a payload"
     );

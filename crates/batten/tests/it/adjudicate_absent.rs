@@ -119,7 +119,7 @@ fn write_envelope(path: &Path) -> String {
         "Write",
         &format!(
             "{{\"file_path\":{}}}",
-            serde_json::to_string(&path.to_string_lossy()).expect("a path serializes")
+            batten_facts::json::to_string(&path.to_string_lossy()).expect("a path serializes")
         ),
     )
 }
@@ -435,7 +435,7 @@ fn command_envelope(command: &str) -> String {
         "Bash",
         &format!(
             "{{\"command\":{}}}",
-            serde_json::to_string(command).expect("a command serializes")
+            batten_facts::json::to_string(command).expect("a command serializes")
         ),
     )
 }

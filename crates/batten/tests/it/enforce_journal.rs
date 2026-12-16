@@ -163,7 +163,7 @@ impl Env {
                 .iter()
                 .find(|found| found["identity"]["fingerprint"] == fingerprint)
                 .map(|found| found["disposition"].clone()),
-            Some(serde_json::Value::String(disposition.to_owned())),
+            Some(batten_facts::json::Value::String(disposition.to_owned())),
             "the fixture's premise: the store really does read this record back settled"
         );
     }
@@ -649,7 +649,7 @@ fn a_policy_module_finding_reaches_the_store_carrying_its_classs_remedy() {
         .expect("the policy module's finding reached the store");
     assert_eq!(
         found["remediation"]["fix"],
-        serde_json::json!(["mise", "run", "probe-fix"]),
+        batten_facts::json::json!(["mise", "run", "probe-fix"]),
         "a `command` route becomes the runnable fix, taken from the class rather \
          than from the row: {found}"
     );

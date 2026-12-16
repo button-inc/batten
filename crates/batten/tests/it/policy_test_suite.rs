@@ -670,7 +670,10 @@ fn every_key_is_present_even_when_the_suite_did_not_run() {
     ] {
         assert!(report.get(key).is_some(), "missing key {key}");
     }
-    assert_eq!(report.get("looked"), Some(&serde_json::Value::Bool(false)));
+    assert_eq!(
+        report.get("looked"),
+        Some(&batten_facts::json::Value::Bool(false))
+    );
 }
 
 // ─── the loader still sees these rows the way it always did ──────────────────

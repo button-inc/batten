@@ -30,7 +30,7 @@ fn scheme(n: u32) -> String {
 fn asked(question: &str, answer: &str) -> String {
     format!(
         "{}\n",
-        serde_json::json!({
+        batten_facts::json::json!({
             "question": question,
             "options": [{"label": "Admit"}, {"label": "Do not admit"}],
             "answer": answer,

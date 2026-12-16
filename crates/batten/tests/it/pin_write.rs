@@ -100,7 +100,7 @@ fn refused_calls(dir: &Path) -> Vec<(&'static str, String)> {
             tool_call(
                 dir,
                 "Edit",
-                &serde_json::json!({
+                &batten_facts::json::json!({
                     "file_path": path,
                     "old_string": "engine = { release = \"v0.0.1\" }",
                     "new_string": "engine = { release = \"v0.0.2\" }",
@@ -114,7 +114,7 @@ fn refused_calls(dir: &Path) -> Vec<(&'static str, String)> {
                 "Write",
                 // The config as it stands: no row changes, so no other rule
                 // has a reason to refuse the write.
-                &serde_json::json!({
+                &batten_facts::json::json!({
                     "file_path": path,
                     "content": std::fs::read_to_string(dir.join("batten.toml"))
                         .expect("the bench config"),

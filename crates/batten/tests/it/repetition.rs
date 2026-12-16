@@ -266,7 +266,7 @@ fn a_host_that_records_no_turns_answers_could_not_look() {
     // one as a turn, so a transcript built from those records turns after all and
     // the answer is a real zero. This host records hook decisions and no turn
     // boundaries at all, which is the shape the claim is actually about.
-    let records = vec![serde_json::json!({
+    let records = vec![batten_facts::json::json!({
         "type": "attachment",
         "sessionId": "s-1",
         "attachment": {

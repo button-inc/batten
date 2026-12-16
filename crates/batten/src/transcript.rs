@@ -2951,7 +2951,9 @@ mod tests {
         );
         assert_eq!(blocks, digest(r#""a\n{\"type\":\"image\"}""#));
         assert_eq!(
-            result_text(&serde_json::json!([{"type": "text", "text": "a"}, {"type": "image"}])),
+            result_text(
+                &batten_facts::json::json!([{"type": "text", "text": "a"}, {"type": "image"}])
+            ),
             "a\n{\"type\":\"image\"}"
         );
     }
@@ -3288,8 +3290,8 @@ mod tests {
     fn counting_is_byte_stable_across_two_parses() {
         assert_eq!(sample().counts(), sample().counts());
         assert_eq!(
-            serde_json::to_string(&sample().counts()).unwrap(),
-            serde_json::to_string(&sample().counts()).unwrap()
+            batten_facts::json::to_string(&sample().counts()).unwrap(),
+            batten_facts::json::to_string(&sample().counts()).unwrap()
         );
     }
 

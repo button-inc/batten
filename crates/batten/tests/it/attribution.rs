@@ -451,10 +451,10 @@ fn json_is_emitted_for_a_clean_run_too() {
     assert_eq!(out.status.code(), Some(0));
     let document: batten_facts::json::Value =
         batten_facts::json::from_str(&stdout(&out)).expect("--json is one JSON document");
-    assert_eq!(document["findings"], serde_json::json!([]));
+    assert_eq!(document["findings"], batten_facts::json::json!([]));
     // Named no host, so it declares nothing and captures nothing — which is a
     // different answer from any host's row, not a stand-in for one.
-    assert_eq!(document["expects"], serde_json::json!([]));
+    assert_eq!(document["expects"], batten_facts::json::json!([]));
     assert_eq!(document["caller"]["harness"], "unknown");
 }
 

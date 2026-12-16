@@ -2161,7 +2161,7 @@ pub fn run_status(
             subject: &subject,
             verdict: verdict.as_str(),
         };
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         writeln!(out, "{check} {subject} {}", verdict.as_str())?;
     }

@@ -947,8 +947,8 @@ mod tests {
         let second = audit(&claims, DEFAULT_MAX_CAPTURE_BYTES);
         assert_eq!(first, second);
         assert_eq!(
-            serde_json::to_string(&Report::new(&first)).unwrap(),
-            serde_json::to_string(&Report::new(&second)).unwrap()
+            batten_facts::json::to_string(&Report::new(&first)).unwrap(),
+            batten_facts::json::to_string(&Report::new(&second)).unwrap()
         );
     }
 

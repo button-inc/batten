@@ -1259,7 +1259,7 @@ mod tests {
         assert_eq!(line.path(), Some("src/a.rs"));
         assert_eq!(Subject::Count { count: 2 }.path(), None);
         assert_eq!(
-            Subject::from_json(&serde_json::json!({"path": "src/a.rs"})),
+            Subject::from_json(&batten_facts::json::json!({"path": "src/a.rs"})),
             Some(Subject::Path {
                 path: "src/a.rs".to_owned()
             })

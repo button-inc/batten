@@ -1167,7 +1167,7 @@ pub fn run(
                     writeln!(
                         out,
                         "{}",
-                        serde_json::json!({ "filter": selection.filter() })
+                        batten_facts::json::json!({ "filter": selection.filter() })
                     )?;
                 } else {
                     writeln!(out, "{}", selection.filter())?;
@@ -3924,7 +3924,7 @@ fn run_design_audit(
         writeln!(
             out,
             "{}",
-            serde_json::to_string_pretty(&design::Report::new(&problems))?
+            batten_facts::json::to_string_pretty(&design::Report::new(&problems))?
         )?;
     } else {
         output::lines(out, &problems)?;
@@ -4085,7 +4085,7 @@ fn run_startup(
     let failed = outcomes.iter().filter(|outcome| !outcome.ok).count();
 
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&outcomes)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&outcomes)?)?;
     } else {
         // EVERY ROW, not only the failing ones, and deliberately unlike
         // `provision status`. A reader running this is asking whether the
@@ -4119,7 +4119,7 @@ fn run_provision_status(
     let report = provision::status_on(&site.config.provisions, &site.cache, site.judge_host())?;
 
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         // Only the stale entries: a fresh one is not news, and an all-fresh run
         // prints nothing at all.
@@ -4351,7 +4351,7 @@ fn run_hk_plan(
         )?;
         return Ok(ExitCode::Internal);
     };
-    writeln!(out, "{}", serde_json::to_string_pretty(&value)?)?;
+    writeln!(out, "{}", batten_facts::json::to_string_pretty(&value)?)?;
     Ok(ExitCode::Success)
 }
 
@@ -4669,7 +4669,7 @@ fn run_worktree_status(json: bool, overrides: &Overrides, out: &mut dyn Write) -
     if json {
         // Unconditional, including the clean run: JSON that is sometimes absent
         // is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&at_risk)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&at_risk)?)?;
     } else {
         // Clean prints nothing — `lines()` is empty exactly then, so silence is
         // structural here rather than a branch that could disagree with `any()`.
@@ -4743,7 +4743,7 @@ fn run_defects_query(
             .filter(|record| filter.admits(record))
             .collect();
         matched.sort_by(|a, b| a.id.cmp(&b.id));
-        writeln!(out, "{}", serde_json::to_string_pretty(&matched)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&matched)?)?;
     } else {
         // Pointers, then the count the DoD asks for on its own trailing line.
         // Unconditional, including `0`: the count is the answer to "how many",
@@ -6583,7 +6583,7 @@ fn run_capture_show(
     };
     let answer = capture::select(&parsed, &bytes, &selection);
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&answer)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&answer)?)?;
     } else if matches!(selection, capture::Selection::Summary) {
         // The pointer, in the `<pointer> <fact>` shape every other verb here
         // emits, so a caller needs no second parser.
@@ -6692,7 +6692,7 @@ fn run_capture_raw(
         writeln!(
             out,
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            batten_facts::json::to_string_pretty(&batten_facts::json::json!({
                 "handle": answer.handle,
                 "bytes": answer.bytes,
                 "from": answer.from,
@@ -6811,7 +6811,7 @@ fn run_capture_find(
         writeln!(
             out,
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            batten_facts::json::to_string_pretty(&batten_facts::json::json!({
                 "handle": found.capture.handle(),
                 "bytes": found.capture.bytes,
                 "tool": found.tool,
@@ -8794,7 +8794,7 @@ fn run_pr_derive(number: &str, overrides: &Overrides, out: &mut dyn Write) -> Re
     });
     // One encoding, unconditionally: the surface row above declares no `-J` for
     // this verb, so there is no second form for a rung to select.
-    writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
+    writeln!(out, "{}", batten_facts::json::to_string_pretty(&payload)?)?;
     Ok(ExitCode::Success)
 }
 
@@ -10137,13 +10137,13 @@ fn run_ready_lint(
         writeln!(
             out,
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            batten_facts::json::to_string_pretty(&batten_facts::json::json!({
                 "id": payload.id,
                 "emissions": report.emissions,
                 "findings": report
                     .findings
                     .iter()
-                    .map(|finding| serde_json::json!({
+                    .map(|finding| batten_facts::json::json!({
                         "line": finding.line,
                         "rule": finding.rule,
                     }))
@@ -10651,12 +10651,12 @@ fn claim_check_judged(
         writeln!(
             out,
             "{}",
-            serde_json::to_string_pretty(&serde_json::json!({
+            batten_facts::json::to_string_pretty(&batten_facts::json::json!({
                 "pullable": verdict.pullable(request),
                 "refusals": verdict
                     .refusals
                     .iter()
-                    .map(|refusal| serde_json::json!({
+                    .map(|refusal| batten_facts::json::json!({
                         "id": refusal.id,
                         "rule": refusal.rule,
                         "kind": refusal.kind.token(),
@@ -10990,7 +10990,7 @@ fn run_capture_list(
     if calls {
         let recorded = capture::calls(repo)?;
         if json {
-            writeln!(out, "{}", serde_json::to_string_pretty(&recorded)?)?;
+            writeln!(out, "{}", batten_facts::json::to_string_pretty(&recorded)?)?;
         } else {
             for row in &recorded {
                 // Pointer-only: a handle or a reason id, the host, the event and
@@ -11020,7 +11020,7 @@ fn run_capture_list(
         .filter(|record| stream.is_none_or(|want| record.stream == want))
         .collect();
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&held)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&held)?)?;
     } else {
         for record in &held {
             writeln!(out, "{} {} bytes", record.handle(), record.bytes)?;
@@ -11425,7 +11425,7 @@ pub fn wiring_reclaim_on(
                 &format!(
                     "wiring reclaim: {} {}",
                     row.basename,
-                    serde_json::to_string(&row.state)?.trim_matches('"')
+                    batten_facts::json::to_string(&row.state)?.trim_matches('"')
                 ),
             )?;
         }
@@ -11580,14 +11580,18 @@ fn run_state_list(
             "no store is bound to this repository yet",
         )?;
         if json {
-            writeln!(out, "{}", serde_json::to_string_pretty(&Vec::<u8>::new())?)?;
+            writeln!(
+                out,
+                "{}",
+                batten_facts::json::to_string_pretty(&Vec::<u8>::new())?
+            )?;
         }
         return Ok(ExitCode::Success);
     };
     let mut records = findings::load_all(&dir)?;
     records.retain(|record| only.keeps(record));
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&records)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&records)?)?;
     } else {
         for line in findings::pointer_lines(&records) {
             writeln!(out, "{line}")?;
@@ -11623,7 +11627,7 @@ fn run_budget(json: bool, overrides: &Overrides, out: &mut dyn Write) -> Result<
         // is sometimes absent is unparseable. An array because there are N sets;
         // one set is an array of one, not a bare object, so the shape does not
         // change under the consumer as they add a second budget.
-        writeln!(out, "{}", serde_json::to_string_pretty(&reports)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&reports)?)?;
     } else {
         // Silence is the success signal on the human channel (§6), so a set's
         // per-file breakdown is written only when it explains a verdict.
@@ -11737,7 +11741,7 @@ fn run_policy_tools(json: bool, overrides: &Overrides, out: &mut dyn Write) -> R
         .collect();
     if json {
         let document = batten_facts::json::json!({ "tools": names.iter().collect::<Vec<_>>() });
-        writeln!(out, "{}", serde_json::to_string_pretty(&document)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&document)?)?;
     } else {
         for name in &names {
             writeln!(out, "{name}")?;
@@ -11836,7 +11840,7 @@ fn run_policy_explain(
         }
     }
     if json {
-        writeln!(out, "{}", serde_json::to_string(&documents)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string(&documents)?)?;
     }
     if misses.is_empty() {
         return Ok(ExitCode::Success);
@@ -11890,7 +11894,7 @@ fn run_policy_history(names: &[String], json: bool, out: &mut dyn Write) -> Resu
         }
     }
     if json {
-        writeln!(out, "{}", serde_json::to_string(&documents)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string(&documents)?)?;
     }
     if misses.is_empty() {
         return Ok(ExitCode::Success);
@@ -12020,8 +12024,8 @@ fn explain_redirects(
     let json = batten_facts::json::json!({
         "name": name,
         "rule": hook::PROTECTED_MUTATION,
-        "redirects": serde_json::to_value(redirects)?,
-        "verbs": serde_json::to_value(verbs)?,
+        "redirects": batten_facts::json::to_value(redirects)?,
+        "verbs": batten_facts::json::to_value(verbs)?,
     });
     let mut text = format!("{} protected\n\n", hook::PROTECTED_MUTATION);
     for row in redirects {
@@ -12231,7 +12235,7 @@ fn run_policy_hooks(json: bool, overrides: &Overrides, out: &mut dyn Write) -> R
     if json {
         // Emitted unconditionally, including for a session within budget: JSON
         // that is sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&reading)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&reading)?)?;
     } else {
         // ONE LINE, always — the self-applying property, and the reason this
         // verb does not print a per-producer breakdown the way `budget` prints
@@ -13202,7 +13206,7 @@ fn run_policy_test(
     if json {
         // Emitted unconditionally, including for a clean run: JSON that is
         // sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&reports)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&reports)?)?;
     } else {
         for report in &reports {
             for path in &report.missing {
@@ -20358,7 +20362,7 @@ fn lease_report(
         writeln!(
             out,
             "{}",
-            serde_json::to_string(&serde_json::Value::Object(document))?
+            batten_facts::json::to_string(&batten_facts::json::Value::Object(document))?
         )?;
     } else {
         use std::fmt::Write as _;
@@ -23392,7 +23396,7 @@ fn run_commit_check(
     if json {
         // Emitted unconditionally, including for a clean run: JSON that is
         // sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&findings)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&findings)?)?;
     } else {
         // Silence is the success signal on the human channel (§6).
         write!(out, "{}", commit::report(&findings))?;
@@ -23476,7 +23480,7 @@ fn run_attribution_tagger(
     let tagger = git::tagger_of(Path::new("."), tag)?;
     let findings = policy.judge_tagger(tag, &tagger)?;
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&findings)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&findings)?)?;
     } else {
         // Silence is the success signal on the human channel (§6).
         write!(out, "{}", attribution::report(&findings))?;
@@ -23580,7 +23584,7 @@ fn run_attribution_check(
             }),
             findings: &findings,
         };
-        writeln!(out, "{}", serde_json::to_string_pretty(&document)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&document)?)?;
     } else {
         // Silence is the success signal on the human channel (§6).
         write!(out, "{}", attribution::report(&findings))?;
@@ -24817,7 +24821,7 @@ fn subagent_report_boundary(
         writeln!(
             out,
             "{}",
-            serde_json::json!({"decision": "block", "reason": reason})
+            batten_facts::json::json!({"decision": "block", "reason": reason})
         )?;
     }
     writeln!(err, "{reason}")?;
@@ -27054,7 +27058,7 @@ fn protected_escape(
         writeln!(
             out,
             "{}",
-            serde_json::json!({"decision": "block", "reason": reason})
+            batten_facts::json::json!({"decision": "block", "reason": reason})
         )?;
     }
     writeln!(err, "{reason}")?;
@@ -37937,7 +37941,7 @@ fn run_rules(
                 })
                 .collect(),
         };
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         // The delta precedes the findings and is summarised by a line naming the
         // ref and the count, so a reader sees "judged against origin/main, 2
@@ -38263,7 +38267,7 @@ fn run_lint_brief(path: Option<&str>, json: bool, out: &mut dyn Write) -> Result
         // Emitted unconditionally, including the clean run: JSON that is
         // sometimes absent is unparseable, the same reasoning `config lint -J`
         // records. Ids and counts only — never a byte of the brief (rule 4).
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         // A complete brief is SILENT (CLOUD-84 §7(a)). This is the one verb where
         // the house habit of stating a count even at zero is overridden by the
@@ -38386,7 +38390,7 @@ fn run_config_epoch(
             epoch: &value,
             tracked: &tracked,
         };
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         writeln!(out, "{value}")?;
     }
@@ -38423,7 +38427,7 @@ fn run_config_deprecations(json: bool, against: &str, out: &mut dyn Write) -> Re
                 added_since: &[],
                 floor_owed: false,
             };
-            writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+            writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
         }
         anyhow::bail!("no published schema at {against}, so no removal could be judged");
     };
@@ -38457,7 +38461,7 @@ fn run_config_deprecations(json: bool, against: &str, out: &mut dyn Write) -> Re
             added_since: &added,
             floor_owed: owed,
         };
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         // Pointer-only: the key and the remedy, never the schema body.
         for key in &unannounced {
@@ -38663,7 +38667,7 @@ fn run_config(
             let document = config.attributed()?;
             if *json {
                 // stdout is the answer: one byte-stable document, keys sorted.
-                writeln!(out, "{}", serde_json::to_string_pretty(&document)?)?;
+                writeln!(out, "{}", batten_facts::json::to_string_pretty(&document)?)?;
             } else {
                 // The default channel stays pointer/count (non-negotiable rule
                 // 4): one `<key> <value> <source> <provenance>` line per key,
@@ -38758,7 +38762,7 @@ fn run_config(
                         })
                         .collect(),
                 };
-                writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+                writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
             } else {
                 output::lines(out, &smells)?;
                 // The count is stated even at zero: silence would be
@@ -38874,7 +38878,7 @@ fn run_doctor_toolchain(manifest: &str, json: bool, out: &mut dyn Write) -> Resu
     if json {
         // A data channel emits its document unconditionally, including on the
         // healthy path: JSON that is sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&verdict)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&verdict)?)?;
     } else {
         output::line(out, &verdict)?;
     }
@@ -39129,7 +39133,7 @@ fn run_doctor_commit_gate(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     if json {
         // A data channel emits its document unconditionally, including on the
         // healthy path: JSON that is sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&check)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&check)?)?;
     } else {
         output::line(out, &check)?;
     }
@@ -39151,7 +39155,7 @@ fn run_doctor_commit_gate(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
 fn run_doctor_config(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     let check = doctor::diagnose_config(&std::env::current_dir()?);
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&check)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&check)?)?;
     } else {
         output::line(out, &check)?;
     }
@@ -39192,7 +39196,7 @@ fn run_doctor_egress(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     if json {
         // A data channel emits its document unconditionally, including when the
         // container is unproxied: JSON that is sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         output::line(out, &report)?;
     }
@@ -39204,7 +39208,7 @@ fn run_doctor_mediator(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     if json {
         // A data channel emits its document unconditionally, including when the
         // mediator is current: JSON that is sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         output::line(out, &report)?;
     }
@@ -39216,7 +39220,7 @@ fn run_diagnose(json: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<
     if json {
         // A data channel emits its document unconditionally, including for a
         // healthy repository: JSON that is sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         output::lines(out, &report.checks)?;
         let failed = report.checks.iter().filter(|check| !check.ok).count();
@@ -39281,7 +39285,7 @@ pub fn doctor_hooks_on(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         for harness in &report.harnesses {
             if harness.findings.is_empty() {
@@ -39333,7 +39337,7 @@ pub fn doctor_hooks_on(
 fn run_doctor_session(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     let report = doctor::diagnose_session(Path::new("."));
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
         return Ok(session_code(&report));
     }
     // FIRST, AND ON ITS OWN LINE PER PAIR. A session-start fact nothing minted
@@ -39426,7 +39430,7 @@ fn run_show_agent(json: bool, overrides: &Overrides, out: &mut dyn Write) -> Res
     if json {
         // Unconditional, including when nothing is configured: JSON that is
         // sometimes absent is unparseable.
-        writeln!(out, "{}", serde_json::to_string_pretty(&reading)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&reading)?)?;
     } else {
         output::lines(out, &reading.read_only)?;
         output::lines(out, &reading.exit_codes)?;
@@ -40551,7 +40555,7 @@ mod tests {
         });
         assert_eq!(
             super::whole_stdout(cut),
-            serde_json::json!({"stdout": "Closes CLOUD-1\nCloses CLOUD-3056\n"})
+            batten_facts::json::json!({"stdout": "Closes CLOUD-1\nCloses CLOUD-3056\n"})
         );
         let plain = batten_facts::json::json!({"stdout": "x"});
         assert_eq!(super::whole_stdout(plain.clone()), plain);
@@ -41168,7 +41172,7 @@ mod tests {
         assert_eq!(
             held,
             Some(
-                serde_json::json!({"state": "unattached", "status": 404, "repository": "acme/state"})
+                batten_facts::json::json!({"state": "unattached", "status": 404, "repository": "acme/state"})
             )
         );
         assert_eq!(asked.get(), 1);
@@ -43266,7 +43270,7 @@ mod row_rulings_tests {
             batten_facts::json::json!({ "id": "CLOUD-1", "description": body(&[(3, "no")]) });
         assert_eq!(
             row_rulings(&held, &call),
-            Some(serde_json::json!({ "recorded": 2, "kept": 1, "patch": false }))
+            Some(batten_facts::json::json!({ "recorded": 2, "kept": 1, "patch": false }))
         );
     }
 
@@ -43279,7 +43283,7 @@ mod row_rulings_tests {
             let call = batten_facts::json::json!({ "id": "CLOUD-1", "description": changed });
             assert_eq!(
                 row_rulings(&held, &call),
-                Some(serde_json::json!({ "recorded": 1, "kept": 0, "patch": false }))
+                Some(batten_facts::json::json!({ "recorded": 1, "kept": 0, "patch": false }))
             );
         }
     }
@@ -43292,7 +43296,7 @@ mod row_rulings_tests {
         let call = batten_facts::json::json!({ "id": "CLOUD-1", "patch": [{ "new_string": "x" }] });
         assert_eq!(
             row_rulings(&held, &call),
-            Some(serde_json::json!({ "recorded": 1, "kept": 1, "patch": true }))
+            Some(batten_facts::json::json!({ "recorded": 1, "kept": 1, "patch": true }))
         );
     }
 

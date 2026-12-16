@@ -177,7 +177,7 @@ fn payload(description: &str, blocked_by: &[&str]) -> String {
     let relations = batten_facts::json::json!({
         "blockedBy": blocked_by
             .iter()
-            .map(|id| serde_json::json!({ "id": id }))
+            .map(|id| batten_facts::json::json!({ "id": id }))
             .collect::<Vec<_>>(),
     });
     batten_facts::json::json!({
@@ -2269,7 +2269,7 @@ fn pointer_row(body: &str, extra: &batten_facts::json::Value) -> String {
     payload(
         &format!(
             "{body}\n\n{}",
-            claims_block(&serde_json::to_string_pretty(&object).expect("encodable"))
+            claims_block(&batten_facts::json::to_string_pretty(&object).expect("encodable"))
         ),
         &[],
     )

@@ -202,7 +202,7 @@ pub fn data_document(patterns: &[NamedPattern]) -> batten_facts::json::Value {
             batten_facts::json::Value::from(pattern.regex.as_str()),
         );
     }
-    batten_facts::json::json!({ "batten": { "patterns": serde_json::Value::Object(map) } })
+    batten_facts::json::json!({ "batten": { "patterns": batten_facts::json::Value::Object(map) } })
 }
 
 #[cfg(test)]
@@ -350,7 +350,7 @@ mod tests {
     fn the_data_document_maps_each_id_to_its_expression() {
         assert_eq!(
             super::data_document(&[row("key", "[A-Z]+")]),
-            serde_json::json!({"batten": {"patterns": {"key": "[A-Z]+"}}})
+            batten_facts::json::json!({"batten": {"patterns": {"key": "[A-Z]+"}}})
         );
     }
 }

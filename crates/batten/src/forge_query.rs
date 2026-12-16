@@ -867,11 +867,14 @@ mod tests {
             unit: crate::rest::SpanUnit::Days,
         };
         let row = batten_facts::json::json!({"at": "2026-08-27T23:59:00Z"});
-        assert_eq!(measured(&row, &span, 1_788_000_000), serde_json::json!(2));
+        assert_eq!(
+            measured(&row, &span, 1_788_000_000),
+            batten_facts::json::json!(2)
+        );
         let undated = batten_facts::json::json!({"at": "yesterday"});
         assert_eq!(
             measured(&undated, &span, 1_788_000_000),
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
     }
 
@@ -888,7 +891,7 @@ mod tests {
                 "id"
             )
             .unwrap(),
-            vec![serde_json::json!(1), serde_json::json!(2)]
+            vec![batten_facts::json::json!(1), batten_facts::json::json!(2)]
         );
     }
 
@@ -1565,7 +1568,7 @@ mod tests {
         );
         assert_eq!(
             reduced,
-            serde_json::json!({"a.b.0.c": 7, "d": "x", "a.b.9.c": null, "d.e": null})
+            batten_facts::json::json!({"a.b.0.c": 7, "d": "x", "a.b.9.c": null, "d.e": null})
         );
     }
 }

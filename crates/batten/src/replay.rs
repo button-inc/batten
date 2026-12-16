@@ -510,7 +510,7 @@ fn write_rows(
         })
         .collect();
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&rows)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&rows)?)?;
         return Ok(());
     }
     for row in &rows {

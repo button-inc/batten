@@ -3608,7 +3608,7 @@ token_enum! {
 /// is what keeps the two from drifting.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend("allOf" = serde_json::json!([{
+#[schemars(extend("allOf" = batten_facts::json::json!([{
     "if": { "properties": { "kind": { "const": "judge" } }, "required": ["kind"] },
     "then": { "not": { "required": ["severity"] } },
     "else": { "required": ["severity"] }
@@ -6317,7 +6317,7 @@ pub enum Backend {
 /// it is what the error message comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend("oneOf" = serde_json::json!([
+#[schemars(extend("oneOf" = batten_facts::json::json!([
     { "required": ["url", "sha256"], "not": { "required": ["platforms"] } },
     { "required": ["platforms"], "not": { "anyOf": [
         { "required": ["url"] },
@@ -6456,7 +6456,7 @@ pub struct Provision {
 /// environment it finds.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend("oneOf" = serde_json::json!([
+#[schemars(extend("oneOf" = batten_facts::json::json!([
     { "required": ["prepend_list"], "not": { "required": ["from_first_set"] } },
     { "required": ["from_first_set"], "not": { "required": ["prepend_list"] } },
     { "required": ["unset"], "not": { "anyOf": [

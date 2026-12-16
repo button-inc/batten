@@ -648,7 +648,7 @@ mod tests {
         }];
         assert_eq!(
             restore(&value, &spilled),
-            serde_json::json!({"a": ["restored", "kept"]})
+            batten_facts::json::json!({"a": ["restored", "kept"]})
         );
     }
 
@@ -665,7 +665,7 @@ mod tests {
         assert_eq!(read.spilled[0].bytes, 40_000);
         assert_eq!(
             read.value["tool_response"],
-            serde_json::json!(["small", marker("/1")])
+            batten_facts::json::json!(["small", marker("/1")])
         );
         assert_eq!(marker("/1"), "\u{0}batten-spilled:/1\u{0}");
     }

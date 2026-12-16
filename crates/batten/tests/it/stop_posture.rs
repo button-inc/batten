@@ -1662,7 +1662,7 @@ fn a_stop_that_skipped_the_scan_holds_the_rule_finding_rather_than_resolving_it(
     // it, so that is what the assertion names.
     assert_ne!(
         occurrences,
-        serde_json::json!({ "Observed": 0 }),
+        batten_facts::json::json!({ "Observed": 0 }),
         "a surface that did not look must never resolve the finding, which is \
          the whole of CLOUD-81 on this path: {occurrences}"
     );

@@ -1663,7 +1663,7 @@ mod tests {
         // point of the test is the three fields schema 1 does NOT carry.
         let legacy = batten_facts::json::json!({
             "schema": FINDINGS_SCHEMA_MIN,
-            "identity": serde_json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
+            "identity": batten_facts::json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
             "rule": "r",
             "severity": "deny",
             "instances": [],
@@ -1960,7 +1960,7 @@ mod tests {
         // (CLOUD-79/82) refuses on this predicate rather than re-typing it.
         let legacy = batten_facts::json::json!({
             "schema": 2,
-            "identity": serde_json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
+            "identity": batten_facts::json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
             "rule": "r",
             "severity": "deny",
             "tier": "warning",

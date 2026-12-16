@@ -169,8 +169,8 @@ mod tests {
         let schema = Effect::json_schema(&mut SchemaGenerator::default());
         let tokens: Vec<&str> = Effect::ALL.iter().map(|effect| effect.as_str()).collect();
         assert_eq!(
-            serde_json::to_value(&schema).unwrap(),
-            serde_json::json!({"type": "string", "enum": tokens})
+            batten_facts::json::to_value(&schema).unwrap(),
+            batten_facts::json::json!({"type": "string", "enum": tokens})
         );
     }
 }

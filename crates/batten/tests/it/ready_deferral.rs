@@ -69,7 +69,7 @@ fn issue(prose: &str, related: &[&str]) -> String {
             "blockedBy": [],
             "relatedTo": related
                 .iter()
-                .map(|id| serde_json::json!({ "id": id }))
+                .map(|id| batten_facts::json::json!({ "id": id }))
                 .collect::<Vec<_>>(),
         },
         "description": body(prose),

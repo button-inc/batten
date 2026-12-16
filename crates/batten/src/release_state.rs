@@ -2304,8 +2304,8 @@ mod tests {
     #[test]
     fn a_failed_land_is_dated_from_its_latest_failed_land_job() {
         let runs = vec![
-            serde_json::json!({"id": 1, "display_title": "build v1"}),
-            serde_json::json!({"id": 2, "display_title": "build v2"}),
+            batten_facts::json::json!({"id": 1, "display_title": "build v1"}),
+            batten_facts::json::json!({"id": 2, "display_title": "build v2"}),
         ];
         let get = forge(&[(
             "runs/2/jobs",

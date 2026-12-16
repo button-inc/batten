@@ -59,15 +59,17 @@ fn only_a_send_to_the_parent_is_a_reply() {
     let tool = "mcp__claude-code-remote__send_message";
     let reply = |args: batten_facts::json::Value| is_reply(tool, &args);
     assert!(reply(
-        serde_json::json!({"session_id": "@parent", "message": "m"})
+        batten_facts::json::json!({"session_id": "@parent", "message": "m"})
     ));
-    assert!(reply(serde_json::json!({"to": "parent", "message": "m"})));
+    assert!(reply(
+        batten_facts::json::json!({"to": "parent", "message": "m"})
+    ));
     assert!(!reply(
-        serde_json::json!({"session_id": "session_01x", "message": "m"})
+        batten_facts::json::json!({"session_id": "session_01x", "message": "m"})
     ));
     assert!(!is_reply(
         "mcp__claude-code-remote__create_session",
-        &serde_json::json!({"session_id": "@parent"})
+        &batten_facts::json::json!({"session_id": "@parent"})
     ));
 }
 
@@ -321,7 +323,7 @@ mod tests {
         assert_eq!(parent_of(&top), Parent::Orphan);
         let framed = batten_facts::json::json!({"content": [{"type": "text", "text": "x"}]});
         assert_eq!(parent_of(&framed), Parent::Unread);
-        assert_eq!(parent_of(&serde_json::Value::Null), Parent::Unread);
+        assert_eq!(parent_of(&batten_facts::json::Value::Null), Parent::Unread);
         let numeric = batten_facts::json::json!({"ccr": {"parent_session_id": 7}});
         assert_eq!(parent_of(&numeric), Parent::Unread);
     }

@@ -216,8 +216,8 @@ fn the_answer_is_byte_stable_across_runs() {
     let second = attribution_for(&dir, &commit).expect("query the log again");
     assert_eq!(first, second, "two runs over one log agree");
     assert_eq!(
-        serde_json::to_string(&first).unwrap(),
-        serde_json::to_string(&second).unwrap(),
+        batten_facts::json::to_string(&first).unwrap(),
+        batten_facts::json::to_string(&second).unwrap(),
         "and render the same bytes"
     );
 

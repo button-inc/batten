@@ -448,7 +448,7 @@ mod tests {
         // consumer's config is the authority, so an empty one advises nothing.
         assert_eq!(
             classify(
-                &serde_json::json!({"exitCode": 127}),
+                &batten_facts::json::json!({"exitCode": 127}),
                 "example-program",
                 &[]
             )

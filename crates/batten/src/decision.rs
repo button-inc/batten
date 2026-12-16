@@ -793,7 +793,7 @@ mod tests {
         let original = record();
         let line = original.to_line().unwrap();
         assert_eq!(
-            serde_json::from_str::<DecisionRecord>(&line).unwrap(),
+            batten_facts::json::from_str::<DecisionRecord>(&line).unwrap(),
             original
         );
     }
@@ -805,7 +805,7 @@ mod tests {
         let line = original.to_line().unwrap();
         assert!(line.contains(UNKNOWN));
         assert_eq!(
-            serde_json::from_str::<DecisionRecord>(&line).unwrap(),
+            batten_facts::json::from_str::<DecisionRecord>(&line).unwrap(),
             original
         );
     }

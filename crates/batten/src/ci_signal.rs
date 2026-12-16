@@ -1000,7 +1000,7 @@ mod tests {
             ("nonverdict", String::from("Set up job"))
         );
         assert_eq!(
-            classify(&serde_json::json!({}), &steps),
+            classify(&batten_facts::json::json!({}), &steps),
             ("nonverdict", String::from("unknown"))
         );
     }
@@ -1060,7 +1060,7 @@ mod tests {
             cancelled("2026-01-01T00:00:00Z", "2026-01-01T00:01:40Z"),
             cancelled("", "2026-01-01T00:01:40Z"),
             cancelled("2026-01-01T00:00:00Z", ""),
-            run(&serde_json::json!({
+            run(&batten_facts::json::json!({
                 "id": 6, "status": "completed", "conclusion": "failure",
                 "run_started_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:05:00Z",
             })),
@@ -1098,7 +1098,7 @@ mod tests {
         let row = |at: &str| batten_facts::json::json!({"updated_at": at});
         assert!(updated_before(&row("2025-12-31T23:59:59Z"), since));
         assert!(!updated_before(&row("2026-01-01T00:00:00Z"), since));
-        assert!(!updated_before(&serde_json::json!({}), since));
+        assert!(!updated_before(&batten_facts::json::json!({}), since));
     }
 
     #[test]

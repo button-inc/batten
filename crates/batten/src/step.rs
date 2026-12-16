@@ -510,7 +510,10 @@ fn row_line(row: &Step) -> Option<String> {
         inputs,
         tools,
     };
-    Some(format!("row {}", serde_json::to_string(&projected).ok()?))
+    Some(format!(
+        "row {}",
+        batten_facts::json::to_string(&projected).ok()?
+    ))
 }
 
 /// Everything the key hashes, or `None` where any part cannot be read.
@@ -608,7 +611,10 @@ fn material_with(
     let (Some(inputs), Some(tools)) = (&row.inputs, &row.tools) else {
         return None;
     };
-    let mut lines: Vec<String> = vec![format!("step {}", serde_json::to_string(&row.id).ok()?)];
+    let mut lines: Vec<String> = vec![format!(
+        "step {}",
+        batten_facts::json::to_string(&row.id).ok()?
+    )];
     lines.push(format!("scheme {}", scheme()));
     // The declaration itself: a receipt earned under one `inputs`/`tools` set
     // never answers under a narrower one.
@@ -624,7 +630,10 @@ fn material_with(
                 .flatten()
         };
         let keyed = keyed_command(command, tools, &running_engine, &pinned, &var);
-        lines.push(format!("command {}", serde_json::to_string(&keyed).ok()?));
+        lines.push(format!(
+            "command {}",
+            batten_facts::json::to_string(&keyed).ok()?
+        ));
     }
     // EACH TEST BINARY THE RUN EXECUTES (CLOUD-2995), one line per archived
     // binary by file name: a rebuilt binary misses, and a byte-identical one
@@ -651,7 +660,7 @@ fn material_with(
         }
         lines.push(format!(
             "tool {} {}",
-            serde_json::to_string(tool).ok()?,
+            batten_facts::json::to_string(tool).ok()?,
             quoted(said)
         ));
     }
@@ -1946,7 +1955,7 @@ fn inproc_of(root: &Path, row: &Step, command: &[String]) -> Option<String> {
         }
         lines.push(format!(
             "tool {} {}",
-            serde_json::to_string(tool).ok()?,
+            batten_facts::json::to_string(tool).ok()?,
             said.trim()
         ));
     }
@@ -3429,7 +3438,7 @@ fn config_reads_path(step: &str) -> Option<std::path::PathBuf> {
 fn config_reads_key(step: &str, command: &[String]) -> String {
     key_of(&format!(
         "{step}\n{}",
-        serde_json::to_string(command).unwrap_or_default()
+        batten_facts::json::to_string(command).unwrap_or_default()
     ))
 }
 

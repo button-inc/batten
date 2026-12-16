@@ -653,7 +653,7 @@ pub mod forge {
             let listing = batten_facts::json::json!([{ "a": 1 }, { "a": 2 }]);
             assert_eq!(items(&listing).len(), 2);
             assert_eq!(items(&listing)[1]["a"], 2);
-            assert!(items(&serde_json::json!({ "a": 1 })).is_empty());
+            assert!(items(&batten_facts::json::json!({ "a": 1 })).is_empty());
         }
 
         #[test]
@@ -687,7 +687,7 @@ pub mod forge {
                 ),
                 ("7", "build(deps): x", "b", "renovate[bot]", "renovate/x")
             );
-            assert!(pull_of("7", &serde_json::json!({ "body": "b" })).is_err());
+            assert!(pull_of("7", &batten_facts::json::json!({ "body": "b" })).is_err());
         }
 
         #[test]

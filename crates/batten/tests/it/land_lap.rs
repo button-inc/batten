@@ -802,7 +802,7 @@ fn the_module_holds_only_writes_placed_in_the_live_laps_checkout() {
         module_holds(
             &write,
             LAP,
-            Some(&[serde_json::json!({"path": "/w/lap/x"})])
+            Some(&[batten_facts::json::json!({"path": "/w/lap/x"})])
         ),
         "a placed write into the lap's checkout is held"
     );
@@ -810,7 +810,7 @@ fn the_module_holds_only_writes_placed_in_the_live_laps_checkout() {
         module_holds(
             &shell("/w/lap", "git commit -m wip"),
             LAP,
-            Some(&[serde_json::json!({"git": "commit"})])
+            Some(&[batten_facts::json::json!({"git": "commit"})])
         ),
         "a placed head-moving git program is held"
     );
@@ -818,7 +818,7 @@ fn the_module_holds_only_writes_placed_in_the_live_laps_checkout() {
         !module_holds(
             &shell("/w/lap", "git status"),
             LAP,
-            Some(&[serde_json::json!({"git": "status"})])
+            Some(&[batten_facts::json::json!({"git": "status"})])
         ),
         "a placed git program that moves nothing is not"
     );
@@ -830,7 +830,7 @@ fn the_module_holds_only_writes_placed_in_the_live_laps_checkout() {
         !module_holds(
             &write,
             None,
-            Some(&[serde_json::json!({"path": "/w/lap/x"})])
+            Some(&[batten_facts::json::json!({"path": "/w/lap/x"})])
         ),
         "with no lap live nothing is held"
     );
@@ -864,7 +864,7 @@ fn an_unplaced_call_is_held_by_its_own_write_targets() {
             &call(
                 "/w/lap",
                 "Write",
-                &serde_json::json!({"file_path": "src/a.rs", "content": "x"})
+                &batten_facts::json::json!({"file_path": "src/a.rs", "content": "x"})
             ),
             LAP,
             None
@@ -998,7 +998,7 @@ fn every_call_is_placed_in_the_directory_it_acts_in() {
             .iter()
             .map(|(subject, _)| subject.clone())
             .collect::<Vec<_>>(),
-        vec![serde_json::json!({"git": "commit"})],
+        vec![batten_facts::json::json!({"git": "commit"})],
         "the program's subcommand: {committed:?}"
     );
     let written = batten::hook::acting_dirs(

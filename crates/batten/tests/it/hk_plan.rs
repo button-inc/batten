@@ -205,11 +205,11 @@ fn a_projected_step_carries_no_prose() {
 #[test]
 fn an_empty_plan_is_never_a_fact() {
     assert_eq!(
-        hk::planned_steps(&serde_json::json!({"steps": []})),
+        hk::planned_steps(&batten_facts::json::json!({"steps": []})),
         Look::CouldNotLook
     );
     assert_eq!(
-        hk::planned_steps(&serde_json::json!({})),
+        hk::planned_steps(&batten_facts::json::json!({})),
         Look::CouldNotLook
     );
 }

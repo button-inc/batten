@@ -156,7 +156,7 @@ fn a_record_row_keeps_its_finding_in_the_store() {
     assert!(
         after
             .iter()
-            .any(|record| record["tier"] != serde_json::Value::Null
+            .any(|record| record["tier"] != batten_facts::json::Value::Null
                 && record.to_string().contains("record/Bash")),
         "kept at its grade, for the call that raised it: {after:?}"
     );

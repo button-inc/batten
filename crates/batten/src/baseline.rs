@@ -919,8 +919,8 @@ mod tests {
         let forwards = minted_over(vec![a.clone(), b.clone()]);
         let backwards = minted_over(vec![b, a]);
         assert_eq!(
-            serde_json::to_string(&forwards).unwrap(),
-            serde_json::to_string(&backwards).unwrap()
+            batten_facts::json::to_string(&forwards).unwrap(),
+            batten_facts::json::to_string(&backwards).unwrap()
         );
     }
 

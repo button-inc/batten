@@ -797,7 +797,7 @@ fn the_ci_signal_preset_decides_both_families_and_is_silent_without_them() {
         ));
         format!(
             r#"{{"tree":{{"records":{{"nonverdict":{}}}}}}}"#,
-            serde_json::to_string(&lines).expect("lines")
+            batten_facts::json::to_string(&lines).expect("lines")
         )
     };
 
@@ -835,7 +835,7 @@ fn the_supply_chain_preset_refuses_a_vacuous_or_foreign_binary_inventory() {
         lines.extend(crates.iter().map(|c| format!("crate\t{c}")));
         format!(
             r#"{{"tree":{{"records":{{"scan":{}{extra}}},"lines":{{"deps.lock":["[[package]]","name = \"alpha\"","version = \"1.0.0\"","","[[package]]","name = \"beta\"","version = \"2.0.0\"","","[[package]]","name = \"gamma\"","version = \"3.0.0\""]}}}}}}"#,
-            serde_json::to_string(&lines).expect("lines")
+            batten_facts::json::to_string(&lines).expect("lines")
         )
     };
     let verdicts = |found: &[policy::Violation]| -> Vec<String> {

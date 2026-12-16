@@ -638,17 +638,26 @@ mod tests {
         for &rule in RuleSeverity::ALL {
             let json = batten_facts::json::to_string(&rule).unwrap();
             assert_eq!(json, format!("\"{}\"", rule.as_str()));
-            assert_eq!(serde_json::from_str::<RuleSeverity>(&json).unwrap(), rule);
+            assert_eq!(
+                batten_facts::json::from_str::<RuleSeverity>(&json).unwrap(),
+                rule
+            );
         }
         for &tier in AdvisoryTier::ALL {
             let json = batten_facts::json::to_string(&tier).unwrap();
             assert_eq!(json, format!("\"{}\"", tier.as_str()));
-            assert_eq!(serde_json::from_str::<AdvisoryTier>(&json).unwrap(), tier);
+            assert_eq!(
+                batten_facts::json::from_str::<AdvisoryTier>(&json).unwrap(),
+                tier
+            );
         }
         for &report in ReportLevel::ALL {
             let json = batten_facts::json::to_string(&report).unwrap();
             assert_eq!(json, format!("\"{}\"", report.as_str()));
-            assert_eq!(serde_json::from_str::<ReportLevel>(&json).unwrap(), report);
+            assert_eq!(
+                batten_facts::json::from_str::<ReportLevel>(&json).unwrap(),
+                report
+            );
         }
     }
 
@@ -769,23 +778,23 @@ mod tests {
         // into another axis's type, so a config or stored record cannot even
         // express the confusion. Each token is rejected by the axes that do
         // not own it.
-        assert!(serde_json::from_str::<RuleSeverity>("\"warning\"").is_err());
-        assert!(serde_json::from_str::<RuleSeverity>("\"message\"").is_err());
-        assert!(serde_json::from_str::<AdvisoryTier>("\"deny\"").is_err());
-        assert!(serde_json::from_str::<AdvisoryTier>("\"fail\"").is_err());
-        assert!(serde_json::from_str::<ReportLevel>("\"deny\"").is_err());
-        assert!(serde_json::from_str::<ReportLevel>("\"advisory\"").is_err());
+        assert!(batten_facts::json::from_str::<RuleSeverity>("\"warning\"").is_err());
+        assert!(batten_facts::json::from_str::<RuleSeverity>("\"message\"").is_err());
+        assert!(batten_facts::json::from_str::<AdvisoryTier>("\"deny\"").is_err());
+        assert!(batten_facts::json::from_str::<AdvisoryTier>("\"fail\"").is_err());
+        assert!(batten_facts::json::from_str::<ReportLevel>("\"deny\"").is_err());
+        assert!(batten_facts::json::from_str::<ReportLevel>("\"advisory\"").is_err());
 
         // `warn` is the one token two axes genuinely share — and at the same
         // rank, which is why it is not a collision.
         assert_eq!(
-            serde_json::from_str::<RuleSeverity>("\"warn\"").unwrap(),
+            batten_facts::json::from_str::<RuleSeverity>("\"warn\"").unwrap(),
             RuleSeverity::Advise
         );
         assert_eq!(
-            serde_json::from_str::<ReportLevel>("\"warn\"").unwrap(),
+            batten_facts::json::from_str::<ReportLevel>("\"warn\"").unwrap(),
             ReportLevel::Warn
         );
-        assert!(serde_json::from_str::<AdvisoryTier>("\"warn\"").is_err());
+        assert!(batten_facts::json::from_str::<AdvisoryTier>("\"warn\"").is_err());
     }
 }

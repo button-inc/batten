@@ -73,7 +73,7 @@ fn fixture(name: &str, key: &str, max_age: Option<u64>) -> PathBuf {
              kind = \"receipt\"\nscope = \"mediated_call\"\nseverity = \"deny\"\n\
              pattern = \"gh pr ready\"\nchecks = [\"keyed\"]\nkey = \"{key}\"\n{aged}\
              reason = \"run the declared command\"\n",
-            command = serde_json::to_string(COMMAND).expect("a command is encodable"),
+            command = batten_facts::json::to_string(COMMAND).expect("a command is encodable"),
         ),
     );
     // `git_in` blanks global and system config for CLOUD-282's reason: a

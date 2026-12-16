@@ -1141,7 +1141,7 @@ fn a_write_to_a_memory_is_still_refused_as_a_write() {
     let payload = format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Write\",\
          \"tool_input\":{{\"file_path\":{}}}}}",
-        serde_json::to_string(GUARDED).expect("a path is encodable")
+        batten_facts::json::to_string(GUARDED).expect("a path is encodable")
     );
     let run = run_with_stdin(&root(), &["adjudicate", "--harness", "exit-code"], &payload);
     assert_eq!(run.status.code(), Some(2), "a write is still a write");

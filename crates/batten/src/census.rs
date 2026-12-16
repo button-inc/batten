@@ -1574,7 +1574,7 @@ pub fn run_shell(
     let tracked = crate::git::tracked_paths(root)?;
     let report = take(root, declared, &tracked)?;
     if json {
-        writeln!(out, "{}", serde_json::to_string_pretty(&report)?)?;
+        writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
     } else {
         for line in report.lines() {
             writeln!(out, "{line}")?;

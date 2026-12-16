@@ -9234,7 +9234,7 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         assert_eq!(suite_splits(&bundle, "{}"), Vec::<String>::new());
         assert_eq!(
-            rule_splits(&bundle, &serde_json::json!({}), "{}"),
+            rule_splits(&bundle, &batten_facts::json::json!({}), "{}"),
             Vec::<String>::new()
         );
         let paths = input_paths(&bundle);
@@ -9565,7 +9565,7 @@ rules contains not_quoted\n";
             assert!(
                 parsed
                     .get("properties")
-                    .and_then(serde_json::Value::as_object)
+                    .and_then(batten_facts::json::Value::as_object)
                     .is_some_and(|properties| !properties.is_empty()),
                 "{schema}"
             );
@@ -10064,13 +10064,13 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     fn rules_the_evaluators_agree_on_are_no_split() {
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         assert_eq!(
-            rule_splits(&bundle, &serde_json::json!({}), "{}"),
+            rule_splits(&bundle, &batten_facts::json::json!({}), "{}"),
             Vec::<String>::new()
         );
         assert_eq!(
             rule_splits(
                 &bundle,
-                &serde_json::json!({}),
+                &batten_facts::json::json!({}),
                 r#"{"call": {"operation": "write"}}"#
             ),
             Vec::<String>::new()
@@ -10260,15 +10260,15 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     #[test]
     fn a_key_is_held_at_any_depth() {
         assert!(holds_key(
-            &crate::policy::ast_node::Node::from(&serde_json::json!({"a": {"b": 1}})),
+            &crate::policy::ast_node::Node::from(&batten_facts::json::json!({"a": {"b": 1}})),
             "a"
         ));
         assert!(holds_key(
-            &crate::policy::ast_node::Node::from(&serde_json::json!({"x": [{"b": 1}]})),
+            &crate::policy::ast_node::Node::from(&batten_facts::json::json!({"x": [{"b": 1}]})),
             "b"
         ));
         assert!(!holds_key(
-            &crate::policy::ast_node::Node::from(&serde_json::json!({"x": 1})),
+            &crate::policy::ast_node::Node::from(&batten_facts::json::json!({"x": 1})),
             "b"
         ));
     }
@@ -10565,7 +10565,7 @@ violation contains {\"rule\": \"v\", \"verdict\": \"v\"} if {\n\tnot input.quiet
         assert_eq!(set.declared(), &BTreeSet::from(["v".to_owned()]));
         let undeclared = raised.replace("rules contains \"v\"", "rules contains \"w\"");
         let undeclared = sources_of(&[("policy/v.rego", &undeclared)]);
-        assert!(compile("row", &undeclared, &serde_json::json!({})).is_err());
+        assert!(compile("row", &undeclared, &batten_facts::json::json!({})).is_err());
 
         let arrays = "package batten.v\nimport rego.v1\n\nrules := [\"v\"]\n\n\
 violation := [{\"rule\": \"v\", \"verdict\": \"v\"}]\n\ndeny := [\"bare\"]\n\nfrontier := [\"y\"]\n";
@@ -11055,15 +11055,15 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
     #[test]
     fn a_key_the_node_itself_holds_is_held() {
         assert!(holds_key(
-            &crate::policy::ast_node::Node::from(&serde_json::json!({"Var": 1})),
+            &crate::policy::ast_node::Node::from(&batten_facts::json::json!({"Var": 1})),
             "Var"
         ));
         assert!(holds_key(
-            &crate::policy::ast_node::Node::from(&serde_json::json!([{"x": {"Var": 1}}])),
+            &crate::policy::ast_node::Node::from(&batten_facts::json::json!([{"x": {"Var": 1}}])),
             "Var"
         ));
         assert!(!holds_key(
-            &crate::policy::ast_node::Node::from(&serde_json::json!({"x": 1})),
+            &crate::policy::ast_node::Node::from(&batten_facts::json::json!({"x": 1})),
             "Var"
         ));
     }
@@ -11126,7 +11126,7 @@ test_p_matches if {\n\tcount(violation) == 1 with input as {\"call\": {\"command
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         let input = r#"{"call": {"operation": "write"}}"#;
         assert_eq!(
-            rule_splits(&bundle, &serde_json::json!({}), input),
+            rule_splits(&bundle, &batten_facts::json::json!({}), input),
             Vec::<String>::new()
         );
     }

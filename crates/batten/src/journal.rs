@@ -1543,7 +1543,7 @@ mod tests {
             at: None,
         };
         let json = batten_facts::json::to_string(&entry).unwrap();
-        assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), entry);
+        assert_eq!(batten_facts::json::from_str::<Entry>(&json).unwrap(), entry);
     }
 
     // Write-old/read-both at the FIELD level (CLOUD-529). An entry written by a

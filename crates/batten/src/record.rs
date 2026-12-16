@@ -3124,7 +3124,7 @@ mod tests {
             batten_facts::json::json!({
                 "id": format!("{name} 1.0.0"),
                 "name": name,
-                "dependencies": deps.iter().map(|dep| serde_json::json!({ "name": dep })).collect::<Vec<_>>(),
+                "dependencies": deps.iter().map(|dep| batten_facts::json::json!({ "name": dep })).collect::<Vec<_>>(),
             })
         };
         let node = |name: &str, deps: &[&str]| {
@@ -3133,7 +3133,7 @@ mod tests {
                 "features": [],
                 "deps": deps
                     .iter()
-                    .map(|dep| serde_json::json!({ "pkg": format!("{dep} 1.0.0") }))
+                    .map(|dep| batten_facts::json::json!({ "pkg": format!("{dep} 1.0.0") }))
                     .collect::<Vec<_>>(),
             })
         };
@@ -3186,12 +3186,12 @@ mod tests {
             .iter()
             .map(|name| batten_facts::json::json!({ "name": name }))
             .collect();
-        let mut nodes = vec![serde_json::json!({
+        let mut nodes = vec![batten_facts::json::json!({
             "id": "app 1.0.0",
             "features": [],
             "deps": leaves
                 .iter()
-                .map(|name| serde_json::json!({ "pkg": format!("{name} 1.0.0") }))
+                .map(|name| batten_facts::json::json!({ "pkg": format!("{name} 1.0.0") }))
                 .collect::<Vec<_>>(),
         })];
         nodes.extend(leaves.iter().map(

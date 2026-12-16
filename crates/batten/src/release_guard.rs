@@ -267,7 +267,7 @@ mod tests {
     fn a_forge_read_is_json_none_on_404_or_could_not_look() {
         assert_eq!(
             json_at(&|_: &str| Some(answer(200, r#"{"a":1}"#)), "p").unwrap(),
-            Some(serde_json::json!({"a": 1}))
+            Some(batten_facts::json::json!({"a": 1}))
         );
         assert_eq!(
             json_at(&|_: &str| Some(answer(404, "x")), "p").unwrap(),
@@ -299,27 +299,27 @@ mod tests {
             ),
             ruleset(
                 1,
-                serde_json::json!({"name": "trunk", "enforcement": "active", "target": "branch",
+                batten_facts::json::json!({"name": "trunk", "enforcement": "active", "target": "branch",
                     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
                     "rules": [{"type": "non_fast_forward"}],
                     "bypass_actors": []}),
             ),
             ruleset(
                 2,
-                serde_json::json!({"name": "admins", "enforcement": "active",
+                batten_facts::json::json!({"name": "admins", "enforcement": "active",
                     "conditions": {"ref_name": {"include": ["refs/heads/main"]}},
                     "rules": [{"type": "deletion"}],
                     "bypass_actors": [{"actor_id": 1}]}),
             ),
             ruleset(
                 3,
-                serde_json::json!({"name": "tags", "enforcement": "active", "target": "tag",
+                batten_facts::json::json!({"name": "tags", "enforcement": "active", "target": "tag",
                     "conditions": {"ref_name": {"include": ["refs/tags/v*"]}},
                     "rules": [{"type": "update"}], "bypass_actors": []}),
             ),
             ruleset(
                 4,
-                serde_json::json!({"name": "off", "enforcement": "disabled", "target": "branch",
+                batten_facts::json::json!({"name": "off", "enforcement": "disabled", "target": "branch",
                     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
                     "rules": [], "bypass_actors": [{"actor_id": 2}]}),
             ),
@@ -359,7 +359,7 @@ mod tests {
             ),
             (
                 format!("repos/{slug}/rulesets/1"),
-                serde_json::json!({"name": "tag", "enforcement": "active", "target": "tag",
+                batten_facts::json::json!({"name": "tag", "enforcement": "active", "target": "tag",
                     "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"]}},
                     "rules": [{"type": "non_fast_forward"}],
                     "bypass_actors": [{"actor_id": 1}]})
@@ -367,7 +367,7 @@ mod tests {
             ),
             (
                 format!("repos/{slug}/rulesets/2"),
-                serde_json::json!({"name": "branch", "enforcement": "active", "target": "branch",
+                batten_facts::json::json!({"name": "branch", "enforcement": "active", "target": "branch",
                     "conditions": {"ref_name": {"include": ["refs/tags/v*"]}},
                     "rules": [{"type": "update"}], "bypass_actors": [{"actor_id": 1}]})
                 .to_string(),

@@ -733,7 +733,7 @@ mod tests {
         assert_eq!(out["outcome"], "reached");
         assert_eq!(
             out["path"],
-            serde_json::json!(["db/e.md", "middle/e.md", "register:keyset:key-a"])
+            batten_facts::json::json!(["db/e.md", "middle/e.md", "register:keyset:key-a"])
         );
     }
 

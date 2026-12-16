@@ -1272,10 +1272,13 @@ mod outcome_tests {
     /// a section that keeps the wrong span.
     #[test]
     fn text_and_section_read_exactly_their_span() {
-        assert_eq!(as_text(&serde_json::json!("body")), Some("body".to_owned()));
-        assert_eq!(as_text(&serde_json::Value::Null), None);
         assert_eq!(
-            as_text(&serde_json::json!({"k": 1})),
+            as_text(&batten_facts::json::json!("body")),
+            Some("body".to_owned())
+        );
+        assert_eq!(as_text(&batten_facts::json::Value::Null), None);
+        assert_eq!(
+            as_text(&batten_facts::json::json!({"k": 1})),
             Some(r#"{"k":1}"#.to_owned())
         );
         let label = regex::Regex::new("^## ").expect("a test literal compiles");
@@ -1297,21 +1300,24 @@ mod outcome_tests {
         let context = context_over(&input, &result, &programs, &patterns, root);
         assert_eq!(
             evaluate(&Value::Literal("k".to_owned()), &context),
-            Some(serde_json::json!("k"))
+            Some(batten_facts::json::json!("k"))
         );
         assert_eq!(
             evaluate(&Value::Inputs(vec!["ids[]".to_owned()]), &context),
-            Some(serde_json::json!("A B"))
+            Some(batten_facts::json::json!("A B"))
         );
         let mut map = BTreeMap::new();
         map.insert("0".to_owned(), "pass".to_owned());
         let status = Read::Status(map);
-        assert_eq!(read_back(&status, 0, ""), Some(serde_json::json!("pass")));
+        assert_eq!(
+            read_back(&status, 0, ""),
+            Some(batten_facts::json::json!("pass"))
+        );
         assert_eq!(read_back(&status, 1, ""), None);
         let line = Read::StdoutLine("n=".to_owned());
         assert_eq!(
             read_back(&line, 0, "x\nn=3\n"),
-            Some(serde_json::json!("3"))
+            Some(batten_facts::json::json!("3"))
         );
         assert_eq!(read_back(&line, 0, "x\n"), None);
     }

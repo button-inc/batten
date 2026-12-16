@@ -254,7 +254,7 @@ fn only_an_executed_calls_post_hook_compares() {
     let read = format!(
         "{{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"{session}\",\"tool_use_id\":\"call-shared\",\
          \"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":{}}},\"tool_response\":{{}}}}",
-        serde_json::to_string(ORDINARY).expect("a path is encodable"),
+        batten_facts::json::to_string(ORDINARY).expect("a path is encodable"),
         session = common::session_id("s1")
     );
     let other = run_with_stdin(&dir, &["adjudicate", "--harness", "claude-code"], &read);
@@ -366,7 +366,7 @@ fn only_a_shell_calls_pre_hook_snapshots() {
     let read = format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"{session}\",\"tool_use_id\":\"call-read\",\
          \"tool_name\":\"Read\",\"tool_input\":{{\"file_path\":{}}}}}",
-        serde_json::to_string(ORDINARY).expect("a path is encodable"),
+        batten_facts::json::to_string(ORDINARY).expect("a path is encodable"),
         session = common::session_id("s1")
     );
     let pre = run_with_stdin(&dir, &["adjudicate", "--harness", "claude-code"], &read);

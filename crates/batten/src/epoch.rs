@@ -1724,7 +1724,7 @@ record = "other"
         let records = projected(&["tree.records.a"]);
         assert_eq!(
             records["recorder"],
-            serde_json::json!([{"record": "a"}]),
+            batten_facts::json::json!([{"record": "a"}]),
             "{records}"
         );
         let shell = projected(&["tree.shell"]);

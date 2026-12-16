@@ -853,8 +853,8 @@ fn a_one_line_json_spill_is_pretty_printed_under_the_cap() {
     assert!(subject.to > subject.from, "pretty-printed: {subject:?}");
     let pretty = section(&view_named(&posted.stdout), subject);
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&pretty).unwrap(),
-        serde_json::from_str::<serde_json::Value>(&small).unwrap()
+        batten_facts::json::from_str::<batten_facts::json::Value>(&pretty).unwrap(),
+        batten_facts::json::from_str::<batten_facts::json::Value>(&small).unwrap()
     );
     let shown = common::run(&dir, &["capture", "show", &leaf_handle(&note), "--raw"]);
     assert!(

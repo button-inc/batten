@@ -90,7 +90,8 @@ fn the_verb_is_declared_and_is_not_on_the_read_only_allowlist() {
         batten_facts::json::from_str(&rendered).expect("the spec is JSON");
     let call = find_command(&parsed, "mcp call").expect("`mcp call` is declared");
     assert_ne!(
-        call.get("effect").and_then(serde_json::Value::as_str),
+        call.get("effect")
+            .and_then(batten_facts::json::Value::as_str),
         Some("read"),
         "`mcp call` makes an outbound call and writes the capture store, so a `read` \
          classification would put it on the derived read-only allowlist"
@@ -679,7 +680,7 @@ fn a_successful_envelope_is_still_a_result_and_not_a_refusal() {
     )
     .expect("a result envelope is not a refusal");
     assert_eq!(
-        value.get("id").and_then(serde_json::Value::as_str),
+        value.get("id").and_then(batten_facts::json::Value::as_str),
         Some("KEY-1")
     );
 }
@@ -1057,12 +1058,13 @@ fn a_field_a_reduction_once_dropped_is_on_stdout() {
     let read: batten_facts::json::Value =
         batten_facts::json::from_str(&report_for("get_issue", &issue).stdout).expect("JSON");
     assert_eq!(
-        read.get("description").and_then(serde_json::Value::as_str),
+        read.get("description")
+            .and_then(batten_facts::json::Value::as_str),
         Some(description.as_str()),
         "get_issue's description is on stdout whole"
     );
     assert_eq!(
-        read.get("team").and_then(serde_json::Value::as_str),
+        read.get("team").and_then(batten_facts::json::Value::as_str),
         Some("Team")
     );
 
@@ -1075,7 +1077,8 @@ fn a_field_a_reduction_once_dropped_is_on_stdout() {
     let read: batten_facts::json::Value =
         batten_facts::json::from_str(&report_for("get_document", &document).stdout).expect("JSON");
     assert_eq!(
-        read.get("content").and_then(serde_json::Value::as_str),
+        read.get("content")
+            .and_then(batten_facts::json::Value::as_str),
         Some(content.as_str()),
         "get_document's content is on stdout whole"
     );

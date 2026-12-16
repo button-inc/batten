@@ -533,7 +533,7 @@ fn the_override_schema_describes_only_keys_the_loader_honours() {
     }
     assert_eq!(
         schema.get("additionalProperties"),
-        Some(&serde_json::json!(false)),
+        Some(&batten_facts::json::json!(false)),
         "without this an unknown key would validate and then fail to load"
     );
 }
@@ -554,12 +554,12 @@ fn a_local_protected_is_applied_rather_than_dropped() {
         batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
     assert_eq!(
         doc["protected"]["value"],
-        serde_json::json!(["a/**", "migrations/**"]),
+        batten_facts::json::json!(["a/**", "migrations/**"]),
         "the local tightening was dropped"
     );
     assert_eq!(
         doc["protected"]["source"],
-        serde_json::json!("local-file"),
+        batten_facts::json::json!("local-file"),
         "an applied override must be attributed to the layer that applied it"
     );
 }
@@ -575,8 +575,14 @@ fn a_local_unlanded_is_applied_too() {
     assert_eq!(output.status.code(), Some(0));
     let doc: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
-    assert_eq!(doc["unlanded"]["value"], serde_json::json!(["wip/**"]));
-    assert_eq!(doc["unlanded"]["source"], serde_json::json!("local-file"));
+    assert_eq!(
+        doc["unlanded"]["value"],
+        batten_facts::json::json!(["wip/**"])
+    );
+    assert_eq!(
+        doc["unlanded"]["source"],
+        batten_facts::json::json!("local-file")
+    );
 }
 
 #[test]
@@ -592,10 +598,13 @@ fn a_local_scope_narrows_by_excluding() {
         batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
     assert_eq!(
         doc["scope"]["value"],
-        serde_json::json!(["src/**", "!src/vendor/**"]),
+        batten_facts::json::json!(["src/**", "!src/vendor/**"]),
         "the exclude must be appended to the authority's ordered list"
     );
-    assert_eq!(doc["scope"]["source"], serde_json::json!("local-file"));
+    assert_eq!(
+        doc["scope"]["source"],
+        batten_facts::json::json!("local-file")
+    );
 }
 
 #[test]
@@ -709,15 +718,21 @@ fn the_honoured_keys_still_load_together() {
     );
     let doc: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
-    assert_eq!(doc["strictness"]["value"], serde_json::json!("strict"));
-    assert_eq!(doc["fail_on_warning"]["value"], serde_json::json!(true));
+    assert_eq!(
+        doc["strictness"]["value"],
+        batten_facts::json::json!("strict")
+    );
+    assert_eq!(
+        doc["fail_on_warning"]["value"],
+        batten_facts::json::json!(true)
+    );
     assert_eq!(
         doc["scope"]["value"],
-        serde_json::json!(["src/**", "!src/gen/**"])
+        batten_facts::json::json!(["src/**", "!src/gen/**"])
     );
     assert_eq!(
         doc["protected"]["value"],
-        serde_json::json!(["a/**", "b/**"])
+        batten_facts::json::json!(["a/**", "b/**"])
     );
 }
 

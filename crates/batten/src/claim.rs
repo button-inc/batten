@@ -1728,8 +1728,8 @@ pub(crate) mod tests {
             .unwrap()
             .assigned
         };
-        assert!(read(serde_json::json!("someone")));
-        assert!(!read(serde_json::Value::Null));
+        assert!(read(batten_facts::json::json!("someone")));
+        assert!(!read(batten_facts::json::Value::Null));
     }
 
     /// Fails by: a body the Ready lint refuses passing the not-ready rule.

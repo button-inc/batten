@@ -1273,7 +1273,7 @@ impl Record<'_> {
                 writeln!(report, "exec: exit {}", self.exit)?;
             }
             OutputFormat::Json => {
-                writeln!(report, "{}", serde_json::to_string_pretty(self)?)?;
+                writeln!(report, "{}", batten_facts::json::to_string_pretty(self)?)?;
             }
             OutputFormat::Jsonl => {
                 // One record per line, hk's shape. The exit first, because a
@@ -1281,7 +1281,7 @@ impl Record<'_> {
                 writeln!(
                     report,
                     "{}",
-                    serde_json::to_string(&serde_json::json!({
+                    batten_facts::json::to_string(&batten_facts::json::json!({
                         "verb": self.verb,
                         "record": "exit",
                         "exit": self.exit,
@@ -1294,7 +1294,7 @@ impl Record<'_> {
                         writeln!(
                             report,
                             "{}",
-                            serde_json::to_string(&serde_json::json!({
+                            batten_facts::json::to_string(&batten_facts::json::json!({
                                 "verb": self.verb,
                                 "record": "capture",
                                 "index": command.index,

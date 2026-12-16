@@ -256,16 +256,16 @@ mod tests {
     #[test]
     fn a_task_id_that_could_name_another_path_is_refused() {
         assert_eq!(
-            task_id(&serde_json::json!({"backgroundTaskId": "b1x"})),
+            task_id(&batten_facts::json::json!({"backgroundTaskId": "b1x"})),
             Some("b1x")
         );
         assert_eq!(
-            task_id(&serde_json::json!({"backgroundTaskId": "../x"})),
+            task_id(&batten_facts::json::json!({"backgroundTaskId": "../x"})),
             None
         );
-        assert_eq!(task_id(&serde_json::json!({"stdout": "x"})), None);
+        assert_eq!(task_id(&batten_facts::json::json!({"stdout": "x"})), None);
         assert_eq!(
-            task_id(&serde_json::json!({"backgroundTaskId": "b-1_x"})),
+            task_id(&batten_facts::json::json!({"backgroundTaskId": "b-1_x"})),
             Some("b-1_x")
         );
     }

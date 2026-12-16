@@ -42,7 +42,7 @@ fn carry_command() -> String {
     let task = post_upgrade_task("github-actions");
     assert_eq!(
         task["fileFilters"],
-        serde_json::json!(["mise-tasks/sbom-actions.tsv"]),
+        batten_facts::json::json!(["mise-tasks/sbom-actions.tsv"]),
         "Renovate commits the licence table and nothing else the task touches"
     );
     let commands = task["commands"].as_array().expect("commands");
@@ -118,7 +118,7 @@ fn renovate_runs_the_carry_on_every_action_bump_and_the_allowlist_admits_it() {
 fn renovate_carries_the_fuzz_lock_on_every_cargo_branch_and_the_allowlist_admits_it() {
     assert_eq!(
         post_upgrade_task("cargo"),
-        serde_json::json!({
+        batten_facts::json::json!({
             "commands": ["node .github/renovate/fuzz-lock-carry.mjs"],
             "fileFilters": ["fuzz/Cargo.lock"],
             "executionMode": "branch",

@@ -595,12 +595,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             filled,
-            serde_json::json!({"owner":"o","repo":"r","pullNumber":489,"note":"#489 in cse_a"})
+            batten_facts::json::json!({"owner":"o","repo":"r","pullNumber":489,"note":"#489 in cse_a"})
         );
         // A host with another shape names only what it needs, and needs no slug.
         assert_eq!(
             fill_arguments(r#"{"number":"{pr}"}"#, 7, "s", None).unwrap(),
-            serde_json::json!({"number": 7})
+            batten_facts::json::json!({"number": 7})
         );
         // Naming the owner with no slug to fill it is no call, never a guess.
         assert_eq!(fill_arguments(r#"{"owner":"{owner}"}"#, 7, "s", None), None);

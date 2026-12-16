@@ -41,7 +41,7 @@ fn repo(name: &str, code: i32, extra: &str) -> PathBuf {
             "version = 1\n\n[[hook.handler]]\nid = \"forge-pr\"\non = \"forge\"\n\
              matcher = \"^pull_request\\\\.opened$\"\nrun = [{}]\ntimeout_ms = 5000\n\
              owner = \"CLOUD-2690\"\n{extra}",
-            serde_json::to_string(script.to_str().unwrap()).unwrap()
+            batten_facts::json::to_string(script.to_str().unwrap()).unwrap()
         ),
     );
     common::init_repo(&dir);
@@ -259,7 +259,7 @@ fn poll_repo(name: &str, sources: &str) -> PathBuf {
         &format!(
             "version = 1\n\n[[hook.handler]]\nid = \"forge-log\"\non = \"forge\"\nrun = [{}]\n\
              timeout_ms = 5000\nowner = \"CLOUD-2693\"\n\n{sources}",
-            serde_json::to_string(script.to_str().unwrap()).unwrap()
+            batten_facts::json::to_string(script.to_str().unwrap()).unwrap()
         ),
     );
     common::init_repo(&dir);
@@ -284,7 +284,7 @@ fn command_source(id: &str, file: &Path, available: &str, decode: &str) -> Strin
     format!(
         "[[forge.source]]\nid = \"{id}\"\nkind = \"command\"\ndecode = \"{decode}\"\n\
          run = [\"cat\", {}]\navailable = [\"{available}\"]\n\n",
-        serde_json::to_string(file.to_str().unwrap()).unwrap()
+        batten_facts::json::to_string(file.to_str().unwrap()).unwrap()
     )
 }
 
@@ -379,7 +379,7 @@ fn a_snapshot_first_sight_is_baseline_and_changes_emit_their_track() {
          run = [\"cat\", {}]\navailable = [\"true\"]\nevent = \"pull_request\"\nkey = \"/number\"\n\
          new = \"opened\"\n\n[[forge.source.track]]\npointer = \"/head/sha\"\naction = \"synchronize\"\n\n\
          [[forge.source.track]]\npointer = \"/state\"\nvalues = {{ closed = \"closed\", open = \"reopened\" }}\n",
-        serde_json::to_string(pulls.to_str().unwrap()).unwrap()
+        batten_facts::json::to_string(pulls.to_str().unwrap()).unwrap()
     );
     let dir = poll_repo("forge-poll-snapshot", &source);
     let out = poll(&dir);

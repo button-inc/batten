@@ -410,7 +410,7 @@ fn the_task_is_the_verb_and_land_still_names_it() {
         batten_facts::json::from_str(&argv[at + 1]).expect("the template is JSON");
     assert_eq!(
         template,
-        serde_json::json!({"owner":"{owner}","repo":"{repo}","pullNumber":"{pr}"})
+        batten_facts::json::json!({"owner":"{owner}","repo":"{repo}","pullNumber":"{pr}"})
     );
     let gates = common::task_env("LAND_ENTRY_GATES");
     assert!(gates.contains("mise run pr-unsubscribed drop"), "{gates}");

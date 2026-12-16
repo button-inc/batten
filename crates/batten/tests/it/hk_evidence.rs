@@ -78,7 +78,7 @@ fn plan() -> hk::Planned {
         "inputFingerprint": "fingerprint",
         "required": [],
         "prohibitedProfiles": [],
-        "steps": serde_json::to_value(&steps).expect("the steps serialise"),
+        "steps": batten_facts::json::to_value(&steps).expect("the steps serialise"),
     }))
     .expect("a plan fixture")
 }

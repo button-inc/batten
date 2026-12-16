@@ -446,7 +446,7 @@ pub(crate) fn reclaim_in(
         let staged = path.with_extension("json.batten-tmp");
         crate::durable::replace(
             &staged,
-            format!("{}\n", serde_json::to_string_pretty(&document)?),
+            format!("{}\n", batten_facts::json::to_string_pretty(&document)?),
         )?;
         std::fs::rename(&staged, &path)?;
         out.surfaces_written += 1;
@@ -473,7 +473,7 @@ fn write_at_load(dir: &Path, rows: &[AtLoadRow]) -> Result<bool> {
     };
     crate::durable::replace(
         &path,
-        format!("{}\n", serde_json::to_string_pretty(&record)?),
+        format!("{}\n", batten_facts::json::to_string_pretty(&record)?),
     )?;
     Ok(true)
 }
@@ -709,7 +709,7 @@ pub fn register_user(home: &Path, repo: Option<&Path>, check: bool) -> Result<Us
         let staged = path.with_extension("json.batten-tmp");
         crate::durable::replace(
             &staged,
-            format!("{}\n", serde_json::to_string_pretty(&document)?),
+            format!("{}\n", batten_facts::json::to_string_pretty(&document)?),
         )?;
         std::fs::rename(&staged, &path)?;
     }
@@ -816,7 +816,7 @@ pub fn register_committed(
             let staged = path.with_extension("json.batten-tmp");
             crate::durable::replace(
                 &staged,
-                format!("{}\n", serde_json::to_string_pretty(&document)?),
+                format!("{}\n", batten_facts::json::to_string_pretty(&document)?),
             )?;
             std::fs::rename(&staged, &path)?;
         }
@@ -1323,7 +1323,7 @@ mod tests {
                 "SessionStart": [{
                     "hooks": commands
                         .iter()
-                        .map(|command| serde_json::json!({"type": "command", "command": command}))
+                        .map(|command| batten_facts::json::json!({"type": "command", "command": command}))
                         .collect::<Vec<_>>()
                 }]
             }
@@ -1468,7 +1468,7 @@ mod tests {
             ),
             vec![("SessionStart".to_owned(), 1)]
         );
-        assert_eq!(document, serde_json::json!({"hooks": {}}));
+        assert_eq!(document, batten_facts::json::json!({"hooks": {}}));
     }
 
     /// Batten's own registration survives beside a reclaimed sibling, and the
@@ -1967,7 +1967,7 @@ mod tests {
         assert_eq!(removed, vec![("stop".to_owned(), 1)]);
         assert_eq!(
             document["hooks"]["stop"],
-            serde_json::json!([{"command": "batten adjudicate --harness cursor"}])
+            batten_facts::json::json!([{"command": "batten adjudicate --harness cursor"}])
         );
     }
 

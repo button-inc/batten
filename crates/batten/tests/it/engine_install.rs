@@ -2379,7 +2379,7 @@ mod repair {
         let adjudicate = |command: &str| {
             let envelope = format!(
                 "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{{\"command\":{}}}}}",
-                serde_json::to_string(command).unwrap()
+                batten_facts::json::to_string(command).unwrap()
             );
             run(
                 &on_path,

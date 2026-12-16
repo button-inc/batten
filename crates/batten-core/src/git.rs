@@ -12395,12 +12395,12 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                serde_json::to_string(&fact(verdict)).unwrap(),
+                batten_facts::json::to_string(&fact(verdict)).unwrap(),
                 format!(r#"{{"verdict":"{token}","landed":{landed},"unlanded":["1111111"]}}"#),
             );
             assert_eq!(
-                serde_json::to_value(verdict).unwrap(),
-                serde_json::json!(token),
+                batten_facts::json::to_value(verdict).unwrap(),
+                batten_facts::json::json!(token),
                 "the token is the verdict's own serialization"
             );
         }

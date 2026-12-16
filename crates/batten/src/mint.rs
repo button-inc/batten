@@ -364,21 +364,27 @@ mod tests {
         }))
         .expect("the committed row's shape loads");
 
-        assert!(selects(&row, &serde_json::json!({"skill": "code-review"})));
+        assert!(selects(
+            &row,
+            &batten_facts::json::json!({"skill": "code-review"})
+        ));
         assert!(
-            !selects(&row, &serde_json::json!({"skill": "batten"})),
+            !selects(&row, &batten_facts::json::json!({"skill": "batten"})),
             "another skill must not mint this row's receipt"
         );
         assert!(
-            !selects(&row, &serde_json::json!({"skill": "code-review-extra"})),
+            !selects(
+                &row,
+                &batten_facts::json::json!({"skill": "code-review-extra"})
+            ),
             "EQUALITY, never a prefix: a longer name nobody declared must not match"
         );
         assert!(
-            !selects(&row, &serde_json::json!({})),
+            !selects(&row, &batten_facts::json::json!({})),
             "an unresolvable path does not select — minting on a maybe is the forgery this removes"
         );
         assert!(
-            !selects(&row, &serde_json::Value::Null),
+            !selects(&row, &batten_facts::json::Value::Null),
             "the dispatch path passes a null input, which must select nothing"
         );
     }
@@ -519,8 +525,8 @@ mod tests {
             "key_from": "id", "mode": "replace", "body": "{id}",
         }))
         .expect("a landed row's shape loads");
-        assert!(selects(&row, &serde_json::json!({"anything": 1})));
-        assert!(selects(&row, &serde_json::Value::Null));
+        assert!(selects(&row, &batten_facts::json::json!({"anything": 1})));
+        assert!(selects(&row, &batten_facts::json::Value::Null));
     }
 
     /// A `clear` row shares its writer's name and loads; a second writer, a second
@@ -663,30 +669,33 @@ mod tests {
         };
 
         assert!(
-            validate(&[row(serde_json::json!({}))]).is_ok(),
+            validate(&[row(batten_facts::json::json!({}))]).is_ok(),
             "the well-formed row loads"
         );
         assert!(
-            validate(&[row(serde_json::json!({"key_base": null}))]).is_err(),
+            validate(&[row(batten_facts::json::json!({"key_base": null}))]).is_err(),
             "`delta` with no `key_base` names no base to measure against"
         );
         assert!(
             validate(&[row(
-                serde_json::json!({"key": "branch", "key_base": "origin/main"})
+                batten_facts::json::json!({"key": "branch", "key_base": "origin/main"})
             )])
             .is_err(),
             "a `key_base` on a row keyed otherwise would be read by nothing"
         );
         assert!(
-            validate(&[row(serde_json::json!({"selects_at": "skill"}))]).is_err(),
+            validate(&[row(batten_facts::json::json!({"selects_at": "skill"}))]).is_err(),
             "half a selector narrows nothing while reading as though it did"
         );
         assert!(
-            validate(&[row(serde_json::json!({"selects": "x"}))]).is_err(),
+            validate(&[row(batten_facts::json::json!({"selects": "x"}))]).is_err(),
             "a value compared to nothing"
         );
         assert!(
-            validate(&[row(serde_json::json!({"selects_at": "  ", "selects": "x"}))]).is_err(),
+            validate(&[row(
+                batten_facts::json::json!({"selects_at": "  ", "selects": "x"})
+            )])
+            .is_err(),
             "an empty `selects_at`"
         );
         // PADDING FAILS THE SAME WAY AS EMPTY, and only the empty half was
@@ -694,14 +703,14 @@ mod tests {
         // the row mints nothing and its gate denies forever.
         assert!(
             validate(&[row(
-                serde_json::json!({"selects_at": " skill", "selects": "x"})
+                batten_facts::json::json!({"selects_at": " skill", "selects": "x"})
             )])
             .is_err(),
             "a padded `selects_at` resolves nothing"
         );
         assert!(
             validate(&[row(
-                serde_json::json!({"selects_at": "skill", "selects": "x "})
+                batten_facts::json::json!({"selects_at": "skill", "selects": "x "})
             )])
             .is_err(),
             "a padded `selects` matches nothing"
@@ -792,9 +801,12 @@ mod tests {
         .expect("shape loads");
         assert!(satisfied(
             &declared,
-            &serde_json::json!({"id": "A-1", "state": "x"})
+            &batten_facts::json::json!({"id": "A-1", "state": "x"})
         ));
-        assert!(!satisfied(&declared, &serde_json::json!({"id": "A-1"})));
+        assert!(!satisfied(
+            &declared,
+            &batten_facts::json::json!({"id": "A-1"})
+        ));
     }
 
     /// The subject is the declared scalar, from the result or the input, and
@@ -813,7 +825,12 @@ mod tests {
         let input = batten_facts::json::json!({"args": "B-2"});
         let result = batten_facts::json::json!({"id": "A-1"});
         assert_eq!(
-            subject(&row(serde_json::json!({"key_from": "id"})), &input, &result).as_deref(),
+            subject(
+                &row(batten_facts::json::json!({"key_from": "id"})),
+                &input,
+                &result
+            )
+            .as_deref(),
             Some("A-1")
         );
         let from_input = row(
@@ -826,7 +843,7 @@ mod tests {
         assert_eq!(
             subject(
                 &from_input,
-                &serde_json::json!({"args": "not-a-key"}),
+                &batten_facts::json::json!({"args": "not-a-key"}),
                 &result
             ),
             None
@@ -964,7 +981,7 @@ mod tests {
         assert_eq!(
             render(
                 &groom(),
-                &serde_json::Value::Null,
+                &batten_facts::json::Value::Null,
                 9,
                 &|_| None,
                 &|_, _| None,
@@ -1002,7 +1019,7 @@ mod tests {
         // tight one that also matches the empty subject is no exception.
         for shape in ["^[A-Z]+-[0-9]+$", "^([A-Z]+-[0-9]+)?$"] {
             assert!(
-                validate(&[row(serde_json::json!({
+                validate(&[row(batten_facts::json::json!({
                     "key": "named", "key_from_input": "args", "key_shape": shape,
                 }))])
                 .is_ok(),

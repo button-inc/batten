@@ -9422,7 +9422,10 @@ mod tests {
     fn the_first_json_array_is_found_after_a_line_of_prose() {
         assert_eq!(
             json_array("Loading policies\n[1, 2]\ntrailing prose\n"),
-            Some(vec![serde_json::json!(1), serde_json::json!(2)])
+            Some(vec![
+                batten_facts::json::json!(1),
+                batten_facts::json::json!(2)
+            ])
         );
     }
 

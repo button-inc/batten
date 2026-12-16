@@ -733,7 +733,7 @@ mod tests {
         // The server-side `created` bound is an optimisation; this is the fence.
         // A run carrying the right key from BEFORE the stamp is an earlier lap of
         // this same pull request, and reading it is the livelock.
-        let runs = vec![serde_json::json!({
+        let runs = vec![batten_facts::json::json!({
             "created_at": "2026-09-04T00:00:00Z",
             "display_title": "fast-forward #42 @1001",
             "status": "completed",
@@ -755,7 +755,7 @@ mod tests {
     fn a_stranger_s_run_in_the_same_window_is_not_this_lap_s_answer() {
         // The measured failure: ~400 runs in thirty minutes, 243 refusals, all
         // attached to trunk's tip. Only the key tells them apart.
-        let runs = vec![serde_json::json!({
+        let runs = vec![batten_facts::json::json!({
             "created_at": "2026-09-04T02:00:00Z",
             "display_title": "fast-forward #99 @2002",
             "status": "completed",
@@ -769,11 +769,11 @@ mod tests {
 
     #[test]
     fn an_incomplete_run_is_not_yet_an_answer() {
-        let runs = vec![serde_json::json!({
+        let runs = vec![batten_facts::json::json!({
             "created_at": "2026-09-04T02:00:00Z",
             "display_title": "fast-forward #42 @1001",
             "status": "in_progress",
-            "conclusion": serde_json::Value::Null,
+            "conclusion": batten_facts::json::Value::Null,
         })];
         assert_eq!(
             concluded(&runs, "2026-09-04T01:00:00Z", "fast-forward #42 @1001"),
@@ -784,7 +784,7 @@ mod tests {
     /// The window is inclusive: a run created at the stamp itself is this lap's.
     #[test]
     fn a_run_created_at_the_stamp_is_inside_the_window() {
-        let runs = vec![serde_json::json!({
+        let runs = vec![batten_facts::json::json!({
             "created_at": "2026-09-04T01:00:00Z",
             "display_title": "fast-forward #42 @1001",
             "status": "completed",

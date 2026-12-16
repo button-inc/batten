@@ -3031,8 +3031,8 @@ mod tests {
         let first = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         let second = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(
-            serde_json::to_string(&first).unwrap(),
-            serde_json::to_string(&second).unwrap()
+            batten_facts::json::to_string(&first).unwrap(),
+            batten_facts::json::to_string(&second).unwrap()
         );
     }
 
@@ -3055,8 +3055,8 @@ mod tests {
         let first = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         let second = resolve_with_env(&dir, &Overrides::default(), &no_env).unwrap();
         assert_eq!(
-            serde_json::to_string(&first).unwrap(),
-            serde_json::to_string(&second).unwrap()
+            batten_facts::json::to_string(&first).unwrap(),
+            batten_facts::json::to_string(&second).unwrap()
         );
     }
 }

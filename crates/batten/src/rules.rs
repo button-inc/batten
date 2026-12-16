@@ -5435,7 +5435,7 @@ fn review_value(
                             "findings": record
                                 .findings
                                 .iter()
-                                .map(|finding| serde_json::json!({
+                                .map(|finding| batten_facts::json::json!({
                                     "path": finding.path,
                                     "line": finding.line,
                                     "clause": finding.clause,
@@ -5465,7 +5465,7 @@ fn symbols_value(
             "sites": resolved
                 .sites
                 .iter()
-                .map(|site| serde_json::json!({
+                .map(|site| batten_facts::json::json!({
                     "path": site.path,
                     "line": site.line,
                     "lint": site.lint,
@@ -5777,7 +5777,7 @@ pub(crate) fn tree_value(
         String::from("missing"),
         batten_facts::json::Value::Object(missing),
     );
-    let document = batten_facts::json::json!({ "tree": serde_json::Value::Object(tree) });
+    let document = batten_facts::json::json!({ "tree": batten_facts::json::Value::Object(tree) });
     (document, projected.causes)
 }
 
@@ -10281,7 +10281,7 @@ mod tests {
             assert!(offset > 1, "the premise: a span past the first byte");
             assert_eq!(
                 node["counts"]["tokens"],
-                serde_json::json!(crate::o200k::tokens(&text[offset..offset + bytes])),
+                batten_facts::json::json!(crate::o200k::tokens(&text[offset..offset + bytes])),
                 "{node}"
             );
         }
@@ -11094,14 +11094,14 @@ mod tests {
         for direction in Direction::ALL {
             let json = format!("\"{}\"", direction.as_str());
             assert_eq!(
-                serde_json::from_str::<Direction>(&json).unwrap(),
+                batten_facts::json::from_str::<Direction>(&json).unwrap(),
                 *direction
             );
         }
         // The two vocabularies do not overlap: a severity token in `direction`
         // is a usage error, never a reinterpretation.
-        assert!(serde_json::from_str::<Direction>("\"deny\"").is_err());
-        assert!(serde_json::from_str::<Direction>("\"decreasing\"").is_err());
+        assert!(batten_facts::json::from_str::<Direction>("\"deny\"").is_err());
+        assert!(batten_facts::json::from_str::<Direction>("\"decreasing\"").is_err());
     }
 
     /// A mediated write is judged against a denying ratchet that names its
@@ -11642,9 +11642,9 @@ mod tests {
             .and_then(|value| value.as_array())
             .expect("the consumer was projected");
         assert!(
-            edges
-                .iter()
-                .all(|edge| { edge.get("to").and_then(serde_json::Value::as_str) == Some("") }),
+            edges.iter().all(|edge| {
+                edge.get("to").and_then(batten_facts::json::Value::as_str) == Some("")
+            }),
             "two roots must leave every root-item edge unresolved: {edges:?}"
         );
 
@@ -11668,7 +11668,7 @@ mod tests {
             .expect("the consumer was projected");
         assert!(
             edges.iter().any(|edge| {
-                edge.get("to").and_then(serde_json::Value::as_str) == Some("right")
+                edge.get("to").and_then(batten_facts::json::Value::as_str) == Some("right")
             }),
             "one root resolves the edge through its own table: {edges:?}"
         );
@@ -13972,7 +13972,10 @@ mod tests {
         for &scope in RuleScope::ALL {
             let json = batten_facts::json::to_string(&scope).unwrap();
             assert_eq!(json, format!("\"{}\"", scope.as_str()));
-            assert_eq!(serde_json::from_str::<RuleScope>(&json).unwrap(), scope);
+            assert_eq!(
+                batten_facts::json::from_str::<RuleScope>(&json).unwrap(),
+                scope
+            );
         }
         // `ALL` stays total: a new variant must extend it or this stops compiling.
         for scope in RuleScope::ALL {
@@ -13992,14 +13995,14 @@ mod tests {
         for &severity in RuleSeverity::ALL {
             let token = format!("\"{}\"", severity.as_str());
             assert!(
-                serde_json::from_str::<RuleScope>(&token).is_err(),
+                batten_facts::json::from_str::<RuleScope>(&token).is_err(),
                 "severity token {token} must not parse as a scope"
             );
         }
         for &scope in RuleScope::ALL {
             let token = format!("\"{}\"", scope.as_str());
             assert!(
-                serde_json::from_str::<RuleSeverity>(&token).is_err(),
+                batten_facts::json::from_str::<RuleSeverity>(&token).is_err(),
                 "scope token {token} must not parse as a severity"
             );
         }
@@ -16791,7 +16794,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         ]);
         assert_eq!(
             project_declared(&cache, "n.rs", Wanted::Units),
-            Ok(serde_json::json!({"nodes": []}))
+            Ok(batten_facts::json::json!({"nodes": []}))
         );
         assert_eq!(
             project_declared(&cache, "n.rs", Wanted::Lines),
@@ -16799,14 +16802,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             "units held under another projection are not its answer"
         );
         let document = project_declared(&cache, "d.json", Wanted::Document).expect("parsed");
-        assert_eq!(document["a"], serde_json::json!(1), "{document}");
+        assert_eq!(document["a"], batten_facts::json::json!(1), "{document}");
         assert_eq!(
             project_declared(&cache, "l.txt", Wanted::Lines),
-            Ok(serde_json::json!(["x"]))
+            Ok(batten_facts::json::json!(["x"]))
         );
         assert_eq!(
             project_declared(&cache, "i.rs", Wanted::Invocations),
-            Ok(serde_json::json!([]))
+            Ok(batten_facts::json::json!([]))
         );
         assert_eq!(
             project_declared(&cache, "u.json", Wanted::Document),
@@ -16886,7 +16889,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert_eq!(
             out.get("p").map(|node| node["k"].clone()),
-            Some(serde_json::json!(2))
+            Some(batten_facts::json::json!(2))
         );
         assert_eq!(missing, ["n", "l", "gone"]);
         assert_eq!(
@@ -17033,7 +17036,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let review = crate::facts::Look::Is(BTreeMap::from([(String::from("r"), record)]));
         assert_eq!(
             review_value(&review),
-            serde_json::json!({"r": {
+            batten_facts::json::json!({"r": {
                 "provenance": {"tool": "agent", "version": "1", "invocation": ["--x"], "prompt": "d1"},
                 "subject": {"kind": "document", "digest": "d2"},
                 "findings": [{"path": "a.md", "line": 3, "clause": "§7"}],
@@ -17041,7 +17044,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         );
         assert_eq!(
             review_value(&crate::facts::Look::IsNot),
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
         let resolved = crate::symbols::Resolved {
             provenance: crate::symbols::Provenance {
@@ -17057,14 +17060,14 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         };
         assert_eq!(
             symbols_value(&crate::facts::Look::Is(resolved)),
-            serde_json::json!({
+            batten_facts::json::json!({
                 "provenance": {"tool": "lint", "version": "2", "invocation": ["--y"]},
                 "sites": [{"path": "a.rs", "line": 4, "lint": "clippy::x"}],
             })
         );
         assert_eq!(
             symbols_value(&crate::facts::Look::CouldNotLook),
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
     }
 
@@ -18534,7 +18537,7 @@ violation contains {
         ];
         let registers = vec![table_register("keys", "reg.md", 2)];
         let traversals: Vec<crate::traversal::DeclaredTraversal> = vec![
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "id": "t",
                 "seeds": "s*.md",
                 "edge": [{"label": "spec", "field": "spec", "to": {"register": "keys"}}],
@@ -18557,11 +18560,19 @@ violation contains {
         )
         .expect("walks");
         let outcome = |seed: &str| walked["t"][seed]["outcome"].clone();
-        assert_eq!(outcome("s1.md"), serde_json::json!("exhausted"), "{walked}");
-        assert_eq!(outcome("s2.md"), serde_json::json!("exhausted"), "{walked}");
+        assert_eq!(
+            outcome("s1.md"),
+            batten_facts::json::json!("exhausted"),
+            "{walked}"
+        );
+        assert_eq!(
+            outcome("s2.md"),
+            batten_facts::json::json!("exhausted"),
+            "{walked}"
+        );
         assert_eq!(
             walked["t"]["s1.md"]["visited"],
-            serde_json::json!(2),
+            batten_facts::json::json!(2),
             "the seed and the register node it names: {walked}"
         );
     }
@@ -18574,7 +18585,7 @@ violation contains {
     fn an_edge_naming_an_undeclared_register_is_refused() {
         let dir = temp_dir("rules-walk-undeclared-register");
         let traversals: Vec<crate::traversal::DeclaredTraversal> = vec![
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "id": "t",
                 "seeds": "s*.md",
                 "edge": [{"label": "spec", "field": "spec", "to": {"register": "missing"}}],
@@ -18723,10 +18734,10 @@ mod half_tests {
                 .extend(extra.as_object().unwrap().clone());
             row(RuleKind::Ratchet, &fields).validate_ratchet_measure()
         };
-        assert!(count(serde_json::json!({"pattern": "clippy::x"})).is_ok());
-        assert!(count(serde_json::json!({})).is_err(), "no lint");
+        assert!(count(batten_facts::json::json!({"pattern": "clippy::x"})).is_ok());
+        assert!(count(batten_facts::json::json!({})).is_err(), "no lint");
         assert!(
-            count(serde_json::json!({"pattern": "clippy::x", "regex": "y"})).is_err(),
+            count(batten_facts::json::json!({"pattern": "clippy::x", "regex": "y"})).is_err(),
             "a regex beside the lint"
         );
     }
@@ -18829,10 +18840,16 @@ mod half_tests {
         let nulled: batten_facts::json::Value =
             batten_facts::json::from_str(&null_live_keys(&document.to_string())).expect("json");
         let tree = &nulled["tree"];
-        assert_eq!(tree["documents"], serde_json::json!({"a": 1}));
-        assert_eq!(tree["staged"], serde_json::json!({"b": 2}));
-        assert_eq!(tree["missing"], serde_json::json!({"c": "unparsed"}));
-        assert_eq!(tree["records"], serde_json::json!({"runs": ["row\tx"]}));
+        assert_eq!(tree["documents"], batten_facts::json::json!({"a": 1}));
+        assert_eq!(tree["staged"], batten_facts::json::json!({"b": 2}));
+        assert_eq!(
+            tree["missing"],
+            batten_facts::json::json!({"c": "unparsed"})
+        );
+        assert_eq!(
+            tree["records"],
+            batten_facts::json::json!({"runs": ["row\tx"]})
+        );
         for live in ["git-head", "forge", "unheard-of"] {
             assert!(tree[live].is_null(), "{live} is nulled");
         }

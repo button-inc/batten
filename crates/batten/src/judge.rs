@@ -896,8 +896,8 @@ mod tests {
         let second = assemble_ok(&spans, Some(&judge));
         assert_eq!(first.serialized, second.serialized);
         assert_eq!(
-            serde_json::to_vec(&first.record).unwrap(),
-            serde_json::to_vec(&second.record).unwrap()
+            batten_facts::json::to_vec(&first.record).unwrap(),
+            batten_facts::json::to_vec(&second.record).unwrap()
         );
     }
 

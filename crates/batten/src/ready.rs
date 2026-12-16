@@ -1662,12 +1662,16 @@ fn check_claims(
         "obligations {}",
         claims
             .get("tests")
-            .and_then(serde_json::Value::as_array)
+            .and_then(batten_facts::json::Value::as_array)
             .map_or_default(|tests| tests
                 .iter()
                 .filter_map(|entry| {
-                    let file = entry.get("file").and_then(serde_json::Value::as_str)?;
-                    let mutation = entry.get("mutation").and_then(serde_json::Value::as_str)?;
+                    let file = entry
+                        .get("file")
+                        .and_then(batten_facts::json::Value::as_str)?;
+                    let mutation = entry
+                        .get("mutation")
+                        .and_then(batten_facts::json::Value::as_str)?;
                     Some(format!("{file}:{mutation}"))
                 })
                 .collect::<Vec<_>>()

@@ -2026,7 +2026,7 @@ mod tests {
         let carried = serving_mcp("abc", 202);
         let result =
             dispatch(&stood_up(), "list", &batten_facts::json::json!({})).expect("dispatched");
-        assert_eq!(result, serde_json::json!({"answered": true}));
+        assert_eq!(result, batten_facts::json::json!({"answered": true}));
         assert_eq!(
             *carried.borrow(),
             [None, Some(String::from("abc")), Some(String::from("abc"))]
@@ -2105,7 +2105,7 @@ mod tests {
     #[test]
     fn a_refused_notification_stops_the_dispatch() {
         let _ = serving_mcp("abc", 400);
-        assert!(dispatch(&stood_up(), "list", &serde_json::json!({})).is_err());
+        assert!(dispatch(&stood_up(), "list", &batten_facts::json::json!({})).is_err());
     }
 
     /// Fails by: the failure marker read from a fixed position, or matched as a
@@ -2450,7 +2450,10 @@ mod tests {
         });
         let taken = payload(&framed);
         assert!(taken.unwrapped, "a single text block is recognised framing");
-        assert_eq!(taken.value.get("id"), Some(&serde_json::json!("K-1")));
+        assert_eq!(
+            taken.value.get("id"),
+            Some(&batten_facts::json::json!("K-1"))
+        );
 
         // `structuredContent` wins where a server sends one, because it is the
         // typed answer rather than a rendering of it.
@@ -2460,7 +2463,7 @@ mod tests {
         });
         assert_eq!(
             payload(&both).value.get("id"),
-            Some(&serde_json::json!("K-2"))
+            Some(&batten_facts::json::json!("K-2"))
         );
     }
 
@@ -2869,15 +2872,25 @@ mod tests {
     #[test]
     fn an_entry_s_endpoint_is_its_first_non_empty_spelling() {
         assert_eq!(
-            endpoint_of(&node(&serde_json::json!({"endpoint": "https://e.test/"}))),
+            endpoint_of(&node(
+                &batten_facts::json::json!({"endpoint": "https://e.test/"})
+            )),
             Some("https://e.test/".to_owned())
         );
         assert_eq!(
-            endpoint_of(&node(&serde_json::json!({"httpUrl": "https://h.test/"}))),
+            endpoint_of(&node(
+                &batten_facts::json::json!({"httpUrl": "https://h.test/"})
+            )),
             Some("https://h.test/".to_owned())
         );
-        assert_eq!(endpoint_of(&node(&serde_json::json!({"url": ""}))), None);
-        assert_eq!(endpoint_of(&node(&serde_json::json!({"name": "x"}))), None);
+        assert_eq!(
+            endpoint_of(&node(&batten_facts::json::json!({"url": ""}))),
+            None
+        );
+        assert_eq!(
+            endpoint_of(&node(&batten_facts::json::json!({"name": "x"}))),
+            None
+        );
     }
 
     /// Fails by: a lone match counted as none or as several.

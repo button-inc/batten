@@ -6768,7 +6768,7 @@ mod tests {
         let node = Node::Text(at.clone());
         assert_eq!(
             Reduction::Token.apply(&Look::Is(&node)),
-            Some(serde_json::json!(at))
+            Some(batten_facts::json::json!(at))
         );
         let over = Node::Text("a".repeat(TOKEN_MAX + 1));
         assert_eq!(Reduction::Token.apply(&Look::Is(&over)), None);
@@ -6811,17 +6811,17 @@ mod tests {
     /// array whose blocks are not all text blocks concatenated anyway.
     #[test]
     fn a_buffer_with_no_text_has_no_text() {
-        assert_eq!(buffer_text(&serde_json::json!({})), None);
+        assert_eq!(buffer_text(&batten_facts::json::json!({})), None);
         assert_eq!(
-            buffer_text(&serde_json::json!({"stdout": "a", "stderr": "b"})),
+            buffer_text(&batten_facts::json::json!({"stdout": "a", "stderr": "b"})),
             Some(String::from("ab"))
         );
         assert_eq!(
-            buffer_text(&serde_json::json!([{"type": "image", "text": "x"}])),
+            buffer_text(&batten_facts::json::json!([{"type": "image", "text": "x"}])),
             None
         );
         assert_eq!(
-            buffer_text(&serde_json::json!([{"type": "text", "text": "x"}])),
+            buffer_text(&batten_facts::json::json!([{"type": "text", "text": "x"}])),
             Some(String::from("x"))
         );
     }
@@ -6895,8 +6895,8 @@ mod tests {
     /// Fails by: an integer literal matching every integer but itself.
     #[test]
     fn an_integer_literal_matches_only_its_own_value() {
-        assert!(Literal::Integer(3).matches(&serde_json::json!(3)));
-        assert!(!Literal::Integer(3).matches(&serde_json::json!(4)));
-        assert!(!Literal::Integer(3).matches(&serde_json::json!("3")));
+        assert!(Literal::Integer(3).matches(&batten_facts::json::json!(3)));
+        assert!(!Literal::Integer(3).matches(&batten_facts::json::json!(4)));
+        assert!(!Literal::Integer(3).matches(&batten_facts::json::json!("3")));
     }
 }

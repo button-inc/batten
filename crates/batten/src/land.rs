@@ -8653,8 +8653,8 @@ mod tests {
             id == "101"
         });
         assert_eq!(
-            serde_json::to_value(&record).ok(),
-            Some(serde_json::json!({
+            batten_facts::json::to_value(&record).ok(),
+            Some(batten_facts::json::json!({
                 "head": "abc",
                 "failed": [
                     {"id": "101", "name": "test (ubuntu)", "read": true},

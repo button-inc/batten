@@ -47,7 +47,7 @@ fn the_verb_reports_this_repositorys_gates_as_pointers() {
     let document: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("one JSON document");
 
-    assert_eq!(document["configured"], serde_json::json!(true));
+    assert_eq!(document["configured"], batten_facts::json::json!(true));
     let gates = document["gates"].as_array().expect("gates is an array");
     assert!(
         gates.iter().any(|gate| gate["id"] == "no-fixture-secrets"),
@@ -84,7 +84,7 @@ fn an_unconfigured_repository_answers_rather_than_failing() {
     );
     let document: batten_facts::json::Value =
         batten_facts::json::from_slice(&output.stdout).expect("one JSON document even here");
-    assert_eq!(document["configured"], serde_json::json!(false));
+    assert_eq!(document["configured"], batten_facts::json::json!(false));
 
     // AND THE GATE LIST IS NOT EMPTY, which is the whole point of this case.
     // `resolve` succeeds with the built-in defaults where no authority exists,

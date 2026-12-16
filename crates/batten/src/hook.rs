@@ -7972,7 +7972,7 @@ pub fn write_sites(envelope: &Envelope, start: &Path) -> Option<Vec<(Value, std:
             .iter()
             .find_map(|pointer| envelope.input.pointer(pointer).and_then(Value::as_str))?;
         return Some(vec![(
-            serde_json::json!({ "path": writes }),
+            batten_facts::json::json!({ "path": writes }),
             start.join(named),
         )]);
     }
@@ -9934,7 +9934,7 @@ fn call_document_wanting(
             crate::facts::Fact::Budgeted => Some(match facts.budgeted {
                 crate::facts::Look::Is(measures) => batten_facts::json::json!(measures
                     .iter()
-                    .map(|measure| serde_json::json!({
+                    .map(|measure| batten_facts::json::json!({
                         "name": measure.name,
                         "breach": crate::budget::breach(measure).is_some(),
                     }))
@@ -9986,9 +9986,9 @@ fn call_document_wanting(
             crate::facts::Fact::ShellIntroduced => Some(batten_facts::json::json!({
                 "look": facts.shell_introduced.as_str(),
                 "reason": match facts.shell_introduced {
-                    crate::facts::Look::Is(reason) => serde_json::Value::from(*reason),
+                    crate::facts::Look::Is(reason) => batten_facts::json::Value::from(*reason),
                     crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                        serde_json::Value::Null
+                        batten_facts::json::Value::Null
                     }
                 },
             })),
@@ -10042,8 +10042,8 @@ fn call_document_wanting(
                     crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
                         batten_facts::json::json!({
                             "look": look,
-                            "bytes": serde_json::Value::Null,
-                            "lines": serde_json::Value::Null,
+                            "bytes": batten_facts::json::Value::Null,
+                            "lines": batten_facts::json::Value::Null,
                         })
                     }
                 })
@@ -10391,10 +10391,10 @@ fn call_document_wanting(
             // undefined and therefore as *does not hold* — so a predicate over
             // segments cannot fire on a call nobody could read.
             "segments": match segments(&envelope.command) {
-                crate::facts::Look::Is(parsed) => serde_json::Value::Array(parsed
+                crate::facts::Look::Is(parsed) => batten_facts::json::Value::Array(parsed
                 .iter()
                 .map(|segment| {
-                    serde_json::json!({
+                    batten_facts::json::json!({
                         "words": segment.words,
                         // CLOUD-2670: the redirection tokens, the suffix of
                         // `words`, which keeps its meaning for its readers.
@@ -10441,13 +10441,13 @@ fn call_document_wanting(
                         // because the character walk split on `;` and had no
                         // idea what a loop was. A parse has no such token.
                         "construct": segment.construct.map(|(kind, role)| {
-                            serde_json::json!({"kind": kind, "role": role})
+                            batten_facts::json::json!({"kind": kind, "role": role})
                         }),
                     })
                 })
                 .collect::<Vec<_>>()),
                 crate::facts::Look::CouldNotLook | crate::facts::Look::IsNot => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             },
             // WHAT EACH SEGMENT ACTUALLY RUNS, AND WHETHER THE PIN SELECTED IT
@@ -10463,7 +10463,7 @@ fn call_document_wanting(
             // asks whether the program is one the pin provides; it does not
             // re-parse the command to find out what the program was.
             "programs": if wants.reads("programs") {
-                serde_json::json!(program_reach(&envelope.command).as_slice())
+                batten_facts::json::json!(program_reach(&envelope.command).as_slice())
             } else {
                 Value::Null
             },
@@ -17163,7 +17163,10 @@ mod tests {
         assert_eq!(envelope.call_id.as_deref(), Some("toolu_1"));
         assert_eq!(
             envelope.mediated,
-            Some(("mcp__linear__get_issue".to_owned(), serde_json::json!({})))
+            Some((
+                "mcp__linear__get_issue".to_owned(),
+                batten_facts::json::json!({})
+            ))
         );
     }
 
@@ -17772,11 +17775,11 @@ mod tests {
         let call = project(&forge);
         assert_eq!(
             call.pointer("/call/forge/event"),
-            Some(&serde_json::json!("pull_request"))
+            Some(&batten_facts::json::json!("pull_request"))
         );
         assert_eq!(
             call.pointer("/call/forge/action"),
-            Some(&serde_json::json!("opened"))
+            Some(&batten_facts::json::json!("opened"))
         );
         let key = call
             .pointer("/call/forge/key")
@@ -17786,7 +17789,7 @@ mod tests {
         assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_eq!(
             project(&envelope("git status")).pointer("/call/forge"),
-            Some(&serde_json::Value::Null)
+            Some(&batten_facts::json::Value::Null)
         );
     }
 
@@ -17965,9 +17968,12 @@ mod tests {
         let reach = program_reach("git config --get core.hooksPath 2>/dev/null");
         assert_eq!(
             reach[0]["arguments"],
-            serde_json::json!(["config", "--get", "core.hooksPath"])
+            batten_facts::json::json!(["config", "--get", "core.hooksPath"])
         );
-        assert_eq!(*program_reach("> /tmp/f"), Vec::<serde_json::Value>::new());
+        assert_eq!(
+            *program_reach("> /tmp/f"),
+            Vec::<batten_facts::json::Value>::new()
+        );
     }
 
     /// Fails by: a joined line's redirections lost, so the line after reads
@@ -17976,10 +17982,10 @@ mod tests {
     fn a_joined_lines_redirects_stay_with_their_own_line() {
         let reach =
             program_reach("cd /tmp 2>/dev/null\ngit config --get core.hooksPath 2>/dev/null");
-        assert_eq!(reach[0]["arguments"], serde_json::json!(["/tmp"]));
+        assert_eq!(reach[0]["arguments"], batten_facts::json::json!(["/tmp"]));
         assert_eq!(
             reach[1]["arguments"],
-            serde_json::json!(["config", "--get", "core.hooksPath"])
+            batten_facts::json::json!(["config", "--get", "core.hooksPath"])
         );
     }
 
@@ -17996,15 +18002,15 @@ mod tests {
             batten_facts::json::from_str(&document).expect("it parses");
         assert_eq!(
             parsed["call"]["segments"][0]["redirects"],
-            serde_json::json!([">", "/tmp/log", "2>&1"])
+            batten_facts::json::json!([">", "/tmp/log", "2>&1"])
         );
         assert_eq!(
             parsed["call"]["segments"][0]["words"],
-            serde_json::json!(["cargo", "build", ">", "/tmp/log", "2>&1"])
+            batten_facts::json::json!(["cargo", "build", ">", "/tmp/log", "2>&1"])
         );
         assert_eq!(
             parsed["call"]["segments"][0]["redirect-writes"],
-            serde_json::json!(["/tmp/log"])
+            batten_facts::json::json!(["/tmp/log"])
         );
     }
 
@@ -18144,7 +18150,7 @@ mod tests {
         let reach = program_reach("f() { git \"$1\" --force origin main; }; f push");
         assert!(
             reach.iter().any(|entry| entry["arguments"]
-                == serde_json::json!(["push", "--force", "origin", "main"])),
+                == batten_facts::json::json!(["push", "--force", "origin", "main"])),
             "{reach:?}"
         );
         // An argument the body only prints is not a program.
@@ -18420,7 +18426,7 @@ mod tests {
                 parsed
                     .get("facts")
                     .and_then(|facts| facts.get(could_not_look)),
-                Some(&serde_json::Value::Null),
+                Some(&batten_facts::json::Value::Null),
                 "`{could_not_look}` must be present and null, never missing"
             );
         }
@@ -18478,7 +18484,7 @@ mod tests {
         );
         assert_eq!(
             rendered(&crate::facts::Look::IsNot, &crate::facts::Look::IsNot)["receipts"],
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
     }
 
@@ -18507,7 +18513,7 @@ mod tests {
             batten_facts::json::from_str(&document).expect("the document parses");
         assert_eq!(
             parsed["facts"]["receipts"]["verify"],
-            serde_json::Value::from("stale-head")
+            batten_facts::json::Value::from("stale-head")
         );
     }
 
@@ -21709,7 +21715,7 @@ deny contains "refused by themodule" if {
             .expect("Gemini delivers an advisory on BeforeTool");
         assert_eq!(body, "drift: 1 changed", "the body is the text, verbatim");
         assert!(
-            serde_json::from_str::<serde_json::Value>(&body).is_err(),
+            batten_facts::json::from_str::<batten_facts::json::Value>(&body).is_err(),
             "a Gemini advisory that parsed as JSON would be read as a DECISION: {body}"
         );
     }
@@ -23089,14 +23095,17 @@ deny contains "refused by themodule" if {
     #[test]
     fn an_agent_id_must_be_present_and_non_empty() {
         assert_eq!(
-            present_str(&serde_json::json!({"agent_id": "a"}), "agent_id").as_deref(),
+            present_str(&batten_facts::json::json!({"agent_id": "a"}), "agent_id").as_deref(),
             Some("a")
         );
         assert_eq!(
-            present_str(&serde_json::json!({"agent_id": ""}), "agent_id"),
+            present_str(&batten_facts::json::json!({"agent_id": ""}), "agent_id"),
             None
         );
-        assert_eq!(present_str(&serde_json::json!({}), "agent_id"), None);
+        assert_eq!(
+            present_str(&batten_facts::json::json!({}), "agent_id"),
+            None
+        );
     }
 
     /// A read target is the read tool's path, and nothing else's.
@@ -23934,11 +23943,11 @@ deny contains "refused by themodule" if {
     fn edit_spans_are_read_in_order_with_their_flags() {
         let span = |old: &str, new: &str, all: bool| (old.to_owned(), new.to_owned(), all);
         assert_eq!(
-            edit_spans_of(&serde_json::json!({ "old_string": "a", "new_string": "b" })),
+            edit_spans_of(&batten_facts::json::json!({ "old_string": "a", "new_string": "b" })),
             Some(vec![span("a", "b", false)])
         );
         assert_eq!(
-            edit_spans_of(&serde_json::json!({
+            edit_spans_of(&batten_facts::json::json!({
                 "edits": [
                     { "old_string": "x", "new_string": "y", "replace_all": true },
                     { "old_string": "p", "new_string": "q" },
@@ -23946,7 +23955,10 @@ deny contains "refused by themodule" if {
             })),
             Some(vec![span("x", "y", true), span("p", "q", false)])
         );
-        assert_eq!(edit_spans_of(&serde_json::json!({ "content": "c" })), None);
+        assert_eq!(
+            edit_spans_of(&batten_facts::json::json!({ "content": "c" })),
+            None
+        );
     }
 
     /// A receipt row on `gh pr ready` requiring `verify`.
@@ -24328,7 +24340,10 @@ deny contains "refused by themodule" if {
         assert_eq!(reach.len(), 1);
         assert_eq!(reach[0]["program"], "./bin/tool");
         assert_eq!(reach[0]["name"], "tool");
-        assert_eq!(reach[0]["arguments"], serde_json::json!(["--flag", "x"]));
+        assert_eq!(
+            reach[0]["arguments"],
+            batten_facts::json::json!(["--flag", "x"])
+        );
     }
 
     /// A git, gh or mise entry carries its first verb past the program's own
@@ -24342,16 +24357,25 @@ deny contains "refused by themodule" if {
         let entry = |command: &str| program_reach(command)[0].clone();
         let pushed = entry("git -C /repo push origin");
         assert_eq!(pushed["subcommand"], "push");
-        assert_eq!(pushed["global-options"], serde_json::json!(["-C", "/repo"]));
+        assert_eq!(
+            pushed["global-options"],
+            batten_facts::json::json!(["-C", "/repo"])
+        );
         let version = entry("git --version");
-        assert_eq!(version["subcommand"], serde_json::Value::Null);
-        assert_eq!(version["global-options"], serde_json::json!(["--version"]));
+        assert_eq!(version["subcommand"], batten_facts::json::Value::Null);
+        assert_eq!(
+            version["global-options"],
+            batten_facts::json::json!(["--version"])
+        );
         let viewed = entry("gh -R o/r pr view 1");
         assert_eq!(viewed["subcommand"], "pr");
-        assert_eq!(viewed["global-options"], serde_json::json!(["-R", "o/r"]));
+        assert_eq!(
+            viewed["global-options"],
+            batten_facts::json::json!(["-R", "o/r"])
+        );
         let read = entry("cat f");
-        assert_eq!(read["subcommand"], serde_json::Value::Null);
-        assert_eq!(read["global-options"], serde_json::Value::Null);
+        assert_eq!(read["subcommand"], batten_facts::json::Value::Null);
+        assert_eq!(read["global-options"], batten_facts::json::Value::Null);
     }
 
     /// The names of every program a command reaches, in order.
@@ -24444,18 +24468,18 @@ deny contains "refused by themodule" if {
         };
         assert_eq!(
             source("cd sub; bash script.sh"),
-            Some(serde_json::json!("sub/script.sh"))
+            Some(batten_facts::json::json!("sub/script.sh"))
         );
         // A `cd` on an EARLIER LINE of a segment moves the lines after it,
         // whatever ends the segment. Fails by: only the terminator asked.
         assert_eq!(
             source("cd sub\nbash script.sh | true"),
-            Some(serde_json::json!("sub/script.sh"))
+            Some(batten_facts::json::json!("sub/script.sh"))
         );
         for command in ["cd sub | true; bash script.sh", "cd sub & bash script.sh"] {
             assert_eq!(
                 source(command),
-                Some(serde_json::json!("script.sh")),
+                Some(batten_facts::json::json!("script.sh")),
                 "{command}"
             );
         }
@@ -24692,17 +24716,17 @@ deny contains "refused by themodule" if {
         ] {
             assert_eq!(
                 program_reach(command)[0].clone()["tasks"],
-                serde_json::json!(tasks),
+                batten_facts::json::json!(tasks),
                 "{command}"
             );
         }
         assert_eq!(
             program_reach("mise exec -- ls")[0].clone()["tasks"],
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
         assert_eq!(
             program_reach("mise ls")[0].clone()["tasks"],
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
     }
 
@@ -24796,7 +24820,7 @@ deny contains "refused by themodule" if {
         );
         assert_eq!(
             task_programs("ls", &crate::facts::Look::CouldNotLook),
-            serde_json::Value::Null
+            batten_facts::json::Value::Null
         );
     }
 
@@ -25767,7 +25791,11 @@ deny contains "refused by themodule" if {
                 "an unread `{key}` was built: {call}"
             );
         }
-        assert_eq!(document["facts"], serde_json::json!({}), "no fact is read");
+        assert_eq!(
+            document["facts"],
+            batten_facts::json::json!({}),
+            "no fact is read"
+        );
         assert!(
             call.get("operation").is_some(),
             "a cheap key is always built"
@@ -25861,7 +25889,7 @@ deny contains "refused by themodule" if {
         };
         assert!(
             matches!(
-                with(serde_json::json!({"content": "#!/bin/sh\necho\n"})),
+                with(batten_facts::json::json!({"content": "#!/bin/sh\necho\n"})),
                 crate::facts::Look::Is(_)
             ),
             "THE PREMISE: the same content written as a file introduces a shebang"
@@ -25996,7 +26024,7 @@ deny contains "refused by themodule" if {
             let reached = unread_reach(text, false, None, REACH_DEPTH, Stage::call());
             assert_eq!(
                 reached.first().map(|entry| &entry["name"]),
-                Some(&serde_json::json!("git")),
+                Some(&batten_facts::json::json!("git")),
                 "{text}: {reached:?}"
             );
         }
@@ -26497,13 +26525,16 @@ deny contains "refused by themodule" if {
     fn a_mediated_call_without_params_carries_an_empty_object() {
         assert_eq!(
             mediated_mcp_call("batten mcp call linear get_issue"),
-            Some(("mcp__linear__get_issue".to_owned(), serde_json::json!({})))
+            Some((
+                "mcp__linear__get_issue".to_owned(),
+                batten_facts::json::json!({})
+            ))
         );
         assert_eq!(
             mediated_mcp_call(r#"batten mcp call linear get_issue '{"id":"X"}'"#),
             Some((
                 "mcp__linear__get_issue".to_owned(),
-                serde_json::json!({"id": "X"})
+                batten_facts::json::json!({"id": "X"})
             ))
         );
         assert_eq!(

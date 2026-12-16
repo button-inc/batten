@@ -335,7 +335,7 @@ fn a_contested_key_names_the_committed_layer_beside_the_override() {
     assert_eq!(document["strictness"]["source"], "env");
     assert_eq!(
         document["strictness"]["contributors"],
-        serde_json::json!([
+        batten_facts::json::json!([
             {"layer": "repo-config", "provenance": "committed"},
             {"layer": "env", "provenance": "ambient"},
         ]),
@@ -356,14 +356,14 @@ fn a_contested_key_names_the_committed_layer_beside_the_override() {
     assert_eq!(document["strictness"]["source"], "env");
     assert_eq!(
         document["strictness"]["contributors"],
-        serde_json::json!([{"layer": "env", "provenance": "ambient"}]),
+        batten_facts::json::json!([{"layer": "env", "provenance": "ambient"}]),
         "a key exactly one layer set reports exactly one contributor"
     );
 
     // And an authority key no override can reach reports its one layer.
     assert_eq!(
         document_with_strictness_env(&committed, "strict").1["version"]["contributors"],
-        serde_json::json!([{"layer": "repo-config", "provenance": "committed"}])
+        batten_facts::json::json!([{"layer": "repo-config", "provenance": "committed"}])
     );
 }
 

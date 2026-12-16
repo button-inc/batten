@@ -228,7 +228,7 @@ mod tests {
         );
         assert_eq!(
             Reduction::Token.apply(&parsed.at("state")),
-            Some(serde_json::json!("todo")),
+            Some(batten_facts::json::json!("todo")),
             "a bounded whitespace-free value is a token"
         );
     }
@@ -250,19 +250,19 @@ mod tests {
         let parsed = node(r#"{"labels": ["a", "b"]}"#);
         assert_eq!(
             Reduction::Present.apply(&parsed.at("nothing")),
-            Some(serde_json::json!(false))
+            Some(batten_facts::json::json!(false))
         );
         assert_eq!(
             Reduction::Count.apply(&parsed.at("nothing")),
-            Some(serde_json::json!(0))
+            Some(batten_facts::json::json!(0))
         );
         assert_eq!(
             Reduction::Count.apply(&parsed.at("labels")),
-            Some(serde_json::json!(2))
+            Some(batten_facts::json::json!(2))
         );
         assert_eq!(
             Reduction::Present.apply(&parsed.at("labels")),
-            Some(serde_json::json!(true))
+            Some(batten_facts::json::json!(true))
         );
     }
 
@@ -360,8 +360,8 @@ mod tests {
         assert_eq!(
             found,
             std::collections::BTreeMap::from([
-                ("by-path".to_owned(), serde_json::json!("todo")),
-                ("by-text".to_owned(), serde_json::json!("todo")),
+                ("by-path".to_owned(), batten_facts::json::json!("todo")),
+                ("by-text".to_owned(), batten_facts::json::json!("todo")),
             ])
         );
     }

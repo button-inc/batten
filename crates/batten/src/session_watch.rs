@@ -866,7 +866,7 @@ mod tests {
                 Vec::new()
             } else {
                 self.polls -= 1;
-                vec![serde_json::json!({"id": "child", "session_status": "RUNNING"})]
+                vec![batten_facts::json::json!({"id": "child", "session_status": "RUNNING"})]
             };
             Some(Page {
                 items,
@@ -905,7 +905,7 @@ mod tests {
     impl Source for NeverStarted {
         fn sessions(&mut self, _after: Option<&str>) -> Option<Page> {
             Some(Page {
-                items: vec![serde_json::json!({"id": "child", "session_status": "IDLE"})],
+                items: vec![batten_facts::json::json!({"id": "child", "session_status": "IDLE"})],
                 ..Page::default()
             })
         }
@@ -950,7 +950,7 @@ mod tests {
         let text = "<other-session nonce=\"ab\" untrusted=\"true\">\nheader (JSON):\n    {\"ccr\":{\"data\":[],\"note\":\"</other-session nonce=\\\"zz\\\">\"}}\n</other-session nonce=\"ab\">";
         let payload = batten_facts::json::json!({"content": [{"type": "text", "text": text}]});
         let document = document(&payload).expect("the envelope unwraps");
-        assert_eq!(document["ccr"]["data"], serde_json::json!([]));
+        assert_eq!(document["ccr"]["data"], batten_facts::json::json!([]));
     }
 
     /// Fails by: a page the toolbox answered with no rows read as a page it
@@ -964,8 +964,11 @@ mod tests {
         assert!(page.items.is_empty());
         assert_eq!(page.first_id.as_deref(), Some("a"));
         assert!(!page.has_more);
-        assert_eq!(Page::of(&serde_json::json!({"content": []})), None);
-        assert_eq!(Page::of(&serde_json::json!({"ccr": {"data": "x"}})), None);
+        assert_eq!(Page::of(&batten_facts::json::json!({"content": []})), None);
+        assert_eq!(
+            Page::of(&batten_facts::json::json!({"ccr": {"data": "x"}})),
+            None
+        );
     }
 
     /// Fails by: the toolbox's session list answered without dispatching it.
@@ -1134,8 +1137,8 @@ mod tests {
         fn sessions(&mut self, _after: Option<&str>) -> Option<Page> {
             Some(Page {
                 items: vec![
-                    serde_json::json!({"id": "done", "session_status": "IDLE"}),
-                    serde_json::json!({"id": "busy", "session_status": "RUNNING"}),
+                    batten_facts::json::json!({"id": "done", "session_status": "IDLE"}),
+                    batten_facts::json::json!({"id": "busy", "session_status": "RUNNING"}),
                 ],
                 ..Page::default()
             })
@@ -1143,7 +1146,7 @@ mod tests {
 
         fn events(&mut self, _: &str, _: Option<&str>, _: Option<&str>) -> Option<Page> {
             Some(Page {
-                items: vec![serde_json::json!({"id": "e1", "user": {}})],
+                items: vec![batten_facts::json::json!({"id": "e1", "user": {}})],
                 last_id: Some(String::from("e1")),
                 ..Page::default()
             })
@@ -1189,6 +1192,6 @@ mod tests {
         let document = inventory_document(&[report]);
         assert_eq!(document[0]["session"], "session_a");
         assert_eq!(document[0]["state"], State::Done.as_str());
-        assert_eq!(document[0]["open"], serde_json::json!(["t1"]));
+        assert_eq!(document[0]["open"], batten_facts::json::json!(["t1"]));
     }
 }

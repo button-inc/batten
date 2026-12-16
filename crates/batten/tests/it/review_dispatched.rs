@@ -523,7 +523,11 @@ fn verdicts_with(root: &Path, extra: &batten_facts::json::Value) -> Vec<String> 
 fn a_positional_runner_is_handed_the_prompt_as_an_argument() {
     let root = repo("review-prompt-positional", "body\n", "", 0);
     assert!(
-        verdicts_with(&root, &serde_json::json!({"prompt_arg": "positional"})).is_empty(),
+        verdicts_with(
+            &root,
+            &batten_facts::json::json!({"prompt_arg": "positional"})
+        )
+        .is_empty(),
         "the dispatch completed"
     );
     // THE POINTER, not a phrase from the prompt: the prose is edited freely and
@@ -568,7 +572,11 @@ fn a_runner_whose_probe_says_it_is_not_ready_is_could_not_look() {
     )
     .expect("the probe answers not-ready");
     assert!(
-        verdicts_with(&root, &serde_json::json!({"probe": ["setup", "--json"]})).is_empty(),
+        verdicts_with(
+            &root,
+            &batten_facts::json::json!({"probe": ["setup", "--json"]})
+        )
+        .is_empty(),
         "an unauthenticated reviewer is unjudgeable, not guilty"
     );
     assert_eq!(calls(&root), 0, "and nothing was dispatched");
@@ -579,7 +587,11 @@ fn a_runner_whose_probe_says_it_is_not_ready_is_could_not_look() {
 fn a_runner_whose_probe_says_it_is_ready_dispatches() {
     let root = repo("review-probe-ready", "body\n", "", 0);
     assert!(
-        verdicts_with(&root, &serde_json::json!({"probe": ["setup", "--json"]})).is_empty(),
+        verdicts_with(
+            &root,
+            &batten_facts::json::json!({"probe": ["setup", "--json"]})
+        )
+        .is_empty(),
         "the dispatch completed"
     );
     assert_eq!(calls(&root), 1, "the probe passed and the review ran");

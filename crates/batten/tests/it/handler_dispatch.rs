@@ -667,7 +667,7 @@ fn a_handler_runs_for_a_mediated_call_as_for_the_direct_one() {
     assert!(
         ran(
             "handler-mediated-direct",
-            serde_json::json!({
+            batten_facts::json::json!({
                 "hook_event_name": "PreToolUse",
                 "tool_name": "mcp__Linear__save_issue",
                 "tool_input": input,
@@ -683,7 +683,7 @@ fn a_handler_runs_for_a_mediated_call_as_for_the_direct_one() {
     assert!(!ran("handler-mediated-get", mediated("get_issue")));
     assert!(!ran(
         "handler-mediated-shell",
-        serde_json::json!({
+        batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Bash",
             "tool_input": {"command": "ls"},

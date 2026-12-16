@@ -880,7 +880,7 @@ fn a_missing_surface_names_its_file_and_fix() {
         .expect("cursor is diagnosed");
     assert_eq!(
         cursor["findings"],
-        serde_json::json!([{
+        batten_facts::json::json!([{
             "event": "",
             "reason": "hook-wiring-file-missing",
             "file": ".cursor/hooks.json",

@@ -496,7 +496,7 @@ fn a_session_start_records_the_programs_the_pin_composes() {
     .expect("a joinable PATH");
     let payload = format!(
         "{{\"hook_event_name\":\"SessionStart\",\"session_id\":\"s-pin\",\"cwd\":{}}}",
-        serde_json::to_string(&dir.display().to_string()).expect("a path is encodable")
+        batten_facts::json::to_string(&dir.display().to_string()).expect("a path is encodable")
     );
     let mut command = common::batten();
     command.env("PATH", &path).env("MISE_DATA_DIR", &data);
