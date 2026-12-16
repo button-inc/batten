@@ -506,6 +506,49 @@ pub(crate) fn verb(
 /// the published tree. The compiled `publish` puts the ref in the STATE
 /// repository and nowhere else; the compiled `pull` makes the second clone's
 /// `receipt status` answer `valid`.
+/// THE STORE FAKE'S CONTRACT CASE (rules/rust.md, the trophy's e2e tier): one
+/// recorded receipt published through the real loopback TLS host
+/// (`https_host`) and through the in-memory one (`memory_host`), and both
+/// state repositories hold the same refs carrying the same paths. Every case
+/// on `memory_host` leans on this one; it is the only one in this file paying
+/// a socket and a certificate.
+///
+/// Fails by: the in-memory host answering a request the real one would not,
+/// or the reverse, so a case green over memory proves nothing over the wire.
+// PROCESS-BOUNDARY: the real host's TLS socket is the reference the fake is held to.
+// CONTRACT: memory_host
+#[test]
+fn the_in_memory_store_holds_what_the_real_one_does() {
+    let publish_through = |case: &str, real: bool| -> Vec<(String, Vec<String>)> {
+        let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
+        let repos = vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())];
+        let host = if real {
+            crate::common::state_host::https_host(case, repos)
+        } else {
+            crate::common::state_host::memory_host(case, repos)
+        };
+        let one = wired_clone(case, &host);
+        let state = scratch(&format!("{case}-state")).join("state");
+        record(&one, &state, "verify");
+        let published = verb(&one, &state, &host, STATE_PATH, "publish");
+        assert_eq!(published.status.code(), Some(0), "{case}: {published:?}");
+        let refs = git_in(&state_git, &["for-each-ref", "--format=%(refname)"]);
+        refs.lines()
+            .map(|name| {
+                let paths = git_in(&state_git, &["ls-tree", "-r", "--name-only", name]);
+                (name.to_owned(), paths.lines().map(str::to_owned).collect())
+            })
+            .collect()
+    };
+    let real = publish_through("store-contract-real", true);
+    let fake = publish_through("store-contract-memory", false);
+    assert!(!real.is_empty(), "the real host received the publish");
+    assert_eq!(
+        fake, real,
+        "the in-memory store holds what the real one does"
+    );
+}
+
 #[test]
 fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
     let case = "receipt-publish-binary";

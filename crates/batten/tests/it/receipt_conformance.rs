@@ -3980,7 +3980,7 @@ const JOURNALED_UNITS: usize = 300;
 /// A journaled step over `units` cases written into `dir`: a crate whose
 /// test `u<n>` reads `u/<n>.txt` and appends its name to `ledger`, and one
 /// `journal = "nextest"` row declaring the crate and the unit files.
-fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
+pub(crate) fn journaled_into(dir: &Path, ledger: &Path, units: usize) {
     use std::fmt::Write as _;
     // THE FIXTURE ROOT IS ITS OWN WORKSPACE (F3): `mutate cargo` reads the
     // workspace at the repository root, and with none there cargo walked up
@@ -10690,7 +10690,7 @@ fn a_pull_fetches_every_moved_slot_in_one_request() {
 
 /// The units each promise case's journaled step holds: enough that a wrapper
 /// per case or a started held case shows as a count, few enough to build cold.
-const PROMISE_UNITS: usize = 30;
+pub(crate) const PROMISE_UNITS: usize = 30;
 
 /// Entries under every directory named `name` below `dir`: a run state's
 /// tally of wrapper processes (`spawned`, `replayed`), cleared by each run.

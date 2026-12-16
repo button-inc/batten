@@ -10,6 +10,75 @@
 use std::path::Path;
 use std::process::Output;
 
+/// THE SUITE FAKE'S CONTRACT CASE (rules/rust.md, the trophy's e2e tier):
+/// the units fixture seeded once by the real suite tool (cargo-mutants,
+/// cargo, nextest, the tracer) and once by [`PromiseSuite`], and both record
+/// the same cases, each holding its own fixture read (`units/u/N.txt`). A real
+/// trace also reads the binary and its libraries, so the contract is the reads
+/// a lap keys on, not every byte. Every case on `PromiseSuite` leans on this.
+///
+/// Fails by: the fake recording a case the real seed does not, or the reverse,
+/// or a case's fixture read missing from either side.
+// PROCESS-BOUNDARY: the real suite tool is the reference the fake is held to.
+// CONTRACT: PromiseSuite
+#[cfg(target_os = "linux")]
+#[test]
+fn the_suite_fake_records_what_the_real_suite_does() {
+    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
+    let seed = |name: &str, fake: bool| {
+        let host = crate::common::state_host::memory_host(
+            name,
+            vec![
+                (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
+                (STATE_PATH, state_repo(name)),
+            ],
+        );
+        let dir = wired_clone(name, &host);
+        let ledger = dir.with_file_name(format!("ledger-{name}"));
+        let units = crate::receipt_conformance::PROMISE_UNITS;
+        crate::receipt_conformance::journaled_into(&dir, &ledger, units);
+        let state = crate::common::scratch(&format!("{name}-state")).join("state");
+        let seeded = if fake {
+            batten::mutate::schema::with_suite(
+                PromiseSuite {
+                    units,
+                    ledger: None,
+                },
+                || seed_reach(&dir, name, (&host, &state)),
+            )
+        } else {
+            seed_reach(&dir, name, (&host, &state))
+        };
+        assert!(seeded.status.success(), "{name}: {seeded:?}");
+        sealed_under(&dir, &state)
+    };
+    let real = seed("suite-contract-real", false);
+    let fake = seed("suite-contract-fake", true);
+    assert!(!real.is_empty(), "the real seed sealed its cases");
+    assert_eq!(fake, real, "both seeds seal the same cases");
+}
+
+/// The cases the reach seed sealed for the checkout at `dir` under the state
+/// home `state` ([`batten::mutate::schema::sealed_cases`]), read through the
+/// library: sealed records may live in the unit store, not as directories.
+fn sealed_under(dir: &Path, state: &Path) -> std::collections::BTreeSet<(String, String)> {
+    let mut scope = batten_ambient::host::HostEnv::default();
+    for (name, value) in batten::testing::state_pins(state) {
+        scope = scope.set(name, value.display().to_string());
+    }
+    batten_ambient::host::with_env(scope, || {
+        let base = batten::state::repo_state_dir(&batten::git::state_checkout(dir))
+            .expect("the checkout's state directory")
+            .join("mutate")
+            .join("schema")
+            .join("reach");
+        batten::mutate::schema::sealed_cases(&base)
+            .into_iter()
+            .map(|sealed| sealed.case)
+            .collect()
+    })
+}
+
 /// G1: one function's text changes; the sweep judges that function's
 /// mutants and no other's, and catches them.
 #[test]

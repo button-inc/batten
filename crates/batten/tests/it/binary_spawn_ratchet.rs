@@ -156,6 +156,49 @@ fn tool_census(source: &str) -> (usize, usize) {
 /// kept regrowing because only prose named it). A new real cargo/nextest run
 /// or TLS host in a case is red unless the process or transport IS the
 /// subject (`// PROCESS-BOUNDARY: <reason>`); a seam adopted lowers the count.
+/// The fakes the suite's cases lean on, each by the name its contract case is
+/// marked with. A new fake is added here, and with it owes its contract case.
+const FAKES: &[&str] = &["in_process", "memory_host", "PromiseSuite"];
+
+/// EVERY FAKE HAS ITS CONTRACT CASE (AGENTS.md rule 2; rules/rust.md): the
+/// trophy's thin e2e tier, one case per fake running the same scenario
+/// through the real boundary and the fake, marked `// CONTRACT: <fake>`.
+///
+/// Fails by: a fake listed in [`FAKES`] with no marked case under `tests/it`,
+/// so cases green on it prove nothing; or a marker naming a fake not listed,
+/// so the table no longer says what the suite fakes.
+#[test]
+fn every_fake_has_its_contract_case() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it");
+    let mut marked = std::collections::BTreeSet::new();
+    let mut stack = vec![dir];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read tests/it").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && path
+                    .file_name()
+                    .is_some_and(|name| name != "binary_spawn_ratchet.rs")
+            {
+                let text = batten::fsio::read_to_string(&path).expect("read a case file");
+                for line in text.lines() {
+                    if let Some(rest) = line.trim().strip_prefix("// CONTRACT: ") {
+                        marked.insert(rest.trim().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let listed: std::collections::BTreeSet<String> =
+        FAKES.iter().map(|fake| (*fake).to_owned()).collect();
+    assert_eq!(
+        marked, listed,
+        "each fake in FAKES needs exactly one `// CONTRACT: <fake>` case, and each marker a listed fake"
+    );
+}
+
 #[test]
 fn real_tool_count_only_ratchets_down() {
     let (bare, _) = tool_census("let x = command(&Program::Cargo);\nlet h = https_host(n, v);\n");

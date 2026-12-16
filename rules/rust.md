@@ -45,6 +45,15 @@ These load when you touch Rust; they do not need to be in context otherwise.
   problem: 2.5–9.5 s per conformance case alone, with its suites running in
   0.08–0.5 s, was cold builds, git setup and spawned laps.
 
+  **EVERY FAKE HAS ONE CONTRACT CASE: the trophy's e2e tier.** The same scenario
+  run once through the real boundary and once through the fake, its observable
+  results compared (exit, streams, what the store or journal holds). That case
+  is the only one at the boundary that pays the real tool, and it is what lets
+  every other case trust the fake. A fake without it is an assumption, and a
+  case green on it proves nothing (16 Dec: the in-process engine builder
+  differed from the spawn five ways, the in-memory store answered one thread,
+  and each surfaced as a red elsewhere rather than in a case of its own).
+
   **A slow or red case is fixed by its fixture, in this order, before any other
   move:** name the case's subject; route everything that is not the subject
   through the seam above; keep a real process only where the subject is that

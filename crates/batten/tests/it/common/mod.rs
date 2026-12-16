@@ -6370,9 +6370,30 @@ pub(crate) struct InProcess {
     dir: Option<PathBuf>,
 }
 
-/// A builder for one in-process call ([`InProcess`]).
+/// A builder for one in-process call ([`InProcess`]), its scope starting as
+/// the environment [`batten`] gives a spawned engine: the same scrubbed
+/// variables, temp root, `PATH`, pins and release host, read off the spawn's
+/// own builder so the two cannot drift. A case's `.env` calls then override it.
 pub(crate) fn in_process() -> InProcess {
-    InProcess::default()
+    let spawn = batten();
+    let env = spawn.0.get_envs().fold(
+        batten_ambient::host::HostEnv::default(),
+        |env, (name, value)| {
+            let name = name.to_string_lossy();
+            match value {
+                Some(value) => env.set(&name, value.to_string_lossy().into_owned()),
+                None => env.unset(&name),
+            }
+        },
+    );
+    // THE CASE'S OWN FIXTURE BY DEFAULT, as the spawn's (D3): never the
+    // checkout's crate directory this process runs in.
+    let dir = spawn.0.get_current_dir().map(Path::to_path_buf);
+    InProcess {
+        env,
+        args: Vec::new(),
+        dir,
+    }
 }
 
 impl InProcess {
@@ -6444,6 +6465,11 @@ impl InProcess {
             None => std::env::current_dir()?,
         };
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        // THE ENGINE IS THE WRAPPER, NEVER THIS TEST BINARY (as
+        // `wired_in_process`): a sweep or a journaled run in this process would
+        // otherwise pin the `it` harness as every case's run-wrapper, which runs
+        // libtest, matches nothing and prints no summary.
+        batten::mutate::run_as(Path::new(batten_exe()));
         // THE HIDDEN SWEEP VERB IS DISPATCHED BEFORE ARGV PARSES in `main`, so
         // its in-process form is the library entry `main` calls, never the
         // parser, which does not know it.
@@ -6480,6 +6506,38 @@ impl InProcess {
     pub(crate) fn output(self) -> std::io::Result<Output> {
         self.streamed_output()
     }
+}
+
+/// THE IN-PROCESS BUILDER ANSWERS AS THE SPAWN IT REPLACES (CLOUD-3135): the
+/// recipes that swap `batten()` for [`in_process`] are only sound while one
+/// chain, run both ways, gives the same exit code and stdout. A verb that
+/// reads config, the environment and the directory: `config show` in a
+/// fixture repository, with a variable set on the call.
+///
+/// Fails by: the builder starting from another environment or directory than
+/// the spawn (16 Dec: five such differences surfaced one red at a time).
+// PROCESS-BOUNDARY: the spawn is the reference the in-process form is held to.
+// CONTRACT: in_process
+#[test]
+fn an_in_process_call_answers_as_the_spawn_it_replaces() {
+    let dir = Fixture::new("in-process-equivalence")
+        .config("version = 1\n")
+        .git()
+        .build();
+    let spawned = batten()
+        .args(["config", "show"])
+        .current_dir(&dir)
+        .env("BATTEN_STRICTNESS", "strict")
+        .streamed_output()
+        .expect("run the spawn");
+    let in_process = in_process()
+        .args(["config", "show"])
+        .current_dir(&dir)
+        .env("BATTEN_STRICTNESS", "strict")
+        .streamed_output()
+        .expect("run in process");
+    assert_eq!(in_process.status.code(), spawned.status.code());
+    assert_eq!(stdout(&in_process), stdout(&spawned));
 }
 
 /// An [`std::process::ExitStatus`] that exited `code`.

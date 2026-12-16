@@ -198,16 +198,21 @@ fn task_manifest() -> Option<String> {
 /// the preset and task arms are declared when no environment overrides them,
 /// so a bare `mutate census` censuses what a lap under the task runner does.
 fn declared_mutate() -> Option<&'static crate::config_model::Mutate> {
-    static DECLARED: std::sync::OnceLock<Option<crate::config_model::Mutate>> =
-        std::sync::OnceLock::new();
-    DECLARED
-        .get_or_init(|| {
-            crate::resolve::committed(Path::new("."), &crate::resolve::Overrides::default())
-                .ok()?
-                .mutate()
-                .clone()
-        })
-        .as_ref()
+    // ONCE PER DIRECTORY, NOT PER PROCESS (16 Dec): a library caller running
+    // sweeps over two repositories in one process read the first one's table
+    // for both. Each table read is kept for the process, as before.
+    type Declared =
+        std::collections::HashMap<PathBuf, Option<&'static crate::config_model::Mutate>>;
+    static DECLARED: std::sync::OnceLock<std::sync::Mutex<Declared>> = std::sync::OnceLock::new();
+    let here = std::env::current_dir().ok()?;
+    let mut held = DECLARED.get_or_init(Default::default).lock().ok()?;
+    *held.entry(here).or_insert_with(|| {
+        crate::resolve::committed(Path::new("."), &crate::resolve::Overrides::default())
+            .ok()?
+            .mutate()
+            .clone()
+            .map(|table| &*Box::leak(Box::new(table)))
+    })
 }
 
 /// The lap's base, `$BATTEN_LAP_BASE` (CLOUD-2973), against which a sweep
