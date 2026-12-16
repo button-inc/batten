@@ -45,7 +45,7 @@ impl Program {
 /// A blocking child builder for `program`.
 #[must_use]
 #[expect(
-    clippy::disallowed_types,
+    clippy::disallowed_methods,
     reason = "the one door: every other crate forbids naming this type"
 )]
 pub fn command(program: &Program) -> std::process::Command {
@@ -55,7 +55,7 @@ pub fn command(program: &Program) -> std::process::Command {
 /// A child builder on compio's runtime for `program`.
 #[must_use]
 #[expect(
-    clippy::disallowed_types,
+    clippy::disallowed_methods,
     reason = "the one door: every other crate forbids naming this type"
 )]
 pub fn compio_command(program: &Program) -> compio::process::Command {

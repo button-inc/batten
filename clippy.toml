@@ -36,8 +36,6 @@
 # fails the moment either banned feature is enabled, pointing here as the row that
 # must then lose its `allow-invalid` and be shown to fire.
 disallowed-types = [
-  { path = "compio::process::Command", reason = "a spawn is a spawn on any runtime (CLOUD-3135): converting a site to compio must not take it out of the inventory. Annotate as `std::process::Command` sites are, and prefer the compiled-in alternative over any program" },
-  { path = "std::process::Command", reason = "a spawn is an inventory row (CLOUD-320); annotate the site with #[expect(clippy::disallowed_types, reason = \"...\")] stating the verdict" },
   { path = "tokio::signal::unix::Signal", reason = "signals are signal-hook's, one registry: mise's supervisor uses the same crate, so both ends of the pgroup protocol are implemented against one set of semantics (CLOUD-427, CLOUD-747)", allow-invalid = true },
   { path = "tokio::signal::unix::SignalKind", reason = "the other half of the signal-hook ban above (CLOUD-747)", allow-invalid = true },
 ]
@@ -124,6 +122,12 @@ disallowed-methods = [
   # chunk with backpressure through `crate::stream`, never read to the end
   # behind `std`'s private loop. Migrated by the `stream-capture` recipe
   # (`crates/batten-codemods`), which left no call site.
+  # A CHILD IS CONSTRUCTED AT ONE DOOR (CLOUD-3135): the authority is naming a
+  # program, so the constructor is banned, not the type. A signature may carry
+  # a builder the door made; only `batten_ambient::process` makes one, from a
+  # closed `Program` enum that has no variant for a helper child.
+  { path = "std::process::Command::new", reason = "a child is built at one door: `batten_ambient::process::command(&Program::…)`, whose closed enum names every program batten runs; prefer the compiled-in alternative over any program (CLOUD-3135)" },
+  { path = "compio::process::Command::new", reason = "a child is built at one door: `batten_ambient::process::compio_command(&Program::…)`, whose closed enum names every program batten runs (CLOUD-3135)" },
   { path = "std::process::Command::output", reason = "every child stream goes through `batten::stream` (#1276): call `Streamed::streamed_output`, which drives it on a completion runtime (`capture::drained_within`)" },
   { path = "std::process::Child::wait_with_output", reason = "every child stream goes through `capture::drained_within` (CLOUD-2692): its pipes are tasks of one completion runtime, never a thread each" },
   { path = "std::io::copy", reason = "the one copy loop is `batten::stream::pump` (#1276): it flushes each chunk to every sink before the next read, which `io::copy` does not" },
