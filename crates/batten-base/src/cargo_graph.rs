@@ -150,6 +150,17 @@ impl Graph {
         self.packages.get(id)?.get("name")?.as_str()
     }
 
+    /// The features the resolve ACTIVATED on one node, as `cargo metadata`
+    /// reports them after unification: what the final build compiles with.
+    #[must_use]
+    pub fn features_of(&self, id: &str) -> Vec<&str> {
+        self.nodes
+            .get(id)
+            .and_then(|node| node.get("features"))
+            .and_then(Value::as_array)
+            .map_or_default(|found| found.iter().filter_map(Value::as_str).collect())
+    }
+
     /// The native library a package declares it links against, if any.
     #[must_use]
     pub fn links_of(&self, id: &str) -> Option<&str> {

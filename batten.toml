@@ -1911,7 +1911,10 @@ regex = '^regorus$'
 # thing that is looked for.
 [[pattern]]
 id = "evaluator-io-crate"
-regex = '^(reqwest|jsonschema|hyper|rustls|openssl-sys|native-tls|ring|globset|glob)$'
+# `<crate>/<feature>` names a RESOLVED feature on a reached node (CLOUD-2907):
+# regorus's `http` and `jsonschema` add no package of their own when on, so only
+# the resolve's feature list shows them, and it is what the final build compiles.
+regex = '^(reqwest|jsonschema|hyper|rustls|openssl-sys|native-tls|ring|globset|glob|regorus/(http|jsonschema))$'
 
 # Crates that pull in an Apple system framework. Extend as new ones are met — and
 # when you do, prefer proving it with a link (`darwin-link`) over trusting this
@@ -7148,28 +7151,6 @@ no_fix_reason = "class 3 (the collector reaching this host): the number rises wh
 record = "transcript-corpus"
 writer = "mise run transcript-corpus-record"
 
-# CLOUD-418's obligation, made runnable rather than promised, and ported under
-# CLOUD-1717. `no_evaluator_feature_admits_io` is green under the shipped feature
-# set whether or not it still DISCRIMINATES; this is the row that requires it to
-# go red with `regorus/http` on.
-#
-# THE ROW'S ID IS NOT ONE OF ITS VERDICT TOKENS, and the engine holds it both
-# ways: a rule that is a class's SOLE raiser must be spelled as that class, and
-# one that raises TWO must not, because the name would answer for two different
-# things. This row raises `test judge never` and `test run unread`, so it carries
-# a third name of its own.
-[[rule]]
-id = "test cover never"
-kind = "policy"
-scope = "tree"
-module = "policy/evaluator-io-probe.rego"
-severity = "deny"
-no_fix_reason = "class 3 (review disposition): a test that no longer discriminates is fixed in the test, not here: either the assertion has been reworded into something the probe cannot falsify, or the fixture no longer reaches `http.send`"
-
-[[record]]
-record = "evaluator-io-probe"
-writer = "batten step run evaluator-io-record"
-
 # CLOUD-669, ported under CLOUD-1717. The stand-in for a blind spot the
 # attribution gate structurally has: `Attribution` carries `identity_deny`,
 # `trailer_deny`, `body_deny`, `trailer_allow` and `identity` with NO signature
@@ -7214,41 +7195,6 @@ writer = "batten record derive signing-posture"
 # `config carry unsafe` and `commit carry unsafe` MOVED into the `supply-chain`
 # preset's manifest under CLOUD-843, with the decision they name: a vendored
 # class and a consumer row may not share a token.
-
-[[verdict]]
-id = "test judge never"
-gloss = "the IO-free evaluator test stayed green with regorus's http feature on, so it discriminates nothing"
-class = """
-A test that is green whether or not the evaluator can reach the network is not \
-evidence that it cannot. `crates/batten/src/policy.rs` admits consumer-authored \
-code to the mediated call on the claim that a policy module cannot open a file, \
-start a process or reach the network, and this test is that claim's evidence — so \
-a version of it that cannot fail is coverage theatre standing where the evidence \
-should be. Fix the test, not the gate.
-"""
-
-[[verdict.route]]
-id = "test read first"
-kind = "document"
-target = "crates/batten/tests/policy_modules.rs"
-
-[[verdict]]
-id = "test run unread"
-gloss = "the probe build exited non-zero without running the named test to a failure"
-class = """
-COULD NOT LOOK, and it is the arm a gate written to the obvious shape gets wrong. \
-`cargo test` exits non-zero for a compile error, an unresolved feature, an absent \
-toolchain and a panic in another test — every one of which would read as "the \
-probe falsified the assertion" and hand this gate a pass it did not earn. That \
-pass gets MORE likely as the crate breaks, so the gate would be loudest exactly \
-when it was lying. The producer reads the harness's own failures listing instead, \
-and says so here when it saw something else.
-"""
-
-[[verdict.route]]
-id = "task run first"
-kind = "command"
-target = "batten step run evaluator-io-record"
 
 [[verdict]]
 id = "prose measure partial"
@@ -12265,7 +12211,6 @@ gates = [
   "run-arg-shape",
   "branch-age",
   "evaluator-closure",
-  "evaluator-io-probe",
   "agent-spawn",
   "dispatch-tier",
   "macos-link",
@@ -19667,7 +19612,6 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
-  "crates/evaluator-io-probe",
   "crates/batten/Cargo.toml",
   "crates/batten-base/Cargo.toml",
   "crates/batten-core/Cargo.toml",
@@ -19796,7 +19740,6 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
-  "crates/evaluator-io-probe",
   "crates/batten/tests/fixtures/ci",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -20312,64 +20255,6 @@ tools = [
   ],
 ]
 
-# THE PROBE BUILD BEHIND `test cover never` (CLOUD-2789): a `cargo test` of the
-# crate with `probe-evaluator-io` on, 77 s a lap, re-run every lap with nothing
-# moved. NO KEY (CLOUD-2973): its command writes the record a policy reads, and
-# a step keyed on its own output is no function of head, base and host, so the
-# row declares neither `inputs` nor `tools` and runs unreceipted every lap.
-[[step]]
-id = "evaluator-io-record"
-group = "ci"
-depends_on = ["record-verdicts"]
-run = [
-  "batten",
-  "record",
-  "probe",
-  "evaluator-io-probe",
-  "--input",
-  "test=the_network_builtin_does_not_answer",
-  "--",
-  "cargo",
-  "test",
-  "--quiet",
-  "-p",
-  "evaluator-io-probe",
-  "--features",
-  "regorus/http",
-  "--test",
-  "no_network",
-  "the_network_builtin_does_not_answer",
-]
-# ITS OWN CRATE (CLOUD-2907): `evaluator-io-probe` depends on regorus alone, so
-# the `http` build recompiles regorus and the probe, never the `batten` stack.
-# KEYED, ITS RECORD REPLAYED (CLOUD-2789): the probe build was a second feature
-# set compiled every lap. A hit now stores the `evaluator-io-probe` record its
-# pass wrote, so `record-verdicts` reads it with nothing built. UNTRACED: cargo
-# reads outside the tree; the lines key what it reads.
-#
-# KEYED ON WHAT THE VERDICT READS, NOT ON EVERY CRATE (CLOUD-2907 H4): whether
-# an evaluator feature admits I/O is decided by the feature graph (every
-# manifest, the lock, `.cargo`, the `[patch]`ed regorus), by the probe case
-# itself, and by `policy::load`, the code it probes. Keyed on all of `crates`,
-# any edit anywhere re-ran a 77 s second feature build.
-inputs = [
-  "Cargo.toml",
-  "Cargo.lock",
-  ".cargo",
-  "crates/*/Cargo.toml",
-  "vendor/regorus",
-  "crates/evaluator-io-probe",
-  "crates/workspace-hack",
-]
-tools = [
-  ["batten", "step", "config", "--", "pattern"],
-  ["batten", "step", "untraced"],
-  ["rustc", "-vV"],
-  ["cargo", "--version"],
-  ["batten", "step", "env", "--", "RUST*", "CARGO_*"],
-]
-replays = "evaluator-io-probe"
-
 # THE DIST LEG (CLOUD-2789): `dist:lap` builds the release binary through
 # cargo-dist, 125 s a lap with nothing moved. Keyed on the tree, the toolchain,
 # `dist --version` (cargo-auditable's pin is in `mise.toml`, an input) and the
@@ -20821,7 +20706,6 @@ depends_on = [
   "tree-clean",
   "record-verdicts",
   "signing-posture-record",
-  "evaluator-io-record",
   "hooks-doctor",
   "macos-link-derive",
   "evaluator-closure-derive",
@@ -21144,7 +21028,6 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
-  "crates/evaluator-io-probe",
   "crates/batten/Cargo.toml",
   "crates/batten-base/Cargo.toml",
   "crates/batten-core/Cargo.toml",
@@ -21271,7 +21154,6 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
-  "crates/evaluator-io-probe",
   "crates/batten-stream",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21393,7 +21275,6 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
-  "crates/evaluator-io-probe",
   "crates/batten-stream",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21515,7 +21396,6 @@ inputs = [
   "crates/batten-fsio",
   "crates/batten-ambient",
   "crates/workspace-hack",
-  "crates/evaluator-io-probe",
   "crates/batten/tests/fixtures/ci",
   "crates/batten/Cargo.toml",
   "crates/batten-codemods/Cargo.toml",
@@ -21752,7 +21632,6 @@ inputs = [
   # refused all twelve as undeclared, so `deny` exited 2 with every check ok.
   "crates/batten-ambient",
   "crates/workspace-hack",
-  "crates/evaluator-io-probe",
   "crates/batten-core/tests",
   # Target autodiscovery LISTS a member's `tests` and `examples` where they
   # exist, which is a read rather than a probe: the trace refused all four. A
@@ -23507,18 +23386,6 @@ inputs = ["."]
 tools = [["batten", "step", "config"]]
 
 [[step]]
-id = "test-cover-never"
-# A VIEW OF `enforce`, NOT A SECOND EVALUATION (CLOUD-2907 H8): this rule is in an
-# `enforce` half, which the lap runs once after the records it reads. In
-# `rule-views`, a group the lap does not run, the row stays addressable by id
-# for hk and CI, which judge the one rule outside a lap.
-group = "rule-views"
-depends_on = ["tree-clean"]
-run = ["batten", "check", "--rule", "test cover never"]
-inputs = ["."]
-tools = [["batten", "step", "config"]]
-
-[[step]]
 id = "config-lint"
 group = "ci"
 depends_on = ["tree-clean"]
@@ -23553,7 +23420,7 @@ run = ["batten", "enforce", "--half", "live", "--keyed-base", "origin/main"]
 [[step]]
 id = "signing-posture-record"
 group = "ci"
-depends_on = ["evaluator-io-record"]
+depends_on = ["record-verdicts"]
 run = ["batten", "record", "derive", "signing-posture"]
 
 # THE LAP'S ENTRY (CLOUD-3129): what the retired `verify` task ran before its

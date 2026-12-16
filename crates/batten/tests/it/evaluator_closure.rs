@@ -109,7 +109,7 @@ regex = '^regorus$'
 
 [[pattern]]
 id = "evaluator-io-crate"
-regex = '^(reqwest|jsonschema|hyper|rustls|openssl-sys|native-tls|ring|globset|glob)$'
+regex = '^(reqwest|jsonschema|hyper|rustls|openssl-sys|native-tls|ring|globset|glob|regorus/(http|jsonschema))$'
 "#,
     );
     init_repo(&dir);
@@ -362,6 +362,25 @@ fn the_same_optional_dependency_activated_is_reported() {
     assert!(
         reached.contains("crate reqwest"),
         "activating the feature reaches it\n{reached}"
+    );
+}
+
+#[test]
+fn a_resolved_io_feature_on_the_evaluator_is_refused_without_a_build() {
+    // THE FINAL BUILD'S FEATURES ARE A FACT OF THE RESOLVE (CLOUD-2907):
+    // regorus's `http` pulls no IO crate of its own, so only the node's
+    // activated feature list shows it. Both directions, so a walk that reports
+    // nothing cannot pass the refusal half.
+    let dir = repo("feature-on");
+    let on = walk(&dir, &chain("leaf", "null", true, r#""std", "http""#));
+    assert!(
+        on.contains("crate regorus/http"),
+        "a resolved `http` is refused\n{on}"
+    );
+    let shipped = walk(&dir, &chain("leaf", "null", true, r#""std""#));
+    assert!(
+        !shipped.contains("crate regorus/"),
+        "the shipped feature set names no gated feature\n{shipped}"
     );
 }
 

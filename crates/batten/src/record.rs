@@ -2091,16 +2091,27 @@ fn evaluator_closure_reading(
     } else {
         let reached = graph.reachable(roots);
         let mut lines = format!("closure {}\n", reached.len());
-        let mut found: Vec<&str> = graph
-            .named_in_order(&reached)
-            .into_iter()
-            .map(|(name, _)| name)
-            .filter(|name| bears_io.is_match(name))
-            .collect();
+        // A CRATE OR A CRATE'S RESOLVED FEATURE (CLOUD-2907). `regorus`'s
+        // `http` is `[]`: it adds no package, so a walk over names alone cannot
+        // see it, while the resolve's own feature list on the node is what the
+        // final build compiles with. `<crate>/<feature>` is matched by the same
+        // pattern, so the shipped build is judged without compiling a variant.
+        let mut found: Vec<String> = Vec::new();
+        for (name, id) in graph.named_in_order(&reached) {
+            if bears_io.is_match(name) {
+                found.push(name.to_owned());
+            }
+            for feature in graph.features_of(id) {
+                let gated = format!("{name}/{feature}");
+                if bears_io.is_match(&gated) {
+                    found.push(gated);
+                }
+            }
+        }
         found.dedup();
         for name in found {
             lines.push_str("crate ");
-            lines.push_str(name);
+            lines.push_str(&name);
             lines.push('\n');
         }
         lines

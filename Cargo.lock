@@ -1295,14 +1295,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "evaluator-io-probe"
-version = "0.0.225"
-dependencies = [
- "regorus",
- "workspace-hack",
-]
-
-[[package]]
 name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5090,7 +5082,6 @@ name = "workspace-hack"
 version = "0.1.0"
 dependencies = [
  "aho-corasick",
- "anyhow",
  "base64 0.23.1",
  "bpe",
  "const-oid",
@@ -5125,12 +5116,10 @@ dependencies = [
  "parking_lot 0.12.5",
  "proc-macro2",
  "quote",
- "regex",
  "regex-automata",
  "regex-syntax",
  "rustix",
  "scopeguard",
- "semver",
  "serde",
  "serde_core",
  "serde_json",
@@ -5140,7 +5129,6 @@ dependencies = [
  "syn 2.0.119",
  "syn 3.0.10",
  "tar",
- "thiserror",
  "toml_datetime",
  "toml_parser",
  "toml_writer",

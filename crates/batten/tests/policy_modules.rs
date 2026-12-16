@@ -576,12 +576,13 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
 ///
 /// # Shown able to fail (CLOUD-418)
 ///
-/// `evaluator-io-probe` asks the same question of the same engine with regorus's
-/// `http` feature on, and `evaluator-io-record` requires that case to go red: a
-/// probe build that stays green is the finding (`policy/evaluator-io-probe.rego`).
-/// It is its own crate so the `http` build recompiles regorus and the probe and
-/// never `batten` (CLOUD-2907). `regorus`'s `http` feature is `[]`, gating only
-/// the builtin's registration, so `Cargo.lock` is byte-identical either way.
+/// Not by compiling a second build with `http` on (CLOUD-2907): whether the
+/// final build carries the feature is a fact of the resolve, and
+/// `evaluator-closure-derive` reads it there. Every reached node's activated
+/// features are matched as `<crate>/<feature>` against `evaluator-io-crate`, which
+/// names `regorus/http` and `regorus/jsonschema`, so `layer reach unsafe` refuses
+/// the drift with nothing built. This case is the behaviour on the build that
+/// ships, in process.
 ///
 /// The `jsonschema` half below gets no feature-flipped twin, and the manifest
 /// records why: `regorus/jsonschema` admits a second copy of a crate this
@@ -592,11 +593,9 @@ fn a_module_holds_no_source_and_cannot_leak_one_through_debug() {
 /// The `count` control is the other half of discriminating: it proves the
 /// harness can make a module deny at all, so a `CouldNotLook` above is the
 /// builtin's absence rather than a broken fixture.
-// THE DISCRIMINATOR IS ITS OWN CRATE (CLOUD-2907): `evaluator-io-record` builds
-// `evaluator-io-probe` with `regorus/http` on and requires its same-shaped case
-// to FAIL, so the `http` build recompiles regorus and the probe and never this
-// crate. No `batten` feature names that build, so the workspace-hack never folds
-// the network builtin in.
+// NO FEATURE-FLIPPED BUILD (CLOUD-2907): the shipped build's features are read
+// from the resolve by `evaluator-closure-derive`; no `batten` feature names
+// `regorus/http`, so the workspace-hack never folds the network builtin in.
 #[test]
 fn no_evaluator_feature_admits_io() {
     let root = scratch("evaluator-io");

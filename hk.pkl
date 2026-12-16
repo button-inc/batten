@@ -411,11 +411,6 @@ local gate = new Mapping<String, Step> {
     profiles = List("slow")
     check = "\(batten) step run signing-posture-check"
   }
-  ["test-cover-never"] {
-    profiles = List("slow")
-    glob = List("crates/**/*.rs")
-    check = "\(batten) step run test-cover-never"
-  }
 
   // The SBOM's NTIA conformance (CLOUD-580). Two `command` rows in batten.toml ran
   // `ntia-check` on every enforce; since CLOUD-1717 the decision is a policy row
