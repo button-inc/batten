@@ -73,7 +73,7 @@ fn repo(name: &str) -> PathBuf {
 
 /// What the authority answers for a body, as `(status, stdout)`.
 fn named(dir: &Path, body: &str) -> (i32, String) {
-    let payload = serde_json::Value::String(body.to_owned());
+    let payload = batten_facts::json::Value::String(body.to_owned());
     batten::ready::named_paths(&payload, dir).expect("the authority could look")
 }
 

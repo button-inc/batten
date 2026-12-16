@@ -35,9 +35,9 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
+use batten_facts::json::Value;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::error::UsageError;
 
@@ -242,7 +242,7 @@ pub struct Contract {
 /// from it — an empty contract compared against a real `[ci]` would read as
 /// drift, and compared against an absent one as agreement.
 pub fn derive(payload: &str) -> Result<Contract> {
-    let value: Value = serde_json::from_str(payload)
+    let value: Value = batten_facts::json::from_str(payload)
         .map_err(|err| UsageError::raise(format!("host rules payload is not JSON: {err}")))?;
     let Some(rules) = value.as_array() else {
         return Err(UsageError::raise(
@@ -440,7 +440,7 @@ pub struct Host {
 /// Exposed so the caller routes on the same recogniser [`derive_host`] enforces,
 /// instead of a second reading that could disagree with it.
 #[must_use]
-pub fn is_host_payload(object: &serde_json::Map<String, Value>) -> bool {
+pub fn is_host_payload(object: &batten_facts::json::Map<String, Value>) -> bool {
     HOST_KEYS.iter().any(|key| object.contains_key(*key))
 }
 
@@ -458,7 +458,7 @@ pub fn is_host_payload(object: &serde_json::Map<String, Value>) -> bool {
 /// endpoint returns one, and an array is the branch-rules payload handed to the
 /// wrong comparison.
 pub fn derive_host(payload: &str) -> Result<Host> {
-    let value: Value = serde_json::from_str(payload)
+    let value: Value = batten_facts::json::from_str(payload)
         .map_err(|err| UsageError::raise(format!("host settings payload is not JSON: {err}")))?;
     let Some(object) = value.as_object() else {
         return Err(UsageError::raise(
@@ -1048,7 +1048,7 @@ mod tests {
     #[test]
     fn the_host_payload_is_recognised_by_any_one_repository_key() {
         let object = |raw: &str| {
-            serde_json::from_str::<serde_json::Value>(raw)
+            batten_facts::json::from_str::<batten_facts::json::Value>(raw)
                 .unwrap()
                 .as_object()
                 .unwrap()

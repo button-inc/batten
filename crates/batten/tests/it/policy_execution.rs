@@ -154,7 +154,7 @@ fn row_at_every_load(slot: usize) {
 fn hollowed(cases: &[String], paths: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for case in cases.iter().take(3) {
-        let Ok(document) = serde_json::from_str::<serde_json::Value>(case) else {
+        let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(case) else {
             continue;
         };
         for path in paths {
@@ -173,13 +173,13 @@ fn hollowed(cases: &[String], paths: &[String]) -> Vec<String> {
                 let mut at = &mut changed;
                 for segment in &segments[..segments.len() - 1] {
                     if !at.is_object() {
-                        *at = serde_json::json!({});
+                        *at = batten_facts::json::json!({});
                     }
                     at = at
                         .as_object_mut()
                         .expect("an object")
                         .entry((*segment).to_owned())
-                        .or_insert_with(|| serde_json::json!({}));
+                        .or_insert_with(|| batten_facts::json::json!({}));
                 }
                 let Some(map) = at.as_object_mut() else {
                     continue;
@@ -188,7 +188,7 @@ fn hollowed(cases: &[String], paths: &[String]) -> Vec<String> {
                 if absent {
                     map.remove(&last);
                 } else {
-                    map.insert(last, serde_json::Value::Null);
+                    map.insert(last, batten_facts::json::Value::Null);
                 }
                 out.push(changed.to_string());
             }
@@ -264,7 +264,7 @@ fn preset_rows() -> Vec<Rule> {
     for preset in batten::preset_catalog::MANIFESTS {
         for (scope, provider) in selections(preset) {
             rows.push(
-                serde_json::from_value(serde_json::json!({
+                batten_facts::json::from_value(batten_facts::json::json!({
                     "id": format!("preset {} {} {}", preset.name, scope.as_str(), provider.unwrap_or("none")),
                     "kind": "policy",
                     "scope": scope.as_str(),
@@ -448,7 +448,7 @@ fn every_shipped_preset_module_decides_on_bytecode() {
                 scope.as_str(),
                 provider.unwrap_or("none")
             );
-            let row: Rule = serde_json::from_value(serde_json::json!({
+            let row: Rule = batten_facts::json::from_value(batten_facts::json::json!({
                 "id": id,
                 "kind": "policy",
                 "scope": scope.as_str(),
@@ -553,7 +553,7 @@ fn check_and_both_enforce_halves_report_no_interpreted_verdict() {
 #[test]
 fn a_verdict_evaluation_is_counted_against_its_evaluator() {
     let sources = vec![(String::from("probe.rego"), String::from(PROBE))];
-    let bundle = policy::compile("census probe", &sources, &serde_json::json!({}))
+    let bundle = policy::compile("census probe", &sources, &batten_facts::json::json!({}))
         .expect("the probe compiles");
     assert_eq!(
         bundle.execution(),

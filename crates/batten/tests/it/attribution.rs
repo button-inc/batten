@@ -36,7 +36,7 @@ trailer_allow = []
 /// A fixture repository with `POLICY` committed and one base commit.
 fn fixture(name: &str) -> PathBuf {
     let dir = scratch(name);
-    git_in(&dir, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Accountable Human"]);
     git_in(&dir, &["config", "user.email", "human@example.test"]);
     write(&dir, "batten.toml", POLICY);
@@ -58,13 +58,13 @@ fn commit_authored_by(dir: &Path, name: &str, email: &str, message: &str) -> Str
         .streamed_output()
         .expect("run git");
     assert!(output.status.success(), "{}", stderr(&output));
-    git_in(dir, &["rev-parse", "HEAD"])
+    crate::common::head(dir)
 }
 
 /// A clean commit by the accountable identity.
 fn commit_clean(dir: &Path, message: &str) -> String {
     git_in(dir, &["commit", "-q", "--allow-empty", "-m", message]);
-    git_in(dir, &["rev-parse", "HEAD"])
+    crate::common::head(dir)
 }
 
 fn check_range(dir: &Path, base: &str, head: &str) -> Output {
@@ -80,7 +80,7 @@ fn short(sha: &str) -> String {
 }
 
 fn base_of(dir: &Path) -> String {
-    git_in(dir, &["rev-parse", "HEAD"])
+    crate::common::head(dir)
 }
 
 // --- the clean path -----------------------------------------------------------
@@ -141,7 +141,7 @@ fn a_denied_committer_is_refused_too() {
     .streamed_output()
     .expect("run git");
     assert!(output.status.success(), "{}", stderr(&output));
-    let head = git_in(&dir, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&dir);
     let out = check_range(&dir, &base, &head);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
@@ -314,7 +314,7 @@ fn no_attribution_table_is_one_not_a_silent_pass() {
     // clean" are different answers; collapsing them reports green over a gate
     // that never ran.
     let dir = scratch("attribution-no-table");
-    git_in(&dir, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Accountable Human"]);
     git_in(&dir, &["config", "user.email", "human@example.test"]);
     write(&dir, "batten.toml", "version = 1\n");
@@ -449,8 +449,8 @@ fn json_is_emitted_for_a_clean_run_too() {
         .streamed_output()
         .expect("run batten");
     assert_eq!(out.status.code(), Some(0));
-    let document: serde_json::Value =
-        serde_json::from_str(&stdout(&out)).expect("--json is one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&out)).expect("--json is one JSON document");
     assert_eq!(document["findings"], serde_json::json!([]));
     // Named no host, so it declares nothing and captures nothing — which is a
     // different answer from any host's row, not a stand-in for one.
@@ -738,7 +738,7 @@ fn a_commit_made_after_the_fixer_passes_the_gate() {
         &dir,
         &["commit", "-q", "--allow-empty", "-m", "fix(x): after"],
     );
-    let head = git_in(&dir, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&dir);
     assert_eq!(check_range(&dir, &base, &head).status.code(), Some(0));
 }
 
@@ -793,7 +793,7 @@ fn stamp_clone(bench: &Path, name: &str, email: &str) -> PathBuf {
 /// A Claude Code `PreToolUse` Bash `command` run from `cwd`, adjudicated in
 /// `bench` with the global and system git config fenced off.
 fn stamp_judged(bench: &Path, cwd: &Path, command: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "cwd": cwd.display().to_string(),

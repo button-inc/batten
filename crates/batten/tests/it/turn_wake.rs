@@ -12,7 +12,7 @@ use std::process::{Output, Stdio};
 fn stop(dir: &Path, active: bool) -> Output {
     hook(
         dir,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "session_id": session(dir),
             "transcript_path": dir.join("transcript.jsonl"),
             "cwd": dir,
@@ -27,7 +27,7 @@ fn stop(dir: &Path, active: bool) -> Output {
 fn wake(dir: &Path) -> Output {
     hook(
         dir,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "session_id": session(dir),
             "transcript_path": dir.join("transcript.jsonl"),
             "cwd": dir,
@@ -45,7 +45,7 @@ fn session(dir: &Path) -> String {
     format!("wake-continued@{}", dir.display())
 }
 
-fn hook(dir: &Path, payload: &serde_json::Value) -> Output {
+fn hook(dir: &Path, payload: &batten_facts::json::Value) -> Output {
     let home = dir.join("hook-home");
     fs::create_dir_all(&home).expect("home dir");
     let mut command = common::batten();

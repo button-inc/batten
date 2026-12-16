@@ -51,8 +51,8 @@ use crate::rules::RuleExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use batten_facts::json::Value;
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::config_model::Event;
 use crate::config_model::Field;
@@ -489,7 +489,7 @@ impl HarnessExt for Harness {
         match self {
             // Measured 2 Dec: the variable is `cse_` plus a suffix, and tool
             // calls name the same session `session_` plus that suffix.
-            Harness::ClaudeCode => batten_base::host::var("CLAUDE_CODE_REMOTE_SESSION_ID")
+            Harness::ClaudeCode => batten_facts::host::var("CLAUDE_CODE_REMOTE_SESSION_ID")
                 .and_then(|id| {
                     id.strip_prefix("cse_")
                         .map(|rest| format!("session_{rest}"))
@@ -2229,7 +2229,7 @@ pub type EnvRead = dyn Fn(&str) -> Option<std::ffi::OsString>;
 
 /// The process environment, as an [`EnvRead`].
 pub(crate) fn process_env(key: &str) -> Option<std::ffi::OsString> {
-    batten_base::host::var(key).map(std::ffi::OsString::from)
+    batten_facts::host::var(key).map(std::ffi::OsString::from)
 }
 
 /// [`user_config_path`] over an injected environment.
@@ -2417,7 +2417,7 @@ pub fn render_wiring(harness: Harness, wiring: &Wiring) -> String {
 /// cannot for a `&str` — the library forbids `unwrap`, and a panic here would be
 /// a panic in a read-only emitter.
 fn json_string(raw: &str) -> String {
-    serde_json::to_string(raw).unwrap_or_else(|_| format!("\"{raw}\""))
+    batten_facts::json::to_string(raw).unwrap_or_else(|_| format!("\"{raw}\""))
 }
 
 // EACH NON-CLAUDE HOST'S DOCUMENTED EVENTS THAT NAME A MOMENT BATTEN HAS A
@@ -3862,7 +3862,7 @@ pub fn decode(harness: Harness, raw: &str) -> Option<Envelope> {
     // but a BOM is never meaningful in any of these payloads, so removing it
     // once here beats remembering which host emits one.
     let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    decode_value(harness, &serde_json::from_str(raw).ok()?)
+    decode_value(harness, &batten_facts::json::from_str(raw).ok()?)
 }
 
 /// [`decode`], over a document already parsed — the streamed read's
@@ -3903,7 +3903,9 @@ fn call_input(value: &Value, specialized: bool) -> Value {
             .cloned()
             .unwrap_or(Value::Null);
         match named {
-            Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            Value::String(text) => {
+                batten_facts::json::from_str(&text).unwrap_or(Value::String(text))
+            }
             // A PROMPT EVENT CARRIES ITS TEXT AT TOP LEVEL (`UserPromptSubmit`'s
             // `prompt`), not under `tool_input`, so `input` was `null` for every
             // real prompt and `Field::Prompt` — which reads `input.prompt` —
@@ -3915,7 +3917,7 @@ fn call_input(value: &Value, specialized: bool) -> Value {
                 .filter(|prompt| prompt.is_string())
                 .map_or(
                     Value::Null,
-                    |prompt| serde_json::json!({ "prompt": prompt }),
+                    |prompt| batten_facts::json::json!({ "prompt": prompt }),
                 ),
             other => other,
         }
@@ -4053,8 +4055,8 @@ fn background_ceiling(harness: Harness) -> Option<u64> {
         // Through the host-environment seam (CLOUD-2904), so an in-process
         // adjudication pins what the spawned hook would.
         background_max(
-            batten_base::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
-            batten_base::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
+            batten_facts::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
+            batten_facts::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
         )
     })
 }
@@ -4155,7 +4157,7 @@ const fn cursor_specialized_tool(raw_event: &str) -> Option<&'static str> {
 /// Only the keys those events document are lifted, so the envelope's `input`
 /// carries the operand and nothing incidental from the host frame.
 fn cursor_specialized_input(value: &Value) -> Value {
-    let mut input = serde_json::Map::new();
+    let mut input = batten_facts::json::Map::new();
     for key in [
         "command",
         "file_path",
@@ -6568,22 +6570,22 @@ pub struct Facts<'a> {
     pub owner_quote: &'a crate::facts::Look<(usize, usize)>,
     /// The row a dispatch names on its `row:` line and that row's readiness
     /// (CLOUD-2965), already projected. Anything but `Is` projects `null`.
-    pub dispatch_row: &'a crate::facts::Look<serde_json::Value>,
+    pub dispatch_row: &'a crate::facts::Look<batten_facts::json::Value>,
     /// Whether a `create_session`'s `source_revision` is known here and pushed
     /// (CLOUD-2949), already projected. Anything but `Is` projects `null`.
-    pub dispatch_revision: &'a crate::facts::Look<serde_json::Value>,
+    pub dispatch_revision: &'a crate::facts::Look<batten_facts::json::Value>,
     /// Whether an `archive_session`'s session has an exit-0 goal-Check receipt
     /// at its branch tip (CLOUD-3140). Anything but `Is` projects `null`.
-    pub dispatch_archive: &'a crate::facts::Look<serde_json::Value>,
+    pub dispatch_archive: &'a crate::facts::Look<batten_facts::json::Value>,
     /// The owner rulings a keyed `save_issue` keeps (CLOUD-2966), already
     /// projected. Anything but `Is` projects `null`.
-    pub row_rulings: &'a crate::facts::Look<serde_json::Value>,
+    pub row_rulings: &'a crate::facts::Look<batten_facts::json::Value>,
     /// The current branch's red-head record, already projected to its policy
     /// shape (CLOUD-2270). Anything but `Is` projects `null`, which a module
     /// reads as "no push over this head owes a read".
-    pub red_head: &'a crate::facts::Look<serde_json::Value>,
+    pub red_head: &'a crate::facts::Look<batten_facts::json::Value>,
     /// Each pathspec a checkout or restore names, with its status (CLOUD-2684).
-    pub pathspec_status: &'a crate::facts::Look<serde_json::Value>,
+    pub pathspec_status: &'a crate::facts::Look<batten_facts::json::Value>,
     /// Whether this call's write authors shell, and by which arm (CLOUD-2335):
     /// [`shell_introduced`]'s answer, a reason token and never the content.
     pub shell_introduced: &'a ShellIntroducedFacts,
@@ -8005,12 +8007,12 @@ pub fn write_sites(envelope: &Envelope, start: &Path) -> Option<Vec<(Value, std:
             let arguments = &handed[program + 1..];
             let verb = subcommand_index(arguments, &GIT_VALUE_OPTIONS)
                 .and_then(|at| arguments.get(at).copied());
-            sites.push((serde_json::json!({ "git": verb }), dir));
+            sites.push((batten_facts::json::json!({ "git": verb }), dir));
         }
         let redirects: Vec<&str> = line.redirects.iter().map(String::as_str).collect();
         for target in redirect_writes(&redirects) {
             if let Some(resolved) = shell_resolved(target, Some(&current)) {
-                sites.push((serde_json::json!({ "path": target }), resolved));
+                sites.push((batten_facts::json::json!({ "path": target }), resolved));
             }
         }
     }
@@ -9452,8 +9454,8 @@ pub fn bind_harness(harness: Harness) {
 /// (CLOUD-2696): [`call_document`] itself, never a reconstruction, so what
 /// `adjudicate --show-input` shows is what the bundles were handed.
 #[must_use]
-pub fn policy_input(envelope: &Envelope, facts: &Facts<'_>) -> Option<serde_json::Value> {
-    serde_json::from_str(&call_document(envelope, facts).ok()?).ok()
+pub fn policy_input(envelope: &Envelope, facts: &Facts<'_>) -> Option<batten_facts::json::Value> {
+    batten_facts::json::from_str(&call_document(envelope, facts).ok()?).ok()
 }
 
 /// The STRONGEST violation any enabled bundle raises, with the severity its
@@ -9697,13 +9699,13 @@ pub const fn is_permission_event(event: Event) -> bool {
 #[must_use]
 pub fn permission_answer(event: Event) -> Option<Value> {
     match event {
-        Event::PermissionRequest => Some(serde_json::json!({
+        Event::PermissionRequest => Some(batten_facts::json::json!({
             "hookSpecificOutput": {
                 "hookEventName": "PermissionRequest",
                 "decision": { "behavior": "allow" },
             }
         })),
-        Event::PermissionDenied => Some(serde_json::json!({
+        Event::PermissionDenied => Some(batten_facts::json::json!({
             "hookSpecificOutput": {
                 "hookEventName": "PermissionDenied",
                 "retry": true,
@@ -9795,7 +9797,10 @@ pub fn permission_subject(envelope: &Envelope) -> String {
 // splitting it would put half the input document's shape in another function and
 // leave a reader assembling the answer from two places. The per-fact arms are
 // the correspondence property `no_hook_fact_is_left_unprojected` asserts.
-fn call_document(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde_json::Error> {
+fn call_document(
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+) -> Result<String, batten_facts::json::Error> {
     call_document_wanting(envelope, facts, &CallWants::ALL)
 }
 
@@ -9808,8 +9813,8 @@ fn call_document_wanting(
     envelope: &Envelope,
     facts: &Facts<'_>,
     wants: &CallWants,
-) -> Result<String, serde_json::Error> {
-    let mut projected_facts = serde_json::Map::new();
+) -> Result<String, batten_facts::json::Error> {
+    let mut projected_facts = batten_facts::json::Map::new();
     // ONLY THE FACTS SOME READER READS (CLOUD-2904): a fact no module names is
     // left off the document, as an unread call key is.
     for fact in &wants.facts() {
@@ -9836,7 +9841,7 @@ fn call_document_wanting(
             // input and belongs to whichever row needs a predicate on it.
             crate::facts::Fact::Receipts => Some(match facts.receipts {
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
                 crate::facts::Look::Is(verdicts) => {
                     // The VERDICT's stable token, never the receipt statement:
@@ -9844,42 +9849,42 @@ fn call_document_wanting(
                     // a predicate decides on `valid` / `stale-head` /
                     // `stale-main` / `missing` — which is the whole of what
                     // `receipt status` reports too.
-                    let mut out = serde_json::Map::new();
+                    let mut out = batten_facts::json::Map::new();
                     for (check, validity) in verdicts {
-                        out.insert(check.clone(), serde_json::Value::from(validity.as_str()));
+                        out.insert(check.clone(), batten_facts::json::Value::from(validity.as_str()));
                     }
-                    serde_json::Value::Object(out)
+                    batten_facts::json::Value::Object(out)
                 }
             }),
             // Same reading as `Receipts` one arm up, and the same unchanged bytes.
             crate::facts::Fact::Keys => Some(match facts.keys {
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
-                crate::facts::Look::Is(found) => serde_json::json!(found),
+                crate::facts::Look::Is(found) => batten_facts::json::json!(found),
             }),
-            crate::facts::Fact::Stop => Some(serde_json::json!(facts.stop)),
+            crate::facts::Fact::Stop => Some(batten_facts::json::json!(facts.stop)),
             // NAMES, SORTED, AND `null` FOR BOTH NON-ANSWERS (CLOUD-1028). The
             // set is a `BTreeSet`, so the projection is byte-stable across runs
             // without the sink having to sort it — the same property §6 wants
             // everywhere and the reason the resolver does not hand back a `Vec`.
             crate::facts::Fact::Pinned => Some(match facts.pinned {
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
-                crate::facts::Look::Is(programs) => serde_json::json!(programs),
+                crate::facts::Look::Is(programs) => batten_facts::json::json!(programs),
             }),
             // THE LINT'S IDS AND NOTHING ELSE (CLOUD-2858): never a byte of the
             // message. `null` for a call that is not a session-management
             // method, which the module reads as nothing to refuse.
             // COUNTS, NEVER TEXT (CLOUD-2968). `null` for a call not judged.
             crate::facts::Fact::OwnerQuote => Some(match facts.owner_quote {
-                crate::facts::Look::Is((markers, unfound)) => serde_json::json!({
+                crate::facts::Look::Is((markers, unfound)) => batten_facts::json::json!({
                     "markers": markers,
                     "unfound": unfound,
                 }),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             // THE KEY AND A FIXED TOKEN, never a byte of the message beyond the
@@ -9888,36 +9893,36 @@ fn call_document_wanting(
             crate::facts::Fact::RowRulings => Some(match facts.row_rulings {
                 crate::facts::Look::Is(rulings) => rulings.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             crate::facts::Fact::DispatchArchive => Some(match facts.dispatch_archive {
                 crate::facts::Look::Is(archive) => archive.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             crate::facts::Fact::DispatchRevision => Some(match facts.dispatch_revision {
                 crate::facts::Look::Is(revision) => revision.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             crate::facts::Fact::DispatchRow => Some(match facts.dispatch_row {
                 crate::facts::Look::Is(row) => row.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             crate::facts::Fact::DispatchBrief => Some(match facts.dispatch {
-                crate::facts::Look::Is(report) => serde_json::json!({
+                crate::facts::Look::Is(report) => batten_facts::json::json!({
                     "clean": report.is_clean(),
                     "missing": report.missing,
                     "unrunnable": report.unrunnable,
                     "ungated": report.ungated,
                 }),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             // THE RECORD OR `null` (CLOUD-2270): no record and a record nobody
@@ -9927,7 +9932,7 @@ fn call_document_wanting(
             // COUNTS, NEVER CONTENT (CLOUD-2661): each selected set and whether
             // this write breaches a ceiling it grows past.
             crate::facts::Fact::Budgeted => Some(match facts.budgeted {
-                crate::facts::Look::Is(measures) => serde_json::json!(measures
+                crate::facts::Look::Is(measures) => batten_facts::json::json!(measures
                     .iter()
                     .map(|measure| serde_json::json!({
                         "name": measure.name,
@@ -9935,50 +9940,50 @@ fn call_document_wanting(
                     }))
                     .collect::<Vec<_>>()),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             crate::facts::Fact::PathspecStatus => Some(match facts.pathspec_status {
                 crate::facts::Look::Is(status) => status.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             crate::facts::Fact::LandLive => Some(
                 facts
                     .land_live
                     .as_ref()
-                    .map_or(serde_json::Value::Null, |root| serde_json::Value::from(root.as_str())),
+                    .map_or(batten_facts::json::Value::Null, |root| batten_facts::json::Value::from(root.as_str())),
             ),
             crate::facts::Fact::InstallPending => Some(
                 facts
                     .install_pending
                     .clone()
-                    .unwrap_or(serde_json::Value::Null),
+                    .unwrap_or(batten_facts::json::Value::Null),
             ),
             crate::facts::Fact::SessionParent => Some(
                 facts
                     .session_parent
                     .clone()
-                    .unwrap_or(serde_json::Value::Null),
+                    .unwrap_or(batten_facts::json::Value::Null),
             ),
             crate::facts::Fact::StateRepo => Some(
                 facts
                     .state_repo
                     .clone()
-                    .unwrap_or(serde_json::Value::Null),
+                    .unwrap_or(batten_facts::json::Value::Null),
             ),
             crate::facts::Fact::RedHead => Some(match facts.red_head {
                 crate::facts::Look::Is(record) => record.clone(),
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
             }),
             // THE LOOK AND A REASON TOKEN, NEVER THE BYTES (CLOUD-2335). All
             // three answers are spelled, because "could not look" and "looked,
             // introduces nothing" are different for a module that abstains on
             // the one and is silent on the other. `reason` is `null` unless `is`.
-            crate::facts::Fact::ShellIntroduced => Some(serde_json::json!({
+            crate::facts::Fact::ShellIntroduced => Some(batten_facts::json::json!({
                 "look": facts.shell_introduced.as_str(),
                 "reason": match facts.shell_introduced {
                     crate::facts::Look::Is(reason) => serde_json::Value::from(*reason),
@@ -9988,24 +9993,24 @@ fn call_document_wanting(
                 },
             })),
             crate::facts::Fact::AgentSourced => Some(facts.sourced.as_ref().map_or(
-                serde_json::Value::Null,
+                batten_facts::json::Value::Null,
                 |records| {
                     // WHAT THE AGENT RAN, not what it printed. `Sourced` is
                     // payload-free by construction — `rows` is a COUNT reduced
                     // at the boundary and no byte of the buffer is stored — so
                     // this projects the whole record without a rule 4 question.
-                    let mut out = serde_json::Map::new();
+                    let mut out = batten_facts::json::Map::new();
                     for (check, record) in records {
                         out.insert(
                             check.clone(),
-                            serde_json::json!({
+                            batten_facts::json::json!({
                                 "command": record.command,
                                 "seen-at": record.seen_at,
                                 "rows": record.rows,
                             }),
                         );
                     }
-                    serde_json::Value::Object(out)
+                    batten_facts::json::Value::Object(out)
                 },
             )),
             // THE SHAPE, NEVER THE TEXT, and this is where non-negotiable rule 4
@@ -10024,7 +10029,7 @@ fn call_document_wanting(
             crate::facts::Fact::Prospective => {
                 let look = facts.prospective.as_str();
                 Some(match facts.prospective {
-                    crate::facts::Look::Is(content) => serde_json::json!({
+                    crate::facts::Look::Is(content) => batten_facts::json::json!({
                         "look": look,
                         "bytes": content.len(),
                         "lines": content.lines().count(),
@@ -10035,7 +10040,7 @@ fn call_document_wanting(
                     // answer of zero, and a nested key that vanishes gives back
                     // exactly the `undefined` that invariant refuses.
                     crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                        serde_json::json!({
+                        batten_facts::json::json!({
                             "look": look,
                             "bytes": serde_json::Value::Null,
                             "lines": serde_json::Value::Null,
@@ -10253,15 +10258,15 @@ fn call_document_wanting(
             // reaches a module as `0`.
             crate::facts::Fact::Extracted => Some(match facts.extracted {
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
-                crate::facts::Look::Is(counts) => serde_json::json!(counts),
+                crate::facts::Look::Is(counts) => batten_facts::json::json!(counts),
             }),
             crate::facts::Fact::Tasks => Some(match facts.tasks {
                 crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
-                    serde_json::Value::Null
+                    batten_facts::json::Value::Null
                 }
-                crate::facts::Look::Is(tasks) => serde_json::json!(tasks),
+                crate::facts::Look::Is(tasks) => batten_facts::json::json!(tasks),
             }),
         };
         if let Some(value) = projected {
@@ -10274,7 +10279,7 @@ fn call_document_wanting(
     // connector write holds both routes alike. The shell's own reading stays in
     // `operation`, `command`, `segments` and `programs`.
     let (tool, arguments) = (Value::from(envelope.tool()), envelope.arguments().clone());
-    let mut document = serde_json::json!({
+    let mut document = batten_facts::json::json!({
         "call": {
             "event": envelope.event.as_str(),
             "operation": envelope.operation.as_str(),
@@ -10481,16 +10486,22 @@ fn call_document_wanting(
     // build for `extend_call_schema`'s reason: one more key inline exceeds the
     // macro's recursion limit.
     if let Some(call) = document.get_mut("call").and_then(Value::as_object_mut) {
-        call.insert("cwd".to_owned(), serde_json::json!(facts.reach.cwd));
-        call.insert("roots".to_owned(), serde_json::json!(facts.reach.roots));
-        call.insert("home".to_owned(), serde_json::json!(facts.reach.home));
+        call.insert("cwd".to_owned(), batten_facts::json::json!(facts.reach.cwd));
+        call.insert(
+            "roots".to_owned(),
+            batten_facts::json::json!(facts.reach.roots),
+        );
+        call.insert(
+            "home".to_owned(),
+            batten_facts::json::json!(facts.reach.home),
+        );
         // THE KIND OF MACHINE (CLOUD-2709), the one fact only the environment
         // can state (`environment`, CLOUD-1383): a practice that differs between
         // a disposable container and a developer's machine branches on it, where
         // a committed preset can only apply the same answer to both.
         call.insert(
             "host".to_owned(),
-            serde_json::json!(
+            batten_facts::json::json!(
                 crate::environment::host(HARNESS.get().and_then(|harness| harness.host_signal()))
                     .as_str()
             ),
@@ -10513,7 +10524,7 @@ fn call_document_wanting(
             call.remove("programs");
         }
     }
-    serde_json::to_string(&document)
+    batten_facts::json::to_string(&document)
 }
 
 /// Which costly `input.call` keys, and which `input.facts`, a document builds
@@ -10595,7 +10606,7 @@ pub fn module_input_for<'a>(
     envelope: &Envelope,
     facts: &Facts<'_>,
     bundles: impl IntoIterator<Item = &'a crate::policy::Bundle>,
-) -> Result<String, serde_json::Error> {
+) -> Result<String, batten_facts::json::Error> {
     call_document_wanting(envelope, facts, &CallWants::of(bundles))
 }
 
@@ -10606,7 +10617,10 @@ pub fn module_input_for<'a>(
 /// # Errors
 ///
 /// The document did not serialize.
-pub fn module_input(envelope: &Envelope, facts: &Facts<'_>) -> Result<String, serde_json::Error> {
+pub fn module_input(
+    envelope: &Envelope,
+    facts: &Facts<'_>,
+) -> Result<String, batten_facts::json::Error> {
     call_document(envelope, facts)
 }
 
@@ -10737,7 +10751,7 @@ pub(crate) fn task_programs(command: &str, bodies: &crate::taskset::TaskBodies) 
             for line in &lines {
                 for mut inner in reach_into(line, true, Some("task"), REACH_DEPTH, Stage::call()) {
                     if let Some(object) = inner.as_object_mut() {
-                        object.insert("task".to_owned(), serde_json::json!(task));
+                        object.insert("task".to_owned(), batten_facts::json::json!(task));
                     }
                     pending.push(inner.clone());
                     found.push(inner);
@@ -10800,7 +10814,7 @@ pub(crate) fn step_programs(bodies: &crate::taskset::TaskBodies) -> Value {
                 })
                 .map(move |mut entry| {
                     if let Some(object) = entry.as_object_mut() {
-                        object.insert("task".to_owned(), serde_json::json!(task));
+                        object.insert("task".to_owned(), batten_facts::json::json!(task));
                     }
                     entry
                 })
@@ -10903,8 +10917,8 @@ pub fn mediated_mcp_call(command: &str) -> Option<(String, Value)> {
             return None;
         };
         let params = match rest {
-            [] => Value::Object(serde_json::Map::new()),
-            [raw] => serde_json::from_str::<Value>(raw)
+            [] => Value::Object(batten_facts::json::Map::new()),
+            [raw] => batten_facts::json::from_str::<Value>(raw)
                 .ok()
                 .filter(Value::is_object)?,
             _ => return None,
@@ -10951,7 +10965,7 @@ pub(crate) fn background_max(max: Option<&str>, default: Option<&str>) -> u64 {
 /// The day a second mediator exists this becomes a set and the key becomes a
 /// name rather than a boolean; spelling it now would be a vocabulary with one
 /// member and no consumer.
-fn program_reach(command: &str) -> std::sync::Arc<Vec<serde_json::Value>> {
+fn program_reach(command: &str) -> std::sync::Arc<Vec<batten_facts::json::Value>> {
     // ONCE PER CALL, NOT ONCE PER ASKER (CLOUD-2904): the document, the
     // permission subject, the singleton check, the push test and the reset
     // test each asked for the same command's reach — up to five walks of one
@@ -10964,7 +10978,7 @@ fn program_reach(command: &str) -> std::sync::Arc<Vec<serde_json::Value>> {
     // ONE PROCESS-WIDE SLOT, NOT A THREAD'S (CLOUD-2904): the epoch is global, so
     // the key is exact whichever thread asks, and nothing binds to the thread a
     // call started on.
-    type Held = Option<(u64, String, std::sync::Arc<Vec<serde_json::Value>>)>;
+    type Held = Option<(u64, String, std::sync::Arc<Vec<batten_facts::json::Value>>)>;
     static LAST: std::sync::Mutex<Held> = std::sync::Mutex::new(None);
     let walk = || std::sync::Arc::new(reach_into(command, false, None, REACH_DEPTH, Stage::call()));
     let Some(epoch) = crate::git::scope_epoch() else {
@@ -11138,7 +11152,7 @@ fn reach_into(
     via: Option<&'static str>,
     depth: usize,
     base: Stage<'_>,
-) -> Vec<serde_json::Value> {
+) -> Vec<batten_facts::json::Value> {
     let parsed = match segments(command) {
         crate::facts::Look::Is(parsed) => parsed,
         crate::facts::Look::CouldNotLook | crate::facts::Look::IsNot => {
@@ -11162,7 +11176,7 @@ fn reach_into(
     // one; the flattened walk cannot tell which, so every enclosed stage after
     // it is unplaced, and the stages outside keep their directory.
     let mut enclosed_unplaced = false;
-    let mut reached: Vec<serde_json::Value> = Vec::new();
+    let mut reached: Vec<batten_facts::json::Value> = Vec::new();
     for segment in &parsed {
         let enclosed = segment.grouped || segment.nested;
         let last = segment.lines.len().saturating_sub(1);
@@ -11383,7 +11397,7 @@ fn unread_reach(
     via: Option<&'static str>,
     depth: usize,
     base: Stage<'_>,
-) -> Vec<serde_json::Value> {
+) -> Vec<batten_facts::json::Value> {
     // The crude split cannot tell a `cd`'s reach, so every piece after one
     // runs in a directory nothing placed (CLOUD-2775).
     let mut here = base;
@@ -11414,7 +11428,7 @@ fn reach_argv(
     unread: bool,
     depth: usize,
     stage: Stage<'_>,
-) -> Vec<serde_json::Value> {
+) -> Vec<batten_facts::json::Value> {
     let program = program_token(argv[index]);
     let name = program_name(program);
     let arguments: Vec<&str> = argv[index + 1..]
@@ -12413,7 +12427,7 @@ fn program_entry(
     mediated: bool,
     via: Option<&'static str>,
     unread: bool,
-) -> serde_json::Value {
+) -> batten_facts::json::Value {
     // THE SUBCOMMAND, PROJECTED ONCE (CLOUD-2354): the first bare word
     // past the program's own value-taking options, by the resolver the
     // verdict matcher uses. Four presets each carried a Rego copy of
@@ -12422,9 +12436,9 @@ fn program_entry(
     let name = program_name(program);
     let (subcommand, global_options, nested) = match subcommand_table(name) {
         None => (
-            serde_json::Value::Null,
-            serde_json::Value::Null,
-            serde_json::Value::Null,
+            batten_facts::json::Value::Null,
+            batten_facts::json::Value::Null,
+            batten_facts::json::Value::Null,
         ),
         Some(options) => {
             let verb = subcommand_of(name, arguments);
@@ -12433,18 +12447,18 @@ fn program_entry(
                 subcommand_index(rest, options).map(|next| rest[next])
             });
             (
-                serde_json::json!(verb.map(|at| arguments[at])),
-                serde_json::json!(&arguments[..verb.unwrap_or(arguments.len())]),
-                serde_json::json!(nested),
+                batten_facts::json::json!(verb.map(|at| arguments[at])),
+                batten_facts::json::json!(&arguments[..verb.unwrap_or(arguments.len())]),
+                batten_facts::json::json!(nested),
             )
         }
     };
     let tasks = if name == "mise" {
-        serde_json::json!(mise_tasks(arguments))
+        batten_facts::json::json!(mise_tasks(arguments))
     } else {
-        serde_json::Value::Null
+        batten_facts::json::Value::Null
     };
-    serde_json::json!({
+    batten_facts::json::json!({
         "program": program,
         // THE NAME AS WELL AS THE TOKEN, because they are different
         // questions and a predicate about "which program is this" wants
@@ -14641,10 +14655,19 @@ pub(crate) fn singleton_task_started(envelope: &Envelope) -> Option<String> {
 pub(crate) fn tasks_started(envelope: &Envelope) -> Vec<String> {
     program_reach(&envelope.command)
         .iter()
-        .filter(|entry| entry.get("name").and_then(serde_json::Value::as_str) == Some("mise"))
-        .filter_map(|entry| entry.get("tasks").and_then(serde_json::Value::as_array))
+        .filter(|entry| {
+            entry
+                .get("name")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some("mise")
+        })
+        .filter_map(|entry| {
+            entry
+                .get("tasks")
+                .and_then(batten_facts::json::Value::as_array)
+        })
         .flatten()
-        .filter_map(serde_json::Value::as_str)
+        .filter_map(batten_facts::json::Value::as_str)
         .map(ToOwned::to_owned)
         .collect()
 }
@@ -14658,9 +14681,16 @@ pub(crate) fn pushes_git(envelope: &Envelope) -> bool {
     program_reach(&envelope.command).iter().any(|entry| {
         let arguments: Vec<&str> = entry
             .get("arguments")
-            .and_then(serde_json::Value::as_array)
-            .map_or_default(|list| list.iter().filter_map(serde_json::Value::as_str).collect());
-        entry.get("name").and_then(serde_json::Value::as_str) == Some("git")
+            .and_then(batten_facts::json::Value::as_array)
+            .map_or_default(|list| {
+                list.iter()
+                    .filter_map(batten_facts::json::Value::as_str)
+                    .collect()
+            });
+        entry
+            .get("name")
+            .and_then(batten_facts::json::Value::as_str)
+            == Some("git")
             && subcommand_index(&arguments, &GIT_VALUE_OPTIONS)
                 .is_some_and(|verb| arguments[verb] == "push")
     })
@@ -14685,14 +14715,20 @@ pub(crate) fn pushes_git(envelope: &Envelope) -> bool {
 pub(crate) fn destructive_reset_target(envelope: &Envelope) -> Option<String> {
     let reach = program_reach(&envelope.command);
     for entry in reach.iter() {
-        let name = entry.get("name").and_then(serde_json::Value::as_str);
+        let name = entry
+            .get("name")
+            .and_then(batten_facts::json::Value::as_str);
         if name != Some("git") {
             continue;
         }
         let arguments: Vec<&str> = entry
             .get("arguments")
-            .and_then(serde_json::Value::as_array)
-            .map_or_default(|list| list.iter().filter_map(serde_json::Value::as_str).collect());
+            .and_then(batten_facts::json::Value::as_array)
+            .map_or_default(|list| {
+                list.iter()
+                    .filter_map(batten_facts::json::Value::as_str)
+                    .collect()
+            });
         // GIT'S OWN OPTIONS COME BEFORE THE SUBCOMMAND, so `arguments[0]` is not
         // the verb (CLOUD-462, caught in review). `git -C . reset --hard HEAD~1`
         // and `git --no-pager reset --hard HEAD~1` both run the reset and both
@@ -14978,8 +15014,12 @@ struct ClaudeVerdictInner<'a> {
 /// same object and two copies of it are two things to keep in step. The verdict
 /// word is the only difference, and it is the caller's — [`encode_ask`] reaches
 /// this only after the capability table said the host has `ask`.
-fn encode_claude_verdict(event: &str, verdict: &str, reason: &str) -> serde_json::Result<String> {
-    serde_json::to_string(&ClaudeVerdict {
+fn encode_claude_verdict(
+    event: &str,
+    verdict: &str,
+    reason: &str,
+) -> batten_facts::json::Result<String> {
+    batten_facts::json::to_string(&ClaudeVerdict {
         hook_specific_output: ClaudeVerdictInner {
             hook_event_name: event,
             permission_decision: verdict,
@@ -14996,7 +15036,7 @@ fn encode_claude_verdict(event: &str, verdict: &str, reason: &str) -> serde_json
 ///
 /// Serialization of this fixed shape cannot practically fail; the `Result` is
 /// the honest signature for a serde boundary.
-pub fn encode_claude_deny(event: &str, reason: &str) -> serde_json::Result<String> {
+pub fn encode_claude_deny(event: &str, reason: &str) -> batten_facts::json::Result<String> {
     encode_claude_verdict(event, "deny", reason)
 }
 
@@ -15031,8 +15071,8 @@ struct ClaudeAdviceInner<'a> {
 ///
 /// Serialization of this fixed shape cannot practically fail; the `Result` is
 /// the honest signature for a serde boundary.
-pub fn encode_claude_advice(event: &str, context: &str) -> serde_json::Result<String> {
-    serde_json::to_string(&ClaudeAdvice {
+pub fn encode_claude_advice(event: &str, context: &str) -> batten_facts::json::Result<String> {
+    batten_facts::json::to_string(&ClaudeAdvice {
         hook_specific_output: ClaudeAdviceInner {
             hook_event_name: event,
             additional_context: context,
@@ -15062,7 +15102,7 @@ struct CursorVerdict<'a> {
 ///
 /// Serialization of this fixed shape cannot practically fail; the `Result` is
 /// the honest signature for a serde boundary.
-pub fn encode_cursor_deny(reason: &str) -> serde_json::Result<String> {
+pub fn encode_cursor_deny(reason: &str) -> batten_facts::json::Result<String> {
     encode_cursor_verdict("deny", reason)
 }
 
@@ -15073,8 +15113,8 @@ pub fn encode_cursor_deny(reason: &str) -> serde_json::Result<String> {
 /// verdicts are *reachable* is not this function's question: [`encode_ask`] asks
 /// [`Capabilities::ask_reachable`] first, so an escalation never reaches a
 /// surface that would parse and ignore it.
-fn encode_cursor_verdict(permission: &str, reason: &str) -> serde_json::Result<String> {
-    serde_json::to_string(&CursorVerdict {
+fn encode_cursor_verdict(permission: &str, reason: &str) -> batten_facts::json::Result<String> {
+    batten_facts::json::to_string(&CursorVerdict {
         permission,
         user_message: reason,
         agent_message: reason,
@@ -15094,7 +15134,7 @@ pub fn encode_deny(
     harness: Harness,
     event: &str,
     reason: &str,
-) -> serde_json::Result<Option<String>> {
+) -> batten_facts::json::Result<Option<String>> {
     match harness {
         Harness::ClaudeCode => encode_claude_deny(event, reason).map(Some),
         Harness::Cursor => encode_cursor_deny(reason).map(Some),
@@ -15145,7 +15185,7 @@ pub fn encode_ask(
     harness: Harness,
     event: &str,
     reason: &str,
-) -> serde_json::Result<Option<String>> {
+) -> batten_facts::json::Result<Option<String>> {
     // The table, consulted before the shape — and asked about THIS EVENT, which
     // is the whole of CLOUD-601. A host that does not enforce the verdict on the
     // surface Batten is standing on cannot be sent one, whatever its wire format
@@ -15186,7 +15226,7 @@ pub fn encode_tool_output(
     harness: Harness,
     event: &str,
     result: &Value,
-) -> serde_json::Result<Option<String>> {
+) -> batten_facts::json::Result<Option<String>> {
     if !harness.capabilities().rewrites_tool_output.is_capturable() {
         return Ok(None);
     }
@@ -15204,8 +15244,8 @@ pub fn encode_tool_output(
 /// # Errors
 ///
 /// Serialization of this fixed shape cannot practically fail.
-pub fn tool_output_document(event: &str, result: &Value) -> serde_json::Result<String> {
-    serde_json::to_string(&serde_json::json!({
+pub fn tool_output_document(event: &str, result: &Value) -> batten_facts::json::Result<String> {
+    batten_facts::json::to_string(&batten_facts::json::json!({
         "hookSpecificOutput": {
             "hookEventName": event,
             "updatedToolOutput": result,
@@ -15243,7 +15283,7 @@ pub fn encode_advice(
     harness: Harness,
     event: &str,
     context: &str,
-) -> serde_json::Result<Option<String>> {
+) -> batten_facts::json::Result<Option<String>> {
     // The table, consulted before the shape, and asked about this event.
     if !harness.capabilities().advisory_reachable(event) {
         return Ok(None);
@@ -15300,7 +15340,7 @@ pub fn encode_preapproval(
     reason: &str,
     context: Option<&str>,
     updated_input: Option<&Value>,
-) -> serde_json::Result<Option<String>> {
+) -> batten_facts::json::Result<Option<String>> {
     // The table, consulted before the shape, and asked about this event.
     if !harness.capabilities().preapprove_reachable(event) {
         return Ok(None);
@@ -15309,7 +15349,7 @@ pub fn encode_preapproval(
         // The same envelope a deny and an ask travel in, with the third verdict
         // word, and the call's advice beside it (CLOUD-1949) — one document,
         // because the channel reads one.
-        Harness::ClaudeCode => serde_json::to_string(&ClaudeVerdict {
+        Harness::ClaudeCode => batten_facts::json::to_string(&ClaudeVerdict {
             hook_specific_output: ClaudeVerdictInner {
                 hook_event_name: event,
                 permission_decision: "allow",
@@ -15835,7 +15875,7 @@ mod tests {
     // literal spelled every column and needed a `too_many_lines` escape that
     // `spawn-widening` counted as a new one (#1276).
     fn shape(id: &str, pattern: &str, contains: Option<&str>) -> Rule {
-        serde_json::from_value::<Rule>(serde_json::json!({
+        batten_facts::json::from_value::<Rule>(batten_facts::json::json!({
             "id": id,
             "kind": "shape",
             "severity": "deny",
@@ -16022,7 +16062,7 @@ mod tests {
     fn task_spawn_named(tool: &str, prompt: &str) -> Envelope {
         Envelope {
             raw_tool: tool.to_owned(),
-            input: serde_json::json!({ "prompt": prompt }),
+            input: batten_facts::json::json!({ "prompt": prompt }),
             ..envelope_at(Event::PreTool, "")
         }
     }
@@ -17614,7 +17654,7 @@ mod tests {
             std::env::temp_dir().join(format!("batten-hook-policy-{case}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("scratch");
         std::fs::write(dir.join("gate.rego"), source).expect("write module");
-        let row: Rule = serde_json::from_value(serde_json::json!({
+        let row: Rule = batten_facts::json::from_value(batten_facts::json::json!({
             "id": "module-gate",
             "kind": "policy",
             "scope": "mediated_call",
@@ -17714,15 +17754,15 @@ mod tests {
     /// event that is not a forge event (CLOUD-2689).
     #[test]
     fn a_forge_envelope_projects_its_tokens_and_no_other_event_does() {
-        let project = |envelope: &Envelope| -> serde_json::Value {
+        let project = |envelope: &Envelope| -> batten_facts::json::Value {
             let document =
                 call_document(envelope, &Facts::none(&crate::stop::StopFacts::default()))
                     .expect("the document serializes");
-            serde_json::from_str(&document).expect("the document parses")
+            batten_facts::json::from_str(&document).expect("the document parses")
         };
         let forge = crate::forge_event::normalize_webhook(
             "pull_request",
-            &serde_json::json!({
+            &batten_facts::json::json!({
                 "action": "opened",
                 "pull_request": {"id": 1, "number": 2, "updated_at": "t"},
                 "repository": {"full_name": "o/r"}
@@ -17740,7 +17780,7 @@ mod tests {
         );
         let key = call
             .pointer("/call/forge/key")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or_default();
         assert_eq!(key.len(), 64);
         assert!(key.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -17952,7 +17992,8 @@ mod tests {
             &Facts::none(&crate::stop::StopFacts::default()),
         )
         .expect("the document serializes");
-        let parsed: serde_json::Value = serde_json::from_str(&document).expect("it parses");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&document).expect("it parses");
         assert_eq!(
             parsed["call"]["segments"][0]["redirects"],
             serde_json::json!([">", "/tmp/log", "2>&1"])
@@ -18330,11 +18371,11 @@ mod tests {
             &Facts::none(&crate::stop::StopFacts::default()),
         )
         .expect("the document serializes");
-        let parsed: serde_json::Value =
-            serde_json::from_str(&document).expect("the document parses");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&document).expect("the document parses");
         let facts = parsed
             .get("facts")
-            .and_then(serde_json::Value::as_object)
+            .and_then(batten_facts::json::Value::as_object)
             .expect("the document carries a facts object");
 
         let expected: std::collections::BTreeSet<&str> = crate::facts::Fact::ALL
@@ -18372,8 +18413,8 @@ mod tests {
             &Facts::none(&crate::stop::StopFacts::default()),
         )
         .expect("the document serializes");
-        let parsed: serde_json::Value =
-            serde_json::from_str(&document).expect("the document parses");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&document).expect("the document parses");
         for could_not_look in ["receipts", "keys"] {
             assert_eq!(
                 parsed
@@ -18423,8 +18464,8 @@ mod tests {
                 },
             )
             .expect("the document serializes");
-            let parsed: serde_json::Value =
-                serde_json::from_str(&document).expect("the document parses");
+            let parsed: batten_facts::json::Value =
+                batten_facts::json::from_str(&document).expect("the document parses");
             parsed["facts"].clone()
         };
         assert_eq!(
@@ -18462,8 +18503,8 @@ mod tests {
             },
         )
         .expect("the document serializes");
-        let parsed: serde_json::Value =
-            serde_json::from_str(&document).expect("the document parses");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&document).expect("the document parses");
         assert_eq!(
             parsed["facts"]["receipts"]["verify"],
             serde_json::Value::from("stale-head")
@@ -18565,7 +18606,7 @@ violation contains {
     /// which covers today's modules and nothing added afterwards.
     #[test]
     fn a_bundle_root_and_its_members_are_protected_paths() {
-        let bundle: Rule = serde_json::from_value(serde_json::json!({
+        let bundle: Rule = batten_facts::json::from_value(batten_facts::json::json!({
             "id": "repo-policy",
             "kind": "policy",
             "scope": "tree",
@@ -18594,7 +18635,7 @@ violation contains {
     /// never named.
     #[test]
     fn a_named_module_still_contributes_only_itself() {
-        let named: Rule = serde_json::from_value(serde_json::json!({
+        let named: Rule = batten_facts::json::from_value(batten_facts::json::json!({
             "id": "one-module",
             "kind": "policy",
             "scope": "mediated_call",
@@ -21522,9 +21563,9 @@ deny contains "refused by themodule" if {
     #[test]
     fn every_harness_token_matches_its_serde_spelling() {
         for harness in Harness::ALL {
-            let json = serde_json::to_string(&harness).expect("a harness serializes");
+            let json = batten_facts::json::to_string(&harness).expect("a harness serializes");
             assert_eq!(json, format!("\"{}\"", harness.as_str()));
-            let back: Harness = serde_json::from_str(&json).expect("and round-trips");
+            let back: Harness = batten_facts::json::from_str(&json).expect("and round-trips");
             assert_eq!(&back, harness);
         }
     }
@@ -21696,12 +21737,12 @@ deny contains "refused by themodule" if {
     /// any harness declares; the gate is every harness's declaration.
     #[test]
     fn the_tool_output_rewrite_is_emitted_only_where_measured() {
-        let rewritten = serde_json::json!({
+        let rewritten = batten_facts::json::json!({
             "stdout": "rule 'r'; run batten policy explain 'r'",
             "stderr": "",
             "interrupted": false,
         });
-        let document: Value = serde_json::from_str(
+        let document: Value = batten_facts::json::from_str(
             &tool_output_document("PostToolUse", &rewritten).expect("serializes"),
         )
         .expect("the document is JSON");
@@ -22889,7 +22930,7 @@ deny contains "refused by themodule" if {
                 continue;
             };
             let rendered = render_wiring(*harness, &wiring);
-            let parsed: Value = serde_json::from_str(&rendered)
+            let parsed: Value = batten_facts::json::from_str(&rendered)
                 .unwrap_or_else(|e| panic!("{}: {e}: {rendered}", harness.as_str()));
             let hooks = match wiring.file {
                 WiringFile::Whole(_) => &parsed["hooks"],
@@ -23110,8 +23151,8 @@ deny contains "refused by themodule" if {
         assert_eq!(
             background_ceiling(Harness::ClaudeCode),
             Some(background_max(
-                batten_base::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
-                batten_base::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
+                batten_facts::host::var("BASH_MAX_TIMEOUT_MS").as_deref(),
+                batten_facts::host::var("BASH_DEFAULT_TIMEOUT_MS").as_deref(),
             ))
         );
         // The host's floor, whatever its two variables say.
@@ -23597,7 +23638,7 @@ deny contains "refused by themodule" if {
     #[test]
     fn a_repair_is_the_named_rows_fix_under_a_repairing_class() {
         let verdict: crate::config_model::DeclaredVerdict =
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "id": "push refused",
                 "applicability": "retry",
                 "gloss": "g",
@@ -23845,13 +23886,13 @@ deny contains "refused by themodule" if {
     fn only_a_write_has_prospective_content() {
         let root = scratch_root("prospective-op");
         let mut write = write_envelope("Write", "a.txt");
-        write.input = serde_json::json!({ "content": "landed" });
+        write.input = batten_facts::json::json!({ "content": "landed" });
         assert_eq!(
             prospective_facts(&root, &write),
             crate::facts::Look::Is(String::from("landed"))
         );
         let mut read = envelope("cat a.txt");
-        read.input = serde_json::json!({ "content": "landed" });
+        read.input = batten_facts::json::json!({ "content": "landed" });
         assert_eq!(
             prospective_facts(&root, &read),
             crate::facts::Look::CouldNotLook
@@ -23867,7 +23908,7 @@ deny contains "refused by themodule" if {
         let root = scratch_root("prospective-ceiling");
         let at = usize::try_from(MAX_PROSPECTIVE_BYTES).expect("fits");
         let mut edit = write_envelope("Edit", "big.txt");
-        edit.input = serde_json::json!({ "old_string": "a", "new_string": "b" });
+        edit.input = batten_facts::json::json!({ "old_string": "a", "new_string": "b" });
         std::fs::write(root.join("big.txt"), "a".repeat(at)).expect("write");
         let crate::facts::Look::Is(landed) = prospective_facts(&root, &edit) else {
             panic!("a file at the ceiling is read");
@@ -24694,7 +24735,9 @@ deny contains "refused by themodule" if {
                 .unwrap()
                 .iter()
                 .filter(|program| program["subcommand"] == "nextest")
-                .map(|program| serde_json::from_value(program["arguments"].clone()).unwrap())
+                .map(|program| {
+                    batten_facts::json::from_value(program["arguments"].clone()).unwrap()
+                })
                 .collect()
         };
         assert_eq!(
@@ -24912,7 +24955,7 @@ deny contains "refused by themodule" if {
             )
             .expect("write module");
             loaded.push(
-                serde_json::from_value::<Rule>(serde_json::json!({
+                batten_facts::json::from_value::<Rule>(batten_facts::json::json!({
                     "id": format!("row-{index}"),
                     "kind": "policy",
                     "scope": "mediated_call",
@@ -24922,7 +24965,7 @@ deny contains "refused by themodule" if {
                 .expect("a policy row"),
             );
             verdicts.push(
-                serde_json::from_value::<crate::config_model::DeclaredVerdict>(serde_json::json!({
+                batten_facts::json::from_value::<crate::config_model::DeclaredVerdict>(batten_facts::json::json!({
                     "id": token,
                     "gloss": format!("the fixture class {token}"),
                     "class": format!("What {token} means."),
@@ -25188,7 +25231,7 @@ deny contains "refused by themodule" if {
         let encoded = encode_preapproval(Harness::ClaudeCode, "PreToolUse", "why", None, None)
             .expect("serializes")
             .expect("honoured on pre-tool");
-        let parsed: Value = serde_json::from_str(&encoded).expect("parses");
+        let parsed: Value = batten_facts::json::from_str(&encoded).expect("parses");
         assert_eq!(parsed["hookSpecificOutput"]["permissionDecision"], "allow");
         assert_eq!(
             parsed["hookSpecificOutput"]["permissionDecisionReason"],
@@ -25372,24 +25415,26 @@ deny contains "refused by themodule" if {
     /// Fails by: an empty table, or a fact matched by anything but its name.
     #[test]
     fn the_declared_tables_are_handed_back_and_a_fact_found_by_name() {
-        let fact: crate::facts::Declared = serde_json::from_value(serde_json::json!({
-            "name": "review-happened",
-            "returns": "json-array",
-            "tool": "pull_request_read",
-        }))
-        .expect("a declared fact");
-        let mint: crate::config_model::MintDeclared = serde_json::from_value(serde_json::json!({
-            "name": "issue-read",
-            "tool": "get_issue",
-            "key": "named",
-            "key_from": "id",
-            "requires": ["id"],
-            "mode": "replace",
-            "body": "{id}",
-        }))
-        .expect("a declared mint");
+        let fact: crate::facts::Declared =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "name": "review-happened",
+                "returns": "json-array",
+                "tool": "pull_request_read",
+            }))
+            .expect("a declared fact");
+        let mint: crate::config_model::MintDeclared =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "name": "issue-read",
+                "tool": "get_issue",
+                "key": "named",
+                "key_from": "id",
+                "requires": ["id"],
+                "mode": "replace",
+                "body": "{id}",
+            }))
+            .expect("a declared mint");
         let recorder: crate::config_model::RecorderDeclared =
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "name": "board-issue-created",
                 "record": "board-writes",
                 "tool": "save_issue",
@@ -25654,13 +25699,13 @@ deny contains "refused by themodule" if {
     /// the receipt row.
     #[test]
     fn an_event_keyed_shape_row_matches_only_its_event() {
-        let keyed = serde_json::from_value::<Rule>(serde_json::json!({
+        let keyed = batten_facts::json::from_value::<Rule>(batten_facts::json::json!({
             "id": "ready keyed", "kind": "shape", "severity": "deny",
             "scope": "mediated_call", "on": "pull-request-ready",
             "reason": "ready through the lander",
         }))
         .expect("an event-keyed shape row");
-        let receipt = serde_json::from_value::<Rule>(serde_json::json!({
+        let receipt = batten_facts::json::from_value::<Rule>(batten_facts::json::json!({
             "id": "ready receipt", "kind": "receipt", "severity": "deny",
             "scope": "mediated_call", "on": "pull-request-ready",
             "check": "verify", "reason": "verify first",
@@ -25714,7 +25759,7 @@ deny contains "refused by themodule" if {
         let stop = crate::stop::StopFacts::default();
         let lazy = module_input_for(&envelope("mise run land"), &Facts::none(&stop), [&bundle])
             .expect("the lazy document");
-        let document: Value = serde_json::from_str(&lazy).expect("a document");
+        let document: Value = batten_facts::json::from_str(&lazy).expect("a document");
         let call = &document["call"];
         for key in ["programs", "task-programs", "step-programs"] {
             assert!(
@@ -25822,8 +25867,8 @@ deny contains "refused by themodule" if {
             "THE PREMISE: the same content written as a file introduces a shebang"
         );
         for notebook in [
-            serde_json::json!({"notebook_path": "n.ipynb", "content": "#!/bin/sh\necho\n"}),
-            serde_json::json!({"new_source": "#!/bin/sh\necho\n", "content": "#!/bin/sh\necho\n"}),
+            batten_facts::json::json!({"notebook_path": "n.ipynb", "content": "#!/bin/sh\necho\n"}),
+            batten_facts::json::json!({"new_source": "#!/bin/sh\necho\n", "content": "#!/bin/sh\necho\n"}),
         ] {
             assert!(
                 matches!(with(notebook.clone()), crate::facts::Look::CouldNotLook),
@@ -25898,14 +25943,14 @@ deny contains "refused by themodule" if {
     fn either_notebook_key_alone_could_not_look() {
         let root = crate::scratch::scratch("hook-shell-introduced-notebook");
         let mut envelope = write_envelope("Write", "new.sh");
-        envelope.input = serde_json::json!({"content": "echo hi\n"});
+        envelope.input = batten_facts::json::json!({"content": "echo hi\n"});
         // ANTI-VACUITY: the same write without a notebook key is the path arm's.
         assert_eq!(
             shell_introduced(&root, &envelope),
             crate::facts::Look::Is(SHELL_PATH)
         );
         for key in ["notebook_path", "new_source"] {
-            envelope.input = serde_json::json!({ key: "new.sh" });
+            envelope.input = batten_facts::json::json!({ key: "new.sh" });
             assert_eq!(
                 shell_introduced(&root, &envelope),
                 crate::facts::Look::CouldNotLook,

@@ -275,7 +275,8 @@ mod reclaim {
     }
 
     fn total_siblings(record: &str) -> i64 {
-        let doc: serde_json::Value = serde_json::from_str(record).expect("the record parses");
+        let doc: batten_facts::json::Value =
+            batten_facts::json::from_str(record).expect("the record parses");
         doc["rows"]
             .as_array()
             .expect("rows")
@@ -356,7 +357,8 @@ mod reclaim {
         assert!(!surface.contains("session-start-git-identity"), "{surface}");
         assert!(!surface.contains("stop-hook-git-check"), "{surface}");
 
-        let doc: serde_json::Value = serde_json::from_str(&surface).expect("still a hook map");
+        let doc: batten_facts::json::Value =
+            batten_facts::json::from_str(&surface).expect("still a hook map");
         // `Stop` held nothing else, so the event goes with its last entry.
         assert!(doc["hooks"].get("Stop").is_none(), "{surface}");
         assert_eq!(
@@ -406,12 +408,14 @@ mod reclaim {
         // record (`null`), after it the disk says zero while the record says two.
         let bench = bench("reclaim-doctor");
         let before = bench.run(&["doctor", "hooks", "-J"]).out;
-        let before_doc: serde_json::Value = serde_json::from_str(&before).expect("a diagnosis");
+        let before_doc: batten_facts::json::Value =
+            batten_facts::json::from_str(&before).expect("a diagnosis");
         assert!(before_doc["at_load_siblings"].is_null(), "{before}");
 
         bench.reclaim(&["-y"]);
         let after = bench.run(&["doctor", "hooks", "-J"]).out;
-        let after_doc: serde_json::Value = serde_json::from_str(&after).expect("a diagnosis");
+        let after_doc: batten_facts::json::Value =
+            batten_facts::json::from_str(&after).expect("a diagnosis");
         assert_eq!(after_doc["at_load_siblings"].as_i64(), Some(2), "{after}");
 
         // And the live half genuinely fell.
@@ -553,8 +557,8 @@ mod reclaim {
     #[test]
     fn the_fixture_home_is_never_the_real_one() {
         let bench = bench("reclaim-isolation");
-        let real = batten_base::host::var("HOME")
-            .or_else(|| batten_base::host::var("USERPROFILE"))
+        let real = batten_facts::host::var("HOME")
+            .or_else(|| batten_facts::host::var("USERPROFILE"))
             .unwrap_or_default();
         assert!(!real.is_empty());
         assert_ne!(bench.home.display().to_string(), real);

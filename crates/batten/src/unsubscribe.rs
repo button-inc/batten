@@ -105,7 +105,7 @@ pub fn pr_number(raw: &str) -> Result<u64> {
 /// one path component would put a receipt outside the store, so it reads as none.
 #[must_use]
 pub fn session(host: &Host) -> Option<String> {
-    safe_id(&batten_base::host::var(&host.session_env)?)
+    safe_id(&batten_facts::host::var(&host.session_env)?)
 }
 
 /// `value` as a session id, or `None` where it is not one path component —
@@ -227,8 +227,8 @@ pub fn fill_arguments(
     pr: u64,
     session: &str,
     slug: Option<&(String, String)>,
-) -> Option<serde_json::Value> {
-    let parsed: serde_json::Value = serde_json::from_str(template).ok()?;
+) -> Option<batten_facts::json::Value> {
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(template).ok()?;
     if !parsed.is_object() {
         return None;
     }
@@ -242,8 +242,8 @@ pub fn fill_arguments(
 }
 
 /// [`fill_arguments`]' walk over one value.
-fn fill(value: serde_json::Value, words: Words<'_>) -> Option<serde_json::Value> {
-    use serde_json::Value;
+fn fill(value: batten_facts::json::Value, words: Words<'_>) -> Option<batten_facts::json::Value> {
+    use batten_facts::json::Value;
     Some(match value {
         Value::String(text) if text == "{pr}" => Value::from(words.pr),
         Value::String(text) => {
@@ -270,7 +270,7 @@ fn fill(value: serde_json::Value, words: Words<'_>) -> Option<serde_json::Value>
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, item)| Some((key, fill(item, words)?)))
-                .collect::<Option<serde_json::Map<_, _>>>()?,
+                .collect::<Option<batten_facts::json::Map<_, _>>>()?,
         ),
         other => other,
     })
@@ -303,7 +303,7 @@ pub fn drop_subscription(
     let Some(session) = session(host) else {
         return give_up(out, pr, "no session on this host");
     };
-    let Some(token_file) = host.token_env.as_deref().and_then(batten_base::host::var) else {
+    let Some(token_file) = host.token_env.as_deref().and_then(batten_facts::host::var) else {
         return give_up(out, pr, "no credential file declared");
     };
     let Ok(token) = crate::fsio::read_to_string(&token_file) else {
@@ -369,7 +369,7 @@ fn ask_endpoint(
         );
     };
     let url = endpoint.replace("{session}", session);
-    let document = serde_json::json!({
+    let document = batten_facts::json::json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
@@ -378,7 +378,7 @@ fn ask_endpoint(
             "arguments": arguments,
         },
     });
-    let Ok(bytes) = serde_json::to_vec(&document) else {
+    let Ok(bytes) = batten_facts::json::to_vec(&document) else {
         return give_up(out, pr, "the request will not render");
     };
     let headers = vec![

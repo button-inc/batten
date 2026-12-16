@@ -222,7 +222,7 @@ fn fixture(name: &str, record: Option<(&str, &str)>, status: &str, subject_now: 
     write(&dir, "batten.toml", &config());
     write(&dir, "probe.rego", PROBE);
     write(&dir, "subject.toml", subject_now);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     if let Some((version, recorded_bytes)) = record {
         // The producer's half, written here rather than run: the engine reads a
         // record something else wrote, which is the entire shape of the family
@@ -589,7 +589,7 @@ fn shipped_fixture(name: &str) -> PathBuf {
     write(&dir, "batten.toml", SHIPPED_CONFIG);
     write(&dir, "validator-verdict-clean.rego", SHIPPED.as_str());
     write(&dir, "subject.toml", SUBJECT);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     dir
 }
 

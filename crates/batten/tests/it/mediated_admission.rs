@@ -87,7 +87,7 @@ fn fixture(name: &str) -> PathBuf {
 /// would not load is refused by the engine before any admission is consulted
 /// (`config-write-unloadable`), and this suite is about the admission.
 fn write_payload(path: &str) -> String {
-    let escaped = serde_json::to_string(path).expect("a path is encodable");
+    let escaped = batten_facts::json::to_string(path).expect("a path is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"{session}\",\"tool_name\":\"Write\",\
          \"tool_input\":{{\"file_path\":{escaped},\"content\":\"version = 1\\n\"}}}}",
@@ -201,7 +201,7 @@ fn shape_fixture(name: &str) -> PathBuf {
 
 /// Adjudicate one shell command, returning its exit code and stdout.
 fn shell(dir: &Path, command: &str) -> (Option<i32>, String) {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     let output = run_with_stdin(
         dir,
         &["adjudicate", "--harness", "exit-code"],

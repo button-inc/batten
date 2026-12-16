@@ -3730,7 +3730,7 @@ pub fn listing(text: &str) -> anyhow::Result<Vec<Listed>> {
     let at = text
         .find('[')
         .ok_or_else(|| anyhow::anyhow!("no mutant listing"))?;
-    let mut decoder = serde_json::Deserializer::from_str(&text[at..]);
+    let mut decoder = batten_facts::json::Deserializer::from_str(&text[at..]);
     Ok(Vec::<Listed>::deserialize(&mut decoder)?)
 }
 
@@ -4247,7 +4247,7 @@ fn refuses_const_call(message: &str, name: &str) -> bool {
 pub fn unviable(schema: &Schema, messages: &str) -> Refused {
     let mut refused = Refused::default();
     for line in messages.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(value) = batten_facts::json::from_str::<batten_facts::json::Value>(line) else {
             continue;
         };
         let message = &value["message"];
@@ -4961,7 +4961,7 @@ impl Reuse {
 /// The binary ids a nextest `binaries-only` document lists: the keys of its
 /// `rust-binaries`. `None` when it is not such a document.
 fn reuse_ids(document: impl std::io::Read) -> Option<BTreeSet<String>> {
-    let parsed: serde_json::Value = serde_json::from_reader(document).ok()?;
+    let parsed: batten_facts::json::Value = batten_facts::json::from_reader(document).ok()?;
     Some(
         parsed
             .get("rust-binaries")?
@@ -5004,7 +5004,7 @@ const PACKED_BUILT: &str = "built.json";
 fn packed_paths(
     document: impl std::io::Read,
 ) -> Option<(std::path::PathBuf, Vec<std::path::PathBuf>)> {
-    let parsed: serde_json::Value = serde_json::from_reader(document).ok()?;
+    let parsed: batten_facts::json::Value = batten_facts::json::from_reader(document).ok()?;
     let meta = parsed.get("rust-build-meta")?;
     let target = std::path::PathBuf::from(meta.get("target-directory")?.as_str()?);
     let mut files = BTreeSet::new();
@@ -5056,9 +5056,13 @@ fn pack(
         std::fs::create_dir_all(to.parent()?).ok()?;
         std::fs::copy(&from, &to).ok()?;
     }
-    let sets = serde_json::to_string(known).ok()?;
+    let sets = batten_facts::json::to_string(known).ok()?;
     crate::durable::replace(dir.join(PACKED_KNOWN), sets).ok()?;
-    crate::durable::replace(dir.join(PACKED_BUILT), serde_json::to_string(built).ok()?).ok()?;
+    crate::durable::replace(
+        dir.join(PACKED_BUILT),
+        batten_facts::json::to_string(built).ok()?,
+    )
+    .ok()?;
     crate::durable::replace(dir.join(PACKED_TREE), tree).ok()
 }
 
@@ -5070,7 +5074,7 @@ fn packed_built(
 ) -> Option<std::collections::BTreeMap<String, String>> {
     let dir = state.join("reuse");
     (CaseRecord::at(&dir).read(PACKED_TREE)? == tree).then_some(())?;
-    serde_json::from_str(&CaseRecord::at(&dir).read(PACKED_BUILT)?).ok()
+    batten_facts::json::from_str(&CaseRecord::at(&dir).read(PACKED_BUILT)?).ok()
 }
 
 /// The reuse record under `state`, its packed binaries put back where they
@@ -5131,7 +5135,7 @@ fn prebuilt(
     };
     let recorded: Option<Known> = CaseRecord::at(&dir)
         .read(PACKED_KNOWN)
-        .and_then(|text| serde_json::from_str(&text).ok());
+        .and_then(|text| batten_facts::json::from_str(&text).ok());
     for sets in std::iter::once(known).chain(recorded.as_ref()) {
         let skip: BTreeSet<u32> = sets.unviable.union(&sets.handed).copied().collect();
         let schema = write_schema(root, work, mutants, &skip, &sets.unprobed)?;
@@ -5246,9 +5250,9 @@ fn listed_cases(
     }
     let out = state.join("reach-cases.json");
     cargo_document(work, &list, &out)?;
-    let document: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
-        crate::fsio::stream::open(&out).ok()?,
-    ))
+    let document: batten_facts::json::Value = batten_facts::json::from_reader(
+        std::io::BufReader::new(crate::fsio::stream::open(&out).ok()?),
+    )
     .ok()?;
     let mut cases = BTreeSet::new();
     for (binary, suite) in document.get("rust-suites")?.as_object()? {
@@ -5658,7 +5662,7 @@ fn judge_env(
 /// `mutate_schema` and `step_journal` cases were red under reach and the
 /// judge alike, and every mutant they reached went unjudged.
 fn mirror_trusted(work: &std::path::Path) -> (String, String) {
-    super::trusted_staged(work, batten_base::host::var("MISE_TRUSTED_CONFIG_PATHS"))
+    super::trusted_staged(work, batten_facts::host::var("MISE_TRUSTED_CONFIG_PATHS"))
 }
 
 /// The directory beside the mirror that holds each judging run's `TMPDIR`.
@@ -6778,11 +6782,11 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
 
 fn record(test: &[String]) -> anyhow::Result<u8> {
     let base = std::path::PathBuf::from(
-        batten_base::host::var(REACH)
+        batten_facts::host::var(REACH)
             .map(std::ffi::OsString::from)
             .ok_or_else(|| anyhow::anyhow!("no reach directory"))?,
     );
-    let tree = batten_base::host::var(TREE_ENV)
+    let tree = batten_facts::host::var(TREE_ENV)
         .map(std::ffi::OsString::from)
         .map(std::path::PathBuf::from);
     record_into(&base, test, tree)
@@ -8352,7 +8356,7 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     let Ok(stream) = crate::fsio::stream::open(base.join(CONTEXT)) else {
         return Ok((0, 0));
     };
-    let context: SealContext = serde_json::from_reader(std::io::BufReader::new(stream))?;
+    let context: SealContext = batten_facts::json::from_reader(std::io::BufReader::new(stream))?;
     // SEALED OVER THE TREE IT NAMES OR NOT AT ALL (CLOUD-2904): a digest
     // taken over a snapshot another run has since replaced keys the record to
     // a tree it never ran on.
@@ -10354,12 +10358,12 @@ impl<'k> CaseKeys<'k> {
         let compiled = depends.compiled;
         let mut sweep = blake3::Hasher::new();
         for part in [
-            serde_json::to_vec(package_dirs),
-            serde_json::to_vec(depends.items),
-            serde_json::to_vec(depends.mentions),
-            serde_json::to_vec(&compiled.item_includes),
-            serde_json::to_vec(&compiled.observing),
-            serde_json::to_vec(&compiled.observer_names),
+            batten_facts::json::to_vec(package_dirs),
+            batten_facts::json::to_vec(depends.items),
+            batten_facts::json::to_vec(depends.mentions),
+            batten_facts::json::to_vec(&compiled.item_includes),
+            batten_facts::json::to_vec(&compiled.observing),
+            batten_facts::json::to_vec(&compiled.observer_names),
         ] {
             let part = part.unwrap_or_default();
             sweep.update(&part.len().to_le_bytes());
@@ -10402,7 +10406,7 @@ impl<'k> CaseKeys<'k> {
                         .contains(name.rsplit("::").next().unwrap_or(name))
                 })
             });
-            let probe = serde_json::to_vec(&(
+            let probe = batten_facts::json::to_vec(&(
                 depends.probes.get(id),
                 depends.names.get(id),
                 compiled.probe_includes.get(&id),
@@ -10654,7 +10658,7 @@ impl CrateIndex {
                 }
             }
             index.content.push(
-                blake3::hash(&serde_json::to_vec(item).unwrap_or_default())
+                blake3::hash(&batten_facts::json::to_vec(item).unwrap_or_default())
                     .to_hex()
                     .to_string(),
             );
@@ -11116,7 +11120,7 @@ impl Derived {
             inner: reader,
             hasher: blake3::Hasher::new(),
         };
-        let held = serde_json::from_reader::<_, T>(&mut hashed).ok();
+        let held = batten_facts::json::from_reader::<_, T>(&mut hashed).ok();
         let mut tail = [0; 4096];
         while std::io::Read::read(&mut hashed, &mut tail).ok()? > 0 {}
         if hashed.hasher.finalize().to_hex().as_str() != digest.strip_suffix('\n')? {
@@ -11136,7 +11140,7 @@ impl Derived {
     /// place, behind the digest of its text, so a reader sees all of it or a
     /// miss ([`Derived::read`]).
     fn write<T: serde::Serialize>(&self, kind: &str, bytes: &[u8], artifact: &T) {
-        if let Ok(json) = serde_json::to_string(artifact)
+        if let Ok(json) = batten_facts::json::to_string(artifact)
             && std::fs::create_dir_all(&self.dir).is_ok()
         {
             let path = self.path(kind, bytes);
@@ -15163,9 +15167,10 @@ impl DigestMemo {
             key: key.to_owned(),
             ..Self::default()
         };
-        let kept: Option<(String, Vec<MemoEntry>)> = crate::fsio::stream::open(file)
-            .ok()
-            .and_then(|stream| serde_json::from_reader(std::io::BufReader::new(stream)).ok());
+        let kept: Option<(String, Vec<MemoEntry>)> =
+            crate::fsio::stream::open(file).ok().and_then(|stream| {
+                batten_facts::json::from_reader(std::io::BufReader::new(stream)).ok()
+            });
         if let Some((held_key, entries)) = kept
             && held_key == key
         {
@@ -15190,7 +15195,7 @@ impl DigestMemo {
             .iter()
             .map(|(case, (inputs, digest))| (case.clone(), inputs.clone(), digest.clone()))
             .collect();
-        crate::durable::replace(file, serde_json::to_string(&(&self.key, entries))?)?;
+        crate::durable::replace(file, batten_facts::json::to_string(&(&self.key, entries))?)?;
         Ok(())
     }
 
@@ -15259,7 +15264,7 @@ fn seal_context(
     format: &Format,
     (build, unprobed): (&str, &std::collections::BTreeMap<String, String>),
 ) -> anyhow::Result<String> {
-    Ok(serde_json::to_string(&SealContext {
+    Ok(batten_facts::json::to_string(&SealContext {
         root: root.to_path_buf(),
         dirs: dirs.clone(),
         compiled: schema.compiled.clone(),
@@ -15784,7 +15789,7 @@ impl Format {
     /// The key a record names this format by: a digest of all of it.
     #[must_use]
     pub fn key(&self) -> String {
-        let text = serde_json::to_string(self).unwrap_or_default();
+        let text = batten_facts::json::to_string(self).unwrap_or_default();
         blake3::hash(text.as_bytes()).to_hex()[..16].to_owned()
     }
 
@@ -15793,7 +15798,7 @@ impl Format {
     #[must_use]
     pub fn load(base: &std::path::Path, key: &str) -> Option<Self> {
         let stream = crate::fsio::stream::open(base.join(format!("format-{key}.json"))).ok()?;
-        let format: Self = serde_json::from_reader(std::io::BufReader::new(stream)).ok()?;
+        let format: Self = batten_facts::json::from_reader(std::io::BufReader::new(stream)).ok()?;
         (format.key() == key).then_some(format)
     }
 
@@ -15801,7 +15806,7 @@ impl Format {
         let key = self.key();
         let path = base.join(format!("format-{key}.json"));
         if !path.is_file() {
-            crate::durable::replace(&path, serde_json::to_string(self)?)?;
+            crate::durable::replace(&path, batten_facts::json::to_string(self)?)?;
         }
         Ok(key)
     }
@@ -16136,7 +16141,7 @@ pub fn dependency_index(root: &Sources, format: &Format) -> anyhow::Result<Depen
             )
         })
         .collect();
-    let Ok(inputs) = serde_json::to_vec(&(&hashed, format)) else {
+    let Ok(inputs) = batten_facts::json::to_vec(&(&hashed, format)) else {
         return Ok(index_sources(format, sources));
     };
     if let Some(held) = shared_store().and_then(|store| store.read("index", &inputs)) {
@@ -16265,7 +16270,7 @@ pub fn census_over(
     // keyed by `(name, binary)` serializes to nothing, and a key that cannot
     // be taken takes no census from the store.
     let pairs: Vec<_> = cases.iter().collect();
-    let kept = match serde_json::to_vec(&(&pairs, resources, format)) {
+    let kept = match batten_facts::json::to_vec(&(&pairs, resources, format)) {
         Ok(inputs) => {
             if let Some(kept) = census_held::<Kept>(&inputs) {
                 kept
@@ -19523,7 +19528,7 @@ mod tests {
         );
         std::fs::write(
             by_recorder.join(CONTEXT),
-            serde_json::to_string(&context).unwrap(),
+            batten_facts::json::to_string(&context).unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -21024,7 +21029,7 @@ mod tests {
         let built = {
             use crate::capture::Streamed as _;
             std::process::Command::new(
-                batten_base::host::var("CARGO").unwrap_or_else(|| "cargo".to_owned()),
+                batten_facts::host::var("CARGO").unwrap_or_else(|| "cargo".to_owned()),
             )
             .args(["build", "--quiet", "--offline", "--manifest-path"])
             .arg(dir.join("Cargo.toml"))
@@ -30029,7 +30034,7 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(dir.join(PACKED_TREE), tree_digest(&work).unwrap()).unwrap();
         std::fs::write(
             dir.join(PACKED_BUILT),
-            serde_json::to_string(&std::collections::BTreeMap::from([(
+            batten_facts::json::to_string(&std::collections::BTreeMap::from([(
                 built.clone(),
                 String::from("out-1"),
             )]))
@@ -30155,7 +30160,7 @@ pub fn repo() -> u8 {{ scratch() }}
         let built = target.join("debug/deps/p-0");
         std::fs::create_dir_all(built.parent().unwrap()).unwrap();
         std::fs::write(&built, "binary").unwrap();
-        let listing = serde_json::json!({
+        let listing = batten_facts::json::json!({
             "rust-build-meta": { "target-directory": target },
             "rust-binaries": { "p": { "binary-path": built } },
         })
@@ -30178,7 +30183,7 @@ pub fn repo() -> u8 {{ scratch() }}
             "tree-1"
         );
         let packed: Known =
-            serde_json::from_str(&std::fs::read_to_string(dir.join(PACKED_KNOWN)).unwrap())
+            batten_facts::json::from_str(&std::fs::read_to_string(dir.join(PACKED_KNOWN)).unwrap())
                 .unwrap();
         assert_eq!(packed.unviable, BTreeSet::from([3]));
         assert_eq!(packed.handed, BTreeSet::from([4]));
@@ -31941,9 +31946,9 @@ pub fn repo() -> u8 {{ scratch() }}
     /// with build outputs is still keyed on them.
     #[test]
     fn a_format_without_build_outputs_keeps_the_key_it_had_before_them() {
-        let written = serde_json::to_string(&Format::default()).unwrap();
+        let written = batten_facts::json::to_string(&Format::default()).unwrap();
         assert!(!written.contains("built"), "{written}");
-        let older: Format = serde_json::from_str(&written).unwrap();
+        let older: Format = batten_facts::json::from_str(&written).unwrap();
         assert_eq!(older.key(), Format::default().key());
         let built = Format {
             built: std::collections::BTreeMap::from([(String::from("p"), String::from("d"))]),
@@ -32078,7 +32083,7 @@ pub fn repo() -> u8 {{ scratch() }}
         record(&moved, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
         std::fs::write(
             moved.join(CONTEXT),
-            serde_json::to_string(&context).unwrap(),
+            batten_facts::json::to_string(&context).unwrap(),
         )
         .unwrap();
         std::fs::write(context.root.join("lib.rs"), "fn replaced() {}").unwrap();
@@ -32089,14 +32094,18 @@ pub fn repo() -> u8 {{ scratch() }}
         record(&unnamed, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
         std::fs::write(
             unnamed.join(CONTEXT),
-            serde_json::to_string(&context).unwrap(),
+            batten_facts::json::to_string(&context).unwrap(),
         )
         .unwrap();
         assert_eq!(seal_leftovers(&unnamed).unwrap().0, 0, "no snapshot named");
         let held = crate::scratch::scratch("schema-seal-snapshot-held");
         context.snapshot = Some(tree_digest(&context.root).unwrap());
         record(&held, "one", "one", Some("0"), &[("100", "0\nf1\n")]);
-        std::fs::write(held.join(CONTEXT), serde_json::to_string(&context).unwrap()).unwrap();
+        std::fs::write(
+            held.join(CONTEXT),
+            batten_facts::json::to_string(&context).unwrap(),
+        )
+        .unwrap();
         assert_eq!(seal_leftovers(&held).unwrap().0, 1, "the snapshot held");
         let stale = crate::scratch::scratch("schema-seal-snapshot-stale");
         record(
@@ -32109,7 +32118,7 @@ pub fn repo() -> u8 {{ scratch() }}
         std::fs::write(stale.join(TREE), "t-new").unwrap();
         std::fs::write(
             stale.join(CONTEXT),
-            serde_json::to_string(&context).unwrap(),
+            batten_facts::json::to_string(&context).unwrap(),
         )
         .unwrap();
         assert_eq!(

@@ -23534,3 +23534,33 @@ id = "signing-posture-check"
 group = "rule-views"
 depends_on = ["tree-clean", "signing-posture-record"]
 run = ["batten", "check", "--rule", "commit grade unsafe"]
+
+# CLOUD-3135. JSON HAS ONE OWNER, `batten_facts::json`: the `json-owner`
+# codemod moved every `serde_json::` spelling there, and this row refuses the
+# next one written anywhere else, so the reads can become struson stream
+# parses behind one set of names and the DOM retire a type at a time.
+[[rule]]
+id = "crate reach ahead"
+kind = "ratchet"
+glob = "crates/**/*.rs"
+pattern = "serde_json::"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 2 (a codemod): spell it `batten_facts::json::…`; `json-owner` rewrites a stray path"
+
+# CLOUD-3135. A SPAWN BAN A SITE CAN WAIVE BY WRITING ITS OWN `#[expect]` IS NO
+# BAN: 46 waivers accrued that way. This row counts them, so a new spawn waiver
+# is refused at the write and the count only falls as sites move onto
+# `exec`'s runner, the one adapter that spawns.
+[[rule]]
+id = "waiver add ahead"
+kind = "ratchet"
+glob = "crates/**/*.rs"
+pattern = "clippy::disallowed_types,\n"
+direction = "non_increasing"
+base = "origin/main"
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a port per site): route the child through `exec`'s runner, or a scripted fixture in a test; a new waiver is the defect this row exists to refuse"

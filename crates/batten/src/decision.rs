@@ -453,7 +453,7 @@ impl DecisionRecord {
     /// Returns an error only if serialization fails, which for this shape means
     /// an internal failure rather than bad input.
     pub fn to_line(&self) -> Result<String> {
-        Ok(serde_json::to_string(self)?)
+        Ok(batten_facts::json::to_string(self)?)
     }
 }
 
@@ -598,7 +598,7 @@ pub fn load_all(repo_root: &Path) -> Result<Vec<DecisionRecord>> {
             .with_context(|| format!("read the decision shard {}", path.display()))?;
         all.extend(
             text.lines()
-                .filter_map(|line| serde_json::from_str::<DecisionRecord>(line).ok()),
+                .filter_map(|line| batten_facts::json::from_str::<DecisionRecord>(line).ok()),
         );
     }
     Ok(all)

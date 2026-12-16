@@ -78,17 +78,17 @@ fn payload(command: &str) -> String {
 
 /// A Bash `PreToolUse` payload in `session` (and `agent`), or naming none.
 fn payload_in(session: Option<&str>, agent: Option<&str>, command: &str) -> String {
-    let mut value = serde_json::json!({
+    let mut value = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
     });
     if let Some(session) = session {
         // A NAME, qualified by the running case (`common::session_id`).
-        value["session_id"] = serde_json::Value::from(common::session_id(session));
+        value["session_id"] = batten_facts::json::Value::from(common::session_id(session));
     }
     if let Some(agent) = agent {
-        value["agent_id"] = serde_json::Value::from(agent);
+        value["agent_id"] = batten_facts::json::Value::from(agent);
     }
     value.to_string()
 }
@@ -244,7 +244,7 @@ fn a_routed_read_of_every_committed_memory_is_within_the_declared_ceiling() {
         // IN THE SUITE'S SESSION, like every Bash payload here: sightings are kept
         // per context, so a payload naming none is a first sighting every time and
         // the "repeat" this measures would be the full arm.
-        let read = serde_json::json!({
+        let read = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "session_id": SUITE_SESSION,
             "tool_name": "Read",
@@ -437,7 +437,7 @@ fn delivered_in(repo: &Path, session: Option<&str>, agent: Option<&str>, command
 fn starts(repo: &Path, source: &str) {
     let started = hook(
         repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "SessionStart",
             "session_id": common::session_id("A"),
             "source": source,
@@ -447,7 +447,7 @@ fn starts(repo: &Path, source: &str) {
 }
 
 /// A hook event other than a Bash call, through the Claude Code adapter.
-fn hook(repo: &Path, value: &serde_json::Value) -> std::process::Output {
+fn hook(repo: &Path, value: &batten_facts::json::Value) -> std::process::Output {
     run_with_stdin(
         repo,
         &["adjudicate", "--harness", "claude-code"],
@@ -750,7 +750,7 @@ fn a_session_start_forgets_only_that_contexts_sightings() {
     let _ = fires_in(&repo, Some("B"), None, command);
     let started = hook(
         &repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "SessionStart",
             "session_id": common::session_id("A"),
             "source": "startup",
@@ -779,7 +779,7 @@ fn a_compaction_forgets_and_the_next_firing_is_full() {
     );
     let compacted = hook(
         &repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "SessionStart",
             "session_id": common::session_id("A"),
             "source": "compact",
@@ -819,7 +819,7 @@ fn a_capture_notice_is_a_classed_finding() {
     let repo = fixture("capture-notice");
     let home = common::scratch("capture-notice-home");
     std::fs::write(home.join("data"), b"not a directory").unwrap();
-    let hook = |repo: &Path, value: &serde_json::Value| -> std::process::Output {
+    let hook = |repo: &Path, value: &batten_facts::json::Value| -> std::process::Output {
         use common::StateHome as _;
         use std::io::Write as _;
         let mut command = common::batten();
@@ -840,7 +840,7 @@ fn a_capture_notice_is_a_classed_finding() {
             .unwrap();
         crate::common::finished(child).unwrap()
     };
-    let unreadable = serde_json::json!({
+    let unreadable = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("cap"),
         "tool_name": "Read",
@@ -1049,7 +1049,7 @@ fn the_boundary_marks_and_collapses_a_full_arm_in_tool_output() {
     let output = format!("{full}\ncanary\n{full}\n");
     let posted = hook(
         &repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "session_id": common::session_id("A"),
             "tool_name": "Bash",

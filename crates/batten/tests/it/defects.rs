@@ -416,8 +416,7 @@ fn the_gate_is_silent_when_no_table_is_declared() {
         .file("defects.jsonl", "not json at all\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     assert_eq!(check(&dir).status.code(), Some(0));
 }
 
@@ -614,7 +613,8 @@ fn query_json_is_emitted_even_when_it_is_empty() {
     let dir = ledger_repo("defects-empty-json", None);
     let output = run(&dir, &["defects", "query", "-J"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let parsed: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("parses as JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("parses as JSON");
     assert_eq!(parsed.as_array().map(Vec::len), Some(0));
 }
 
@@ -626,8 +626,7 @@ fn a_verb_over_an_undeclared_ledger_is_a_usage_error_not_an_empty_answer() {
         .config("version = 1\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
 
     let output = run(&dir, &["defects", "query"]);
     assert_eq!(output.status.code(), Some(1));

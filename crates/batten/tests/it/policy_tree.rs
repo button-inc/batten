@@ -57,7 +57,7 @@ fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn tree_row(id: &str, bundle: &str, documents: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",
@@ -270,7 +270,7 @@ violation contains {"rule": "by-cause", "verdict": "stray key probe"} if {
 fn check_still_refuses_a_spawning_kind() {
     let root = scratch("spawning");
     write_bundle(&root, NO_STRAY);
-    let command: Rule = serde_json::from_value(serde_json::json!({
+    let command: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "runs-a-program",
         "kind": "command",
         "scope": "tree",
@@ -724,7 +724,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture x probe"} if 
 
 /// A row declaring a file for line-reading.
 fn lines_row(id: &str, bundle: &str, lines: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",

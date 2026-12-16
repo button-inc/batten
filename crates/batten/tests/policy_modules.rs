@@ -47,7 +47,7 @@ use batten::severity::RuleSeverity;
 /// `batten.toml` goes through and a row that the loader would refuse cannot be
 /// smuggled into a test by hand.
 fn row(id: &str, module: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "mediated_call",
@@ -1114,7 +1114,7 @@ violation contains {"rule": "no-protected-write", "verdict": "path write refused
             ("shared.rego".to_owned(), helper.to_owned()),
             ("consumer.rego".to_owned(), consumer.to_owned()),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("two modules compose into one rule set");
 
@@ -1176,7 +1176,7 @@ fn a_bundle_of_n_modules_is_one_engine_by_construction() {
                 "package batten.c\nimport rego.v1\nrules contains \"c\"\n".to_owned(),
             ),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("three modules, one bundle");
 

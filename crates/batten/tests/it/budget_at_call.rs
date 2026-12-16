@@ -29,8 +29,8 @@ fn fixture(name: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
     dir
 }
 
-fn hook(dir: &Path, tool: &str, input: &serde_json::Value) -> Output {
-    let payload = serde_json::json!({
+fn hook(dir: &Path, tool: &str, input: &batten_facts::json::Value) -> Output {
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": input,
@@ -59,7 +59,7 @@ fn hook(dir: &Path, tool: &str, input: &serde_json::Value) -> Output {
 /// The deny reason, or `None` when the call is not refused.
 fn denied(output: &Output) -> Option<String> {
     let raw = common::stdout(output);
-    let document: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let document: batten_facts::json::Value = batten_facts::json::from_str(raw.trim()).ok()?;
     let inner = &document["hookSpecificOutput"];
     (inner["permissionDecision"] == "deny").then(|| {
         inner["permissionDecisionReason"]
@@ -73,7 +73,7 @@ fn edit(dir: &Path, path: &str, old: &str, new: &str) -> Output {
     hook(
         dir,
         "Edit",
-        &serde_json::json!({"file_path": dir.join(path), "old_string": old, "new_string": new}),
+        &batten_facts::json::json!({"file_path": dir.join(path), "old_string": old, "new_string": new}),
     )
 }
 
@@ -104,7 +104,7 @@ fn an_edit_that_pushes_a_literal_set_over_its_ceiling_is_refused_at_the_call() {
 #[test]
 fn the_projection_not_the_disk_is_what_is_counted() {
     let dir = always("budget-projection", CONTRACT);
-    let batch = serde_json::json!({
+    let batch = batten_facts::json::json!({
         "file_path": dir.join("CLAUDE.md"),
         "edits": [
             {"old_string": "# The contract", "new_string": "# The contract"},
@@ -145,7 +145,7 @@ fn a_write_creating_a_file_over_its_per_file_ceiling_is_refused() {
         hook(
             &dir,
             "Write",
-            &serde_json::json!({"file_path": dir.join("REVIEW.md"), "content": "a".repeat(bytes)}),
+            &batten_facts::json::json!({"file_path": dir.join("REVIEW.md"), "content": "a".repeat(bytes)}),
         )
     };
     let reason = denied(&write(6001)).expect("6001 bytes is over the per-file ceiling");

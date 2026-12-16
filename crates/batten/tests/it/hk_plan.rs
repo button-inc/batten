@@ -35,7 +35,7 @@ use batten::hk;
 /// `Rule` carries `deny_unknown_fields`, so this goes through the same column
 /// census a consumer's config does.
 fn row() -> batten::config_model::Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "plan require missing",
         "kind": "policy",
         "scope": "tree",
@@ -92,8 +92,8 @@ fn the_plan_is_never_resolvable_on_the_mediated_path() {
 #[test]
 fn the_boundary_acquires_a_plan_the_module_can_read() {
     let root = common::at_root(".");
-    let query: batten::config_model::PlanQuery = serde_json::from_value(
-        serde_json::json!({"id": "gate", "hook": "check", "required": ["batten-check"]}),
+    let query: batten::config_model::PlanQuery = batten_facts::json::from_value(
+        batten_facts::json::json!({"id": "gate", "hook": "check", "required": ["batten-check"]}),
     )
     .expect("the query a row declares");
     let Look::Is(planned) = hk::acquire(&root, &query) else {
@@ -179,7 +179,7 @@ fn the_boundary_acquires_a_plan_the_module_can_read() {
 /// have carried through, and the type has no field it could occupy.
 #[test]
 fn a_projected_step_carries_no_prose() {
-    let value = serde_json::json!({"steps": [{
+    let value = batten_facts::json::json!({"steps": [{
         "name": "one",
         "status": "skipped",
         "orderIndex": 0,
@@ -190,7 +190,7 @@ fn a_projected_step_carries_no_prose() {
     let Look::Is(steps) = hk::planned_steps(&value) else {
         panic!("the fixture projects")
     };
-    let rendered = serde_json::to_string(&steps).expect("the steps serialise");
+    let rendered = batten_facts::json::to_string(&steps).expect("the steps serialise");
     assert!(rendered.contains("profile_exclude"), "the kind survives");
     assert!(
         !rendered.contains("files matched"),
@@ -229,7 +229,7 @@ fn a_dirty_edit_with_head_unchanged_moves_the_fingerprint() {
     common::git_in(&dir, &["add", "-A"]);
     common::git_in(&dir, &["commit", "-m", "seed", "--no-verify"]);
 
-    let head = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&dir);
     let Look::Is(clean) = hk::fingerprint(&dir) else {
         panic!("a committed tree fingerprints")
     };
@@ -246,7 +246,7 @@ fn a_dirty_edit_with_head_unchanged_moves_the_fingerprint() {
 
     assert_eq!(
         head,
-        common::git_in(&dir, &["rev-parse", "HEAD"]),
+        crate::common::head(&dir),
         "HEAD did not move, which is the whole premise"
     );
     assert_ne!(clean, dirty, "going dirty moves the fingerprint");
@@ -280,11 +280,12 @@ fn an_untracked_file_moves_the_fingerprint() {
 #[test]
 fn a_row_naming_an_unplannable_surface_is_refused() {
     let known: batten::config_model::PlanQuery =
-        serde_json::from_value(serde_json::json!({"id": "gate", "hook": "check"}))
+        batten_facts::json::from_value(batten_facts::json::json!({"id": "gate", "hook": "check"}))
             .expect("a query naming a planned surface");
-    let unknown: batten::config_model::PlanQuery =
-        serde_json::from_value(serde_json::json!({"id": "gate", "hook": "post-merge"}))
-            .expect("a query naming an unplannable surface");
+    let unknown: batten::config_model::PlanQuery = batten_facts::json::from_value(
+        batten_facts::json::json!({"id": "gate", "hook": "post-merge"}),
+    )
+    .expect("a query naming an unplannable surface");
     assert!(!known.unknown_hook());
     assert!(unknown.unknown_hook());
 }

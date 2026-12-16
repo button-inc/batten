@@ -52,8 +52,8 @@ fn current(path: &str) -> (u64, String) {
     std::fs::File::open(path)
         .and_then(|mut file| file.read_to_string(&mut text))
         .expect("read");
-    let value: serde_json::Value = serde_json::from_str(&text).expect("parse");
-    let bytes = serde_json::to_vec(&value["tool_response"]).expect("serialize");
+    let value: batten_facts::json::Value = batten_facts::json::from_str(&text).expect("parse");
+    let bytes = batten_facts::json::to_vec(&value["tool_response"]).expect("serialize");
     (
         text.len() as u64,
         blake3::hash(&bytes).to_hex()[..12].to_owned(),
@@ -63,8 +63,9 @@ fn current(path: &str) -> (u64, String) {
 fn reader(path: &str) -> (u64, String) {
     let file = std::fs::File::open(path).expect("open");
     let len = file.metadata().map_or(0, |meta| meta.len());
-    let value: serde_json::Value = serde_json::from_reader(BufReader::new(file)).expect("parse");
-    let bytes = serde_json::to_vec(&value["tool_response"]).expect("serialize");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_reader(BufReader::new(file)).expect("parse");
+    let bytes = batten_facts::json::to_vec(&value["tool_response"]).expect("serialize");
     (len, blake3::hash(&bytes).to_hex()[..12].to_owned())
 }
 

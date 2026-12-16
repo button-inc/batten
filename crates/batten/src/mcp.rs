@@ -169,11 +169,12 @@ fn helped(
             "mcp: source {id}'s credential helper at `{key}` exited {code}"
         ));
     }
-    let printed: serde_json::Value = serde_json::from_str(&stdout).map_err(|_| {
-        anyhow::anyhow!(
-            "mcp: source {id}'s credential helper at `{key}` printed something that is not JSON"
-        )
-    })?;
+    let printed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout).map_err(|_| {
+            anyhow::anyhow!(
+                "mcp: source {id}'s credential helper at `{key}` printed something that is not JSON"
+            )
+        })?;
     let headers = printed.as_object().ok_or_else(|| {
         anyhow::anyhow!(
             "mcp: source {id}'s credential helper at `{key}` printed JSON that is not an object \
@@ -265,7 +266,7 @@ fn credential(source: &Source, entry: &Node, root: &Path) -> Result<Option<(Stri
         return helped(row, id, key, entry, root).map(Some);
     }
     if let Some(name) = &row.env {
-        let value = batten_base::host::var(name)
+        let value = batten_facts::host::var(name)
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
@@ -278,7 +279,7 @@ fn credential(source: &Source, entry: &Node, root: &Path) -> Result<Option<(Stri
     let name = row.file_from.as_ref().ok_or_else(|| {
         anyhow::anyhow!("mcp: source {id} declares a credential naming neither env nor file_from")
     })?;
-    let at = batten_base::host::var(name)
+    let at = batten_facts::host::var(name)
         .map(std::ffi::OsString::from)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
@@ -325,7 +326,7 @@ fn expand(path: &str) -> Result<Option<String>> {
         match part {
             Part::Literal(text) => out.push_str(text),
             Part::Variable(name) => {
-                match batten_base::host::var(name).filter(|value| !value.is_empty()) {
+                match batten_facts::host::var(name).filter(|value| !value.is_empty()) {
                     Some(value) => out.push_str(&value),
                     None => return Ok(None),
                 }
@@ -842,7 +843,7 @@ fn resolved_path(
         // counts as unset: an empty variable resolves the row against the
         // process's working directory, which is a different file on every
         // invocation.
-        (None, Some(name)) => match batten_base::host::var(name)
+        (None, Some(name)) => match batten_facts::host::var(name)
             .map(std::ffi::OsString::from)
             .filter(|value| !value.is_empty())
         {
@@ -1200,14 +1201,14 @@ pub struct Report {
 ///
 /// Only when the payload cannot be serialized.
 pub fn report(
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     method: &str,
     source: &str,
     handle: &str,
 ) -> Result<Report> {
     let payload = payload(result);
     // `to_string` writes the bytes `to_vec` writes, which is what the store holds.
-    let stdout = serde_json::to_string(&payload.value)?;
+    let stdout = batten_facts::json::to_string(&payload.value)?;
     let outcome = outcome(result, method, source, handle);
     Ok(Report {
         stdout,
@@ -1220,7 +1221,7 @@ pub fn report(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Payload {
     /// The document to store and to reduce.
-    pub value: serde_json::Value,
+    pub value: batten_facts::json::Value,
     /// Whether the framing was recognised and removed.
     ///
     /// Carried so the caller can file the capture under the honest fidelity:
@@ -1255,7 +1256,12 @@ pub struct Outcome {
 /// from — and it is the only thing about the response that reaches the line.
 /// Rule 4: a check over sensitive content emits a pointer, never the content.
 #[must_use]
-pub fn outcome(result: &serde_json::Value, method: &str, source: &str, handle: &str) -> Outcome {
+pub fn outcome(
+    result: &batten_facts::json::Value,
+    method: &str,
+    source: &str,
+    handle: &str,
+) -> Outcome {
     let failed = failed(result);
     Outcome {
         // `Usage` because the fault is in the invocation the caller composed and
@@ -1295,8 +1301,11 @@ pub fn outcome(result: &serde_json::Value, method: &str, source: &str, handle: &
 /// server saying something this does not understand — neither is a failure, and
 /// treating either as one would refuse calls that worked.
 #[must_use]
-pub fn failed(result: &serde_json::Value) -> bool {
-    result.get("isError").and_then(serde_json::Value::as_bool) == Some(true)
+pub fn failed(result: &batten_facts::json::Value) -> bool {
+    result
+        .get("isError")
+        .and_then(batten_facts::json::Value::as_bool)
+        == Some(true)
 }
 
 /// Take MCP's own content-block framing off a `tools/call` result.
@@ -1330,7 +1339,7 @@ pub fn failed(result: &serde_json::Value) -> bool {
 /// with `unwrapped` false. A server whose framing is not recognised keeps its
 /// bytes rather than having a shape imposed on them.
 #[must_use]
-pub fn payload(result: &serde_json::Value) -> Payload {
+pub fn payload(result: &batten_facts::json::Value) -> Payload {
     if let Some(structured) = result.get("structuredContent") {
         return Payload {
             value: structured.clone(),
@@ -1342,12 +1351,12 @@ pub fn payload(result: &serde_json::Value) -> Payload {
     // to keep — a narrowing nobody declared.
     let single = result
         .get("content")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .filter(|blocks| blocks.len() == 1)
         .and_then(|blocks| blocks.first())
         .and_then(|block| block.get("text"))
-        .and_then(serde_json::Value::as_str)
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        .and_then(batten_facts::json::Value::as_str)
+        .and_then(|text| batten_facts::json::from_str::<batten_facts::json::Value>(text).ok());
     match single {
         Some(value) => Payload {
             value,
@@ -1587,9 +1596,9 @@ impl SpawnRecord {
 pub fn dispatch(
     wiring: &Wiring,
     method: &str,
-    params: &serde_json::Value,
-) -> Result<serde_json::Value> {
-    let handshake = serde_json::json!({
+    params: &batten_facts::json::Value,
+) -> Result<batten_facts::json::Value> {
+    let handshake = batten_facts::json::json!({
         "jsonrpc": JSONRPC,
         "id": 1,
         "method": "initialize",
@@ -1614,11 +1623,11 @@ pub fn dispatch(
     // The notification carries no id, so the server answers 202 with no body. Its
     // status is still read: a handshake the server rejected must not be followed
     // by a call that pretends it succeeded.
-    let ready = serde_json::json!({
+    let ready = batten_facts::json::json!({
         "jsonrpc": JSONRPC,
         "method": "notifications/initialized",
     });
-    let call = serde_json::json!({
+    let call = batten_facts::json::json!({
         "jsonrpc": JSONRPC,
         "id": 2,
         "method": "tools/call",
@@ -1647,7 +1656,7 @@ pub fn dispatch(
 /// As [`crate::fetch::spend`].
 fn post(
     wiring: &Wiring,
-    document: &serde_json::Value,
+    document: &batten_facts::json::Value,
     session: Option<&str>,
 ) -> Result<crate::fetch::Response> {
     post_all(wiring, std::slice::from_ref(document), session)?
@@ -1679,7 +1688,7 @@ fn post(
 /// followed it.
 fn post_all(
     wiring: &Wiring,
-    documents: &[serde_json::Value],
+    documents: &[batten_facts::json::Value],
     session: Option<&str>,
 ) -> Result<Vec<crate::fetch::Response>> {
     let wired = || {
@@ -1706,7 +1715,7 @@ fn post_all(
     let bodies = documents
         .iter()
         .map(|document| {
-            serde_json::to_vec(document)
+            batten_facts::json::to_vec(document)
                 .map_err(|err| anyhow::anyhow!("mcp: the request will not render: {err}"))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1774,7 +1783,10 @@ fn post_all(
 /// hand-made string, and it is reachable here because the seam is a pure function
 /// of a response the test can construct. Nothing else in the crate calls it
 /// through this path.
-pub fn envelope(response: &crate::fetch::Response, method: &str) -> Result<serde_json::Value> {
+pub fn envelope(
+    response: &crate::fetch::Response,
+    method: &str,
+) -> Result<batten_facts::json::Value> {
     if !(200..300).contains(&response.status) {
         return Err(match challenge(response) {
             Some(scheme) => anyhow::anyhow!(
@@ -1788,9 +1800,10 @@ pub fn envelope(response: &crate::fetch::Response, method: &str) -> Result<serde
     }
     let text = String::from_utf8(response.body.clone())
         .map_err(|_| anyhow::anyhow!("mcp: {method} answered with bytes that are not UTF-8"))?;
-    let document: serde_json::Value = serde_json::from_str(&frame(&text)).map_err(|_| {
-        anyhow::anyhow!("mcp: {method} answered with no readable JSON-RPC envelope")
-    })?;
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&frame(&text)).map_err(|_| {
+            anyhow::anyhow!("mcp: {method} answered with no readable JSON-RPC envelope")
+        })?;
     if let Some(error) = document.get("error") {
         // The CODE may be absent even though §5.1 requires it — a server that
         // omits it is still refusing, and reading the whole `error` member as
@@ -1801,7 +1814,7 @@ pub fn envelope(response: &crate::fetch::Response, method: &str) -> Result<serde
             .map_or_else(|| "unspecified".to_owned(), ToString::to_string);
         let message = error
             .get("message")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .map_or_else(|| "no message".to_owned(), refusal_message);
         return Err(anyhow::anyhow!(
             "mcp: {method} was refused by the server, JSON-RPC error code {code}: {message}"
@@ -1967,22 +1980,25 @@ mod tests {
                             .find(|(name, _)| name == SESSION_HEADER)
                             .map(|(_, value)| value.clone()),
                     );
-                    let request: serde_json::Value =
-                        serde_json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
-                    let (status, body, headers) =
-                        match request.get("method").and_then(serde_json::Value::as_str) {
-                            Some("initialize") => (
-                                200,
-                                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
-                                vec![(SESSION_HEADER.to_owned(), session.to_owned())],
-                            ),
-                            Some("notifications/initialized") => (acknowledged, "", Vec::new()),
-                            _ => (
-                                200,
-                                r#"{"jsonrpc":"2.0","id":2,"result":{"answered":true}}"#,
-                                Vec::new(),
-                            ),
-                        };
+                    let request: batten_facts::json::Value =
+                        batten_facts::json::from_slice(call.body.unwrap_or_default())
+                            .unwrap_or_default();
+                    let (status, body, headers) = match request
+                        .get("method")
+                        .and_then(batten_facts::json::Value::as_str)
+                    {
+                        Some("initialize") => (
+                            200,
+                            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+                            vec![(SESSION_HEADER.to_owned(), session.to_owned())],
+                        ),
+                        Some("notifications/initialized") => (acknowledged, "", Vec::new()),
+                        _ => (
+                            200,
+                            r#"{"jsonrpc":"2.0","id":2,"result":{"answered":true}}"#,
+                            Vec::new(),
+                        ),
+                    };
                     crate::fetch::Response {
                         status,
                         body: body.as_bytes().to_vec(),
@@ -2008,7 +2024,8 @@ mod tests {
     #[test]
     fn a_dispatch_carries_the_minted_session_to_its_call() {
         let carried = serving_mcp("abc", 202);
-        let result = dispatch(&stood_up(), "list", &serde_json::json!({})).expect("dispatched");
+        let result =
+            dispatch(&stood_up(), "list", &batten_facts::json::json!({})).expect("dispatched");
         assert_eq!(result, serde_json::json!({"answered": true}));
         assert_eq!(
             *carried.borrow(),
@@ -2055,8 +2072,8 @@ mod tests {
             credential: Some(("X-Session-Token".to_owned(), Secret("tok".to_owned()))),
             ..stood_up()
         };
-        post(&wiring, &serde_json::json!({}), None).expect("posted");
-        post(&stood_up(), &serde_json::json!({}), None).expect("posted");
+        post(&wiring, &batten_facts::json::json!({}), None).expect("posted");
+        post(&stood_up(), &batten_facts::json::json!({}), None).expect("posted");
         assert_eq!(
             *declared.borrow(),
             // The wiring's `Accept` is the transport's to set: dropped, so one
@@ -2079,7 +2096,7 @@ mod tests {
     #[test]
     fn an_empty_session_is_none_to_carry() {
         let carried = serving_mcp("", 202);
-        dispatch(&stood_up(), "list", &serde_json::json!({})).expect("dispatched");
+        dispatch(&stood_up(), "list", &batten_facts::json::json!({})).expect("dispatched");
         assert_eq!(*carried.borrow(), [None, None, None]);
     }
 
@@ -2243,7 +2260,7 @@ mod tests {
         // and the wrong one sends a reader to look for a file that never existed.
         let name = "BATTEN_TEST_SESSION_ID_DEFINITELY_UNSET";
         assert!(
-            batten_base::host::var(name).is_none(),
+            batten_facts::host::var(name).is_none(),
             "this case needs {name} unset to mean anything"
         );
         assert_eq!(
@@ -2319,7 +2336,7 @@ mod tests {
         // `rules/rust.md` — a test whose precondition was never created
         // asserts its own premise before its conclusion.
         assert!(
-            batten_base::host::var(name).is_none(),
+            batten_facts::host::var(name).is_none(),
             "this case needs {name} unset to mean anything"
         );
         let err = credential(
@@ -2428,7 +2445,7 @@ mod tests {
         // to answer with content blocks, so an ordinary row needs no override —
         // and the store's existing readers need the unframed shape, because
         // `capture::find` looks for its key at the top level.
-        let framed = serde_json::json!({
+        let framed = batten_facts::json::json!({
             "content": [{"type": "text", "text": r#"{"id":"K-1","body":"prose"}"#}],
         });
         let taken = payload(&framed);
@@ -2437,7 +2454,7 @@ mod tests {
 
         // `structuredContent` wins where a server sends one, because it is the
         // typed answer rather than a rendering of it.
-        let both = serde_json::json!({
+        let both = batten_facts::json::json!({
             "structuredContent": {"id": "K-2"},
             "content": [{"type": "text", "text": r#"{"id":"K-1"}"#}],
         });
@@ -2460,7 +2477,7 @@ mod tests {
         // and the gates would report could-not-look over a full store. So this
         // case asks the reader itself, and the negative half below is what makes
         // it discriminate rather than merely pass.
-        let framed = serde_json::json!({
+        let framed = batten_facts::json::json!({
             "content": [{"type": "text", "text": r#"{"id":"K-1","description":"a body"}"#}],
         });
         assert_eq!(
@@ -2484,14 +2501,14 @@ mod tests {
         for odd in [
             // Several blocks: picking one would be choosing which half of the
             // server's answer to keep, a narrowing nobody declared.
-            serde_json::json!({"content": [
+            batten_facts::json::json!({"content": [
                 {"type": "text", "text": "{\"id\":\"a\"}"},
                 {"type": "text", "text": "{\"id\":\"b\"}"},
             ]}),
             // A block whose text is not a document at all.
-            serde_json::json!({"content": [{"type": "text", "text": "plain prose"}]}),
+            batten_facts::json::json!({"content": [{"type": "text", "text": "plain prose"}]}),
             // No framing this function knows.
-            serde_json::json!({"rows": [1, 2, 3]}),
+            batten_facts::json::json!({"rows": [1, 2, 3]}),
         ] {
             let taken = payload(&odd);
             assert!(!taken.unwrapped, "unrecognised framing must say so");
@@ -2677,7 +2694,7 @@ mod tests {
     /// asserted rather than assumed: the workspace forbids the `unsafe` that
     /// `set_var` requires, so the cases below read a variable that is there.
     fn path_var() -> String {
-        let value = batten_base::host::var("PATH").unwrap_or_default();
+        let value = batten_facts::host::var("PATH").unwrap_or_default();
         assert!(!value.trim().is_empty(), "these cases need PATH set");
         value
     }
@@ -2687,14 +2704,14 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(
             &path,
-            serde_json::json!({"permissions": {"allow": allow}}).to_string(),
+            batten_facts::json::json!({"permissions": {"allow": allow}}).to_string(),
         )
         .unwrap();
         path
     }
 
     /// The canonical tree of `json`.
-    fn node(json: &serde_json::Value) -> Node {
+    fn node(json: &batten_facts::json::Value) -> Node {
         crate::rules::parse_node(Format::Json, &json.to_string()).unwrap()
     }
 
@@ -2866,7 +2883,7 @@ mod tests {
     /// Fails by: a lone match counted as none or as several.
     #[test]
     fn a_selector_tells_one_match_from_several_and_from_none() {
-        let map = node(&serde_json::json!({
+        let map = node(&batten_facts::json::json!({
             "a": {"url": "https://one.test/x"},
             "b": {"url": "https://two.test/y"},
             "c": {"url": "https://two.test/z"},
@@ -2885,7 +2902,7 @@ mod tests {
         let dir = scratch("wiring-headers");
         std::fs::write(
             dir.join("w.json"),
-            serde_json::json!({"srv": {
+            batten_facts::json::json!({"srv": {
                 "url": "https://x.invalid/mcp",
                 "headers": {"X-A": "1", "X-Nested": {"n": 1}},
             }})
@@ -2913,7 +2930,7 @@ mod tests {
         let ran = dir.join("ran");
         std::fs::write(
             dir.join("w.json"),
-            serde_json::json!({"srv": {
+            batten_facts::json::json!({"srv": {
                 "url": "https://x.invalid/mcp",
                 "headersHelper": format!("touch '{}'; exit 7", ran.display()),
             }})
@@ -2980,7 +2997,7 @@ mod tests {
         let dir = scratch("bound-names");
         std::fs::write(
             dir.join("w.json"),
-            serde_json::json!({"srv": {
+            batten_facts::json::json!({"srv": {
                 "url": "https://x.invalid/mcp",
                 "tools": [{"name": "a", "permission_policy": "always_ask"}],
             }})
@@ -3008,7 +3025,7 @@ mod tests {
     #[test]
     fn an_allow_rule_is_unenforceable_only_against_a_tool_that_still_prompts() {
         let dir = scratch("unenforceable");
-        let tools = node(&serde_json::json!([
+        let tools = node(&batten_facts::json::json!([
             {"name": "ask", "permission_policy": "always_ask"},
             {"name": "allowed", "permission_policy": "always_allow"},
             {"name": "blank", "permission_policy": ""},
@@ -3039,7 +3056,7 @@ mod tests {
             unenforceable_in(std::slice::from_ref(&bare), "srv", &tools),
             (1, vec!["always_ask".to_owned(), "ask_once".to_owned()])
         );
-        let Node::List(granted) = node(&serde_json::json!([
+        let Node::List(granted) = node(&batten_facts::json::json!([
             {"name": "allowed", "permission_policy": "always_allow"},
         ])) else {
             panic!("a list parses to a list");

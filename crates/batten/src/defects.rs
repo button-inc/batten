@@ -98,7 +98,7 @@ impl Record {
     /// Serialization of this type cannot practically fail; the `Result` is the
     /// honest signature for a serde boundary.
     pub fn line(&self) -> Result<String> {
-        Ok(serde_json::to_string(self)?)
+        Ok(batten_facts::json::to_string(self)?)
     }
 }
 
@@ -115,7 +115,7 @@ fn parse_lines(text: &str) -> Result<Vec<Record>, usize> {
         if line.trim().is_empty() {
             continue;
         }
-        let record: Record = serde_json::from_str(line).map_err(|_| index + 1)?;
+        let record: Record = batten_facts::json::from_str(line).map_err(|_| index + 1)?;
         records.push(record);
     }
     Ok(records)

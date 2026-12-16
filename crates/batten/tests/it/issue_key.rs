@@ -117,7 +117,7 @@ fn repo(name: &str, branch: &str, subject: &str) -> PathBuf {
 }
 
 fn payload(command: &str) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded}}}}}"
@@ -204,14 +204,10 @@ fn a_key_only_on_the_base_commit_does_not_count() {
         .file("src/tracked.rs", "// committed\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(
-        &dir,
-        &["commit", "-q", "-m", "feat: land TEST-1 on the trunk"],
-    );
+    crate::common::commit_all(&dir, "feat: land TEST-1 on the trunk");
     git_in(&dir, &["branch", "-M", "main"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    git_in(&dir, &["checkout", "-q", "-b", "user/some-slug"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
+    crate::common::branch_here(&dir, "user/some-slug");
     git_in(
         &dir,
         &["commit", "-q", "--allow-empty", "-m", "chore: tidy"],
@@ -264,9 +260,8 @@ fn an_unresolvable_base_allows() {
         .file("src/tracked.rs", "// committed\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: tidy up"]);
-    git_in(&dir, &["checkout", "-q", "-b", "user/some-slug"]);
+    crate::common::commit_all(&dir, "chore: tidy up");
+    crate::common::branch_here(&dir, "user/some-slug");
     assert_allowed(&dir, "gh pr create --title 'tidy' --body 'no key'");
 }
 
@@ -277,12 +272,12 @@ fn a_detached_head_still_reads_its_commits() {
     // missing branch as "could not look" would switch the gate off for every
     // rebase and bisect.
     let dir = repo("key-detached", "user/some-slug", "fix(hook): close TEST-7");
-    let head = git_in(&dir, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&dir);
     git_in(&dir, &["checkout", "-q", "--detach", head.trim()]);
     assert_allowed(&dir, "gh pr create --title 'tidy' --body 'no key'");
 
     let unkeyed = repo("key-detached-unkeyed", "user/some-slug", "chore: tidy up");
-    let head = git_in(&unkeyed, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&unkeyed);
     git_in(&unkeyed, &["checkout", "-q", "--detach", head.trim()]);
     assert_denied(&unkeyed, "gh pr create --title 'tidy' --body 'no key'");
 }

@@ -261,7 +261,7 @@ impl Repo {
     /// `batten <args>` in the fixture, its `bin/` first on `PATH`, the cache on.
     pub(crate) fn batten(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let inherited =
-            std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+            std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )
@@ -1341,15 +1341,7 @@ fn held_step(repo: &Repo) -> (Output, u64) {
     // FIFO would block on it, and that is no subject of this case.
     let gate = repo.dir.with_extension("gate");
     let _ = std::fs::remove_file(&gate);
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, test-only: a FIFO is made by `mkfifo`, and no door in `common` makes one"
-    )]
-    let made = std::process::Command::new("mkfifo")
-        .arg(&gate)
-        .streamed_output()
-        .expect("mkfifo runs");
-    assert!(made.status.success(), "{}", common::stderr(&made));
+    crate::common::fifo(&gate);
     let fill = gate.clone();
     let filler = std::thread::spawn(move || {
         use std::io::Write as _;
@@ -1721,8 +1713,7 @@ fn a_rebase_onto_an_unrelated_trunk_commit_hits() {
     let repo = Repo::new("rebase-unrelated");
     common::write(&repo.dir, "src/a.rs", "fn a() {}\n");
     common::write(&repo.dir, "docs/a.md", "one\n");
-    common::git_in(&repo.dir, &["add", "-A"]);
-    common::git_in(&repo.dir, &["commit", "-qm", "trunk"]);
+    crate::common::commit_all(&repo.dir, "trunk");
     let branch = common::git_in(&repo.dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
     common::git_in(&repo.dir, &["branch", "trunk"]);
     common::write(&repo.dir, "feature.txt", "work\n");
@@ -1855,13 +1846,10 @@ fn a_rewrite_of_what_a_commit_step_judges_misses_though_the_tree_is_identical() 
         common::write(&repo.dir, "schema/batten.schema.json", "{}\n");
         common::git_in(&repo.dir, &["add", "schema/batten.schema.json"]);
         common::git_in(&repo.dir, &["commit", "-qam", "the row"]);
-        common::git_in(
-            &repo.dir,
-            &["update-ref", "refs/remotes/origin/main", "HEAD"],
-        );
+        crate::common::set_ref(&repo.dir, "refs/remotes/origin/main", "HEAD");
         // THE LAP'S BASE (CLOUD-2973): the rows key `step base --log` over
         // `BATTEN_LAP_BASE..HEAD`, so every run names it as a lap does.
-        let base = common::git_in(&repo.dir, &["rev-parse", "HEAD"]);
+        let base = crate::common::head(&repo.dir);
         let base = base.trim();
         common::write(&repo.dir, "input.txt", "two\n");
         common::git_in(
@@ -2355,7 +2343,7 @@ mod killed_run {
             env: &[(String, String)],
         ) -> common::Batten {
             let inherited =
-                std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+                std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
             let path = std::env::join_paths(
                 std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
             )
@@ -2401,15 +2389,7 @@ mod killed_run {
 
     fn mkfifo(path: &Path) {
         use batten::capture::Streamed as _;
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays, test-only: a FIFO is made by `mkfifo`, and no door in `common` makes one"
-        )]
-        let made = std::process::Command::new("mkfifo")
-            .arg(path)
-            .streamed_output()
-            .expect("mkfifo runs");
-        assert!(made.status.success(), "{}", common::stderr(&made));
+        crate::common::fifo(path);
     }
 
     /// `/proc/<pid>/stat`'s state and process group, or `None` for no process.
@@ -3325,10 +3305,7 @@ fn a_child_commit_that_touches_nothing_the_step_reads_runs_nothing() {
 fn target_here(repo: &Repo) {
     let url = repo.dir.display().to_string();
     common::git_in(&repo.dir, &["config", "remote.origin.url", &url]);
-    common::git_in(
-        &repo.dir,
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    );
+    crate::common::set_ref(&repo.dir, "refs/remotes/origin/main", "HEAD");
     common::git_in(
         &repo.dir,
         &[
@@ -3351,7 +3328,7 @@ fn a_miss_compares_to_the_merge_target() {
     target_here(&repo);
     let out = repo.run_step(&["atcommit"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
-    common::git_in(&repo.dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&repo.dir, "feature");
     repo.commit_files(&[("unread.md", "not an input\n")]);
     let out = repo.run_step(&["atcommit"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
@@ -3376,7 +3353,7 @@ fn a_hit_compares_to_the_record_and_never_to_the_target() {
     target_here(&repo);
     let out = repo.run_step(&["atcommit"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
-    common::git_in(&repo.dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&repo.dir, "feature");
     repo.commit_files(&[("input.txt", "changed on the branch\n")]);
     let out = repo.run_step(&["atcommit"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
@@ -3505,7 +3482,7 @@ fn a_base_tree_that_cannot_be_read_widens_and_never_skips() {
 fn a_rebased_branch_starts_from_the_record_written_last_under_its_name() {
     let repo = Repo::new("at-commit-rebased");
     target_here(&repo);
-    common::git_in(&repo.dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&repo.dir, "feature");
     repo.commit_files(&[("input.txt", "changed on the branch\n")]);
     let out = repo.run_step(&["atcommit"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));

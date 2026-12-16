@@ -226,10 +226,14 @@ impl Subject {
     /// `{path}` — because `untagged` decoding is order-sensitive and a
     /// line-bearing subject read as a bare path silently loses the line.
     #[must_use]
-    pub fn from_json(value: &serde_json::Value) -> Option<Subject> {
+    pub fn from_json(value: &batten_facts::json::Value) -> Option<Subject> {
         let object = value.as_object()?;
-        let path = object.get("path").and_then(serde_json::Value::as_str);
-        let line = object.get("line").and_then(serde_json::Value::as_u64);
+        let path = object
+            .get("path")
+            .and_then(batten_facts::json::Value::as_str);
+        let line = object
+            .get("line")
+            .and_then(batten_facts::json::Value::as_u64);
         match (path, line) {
             (Some(path), Some(line)) => {
                 return Some(Subject::Line {
@@ -244,10 +248,16 @@ impl Subject {
             }
             _ => {}
         }
-        if let Some(count) = object.get("count").and_then(serde_json::Value::as_u64) {
+        if let Some(count) = object
+            .get("count")
+            .and_then(batten_facts::json::Value::as_u64)
+        {
             return Some(Subject::Count { count });
         }
-        if let Some(artifact) = object.get("artifact").and_then(serde_json::Value::as_str) {
+        if let Some(artifact) = object
+            .get("artifact")
+            .and_then(batten_facts::json::Value::as_str)
+        {
             return Some(Subject::Artifact {
                 artifact: artifact.to_owned(),
             });
@@ -1613,7 +1623,7 @@ mod tests {
         // The order-sensitivity `from_json` documents: read the other way round
         // this silently drops the line, and a finding that loses its line is a
         // pointer a reader cannot follow.
-        let value = serde_json::json!({"path": "a.rs", "line": 7});
+        let value = batten_facts::json::json!({"path": "a.rs", "line": 7});
         assert_eq!(
             Subject::from_json(&value),
             Some(Subject::Line {
@@ -1625,7 +1635,7 @@ mod tests {
 
     #[test]
     fn a_shape_the_decoder_does_not_know_is_could_not_look() {
-        let value = serde_json::json!({"reason": "because"});
+        let value = batten_facts::json::json!({"reason": "because"});
         assert_eq!(Subject::from_json(&value), None);
     }
 

@@ -26,7 +26,7 @@ const VERDICT: &str = "gate run twice";
 /// A Claude Code `PreToolUse` envelope carrying a shell command, backgrounded or
 /// not.
 fn bash_payload(command: &str, background: bool) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped},\"run_in_background\":{background}}}}}"
@@ -151,14 +151,15 @@ fn judge() -> &'static Judge {
         // content-keyed entry the first process to decide it wrote. Compiled
         // with `policy::compile`, every case's process paid the compile cold.
         common::scratch_state_root();
-        let row: batten::config_model::Rule = serde_json::from_value(serde_json::json!({
-            "id": "gate run twice",
-            "kind": "policy",
-            "scope": "mediated_call",
-            "module": MODULE.join("/"),
-            "severity": "deny",
-        }))
-        .expect("the row the committed config declares");
+        let row: batten::config_model::Rule =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "id": "gate run twice",
+                "kind": "policy",
+                "scope": "mediated_call",
+                "module": MODULE.join("/"),
+                "severity": "deny",
+            }))
+            .expect("the row the committed config declares");
         let bundle = batten::policy::load(
             &common::at_root("."),
             &[row],

@@ -97,6 +97,13 @@ pub fn open(path: impl AsRef<Path>) -> io::Result<Stream> {
     Ok(Stream { source, at: 0 })
 }
 
+/// How many bytes `stream` has read so far: what a reader that stopped early
+/// actually cost, for a caller that counts reads.
+#[must_use]
+pub fn position(stream: &Stream) -> usize {
+    usize::try_from(stream.at).unwrap_or(usize::MAX)
+}
+
 impl Read for Stream {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let want = out.len().min(CHUNK);

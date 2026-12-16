@@ -589,7 +589,7 @@ fn load_slot(repo_root: &str, check: &str, head: &str, base: &str) -> Option<Sta
             &slot_key(check, head, base),
         )
         .ok()??;
-    let statement: Statement = serde_json::from_slice(&bytes).ok()?;
+    let statement: Statement = batten_facts::json::from_slice(&bytes).ok()?;
     (statement.statement_type == STATEMENT_TYPE && statement.predicate_type == PREDICATE_TYPE)
         .then_some(statement)
 }
@@ -599,7 +599,7 @@ fn load_slot(repo_root: &str, check: &str, head: &str, base: &str) -> Option<Sta
 /// the tracking ref. A published base that will not resolve is not a base, so
 /// the tracking ref answers.
 fn judged_base(facts: &RepoFacts) -> String {
-    batten_base::host::var(crate::speculation::PUBLISHED_AS)
+    batten_facts::host::var(crate::speculation::PUBLISHED_AS)
         .filter(|base| !base.trim().is_empty())
         .and_then(|base| git::resolve_ref(Path::new("."), base.trim()).ok().flatten())
         .unwrap_or_else(|| facts.main.clone())
@@ -719,7 +719,7 @@ fn file_slot(repo_root: &str, check: &str, statement: &Statement) -> Result<()> 
         .map_or_default(|subject| subject.digest.git_commit.as_str());
     let units = crate::record::open_units(Path::new(repo_root))
         .ok_or_else(|| anyhow::anyhow!("receipt slot: the unit store will not open"))?;
-    let json = serde_json::to_string_pretty(statement)?;
+    let json = batten_facts::json::to_string_pretty(statement)?;
     units
         .put(
             batten_facts::unit_store::CHECK_SLOT,
@@ -1607,7 +1607,7 @@ pub fn head_receipt_valid(check: &str) -> bool {
 
 fn load_statement(path: &Path) -> Option<Statement> {
     let bytes = crate::fsio::read(path).ok()?;
-    let statement: Statement = serde_json::from_slice(&bytes).ok()?;
+    let statement: Statement = batten_facts::json::from_slice(&bytes).ok()?;
     (statement.statement_type == STATEMENT_TYPE && statement.predicate_type == PREDICATE_TYPE)
         .then_some(statement)
 }
@@ -1838,7 +1838,7 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
     let receipts_dir = canonical.parent().map_or_default(Path::to_path_buf);
     std::fs::create_dir_all(&receipts_dir)
         .with_context(|| format!("create the receipt store {}", receipts_dir.display()))?;
-    let json = serde_json::to_string_pretty(&statement)?;
+    let json = batten_facts::json::to_string_pretty(&statement)?;
     crate::durable::replace(&canonical, format!("{json}\n"))
         .with_context(|| format!("write the receipt {}", canonical.display()))?;
     // AND ITS (HEAD, BASE) SLOT, so a return to a pair already judged is a hit
@@ -2001,7 +2001,7 @@ fn record_agent_context(
     validate_agent(&statement)?;
 
     let path = agent_path(&facts.repo_root, check)?;
-    let json = serde_json::to_string_pretty(&statement)?;
+    let json = batten_facts::json::to_string_pretty(&statement)?;
     crate::durable::replace(&path, format!("{json}\n"))
         .with_context(|| format!("write the agent-context statement {}", path.display()))?;
     Ok(())
@@ -2893,7 +2893,7 @@ mod tests {
         let foreign = dir.join("foreign.json");
         let mut wrong = statement("h", "m", "/g");
         wrong.predicate_type = "https://example.com/other/v1".to_owned();
-        std::fs::write(&foreign, serde_json::to_string(&wrong).unwrap()).unwrap();
+        std::fs::write(&foreign, batten_facts::json::to_string(&wrong).unwrap()).unwrap();
         assert!(load_statement(&foreign).is_none());
 
         assert!(load_statement(&dir.join("absent.json")).is_none());
@@ -2902,8 +2902,8 @@ mod tests {
     #[test]
     fn statements_round_trip_through_json() {
         let receipt = statement("head1", "main1", "/repo/.git");
-        let json = serde_json::to_string_pretty(&receipt).unwrap();
-        let parsed: Statement = serde_json::from_str(&json).unwrap();
+        let json = batten_facts::json::to_string_pretty(&receipt).unwrap();
+        let parsed: Statement = batten_facts::json::from_str(&json).unwrap();
         assert_eq!(parsed, receipt);
         // The wire names are the in-toto ones, not the Rust ones.
         assert!(json.contains("\"_type\""));
@@ -2983,7 +2983,7 @@ mod tests {
         let path = dir.join("legacy.json");
 
         // The exact shape `run_record` wrote before this field landed.
-        let legacy = serde_json::json!({
+        let legacy = batten_facts::json::json!({
             "_type": STATEMENT_TYPE,
             "subject": [{ "name": "repo", "digest": { "gitCommit": "head1" } }],
             "predicateType": PREDICATE_TYPE,
@@ -2997,7 +2997,7 @@ mod tests {
                 "identity": { "fingerprint": "00", "version": "1" },
             },
         });
-        std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+        std::fs::write(&path, batten_facts::json::to_string(&legacy).unwrap()).unwrap();
 
         let loaded = load_statement(&path);
         assert!(

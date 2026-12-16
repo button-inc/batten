@@ -202,7 +202,7 @@ fn newest_log(dir: &Path) -> Option<(String, String)> {
 /// it are still the session's.
 fn last_outcome(log: &str) -> Option<Outcome> {
     log.lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<batten_facts::json::Value>(line).ok())
         .filter_map(|record| {
             let debug = record.get("debug")?.as_str()?.to_owned();
             if debug.starts_with(CONNECTED) {

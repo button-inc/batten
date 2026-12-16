@@ -166,7 +166,11 @@ pub struct Signature {
 /// carries reaches the returned [`Outcome`] except the exit code, if the host
 /// gave one.
 #[must_use]
-pub fn classify(result: &serde_json::Value, command: &str, signatures: &[Signature]) -> Outcome {
+pub fn classify(
+    result: &batten_facts::json::Value,
+    command: &str,
+    signatures: &[Signature],
+) -> Outcome {
     let family = family_of();
     let token = command
         .split_whitespace()
@@ -205,9 +209,9 @@ pub fn classify(result: &serde_json::Value, command: &str, signatures: &[Signatu
 /// human sentence, and reading a sentence as a code is exactly the kind of
 /// coercion that would make a signature fire on nothing it meant.
 #[must_use]
-pub fn structured_code(result: &serde_json::Value) -> Option<i64> {
+pub fn structured_code(result: &batten_facts::json::Value) -> Option<i64> {
     for key in ["exitCode", "exit_code", "returnCode"] {
-        if let Some(code) = result.get(key).and_then(serde_json::Value::as_i64) {
+        if let Some(code) = result.get(key).and_then(batten_facts::json::Value::as_i64) {
             return Some(code);
         }
     }
@@ -350,7 +354,7 @@ mod tests {
     /// The measured host shape: no code, so no class, so no advice.
     #[test]
     fn the_measured_payload_carries_no_code_and_reaches_no_class() {
-        let measured = serde_json::json!({
+        let measured = batten_facts::json::json!({
             "stdout": "",
             "stderr": "sh: 1: example-program: not found",
             "interrupted": false,
@@ -370,7 +374,7 @@ mod tests {
     /// this one — which is why the code is read before any text is.
     #[test]
     fn arbitrary_output_containing_the_phrase_is_not_a_class() {
-        let echo = serde_json::json!({
+        let echo = batten_facts::json::json!({
             "stdout": "sh: 1: example-program: not found\n",
             "stderr": "",
             "exitCode": 0,
@@ -391,14 +395,14 @@ mod tests {
     /// above from being unconditional.
     #[test]
     fn a_host_that_supplies_a_code_is_recognised() {
-        let with_code = serde_json::json!({"stdout": "", "stderr": "", "exitCode": 127});
+        let with_code = batten_facts::json::json!({"stdout": "", "stderr": "", "exitCode": 127});
         let outcome = classify(&with_code, "example-program --version", &signatures());
         assert_eq!(outcome.class, Class::CommandNotFound);
         assert_eq!(outcome.code, Some(127));
         assert_eq!(outcome.token.as_deref(), Some("example-program"));
         assert!(outcome.class.advisable());
 
-        let denied = serde_json::json!({"exit_code": 126});
+        let denied = batten_facts::json::json!({"exit_code": 126});
         assert_eq!(
             classify(&denied, "example-program", &signatures()).class,
             Class::PermissionDenied,
@@ -419,7 +423,7 @@ mod tests {
             code: 127,
             family: other_family(),
         }];
-        let with_code = serde_json::json!({"stdout": "", "stderr": "", "exitCode": 127});
+        let with_code = batten_facts::json::json!({"stdout": "", "stderr": "", "exitCode": 127});
         assert_eq!(
             classify(&with_code, "example-program --version", &elsewhere).class,
             Class::Unknown,
@@ -435,7 +439,7 @@ mod tests {
     /// A code no signature declares is could-not-look, not a class.
     #[test]
     fn an_undeclared_code_reaches_no_class() {
-        let other = serde_json::json!({"exitCode": 2});
+        let other = batten_facts::json::json!({"exitCode": 2});
         assert_eq!(
             classify(&other, "example-program", &signatures()).class,
             Class::Unknown
@@ -456,7 +460,7 @@ mod tests {
     /// A human sentence where a code might be is not coerced into one.
     #[test]
     fn a_sentence_is_never_read_as_a_code() {
-        let observed = serde_json::json!({"returnCodeInterpretation": "Files differ"});
+        let observed = batten_facts::json::json!({"returnCodeInterpretation": "Files differ"});
         assert_eq!(structured_code(&observed), None);
         assert_eq!(
             classify(&observed, "diff a b", &signatures()).class,
@@ -467,13 +471,13 @@ mod tests {
     /// The outcome carries no byte of the payload (rule 4).
     #[test]
     fn an_outcome_carries_no_payload() {
-        let secretish = serde_json::json!({
+        let secretish = batten_facts::json::json!({
             "stdout": "token=SUPERSECRET",
             "stderr": "sh: 1: example-program: not found",
             "exitCode": 127,
         });
         let outcome = classify(&secretish, "example-program --flag", &signatures());
-        let rendered = serde_json::to_string(&outcome).expect("the outcome serialises");
+        let rendered = batten_facts::json::to_string(&outcome).expect("the outcome serialises");
         assert!(!rendered.contains("SUPERSECRET"));
         assert!(!rendered.contains("not found"));
         assert_eq!(outcome.token.as_deref(), Some("example-program"));

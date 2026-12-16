@@ -306,7 +306,7 @@ fn the_flag_in_a_comment_alone_does_not_satisfy_it() {
 /// step whose runner lists another reason first stays in the tier.
 #[test]
 fn a_step_whose_profile_is_not_its_first_reason_is_still_in_the_tier() {
-    let plan = serde_json::json!({"steps": [{
+    let plan = batten_facts::json::json!({"steps": [{
         "name": "slow-and-unmatched",
         "status": "skipped",
         "orderIndex": 0,
@@ -327,18 +327,20 @@ fn this_repositorys_two_tier_gate_is_wired_today() {
     // fast plan skips the committed slow steps for their profile, and the full
     // plan includes them.
     let root = at_root(".");
-    let query = |value: serde_json::Value| -> batten::config_model::PlanQuery {
-        serde_json::from_value(value).expect("a query a row declares")
+    let query = |value: batten_facts::json::Value| -> batten::config_model::PlanQuery {
+        batten_facts::json::from_value(value).expect("a query a row declares")
     };
     let Look::Is(fast) = hk::acquire(
         &root,
-        &query(serde_json::json!({"id": "gate-fast", "hook": "check", "profile": ["!slow"]})),
+        &query(
+            batten_facts::json::json!({"id": "gate-fast", "hook": "check", "profile": ["!slow"]}),
+        ),
     ) else {
         panic!("the pinned runner plans this checkout with the tier off")
     };
     let Look::Is(full) = hk::acquire(
         &root,
-        &query(serde_json::json!({"id": "gate", "hook": "check"})),
+        &query(batten_facts::json::json!({"id": "gate", "hook": "check"})),
     ) else {
         panic!("the pinned runner plans this checkout")
     };

@@ -37,7 +37,7 @@ fn config() -> String {
 }
 
 fn decision(dir: &std::path::Path, command: &str) -> String {
-    let escaped = serde_json::to_string(command).unwrap();
+    let escaped = batten_facts::json::to_string(command).unwrap();
     let said = common::stdout(&common::run_with_stdin(
         dir,
         &["adjudicate", "--harness", "claude-code"],

@@ -62,7 +62,7 @@ reason = "this tool is refused here; use the sanctioned path instead"
 /// A structured call: a tool name and an input carrying no command line, which
 /// is what every MCP call and every write tool actually sends.
 fn payload(tool: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{encoded},\
          \"tool_input\":{{\"issueId\":\"CLOUD-1\"}}}}"
@@ -230,7 +230,7 @@ reason = "this tool is refused here; use the sanctioned path instead"
         .git()
         .build();
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     let with_secret = format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__Linear__save_issue\",\
          \"tool_input\":{{\"description\":{encoded}}}}}"

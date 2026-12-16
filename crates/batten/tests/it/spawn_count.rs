@@ -14,7 +14,7 @@ use batten::rules;
 
 /// The row as `batten.toml` declares it, through the same column census.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "spawn count ahead",
         "kind": "ratchet",
         "glob": "crates/batten/src/**/*.rs",
@@ -32,14 +32,11 @@ fn row() -> Rule {
 /// A repository whose `origin/main` carries `base`, with `head` written over it.
 fn repo(name: &str, base: &[(&str, &str)], head: &[(&str, &str)]) -> PathBuf {
     let root = common::scratch(&format!("spawn-count-{name}"));
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     crate::common::commit_all(&root, "base");
-    let base_sha = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(
-        &root,
-        &["update-ref", "refs/remotes/origin/main", &base_sha],
-    );
+    let base_sha = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &base_sha);
     write_all(&root, head);
     root
 }

@@ -80,7 +80,7 @@ fn module_key(path: &str) -> Option<(&str, &str)> {
 /// same crate, so the graph is over files, as Decoupling Level counts them.
 /// Every declared path is a node, even with no edge.
 #[must_use]
-pub fn file_graph(uses: &serde_json::Map<String, serde_json::Value>) -> FileGraph {
+pub fn file_graph(uses: &batten_facts::json::Map<String, batten_facts::json::Value>) -> FileGraph {
     let mut by_module: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
     for path in uses.keys() {
         if let Some(key) = module_key(path) {
@@ -94,10 +94,14 @@ pub fn file_graph(uses: &serde_json::Map<String, serde_json::Value>) -> FileGrap
             continue;
         };
         for edge in edges.as_array().into_iter().flatten() {
-            if edge.get("origin").and_then(serde_json::Value::as_str) != Some("internal") {
+            if edge
+                .get("origin")
+                .and_then(batten_facts::json::Value::as_str)
+                != Some("internal")
+            {
                 continue;
             }
-            let Some(to) = edge.get("to").and_then(serde_json::Value::as_str) else {
+            let Some(to) = edge.get("to").and_then(batten_facts::json::Value::as_str) else {
                 continue;
             };
             if to == own {
@@ -501,7 +505,7 @@ mod tests {
     /// crate and none in another; a non-internal edge reaches nothing.
     #[test]
     fn an_edge_onto_a_module_reaches_its_files_in_its_crate() {
-        let uses = serde_json::json!({
+        let uses = batten_facts::json::json!({
             "a/src/x.rs": [{"to": "y", "origin": "internal"}, {"to": "serde", "origin": "external"}],
             "a/src/y/mod.rs": [],
             "a/src/y/z.rs": [],

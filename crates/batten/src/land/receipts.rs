@@ -373,13 +373,13 @@ fn statement_name(statement: &crate::receipt::Statement) -> Option<String> {
 /// Whether an override record is spent — the only state carried, because an
 /// ISSUED record pulled into a second container would be spendable twice.
 fn spent(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<crate::admission::Record>(bytes)
+    batten_facts::json::from_slice::<crate::admission::Record>(bytes)
         .is_ok_and(|record| record.state == crate::admission::State::Spent)
 }
 
 /// The admission an override record names as its `prev`, if it parses and has one.
 fn prev_of(bytes: &[u8]) -> Option<String> {
-    serde_json::from_slice::<crate::admission::Record>(bytes)
+    batten_facts::json::from_slice::<crate::admission::Record>(bytes)
         .ok()
         .and_then(|record| record.binding.prev)
 }
@@ -443,7 +443,8 @@ pub fn local_set(stores: &Stores, branch: &str) -> BTreeMap<String, Vec<u8>> {
         else {
             continue;
         };
-        let Ok(statement) = serde_json::from_slice::<crate::receipt::Statement>(&bytes) else {
+        let Ok(statement) = batten_facts::json::from_slice::<crate::receipt::Statement>(&bytes)
+        else {
             continue;
         };
         if let Some(key) = statement_name(&statement) {
@@ -581,7 +582,7 @@ fn admissible(path: &str, bytes: &[u8], claim: &str) -> bool {
     };
     match kind {
         STATEMENT => {
-            serde_json::from_slice::<crate::receipt::Statement>(bytes)
+            batten_facts::json::from_slice::<crate::receipt::Statement>(bytes)
                 .ok()
                 .and_then(|statement| statement_name(&statement))
                 .as_deref()
@@ -1389,7 +1390,7 @@ pub const SLOT_ENV: &str = "BATTEN_STORE_SLOT";
 /// and one process takes the same slot on every run.
 #[must_use]
 pub fn first_slot() -> u8 {
-    batten_base::host::var(SLOT_ENV)
+    batten_facts::host::var(SLOT_ENV)
         .and_then(|value| value.parse::<u8>().ok())
         // BY WHAT THE PROCESS IS, NOT WHICH PID IT GOT (CLOUD-3078): two steps
         // whose pids shared their low bits took one slot, and which steps did
@@ -1758,7 +1759,7 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     if !arms_here(lapping, EXPORTS.load(std::sync::atomic::Ordering::SeqCst)) {
         return;
     }
-    let value = batten_base::host::var(crate::session::STATE_REPO_ENV);
+    let value = batten_facts::host::var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
         .into_iter()
@@ -2013,7 +2014,7 @@ pub fn pushed_line() -> Option<String> {
 /// the rows imported, the listing counted in `record_listings`.
 #[must_use]
 pub fn pull_at_start(root: &Path) -> Option<usize> {
-    let value = batten_base::host::var(crate::session::STATE_REPO_ENV);
+    let value = batten_facts::host::var(crate::session::STATE_REPO_ENV);
     let origin = crate::git::remotes(root)
         .unwrap_or_default()
         .into_iter()
@@ -3618,7 +3619,7 @@ mod tests {
         for record in [&root, &child, &loose] {
             std::fs::write(
                 overrides.join(format!("{}.json", record.admission)),
-                serde_json::to_vec(record).unwrap(),
+                batten_facts::json::to_vec(record).unwrap(),
             )
             .unwrap();
         }

@@ -188,7 +188,7 @@ const TASK_PREFIX: &str = "task-";
 /// quiet pass. Read from the environment for `suite_bound`'s reason: the runner's
 /// own knobs arrive there, and this is one.
 fn task_manifest() -> Option<String> {
-    batten_base::host::var("MUTANT_TASKS")
+    batten_facts::host::var("MUTANT_TASKS")
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .or_else(|| declared_mutate()?.tasks.clone())
@@ -239,7 +239,7 @@ pub const WHOLE_TREE: &str = "MUTANT_WHOLE_TREE";
 /// its suite at all. A whole-tree run lists `--workspace` and carries no base.
 #[must_use]
 pub fn whole_tree() -> bool {
-    batten_base::host::var(WHOLE_TREE).is_some_and(|value| !value.trim().is_empty())
+    batten_facts::host::var(WHOLE_TREE).is_some_and(|value| !value.trim().is_empty())
 }
 
 /// The lines of one inline task's table, header included, or `None` where the
@@ -345,7 +345,7 @@ const UNDECLARED: &str = "undeclared";
 /// preset arm: the crate names no directory of a consumer's (rule 1,
 /// CLOUD-2711).
 fn presets_dir() -> Option<String> {
-    batten_base::host::var("MUTANT_PRESETS")
+    batten_facts::host::var("MUTANT_PRESETS")
         .or_else(|| declared_mutate()?.presets.clone())
         .map(|value| value.trim().trim_end_matches('/').to_owned())
         .filter(|value| !value.is_empty())
@@ -1133,7 +1133,7 @@ pub fn enforced_set(
     table: Option<&crate::config_model::Mutate>,
 ) -> Result<Vec<String>> {
     let mut names = committed(root, table)?;
-    let raw = batten_base::host::var("MUTANT_GATES").unwrap_or_default();
+    let raw = batten_facts::host::var("MUTANT_GATES").unwrap_or_default();
     for name in raw
         .split(',')
         .map(str::trim)
@@ -1605,7 +1605,7 @@ impl Registry {
     ///
     /// [`Registry::parse`]'s.
     pub fn from_env() -> Result<Self> {
-        Self::parse(&batten_base::host::var(RUNNERS).unwrap_or_default())
+        Self::parse(&batten_facts::host::var(RUNNERS).unwrap_or_default())
     }
 
     /// The runner that owns `path`.
@@ -1758,7 +1758,7 @@ fn resolves(root: &Path, program: &str) -> bool {
     if program.contains('/') {
         return root.join(program).is_file();
     }
-    batten_base::host::var("PATH")
+    batten_facts::host::var("PATH")
         .map(std::ffi::OsString::from)
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
@@ -1897,7 +1897,7 @@ const fn shard_bounded(k: usize, n: usize) -> Option<(usize, usize)> {
 /// How long one registered run over one source may take: a build per mutant.
 fn runner_bound() -> std::time::Duration {
     std::time::Duration::from_secs(
-        batten_base::host::var("BATTEN_MUTATE_RUNNER_TIMEOUT")
+        batten_facts::host::var("BATTEN_MUTATE_RUNNER_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(21_600),
@@ -2778,7 +2778,7 @@ fn suite_bound(suite: &Suite) -> std::time::Duration {
         | Suite::Policy { .. } => 120,
     };
     std::time::Duration::from_secs(
-        batten_base::host::var("BATTEN_MUTATE_SUITE_TIMEOUT")
+        batten_facts::host::var("BATTEN_MUTATE_SUITE_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(declared),
@@ -2796,7 +2796,7 @@ fn suite_bound(suite: &Suite) -> std::time::Duration {
 /// once, here, under a bound sized for a build rather than for one case.
 fn build_bound() -> std::time::Duration {
     std::time::Duration::from_secs(
-        batten_base::host::var("BATTEN_MUTATE_BUILD_TIMEOUT")
+        batten_facts::host::var("BATTEN_MUTATE_BUILD_TIMEOUT")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| *seconds > 0)
             .unwrap_or(1800),
@@ -2925,7 +2925,7 @@ pub(crate) fn watch_owner_as(verb: &'static str) {
     let _ = verb;
     #[cfg(target_os = "linux")]
     {
-        let Some(owner) = batten_base::host::var(SUITE_OWNER)
+        let Some(owner) = batten_facts::host::var(SUITE_OWNER)
             .and_then(|pid| pid.parse::<i32>().ok())
             .and_then(rustix::process::Pid::from_raw)
         else {
@@ -3282,7 +3282,7 @@ fn overlay_var(name: &str) -> Option<String> {
             .find(|(key, _)| *key == name)
             .map(|(_, value)| (*value).to_owned());
     }
-    batten_base::host::var(name)
+    batten_facts::host::var(name)
 }
 
 /// The `--features` every cargo invocation of a sweep carries, so the build it
@@ -3303,12 +3303,12 @@ fn nextest_env(root: &Path, staged: &Path) -> Vec<(String, String)> {
     let mut env = suite_env(root);
     env.push(trusted_staged(
         staged,
-        batten_base::host::var("MISE_TRUSTED_CONFIG_PATHS"),
+        batten_facts::host::var("MISE_TRUSTED_CONFIG_PATHS"),
     ));
     if let Some(overlay) = Overlay::declared(root) {
         env.push((overlay.env, overlay.dir.to_string_lossy().into_owned()));
     }
-    if let Some(profile) = declared_profile(staged, batten_base::host::var("NEXTEST_PROFILE"))
+    if let Some(profile) = declared_profile(staged, batten_facts::host::var("NEXTEST_PROFILE"))
         && let Some((_, value)) = env.iter_mut().find(|(key, _)| key == "NEXTEST_PROFILE")
     {
         *value = profile;
@@ -3950,10 +3950,13 @@ fn tofu_verdict(output: &str, want: &str) -> Selection {
     let mut diagnosed = false;
     let mut ran = false;
     for line in output.lines() {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(value) = batten_facts::json::from_str::<batten_facts::json::Value>(line) else {
             continue;
         };
-        match value.get("type").and_then(serde_json::Value::as_str) {
+        match value
+            .get("type")
+            .and_then(batten_facts::json::Value::as_str)
+        {
             Some("version" | "test_summary") => ran = true,
             Some("test_run") => {
                 ran = true;
@@ -3986,15 +3989,15 @@ fn tofu_verdict(output: &str, want: &str) -> Selection {
 
 /// The first JSON array in a harness's output, which both `kyverno test` and
 /// `conftest verify` print among lines of prose.
-fn json_array(output: &str) -> Option<Vec<serde_json::Value>> {
+fn json_array(output: &str) -> Option<Vec<batten_facts::json::Value>> {
     let start = output
         .match_indices('\n')
         .map(|(at, _)| at + 1)
         .chain(std::iter::once(0))
         .filter(|at| output[*at..].starts_with('['))
         .min()?;
-    serde_json::Deserializer::from_str(&output[start..])
-        .into_iter::<Vec<serde_json::Value>>()
+    batten_facts::json::Deserializer::from_str(&output[start..])
+        .into_iter::<Vec<batten_facts::json::Value>>()
         .next()?
         .ok()
 }
@@ -4042,12 +4045,14 @@ fn kyverno_verdict(output: &str, want: &str) -> Selection {
             result["POLICY"].as_str() == policy.as_deref()
                 && result["RULE"].as_str() == rule.as_deref()
         });
-        let (generated, validated): (Vec<&serde_json::Value>, Vec<&serde_json::Value>) = case
-            .partition(|result| {
-                result["RESOURCE"]
-                    .as_str()
-                    .is_some_and(|got| got.starts_with('/'))
-            });
+        let (generated, validated): (
+            Vec<&batten_facts::json::Value>,
+            Vec<&batten_facts::json::Value>,
+        ) = case.partition(|result| {
+            result["RESOURCE"]
+                .as_str()
+                .is_some_and(|got| got.starts_with('/'))
+        });
         let chosen = if generated.is_empty() {
             validated
                 .into_iter()
@@ -4080,7 +4085,7 @@ fn kyverno_verdict(output: &str, want: &str) -> Selection {
 
 /// One result's verdict token, `error` when it carries none to read: a dropped
 /// result would let its siblings' passes decide the case.
-fn result_verdict(result: &serde_json::Value) -> &str {
+fn result_verdict(result: &batten_facts::json::Value) -> &str {
     result["RESULT"].as_str().unwrap_or("error")
 }
 
@@ -5292,7 +5297,7 @@ impl ChangeInputs {
             material.extend_from_slice(part);
         };
         for name in PASS_ENV {
-            put(batten_base::host::var(name)
+            put(batten_facts::host::var(name)
                 .unwrap_or_default()
                 .trim()
                 .as_bytes());
@@ -5372,7 +5377,7 @@ impl CargoPass {
             return None;
         }
         let key = cargo_pass_key(root, diff, crate::step::scheme(), &|name| {
-            batten_base::host::var(name)
+            batten_facts::host::var(name)
         })?;
         Some(Self {
             root: root.to_path_buf(),
@@ -5394,7 +5399,7 @@ impl CargoPass {
             &self.root,
             self.diff.as_deref(),
             crate::step::scheme(),
-            &|name| batten_base::host::var(name),
+            &|name| batten_facts::host::var(name),
         );
         if now.as_deref() == Some(self.key.as_str()) {
             record_caught(&record_dir(&self.root).join(CARGO_PASSED_RECORD), &self.key);
@@ -5502,7 +5507,7 @@ impl Prebuilt {
 /// `None` where nothing matches, and the filter then runs unscoped.
 fn suite_binary(metadata: &Path, staged: &Path, suite: &str) -> Option<String> {
     // PARSED AS IT ARRIVES (CLOUD-3134): `cargo metadata` runs to megabytes.
-    let doc: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(
+    let doc: batten_facts::json::Value = batten_facts::json::from_reader(std::io::BufReader::new(
         crate::fsio::stream::open(metadata).ok()?,
     ))
     .ok()?;
@@ -5700,9 +5705,9 @@ fn embedded_paths(
 /// The crate names of every integration test target the recorded `cargo
 /// metadata` lists, as rustc names their dep-info (`-` read as `_`).
 fn test_crates(metadata: &Path) -> std::collections::BTreeSet<String> {
-    let doc: serde_json::Value = crate::fsio::stream::open(metadata)
+    let doc: batten_facts::json::Value = crate::fsio::stream::open(metadata)
         .ok()
-        .and_then(|stream| serde_json::from_reader(std::io::BufReader::new(stream)).ok())
+        .and_then(|stream| batten_facts::json::from_reader(std::io::BufReader::new(stream)).ok())
         .unwrap_or_default();
     doc["packages"]
         .as_array()
@@ -7132,7 +7137,7 @@ mod tests {
     #[test]
     fn a_selection_over_one_function_lists_no_field_deletion_from_another() {
         let mutant = |genre: &str, file: &str, function: &str| {
-            serde_json::from_value::<schema::Listed>(serde_json::json!({
+            batten_facts::json::from_value::<schema::Listed>(batten_facts::json::json!({
                 "name": format!("{file}: {genre} in {function}"),
                 "file": file,
                 "package": "p",
@@ -7215,7 +7220,7 @@ mod tests {
         let bundle = crate::policy::compile(
             "fixture",
             &[("p/m.rego".to_owned(), module.to_owned())],
-            &serde_json::json!({}),
+            &batten_facts::json::json!({}),
         )
         .unwrap();
         policy_selection(&Ok(crate::policy::test_rule(
@@ -8455,8 +8460,8 @@ mod tests {
     #[test]
     fn a_result_with_no_verdict_is_an_error() {
         let results = [
-            serde_json::json!({"RESULT": "Pass"}),
-            serde_json::json!({"RESULT": null}),
+            batten_facts::json::json!({"RESULT": "Pass"}),
+            batten_facts::json::json!({"RESULT": null}),
         ];
         assert_eq!(
             case_verdict(results.iter().map(result_verdict)),
@@ -8968,8 +8973,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&staged);
         std::fs::create_dir_all(&staged).unwrap_or_else(|e| panic!("mkdir: {e}"));
         let src = |path: &str| format!("{}/{path}", staged.display());
-        let target = |name: &str, kind: &str, path: &str| serde_json::json!({"name": name, "kind": [kind], "src_path": src(path)});
-        let doc = serde_json::json!({"packages": [{
+        let target = |name: &str, kind: &str, path: &str| batten_facts::json::json!({"name": name, "kind": [kind], "src_path": src(path)});
+        let doc = batten_facts::json::json!({"packages": [{
             "name": "p",
             "targets": [
                 target("p", "lib", "src/lib.rs"),
@@ -9337,7 +9342,7 @@ mod tests {
         let staged = fixture("suite-binary");
         let src = |path: &str| staged.join(path).display().to_string();
         let metadata = staged.join("metadata.json");
-        let doc = serde_json::json!({"packages": [{"name": "pkg", "targets": [
+        let doc = batten_facts::json::json!({"packages": [{"name": "pkg", "targets": [
             {"name": "pkg", "kind": ["lib"], "src_path": src("src/lib.rs")},
             {"name": "tool", "kind": ["bin"], "src_path": src("src/a/main.rs")},
             {"name": "deep", "kind": ["test"], "src_path": src("src/a/b/c/deep.rs")},
@@ -9427,8 +9432,9 @@ mod tests {
     #[test]
     fn a_kyverno_case_is_its_policy_rule_and_resource_and_a_load_error_errors() {
         let want = "policy=p,rule=r,resource=labelled";
-        let report = |results: &serde_json::Value| format!("Applying policies\n{results}\n");
-        let validated = report(&serde_json::json!([
+        let report =
+            |results: &batten_facts::json::Value| format!("Applying policies\n{results}\n");
+        let validated = report(&batten_facts::json::json!([
             {"POLICY": "p", "RULE": "other", "RESOURCE": "v1/Pod/default/labelled", "RESULT": "Fail"},
             {"POLICY": "p", "RULE": "r", "RESOURCE": "v1/Pod/default/labelled", "RESULT": "Pass"}
         ]));
@@ -9438,7 +9444,7 @@ mod tests {
             reach: Reach::Reported,
         };
         assert_eq!(kyverno_verdict(&validated, want), passed);
-        let exact = report(&serde_json::json!([
+        let exact = report(&batten_facts::json::json!([
             {"POLICY": "p", "RULE": "r", "RESOURCE": "labelled", "RESULT": "Pass"}
         ]));
         assert_eq!(kyverno_verdict(&exact, want), passed);
@@ -10066,7 +10072,7 @@ mod tests {
         let staged = fixture("suite-binary");
         let canonical = crate::git::canonical(&staged);
         let src = |path: &str| canonical.join(path).to_string_lossy().into_owned();
-        let doc = serde_json::json!({
+        let doc = batten_facts::json::json!({
             "packages": [{
                 "name": "pkg",
                 "targets": [
@@ -10837,7 +10843,7 @@ mod tests {
         let staged = crate::scratch::scratch("mutate-suite-binary");
         let root = |path: &str| staged.join(path).to_string_lossy().into_owned();
         let metadata = staged.join("metadata.json");
-        let doc = serde_json::json!({"packages": [{
+        let doc = batten_facts::json::json!({"packages": [{
             "name": "toy",
             "targets": [
                 {"name": "toy", "kind": ["lib"], "src_path": root("crates/toy/src/lib.rs")},

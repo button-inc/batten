@@ -345,9 +345,7 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
             "https://github.com/acme/widgets.git",
         ],
     );
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let head = crate::common::head(&repo).trim().to_owned();
     let forge = common::scratch("release-path-forge");
     common::write(
         &forge,
@@ -364,7 +362,8 @@ fn release_path_posts_success_for_an_inherited_pin_on_the_graded_head() {
     assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
     assert!(common::stdout(&output).contains("release path: success"));
     let asked = std::fs::read_to_string(forge.join("status.request")).expect("a status post");
-    let asked: serde_json::Value = serde_json::from_str(&asked).expect("a JSON body");
+    let asked: batten_facts::json::Value =
+        batten_facts::json::from_str(&asked).expect("a JSON body");
     assert_eq!(asked["state"], "success");
     assert_eq!(asked["context"], "release-path");
     let args = std::fs::read_to_string(forge.join("args")).unwrap_or_default();
@@ -400,9 +399,7 @@ fn release_path_reports_a_refused_post_rather_than_posting_it() {
             "https://github.com/acme/widgets.git",
         ],
     );
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let head = crate::common::head(&repo).trim().to_owned();
     let forge = common::scratch("release-path-refused-forge");
     common::write(
         &forge,
@@ -564,9 +561,7 @@ fn release_path_uncut_at(
             .work_commit()
             .build(),
     );
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let head = crate::common::head(&repo).trim().to_owned();
     let base = common::git_in(&repo, &["rev-parse", "HEAD~1"])
         .trim()
         .to_owned();

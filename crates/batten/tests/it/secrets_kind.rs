@@ -55,7 +55,7 @@ impl Env {
         let repo = Fixture::at(root.join("repo"))
             .file("README.md", "base\n")
             .build();
-        git_in(&repo, &["init", "-q"]);
+        crate::common::init_main(&repo);
         crate::common::commit_all(&repo, "base");
         let artifacts = root.join("artifacts");
         fs::create_dir_all(&artifacts).unwrap();
@@ -277,8 +277,8 @@ fn the_json_document_carries_no_span_either() {
 
     let out = env.run(&["enforce", "-J"]);
     assert_eq!(out.status.code(), Some(2));
-    let document: serde_json::Value =
-        serde_json::from_slice(&out.stdout).expect("the -J document parses");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&out.stdout).expect("the -J document parses");
     let finding = &document["findings"][0];
     assert_eq!(finding["path"], "app.conf");
     assert_eq!(finding["line"], 1);
@@ -296,7 +296,7 @@ fn the_emitted_identity_is_secret_class_and_differs_from_the_unkeyed_digest() {
     env.install_scanner(&stub(&[("app.conf", 1, Some(TOKEN_PARTS))], 1));
 
     let out = env.run(&["enforce", "-J"]);
-    let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let document: batten_facts::json::Value = batten_facts::json::from_slice(&out.stdout).unwrap();
     let identity = &document["findings"][0]["identity"];
 
     // The version tag is what asserts the adapter selected the KEYED path: an
@@ -333,7 +333,8 @@ fn two_repositories_mint_two_keys_and_two_identities_for_one_secret() {
         env.file("app.conf", &format!("api_key = \"{secret}\"\n"));
         env.install_scanner(&stub(&[("app.conf", 1, Some(TOKEN_PARTS))], 1));
         let out = env.run(&["enforce", "-J"]);
-        let document: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let document: batten_facts::json::Value =
+            batten_facts::json::from_slice(&out.stdout).unwrap();
         document["findings"][0]["identity"]["fingerprint"]
             .as_str()
             .unwrap()
@@ -682,8 +683,8 @@ fn the_data_channel_reports_the_contained_failure_as_a_class_token_alone() {
 
     let out = env.run(&["enforce", "--json"]);
     assert_eq!(out.status.code(), Some(3));
-    let document: serde_json::Value =
-        serde_json::from_slice(&out.stdout).expect("-J stdout is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&out.stdout).expect("-J stdout is JSON");
 
     assert_eq!(document["errored"][0]["rule"], "source carry unsafe");
     assert_eq!(document["errored"][0]["class"], "internal");

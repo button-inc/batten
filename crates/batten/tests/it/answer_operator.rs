@@ -52,8 +52,8 @@ target = "answer-the-operator.rego"
 const IDLE: &str = "turn skip pending";
 
 /// A turn the model ended of its own accord.
-fn ended() -> serde_json::Value {
-    serde_json::json!({
+fn ended() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant", "sessionId": common::session_id("s-1"),
         "message": {"role": "assistant", "stop_reason": "end_turn",
                     "content": [{"type": "text", "text": PROSE}]},
@@ -110,16 +110,16 @@ fn a_turn_the_operator_opened_may_end_under_a_lap() {
 }
 
 /// The operator typing a prompt.
-fn prompt() -> serde_json::Value {
-    serde_json::json!({
+fn prompt() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "user", "sessionId": common::session_id("s-1"),
         "message": {"role": "user", "content": PROSE},
     })
 }
 
 /// The operator sending a message while a turn runs, as the host records it.
-fn queued() -> serde_json::Value {
-    serde_json::json!({
+fn queued() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "attachment", "sessionId": common::session_id("s-1"),
         "attachment": {"type": "queued_command", "prompt": PROSE,
                        "commandMode": "prompt", "origin": {"kind": "human"},
@@ -127,15 +127,15 @@ fn queued() -> serde_json::Value {
     })
 }
 
-fn said() -> serde_json::Value {
-    serde_json::json!({
+fn said() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant", "sessionId": common::session_id("s-1"),
         "message": {"role": "assistant", "content": [{"type": "text", "text": PROSE}]},
     })
 }
 
-fn acted(index: usize) -> serde_json::Value {
-    serde_json::json!({
+fn acted(index: usize) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant", "sessionId": common::session_id("s-1"),
         "message": {"role": "assistant", "content": [
             {"type": "tool_use", "id": format!("t{index}"), "name": "Bash",
@@ -144,8 +144,8 @@ fn acted(index: usize) -> serde_json::Value {
     })
 }
 
-fn result(index: usize) -> serde_json::Value {
-    serde_json::json!({
+fn result(index: usize) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "user", "sessionId": common::session_id("s-1"),
         "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": format!("t{index}"), "content": PROSE}
@@ -153,7 +153,7 @@ fn result(index: usize) -> serde_json::Value {
     })
 }
 
-fn fixture(name: &str, records: &[serde_json::Value]) -> (PathBuf, PathBuf, PathBuf) {
+fn fixture(name: &str, records: &[batten_facts::json::Value]) -> (PathBuf, PathBuf, PathBuf) {
     let dir = scratch(&format!("answer-operator-{name}"));
     let home = scratch(&format!("answer-operator-home-{name}"));
     write(&dir, "batten.toml", &config());
@@ -163,7 +163,7 @@ fn fixture(name: &str, records: &[serde_json::Value]) -> (PathBuf, PathBuf, Path
     init_repo(&dir);
     let jsonl = records
         .iter()
-        .map(serde_json::Value::to_string)
+        .map(batten_facts::json::Value::to_string)
         .collect::<Vec<_>>()
         .join("\n");
     write(&dir, "session.jsonl", &jsonl);
@@ -172,7 +172,7 @@ fn fixture(name: &str, records: &[serde_json::Value]) -> (PathBuf, PathBuf, Path
 }
 
 fn channels(dir: &Path, home: &Path, transcript: &Path) -> String {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "probe-command"},
@@ -205,7 +205,7 @@ fn channels(dir: &Path, home: &Path, transcript: &Path) -> String {
     )
 }
 
-fn refused(records: &[serde_json::Value], name: &str) -> bool {
+fn refused(records: &[batten_facts::json::Value], name: &str) -> bool {
     let (dir, home, transcript) = fixture(name, records);
     channels(&dir, &home, &transcript).contains(TOKEN)
 }
@@ -291,8 +291,8 @@ fn tool_results_are_not_the_operator_speaking() {
 
 /// A background task's completion as the host records it: a bare user-role
 /// string whose `origin.kind` is not `human`.
-fn notified() -> serde_json::Value {
-    serde_json::json!({
+fn notified() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "user", "sessionId": common::session_id("s-1"), "origin": {"kind": "task-notification"},
         "message": {"role": "user", "content": PROSE},
     })
@@ -314,7 +314,7 @@ fn a_queued_message_marked_only_by_origin_is_the_operator() {
     let records = [
         prompt(),
         said(),
-        serde_json::json!({
+        batten_facts::json::json!({
             "type": "attachment", "sessionId": common::session_id("s-1"),
             "attachment": {"type": "queued_command", "prompt": PROSE,
                            "commandMode": "prompt", "origin": {"kind": "human"}},
@@ -331,7 +331,7 @@ fn a_queued_message_marked_only_by_origin_is_the_operator() {
 
 /// A Claude Code Stop over `transcript`: the exit code and both channels.
 fn stopped(dir: &Path, home: &Path, transcript: &Path, active: bool) -> (Option<i32>, String) {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "Stop",
         "session_id": common::session_id("s-1"),
         "stop_hook_active": active,

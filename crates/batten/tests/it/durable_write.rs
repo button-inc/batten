@@ -49,7 +49,7 @@ fn repo_at(name: &str, path: &str, source: &[&str]) -> PathBuf {
 /// restated: the hard-coded `crates/batten/src` copy outlived the row's widening
 /// to every crate (CLOUD-2789).
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "path write unsafe",
         "kind": "policy",
         "scope": "tree",

@@ -321,7 +321,7 @@ impl Pin {
                 )));
             }
         };
-        let pin: Pin = serde_json::from_str(&text).map_err(|_| {
+        let pin: Pin = batten_facts::json::from_str(&text).map_err(|_| {
             UsageError::raise(format!(
                 "the offline config pin at {} is not a pin this build can read",
                 path.display()
@@ -416,7 +416,7 @@ pub fn record_pin(dir: &Path, loaded: &Loaded) {
         digest: pin_digest(&text),
         config: text,
     };
-    let Ok(json) = serde_json::to_string_pretty(&pin) else {
+    let Ok(json) = batten_facts::json::to_string_pretty(&pin) else {
         return;
     };
     // Temp file plus rename inside the state directory, the construction

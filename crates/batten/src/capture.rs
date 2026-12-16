@@ -413,20 +413,20 @@ pub struct Decoded {
 ///
 /// None today; the signature keeps the could-not-look channel for a host whose
 /// member cannot be serialized at all.
-pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static str> {
+pub fn decode_response(result: &batten_facts::json::Value) -> Result<Decoded, &'static str> {
     match result {
-        serde_json::Value::String(text) => Ok(Decoded {
+        batten_facts::json::Value::String(text) => Ok(Decoded {
             bytes: text.as_bytes().to_vec(),
             blocks: 1,
             fidelity: Fidelity::DecodedContent,
         }),
-        serde_json::Value::Array(items) => {
+        batten_facts::json::Value::Array(items) => {
             let mut bytes = Vec::new();
             let mut blocks = 0;
             for item in items {
                 // A block whose `text` is a string contributes it; anything else
                 // in the array is framing this decoder does not claim to read.
-                if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) {
+                if let Some(text) = item.get("text").and_then(batten_facts::json::Value::as_str) {
                     bytes.extend_from_slice(text.as_bytes());
                     blocks += 1;
                 }
@@ -442,7 +442,7 @@ pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static s
                 fidelity: Fidelity::DecodedContent,
             })
         }
-        serde_json::Value::Object(map) => {
+        batten_facts::json::Value::Object(map) => {
             // `stdout` then `stderr`, in the fixed order `shell_streams` declares.
             let (bytes, blocks) = crate::facts::shell_streams(map);
             // An empty object is zero bytes, for the empty array's reason. An
@@ -463,8 +463,8 @@ pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static s
 }
 
 /// A response in no text shape, stored as its canonical JSON (CLOUD-2223).
-fn structured(result: &serde_json::Value) -> Result<Decoded, &'static str> {
-    serde_json::to_vec(result)
+fn structured(result: &batten_facts::json::Value) -> Result<Decoded, &'static str> {
+    batten_facts::json::to_vec(result)
         .map(|bytes| Decoded {
             bytes,
             blocks: 1,
@@ -1507,7 +1507,8 @@ pub fn view(
     capture: &Capture,
     bytes: &[u8],
 ) -> Result<Option<(PathBuf, Vec<ViewField>)>> {
-    let Ok(serde_json::Value::Object(document)) = serde_json::from_slice(bytes) else {
+    let Ok(batten_facts::json::Value::Object(document)) = batten_facts::json::from_slice(bytes)
+    else {
         return Ok(None);
     };
     let mut text = String::new();
@@ -1515,8 +1516,8 @@ pub fn view(
     let mut line = 0usize;
     for (key, value) in &document {
         let body = match value {
-            serde_json::Value::String(content) => content.clone(),
-            other => serde_json::to_string_pretty(other)?,
+            batten_facts::json::Value::String(content) => content.clone(),
+            other => batten_facts::json::to_string_pretty(other)?,
         };
         // RFC 6901 escaping, so the pointer the index prints is one `--field`
         // resolves even for a key carrying `/` or `~`.
@@ -1532,10 +1533,10 @@ pub fn view(
         // Emptiness is a property of the VALUE, never of its rendering: a string
         // whose text is `null` or `[]` is content.
         let empty = match value {
-            serde_json::Value::Null => true,
-            serde_json::Value::String(content) => content.is_empty(),
-            serde_json::Value::Array(items) => items.is_empty(),
-            serde_json::Value::Object(fields) => fields.is_empty(),
+            batten_facts::json::Value::Null => true,
+            batten_facts::json::Value::String(content) => content.is_empty(),
+            batten_facts::json::Value::Array(items) => items.is_empty(),
+            batten_facts::json::Value::Object(fields) => fields.is_empty(),
             _ => false,
         };
         if !empty {
@@ -1575,7 +1576,7 @@ pub fn view(
 pub fn result_view(
     repo_root: &Path,
     capture: &Capture,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
 ) -> Result<(PathBuf, Vec<ViewField>)> {
     result_view_spilled(repo_root, capture, result, &[])
 }
@@ -1688,16 +1689,17 @@ pub fn pointer_line(path: &Path, index: &[ViewField], stored: &[&Capture]) -> St
 /// not read, or every stream was empty.
 #[must_use]
 pub fn streams_pointer(repo_root: &Path, captures: &[Capture]) -> Option<String> {
-    let mut document = serde_json::Map::new();
+    let mut document = batten_facts::json::Map::new();
     for capture in captures {
         let bytes = read(repo_root, capture).ok()?;
         document.insert(
             capture.stream.to_owned(),
-            serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned()),
+            batten_facts::json::Value::String(String::from_utf8_lossy(&bytes).into_owned()),
         );
     }
     let key = captures.first()?;
-    let (path, index) = result_view(repo_root, key, &serde_json::Value::Object(document)).ok()?;
+    let (path, index) =
+        result_view(repo_root, key, &batten_facts::json::Value::Object(document)).ok()?;
     let stored: Vec<&Capture> = captures.iter().collect();
     (!index.is_empty()).then(|| pointer_line(&path, &index, &stored))
 }
@@ -1726,7 +1728,7 @@ impl From<Handle> for Capture {
 pub fn result_view_spilled(
     repo_root: &Path,
     capture: &Capture,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     spills: &[(String, PathBuf)],
 ) -> Result<(PathBuf, Vec<ViewField>)> {
     struct Walk<'a> {
@@ -1735,9 +1737,9 @@ pub fn result_view_spilled(
         line: usize,
         spills: &'a [(String, PathBuf)],
     }
-    fn walk(pointer: &str, value: &serde_json::Value, at: &mut Walk<'_>) -> Result<()> {
+    fn walk(pointer: &str, value: &batten_facts::json::Value, at: &mut Walk<'_>) -> Result<()> {
         match value {
-            serde_json::Value::Object(fields) if !fields.is_empty() => {
+            batten_facts::json::Value::Object(fields) if !fields.is_empty() => {
                 for (key, child) in fields {
                     let escaped = key.replace('~', "~0").replace('/', "~1");
                     walk(&format!("{pointer}/{escaped}"), child, at)?;
@@ -1747,17 +1749,17 @@ pub fn result_view_spilled(
             // ARRAYS ARE WALKED TOO (CLOUD-2284): an MCP content array is
             // `[{"type": "text", "text": …}]`, and written whole it put its
             // text under `## /` as one escaped line, the spill marker inside.
-            serde_json::Value::Array(items) if !items.is_empty() => {
+            batten_facts::json::Value::Array(items) if !items.is_empty() => {
                 for (index, child) in items.iter().enumerate() {
                     walk(&format!("{pointer}/{index}"), child, at)?;
                 }
                 return Ok(());
             }
-            serde_json::Value::Null => return Ok(()),
+            batten_facts::json::Value::Null => return Ok(()),
             _ => {}
         }
         let spilled = match value {
-            serde_json::Value::String(content) => at
+            batten_facts::json::Value::String(content) => at
                 .spills
                 .iter()
                 .find(|(marker, _)| marker == content)
@@ -1768,8 +1770,8 @@ pub fn result_view_spilled(
         // rendered; any other leaf is rendered here, and left out if that is empty.
         let body = match (spilled, value) {
             (Some(_), _) => String::new(),
-            (None, serde_json::Value::String(content)) => content.clone(),
-            (None, other) => serde_json::to_string_pretty(other)?,
+            (None, batten_facts::json::Value::String(content)) => content.clone(),
+            (None, other) => batten_facts::json::to_string_pretty(other)?,
         };
         if spilled.is_none() && body.is_empty() {
             return Ok(());
@@ -1845,11 +1847,12 @@ pub fn write_view_index(
     view: &Path,
     index: &[ViewField],
 ) -> Result<()> {
-    let fields: Vec<serde_json::Value> = index
+    let fields: Vec<batten_facts::json::Value> = index
         .iter()
-        .map(|field| serde_json::json!({ "pointer": field.pointer, "from": field.from, "to": field.to }))
+        .map(|field| batten_facts::json::json!({ "pointer": field.pointer, "from": field.from, "to": field.to }))
         .collect();
-    let document = serde_json::json!({ "view": view.display().to_string(), "fields": fields });
+    let document =
+        batten_facts::json::json!({ "view": view.display().to_string(), "fields": fields });
     let path = captures_dir(repo_root)?
         .join("views")
         .join(format!("{digest}.json"));
@@ -1863,7 +1866,8 @@ pub fn write_view_index(
 pub fn view_field(repo_root: &Path, digest: &str, pointer: &str) -> Option<Vec<u8>> {
     let dir = captures_dir(repo_root).ok()?.join("views");
     let raw = crate::fsio::stream::open(dir.join(format!("{digest}.json"))).ok()?;
-    let document: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(raw)).ok()?;
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
     let field = document["fields"]
         .as_array()?
         .iter()
@@ -1927,13 +1931,13 @@ fn pretty_json(source: &Path) -> Result<Option<String>> {
     if line.contains('\n') {
         return Ok(None);
     }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+    let Ok(value) = batten_facts::json::from_str::<batten_facts::json::Value>(line) else {
         return Ok(None);
     };
     if !(value.is_object() || value.is_array()) {
         return Ok(None);
     }
-    Ok(Some(serde_json::to_string_pretty(&value)?))
+    Ok(Some(batten_facts::json::to_string_pretty(&value)?))
 }
 
 /// Where the view of the capture `digest` lives in the store `dir`.
@@ -2622,7 +2626,7 @@ pub fn on_runtime(command: &std::process::Command) -> compio::process::Command {
     // THE CALLER'S STATED HOST FIRST (CLOUD-2904), the command's own names
     // over it: a scope answers only this process's reads, so a suite an
     // in-process seed started recorded its reach under the real state home.
-    for (name, value) in batten_base::host::overrides() {
+    for (name, value) in batten_facts::host::overrides() {
         match value {
             Some(value) => built.env(name, value),
             None => built.env_remove(name),
@@ -3243,7 +3247,7 @@ fn record_call_in_as(dir: &Path, row: &CallRow, persist: crate::durable::Persist
     let order = next_order(&path, &row.session);
     let mut minted = row.clone();
     minted.order = order;
-    let line = serde_json::to_string(&minted).context("render a call row")?;
+    let line = batten_facts::json::to_string(&minted).context("render a call row")?;
     let appended = crate::durable::append_with_mode_as(&path, &line, STORE_FILE_MODE, persist);
     drop(lock);
     appended.with_context(|| format!("append to the call log {}", path.display()))?;
@@ -3396,7 +3400,7 @@ fn trim_calls(dir: &Path, ordered: &[CallRow], max_records: u64) -> Result<()> {
         .filter_map(|(row, gone)| (!gone).then_some(row));
     let mut rendered = String::new();
     for row in keep {
-        let line = serde_json::to_string(row).context("render a call row")?;
+        let line = batten_facts::json::to_string(row).context("render a call row")?;
         rendered.push_str(&line);
         rendered.push('\n');
     }
@@ -3429,7 +3433,7 @@ fn next_order(path: &Path, session: &str) -> u64 {
         return 0;
     };
     for line in text.lines().rev() {
-        if let Ok(row) = serde_json::from_str::<CallRow>(line)
+        if let Ok(row) = batten_facts::json::from_str::<CallRow>(line)
             && row.session == session
         {
             return row.order.saturating_add(1);
@@ -3448,7 +3452,7 @@ fn read_calls(path: &Path) -> Vec<CallRow> {
         return Vec::new();
     };
     text.lines()
-        .filter_map(|line| serde_json::from_str::<CallRow>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<CallRow>(line).ok())
         .collect()
 }
 
@@ -3612,7 +3616,7 @@ fn find_in_filtered(dir: &Path, selector: &Selector<'_>, by_tool: bool) -> Optio
         let Ok(bytes) = crate::fsio::read(&path) else {
             continue;
         };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        let Ok(value) = batten_facts::json::from_slice::<batten_facts::json::Value>(&bytes) else {
             continue;
         };
         if crate::mint::scalar(&value, selector.key_at).as_deref() != Some(selector.key) {
@@ -3829,9 +3833,10 @@ mod tests {
         // CLOUD-251's collapse, refused at the record shape: "the tool returned
         // nothing" and "nobody looked" differ in which KEYS EXIST, not in a
         // count, so no reader can conflate them by comparing numbers.
-        let captured = serde_json::to_string(&row("s", Some("beef"), None)).unwrap();
+        let captured = batten_facts::json::to_string(&row("s", Some("beef"), None)).unwrap();
         let absent =
-            serde_json::to_string(&row("s", None, Some("capture-store-unwritable"))).unwrap();
+            batten_facts::json::to_string(&row("s", None, Some("capture-store-unwritable")))
+                .unwrap();
         assert!(captured.contains("\"digest\""));
         assert!(!captured.contains("\"absent\""));
         assert!(absent.contains("\"absent\""));
@@ -3845,7 +3850,7 @@ mod tests {
         // field that describes where bytes came from cannot name a directory.
         let mut carried = row("s", Some("beef"), None);
         carried.class = Some("host-temp".to_owned());
-        let rendered = serde_json::to_string(&carried).unwrap();
+        let rendered = batten_facts::json::to_string(&carried).unwrap();
         assert!(
             !rendered.contains('/'),
             "a row looks like a path: {rendered}"
@@ -4149,7 +4154,7 @@ mod tests {
             digest: None,
             absent: None,
         };
-        let rendered = serde_json::to_string(&minimal).unwrap();
+        let rendered = batten_facts::json::to_string(&minimal).unwrap();
         assert!(
             rendered.len() as u64 >= MIN_CALL_ROW_BYTES,
             "the minimal row renders in {} bytes, under the {MIN_CALL_ROW_BYTES}-byte floor",
@@ -4666,25 +4671,26 @@ mod tests {
     /// response read as a shape, or a shape read as an empty response.
     #[test]
     fn each_response_shape_decodes_to_exactly_its_text() {
-        let decoded = |value: serde_json::Value| decode_response(&value).unwrap();
-        let canonical = |value: serde_json::Value| serde_json::to_vec(&value).unwrap();
-        let text = decoded(serde_json::json!("abc"));
+        let decoded = |value: batten_facts::json::Value| decode_response(&value).unwrap();
+        let canonical =
+            |value: batten_facts::json::Value| batten_facts::json::to_vec(&value).unwrap();
+        let text = decoded(batten_facts::json::json!("abc"));
         assert_eq!((text.bytes, text.blocks), (b"abc".to_vec(), 1));
-        let blocks = decoded(serde_json::json!([
+        let blocks = decoded(batten_facts::json::json!([
             {"type": "text", "text": "a"},
             {"type": "image"},
             {"type": "text", "text": "b"}
         ]));
         assert_eq!((blocks.bytes, blocks.blocks), (b"ab".to_vec(), 2));
-        let empty = decoded(serde_json::json!([]));
+        let empty = decoded(batten_facts::json::json!([]));
         assert_eq!((empty.bytes, empty.blocks), (Vec::new(), 0));
-        let framing = serde_json::json!([{"type": "image"}]);
+        let framing = batten_facts::json::json!([{"type": "image"}]);
         assert_eq!(decoded(framing.clone()).bytes, canonical(framing));
-        let shell = decoded(serde_json::json!({"stderr": "e", "stdout": "o", "x": 1}));
+        let shell = decoded(batten_facts::json::json!({"stderr": "e", "stdout": "o", "x": 1}));
         assert_eq!((shell.bytes, shell.blocks), (b"oe".to_vec(), 2));
-        let nothing = decoded(serde_json::json!({}));
+        let nothing = decoded(batten_facts::json::json!({}));
         assert_eq!((nothing.bytes, nothing.blocks), (Vec::new(), 0));
-        let other = serde_json::json!({"file": {"content": "x"}});
+        let other = batten_facts::json::json!({"file": {"content": "x"}});
         assert_eq!(decoded(other.clone()).bytes, canonical(other));
     }
 
@@ -4765,7 +4771,7 @@ mod tests {
     #[test]
     fn a_view_indexes_exactly_the_fields_with_content() {
         let repo = contained_repo("capture-view");
-        let document = serde_json::json!({
+        let document = batten_facts::json::json!({
             "a": "", "b": [], "c": {}, "d": "x\ny", "e": null, "f": 1
         });
         let (_, index) = view(&repo, &pointer("v1"), document.to_string().as_bytes())
@@ -4786,7 +4792,7 @@ mod tests {
         std::fs::write(&spill, "x\ny\nz").unwrap();
         let decoy = repo.parent().unwrap().join("decoy");
         std::fs::write(&decoy, "decoy").unwrap();
-        let result = serde_json::json!({
+        let result = batten_facts::json::json!({
             "a": {"b": "one\ntwo", "e": {}, "k": [], "n": null},
             "s": "MARK",
             "t": "plain"
@@ -4820,7 +4826,7 @@ mod tests {
     #[test]
     fn a_result_view_walks_each_member_of_a_nonempty_array() {
         let repo = contained_repo("capture-result-view-array");
-        let result = serde_json::json!({"c": ["one", {"y": "two"}]});
+        let result = batten_facts::json::json!({"c": ["one", {"y": "two"}]});
         let (path, _) = result_view_spilled(&repo, &pointer("r1"), &result, &[]).unwrap();
         assert_eq!(
             crate::fsio::read_to_string(path).unwrap(),

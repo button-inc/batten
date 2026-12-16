@@ -21,8 +21,8 @@ fn repo(name: &str) -> PathBuf {
 }
 
 /// A `Read` result as Claude Code shapes it: the text nested under `/file`.
-fn read_result(content: &str) -> serde_json::Value {
-    serde_json::json!({
+fn read_result(content: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "text",
         "file": {
             "filePath": "/repo/big.log",
@@ -38,29 +38,33 @@ fn read_result(content: &str) -> serde_json::Value {
 /// raw bytes: a Windows path's `\` is escaped there, and splitting the raw text
 /// on it cut the path at `C:` (measured on #1132's `windows` job).
 fn view_named(stdout: &[u8]) -> String {
-    fn find(value: &serde_json::Value) -> Option<String> {
+    fn find(value: &batten_facts::json::Value) -> Option<String> {
         match value {
-            serde_json::Value::String(text) => text
+            batten_facts::json::Value::String(text) => text
                 .split("; read ")
                 .nth(1)
                 .and_then(|rest| rest.lines().next())
                 .map(|path| path.trim().to_owned()),
-            serde_json::Value::Array(items) => items.iter().find_map(find),
-            serde_json::Value::Object(fields) => fields.values().find_map(find),
+            batten_facts::json::Value::Array(items) => items.iter().find_map(find),
+            batten_facts::json::Value::Object(fields) => fields.values().find_map(find),
             _ => None,
         }
     }
-    let answer: serde_json::Value =
-        serde_json::from_slice(stdout).expect("the hook answers one JSON document");
+    let answer: batten_facts::json::Value =
+        batten_facts::json::from_slice(stdout).expect("the hook answers one JSON document");
     find(&answer).unwrap_or_else(|| panic!("the pointer names the view: {answer}"))
 }
 
-fn post_tool(dir: &Path, result: &serde_json::Value) -> std::process::Output {
+fn post_tool(dir: &Path, result: &batten_facts::json::Value) -> std::process::Output {
     post_tool_on(dir, "claude-code", result)
 }
 
-fn post_tool_on(dir: &Path, harness: &str, result: &serde_json::Value) -> std::process::Output {
-    let payload = serde_json::json!({
+fn post_tool_on(
+    dir: &Path,
+    harness: &str,
+    result: &batten_facts::json::Value,
+) -> std::process::Output {
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("bound"),
         "tool_name": "Read",
@@ -108,7 +112,8 @@ fn a_structured_tool_result_is_stored() {
     let posted = post_tool(&dir, &read_result("small\n"));
     assert_eq!(posted.status.code(), Some(0), "{}", common::stderr(&posted));
     let calls = common::run(&dir, &["capture", "list", "--calls", "-J"]);
-    let rows: serde_json::Value = serde_json::from_slice(&calls.stdout).expect("JSON rows");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("JSON rows");
     let row = rows
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["tool"] == "Read"))
@@ -206,8 +211,8 @@ fn a_result_too_large_to_hold_reaches_the_model_as_a_pointer() {
 /// that path's pointer carried no handle.
 /// The post-tool payload of [`post_tool`], from inside a subagent: Claude Code
 /// names it with `agent_id` (CLOUD-2791).
-fn post_tool_as_subagent(dir: &Path, result: &serde_json::Value) -> std::process::Output {
-    let payload = serde_json::json!({
+fn post_tool_as_subagent(dir: &Path, result: &batten_facts::json::Value) -> std::process::Output {
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("bound"),
         "agent_id": "a1",
@@ -289,7 +294,7 @@ fn following_the_pointer_returns_text_not_another_pointer() {
     let first = post_tool(&dir, &read_result(&payload(2000)));
     let view = view_named(&first.stdout);
     let text = std::fs::read_to_string(&view).expect("the view exists");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("bound"),
         "tool_name": "Read",
@@ -325,7 +330,7 @@ fn a_shell_read_of_the_view_returns_text_not_another_pointer() {
     let view = view_named(&first.stdout);
     let text = std::fs::read_to_string(&view).expect("the view exists");
     let shell = |command: String| {
-        serde_json::json!({
+        batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "session_id": common::session_id("bound"),
             "tool_name": "Bash",
@@ -372,7 +377,7 @@ fn a_built_in_result_is_evicted_before_a_tracker_read() {
         .git()
         .base_commit()
         .build();
-    let tracker = serde_json::json!({
+    let tracker = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("bound"),
         "tool_name": "mcp__tracker__get_issue",
@@ -389,7 +394,8 @@ fn a_built_in_result_is_evicted_before_a_tracker_read() {
         post_tool(&dir, &read_result(&format!("built-in result {n}\n")));
     }
     let calls = common::run(&dir, &["capture", "list", "--calls", "-J"]);
-    let rows: serde_json::Value = serde_json::from_slice(&calls.stdout).expect("JSON rows");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("JSON rows");
     let digest = rows
         .as_array()
         .and_then(|rows| {
@@ -431,7 +437,8 @@ fn a_host_that_cannot_rewrite_still_gets_the_pointer() {
 /// Every digest a row in the call log names.
 fn recorded_digests(dir: &Path) -> Vec<String> {
     let calls = common::run(dir, &["capture", "list", "--calls", "-J"]);
-    let rows: serde_json::Value = serde_json::from_slice(&calls.stdout).expect("JSON rows");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("JSON rows");
     rows.as_array()
         .into_iter()
         .flatten()
@@ -453,8 +460,9 @@ fn a_spilled_result_is_recorded() {
         |rest| rest.chars().take_while(char::is_ascii_hexdigit).collect(),
     );
     let calls = common::run(&dir, &["capture", "list", "--calls", "-J"]);
-    let rows: serde_json::Value = serde_json::from_slice(&calls.stdout).expect("JSON rows");
-    let named: Vec<&serde_json::Value> = rows
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("JSON rows");
+    let named: Vec<&batten_facts::json::Value> = rows
         .as_array()
         .into_iter()
         .flatten()
@@ -479,7 +487,7 @@ fn a_bounded_result_is_recorded() {
         .git()
         .base_commit()
         .build();
-    let posted = post_tool(&dir, &serde_json::Value::String(payload(150)));
+    let posted = post_tool(&dir, &batten_facts::json::Value::String(payload(150)));
     assert_eq!(posted.status.code(), Some(0), "{}", common::stderr(&posted));
     let view = PathBuf::from(view_named(&posted.stdout));
     let digest = view
@@ -574,7 +582,8 @@ fn a_spilled_leaf_does_not_outlive_the_mcp_response_stored_after_it() {
         .base_commit()
         .build();
     let tool = "mcp__linear__get_issue";
-    let issue = serde_json::json!({ "id": "CLOUD-1", "description": payload(60) }).to_string();
+    let issue =
+        batten_facts::json::json!({ "id": "CLOUD-1", "description": payload(60) }).to_string();
     assert!(
         issue.len() > 512,
         "the premise: the response alone exceeds the budget"
@@ -582,7 +591,7 @@ fn a_spilled_leaf_does_not_outlive_the_mcp_response_stored_after_it() {
     let posted = common::run_with_stdin(
         &dir,
         &["adjudicate", "--harness", "claude-code"],
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "session_id": common::session_id("bound"),
             "tool_name": tool,
@@ -618,7 +627,7 @@ fn mcp_post_in(dir: &Path, leaf: &str, session: &str) -> std::process::Output {
     common::run_with_stdin(
         dir,
         &["adjudicate", "--harness", "claude-code"],
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "session_id": session,
             "tool_name": "mcp__linear__get_issue",
@@ -631,18 +640,18 @@ fn mcp_post_in(dir: &Path, leaf: &str, session: &str) -> std::process::Output {
 
 /// The `output point now` note in the hook's decoded answer.
 fn note_of(stdout: &[u8]) -> String {
-    fn find(value: &serde_json::Value) -> Option<String> {
+    fn find(value: &batten_facts::json::Value) -> Option<String> {
         match value {
-            serde_json::Value::String(text) if text.contains("output point now at") => {
+            batten_facts::json::Value::String(text) if text.contains("output point now at") => {
                 Some(text.clone())
             }
-            serde_json::Value::Array(items) => items.iter().find_map(find),
-            serde_json::Value::Object(fields) => fields.values().find_map(find),
+            batten_facts::json::Value::Array(items) => items.iter().find_map(find),
+            batten_facts::json::Value::Object(fields) => fields.values().find_map(find),
             _ => None,
         }
     }
-    let answer: serde_json::Value =
-        serde_json::from_slice(stdout).expect("the hook answers one JSON document");
+    let answer: batten_facts::json::Value =
+        batten_facts::json::from_slice(stdout).expect("the hook answers one JSON document");
     find(&answer).unwrap_or_else(|| panic!("a pointer: {answer}"))
 }
 
@@ -692,10 +701,10 @@ fn section(view: &str, subject: &Spilled) -> String {
 
 /// One line of JSON, `count` objects long.
 fn json_leaf(count: usize) -> String {
-    let items: Vec<serde_json::Value> = (0..count)
-        .map(|n| serde_json::json!({ "id": n, "name": format!("item {n:05} of the list") }))
+    let items: Vec<batten_facts::json::Value> = (0..count)
+        .map(|n| batten_facts::json::json!({ "id": n, "name": format!("item {n:05} of the list") }))
         .collect();
-    serde_json::Value::Array(items).to_string()
+    batten_facts::json::Value::Array(items).to_string()
 }
 
 /// The stored leaf's `response:<digest>` handle the note names.
@@ -817,8 +826,8 @@ fn every_spill_pointer_names_its_lines_bytes_and_tokens() {
             "{pointer}"
         );
         if pretty {
-            let parsed: serde_json::Value = serde_json::from_str(&section).unwrap();
-            let posted: serde_json::Value = serde_json::from_str(&leaf).unwrap();
+            let parsed: batten_facts::json::Value = batten_facts::json::from_str(&section).unwrap();
+            let posted: batten_facts::json::Value = batten_facts::json::from_str(&leaf).unwrap();
             assert_eq!(parsed, posted);
         } else {
             assert_eq!(section, leaf, "{pointer}");
@@ -900,13 +909,13 @@ fn a_spill_note_names_no_field_route() {
 fn post_call(
     dir: &Path,
     tool: &str,
-    input: &serde_json::Value,
-    response: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    response: &batten_facts::json::Value,
 ) -> std::process::Output {
     common::run_with_stdin(
         dir,
         &["adjudicate", "--harness", "claude-code"],
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "session_id": common::session_id("bound"),
             "tool_name": tool,
@@ -977,7 +986,7 @@ fn a_read_pointer_resolves_and_reading_its_leaf_is_not_recaptured() {
     let followed = post_call(
         &dir,
         "Read",
-        &serde_json::json!({ "file_path": leaf }),
+        &batten_facts::json::json!({ "file_path": leaf }),
         &read_result(&body),
     );
     left_alone(&followed, "a Read of the stored leaf");
@@ -990,7 +999,7 @@ fn a_grep_pointer_resolves_and_grepping_its_view_is_not_recaptured() {
     let dir = repo("result-bound-surface-grep");
     let body = payload(2000);
     let grep = |content: &str| {
-        serde_json::json!({
+        batten_facts::json::json!({
             "mode": "content",
             "numFiles": 1,
             "filenames": [],
@@ -1001,14 +1010,14 @@ fn a_grep_pointer_resolves_and_grepping_its_view_is_not_recaptured() {
     let posted = post_call(
         &dir,
         "Grep",
-        &serde_json::json!({ "pattern": "payload", "path": "." }),
+        &batten_facts::json::json!({ "pattern": "payload", "path": "." }),
         &grep(&body),
     );
     let (view, _) = resolves(&posted, "/content", &body);
     let followed = post_call(
         &dir,
         "Grep",
-        &serde_json::json!({ "pattern": "payload", "path": view.display().to_string() }),
+        &batten_facts::json::json!({ "pattern": "payload", "path": view.display().to_string() }),
         &grep(&body),
     );
     left_alone(&followed, "a Grep of the view");
@@ -1022,8 +1031,8 @@ fn a_bash_pointer_resolves_and_its_shell_reads_are_not_recaptured() {
     let body = payload(2000);
     let shell = |command: &str| {
         (
-            serde_json::json!({ "command": command }),
-            serde_json::json!({ "stdout": body, "stderr": "", "interrupted": false }),
+            batten_facts::json::json!({ "command": command }),
+            batten_facts::json::json!({ "stdout": body, "stderr": "", "interrupted": false }),
         )
     };
     let (input, response) = shell("cat big.log");
@@ -1084,7 +1093,7 @@ fn an_mcp_pointer_resolves_by_field_and_reading_its_leaf_is_not_recaptured() {
     let followed = post_call(
         &dir,
         "Read",
-        &serde_json::json!({ "file_path": leaf.display().to_string() }),
+        &batten_facts::json::json!({ "file_path": leaf.display().to_string() }),
         &read_result(&body),
     );
     left_alone(&followed, "a Read of the stored MCP leaf");

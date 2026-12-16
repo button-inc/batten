@@ -107,7 +107,7 @@ fn punt(dir: &Path) {
 }
 
 fn write_payload(path: &str) -> String {
-    let encoded = serde_json::to_string(path).expect("a path is encodable");
+    let encoded = batten_facts::json::to_string(path).expect("a path is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Write\",\
          \"tool_input\":{{\"file_path\":{encoded}}}}}"
@@ -198,8 +198,7 @@ fn an_unpushed_head_after_a_punt_is_refused() {
     punt(&dir);
     pushed(&dir);
     std::fs::write(dir.join("src/tracked.rs"), "// moved past the push\n").expect("move");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: move past the push"]);
+    crate::common::commit_all(&dir, "chore: move past the push");
     assert_eq!(
         verdict(&dir, "src/tracked.rs"),
         Some(2),
@@ -610,11 +609,7 @@ fn an_admission_spent_one_commit_ago_clears_nothing() {
     );
 
     std::fs::write(dir.join("src/tracked.rs"), "// and on again\n").expect("move the bytes");
-    git_in(&dir, &["add", "-A"]);
-    git_in(
-        &dir,
-        &["commit", "-q", "-m", "chore: move the head once more"],
-    );
+    crate::common::commit_all(&dir, "chore: move the head once more");
 
     let output = run_with_stdin(&dir, &["adjudicate", "--harness", "exit-code"], &payload);
     assert_eq!(

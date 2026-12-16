@@ -33,7 +33,7 @@ fn seed_parent(dir: &Path, written_by: &str, parent: &str) {
     let git_dir = batten::git::git_dir(dir).expect("the fixture has a git dir");
     let setup = batten::session_setup::dir_of(&git_dir);
     std::fs::create_dir_all(&setup).unwrap();
-    let record = serde_json::json!({
+    let record = batten_facts::json::json!({
         "session": written_by,
         "ccr": { "parent_session_id": parent },
     });
@@ -48,8 +48,8 @@ fn message(from: &str, body: &str) -> String {
     )
 }
 
-fn notification(id: &str, origin: &str, content: &str) -> serde_json::Value {
-    serde_json::json!({
+fn notification(id: &str, origin: &str, content: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "notification_id": id,
         "origin": origin,
         "content": content,
@@ -59,16 +59,16 @@ fn notification(id: &str, origin: &str, content: &str) -> serde_json::Value {
 }
 
 /// A `ReadNotifications` result in the shape shard 0's transcript recorded.
-fn notifications(items: &[serde_json::Value]) -> serde_json::Value {
-    serde_json::json!({
+fn notifications(items: &[batten_facts::json::Value]) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "notifications": items,
         "read_at": "2026-11-24T02:50:03.9Z",
         "remaining": 0,
     })
 }
 
-fn read_notifications(dir: &Path, result: &serde_json::Value) -> std::process::Output {
-    let payload = serde_json::json!({
+fn read_notifications(dir: &Path, result: &batten_facts::json::Value) -> std::process::Output {
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": SESSION,
         "tool_name": "ReadNotifications",
@@ -83,24 +83,25 @@ fn read_notifications(dir: &Path, result: &serde_json::Value) -> std::process::O
 }
 
 /// The `notifications` array the hook's one document hands the model.
-fn rewritten(output: &std::process::Output) -> Vec<serde_json::Value> {
+fn rewritten(output: &std::process::Output) -> Vec<batten_facts::json::Value> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let first = stdout
         .lines()
         .next()
         .unwrap_or_else(|| panic!("the hook rewrites the result: {stdout}"));
-    let answer: serde_json::Value = serde_json::from_str(first).expect("one JSON document");
+    let answer: batten_facts::json::Value =
+        batten_facts::json::from_str(first).expect("one JSON document");
     answer
         .pointer("/hookSpecificOutput/updatedToolOutput/notifications")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .cloned()
         .unwrap_or_else(|| panic!("the rewrite keeps the result's shape: {answer}"))
 }
 
-fn content(notification: &serde_json::Value) -> &str {
+fn content(notification: &batten_facts::json::Value) -> &str {
     notification
         .get("content")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .expect("a content string")
 }
 

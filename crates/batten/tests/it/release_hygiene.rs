@@ -28,7 +28,7 @@ use common::{git_in, init_repo, scratch, stderr, write};
 
 /// A tree row enabling the preset, as a consumer writes it.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "release pin other",
         "kind": "policy",
         "scope": "tree",
@@ -59,7 +59,8 @@ fn loaded(name: &str) -> policy::Bundle {
 
 /// The findings over one record, by a family name no consumer would pick.
 fn decided(bundle: &policy::Bundle, lines: &[&str]) -> Vec<policy::Violation> {
-    let document = serde_json::json!({"tree": {"records": {"whatever-you-call-it": lines}}});
+    let document =
+        batten_facts::json::json!({"tree": {"records": {"whatever-you-call-it": lines}}});
     let Look::Is(violations) = policy::deny(bundle, &document.to_string()) else {
         panic!("the preset answered");
     };
@@ -205,8 +206,7 @@ fn a_consumer_enabling_the_preset_is_refused_through_the_compiled_binary() {
          kind = \"policy\"\nscope = \"tree\"\npreset = \"release-hygiene\"\nseverity = \"deny\"\n\n\
          [[record]]\nrecord = \"shipped\"\nwriter = \"batten record named shipped\"\n",
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "enable the preset"]);
+    crate::common::commit_all(&dir, "enable the preset");
     let unpinned = with_census(&[
         "release-tag\tv3",
         "release-manifest\tSUMS",

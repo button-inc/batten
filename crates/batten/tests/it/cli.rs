@@ -137,25 +137,28 @@ fn run_hook_in_promoted(
     payload: &str,
     promoted: bool,
 ) -> Output {
-    let mut command = common::batten();
-    command.current_dir(dir);
+    // IN PROCESS (the trophy, CLOUD-3135): the adjudicator is a library call
+    // over the fixture; a spawned binary per call cost the census rows 11 s.
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
+    let mut args = Vec::new();
     if promoted {
-        command.arg("--fail-on-warning");
+        args.push("--fail-on-warning");
     }
-    command
-        .args(["adjudicate", "--harness", harness])
-        .env_remove("BATTEN_GH_GUARD_BYPASS")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().expect("spawn batten hook");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(payload.as_bytes())
-        .expect("write payload");
-    crate::common::finished(child).expect("run batten hook")
+    args.extend(["adjudicate", "--harness", harness]);
+    let hosted = batten_facts::host::HostEnv::default().unset("BATTEN_GH_GUARD_BYPASS");
+    let ran =
+        batten_facts::host::with_env(hosted, || common::run_in_with_stdin(dir, &args, payload));
+    Output {
+        #[cfg(unix)]
+        status: std::process::ExitStatus::from_raw(ran.code << 8),
+        #[cfg(windows)]
+        status: std::process::ExitStatus::from_raw(u32::try_from(ran.code).unwrap_or(3)),
+        stdout: ran.out.into_bytes(),
+        stderr: ran.err.into_bytes(),
+    }
 }
 
 /// `batten -v hook`, for the ladder-gated notes a default run withholds.
@@ -180,7 +183,7 @@ fn run_hook_verbose(dir: &std::path::Path, harness: &str, payload: &str) -> Outp
 
 /// A Claude Code `PreToolUse` payload wrapping one Bash command.
 fn claude_payload(command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": command }
@@ -196,7 +199,7 @@ fn claude_payload(command: &str) -> String {
 /// posture: `task run blocked` refuses an unstated one on the strict side, so a
 /// case asserting the allowed shape has to say so out loud.
 fn claude_payload_backgrounded(command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": command, "run_in_background": true }
@@ -209,7 +212,7 @@ fn claude_payload_backgrounded(command: &str) -> String {
 /// Empty input, deliberately: a row keyed on the tool name alone reads no field
 /// of it, so supplying one would assert over something the row never consults.
 fn claude_verb_payload(tool: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": {}
@@ -223,7 +226,7 @@ fn claude_verb_payload(tool: &str) -> String {
 /// names rather than on a command line (CLOUD-924): a `Task` call carries no
 /// command, so the census's command shape cannot reach it at all.
 fn claude_spawn_payload(tool: &str, prompt: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         // A read-only type, so `spawn place wrong` stays silent and the case
@@ -324,9 +327,9 @@ fn fixture_state_dir(repo: &Path, home: &Path) -> PathBuf {
 /// the same question offline — and it exits 0 with no output, which is what the
 /// real scanner does on these fixtures anyway, since none carries a credential.
 fn committed_config_fixture_git(dir: &std::path::Path) -> PathBuf {
-    git_in(dir, &["init", "-q"]);
+    crate::common::init_main(dir);
     git_in(dir, &["commit", "-q", "--allow-empty", "-m", "base"]);
-    git_in(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(dir, "refs/remotes/origin/main", "HEAD");
 
     let home = dir.join(".batten-test-home");
     let bin = fixture_state_dir(dir, &home).join("provision/ripsecrets/0.1.11/bin");
@@ -1289,8 +1292,8 @@ fn spec_marks_enforce_unclassified_and_check_read() {
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
     let subs = value["subcommands"].as_array().expect("subcommands array");
     let effect_of = |path: &str| -> String {
         subs.iter()
@@ -1545,8 +1548,8 @@ fn spec_emits_parseable_json_on_stdout() {
         .streamed_output()
         .expect("run batten spec");
     assert!(output.status.success());
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
     assert_eq!(value["path"], "batten");
     // The surface is data: `spec` describes itself, with its effect merged in.
     let subs = value["subcommands"].as_array().expect("subcommands array");
@@ -1570,8 +1573,8 @@ fn spec_emits_the_derived_read_only_allowlist() {
         .streamed_output()
         .expect("run batten spec");
     assert!(output.status.success());
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec stdout is valid JSON");
 
     // An entry is `{id, path}` since CLOUD-969, and reading BOTH halves here is
     // the point of the reconciliation: a consumer that pinned paths alone loses
@@ -1652,8 +1655,8 @@ fn config_show_prints_the_effective_config() {
         .streamed_output()
         .expect("run batten config show");
     assert!(output.status.success());
-    let value: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show stdout is JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show stdout is JSON");
     assert_eq!(value["version"]["value"], 1);
     assert_eq!(value["min_batten_version"]["value"], "0.0.0");
 }
@@ -1675,7 +1678,8 @@ fn config_show_reports_the_layer_that_won_each_key() {
         .streamed_output()
         .expect("run batten config show");
     assert!(output.status.success());
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("JSON on stdout");
     assert_eq!(value["strictness"]["value"], "strict");
     assert_eq!(value["strictness"]["source"], "local-file");
 }
@@ -1687,7 +1691,7 @@ fn config_precedence_runs_flag_over_env_over_local_over_repo() {
     let dir = repo_with_config("config-precedence", "version = 1\n");
     with_local_config(&dir, "version = 1\nstrictness = \"standard\"\n");
 
-    let strictness_of = |args: &[&str], env: Option<&str>| -> (i32, serde_json::Value) {
+    let strictness_of = |args: &[&str], env: Option<&str>| -> (i32, batten_facts::json::Value) {
         let mut command = batten();
         command.args(args).current_dir(&dir);
         match env {
@@ -1697,7 +1701,8 @@ fn config_precedence_runs_flag_over_env_over_local_over_repo() {
         };
         let output = command.streamed_output().expect("run batten config show");
         let code = output.status.code().expect("exit code");
-        let value = serde_json::from_slice(&output.stdout).unwrap_or(serde_json::Value::Null);
+        let value = batten_facts::json::from_slice(&output.stdout)
+            .unwrap_or(batten_facts::json::Value::Null);
         (code, value)
     };
 
@@ -2149,11 +2154,11 @@ fn the_in_band_hosts_carry_the_decision_in_their_document() {
     ] {
         let output = run_hook_in(&dir, harness, &claude_payload("gh pr merge 42"));
         assert_eq!(output.status.code(), Some(0), "{harness}: in-band deny");
-        let body: serde_json::Value = serde_json::from_slice(&output.stdout)
+        let body: batten_facts::json::Value = batten_facts::json::from_slice(&output.stdout)
             .unwrap_or_else(|err| panic!("{harness}: the deny document must parse: {err}"));
         let reason = body
             .pointer(pointer)
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or_else(|| panic!("{harness}: no reason at {pointer}: {body}"));
         assert!(
             reason.contains("call name refused"),
@@ -2354,8 +2359,8 @@ fn policy_explain_answers_a_rule_a_class_and_a_native() {
 
     // `-J` is one array, one element per section.
     let json = batten_with(&root, &["policy", "explain", "-J", "tool run loose"], &[]);
-    let document: serde_json::Value =
-        serde_json::from_slice(&json.stdout).expect("-J is one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&json.stdout).expect("-J is one JSON document");
     assert_eq!(
         document[0]["name"], "tool run loose",
         "each section names what was asked: {document}"
@@ -2731,7 +2736,7 @@ const EVENTS: &[EventRow] = &[
 
 /// A payload at a named event, carrying a command the committed policy bans.
 fn payload_at(spelling: &str, command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": spelling,
         "tool_name": "Bash",
         "tool_input": { "command": command }
@@ -2790,8 +2795,8 @@ fn every_normalized_event_resolves_to_its_golden_decision() {
                 // message claims: it may say things, and it may not decide.
                 let raw = String::from_utf8_lossy(&output.stdout).into_owned();
                 if !raw.trim().is_empty() {
-                    let document: serde_json::Value =
-                        serde_json::from_str(&raw).unwrap_or_else(|_| {
+                    let document: batten_facts::json::Value = batten_facts::json::from_str(&raw)
+                        .unwrap_or_else(|_| {
                             panic!("{at}: anything on stdout is one JSON document: {raw}")
                         });
                     assert!(
@@ -2881,7 +2886,7 @@ fn a_named_event_decodes_a_payload_that_names_none() {
     // moment that is not a tool call. The registration's `--event` names the
     // moment instead, and the payload's own name still wins when present.
     let dir = repo_with_gh_policy("named-event");
-    let nameless = serde_json::json!({
+    let nameless = batten_facts::json::json!({
         "tool_name": "Bash",
         "tool_input": { "command": "gh pr merge 42" },
     })
@@ -2979,7 +2984,7 @@ fn an_absent_session_degrades_to_per_invocation_without_panicking() {
     let twin = repo_with_gh_policy("session-absent-twin");
     let without = payload_at("PreToolUse", "gh pr merge 42");
     for harness in harnesses() {
-        let with = serde_json::json!({
+        let with = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "session_id": format!("abc-{harness}"),
             "tool_name": "Bash",
@@ -3006,7 +3011,7 @@ fn an_absent_session_degrades_to_per_invocation_without_panicking() {
     }
     // An empty string is absent, not a session: the two must not collapse, since
     // a consumer keyed on one hashes `Some("")` and `None` differently.
-    let empty = serde_json::json!({
+    let empty = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": "",
         "tool_name": "Bash",
@@ -3211,8 +3216,8 @@ fn shape_scope_parses_independently_of_severity() {
             Some(0),
             "severity {severity} must load"
         );
-        let value: serde_json::Value =
-            serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+        let value: batten_facts::json::Value =
+            batten_facts::json::from_slice(&output.stdout).expect("stdout is JSON");
         let rule = &value["rule"]["value"][0];
         assert_eq!(rule["severity"], severity);
         assert_eq!(rule["scope"], "mediated_call");
@@ -3990,7 +3995,7 @@ fn manifest_committed_config_fixture(name: &str) -> PathBuf {
         fs::write(dir.join(artifact), "x\n").expect("write a census artifact");
     }
     crate::common::commit_all(&dir, "census artifacts");
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
@@ -4111,7 +4116,7 @@ fn shape_census_group(slot: usize) {
         let payload = match &case.call {
             CensusCall::Command(command) => claude_payload(command),
             CensusCall::Verb(tool) => claude_verb_payload(tool),
-            CensusCall::Call { tool, input } => serde_json::json!({
+            CensusCall::Call { tool, input } => batten_facts::json::json!({
                 "hook_event_name": "PreToolUse",
                 "tool_name": tool,
                 "tool_input": serde_json::from_str::<serde_json::Value>(input)
@@ -4572,7 +4577,7 @@ fn receipt_census_fixture(name: &str) -> PathBuf {
         fs::copy(common::at_root(&tracked), &to).expect("copy a tracked path");
     }
     crate::common::commit_all(&dir, "base");
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     fs::write(dir.join("work.txt"), "work\n").expect("write the work file");
     git_in(&dir, &["add", "-A"]);
     // The work names its tracker key, as a ready branch's does, so the
@@ -4620,12 +4625,12 @@ fn plant_receipt(dir: &Path, plant: &Plant) {
             response,
         } => {
             let input = if *input == ANSWERED_COMMAND {
-                serde_json::json!({ "command": answered_command() })
+                batten_facts::json::json!({ "command": answered_command() })
             } else {
-                serde_json::from_str(input).expect("a census input is JSON")
+                batten_facts::json::from_str(input).expect("a census input is JSON")
             };
-            let response: serde_json::Value =
-                serde_json::from_str(response).expect("a census response is JSON");
+            let response: batten_facts::json::Value =
+                batten_facts::json::from_str(response).expect("a census response is JSON");
             common::post_tool(dir, tool, &input, &response);
         }
         Plant::File { name, body } => {
@@ -4652,7 +4657,7 @@ fn census_payload(call: &CensusCall) -> String {
     match call {
         CensusCall::Command(command) => claude_payload(command),
         CensusCall::Verb(tool) => claude_verb_payload(tool),
-        CensusCall::Call { tool, input } => serde_json::json!({
+        CensusCall::Call { tool, input } => batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": tool,
             "tool_input": serde_json::from_str::<serde_json::Value>(input)
@@ -5279,7 +5284,7 @@ fn an_event_a_host_does_not_declare_degrades_cleanly() {
     // absent capability is a statement about the host, never a reason to refuse
     // the call — and only the host that lacks it says so.
     let dir = repo_with_gh_policy("capability-degrade");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "TaskCompleted",
         "session_id": "sess-1",
         "cwd": "/repo",
@@ -5598,8 +5603,9 @@ fn the_ladder_is_emitted_in_the_spec_as_taking_no_value() {
     // acts on by eating the next word.
     let dir = common::scratch_repo("spec-counted");
     fs::create_dir_all(&dir).expect("create dir");
-    let document: serde_json::Value =
-        serde_json::from_slice(&batten_with(&dir, &["spec"], &[]).stdout).expect("spec is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&batten_with(&dir, &["spec"], &[]).stdout)
+            .expect("spec is JSON");
     let flags = document["flags"].as_array().expect("root flags");
     for id in ["silent", "quiet", "verbose", "debug", "trace"] {
         let flag = flags
@@ -5635,8 +5641,8 @@ fn config_epoch_emits_the_digest_and_the_surface_it_covers() {
 
     let output = batten_with(&dir, &["config", "epoch", "-J"], &[]);
     assert_eq!(output.status.code(), Some(0));
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("epoch -J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("epoch -J is JSON");
     assert_eq!(document["epoch"], serde_json::json!(value));
     let tracked = document["tracked"].as_array().expect("tracked is a list");
     assert!(
@@ -5653,8 +5659,8 @@ fn config_lint_emits_its_document_even_when_clean() {
     // unparseable, which is why the empty case is the one worth pinning.
     let dir = repo_with_committed_config("lint-json-clean");
     let output = batten_with(&dir, &["config", "lint", "-J"], &[]);
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("lint -J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("lint -J is JSON");
     assert_eq!(document["smells"], serde_json::json!([]));
     assert_eq!(output.status.code(), Some(0));
 }
@@ -5681,8 +5687,8 @@ protected = []
         Some(2),
         "the encoding never changes the verdict"
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("lint -J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("lint -J is JSON");
     let smells = document["smells"].as_array().expect("smells is a list");
     assert!(!smells.is_empty());
     for smell in smells {
@@ -6105,8 +6111,9 @@ fn a_trailing_arg_takes_values_in_the_emitted_spec() {
     // answer and a completion script depends on it.
     let dir = common::scratch_repo("exec-spec");
     fs::create_dir_all(&dir).expect("create dir");
-    let document: serde_json::Value =
-        serde_json::from_slice(&batten_with(&dir, &["spec"], &[]).stdout).expect("spec is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&batten_with(&dir, &["spec"], &[]).stdout)
+            .expect("spec is JSON");
     let exec = document["subcommands"]
         .as_array()
         .expect("subcommands")
@@ -6767,12 +6774,12 @@ fn census_fixture(name: &str) -> (PathBuf, PathBuf, String) {
     // about the channel. The minimum a refined leaf needs is the canonical
     // opener plus one clause label — the gate document forbids restating all
     // eight, so "only what is present" plus a floor is the whole predicate.
-    let document = serde_json::json!({
+    let document = batten_facts::json::json!({
         "id": CENSUS_ISSUE_KEY,
         "status": "Todo",
         "description": "**Refinement — Ready**\n\n* **Source of truth (§1).** the census fixture\n",
     });
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("census"),
         "tool_name": "mcp__census__get_issue",
@@ -7058,7 +7065,8 @@ fn every_data_channel_verb_emits_one_pure_json_document() {
              when the answer is empty — JSON that is sometimes absent is unparseable",
             decl.path
         );
-        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&output.stdout);
+        let parsed: Result<batten_facts::json::Value, _> =
+            batten_facts::json::from_slice(&output.stdout);
         assert!(
             parsed.is_ok(),
             "{} -J stdout is not one JSON document: {}",
@@ -7159,11 +7167,11 @@ fn receipt_status_json_names_the_pointer_lines_tokens() {
     let output = receipt_cmd(&repo, &home, &["receipt", "status", "verify", "-J"]);
     // Missing receipt: a policy verdict, and the document is still emitted.
     assert_eq!(output.status.code(), Some(2));
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("receipt status -J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("receipt status -J is JSON");
     assert_eq!(document["check"], serde_json::json!("verify"));
     assert_eq!(document["verdict"], serde_json::json!("missing"));
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     // `subject` carries the git fact judged, and `key` names which fact that is
     // (CLOUD-741). It was `head`, which stopped being true the moment
     // `--key branch` existed: under that keying the same field holds a branch
@@ -7195,8 +7203,8 @@ fn receipt_status_json_names_the_branch_it_judged_under_branch_keying() {
         &["receipt", "status", "claim", "--key", "branch", "-J"],
     );
     assert_eq!(output.status.code(), Some(2));
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("receipt status -J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("receipt status -J is JSON");
     assert_eq!(document["key"], serde_json::json!("branch"));
     assert_eq!(document["verdict"], serde_json::json!("missing"));
     let branch = git_in(&repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
@@ -7254,7 +7262,7 @@ fn receipt_status(dir: &std::path::Path, home: &std::path::Path, check: &str) ->
 fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
     let (repo, home) = receipt_fixture("receipt-triple");
     let base = git_in(&repo, &["rev-parse", "origin/main"]);
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
 
     // Never recorded → missing, and the gate fails (exit 2, a violation).
     let (code, line) = receipt_status(&repo, &home, "verify");
@@ -7297,7 +7305,7 @@ fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
             "work, amended",
         ],
     );
-    let amended = git_in(&repo, &["rev-parse", "HEAD"]);
+    let amended = crate::common::head(&repo);
     assert_ne!(amended, head, "amend must move HEAD");
     let (code, line) = receipt_status(&repo, &home, "verify");
     assert_eq!(code, 2);
@@ -7307,7 +7315,7 @@ fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
     git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "more work"]);
-    let rebased = git_in(&repo, &["rev-parse", "HEAD"]);
+    let rebased = crate::common::head(&repo);
     let (code, line) = receipt_status(&repo, &home, "verify");
     assert_eq!(code, 2);
     assert_eq!(line, format!("verify {rebased} stale-head\n"));
@@ -7316,7 +7324,7 @@ fn receipt_lifecycle_amend_rebase_and_moved_main_invalidate() {
     // receipt: HEAD still matches, the recorded main no longer does.
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", &rebased]);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", &rebased);
     let (code, line) = receipt_status(&repo, &home, "verify");
     assert_eq!(code, 2);
     assert_eq!(line, format!("verify {rebased} stale-main\n"));
@@ -7363,8 +7371,8 @@ fn receipt_records_the_config_epoch_at_its_subject_commit() {
             .expect("one receipt")
             .expect("readable entry")
             .path();
-        let doc: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(file).expect("read receipt"))
+        let doc: batten_facts::json::Value =
+            batten_facts::json::from_str(&fs::read_to_string(file).expect("read receipt"))
                 .expect("receipt is JSON");
         doc["predicate"]["configEpoch"]
             .as_str()
@@ -7393,8 +7401,7 @@ fn receipt_records_the_config_epoch_at_its_subject_commit() {
 
     // 2. Committing that same bump does move it: the two are distinguishable,
     //    which is what lets a reader tell which toolchain decided the check.
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "bump the pin"]);
+    crate::common::commit_all(&repo, "bump the pin");
     let committed = epoch_of(&repo, &home);
     assert_ne!(
         committed, first,
@@ -7439,7 +7446,7 @@ fn the_agent_context_statement_is_bounded_and_never_carries_free_text() {
         .build();
     let home = Fixture::at(root.join("home")).build();
 
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0), "record must succeed");
 
@@ -7459,7 +7466,8 @@ fn the_agent_context_statement_is_bounded_and_never_carries_free_text() {
         "the statement must carry no transcript free text"
     );
 
-    let doc: serde_json::Value = serde_json::from_str(&raw).expect("statement is JSON");
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_str(&raw).expect("statement is JSON");
 
     // 1. ROUND-TRIP AGAINST THE SIBLING. Same envelope, same subject digest,
     //    different predicate — which is what makes the pair joinable.
@@ -7547,7 +7555,7 @@ fn transcript_fixture(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
 #[test]
 fn a_configured_but_absent_transcript_records_the_receipt_and_reports() {
     let (repo, home) = transcript_fixture("receipt-agent-absent");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
 
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(
@@ -7588,7 +7596,7 @@ fn a_configured_but_absent_transcript_records_the_receipt_and_reports() {
 #[test]
 fn a_malformed_transcript_records_the_receipt_and_points_at_the_line() {
     let (repo, home) = transcript_fixture("receipt-agent-malformed");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     // Line 1 decodes, line 2 does not: a torn append, which is the shape
     // measured in the field rather than an invented one.
     fs::write(
@@ -7656,7 +7664,7 @@ fn a_present_transcript_still_writes_a_bounded_statement() {
 #[test]
 fn receipt_identity_is_per_check() {
     let (repo, home) = receipt_fixture("receipt-per-check");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
     // A verify receipt says nothing about linear-check: identities are
@@ -7669,7 +7677,7 @@ fn receipt_identity_is_per_check() {
 #[test]
 fn a_receipt_from_another_checkout_reads_as_missing() {
     let (repo, home) = receipt_fixture("receipt-foreign");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
 
@@ -7732,15 +7740,15 @@ fn receipt_record_requires_the_policy_committed_at_head() {
     let home = root.join("home");
     fs::create_dir_all(&repo).expect("create fixture repo");
     fs::create_dir_all(&home).expect("create fixture home");
-    git_in(&repo, &["init", "-q"]);
+    crate::common::init_main(&repo);
     git_in(&repo, &["config", "user.email", "t@example.com"]);
     git_in(&repo, &["config", "user.name", "t"]);
     fs::write(repo.join("README"), "no policy committed\n").expect("write file");
     git_in(&repo, &["add", "README"]);
     git_in(&repo, &["commit", "-q", "-m", "no policy"]);
     git_in(&repo, &["branch", "-M", "main"]);
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
+    let head = crate::common::head(&repo);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", &head);
     fs::write(repo.join("batten.toml"), "version = 1\n").expect("write uncommitted policy");
     let output = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(output.status.code(), Some(1));
@@ -7749,7 +7757,7 @@ fn receipt_record_requires_the_policy_committed_at_head() {
 #[test]
 fn the_receipt_statement_is_in_toto_shaped_and_never_printed() {
     let (repo, home) = receipt_fixture("receipt-shape");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let base = git_in(&repo, &["rev-parse", "origin/main"]);
     let record = receipt_cmd(&repo, &home, &["receipt", "record", "verify"]);
     assert_eq!(record.status.code(), Some(0));
@@ -7761,8 +7769,8 @@ fn the_receipt_statement_is_in_toto_shaped_and_never_printed() {
         .next()
         .expect("one receipt")
         .expect("readable entry");
-    let value: serde_json::Value =
-        serde_json::from_slice(&fs::read(entry.path()).expect("read receipt"))
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&fs::read(entry.path()).expect("read receipt"))
             .expect("receipt is JSON");
     assert_eq!(value["_type"], "https://in-toto.io/Statement/v1");
     assert_eq!(value["subject"][0]["digest"]["gitCommit"], head.as_str());
@@ -8179,7 +8187,7 @@ fn the_committed_portability_rules_fire_on_every_banned_shape() {
     // wider blast radius than the one path this needs to change.
     git_in(&dirty, &["add", "mise-tasks/seed.sh", "tests/seed.bats"]);
     git_in(&dirty, &["commit", "-q", "-m", "seed"]);
-    git_in(&dirty, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dirty, "refs/remotes/origin/main", "HEAD");
 
     // `enforce`, not `check`: the committed ruleset carries `source carry broken`,
     // a kind that runs a configured command, and the read-effect verb refuses the
@@ -8244,7 +8252,7 @@ fn the_committed_portability_rules_fire_on_every_banned_shape() {
     // nothing to do with portability.
     git_in(&clean, &["add", "mise-tasks/seed.sh", "tests/seed.bats"]);
     git_in(&clean, &["commit", "-q", "-m", "seed"]);
-    git_in(&clean, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&clean, "refs/remotes/origin/main", "HEAD");
 
     let output = batten()
         .arg("enforce")
@@ -8281,7 +8289,8 @@ fn the_committed_example_config_loads_over_the_binary() {
         .streamed_output()
         .expect("run batten config show");
     assert_eq!(output.status.code(), Some(0), "the example must load");
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("JSON on stdout");
     assert_eq!(value["version"]["value"], 1);
 
     // A copied example must be able to produce a finding — a template whose
@@ -8324,7 +8333,8 @@ fn the_shipped_starter_config_loads_over_the_binary() {
         .streamed_output()
         .expect("run batten config show");
     assert_eq!(output.status.code(), Some(0), "the starter must load");
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("JSON on stdout");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("JSON on stdout");
     assert_eq!(value["version"]["value"], 1);
 
     // A scaffolded config must be able to produce a finding — a template whose
@@ -8495,8 +8505,8 @@ fn severity_and_scope_serialize_byte_stably_over_the_binary() {
     };
     let first = run();
     assert_eq!(first.status.code(), Some(0));
-    let value: serde_json::Value =
-        serde_json::from_slice(&first.stdout).expect("config show stdout is JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&first.stdout).expect("config show stdout is JSON");
     assert_eq!(value["rule"]["value"][0]["severity"], "advise");
     assert_eq!(value["rule"]["value"][0]["scope"], "tree");
     assert_eq!(
@@ -8552,8 +8562,8 @@ fn committed_rules_pin_severity_and_scope_explicitly() {
             .streamed_output()
             .expect("run batten config show");
         assert_eq!(output.status.code(), Some(0), "{label} must load");
-        let value: serde_json::Value =
-            serde_json::from_slice(&output.stdout).expect("config show stdout is JSON");
+        let value: batten_facts::json::Value =
+            batten_facts::json::from_slice(&output.stdout).expect("config show stdout is JSON");
         for rule in value["rule"]["value"].as_array().expect("rules in output") {
             let severity = rule["severity"].as_str().expect("severity token");
             assert!(
@@ -8650,8 +8660,8 @@ fn an_over_budget_set_denies_through_check_not_only_policy_budget() {
     // And it is an ordinary finding, so it appears in the machine channel with
     // the same shape every other finding has.
     let json = common::run(&dir, &["check", "-J"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&json)).expect("check -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&json)).expect("check -J is JSON");
     let findings = parsed["findings"].as_array().expect("findings array");
     assert!(
         findings
@@ -8705,8 +8715,8 @@ fn several_named_sets_are_each_measured_and_each_named() {
     // `policy budget` reports every declared set as an array, so the shape does
     // not change as a consumer adds a second budget.
     let json = common::run(&dir, &["policy", "budget", "-J"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&json)).expect("policy budget -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&json)).expect("policy budget -J is JSON");
     let sets = parsed.as_array().expect("an array of reports");
     assert_eq!(sets.len(), 2);
     assert_eq!(sets[0]["name"], "instructions", "reported in name order");
@@ -8833,8 +8843,8 @@ fn a_non_empty_embedded_value_is_counted_and_names_itself_in_the_report() {
 
     let output = common::run(&dir, &["policy", "budget", "-J"]);
     assert_eq!(output.status.code(), Some(0), "35 of 100 is within budget");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
     assert_eq!(
         parsed[0]["tokens"], 35,
         "the embedded value's tokens join the total: {parsed}"
@@ -8892,8 +8902,9 @@ fn an_empty_absent_or_null_embedded_value_contributes_nothing_and_adds_no_row() 
 
         let output = common::run(&dir, &["policy", "budget", "-J"]);
         assert_eq!(output.status.code(), Some(0), "{case} contributes nothing");
-        let parsed: serde_json::Value =
-            serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&common::stdout(&output))
+                .expect("policy budget -J is JSON");
         assert_eq!(parsed[0]["tokens"], 10, "{case} adds no tokens: {parsed}");
         let rows = parsed[0]["files"].as_array().expect("per-file rows");
         assert!(
@@ -8962,8 +8973,9 @@ fn an_embedded_key_is_read_from_toml_and_json_by_the_same_rule() {
 
         let output = common::run(&dir, &["policy", "budget", "-J"]);
         assert_eq!(output.status.code(), Some(0));
-        let parsed: serde_json::Value =
-            serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&common::stdout(&output))
+                .expect("policy budget -J is JSON");
         assert_eq!(parsed[0]["tokens"], 12, "{file}: 10 + 2 = 12: {parsed}");
     }
 }
@@ -8981,8 +8993,8 @@ fn a_dotted_embedded_key_walks_maps_and_a_non_string_leaf_is_a_miss() {
     common::write(&dir, "host.yml", "a:\n  b: 'xxxxxxxx'\n");
     let output = common::run(&dir, &["policy", "budget", "-J"]);
     assert_eq!(output.status.code(), Some(0));
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
     assert_eq!(parsed[0]["tokens"], 12, "the nested key is read: {parsed}");
 
     let dir = repo_with_config(
@@ -8993,8 +9005,8 @@ fn a_dotted_embedded_key_walks_maps_and_a_non_string_leaf_is_a_miss() {
     common::write(&dir, "host.yml", "a:\n  b: 42\n");
     let output = common::run(&dir, &["policy", "budget", "-J"]);
     assert_eq!(output.status.code(), Some(0));
-    let parsed: serde_json::Value =
-        serde_json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&common::stdout(&output)).expect("policy budget -J is JSON");
     assert_eq!(parsed[0]["tokens"], 10, "a non-string leaf is a miss");
 }
 
@@ -9056,7 +9068,7 @@ fn worktree_repo(name: &str, target: &str) -> PathBuf {
         .git()
         .build();
     crate::common::commit_all(&dir, "base");
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
@@ -9064,7 +9076,7 @@ fn worktree_repo(name: &str, target: &str) -> PathBuf {
 fn commit_file(dir: &std::path::Path, path: &str, body: &str, message: &str) -> String {
     common::write(dir, path, body);
     crate::common::commit_all(dir, message);
-    git_in(dir, &["rev-parse", "HEAD"])
+    crate::common::head(dir)
 }
 
 /// Point `branch` at the pinned `origin/main` as its upstream, without a real
@@ -9130,7 +9142,7 @@ fn shallow_clone(name: &str, target: &str, branch: &str) -> PathBuf {
 #[test]
 fn a_shallow_clone_reports_could_not_look_and_names_the_unshallow() {
     let clone = shallow_clone("worktree-shallow", "origin/main", "main");
-    git_in(&clone, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&clone, "work");
     commit_file(&clone, "local.txt", "local\n", "local");
     let output = worktree_status(&clone);
     let text = common::stdout(&output);
@@ -9168,7 +9180,7 @@ fn a_shallow_upstream_is_not_computable_never_pushed() {
 #[test]
 fn a_shallow_clone_with_an_unresolvable_target_is_still_a_usage_error() {
     let clone = shallow_clone("worktree-shallow-nope", "origin/nope", "main");
-    git_in(&clone, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&clone, "work");
     commit_file(&clone, "local.txt", "local\n", "local");
     let output = worktree_status(&clone);
     assert_eq!(
@@ -9222,7 +9234,7 @@ fn a_rebased_and_landed_branch_reads_landed_though_ancestry_says_otherwise() {
     // target under a new SHA, so `main` is not an ancestor of the branch and no
     // reachability test can see the landing. Content can.
     let dir = worktree_repo("worktree-rebased", "main");
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     let original = commit_file(&dir, "work.txt", "the work\n", "feat: the work");
 
     // The target moves first. That is why a rebase happens at all, and it is
@@ -9237,7 +9249,7 @@ fn a_rebased_and_landed_branch_reads_landed_though_ancestry_says_otherwise() {
         "feat: someone else",
     );
     git_in(&dir, &["cherry-pick", &original]);
-    let landed_as = git_in(&dir, &["rev-parse", "HEAD"]);
+    let landed_as = crate::common::head(&dir);
     assert_ne!(original, landed_as, "the replay must mint a new SHA");
     git_in(&dir, &["checkout", "-q", "feature"]);
 
@@ -9256,7 +9268,7 @@ fn a_squash_merged_multi_commit_branch_reads_landed() {
     // The case per-commit patch identity alone under-detects: no individual
     // commit survived the merge, so only the branch's cumulative content matches.
     let dir = worktree_repo("worktree-squashed", "main");
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     commit_file(&dir, "one.txt", "first\n", "feat: one");
     commit_file(&dir, "two.txt", "second\n", "feat: two");
 
@@ -9308,7 +9320,7 @@ fn a_local_only_branch_raises_no_upstream_as_its_own_fact() {
     // `no-upstream` says set a tracking branch first, and a reader told only
     // "unpushed" runs `git push` and gets an error rather than a fix.
     let dir = worktree_repo("worktree-local-only", "main");
-    git_in(&dir, &["checkout", "-q", "-b", "orphan"]);
+    crate::common::branch_here(&dir, "orphan");
     commit_file(&dir, "orphan.txt", "never pushed\n", "feat: orphan work");
 
     let output = worktree_status(&dir);
@@ -9338,9 +9350,8 @@ fn an_absent_target_key_falls_back_to_the_remotes_default_branch() {
         .file("README.md", "base\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "base");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     git_in(&dir, &["config", "remote.origin.url", "."]);
     git_in(
         &dir,
@@ -9362,7 +9373,7 @@ fn an_absent_target_key_falls_back_to_the_remotes_default_branch() {
     assert!(clean.stdout.is_empty());
 
     // Work the default does not carry is unlanded against it, named as such.
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     commit_file(&dir, "work.txt", "the work\n", "feat: the work");
     let output = worktree_status(&dir);
     assert_eq!(output.status.code(), Some(2));
@@ -9388,8 +9399,7 @@ fn no_resolvable_target_reports_not_computable_and_never_suppresses_the_rest() {
         .file("README.md", "base\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::write(&dir, "scratch.txt", "dirty\n");
 
     let output = worktree_status(&dir);
@@ -9431,7 +9441,7 @@ fn a_target_the_author_named_and_got_wrong_is_still_a_usage_error() {
 #[test]
 fn the_at_risk_report_is_byte_stable_across_runs() {
     let dir = worktree_repo("worktree-stable", "main");
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     commit_file(&dir, "work.txt", "the work\n", "feat: the work");
     common::write(&dir, "scratch.txt", "dirty\n");
 
@@ -9711,7 +9721,8 @@ fn stored_findings(dir: &std::path::Path, home: &std::path::Path) -> Vec<StoredF
     let output = store_cmd(dir, home, &["state", "list", "-J"]);
     assert_eq!(output.status.code(), Some(0), "state list always succeeds");
     let text = String::from_utf8(output.stdout).expect("stdout is UTF-8");
-    let parsed: serde_json::Value = serde_json::from_str(&text).expect("state list -J is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&text).expect("state list -J is JSON");
     parsed
         .as_array()
         .expect("a JSON array")
@@ -9778,8 +9789,8 @@ fn check_and_state_list_name_the_same_finding_by_the_same_key() {
         Some(2),
         "a deny-severity match is a policy verdict"
     );
-    let report: serde_json::Value =
-        serde_json::from_str(&String::from_utf8(checked.stdout).expect("stdout is UTF-8"))
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_str(&String::from_utf8(checked.stdout).expect("stdout is UTF-8"))
             .expect("check -J is JSON");
 
     let stored = stored_findings(&repo, &home);
@@ -9795,7 +9806,7 @@ fn check_and_state_list_name_the_same_finding_by_the_same_key() {
 
     // Pointer, never payload (rule 4): the identity is a digest, so the matched
     // line must not appear anywhere in the document that now carries it.
-    let text = serde_json::to_string(&report).expect("re-serialize");
+    let text = batten_facts::json::to_string(&report).expect("re-serialize");
     assert!(!text.contains("TODO fix me"), "pointer-only: {text}");
 }
 
@@ -9962,7 +9973,7 @@ fn recording_on_a_detached_head_is_refused_rather_than_keyed_to_nothing() {
     // synthetic key would mint an instance ref-death GC could never collect,
     // because the ref it names never existed to die.
     let (repo, home) = ledger_fixture("ledger-detached");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     git_in(&repo, &["checkout", "--detach", head.trim()]);
 
     let output = store_cmd(&repo, &home, &["state", "record"]);
@@ -10048,9 +10059,10 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
 
     // Pin it back to the oldest version, as an older binary would have left it.
     let format = fs::read_to_string(&format_path).expect("a format record");
-    let mut parsed: serde_json::Value = serde_json::from_str(&format).expect("format is JSON");
+    let mut parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&format).expect("format is JSON");
     let current = parsed["findingsSchema"].as_u64().expect("a version");
-    parsed["findingsSchema"] = serde_json::json!(1);
+    parsed["findingsSchema"] = batten_facts::json::json!(1);
     fs::write(&format_path, parsed.to_string()).expect("pin the format");
 
     // An ordinary read verb must NOT upgrade it.
@@ -10058,8 +10070,8 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
         store_cmd(&repo, &home, &["state", "list"]).status.code(),
         Some(0)
     );
-    let after_read: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+    let after_read: batten_facts::json::Value =
+        batten_facts::json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
     assert_eq!(
         after_read["findingsSchema"].as_u64(),
         Some(1),
@@ -10073,8 +10085,8 @@ fn migrate_upgrades_an_older_store_and_nothing_else_does() {
         String::from_utf8_lossy(&migrated.stderr).contains("state migrate"),
         "the migration reports what it did"
     );
-    let after_migrate: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+    let after_migrate: batten_facts::json::Value =
+        batten_facts::json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
     assert_eq!(after_migrate["findingsSchema"].as_u64(), Some(current));
 
     // Idempotent: running it again is a no-op that still exits 0.
@@ -10096,10 +10108,10 @@ fn a_store_newer_than_the_binary_is_read_only_and_still_allows() {
     );
     let store_dir = bound_store_dir(&repo, &home);
     let format_path = store_dir.join("journal").join("format.json");
-    let mut parsed: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
+    let mut parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&fs::read_to_string(&format_path).unwrap()).unwrap();
     let current = parsed["findingsSchema"].as_u64().expect("a version");
-    parsed["findingsSchema"] = serde_json::json!(current + 1);
+    parsed["findingsSchema"] = batten_facts::json::json!(current + 1);
     fs::write(&format_path, parsed.to_string()).expect("advance the format");
 
     let output = store_cmd(&repo, &home, &["state", "record"]);
@@ -10177,7 +10189,7 @@ fn session_cmd(
 /// Read off disk rather than through a verb: no verb reports them, deliberately —
 /// CLOUD-83 adds no command — so the store is the only place to assert the
 /// durable half.
-fn session_records(store_dir: &std::path::Path) -> Vec<serde_json::Value> {
+fn session_records(store_dir: &std::path::Path) -> Vec<batten_facts::json::Value> {
     let dir = store_dir.join("sessions");
     let Ok(entries) = fs::read_dir(&dir) else {
         return Vec::new();
@@ -10187,14 +10199,14 @@ fn session_records(store_dir: &std::path::Path) -> Vec<serde_json::Value> {
     paths
         .iter()
         .map(|path| {
-            serde_json::from_str(&fs::read_to_string(path).expect("read a session record"))
+            batten_facts::json::from_str(&fs::read_to_string(path).expect("read a session record"))
                 .expect("a session record is JSON")
         })
         .collect()
 }
 
 /// The one record whose `session` is `key`.
-fn session_record(store_dir: &std::path::Path, key: &str) -> serde_json::Value {
+fn session_record(store_dir: &std::path::Path, key: &str) -> batten_facts::json::Value {
     session_records(store_dir)
         .into_iter()
         .find(|record| record["session"] == key)
@@ -10453,8 +10465,8 @@ fn a_configured_transcript_parses_to_pointer_only_counts() {
         .streamed_output()
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(0));
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one pure JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one pure JSON document");
     let transcript = &document["transcript"];
     assert_eq!(transcript["capability"], "present");
     // Two user turns and two assistant turns; the `attachment` and
@@ -10523,8 +10535,8 @@ fn the_absent_report_survives_silent_because_it_rides_the_data_channel() {
         String::from_utf8_lossy(&output.stderr).is_empty(),
         "--silent empties the human channel"
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one pure JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one pure JSON document");
     assert_eq!(document["transcript"]["capability"], "absent");
 }
 
@@ -10541,8 +10553,8 @@ fn an_unconfigured_transcript_reports_nothing_at_all() {
         .expect("run batten check");
     assert_eq!(output.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&output.stderr).is_empty());
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one pure JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one pure JSON document");
     assert!(
         document
             .get("transcript")
@@ -10609,8 +10621,8 @@ fn an_undecodable_transcript_is_named_unreadable_rather_than_absent() {
         .current_dir(&dir)
         .streamed_output()
         .expect("run batten check -J");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one pure JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one pure JSON document");
     assert_eq!(
         document["transcript"]["capability"], "unreadable",
         "damaged is its own state, never folded into absent"
@@ -10713,14 +10725,14 @@ fn unprompted_pack() -> String {
 }
 
 /// The `-J` view of the scan, or `None` when the run reported no writes.
-fn self_write_view(dir: &std::path::Path) -> Option<serde_json::Value> {
+fn self_write_view(dir: &std::path::Path) -> Option<batten_facts::json::Value> {
     let output = batten()
         .args(["check", "-J"])
         .current_dir(dir)
         .streamed_output()
         .expect("run batten check");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("-J is a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("-J is a JSON document");
     document
         .get("transcript")?
         .get("unprompted_memory_writes")
@@ -10987,13 +10999,15 @@ fn the_json_channel_answers_even_on_a_clean_brief() {
     // `config lint -J` records. The human channel stays silent; this one does not.
     let output = run_lint_brief("json-complete", "complete.md", &["-J"]);
     assert_eq!(output.status.code(), Some(0));
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("report is JSON");
     assert_eq!(report["missing"].as_array().map(Vec::len), Some(0));
     assert_eq!(report["unrunnable"].as_array().map(Vec::len), Some(0));
 
     let dirty = run_lint_brief("json-missing-check", "missing-check.md", &["-J"]);
     assert_eq!(dirty.status.code(), Some(2));
-    let report: serde_json::Value = serde_json::from_slice(&dirty.stdout).expect("report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&dirty.stdout).expect("report is JSON");
     assert_eq!(report["missing"][0], "check");
 }
 
@@ -11038,7 +11052,8 @@ fn lint_brief_declares_itself_read_in_the_spec() {
         .streamed_output()
         .expect("run batten spec");
     assert_eq!(output.status.code(), Some(0));
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
     let lint = spec["subcommands"]
         .as_array()
         .expect("subcommands is an array")
@@ -11072,7 +11087,7 @@ fn action_repo(name: &str, on: &str, run: &str) -> PathBuf {
 
 /// A Claude Code payload for an arbitrary event, carrying no tool input.
 fn claude_event_payload(event: &str) -> String {
-    serde_json::json!({ "hook_event_name": event, "session_id": common::session_id("s-1") })
+    batten_facts::json::json!({ "hook_event_name": event, "session_id": common::session_id("s-1") })
         .to_string()
 }
 
@@ -11096,7 +11111,7 @@ fn a_declared_action_fires_on_its_event_with_the_substituted_argv() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted", "session_id": common::session_id("s-1") }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted", "session_id": common::session_id("s-1") }).to_string(),
     );
     assert_eq!(output.status.code(), Some(0), "the answer is unchanged");
     assert_eq!(
@@ -11121,7 +11136,7 @@ fn a_host_without_the_capability_fires_nothing_and_still_answers() {
     let output = run_hook_in(
         &dir,
         "codex-cli",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(output.status.code(), Some(0), "allow, never an error");
     assert!(
@@ -11138,7 +11153,7 @@ fn a_failing_action_leaves_the_hooks_answer_alone_and_reports_a_pointer() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(
         output.status.code(),
@@ -11166,7 +11181,7 @@ fn an_actions_output_never_reaches_either_channel() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(output.status.code(), Some(0));
     let both = format!("{}{}", common::stdout(&output), common::stderr(&output));
@@ -11227,7 +11242,7 @@ fn an_unknown_key_in_an_action_row_costs_the_row_and_is_reported() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "Stop" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "Stop" }).to_string(),
     );
     assert_eq!(
         output.status.code(),
@@ -11256,7 +11271,7 @@ fn a_repository_declaring_no_actions_spawns_nothing_and_is_unaffected() {
     let output = run_hook_in(
         &dir,
         "claude-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(common::stderr(&output), "");
@@ -11276,13 +11291,13 @@ fn stop_repo(name: &str) -> PathBuf {
         .git()
         .build();
     crate::common::commit_all(&dir, "base");
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
 /// A Claude Code `Stop` payload — the end-of-turn event.
 fn stop_payload() -> String {
-    serde_json::json!({ "hook_event_name": "Stop", "session_id": common::session_id("s-1") })
+    batten_facts::json::json!({ "hook_event_name": "Stop", "session_id": common::session_id("s-1") })
         .to_string()
 }
 
@@ -11379,7 +11394,7 @@ fn a_host_that_does_not_emit_stop_ends_its_turn_unmediated() {
     let output = run_hook_in(
         &dir,
         "exit-code",
-        &serde_json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
+        &batten_facts::json::json!({ "hook_event_name": "TaskCompleted" }).to_string(),
     );
     assert_eq!(
         output.status.code(),
@@ -11445,13 +11460,13 @@ fn handler_repo(name: &str, event: &str, run: &str) -> PathBuf {
 
 /// A Claude Code `UserPromptSubmit` payload.
 fn prompt_payload() -> String {
-    serde_json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": common::session_id("h-1") }).to_string()
+    batten_facts::json::json!({ "hook_event_name": "UserPromptSubmit", "session_id": common::session_id("h-1") }).to_string()
 }
 
 /// A Claude Code `PostToolBatch` payload — the batch boundary, and the one event
 /// where this host delivers an advisory to the MODEL.
 fn batch_payload() -> String {
-    serde_json::json!({ "hook_event_name": "PostToolBatch", "session_id": common::session_id("h-1") }).to_string()
+    batten_facts::json::json!({ "hook_event_name": "PostToolBatch", "session_id": common::session_id("h-1") }).to_string()
 }
 
 /// A repository whose one handler is narrowed by `matcher` (CLOUD-312 row 5).
@@ -11465,7 +11480,7 @@ fn narrowed_handler_repo(name: &str, matcher: &str, run: &str) -> PathBuf {
 
 /// A Claude Code `PreToolUse` payload naming `tool`.
 fn pre_tool_payload(tool: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("h-1"),
         "tool_name": tool,
@@ -11801,8 +11816,8 @@ fn every_generated_wiring_is_parseable_json_naming_the_harness_it_is_for() {
     // from the same mistake.
     for harness in INSTALLABLE_HARNESSES {
         let emitted = common::stdout(&generated_wiring(harness));
-        let parsed: serde_json::Value =
-            serde_json::from_str(&emitted).unwrap_or_else(|err| panic!("{harness}: {err}"));
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&emitted).unwrap_or_else(|err| panic!("{harness}: {err}"));
         assert!(parsed.is_object(), "{harness} emitted a non-object");
         assert!(
             emitted.contains(&format!("batten adjudicate --harness {harness}")),
@@ -11943,7 +11958,8 @@ fn enforcement_is_identical_across_every_host() {
         Some(2),
         "the fixture message trips `body_deny`, so this is the policy verdict"
     );
-    let baseline: serde_json::Value = serde_json::from_slice(&unnamed.stdout).expect("-J is JSON");
+    let baseline: batten_facts::json::Value =
+        batten_facts::json::from_slice(&unnamed.stdout).expect("-J is JSON");
     assert_eq!(
         baseline["findings"],
         serde_json::json!([{
@@ -11960,8 +11976,8 @@ fn enforcement_is_identical_across_every_host() {
             Some(2),
             "{harness}: naming a host must not move the verdict"
         );
-        let document: serde_json::Value =
-            serde_json::from_slice(&output.stdout).expect("-J is JSON");
+        let document: batten_facts::json::Value =
+            batten_facts::json::from_slice(&output.stdout).expect("-J is JSON");
         assert_eq!(
             document["findings"], baseline["findings"],
             "{harness}: the findings are the gate's, and the gate is host-blind"
@@ -11977,7 +11993,8 @@ fn the_document_reports_exactly_the_rows_the_named_host_declares() {
     let dir = attribution_fixture("attribution-host-rows");
 
     let claude = attribution_document(&dir, Some("claude-code"));
-    let document: serde_json::Value = serde_json::from_slice(&claude.stdout).expect("-J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&claude.stdout).expect("-J is JSON");
     let rows = document["expects"].as_array().expect("expects is an array");
     assert_eq!(
         rows.len(),
@@ -12004,8 +12021,9 @@ fn the_document_reports_exactly_the_rows_the_named_host_declares() {
     // document a consumer reads and not only in the type: `no` is measured
     // absence, `unknown` is evidence that does not answer.
     let exit_code = attribution_document(&dir, Some("exit-code"));
-    let neutral: serde_json::Value = serde_json::from_slice(&exit_code.stdout).expect("-J is JSON");
-    let row = |document: &serde_json::Value, capability: &str| -> String {
+    let neutral: batten_facts::json::Value =
+        batten_facts::json::from_slice(&exit_code.stdout).expect("-J is JSON");
+    let row = |document: &batten_facts::json::Value, capability: &str| -> String {
         document["expects"]
             .as_array()
             .expect("expects is an array")
@@ -12028,8 +12046,8 @@ fn a_row_the_host_does_not_declare_captures_unknown() {
     let dir = attribution_fixture("attribution-host-capture");
     for harness in ATTRIBUTION_HOSTS {
         let output = attribution_document(&dir, Some(harness));
-        let document: serde_json::Value =
-            serde_json::from_slice(&output.stdout).expect("-J is JSON");
+        let document: batten_facts::json::Value =
+            batten_facts::json::from_slice(&output.stdout).expect("-J is JSON");
         assert_eq!(
             document["caller"]["modelId"], "unknown",
             "{harness}: an undeclared row degrades to the token"
@@ -12054,8 +12072,9 @@ fn naming_no_host_declares_nothing_rather_than_borrowing_a_default() {
     // answer. Three degraded provenance values and no declarations — never some
     // host's rows attributed to a caller who named none.
     let dir = attribution_fixture("attribution-no-host");
-    let document: serde_json::Value =
-        serde_json::from_slice(&attribution_document(&dir, None).stdout).expect("-J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&attribution_document(&dir, None).stdout)
+            .expect("-J is JSON");
     assert_eq!(document["caller"]["harness"], "unknown");
     assert_eq!(document["caller"]["modelId"], "unknown");
     assert_eq!(document["caller"]["session"], "unknown");
@@ -12369,7 +12388,8 @@ fn the_navigation_verbs_declare_themselves_read_in_the_spec() {
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
     let capture = spec["subcommands"]
         .as_array()
         .expect("subcommands is an array")
@@ -12591,8 +12611,8 @@ fn a_byte_selection_under_json_is_base64_and_names_its_encoding() {
     let handle = stdout_handle(&repo, &home);
     let read = run_capture(&repo, &home, &["show", &handle, "--bytes", "0:12", "-J"]);
     assert_eq!(read.status.code(), Some(0));
-    let document: serde_json::Value =
-        serde_json::from_slice(&read.stdout).expect("a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&read.stdout).expect("a JSON document");
     assert_eq!(document["encoding"], "base64");
     assert_eq!(document["from"], 0);
     assert_eq!(document["to"], 12);
@@ -12620,16 +12640,18 @@ fn the_base64_payload_is_the_standard_encoding_of_the_selected_bytes() {
     assert_eq!(run_raw_bytes(&repo, &home, "abcdef").status.code(), Some(0));
     let handle = stdout_handle(&repo, &home);
     let read = run_capture(&repo, &home, &["show", &handle, "--bytes", "0:6", "-J"]);
-    let document: serde_json::Value =
-        serde_json::from_slice(&read.stdout).expect("a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&read.stdout).expect("a JSON document");
     assert_eq!(document["data"], "YWJjZGVm");
     // And a length that is not a multiple of three pads, which is where a
     // hand-rolled encoder usually goes wrong.
     let one = run_capture(&repo, &home, &["show", &handle, "--bytes", "0:1", "-J"]);
-    let document: serde_json::Value = serde_json::from_slice(&one.stdout).expect("a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&one.stdout).expect("a JSON document");
     assert_eq!(document["data"], "YQ==");
     let two = run_capture(&repo, &home, &["show", &handle, "--bytes", "0:2", "-J"]);
-    let document: serde_json::Value = serde_json::from_slice(&two.stdout).expect("a JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&two.stdout).expect("a JSON document");
     assert_eq!(document["data"], "YWI=");
 }
 
@@ -12686,8 +12708,8 @@ fn run_payload_field(name: &str, payload: &str) -> Output {
 }
 
 /// A `Task` spawn envelope, the shape `fanout-guard` is wired to (CLOUD-287).
-fn spawn_payload(prompt: &serde_json::Value) -> String {
-    serde_json::json!({
+fn spawn_payload(prompt: &batten_facts::json::Value) -> String {
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Task",
         "tool_input": {"description": "d", "prompt": prompt},
@@ -12700,7 +12722,7 @@ fn spawn_payload(prompt: &serde_json::Value) -> String {
 /// is why `Field::Prompt` had to exist at all (CLOUD-287).
 #[test]
 fn a_spawn_prompt_is_readable_and_its_command_is_not() {
-    let payload = spawn_payload(&serde_json::json!("read AGENTS.md then stop"));
+    let payload = spawn_payload(&batten_facts::json::json!("read AGENTS.md then stop"));
 
     let out = run_payload_field("prompt", &payload);
     assert!(out.status.success(), "status: {:?}", out.status);
@@ -12721,7 +12743,10 @@ fn a_spawn_prompt_is_readable_and_its_command_is_not() {
 /// counting characters must never be handed `{"a":1}` and told it is a prompt.
 #[test]
 fn a_non_string_prompt_reads_as_absent() {
-    let out = run_payload_field("prompt", &spawn_payload(&serde_json::json!({"a": 1})));
+    let out = run_payload_field(
+        "prompt",
+        &spawn_payload(&batten_facts::json::json!({"a": 1})),
+    );
     assert!(out.status.success(), "absent is not an error");
     assert!(String::from_utf8_lossy(&out.stdout).trim().is_empty());
 }
@@ -12765,7 +12790,7 @@ reason = "unused: an agent-sourced check builds its fix from the declared comman
 
 /// The post-tool payload a harness sends after the agent ran `command`.
 fn post_tool(command: &str, rows: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("sess-agent-fact"),
         "cwd": "/repo",
@@ -12905,7 +12930,7 @@ fn a_buffer_that_breaks_the_declared_shape_records_nothing() {
 /// had to stop conflating.
 #[cfg(unix)]
 fn post_tool_commandless(response: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("sess-commandless"),
         "cwd": "/repo",
@@ -13157,7 +13182,7 @@ fn a_response_from_a_tool_that_carries_no_command_is_still_captured() {
 /// one of them is a capture that works on one host.
 #[cfg(unix)]
 fn post_tool_aliased(alias: &str, response: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("sess-aliased"),
         "cwd": "/repo",
@@ -13203,8 +13228,8 @@ fn all_three_response_aliases_reach_the_capture() {
         stdout(&listed)
     );
     let calls = run_capture(&dir, &home, &["list", "--calls", "-J"]);
-    let rows: serde_json::Value =
-        serde_json::from_slice(&calls.stdout).expect("the call view is JSON");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("the call view is JSON");
     let rows = rows.as_array().expect("a calls array");
     assert_eq!(
         rows.len(),
@@ -13237,7 +13262,7 @@ fn an_mcp_content_block_response_is_captured_at_the_fidelity_it_declares() {
         .build();
     let home = common::Fixture::at(root.join("home")).build();
 
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": "sess-mcp",
         "cwd": "/repo",
@@ -13259,8 +13284,8 @@ fn an_mcp_content_block_response_is_captured_at_the_fidelity_it_declares() {
     );
 
     let calls = run_capture(&dir, &home, &["list", "--calls", "-J"]);
-    let rows: serde_json::Value =
-        serde_json::from_slice(&calls.stdout).expect("the call view is JSON");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("the call view is JSON");
     // SELECTED BY TOOL, NEVER BY INDEX (CLOUD-1260). The `--raw` replay above is
     // itself a recorded escape now, so the log holds two rows — and the listing
     // sorts by `(session, order)`, which `capture::find_in`'s own doc says is not
@@ -13313,7 +13338,7 @@ fn a_response_shape_in_no_text_form_is_stored_as_json() {
     let home = common::Fixture::at(root.join("home")).build();
 
     // A number: none of the three shapes the decoder declares.
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": "sess-shape",
         "cwd": "/repo",
@@ -13330,8 +13355,8 @@ fn a_response_shape_in_no_text_form_is_stored_as_json() {
     );
 
     let calls = run_capture(&dir, &home, &["list", "--calls", "-J"]);
-    let rows: serde_json::Value =
-        serde_json::from_slice(&calls.stdout).expect("the call view is JSON");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_slice(&calls.stdout).expect("the call view is JSON");
     let row = &rows.as_array().expect("a calls array")[0];
     // STORED, NOT DROPPED (CLOUD-2223): a shape in none of the text forms is
     // its canonical JSON, at the fidelity that says it is decoded content.
@@ -13406,7 +13431,7 @@ fn an_empty_response_and_an_absent_one_never_produce_the_same_record() {
     // Present and empty: a real capture of zero bytes.
     run_hook_state(&dir, &home, "exit-code", &post_tool_commandless(""));
     // Absent: the member is not there at all.
-    let absent = serde_json::json!({
+    let absent = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": "sess-commandless",
         "cwd": "/repo",
@@ -13418,8 +13443,8 @@ fn an_empty_response_and_an_absent_one_never_produce_the_same_record() {
 
     let listed = run_capture(&dir, &home, &["list", "--calls", "-J"]);
     assert_eq!(listed.status.code(), Some(0), "listing the call log");
-    let listing: serde_json::Value =
-        serde_json::from_slice(&listed.stdout).expect("the call view is JSON");
+    let listing: batten_facts::json::Value =
+        batten_facts::json::from_slice(&listed.stdout).expect("the call view is JSON");
     let rows = listing
         .as_array()
         .unwrap_or_else(|| panic!("a calls array; got: {listing}"));
@@ -13738,8 +13763,8 @@ fn a_fact_row_that_states_no_returns_is_refused_at_load_over_the_binary() {
 /// satisfies every assertion about what it must not resolve. That is the false
 /// green this suite exists to refuse, so the positive cases are what hold it.
 #[cfg(unix)]
-fn post_tool_result(tool: &str, document: &serde_json::Value) -> String {
-    serde_json::json!({
+fn post_tool_result(tool: &str, document: &batten_facts::json::Value) -> String {
+    batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("find-session"),
         "tool_name": tool,
@@ -13752,7 +13777,7 @@ fn post_tool_result(tool: &str, document: &serde_json::Value) -> String {
 /// Drive one post-tool event against an isolated state home, so the capture the
 /// engine writes lands in this test's store and nowhere else.
 #[cfg(unix)]
-fn record_response(dir: &Path, home: &Path, tool: &str, document: &serde_json::Value) {
+fn record_response(dir: &Path, home: &Path, tool: &str, document: &batten_facts::json::Value) {
     let mut command = batten();
     let output = command
         .current_dir(dir)
@@ -13801,7 +13826,7 @@ fn a_stored_response_is_resolved_by_the_key_it_carries() {
         &dir,
         &home,
         "mcp__tracker__get_issue",
-        &serde_json::json!({ "id": "KEY-1", "description": "a body" }),
+        &batten_facts::json::json!({ "id": "KEY-1", "description": "a body" }),
     );
 
     let output = find_in_repo(&dir, &home, &["KEY-1", "--tool", "get_issue"]);
@@ -13823,8 +13848,8 @@ fn a_stored_response_is_resolved_by_the_key_it_carries() {
     // stdin — which is what a board gate consumes.
     let raw = find_in_repo(&dir, &home, &["KEY-1", "--tool", "get_issue", "--raw"]);
     assert!(raw.status.success());
-    let body: serde_json::Value =
-        serde_json::from_slice(&raw.stdout).expect("--raw writes the stored document");
+    let body: batten_facts::json::Value =
+        batten_facts::json::from_slice(&raw.stdout).expect("--raw writes the stored document");
     assert_eq!(body["id"], "KEY-1");
 }
 
@@ -13860,7 +13885,7 @@ fn a_response_from_a_tool_nobody_named_is_not_resolved() {
         &dir,
         &home,
         "mcp__tracker__list_issues",
-        &serde_json::json!({ "id": "KEY-1" }),
+        &batten_facts::json::json!({ "id": "KEY-1" }),
     );
 
     let output = find_in_repo(&dir, &home, &["KEY-1", "--tool", "get_issue"]);
@@ -13886,13 +13911,13 @@ fn the_newest_matching_response_wins_so_a_lint_after_a_write_sees_the_stored_bod
         &dir,
         &home,
         "mcp__tracker__get_issue",
-        &serde_json::json!({ "id": "KEY-1", "description": "before" }),
+        &batten_facts::json::json!({ "id": "KEY-1", "description": "before" }),
     );
     record_response(
         &dir,
         &home,
         "mcp__tracker__save_issue",
-        &serde_json::json!({ "id": "KEY-1", "description": "after" }),
+        &batten_facts::json::json!({ "id": "KEY-1", "description": "after" }),
     );
 
     let raw = find_in_repo(
@@ -13908,7 +13933,8 @@ fn the_newest_matching_response_wins_so_a_lint_after_a_write_sees_the_stored_bod
         ],
     );
     assert!(raw.status.success());
-    let body: serde_json::Value = serde_json::from_slice(&raw.stdout).expect("a stored document");
+    let body: batten_facts::json::Value =
+        batten_facts::json::from_slice(&raw.stdout).expect("a stored document");
     assert_eq!(
         body["description"], "after",
         "the newest matching response must win"
@@ -13918,8 +13944,8 @@ fn the_newest_matching_response_wins_so_a_lint_after_a_write_sees_the_stored_bod
     // discriminates rather than every row collapsing to the last one recorded.
     let narrowed = find_in_repo(&dir, &home, &["KEY-1", "--tool", "get_issue", "--raw"]);
     assert!(narrowed.status.success());
-    let body: serde_json::Value =
-        serde_json::from_slice(&narrowed.stdout).expect("a stored document");
+    let body: batten_facts::json::Value =
+        batten_facts::json::from_slice(&narrowed.stdout).expect("a stored document");
     assert_eq!(body["description"], "before");
 }
 
@@ -14084,8 +14110,8 @@ fn a_skip_only_run_is_byte_distinguishable_from_a_pass_only_run() {
         skip_json.stdout, pass_json.stdout,
         "the -J document must distinguish them too"
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&skip_json.stdout).expect("-J stdout is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&skip_json.stdout).expect("-J stdout is JSON");
     assert_eq!(document["skipped"][0]["rule"], "the-same-rule");
     assert_eq!(document["skipped"][0]["requires"], "absent/input.json");
     assert!(
@@ -14170,8 +14196,7 @@ fn a_ratchet_declaring_no_precondition_is_untouched_by_the_new_gate() {
         .files(&[("lib.rs", "#[test]\nfn a() {}\n")])
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "base"]);
+    crate::common::commit_all(&dir, "base");
     // Delete every file the glob named: the ratchet's worst case, and the one it
     // must not read as "nothing to inspect".
     fs::remove_file(dir.join("lib.rs")).expect("delete the counted file");
@@ -14455,8 +14480,8 @@ fn a_main_that_moved_under_the_branch_voids_the_receipts() {
     let (repo, home) = ready_fixture("ready-guard-moved-main");
     ready_record(&repo, &home, "verify");
     ready_record(&repo, &home, "linear-check");
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
+    let head = crate::common::head(&repo);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", &head);
     let output = ready_hook(&repo, &home, "gh pr ready 42");
     assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
 }
@@ -14732,7 +14757,7 @@ fn a_brief_whose_check_omits_the_declared_gate_is_refused() {
         batten::hook::Policy::declaring_nothing(batten::config_model::Harness::ClaudeCode);
     policy.dispatch_check = Some(String::from("tree-gate --all"));
     let report = |check: &str| {
-        let input = serde_json::json!({
+        let input = batten_facts::json::json!({
             "session_id": "session_x",
             "message": format!(
                 "## identifiers\nx\n\n## period\nnow\n\n## instructions\ndo it\n\n\

@@ -397,7 +397,7 @@ fn parse_lines(text: &str) -> Result<Vec<Claim>, usize> {
         if line.trim().is_empty() {
             continue;
         }
-        let claim: Claim = serde_json::from_str(line).map_err(|_| index + 1)?;
+        let claim: Claim = batten_facts::json::from_str(line).map_err(|_| index + 1)?;
         claims.push(claim);
     }
     Ok(claims)

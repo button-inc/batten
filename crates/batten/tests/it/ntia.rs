@@ -162,7 +162,7 @@ fn declare(dir: &Path, standards: &str, checker: &str) {
 
 /// A `PATH` with the fixture's stubs first.
 fn stubbed_path(dir: &Path) -> std::ffi::OsString {
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     std::env::join_paths(std::iter::once(dir.join("bin")).chain(std::env::split_paths(&inherited)))
         .expect("a PATH entry carries no separator")
 }

@@ -86,7 +86,8 @@ fn the_verb_is_declared_and_is_not_on_the_read_only_allowlist() {
     let spec = run(common::case_fixture(), &["spec", "--format", "json"]);
     assert!(spec.status.success(), "the spec renders");
     let rendered = stdout(&spec);
-    let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("the spec is JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&rendered).expect("the spec is JSON");
     let call = find_command(&parsed, "mcp call").expect("`mcp call` is declared");
     assert_ne!(
         call.get("effect").and_then(serde_json::Value::as_str),
@@ -97,15 +98,20 @@ fn the_verb_is_declared_and_is_not_on_the_read_only_allowlist() {
 }
 
 /// The declared command whose path is `path`, wherever the spec nests it.
-fn find_command<'a>(value: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+fn find_command<'a>(
+    value: &'a batten_facts::json::Value,
+    path: &str,
+) -> Option<&'a batten_facts::json::Value> {
     match value {
-        serde_json::Value::Object(map) => {
-            if map.get("path").and_then(serde_json::Value::as_str) == Some(path) {
+        batten_facts::json::Value::Object(map) => {
+            if map.get("path").and_then(batten_facts::json::Value::as_str) == Some(path) {
                 return Some(value);
             }
             map.values().find_map(|inner| find_command(inner, path))
         }
-        serde_json::Value::Array(items) => items.iter().find_map(|item| find_command(item, path)),
+        batten_facts::json::Value::Array(items) => {
+            items.iter().find_map(|item| find_command(item, path))
+        }
         _ => None,
     }
 }
@@ -479,7 +485,7 @@ fn a_write_side_reduction_starves_neither_consumer_that_needs_the_stored_body() 
     std::fs::create_dir_all(&home).expect("a state home");
 
     let body = "a description long enough that no reduction would carry it. ".repeat(40);
-    let stored = serde_json::json!({
+    let stored = batten_facts::json::json!({
         "id": "KEY-1",
         "status": "In Progress",
         "description": body,
@@ -533,11 +539,11 @@ fn a_write_side_reduction_starves_neither_consumer_that_needs_the_stored_body() 
 /// is the whole reason this tier exists: a fixture assembling the store by hand
 /// would prove the reader can read what the test writes and say nothing about
 /// whether the writer produces it.
-fn seed_write_response(dir: &Path, home: &Path, document: &serde_json::Value) {
+fn seed_write_response(dir: &Path, home: &Path, document: &batten_facts::json::Value) {
     use std::io::Write as _;
     use std::process::Stdio;
 
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("mcp-suite"),
         "tool_name": "mcp__tracker__save_issue",
@@ -693,7 +699,7 @@ fn a_successful_envelope_is_still_a_result_and_not_a_refusal() {
 // than convenient: this defect passed a status-only assertion for its whole life.
 
 /// The verdict for a result, as the verb decides it.
-fn outcome_for(result: &serde_json::Value) -> batten::mcp::Outcome {
+fn outcome_for(result: &batten_facts::json::Value) -> batten::mcp::Outcome {
     batten::mcp::outcome(
         result,
         "save_issue",
@@ -707,7 +713,7 @@ fn a_tool_level_error_result_exits_non_zero_and_names_the_method() {
     // SHAPE 1 AND 2, the measured ones: a rejected write and a refused read both
     // arrive as a SUCCESSFUL JSON-RPC response whose result carries `isError`.
     // Both channels asserted, because the defect satisfied one of them.
-    let result = serde_json::json!({
+    let result = batten_facts::json::json!({
         "content": [{"type": "text", "text": "Input validation error: Invalid arguments for tool save_issue"}],
         "isError": true,
     });
@@ -734,7 +740,7 @@ fn a_failed_result_is_never_projected() {
     // produced `{}` — an empty success indistinguishable from a write that
     // changed nothing — so the error document reaching stdout whole is its own
     // assertion.
-    let result = serde_json::json!({
+    let result = batten_facts::json::json!({
         "content": [{"type": "text", "text": "Invalid input"}],
         "isError": true,
     });
@@ -756,7 +762,7 @@ fn an_error_document_in_an_unrecognised_frame_is_not_projected_either() {
     // It is caught by the FRAMING rather than by a schema guess: `tools/call`
     // answers with `content` blocks, and a document carrying neither those nor
     // `structuredContent` is not the shape any row was written against.
-    let result = serde_json::json!({
+    let result = batten_facts::json::json!({
         "error": "invalid_request",
         "message": "Could not find referenced Issue.",
         "requestId": "a37a676ee9f88c97",
@@ -786,7 +792,7 @@ fn a_successful_call_is_byte_identical() {
     // THE PREMISE CASE, and the acceptance bullet that bounds the whole change.
     // Without it, an `outcome` that failed everything would satisfy all three
     // assertions above.
-    let result = serde_json::json!({
+    let result = batten_facts::json::json!({
         "content": [{"type": "text", "text": "{\"id\":\"KEY-1\",\"status\":\"Todo\"}"}],
     });
     let outcome = outcome_for(&result);
@@ -812,11 +818,11 @@ fn is_error_false_is_success_and_a_non_boolean_is_not_a_failure() {
     // success, and a non-boolean is a server saying something this does not
     // understand — reading either as a failure would refuse calls that worked.
     for flag in [
-        serde_json::json!(false),
-        serde_json::json!("true"),
-        serde_json::json!(0),
+        batten_facts::json::json!(false),
+        batten_facts::json::json!("true"),
+        batten_facts::json::json!(0),
     ] {
-        let result = serde_json::json!({"content": [], "isError": flag});
+        let result = batten_facts::json::json!({"content": [], "isError": flag});
         assert!(
             !batten::mcp::failed(&result),
             "only a literal `true` is a tool-level failure, not {flag}"
@@ -924,7 +930,7 @@ fn a_reduced_read_points_at_a_view_whose_lines_hold_each_field() {
         .git()
         .build();
     let description = "## Context\nfirst\nthe needle\nlast";
-    let document = serde_json::json!({
+    let document = batten_facts::json::json!({
         "id": "KEY-1",
         "description": description,
         "labels": ["a", "b"],
@@ -986,17 +992,19 @@ fn a_reduced_read_points_at_a_view_whose_lines_hold_each_field() {
 // bundle tip, where the verb reduced through this repository's `[mcp]` rows.
 
 /// A `tools/call` result carrying `document` as its one text block.
-fn text_result(document: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({"content": [{"type": "text", "text": document.to_string()}]})
+fn text_result(document: &batten_facts::json::Value) -> batten_facts::json::Value {
+    batten_facts::json::json!({"content": [{"type": "text", "text": document.to_string()}]})
 }
 
 /// The bytes the store holds for `result`: the verb files exactly these.
-fn stored_bytes(result: &serde_json::Value) -> String {
-    String::from_utf8(serde_json::to_vec(&batten::mcp::payload(result).value).expect("serialize"))
-        .expect("utf-8")
+fn stored_bytes(result: &batten_facts::json::Value) -> String {
+    String::from_utf8(
+        batten_facts::json::to_vec(&batten::mcp::payload(result).value).expect("serialize"),
+    )
+    .expect("utf-8")
 }
 
-fn report_for(method: &str, result: &serde_json::Value) -> batten::mcp::Report {
+fn report_for(method: &str, result: &batten_facts::json::Value) -> batten::mcp::Report {
     batten::mcp::report(result, method, "claude-code-remote", "response:abc123").expect("a report")
 }
 
@@ -1004,9 +1012,9 @@ fn report_for(method: &str, result: &serde_json::Value) -> batten::mcp::Report {
 fn a_large_response_is_printed_whole_and_is_the_stored_capture() {
     // Several times the hook's default 2,000-token bound, under the list method
     // a row once narrowed.
-    let issues: Vec<serde_json::Value> = (0..40)
+    let issues: Vec<batten_facts::json::Value> = (0..40)
         .map(|n| {
-            serde_json::json!({
+            batten_facts::json::json!({
                 "id": format!("KEY-{n}"),
                 "title": format!("issue {n}"),
                 "status": "Todo",
@@ -1015,14 +1023,14 @@ fn a_large_response_is_printed_whole_and_is_the_stored_capture() {
             })
         })
         .collect();
-    let result = text_result(&serde_json::json!({"issues": issues, "hasNextPage": false}));
+    let result = text_result(&batten_facts::json::json!({"issues": issues, "hasNextPage": false}));
     let report = report_for("list_issues", &result);
     assert!(
         report.stdout.len() > 8_000 * 3,
         "premise: the response is several times the hook's bound"
     );
-    let parsed: serde_json::Value =
-        serde_json::from_str(&report.stdout).expect("stdout is one JSON document");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&report.stdout).expect("stdout is one JSON document");
     assert_eq!(parsed, batten::mcp::payload(&result).value);
     assert_eq!(
         report.stdout,
@@ -1040,14 +1048,14 @@ fn a_large_response_is_printed_whole_and_is_the_stored_capture() {
 #[test]
 fn a_field_a_reduction_once_dropped_is_on_stdout() {
     let description = "the whole description, which jq must be able to read. ".repeat(100);
-    let issue = text_result(&serde_json::json!({
+    let issue = text_result(&batten_facts::json::json!({
         "id": "KEY-1",
         "status": "Todo",
         "team": "Team",
         "description": description,
     }));
-    let read: serde_json::Value =
-        serde_json::from_str(&report_for("get_issue", &issue).stdout).expect("JSON");
+    let read: batten_facts::json::Value =
+        batten_facts::json::from_str(&report_for("get_issue", &issue).stdout).expect("JSON");
     assert_eq!(
         read.get("description").and_then(serde_json::Value::as_str),
         Some(description.as_str()),
@@ -1059,13 +1067,13 @@ fn a_field_a_reduction_once_dropped_is_on_stdout() {
     );
 
     let content = "a document body. ".repeat(200);
-    let document = text_result(&serde_json::json!({
+    let document = text_result(&batten_facts::json::json!({
         "id": "doc-1",
         "title": "A document",
         "content": content,
     }));
-    let read: serde_json::Value =
-        serde_json::from_str(&report_for("get_document", &document).stdout).expect("JSON");
+    let read: batten_facts::json::Value =
+        batten_facts::json::from_str(&report_for("get_document", &document).stdout).expect("JSON");
     assert_eq!(
         read.get("content").and_then(serde_json::Value::as_str),
         Some(content.as_str()),
@@ -1078,7 +1086,7 @@ fn a_servers_error_is_printed_whole() {
     // A refusal longer than 200 bytes, on two lines: both lines travel, uncut.
     let first = format!("the server refused this call because {}", "x".repeat(250));
     let second = "and here is the second line of its reason";
-    let body = serde_json::json!({
+    let body = batten_facts::json::json!({
         "jsonrpc": "2.0",
         "id": 1,
         "error": {"code": -32000, "message": format!("{first}\n{second}")},
@@ -1094,7 +1102,7 @@ fn a_servers_error_is_printed_whole() {
 
     // An `isError` result: its body on stdout, byte for byte, at today's exit.
     let text = format!("Input validation error: {}", "detail ".repeat(60));
-    let result = serde_json::json!({
+    let result = batten_facts::json::json!({
         "content": [{"type": "text", "text": text}],
         "isError": true,
     });

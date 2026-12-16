@@ -44,7 +44,7 @@ use crate::common;
 
 /// A Claude Code `PreToolUse` envelope carrying a shell command.
 fn bash_payload(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped}}}}}"
@@ -86,7 +86,7 @@ fn allowed(command: &str) {
 /// rather than by another row's silence, so the posture is stated and the
 /// remaining question is whether THIS row fires.
 fn allowed_backgrounded(command: &str) {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     let payload = format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped},\"run_in_background\":true}}}}"

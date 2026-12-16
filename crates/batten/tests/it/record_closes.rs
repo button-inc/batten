@@ -36,8 +36,7 @@ fn repo(name: &str) -> PathBuf {
     let root = common::scratch(name);
     common::git_in(&root, &["init", "--quiet", "--initial-branch", "work"]);
     std::fs::write(root.join("seed.txt"), "seed\n").expect("seed");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     let authority = common::committed_config_file("record_closes");
     std::fs::copy(authority, root.join("batten.toml")).expect("install the committed authority");
     root
@@ -212,7 +211,7 @@ fn an_edited_body_is_the_newest_closing_set() {
 /// connector returned.
 fn mediated_pull_request_call(root: &Path, tool: &str, input: &str) {
     let command = format!("batten mcp call github {tool} '{input}'");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
@@ -269,8 +268,8 @@ fn a_backgrounded_mediated_edit_records_its_body_when_the_task_exits() {
     let transcript = root.join("transcript.jsonl");
     std::fs::write(&transcript, "").expect("transcript");
     let input = r#"{"owner":"o","repo":"r","pullNumber":7,"body":"Closes CLOUD-21\n"}"#;
-    let call = |event: &str, response: &serde_json::Value| {
-        let payload = serde_json::json!({
+    let call = |event: &str, response: &batten_facts::json::Value| {
+        let payload = batten_facts::json::json!({
             "hook_event_name": event,
             "tool_name": "Bash",
             "tool_input": {
@@ -289,7 +288,7 @@ fn a_backgrounded_mediated_edit_records_its_body_when_the_task_exits() {
     };
     call(
         "PostToolUse",
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "stdout": "", "stderr": "", "interrupted": false, "isImage": false,
             "noOutputExpected": false, "backgroundTaskId": "m1",
         }),
@@ -306,7 +305,7 @@ fn a_backgrounded_mediated_edit_records_its_body_when_the_task_exits() {
         "{\"id\":\"4870062878\",\"url\":\"https://github.com/o/r/pull/7\"}\n",
     )
     .expect("output");
-    let notification = serde_json::json!({
+    let notification = batten_facts::json::json!({
         "type": "user",
         "origin": {"kind": "task-notification"},
         "message": {"role": "user", "content": format!(
@@ -315,7 +314,7 @@ fn a_backgrounded_mediated_edit_records_its_body_when_the_task_exits() {
         )},
     });
     std::fs::write(&transcript, format!("{notification}\n")).expect("notify");
-    call("PreToolUse", &serde_json::Value::Null);
+    call("PreToolUse", &batten_facts::json::Value::Null);
     assert_eq!(recorded(&root).as_deref(), Some("closes 1:CLOUD-21\n"));
 }
 

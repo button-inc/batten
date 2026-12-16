@@ -1213,15 +1213,7 @@ fn forge_poll_every_registers_and_ticks() {
     // BESIDE the repository, so nothing reading the tree opens it.
     let gate = repo.with_extension("rounds");
     let _ = std::fs::remove_file(&gate);
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, test-only: a FIFO is made by `mkfifo`, and no door in `common` makes one"
-    )]
-    let made = std::process::Command::new("mkfifo")
-        .arg(&gate)
-        .streamed_output()
-        .expect("mkfifo runs");
-    assert!(made.status.success(), "{}", stderr(&made));
+    crate::common::fifo(&gate);
     let gate_text = gate.to_str().expect("a UTF-8 temp path");
     let config = std::fs::read_to_string(repo.join("batten.toml")).unwrap();
     std::fs::write(

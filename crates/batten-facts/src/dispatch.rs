@@ -27,21 +27,27 @@ const METHODS: &[(&str, &str)] = &[("create_session", "prompt"), ("send_message"
 /// Matched on the method after the last `__`, so the server's name — which a
 /// host may alias — decides nothing.
 #[must_use]
-pub fn prompt_of<'a>(tool: &str, arguments: &'a serde_json::Value) -> Option<&'a str> {
+pub fn prompt_of<'a>(tool: &str, arguments: &'a batten_facts::json::Value) -> Option<&'a str> {
     if !tool.starts_with("mcp__") {
         return None;
     }
     let method = tool.rsplit("__").next()?;
     let (_, field) = METHODS.iter().find(|(name, _)| *name == method)?;
-    arguments.get(*field).and_then(serde_json::Value::as_str)
+    arguments
+        .get(*field)
+        .and_then(batten_facts::json::Value::as_str)
 }
 
 /// Whether a call is a reply to the session that dispatched this one: a
 /// `send_message` to `@parent`, or by role `to: "parent"`. Its message is a
 /// report, judged by the brief lint's report schema, never as a dispatch.
 #[must_use]
-pub fn is_reply(tool: &str, arguments: &serde_json::Value) -> bool {
-    let field = |name: &str| arguments.get(name).and_then(serde_json::Value::as_str);
+pub fn is_reply(tool: &str, arguments: &batten_facts::json::Value) -> bool {
+    let field = |name: &str| {
+        arguments
+            .get(name)
+            .and_then(batten_facts::json::Value::as_str)
+    };
     tool.starts_with("mcp__")
         && tool.rsplit("__").next() == Some("send_message")
         && (field("session_id") == Some("@parent") || field("to") == Some("parent"))
@@ -51,7 +57,7 @@ pub fn is_reply(tool: &str, arguments: &serde_json::Value) -> bool {
 #[test]
 fn only_a_send_to_the_parent_is_a_reply() {
     let tool = "mcp__claude-code-remote__send_message";
-    let reply = |args: serde_json::Value| is_reply(tool, &args);
+    let reply = |args: batten_facts::json::Value| is_reply(tool, &args);
     assert!(reply(
         serde_json::json!({"session_id": "@parent", "message": "m"})
     ));
@@ -73,11 +79,18 @@ fn only_a_send_to_the_parent_is_a_reply() {
 /// `description` plus every `new_string` and `text` in its `patch`, each its
 /// own text.
 #[must_use]
-pub fn judged_texts<'a>(tool: &str, arguments: &'a serde_json::Value) -> Option<Vec<&'a str>> {
+pub fn judged_texts<'a>(
+    tool: &str,
+    arguments: &'a batten_facts::json::Value,
+) -> Option<Vec<&'a str>> {
     if !tool.starts_with("mcp__") {
         return None;
     }
-    let field = |name: &str| arguments.get(name).and_then(serde_json::Value::as_str);
+    let field = |name: &str| {
+        arguments
+            .get(name)
+            .and_then(batten_facts::json::Value::as_str)
+    };
     match tool.rsplit("__").next()? {
         "send_message" => Some(field("message").into_iter().collect()),
         "create_session" => Some(field("prompt").into_iter().collect()),
@@ -94,14 +107,14 @@ pub fn judged_texts<'a>(tool: &str, arguments: &'a serde_json::Value) -> Option<
 }
 
 /// Every `new_string` and `text` string anywhere under a `save_issue` patch.
-fn collect_patch<'a>(value: Option<&'a serde_json::Value>, into: &mut Vec<&'a str>) {
+fn collect_patch<'a>(value: Option<&'a batten_facts::json::Value>, into: &mut Vec<&'a str>) {
     match value {
-        Some(serde_json::Value::Array(items)) => {
+        Some(batten_facts::json::Value::Array(items)) => {
             for item in items {
                 collect_patch(Some(item), into);
             }
         }
-        Some(serde_json::Value::Object(map)) => {
+        Some(batten_facts::json::Value::Object(map)) => {
             for (key, item) in map {
                 match (key.as_str(), item.as_str()) {
                     ("new_string" | "text", Some(text)) => into.push(text),
@@ -152,13 +165,16 @@ pub enum Parent<'a> {
 /// The parent a `get_session` payload, or the record stored from one, names
 /// at `/ccr/parent_session_id` (CLOUD-2888).
 #[must_use]
-pub fn parent_of(record: &serde_json::Value) -> Parent<'_> {
-    let Some(ccr) = record.get("ccr").and_then(serde_json::Value::as_object) else {
+pub fn parent_of(record: &batten_facts::json::Value) -> Parent<'_> {
+    let Some(ccr) = record
+        .get("ccr")
+        .and_then(batten_facts::json::Value::as_object)
+    else {
         return Parent::Unread;
     };
     match ccr.get("parent_session_id") {
         None => Parent::Orphan,
-        Some(serde_json::Value::String(id)) => Parent::Is(id),
+        Some(batten_facts::json::Value::String(id)) => Parent::Is(id),
         Some(_) => Parent::Unread,
     }
 }
@@ -215,7 +231,7 @@ mod tests {
 
     #[test]
     fn the_method_decides_and_the_server_alias_does_not() {
-        let args = serde_json::json!({ "prompt": "p", "message": "m" });
+        let args = batten_facts::json::json!({ "prompt": "p", "message": "m" });
         assert_eq!(
             prompt_of("mcp__Claude_Code_Remote__create_session", &args),
             Some("p")
@@ -299,15 +315,14 @@ mod tests {
     /// or a payload of another shape taken as a session with no parent.
     #[test]
     fn the_parent_is_read_from_the_session_record() {
-        let child =
-            serde_json::json!({"ccr": {"id": "c", "parent_session_id": "p"}, "lineage": {}});
+        let child = batten_facts::json::json!({"ccr": {"id": "c", "parent_session_id": "p"}, "lineage": {}});
         assert_eq!(parent_of(&child), Parent::Is("p"));
-        let top = serde_json::json!({"ccr": {"id": "t"}, "lineage": {}});
+        let top = batten_facts::json::json!({"ccr": {"id": "t"}, "lineage": {}});
         assert_eq!(parent_of(&top), Parent::Orphan);
-        let framed = serde_json::json!({"content": [{"type": "text", "text": "x"}]});
+        let framed = batten_facts::json::json!({"content": [{"type": "text", "text": "x"}]});
         assert_eq!(parent_of(&framed), Parent::Unread);
         assert_eq!(parent_of(&serde_json::Value::Null), Parent::Unread);
-        let numeric = serde_json::json!({"ccr": {"parent_session_id": 7}});
+        let numeric = batten_facts::json::json!({"ccr": {"parent_session_id": 7}});
         assert_eq!(parent_of(&numeric), Parent::Unread);
     }
 }

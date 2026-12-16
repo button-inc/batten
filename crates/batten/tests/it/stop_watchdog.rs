@@ -60,7 +60,7 @@ fn crash_as(repo: &Path, task: &str, pid: &str, started: u64, last: u64) {
 
 /// One Claude `Stop` through `batten adjudicate`, at the pinned boot.
 fn stop(repo: &Path, home: &Path, active: bool) -> Output {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "Stop",
         "session_id": common::session_id("s-1"),
         "stop_hook_active": active,
@@ -72,7 +72,7 @@ fn stop(repo: &Path, home: &Path, active: bool) -> Output {
 /// The call that starts a backgrounded `land`, as Claude Code reports it after
 /// the fact: what writes the `land-dispatched` receipt.
 fn dispatch_land(repo: &Path, home: &Path) {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("s-1"),
         "tool_name": "Bash",
@@ -101,7 +101,7 @@ fn isolated(repo: &Path, home: &Path) -> common::Batten {
 }
 
 /// One Claude hook payload through `batten adjudicate`, at the pinned boot.
-fn hook(repo: &Path, home: &Path, payload: &serde_json::Value) -> Output {
+fn hook(repo: &Path, home: &Path, payload: &batten_facts::json::Value) -> Output {
     let mut command = isolated(repo, home);
     command
         .args(["adjudicate", "--harness", "claude-code"])

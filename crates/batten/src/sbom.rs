@@ -57,7 +57,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use anyhow::Result;
-use serde_json::{Value, json};
+use batten_facts::json::{Value, json};
 
 use crate::error::UsageError;
 use crate::exit::ExitCode;
@@ -1062,13 +1062,13 @@ fn spawn(program: &str, args: &[&str], root: &Path, capture: bool) -> Option<(bo
 
 /// Read and parse one JSON document.
 fn read_json(path: &Path) -> Option<Value> {
-    serde_json::from_str(&crate::fsio::read_to_string(path).ok()?).ok()
+    batten_facts::json::from_str(&crate::fsio::read_to_string(path).ok()?).ok()
 }
 
 /// Write one JSON document in place through a temporary, so a failed write never
 /// leaves a truncated document where a valid one was.
 fn write_json(path: &Path, document: &Value) -> Result<()> {
-    let mut rendered = serde_json::to_string_pretty(document)?;
+    let mut rendered = batten_facts::json::to_string_pretty(document)?;
     rendered.push('\n');
     crate::durable::replace(path, rendered)
         .map_err(|error| anyhow::anyhow!("write {}: {error}", path.display()))
@@ -1095,7 +1095,7 @@ fn cargo_entities(
         root,
         true,
     ) {
-        Some((true, stdout)) => serde_json::from_slice::<Value>(&stdout).ok(),
+        Some((true, stdout)) => batten_facts::json::from_slice::<Value>(&stdout).ok(),
         _ => None,
     };
     let Some(metadata) = metadata else {
@@ -1103,11 +1103,11 @@ fn cargo_entities(
             "could not read cargo metadata, so supplier and originator are unknown for every cargo component",
         );
     };
-    let home = batten_base::host::var("CARGO_HOME")
+    let home = batten_facts::host::var("CARGO_HOME")
         .map(std::ffi::OsString::from)
         .map_or_else(
             || {
-                batten_base::host::var("HOME")
+                batten_facts::host::var("HOME")
                     .map(std::ffi::OsString::from)
                     .map_or_default(|home| PathBuf::from(home).join(".cargo"))
             },
@@ -1878,7 +1878,7 @@ mod tests {
     /// workspace's own supplier.
     #[test]
     fn a_present_source_of_any_shape_is_not_the_workspace() {
-        let metadata = serde_json::json!({"packages": [
+        let metadata = batten_facts::json::json!({"packages": [
             {"name": "odd", "version": "1", "source": 5},
             {"name": "own", "version": "1", "source": null},
         ]});
@@ -1903,7 +1903,8 @@ mod tests {
             copyright: copyright.to_owned(),
         };
         let enriched = |entity: Entity| {
-            let mut document = serde_json::json!({"components": [{"name": "a", "version": "1"}]});
+            let mut document =
+                batten_facts::json::json!({"components": [{"name": "a", "version": "1"}]});
             enrich_cdx(
                 &mut document,
                 &BTreeMap::from([(String::from("a@1"), entity)]),

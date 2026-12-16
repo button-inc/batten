@@ -55,7 +55,7 @@ reason = "search for an existing row before filing a new one; an update is never
 
 /// A structured call carrying whatever `input` the case is about.
 fn payload(tool: &str, input: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!("{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{encoded},\"tool_input\":{input}}}")
 }
 
@@ -473,7 +473,7 @@ reason = "unreachable"
 fn the_refusal_carries_no_argument_value() {
     let repo = repo_gating_creates("args-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     let output = run_with_stdin(
         &repo,
         &["adjudicate", "--harness", "exit-code"],
@@ -727,7 +727,7 @@ reason = "publishing needs a key"
     )
     .expect("the policy assembles");
 
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "gh pr create"},
@@ -748,7 +748,7 @@ reason = "publishing needs a key"
     // `key_base_for` that simply never returns the first row. With `state`
     // present the first row IS admitted, so it decides — declaration order,
     // which is the documented tiebreak.
-    let named = serde_json::json!({
+    let named = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "gh pr create", "state": "In Review"},

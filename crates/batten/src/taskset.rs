@@ -190,7 +190,7 @@ fn read(root: &Path) -> Option<Record> {
     let Ok(text) = crate::fsio::read_to_string(&path) else {
         return None;
     };
-    let Ok(record) = serde_json::from_str::<Record>(&text) else {
+    let Ok(record) = batten_facts::json::from_str::<Record>(&text) else {
         return None;
     };
     if record.schema != SCHEMA {
@@ -450,7 +450,7 @@ fn write(
         bodies: Some(bodies.clone()),
         stamps,
     };
-    let Ok(body) = serde_json::to_string(&record) else {
+    let Ok(body) = batten_facts::json::to_string(&record) else {
         return false;
     };
     if body.len() as u64 > RECORD_MAX {
@@ -534,7 +534,7 @@ fn get_env(call: &str) -> Option<String> {
         body.find(quote).map(|end| body[..end].to_owned())
     };
     let name = argument("name")?;
-    batten_base::host::var(&name).or_else(|| argument("default"))
+    batten_facts::host::var(&name).or_else(|| argument("default"))
 }
 
 /// Every task the declared node names, with the command lines its body runs
@@ -726,7 +726,7 @@ run = ["batten", "check"]
     /// following a `mise run` finds nothing to refuse).
     #[test]
     fn a_record_without_bodies_answers_tasks_and_leaves_task_programs_null() {
-        let record: Record = serde_json::from_str(
+        let record: Record = batten_facts::json::from_str(
             r#"{"schema":1,"generator":"batten@0.0.0","key":"k","configs":[],
                 "tasks":{"lint":["cargo","clippy"],"ci":null}}"#,
         )
@@ -883,7 +883,7 @@ run = ["batten", "check"]
     /// `configs`, the task name padding it out.
     fn sized(configs: &[PathBuf], len: usize) -> BTreeMap<String, Option<Vec<String>>> {
         let body = |name: String| {
-            serde_json::to_string(&Record {
+            batten_facts::json::to_string(&Record {
                 schema: SCHEMA,
                 generator: format!("{}@{}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
                 key: crate::pinned::key(configs).unwrap(),

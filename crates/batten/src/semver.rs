@@ -336,7 +336,7 @@ pub fn against_rustdoc(
     reason = "stays: asking the active compiler its version is how the pin is READ rather than restated, and it is the same delegated toolchain the two comparisons below invoke (CLOUD-1050)"
 )]
 pub fn toolchain(root: &Path) -> Option<String> {
-    if let Some(named) = named_toolchain(batten_base::host::var("SEMVER_TOOLCHAIN")) {
+    if let Some(named) = named_toolchain(batten_facts::host::var("SEMVER_TOOLCHAIN")) {
         return Some(named);
     }
     // Through the ladder (CLOUD-1494), and this one is the site where bypassing it

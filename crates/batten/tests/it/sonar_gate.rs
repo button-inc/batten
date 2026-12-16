@@ -63,8 +63,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
+use batten_facts::json::{Value, json};
 use common::{init_repo, scratch, write};
-use serde_json::{Value, json};
 
 /// The repository a case names — deliberately not this one.
 const REPO: &str = "acme/widgets";
@@ -661,7 +661,7 @@ fn engine_word(runs: &[Value]) -> String {
         .write_all(tsv(runs).as_bytes())
         .expect("the reading reaches the child");
     let output = crate::common::finished(child).expect("the child answers");
-    let document: Value = serde_json::from_slice(&output.stdout).expect("a JSON verdict");
+    let document: Value = batten_facts::json::from_slice(&output.stdout).expect("a JSON verdict");
     document["verdict"]
         .as_str()
         .expect("a verdict word")

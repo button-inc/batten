@@ -249,12 +249,15 @@ fn bind(
 /// One field path's value in a row, or `None` where the path leads nowhere.
 ///
 /// A numeric segment indexes an array; any other segment reads an object key.
-fn field<'a>(row: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+fn field<'a>(
+    row: &'a batten_facts::json::Value,
+    path: &str,
+) -> Option<&'a batten_facts::json::Value> {
     let mut at = row;
     for segment in segments(path)? {
         at = match at {
-            serde_json::Value::Object(map) => map.get(segment)?,
-            serde_json::Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
+            batten_facts::json::Value::Object(map) => map.get(segment)?,
+            batten_facts::json::Value::Array(items) => items.get(segment.parse::<usize>().ok()?)?,
             _ => return None,
         };
     }
@@ -263,21 +266,23 @@ fn field<'a>(row: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::V
 
 /// A row reduced to the declared fields, each path a key, `null` where it led
 /// nowhere — so every recorded row has every key.
-fn reduce(row: &serde_json::Value, select: &[String]) -> serde_json::Value {
-    let mut kept = serde_json::Map::new();
+fn reduce(row: &batten_facts::json::Value, select: &[String]) -> batten_facts::json::Value {
+    let mut kept = batten_facts::json::Map::new();
     for path in select {
         kept.insert(
             path.clone(),
-            field(row, path).cloned().unwrap_or(serde_json::Value::Null),
+            field(row, path)
+                .cloned()
+                .unwrap_or(batten_facts::json::Value::Null),
         );
     }
-    serde_json::Value::Object(kept)
+    batten_facts::json::Value::Object(kept)
 }
 
 /// The instant a row carries in its declared `since` field, in epoch seconds.
-fn dated(row: &serde_json::Value, path: &str) -> Option<i64> {
+fn dated(row: &batten_facts::json::Value, path: &str) -> Option<i64> {
     field(row, path)
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .and_then(crate::landed::second_of)
 }
 
@@ -290,34 +295,38 @@ const DAY: i64 = 86_400;
 /// `since` field decides which rows are KEPT, so an undated row there would be
 /// silently dropped, while a span is a recorded value a module reads and can see
 /// is missing.
-fn measured(row: &serde_json::Value, span: &crate::rest::Span, now: i64) -> serde_json::Value {
+fn measured(
+    row: &batten_facts::json::Value,
+    span: &crate::rest::Span,
+    now: i64,
+) -> batten_facts::json::Value {
     let Some(from) = dated(row, &span.from) else {
-        return serde_json::Value::Null;
+        return batten_facts::json::Value::Null;
     };
     let to = match &span.to {
         Some(path) => dated(row, path),
         None => Some(now),
     };
     let Some(to) = to else {
-        return serde_json::Value::Null;
+        return batten_facts::json::Value::Null;
     };
     let value = match span.unit {
         crate::rest::SpanUnit::Seconds => to.saturating_sub(from),
         crate::rest::SpanUnit::Days => to.div_euclid(DAY) - from.div_euclid(DAY),
     };
-    serde_json::Value::from(value)
+    batten_facts::json::Value::from(value)
 }
 
 /// A row reduced to what its query declares: the selected fields, each span,
 /// and — for a fan-out member — the value the member was bound to.
 fn reduced(
     query: &Query,
-    row: &serde_json::Value,
+    row: &batten_facts::json::Value,
     now: i64,
-    tag: Option<(&str, &serde_json::Value)>,
-) -> serde_json::Value {
+    tag: Option<(&str, &batten_facts::json::Value)>,
+) -> batten_facts::json::Value {
     let mut kept = reduce(row, &query.select);
-    if let serde_json::Value::Object(map) = &mut kept {
+    if let batten_facts::json::Value::Object(map) = &mut kept {
         for span in &query.span {
             map.insert(span.name.clone(), measured(row, span, now));
         }
@@ -358,7 +367,7 @@ fn compose(
     window: Window,
     cutoff: Option<(i64, &str)>,
     now: i64,
-    tag: Option<(&str, &serde_json::Value)>,
+    tag: Option<(&str, &batten_facts::json::Value)>,
 ) -> std::result::Result<Composed, Refusal> {
     let (state, rows, tail) = match window {
         Window::Whole(rows) => ("whole", rows, String::new()),
@@ -394,7 +403,7 @@ fn compose(
             // reading. Unconditional rather than a `since` key, because the
             // pinned engine must still load this config, and an absent field
             // keeps CLOUD-251's refusal.
-            if field(row, &since.field).is_some_and(serde_json::Value::is_null) {
+            if field(row, &since.field).is_some_and(batten_facts::json::Value::is_null) {
                 continue;
             }
             let Some(at) = dated(row, &since.field) else {
@@ -437,7 +446,7 @@ fn walk(
     now: u64,
     git_dir: &Path,
     fetch: Transport<'_>,
-    tag: Option<(&str, &serde_json::Value)>,
+    tag: Option<(&str, &batten_facts::json::Value)>,
 ) -> Result<Walked> {
     let refused = |refusal: Refusal| -> Result<Walked> {
         match refusal {
@@ -493,7 +502,7 @@ fn walk(
         (Some(since), Some((cutoff, _))) if since.stop => Some((since.field.as_str(), *cutoff)),
         _ => None,
     };
-    let stop = move |row: &serde_json::Value| {
+    let stop = move |row: &batten_facts::json::Value| {
         stop_at.is_some_and(|(path, cutoff)| dated(row, path).is_some_and(|at| at < cutoff))
     };
     let window = forge::window_until(
@@ -547,9 +556,9 @@ pub fn produce(
 
 /// A member's value as a placeholder binds it: a string as written, anything
 /// else as its JSON text (an id is a number on the wire).
-fn bound_text(value: &serde_json::Value) -> String {
+fn bound_text(value: &batten_facts::json::Value) -> String {
     match value {
-        serde_json::Value::String(text) => text.clone(),
+        batten_facts::json::Value::String(text) => text.clone(),
         other => other.to_string(),
     }
 }
@@ -577,7 +586,7 @@ fn bound_text(value: &serde_json::Value) -> String {
 pub fn produce_each(
     query: &Query,
     inputs: &BTreeMap<String, String>,
-    members: &[serde_json::Value],
+    members: &[batten_facts::json::Value],
     slug: Option<&str>,
     now: u64,
     git_dir: &Path,
@@ -641,7 +650,10 @@ pub fn produce_each(
 /// line — or a row is unparseable or carries nothing at `field_path`. A member
 /// that silently dropped out would shrink the fan-out without the record saying
 /// so.
-fn members_of(body: &str, field_path: &str) -> std::result::Result<Vec<serde_json::Value>, String> {
+fn members_of(
+    body: &str,
+    field_path: &str,
+) -> std::result::Result<Vec<batten_facts::json::Value>, String> {
     let closes = body
         .lines()
         .filter(|line| line.starts_with("window\t"))
@@ -657,7 +669,7 @@ fn members_of(body: &str, field_path: &str) -> std::result::Result<Vec<serde_jso
         let Some(json) = line.strip_prefix("row\t") else {
             continue;
         };
-        let Some(value) = serde_json::from_str::<serde_json::Value>(json)
+        let Some(value) = batten_facts::json::from_str::<batten_facts::json::Value>(json)
             .ok()
             .and_then(|row| row.get(field_path).cloned())
             .filter(|value| value.is_string() || value.is_number())
@@ -802,7 +814,7 @@ mod tests {
             r#"{"total_count": 1, "jobs": [{"name": "build", "started_at": "2026-08-29T10:00:00Z", "completed_at": "2026-08-29T10:02:00Z"}]}"#,
             r#"{"total_count": 1, "jobs": [{"name": "dist (x86)", "started_at": "2026-08-29T10:00:00Z"}]}"#,
         ];
-        let members = [serde_json::json!(7), serde_json::json!(9)];
+        let members = [batten_facts::json::json!(7), batten_facts::json::json!(9)];
         let body = recorded(
             produce_each(
                 &jobs(),
@@ -854,9 +866,9 @@ mod tests {
             to: None,
             unit: crate::rest::SpanUnit::Days,
         };
-        let row = serde_json::json!({"at": "2026-08-27T23:59:00Z"});
+        let row = batten_facts::json::json!({"at": "2026-08-27T23:59:00Z"});
         assert_eq!(measured(&row, &span, 1_788_000_000), serde_json::json!(2));
-        let undated = serde_json::json!({"at": "yesterday"});
+        let undated = batten_facts::json::json!({"at": "yesterday"});
         assert_eq!(
             measured(&undated, &span, 1_788_000_000),
             serde_json::Value::Null
@@ -1434,7 +1446,7 @@ mod tests {
             produce_each(
                 &row,
                 &BTreeMap::new(),
-                &[serde_json::json!(7)],
+                &[batten_facts::json::json!(7)],
                 Some("o/r"),
                 1_788_000_000,
                 &scratch("each-truncated"),
@@ -1541,7 +1553,7 @@ mod tests {
 
     #[test]
     fn a_field_path_reads_through_objects_and_arrays_and_null_marks_nowhere() {
-        let row = serde_json::json!({"a": {"b": [{"c": 7}]}, "d": "x"});
+        let row = batten_facts::json::json!({"a": {"b": [{"c": 7}]}, "d": "x"});
         let reduced = reduce(
             &row,
             &[

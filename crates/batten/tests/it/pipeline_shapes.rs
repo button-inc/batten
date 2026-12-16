@@ -47,7 +47,7 @@ fn root() -> PathBuf {
 }
 
 fn payload(command: &str) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded}}}}}"
@@ -85,7 +85,7 @@ fn assert_allowed(command: &str) {
 /// A refusal renders one cause, so a case asserting WHICH class a shape renders
 /// has to keep every other row from firing on the same string.
 fn cause_backgrounded(command: &str) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     let payload = format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded},\"run_in_background\":true}}}}"
@@ -94,7 +94,7 @@ fn cause_backgrounded(command: &str) -> String {
 }
 
 fn assert_allowed_backgrounded(command: &str) {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     let payload = format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded},\"run_in_background\":true}}}}"

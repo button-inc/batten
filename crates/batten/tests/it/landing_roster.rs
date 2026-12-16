@@ -92,7 +92,7 @@ fn install_module(root: &Path) {
 /// The committed row's shape, so a registration the loader would reject cannot
 /// pass here.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "check read never",
         "kind": "policy",
         "scope": "tree",

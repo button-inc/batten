@@ -650,8 +650,7 @@ fn the_index_commit_holds_the_tree_git_would_write() {
     common::write(&graph.dir, "kept/one.txt", "1\n");
     common::write(&graph.dir, "kept/deep/two.txt", "2\n");
     common::write(&graph.dir, "moved/three.txt", "3\n");
-    common::git_in(&graph.dir, &["add", "-A"]);
-    common::git_in(&graph.dir, &["commit", "-qm", "three files"]);
+    crate::common::commit_all(&graph.dir, "three files");
     // `write-tree` fills the cache-tree, as a commit leaves it.
     common::git_in(&graph.dir, &["write-tree"]);
     common::write(&graph.dir, "moved/three.txt", "changed\n");
@@ -661,9 +660,7 @@ fn the_index_commit_holds_the_tree_git_would_write() {
     let expected = common::git_in(&graph.dir, &["write-tree"])
         .trim()
         .to_owned();
-    let head = common::git_in(&graph.dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let head = crate::common::head(&graph.dir).trim().to_owned();
     let tree = common::git_in(&graph.dir, &["rev-parse", &format!("{commit}^{{tree}}")]);
     assert_eq!(tree.trim(), expected);
     let parent = common::git_in(&graph.dir, &["rev-parse", &format!("{commit}^")]);
@@ -683,8 +680,7 @@ fn a_staged_files_row_is_handed_only_the_changed_paths() {
     let graph = Graph::new("staged-files", rows);
     common::write(&graph.dir, "a.txt", "a\n");
     common::write(&graph.dir, "b.txt", "b\n");
-    common::git_in(&graph.dir, &["add", "-A"]);
-    common::git_in(&graph.dir, &["commit", "-qm", "two files"]);
+    crate::common::commit_all(&graph.dir, "two files");
     common::write(&graph.dir, "a.txt", "changed\n");
     common::git_in(&graph.dir, &["add", "a.txt"]);
     let out = graph.run(&["--staged", "files"]);
@@ -710,8 +706,7 @@ fn a_staged_run_reads_the_index_git_names() {
         run = [\"sh\", \"-c\", \"printf 'file %s\\\\n' \\\"$@\\\" >>\\\"$GRAPH_LOG\\\"\", \"files\", \"${FILES}\"]\n\n";
     let graph = Graph::new("staged-index-file", rows);
     common::write(&graph.dir, "a.txt", "a\n");
-    common::git_in(&graph.dir, &["add", "-A"]);
-    common::git_in(&graph.dir, &["commit", "-qm", "a file"]);
+    crate::common::commit_all(&graph.dir, "a file");
     common::write(&graph.dir, "a.txt", "changed\n");
     let other = graph.dir.join(".git").join("other-index");
     let with_other = |args: &[&str]| {
@@ -876,12 +871,7 @@ fn killed_lap_of(name: &str, table: &str) -> (Graph, u32) {
     common::git_in(&graph.dir, &["add", "input.txt"]);
     common::git_in(&graph.dir, &["commit", "-qm", "input"]);
     let tick = graph.dir.join("hold.tick");
-    rustix::fs::mkfifoat(
-        rustix::fs::CWD,
-        &tick,
-        rustix::fs::Mode::from_raw_mode(0o600),
-    )
-    .expect("mkfifo");
+    crate::common::fifo(&tick);
     let mut starter = common::batten();
     starter
         .args(["step", "graph", "run", "outer"])

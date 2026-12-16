@@ -1117,7 +1117,7 @@ fn link_onto_path(
 /// interpreter as stale so the next apply does.
 fn launcher(entry: &Provision, cached: &Path) -> Result<Vec<u8>> {
     let batten = std::env::current_exe().context("locate the running batten for the launcher")?;
-    let instructions = serde_json::json!({
+    let instructions = batten_facts::json::json!({
         "exec": cached,
         "env": entry.env,
     });
@@ -1228,10 +1228,10 @@ fn launcher_declares(linked: &Path, entry: &Provision, cached: &Path) -> bool {
     let Some(body) = bytes.split_once_newline() else {
         return false;
     };
-    let Ok(carried) = serde_json::from_slice::<serde_json::Value>(body) else {
+    let Ok(carried) = batten_facts::json::from_slice::<batten_facts::json::Value>(body) else {
         return false;
     };
-    let Ok(declared) = serde_json::to_value(&entry.env) else {
+    let Ok(declared) = batten_facts::json::to_value(&entry.env) else {
         return false;
     };
     // AND THE BINARY IT NAMES (CLOUD-2682): switching an entry between a single
@@ -1239,7 +1239,7 @@ fn launcher_declares(linked: &Path, entry: &Provision, cached: &Path) -> bool {
     // one must re-link rather than read fresh.
     let exec_matches = carried
         .get("exec")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .is_none_or(|exec| Path::new(exec) == cached);
     carried.get("env") == Some(&declared) && exec_matches
 }
@@ -1272,7 +1272,7 @@ pub fn exec_launcher(
     let body = bytes
         .split_once_newline()
         .ok_or_else(|| UsageError::raise("the launcher carries no instructions"))?;
-    let launch: Launch = serde_json::from_slice(body).map_err(|err| {
+    let launch: Launch = batten_facts::json::from_slice(body).map_err(|err| {
         UsageError::raise(format!(
             "the launcher at {} does not carry instructions this batten understands ({err}); \
              run `batten provision apply` to rewrite it",
@@ -1357,7 +1357,7 @@ fn trust_names(org: &str) -> bool {
 fn trust_bundle() -> PathBuf {
     TRUST_BUNDLE_VARS
         .iter()
-        .find_map(|name| batten_base::host::var(name))
+        .find_map(|name| batten_facts::host::var(name))
         .map_or_else(|| PathBuf::from(SYSTEM_TRUST_BUNDLE), PathBuf::from)
 }
 
@@ -1631,7 +1631,7 @@ fn credential_check(report: bool) -> Credential {
         // Into a `Secret` at the READ, which is the only place that keeps the
         // window shut: a value bound to a `String` first is a value some later
         // edit can print, and the whole class this fixes is later edits.
-        .filter_map(|name| batten_base::host::var(name).map(Secret::new))
+        .filter_map(|name| batten_facts::host::var(name).map(Secret::new))
         .filter(|value| !value.is_empty())
         .any(|value| credential_usable(&value, probe))
     {
@@ -1872,7 +1872,7 @@ fn resolved_env(rules: &[ProvisionEnv]) -> Vec<(String, EnvAction)> {
     // afterwards — a value that is a `String` for three lines is a value three
     // lines can print.
     resolved_env_from(rules, credential, &trust_names, &|name| {
-        batten_base::host::var(name).map(Secret::new)
+        batten_facts::host::var(name).map(Secret::new)
     })
 }
 
@@ -2069,7 +2069,7 @@ impl SplitOnceNewline for [u8] {
 fn expand_home(dest: &str) -> Result<PathBuf> {
     let expanded = match dest.strip_prefix("~/") {
         Some(rest) => {
-            let home = batten_base::host::var("HOME")
+            let home = batten_facts::host::var("HOME")
                 .map(std::ffi::OsString::from)
                 .ok_or_else(|| {
                     UsageError::raise(format!(
@@ -3748,7 +3748,7 @@ tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1
         assert!(!trust_names("no authority is named this"));
         let named = TRUST_BUNDLE_VARS
             .iter()
-            .find_map(|name| batten_base::host::var(name));
+            .find_map(|name| batten_facts::host::var(name));
         assert_eq!(
             trust_bundle(),
             named.map_or_else(|| PathBuf::from(SYSTEM_TRUST_BUNDLE), PathBuf::from),

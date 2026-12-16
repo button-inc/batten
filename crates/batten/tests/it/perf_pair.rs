@@ -175,7 +175,7 @@ fn a_measurement_builds_the_repository_it_was_asked_about() {
     make_executable(&stub);
     let path = std::env::join_paths(
         std::iter::once(bin).chain(std::env::split_paths(
-            &batten_base::host::var("PATH")
+            &batten_facts::host::var("PATH")
                 .map(std::ffi::OsString::from)
                 .unwrap(),
         )),
@@ -675,10 +675,10 @@ fn perf(
 /// Commit a change to the crate source on top of the base, and answer with
 /// `(base, head)`.
 fn committed_head(repo: &std::path::Path) -> (String, String) {
-    let base = common::git_in(repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(repo);
     common::write(repo, "crates/batten/src/lib.rs", "// head\n");
     common::git_in(repo, &["commit", "-qam", "head"]);
-    (base, common::git_in(repo, &["rev-parse", "HEAD"]))
+    (base, crate::common::head(repo))
 }
 
 /// What a run said on both streams, for a failure message.

@@ -442,7 +442,7 @@ fn a_baseline_added_or_removed_with_no_tracked_change_is_a_miss() {
             .expect("run batten")
     };
     assert_eq!(code(&run(&["state", "adopt"])), Some(0));
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
 
     assert_eq!(
         stepped_in(&dir, &home),
@@ -504,7 +504,7 @@ fn a_baseline_entry_of_the_other_half_is_neither_applied_nor_stale() {
             .expect("run batten")
     };
     assert_eq!(code(&run(&["state", "adopt"])), Some(0));
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     let branch = git_in(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]);
     let record = batten::recorder::record_path(&dir.join(".git"), "runs", &branch, None);
     std::fs::create_dir_all(record.parent().expect("a record has a directory")).unwrap();
@@ -595,8 +595,7 @@ fn an_admission_covers_a_tree_half_finding_and_its_removal_is_a_miss() {
     write(&dir, "policy-admits/gate.rego", ALWAYS);
     write(&dir, "a.rs", "fn main() {}\n");
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     let store = batten::admission::store_dir(&dir).expect("the store resolves");
     let _ = std::fs::remove_dir_all(&store);
     let step = |dir: &Path| {
@@ -761,7 +760,7 @@ fn a_narrowed_half_holds_only_its_selected_rows_entries() {
             .expect("run batten")
     };
     assert_eq!(code(&run(&["state", "adopt"])), Some(0));
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     let minted = run(&["baseline"]);
     assert_eq!(code(&minted), Some(0), "{}", stderr(&minted));
     let narrowed = run(&["enforce", "--half", "tree", "--rule", "no-banned"]);

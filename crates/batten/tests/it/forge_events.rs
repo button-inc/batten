@@ -57,7 +57,7 @@ fn dispatched(dir: &Path) -> usize {
 }
 
 fn body(action: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "action": action,
         "pull_request": {"id": 11, "number": 7, "updated_at": "2026-11-09T00:00:00Z"},
         "repository": {"full_name": "o/r"}
@@ -73,7 +73,7 @@ fn intake(dir: &Path, args: &[&str], stdin: &str) -> Output {
 
 /// A claude-code user-prompt-submit payload whose prompt carries the wake.
 fn wake(kind: &str, body: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "UserPromptSubmit",
         "prompt": format!(
             "<wake reason=\"external-event\"><event source=\"github\" kind=\"{kind}\">{body}</event></wake>"
@@ -271,7 +271,7 @@ fn polled(dir: &Path) -> Vec<String> {
     std::fs::read_to_string(dir.join("events"))
         .unwrap_or_default()
         .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<batten_facts::json::Value>(line).ok())
         .map(|tokens| match tokens["action"].as_str() {
             Some(action) => format!("{}.{action}", tokens["event"].as_str().unwrap_or_default()),
             None => tokens["event"].as_str().unwrap_or_default().to_owned(),
@@ -288,8 +288,8 @@ fn command_source(id: &str, file: &Path, available: &str, decode: &str) -> Strin
     )
 }
 
-fn push_item(id: &str, git_ref: &str) -> serde_json::Value {
-    serde_json::json!({
+fn push_item(id: &str, git_ref: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "id": id, "type": "PushEvent", "repo": {"name": "o/r"},
         "payload": {"ref": git_ref, "head": format!("sha-{id}")}
     })
@@ -306,12 +306,12 @@ fn the_first_available_source_wins() {
     let second = fixtures.join("second.json");
     std::fs::write(
         &first,
-        serde_json::json!([push_item("1", "refs/heads/a")]).to_string(),
+        batten_facts::json::json!([push_item("1", "refs/heads/a")]).to_string(),
     )
     .unwrap();
     std::fs::write(
         &second,
-        serde_json::json!([{
+        batten_facts::json::json!([{
             "id": "2", "type": "IssuesEvent", "repo": {"name": "o/r"},
             "payload": {"action": "opened", "issue": {"id": 9, "updated_at": "t"}}
         }])
@@ -334,7 +334,7 @@ fn an_absent_source_falls_through_and_none_is_could_not_look() {
     let events = fixtures.join("events.json");
     std::fs::write(
         &events,
-        serde_json::json!([push_item("1", "refs/heads/a")]).to_string(),
+        batten_facts::json::json!([push_item("1", "refs/heads/a")]).to_string(),
     )
     .unwrap();
     let unreachable = "[[forge.source]]\nid = \"nowhere\"\nkind = \"mcp\"\ndecode = \"snapshot\"\n\
@@ -367,10 +367,11 @@ fn an_absent_source_falls_through_and_none_is_could_not_look() {
 fn a_snapshot_first_sight_is_baseline_and_changes_emit_their_track() {
     let fixtures = common::scratch("forge-poll-snapshot-fixtures");
     let pulls = fixtures.join("pulls.json");
-    let pr = |number: u64, state: &str, sha: &str| serde_json::json!({"number": number, "state": state, "head": {"sha": sha}});
+    let pr = |number: u64, state: &str, sha: &str| batten_facts::json::json!({"number": number, "state": state, "head": {"sha": sha}});
     std::fs::write(
         &pulls,
-        serde_json::json!([pr(1, "open", "a"), pr(2, "open", "b"), pr(3, "open", "c")]).to_string(),
+        batten_facts::json::json!([pr(1, "open", "a"), pr(2, "open", "b"), pr(3, "open", "c")])
+            .to_string(),
     )
     .unwrap();
     let source = format!(
@@ -391,7 +392,7 @@ fn a_snapshot_first_sight_is_baseline_and_changes_emit_their_track() {
 
     std::fs::write(
         &pulls,
-        serde_json::json!([
+        batten_facts::json::json!([
             pr(1, "open", "a2"),
             pr(2, "closed", "b"),
             pr(3, "open", "c"),
@@ -418,7 +419,7 @@ fn a_snapshot_first_sight_is_baseline_and_changes_emit_their_track() {
 fn a_round_resumes_from_its_cursor() {
     let fixtures = common::scratch("forge-poll-cursor-fixtures");
     let events = fixtures.join("events.json");
-    let two = serde_json::json!([
+    let two = batten_facts::json::json!([
         push_item("102", "refs/heads/b"),
         push_item("101", "refs/heads/a")
     ]);
@@ -438,14 +439,14 @@ fn a_round_resumes_from_its_cursor() {
         2,
         "only the cursor can keep this round silent"
     );
-    let cursor: serde_json::Value = serde_json::from_str(
+    let cursor: batten_facts::json::Value = batten_facts::json::from_str(
         &std::fs::read_to_string(common_dir.join("batten-forge-events").join("events.json"))
             .unwrap(),
     )
     .unwrap();
     assert_eq!(cursor["last_id"], "102");
 
-    let three = serde_json::json!([
+    let three = batten_facts::json::json!([
         push_item("103", "refs/heads/c"),
         push_item("102", "refs/heads/b"),
         push_item("101", "refs/heads/a")

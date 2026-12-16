@@ -15,11 +15,13 @@ fn a_content_block_envelope_unwraps_to_the_payload_a_bare_one_carries() {
     // CLOUD-1024, measured against the live host: the connector wraps every
     // response, so a reader of the payload's FIELDS sees an array where the
     // fields should be. The two spellings must decode to one value.
-    let bare = serde_json::json!({"id": "CLOUD-1", "updatedAt": "2026-08-25T00:00:00.000Z"});
-    let wrapped = serde_json::json!([
+    let bare =
+        batten_facts::json::json!({"id": "CLOUD-1", "updatedAt": "2026-08-25T00:00:00.000Z"});
+    let wrapped = batten_facts::json::json!([
         {"type": "text", "text": bare.to_string()}
     ]);
-    let nested = serde_json::json!({"content": [{"type": "text", "text": bare.to_string()}]});
+    let nested =
+        batten_facts::json::json!({"content": [{"type": "text", "text": bare.to_string()}]});
 
     assert_eq!(batten::facts::payload_in(&bare), Some(bare.clone()));
     assert_eq!(batten::facts::payload_in(&wrapped), Some(bare.clone()));

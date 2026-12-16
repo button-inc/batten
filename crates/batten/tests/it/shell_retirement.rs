@@ -35,7 +35,7 @@ use batten::rules;
 /// the same column census a consumer's config does and a row the loader would
 /// refuse cannot be smuggled in by hand.
 pub(crate) fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "shell retire partial",
         "kind": "policy",
         "scope": "tree",
@@ -67,18 +67,15 @@ pub(crate) fn row() -> Rule {
 /// resolved a different one would be testing a different question.
 pub(crate) fn repo(name: &str, base: &[(&str, &str)], head: &Head<'_>) -> PathBuf {
     let root = common::scratch(&format!("shell-retirement-{name}"));
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     install_module(&root);
     crate::common::commit_all(&root, "base");
     // The remote-tracking ref the row names, pointed at the base commit. No
     // remote is configured: `base_delta` resolves a rev, and a fetch would make
     // the fixture depend on the network for a question that is local.
-    let base_sha = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(
-        &root,
-        &["update-ref", "refs/remotes/origin/main", &base_sha],
-    );
+    let base_sha = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &base_sha);
 
     for path in head.removed {
         fs::remove_file(root.join(path)).expect("remove at head");
@@ -1283,11 +1280,10 @@ fn a_mise_tasks_file_that_is_not_a_shell_rule_is_not_governed_at_head() {
 #[test]
 fn an_unresolvable_base_reports_nothing_rather_than_clean() {
     let root = common::scratch("shell-retirement-no-base");
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     install_module(&root);
     write_all(&root, &[("mise-tasks/new-gate.sh", GATE)]);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "only commit"]);
+    crate::common::commit_all(&root, "only commit");
     // No `refs/remotes/origin/main` was ever created, so the declared base does
     // not resolve. An added shell rule is present and would fire if the delta
     // had been fabricated as empty-but-present.

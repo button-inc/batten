@@ -91,7 +91,7 @@ impl Store {
 
     /// One post-tool event, in the MCP content-block shape a host hands over.
     fn call(self, tool: &str, payload: &str) -> Self {
-        let event = serde_json::json!({
+        let event = batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "session_id": common::session_id("board-payloads"),
             "tool_name": tool,
@@ -140,9 +140,12 @@ impl Store {
     }
 
     /// The newest stored `get_issue` read for `id`, as the document it was.
-    fn recovered(&self, id: &str) -> (Option<i32>, Option<serde_json::Value>) {
+    fn recovered(&self, id: &str) -> (Option<i32>, Option<batten_facts::json::Value>) {
         let out = self.batten(&["capture", "find", id, "--tool", "get_issue", "--raw"]);
-        (out.status.code(), serde_json::from_slice(&out.stdout).ok())
+        (
+            out.status.code(),
+            batten_facts::json::from_slice(&out.stdout).ok(),
+        )
     }
 }
 

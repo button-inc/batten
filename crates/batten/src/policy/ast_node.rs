@@ -119,13 +119,13 @@ impl<'a> IntoIterator for &'a Map {
     }
 }
 
-impl From<&serde_json::Value> for Node {
+impl From<&batten_facts::json::Value> for Node {
     /// A `serde_json` document as a rendering: what a case builds with `json!`.
-    fn from(value: &serde_json::Value) -> Self {
+    fn from(value: &batten_facts::json::Value) -> Self {
         match value {
-            serde_json::Value::Null => Self::Null,
-            serde_json::Value::Bool(b) => Self::Bool(*b),
-            serde_json::Value::Number(n) => n.as_u64().map_or_else(
+            batten_facts::json::Value::Null => Self::Null,
+            batten_facts::json::Value::Bool(b) => Self::Bool(*b),
+            batten_facts::json::Value::Number(n) => n.as_u64().map_or_else(
                 || {
                     n.as_i64().map_or_else(
                         || float(n.as_f64().unwrap_or(f64::NAN)),
@@ -134,9 +134,11 @@ impl From<&serde_json::Value> for Node {
                 },
                 |u| Self::Number(Number::Unsigned(u)),
             ),
-            serde_json::Value::String(s) => Self::String(s.clone()),
-            serde_json::Value::Array(items) => Self::Array(items.iter().map(Self::from).collect()),
-            serde_json::Value::Object(map) => Self::Object(Map::from_entries(
+            batten_facts::json::Value::String(s) => Self::String(s.clone()),
+            batten_facts::json::Value::Array(items) => {
+                Self::Array(items.iter().map(Self::from).collect())
+            }
+            batten_facts::json::Value::Object(map) => Self::Object(Map::from_entries(
                 map.iter()
                     .map(|(key, value)| (Cow::Owned(key.clone()), Self::from(value)))
                     .collect(),
@@ -224,19 +226,21 @@ impl Node {
     /// The same value as a `serde_json::Value`, for the equivalence proof.
     #[cfg(test)]
     #[must_use]
-    pub fn to_json(&self) -> serde_json::Value {
+    pub fn to_json(&self) -> batten_facts::json::Value {
         match self {
-            Self::Null => serde_json::Value::Null,
-            Self::Bool(value) => serde_json::Value::Bool(*value),
-            Self::Number(Number::Unsigned(n)) => serde_json::Value::from(*n),
-            Self::Number(Number::Signed(n)) => serde_json::Value::from(*n),
-            Self::Number(Number::Float(n)) => serde_json::Number::from_f64(*n)
-                .map_or(serde_json::Value::Null, serde_json::Value::Number),
-            Self::String(text) => serde_json::Value::String(text.clone()),
+            Self::Null => batten_facts::json::Value::Null,
+            Self::Bool(value) => batten_facts::json::Value::Bool(*value),
+            Self::Number(Number::Unsigned(n)) => batten_facts::json::Value::from(*n),
+            Self::Number(Number::Signed(n)) => batten_facts::json::Value::from(*n),
+            Self::Number(Number::Float(n)) => batten_facts::json::Number::from_f64(*n).map_or(
+                batten_facts::json::Value::Null,
+                batten_facts::json::Value::Number,
+            ),
+            Self::String(text) => batten_facts::json::Value::String(text.clone()),
             Self::Array(items) => {
-                serde_json::Value::Array(items.iter().map(Self::to_json).collect())
+                batten_facts::json::Value::Array(items.iter().map(Self::to_json).collect())
             }
-            Self::Object(map) => serde_json::Value::Object(
+            Self::Object(map) => batten_facts::json::Value::Object(
                 map.iter()
                     .map(|(key, value)| (key.to_owned(), value.to_json()))
                     .collect(),

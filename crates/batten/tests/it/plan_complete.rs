@@ -50,10 +50,9 @@ fn claimed_repo(name: &str, changed: &[&str], plan: Option<&[&str]>, claimed: bo
     common::git_in(&root, &["config", "user.email", "t@example.com"]);
     common::git_in(&root, &["config", "user.name", "t"]);
     fs::write(root.join("seed.txt"), "seed\n").expect("seed");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let base = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(&root, &["update-ref", "refs/remotes/origin/main", &base]);
+    crate::common::commit_all(&root, "base");
+    let base = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &base);
 
     for path in changed {
         let full = root.join(path);
@@ -112,7 +111,7 @@ fn install_module(root: &Path) {
 }
 
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "plan cover partial",
         "kind": "policy",
         "scope": "tree",

@@ -54,8 +54,8 @@ fn parent() -> PathBuf {
 ///
 /// A case's fixtures live in `<parent>/run-<id>`, and while any case of the run
 /// is alive no other process can take `run-<id>.lock` exclusively, which is the
-/// one thing a reaper must do before removing it. Linux only: `flock(1)` is the
-/// other process asking.
+/// one thing a reaper must do before removing it. The ask is a fresh open
+/// file's exclusive try, which contends as another process's would.
 ///
 /// Fails by: the scratch root no longer per run, or the lock not held by a live
 /// case, so another run's reap could take this one's fixtures mid-case.
@@ -86,9 +86,6 @@ fn this_runs_scratch_is_its_own_and_held_while_it_runs() {
         root.display(),
         parent.display()
     );
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let lock = parent.join(format!("{name}{}", crate::common::RUN_LOCK));
     assert!(
         !free_elsewhere(&lock),
@@ -120,17 +117,15 @@ fn a_target_triples_scratch_is_collected_too() {
         std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
         std::fs::write(sentinel, "").unwrap();
     }
-    let holder = cfg!(target_os = "linux")
-        .then(|| hold_shared(&triple.join(format!("run-live{}", crate::common::RUN_LOCK))));
+    let holder = hold_shared(&triple.join(format!("run-live{}", crate::common::RUN_LOCK)));
     crate::common::reap_finished(&triple, "run-mine");
     assert!(
         !finished.exists(),
         "a triple's finished run was left behind"
     );
-    if let Some(mut holder) = holder {
+    {
         assert!(live.exists(), "a triple's live run was taken");
-        drop(holder.stdin.take());
-        let _ = holder.wait();
+        drop(holder);
     }
 }
 
@@ -140,28 +135,23 @@ fn a_target_triples_scratch_is_collected_too() {
 /// A second process holds `run-other.lock` shared, as a live case of that run
 /// does, and a reap from `run-mine` must leave `run-other` whole; once the
 /// holder exits, the next reap takes the directory and its lock file. The
-/// holder is waited on by its own line and ended by closing its stdin, never by
-/// a clock. Linux only: `flock(1)` is the other process.
+/// holder is its own open file, released by dropping it, never by a clock.
 ///
 /// Fails by: the reap removing an entry whose lock it did not take (the first
 /// assertion), or never removing a finished run's (the second).
 #[test]
 fn a_live_runs_scratch_survives_another_runs_reap() {
-    if !cfg!(target_os = "linux") {
-        return;
-    }
     let parent = crate::common::scratch("reap-live-run");
     let sentinel = parent.join("run-other").join("sentinel");
     std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
     std::fs::write(&sentinel, "").unwrap();
     let lock = parent.join(format!("run-other{}", crate::common::RUN_LOCK));
-    let mut holder = hold_shared(&lock);
+    let holder = hold_shared(&lock);
 
     crate::common::reap_finished(&parent, "run-mine");
     let alive = sentinel.exists();
 
-    drop(holder.stdin.take());
-    let _ = holder.wait();
+    drop(holder);
     crate::common::reap_finished(&parent, "run-mine");
 
     assert!(alive, "a live run's scratch was reaped under it");
@@ -190,48 +180,30 @@ fn a_lockless_entry_is_reaped_and_the_reapers_own_run_is_not() {
     assert!(own.exists(), "the reaping run took its own scratch");
 }
 
-/// A live run's case, as another process: `flock(1)` holding `lock` shared
-/// until its stdin closes. Returned once it echoes the handshake back, which `cat`
-/// can only do after `flock` took the lock, so a case
-/// waits on that line rather than on a clock.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the live run is a real process holding a real advisory lock"
-)]
-fn hold_shared(lock: &std::path::Path) -> std::process::Child {
-    let mut holder = std::process::Command::new("flock")
-        .arg("-s")
-        .arg(lock)
-        .arg("cat")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("start the live run's holder");
-    std::io::Write::write_all(holder.stdin.as_mut().expect("piped"), b"held\n")
-        .expect("send the handshake");
-    let mut line = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(holder.stdout.take().expect("piped")),
-        &mut line,
-    )
-    .expect("read the holder's line");
-    assert_eq!(line.trim(), "held", "the holder took its lock");
-    holder
+/// A live run's case: `lock` held shared on its own open file, IN PROCESS
+/// (CLOUD-3135). An advisory lock belongs to the open file, not the process,
+/// so a reap's own open of the same path contends with it exactly as another
+/// process's would; dropping the file releases it.
+fn hold_shared(lock: &std::path::Path) -> std::fs::File {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock)
+        .expect("open the live run's lock");
+    file.try_lock_shared()
+        .expect("hold the live run's lock: nothing else holds it");
+    file
 }
 
-/// Whether another process can take `lock` exclusively right now.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the question is whether ANOTHER process can take the lock, so another process asks"
-)]
+/// Whether `lock` can be taken exclusively right now, asked on a fresh open
+/// file, which contends with every other open as another process does.
 fn free_elsewhere(lock: &std::path::Path) -> bool {
-    std::process::Command::new("flock")
-        .args(["-x", "-n"])
-        .arg(lock)
-        .arg("true")
-        .status()
-        .expect("run flock")
-        .success()
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .open(lock)
+        .expect("open the lock");
+    file.try_lock().is_ok()
 }
 
 /// Every nextest run reports every failure, whichever caller forgot the flag.
@@ -453,11 +425,7 @@ fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
     let lock = dir.join("run.lock");
     let (report, go) = (dir.join("report"), dir.join("go"));
     for fifo in [&report, &go] {
-        let made = std::process::Command::new("mkfifo")
-            .arg(fifo)
-            .status()
-            .expect("mkfifo runs");
-        assert!(made.success(), "mkfifo {}", fifo.display());
+        crate::common::fifo(fifo);
     }
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -505,7 +473,7 @@ fn a_reaped_wait_holds() {
         return;
     }
     let lock = std::path::PathBuf::from(
-        batten_base::host::var(REAPED_LOCK)
+        batten_facts::host::var(REAPED_LOCK)
             .map(std::ffi::OsString::from)
             .expect("the lock"),
     );
@@ -530,7 +498,7 @@ fn this_process_never_resolves_the_real_data_home() {
     // NO SILENT EXIT (`silent_skip`): a data home the environment names
     // explicitly is the one it chose, and any other must be the run's own.
     assert!(
-        batten_base::host::var("NEXTEST_RUN_ID").is_some(),
+        batten_facts::host::var("NEXTEST_RUN_ID").is_some(),
         "the suite runs under nextest, which gives each test process its own data home"
     );
     let resolved = batten::state::data_dir().expect("a data directory");

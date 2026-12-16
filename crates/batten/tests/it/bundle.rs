@@ -277,15 +277,7 @@ fn the_record_is_in_declaration_order_whatever_order_they_finish_in() {
     // mutation judge's per-case cut files that hang as the timeout it is.
     let gate = scratch("bundle-jobs-order-gate").join("gate");
     let _ = fs::remove_file(&gate);
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, test-only: a FIFO is made by `mkfifo`, and no door in `common` makes one"
-    )]
-    let made = Command::new("mkfifo")
-        .arg(&gate)
-        .streamed_output()
-        .expect("mkfifo runs");
-    assert!(made.status.success(), "{}", said(&made));
+    crate::common::fifo(&gate);
     let gate = gate.to_str().expect("a UTF-8 temp path");
     let slow = format!("cat '{gate}' > /dev/null; echo slow");
     let fast = format!("exec 3> '{gate}'; echo fast");

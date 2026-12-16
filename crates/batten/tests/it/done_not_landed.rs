@@ -117,7 +117,7 @@ fn unlanded_repo(name: &str, transcript_body: Option<&str>) -> (PathBuf, PathBuf
         .build();
 
     // The work: a commit on `work` with no equivalent on `main`.
-    git_in(&repo, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&repo, "work");
     common::write(&repo, "src/b.rs", "pub fn added() {}\n");
     crate::common::commit_all(&repo, "add b");
 
@@ -217,12 +217,11 @@ fn a_rebased_then_landed_branch_does_not_raise() {
     // assert the rebased shape while exercising the trivial one. Landing behind
     // somebody else's commit is also what actually happens on a busy trunk.
     common::write(&repo, "src/other.rs", "pub fn elsewhere() {}\n");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "somebody else landed first"]);
+    crate::common::commit_all(&repo, "somebody else landed first");
     git_in(&repo, &["cherry-pick", "work"]);
     git_in(&repo, &["checkout", "-q", "work"]);
 
-    let head = git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     let landed = git_in(&repo, &["rev-parse", "main"]);
     assert_ne!(head, landed, "the fixture must land it under a new SHA");
     // The keystone, asserted rather than assumed: ancestry says this branch did
@@ -270,10 +269,9 @@ fn an_unconfigured_transcript_records_nothing_and_says_nothing() {
         .git()
         .base_commit()
         .build();
-    git_in(&repo, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&repo, "work");
     common::write(&repo, "src/b.rs", "pub fn added() {}\n");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "add b"]);
+    crate::common::commit_all(&repo, "add b");
     let home = Fixture::at(root.join("home")).build();
 
     let reported = stderr(&record(&repo, &home));
@@ -361,8 +359,8 @@ fn the_finding_is_stored_as_a_settleable_advisory_at_a_latency_tier() {
     let (repo, home) = unlanded_repo("cloud97-shape", Some(&transcript("completed-session")));
     record(&repo, &home);
     let listed = batten_in(&repo, &home, &["state", "list", "-J"]);
-    let document: serde_json::Value =
-        serde_json::from_str(&stdout(&listed)).expect("the listing is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&listed)).expect("the listing is JSON");
     let record = document
         .as_array()
         .and_then(|records| {
@@ -421,10 +419,9 @@ fn a_spawning_rule_in_the_config_does_not_cost_the_repository_its_detector() {
         .git()
         .base_commit()
         .build();
-    git_in(&repo, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&repo, "work");
     common::write(&repo, "src/b.rs", "pub fn added() {}\n");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "add b"]);
+    crate::common::commit_all(&repo, "add b");
     common::write(&repo, "session.jsonl", &transcript("completed-session"));
     let home = Fixture::at(root.join("home")).build();
 

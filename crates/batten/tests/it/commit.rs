@@ -35,7 +35,7 @@ fn fixture(name: &str) -> PathBuf {
 
 fn fixture_with(name: &str, config: &str) -> PathBuf {
     let dir = scratch(name);
-    git_in(&dir, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Accountable Human"]);
     git_in(&dir, &["config", "user.email", "human@example.test"]);
     write(&dir, "batten.toml", config);
@@ -46,7 +46,7 @@ fn fixture_with(name: &str, config: &str) -> PathBuf {
 
 fn commit(dir: &Path, subject: &str) -> String {
     git_in(dir, &["commit", "-q", "--allow-empty", "-m", subject]);
-    git_in(dir, &["rev-parse", "HEAD"])
+    crate::common::head(dir)
 }
 
 fn check_range(dir: &Path, base: &str, head: &str) -> Output {
@@ -71,7 +71,7 @@ fn short(sha: &str) -> String {
 }
 
 fn head(dir: &Path) -> String {
-    git_in(dir, &["rev-parse", "HEAD"])
+    crate::common::head(dir)
 }
 
 // --- the clean path -----------------------------------------------------------
@@ -181,7 +181,7 @@ fn a_merge_commit_is_not_judged() {
     // holding it to the convention would refuse work nobody wrote.
     let dir = fixture("commit-merge");
     let base = head(&dir);
-    git_in(&dir, &["checkout", "-q", "-b", "side"]);
+    crate::common::branch_here(&dir, "side");
     commit(&dir, "feat: on the side");
     git_in(&dir, &["checkout", "-q", "main"]);
     commit(&dir, "feat: on main");
@@ -374,7 +374,7 @@ const FEAT_ONLY: &str = "version = 1\n\n[commit]\nsubject_pattern = '^feat: .+'\
 
 /// `command` adjudicated as Claude Code sees it, from `dir`.
 fn mediated(dir: &Path, command: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("s1"),
         "tool_name": "Bash",

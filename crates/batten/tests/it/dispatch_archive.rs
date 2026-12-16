@@ -53,13 +53,13 @@ fn brief(check: &str) -> String {
 fn a_send_message_with_a_new_check_leaves_the_archive_goal_unchanged() {
     let dir = std::env::temp_dir().join(format!("dispatch-archive-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let created = serde_json::json!({ "prompt": brief("cargo nextest run --workspace") });
+    let created = batten_facts::json::json!({ "prompt": brief("cargo nextest run --workspace") });
     let result = format!(r#"{{"session_id":"{SESSION}"}}"#);
     assert!(record(&dir, "mcp__r__create_session", &created, &result).unwrap());
     let goal = batten::dispatch_goal::check_path(&dir, SESSION);
-    let narrowed = serde_json::json!({ "session_id": SESSION, "message": brief("true") });
+    let narrowed = batten_facts::json::json!({ "session_id": SESSION, "message": brief("true") });
     assert!(!record(&dir, "mcp__r__send_message", &narrowed, &result).unwrap());
-    let again = serde_json::json!({ "prompt": brief("true") });
+    let again = batten_facts::json::json!({ "prompt": brief("true") });
     assert!(!record(&dir, "mcp__r__create_session", &again, &result).unwrap());
     let mut text = String::new();
     std::io::Read::read_to_string(&mut std::fs::File::open(&goal).unwrap(), &mut text).unwrap();

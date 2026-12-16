@@ -72,7 +72,7 @@ pub struct Config {
 /// asks again instead of concluding from a response it never understood.
 #[must_use]
 pub fn head_from_body(body: &str) -> Option<String> {
-    let document = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let document = batten_facts::json::from_str::<batten_facts::json::Value>(body).ok()?;
     let sha = document.get("object")?.get("sha")?.as_str()?;
     (!sha.is_empty()).then(|| sha.to_owned())
 }

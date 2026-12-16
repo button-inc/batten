@@ -199,7 +199,7 @@ fn fixture(name: &str, table: &str) -> PathBuf {
     write(&dir, "Cargo.lock", LOCKFILE);
     write(&dir, ".github/workflows/ci.yml", WORKFLOW);
     write(&dir, "mise-tasks/sbom-actions.tsv", table);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     dir
 }
 

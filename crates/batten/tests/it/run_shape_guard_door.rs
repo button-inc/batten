@@ -137,7 +137,7 @@ impl Door {
 }
 
 fn envelope(command: &str, background: bool) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     let extra = if background {
         r#","run_in_background":true"#
     } else {

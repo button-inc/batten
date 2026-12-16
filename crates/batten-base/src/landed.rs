@@ -333,13 +333,13 @@ pub fn is_key(token: &str) -> bool {
 /// `status`. That is exit 2 — "I could not read the input" — and is distinct
 /// from a dishonest board at exit 1, so a caller piping the wrong thing never
 /// looks like a clean sweep.
-pub fn rows_from(value: &serde_json::Value) -> Result<Vec<Row>> {
+pub fn rows_from(value: &batten_facts::json::Value) -> Result<Vec<Row>> {
     // One payload, a bare array, or an array wrapping one — the three shapes a
     // caller actually produces. The predecessor did this with a `jq -s` slurp
     // and the same unwrap of a single-element array.
-    let items: Vec<&serde_json::Value> = match value {
-        serde_json::Value::Array(items) => match items.as_slice() {
-            [serde_json::Value::Array(inner)] => inner.iter().collect(),
+    let items: Vec<&batten_facts::json::Value> = match value {
+        batten_facts::json::Value::Array(items) => match items.as_slice() {
+            [batten_facts::json::Value::Array(inner)] => inner.iter().collect(),
             _ => items.iter().collect(),
         },
         other => vec![other],
@@ -348,8 +348,9 @@ pub fn rows_from(value: &serde_json::Value) -> Result<Vec<Row>> {
     let mut rows = Vec::with_capacity(items.len());
     for item in items {
         let (Some(id), Some(status)) = (
-            item.get("id").and_then(serde_json::Value::as_str),
-            item.get("status").and_then(serde_json::Value::as_str),
+            item.get("id").and_then(batten_facts::json::Value::as_str),
+            item.get("status")
+                .and_then(batten_facts::json::Value::as_str),
         ) else {
             return Err(UsageError::raise(
                 "landed: not a set of get_issue payloads (need id and status per issue)".to_owned(),
@@ -768,10 +769,10 @@ fn demand(
 /// `status`. The three added keys are OPTIONAL here and refused later by
 /// [`drain`], because whether a row owes them depends on where it falls in the
 /// narrowing — which is not knowable while parsing.
-pub fn claims_from(value: &serde_json::Value) -> Result<Vec<Claim>> {
-    let items: Vec<&serde_json::Value> = match value {
-        serde_json::Value::Array(items) => match items.as_slice() {
-            [serde_json::Value::Array(inner)] => inner.iter().collect(),
+pub fn claims_from(value: &batten_facts::json::Value) -> Result<Vec<Claim>> {
+    let items: Vec<&batten_facts::json::Value> = match value {
+        batten_facts::json::Value::Array(items) => match items.as_slice() {
+            [batten_facts::json::Value::Array(inner)] => inner.iter().collect(),
             _ => items.iter().collect(),
         },
         other => vec![other],
@@ -780,8 +781,9 @@ pub fn claims_from(value: &serde_json::Value) -> Result<Vec<Claim>> {
     let mut claims = Vec::with_capacity(items.len());
     for item in items {
         let (Some(id), Some(status)) = (
-            item.get("id").and_then(serde_json::Value::as_str),
-            item.get("status").and_then(serde_json::Value::as_str),
+            item.get("id").and_then(batten_facts::json::Value::as_str),
+            item.get("status")
+                .and_then(batten_facts::json::Value::as_str),
         ) else {
             return Err(UsageError::raise(
                 "landed: not a set of get_issue payloads (need id and status per issue)".to_owned(),
@@ -803,7 +805,7 @@ pub fn claims_from(value: &serde_json::Value) -> Result<Vec<Claim>> {
                         .filter_map(|entry| {
                             entry
                                 .get("url")
-                                .and_then(serde_json::Value::as_str)
+                                .and_then(batten_facts::json::Value::as_str)
                                 .map(str::to_owned)
                         })
                         .collect()
@@ -983,12 +985,13 @@ mod tests {
     /// One payload, a bare array, or an array wrapping one.
     #[test]
     fn a_claim_set_wrapped_in_an_array_is_read_through_the_wrapper() {
-        let wrapped = serde_json::json!([[{"id": "CLOUD-1", "status": "In Progress"}]]);
+        let wrapped = batten_facts::json::json!([[{"id": "CLOUD-1", "status": "In Progress"}]]);
         let claims = claims_from(&wrapped).unwrap();
         assert_eq!(claims.len(), 1);
         assert_eq!(claims[0].id, "CLOUD-1");
         assert!(claims[0].is_in_progress(&columns()));
-        let todo = claims_from(&serde_json::json!({"id": "CLOUD-2", "status": "Todo"})).unwrap();
+        let todo =
+            claims_from(&batten_facts::json::json!({"id": "CLOUD-2", "status": "Todo"})).unwrap();
         assert!(!todo[0].is_in_progress(&columns()));
     }
 
@@ -1131,14 +1134,14 @@ mod tests {
 
     #[test]
     fn a_payload_missing_status_is_could_not_look_rather_than_a_clean_board() {
-        let value = serde_json::json!([{ "id": "CLOUD-1" }]);
+        let value = batten_facts::json::json!([{ "id": "CLOUD-1" }]);
         assert!(rows_from(&value).is_err());
     }
 
     #[test]
     fn a_single_payload_and_a_wrapped_array_read_alike() {
-        let bare = serde_json::json!({ "id": "CLOUD-1", "status": "Todo" });
-        let wrapped = serde_json::json!([[{ "id": "CLOUD-1", "status": "Todo" }]]);
+        let bare = batten_facts::json::json!({ "id": "CLOUD-1", "status": "Todo" });
+        let wrapped = batten_facts::json::json!([[{ "id": "CLOUD-1", "status": "Todo" }]]);
         // Compared through `ok()` rather than unwrapped: the workspace denies
         // `unwrap`/`expect` on every reachable path, this one included.
         //
@@ -1458,8 +1461,8 @@ mod tests {
     /// the whole demand rests on telling them apart.
     #[test]
     fn parsing_keeps_an_absent_key_distinct_from_an_empty_one() {
-        let absent = serde_json::json!({ "id": "CLOUD-1", "status": "In Progress" });
-        let empty = serde_json::json!({
+        let absent = batten_facts::json::json!({ "id": "CLOUD-1", "status": "In Progress" });
+        let empty = batten_facts::json::json!({
             "id": "CLOUD-1", "status": "In Progress",
             "attachments": [], "gitBranchName": ""
         });

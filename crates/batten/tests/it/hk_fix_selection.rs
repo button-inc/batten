@@ -67,7 +67,7 @@ use batten::rules;
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "gate select wrong",
         "kind": "policy",
         "scope": "tree",
@@ -533,7 +533,7 @@ fn this_repositorys_hk_pkl_declares_stash_on_the_pre_commit_hook() {
 /// at all.
 fn staging_fixture(name: &str, stashing: bool) -> PathBuf {
     let dir = common::scratch_repo(&format!("pre-commit-staging-{name}"));
-    common::git_in(&dir, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&dir);
     common::git_in(&dir, &["config", "user.name", "Fixture"]);
     common::git_in(&dir, &["config", "user.email", "fixture@example.test"]);
     let stash = if stashing {

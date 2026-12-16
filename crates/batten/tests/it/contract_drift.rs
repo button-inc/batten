@@ -40,7 +40,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
     std::fs::write(dir.join(".claude/rules/rust.md"), "# rust\n").unwrap();
     std::fs::write(dir.join(".claude/settings.json"), "{\"hooks\":{}}\n").unwrap();
     std::fs::write(dir.join("mise-tasks/a-gate"), "#!/usr/bin/env bash\ntrue\n").unwrap();
-    common::git_in(&dir, &["init", "-q"]);
+    crate::common::init_main(&dir);
     // Batten is registered on every host's whole surface, as `init` leaves a
     // consumer, so the doctor check behind session start has nothing to owe.
     let wired = common::batten()
@@ -116,7 +116,8 @@ fn notice(output: &Output) -> Option<String> {
         1,
         "exactly one advisory document reaches stdout per call: {raw}"
     );
-    let document: serde_json::Value = serde_json::from_str(&raw).expect("stdout is one document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&raw).expect("stdout is one document");
     assert!(
         document["hookSpecificOutput"]["permissionDecision"].is_null(),
         "an advisory carries no verdict field"
@@ -440,9 +441,8 @@ fn a_repository_that_declares_no_contract_surface_is_silent_rather_than_stable()
     // collapsing them would report an unmeasured repository as stable forever.
     let dir = scratch("contract-undeclared");
     std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
-    common::git_in(&dir, &["init", "-q"]);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::init_main(&dir);
+    crate::common::commit_all(&dir, "seed");
     assert_eq!(drift(&dir, "s1").pipe_notice(), None);
     assert!(!dir.join(".git/batten-contract").exists());
 }
@@ -505,8 +505,8 @@ fn each_wiring_names_the_event_it_was_called_on() {
         let output = drift_on(&dir, &session, event, &[]);
 
         let raw = common::stdout(&output);
-        let document: serde_json::Value =
-            serde_json::from_str(&raw).expect("stdout is one document");
+        let document: batten_facts::json::Value =
+            batten_facts::json::from_str(&raw).expect("stdout is one document");
         assert_eq!(
             document["hookSpecificOutput"]["hookEventName"], event,
             "the document names the event it was called on, not a constant: {raw}"

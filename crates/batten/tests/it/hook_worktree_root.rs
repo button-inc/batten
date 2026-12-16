@@ -52,7 +52,7 @@ reason = "use `mise run land`"
 
 /// A payload the policy above refuses.
 fn banned_payload() -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": "gh pr merge 42" }
@@ -292,7 +292,7 @@ fn a_session_that_stood_in_the_main_checkout_is_judged_by_the_worktree_it_moves_
 
 /// The same refused call, carrying the session it belongs to (CLOUD-2204).
 fn hook_in_session(dir: &Path, session: &str) -> Output {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "session_id": session,
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
@@ -457,16 +457,16 @@ fn hook_call(
     payload_cwd: Option<&Path>,
     session: &str,
     tool: &str,
-    tool_input: &serde_json::Value,
+    tool_input: &batten_facts::json::Value,
 ) -> Output {
-    let mut payload = serde_json::json!({
+    let mut payload = batten_facts::json::json!({
         "session_id": session,
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": tool_input,
     });
     if let Some(cwd) = payload_cwd {
-        payload["cwd"] = serde_json::json!(cwd);
+        payload["cwd"] = batten_facts::json::json!(cwd);
     }
     let mut command = common::batten();
     command
@@ -492,7 +492,7 @@ fn bash(process_cwd: &Path, cwd: &Path, session: &str, command: &str) -> Output 
         Some(cwd),
         session,
         "Bash",
-        &serde_json::json!({ "command": command }),
+        &batten_facts::json::json!({ "command": command }),
     )
 }
 
@@ -538,8 +538,8 @@ fn armed() -> String {
     )
 }
 
-fn edit(path: &Path) -> serde_json::Value {
-    serde_json::json!({"file_path": path, "old_string": "x", "new_string": "y"})
+fn edit(path: &Path) -> batten_facts::json::Value {
+    batten_facts::json::json!({"file_path": path, "old_string": "x", "new_string": "y"})
 }
 
 #[test]
@@ -583,7 +583,7 @@ fn a_reach_out_of_the_home_is_refused_only_where_the_home_arms_it() {
             Some(home),
             session,
             "Write",
-            &serde_json::json!({"file_path": b.join("new/x"), "content": "x"}),
+            &batten_facts::json::json!({"file_path": b.join("new/x"), "content": "x"}),
         );
         assert_eq!(
             denied(&written),

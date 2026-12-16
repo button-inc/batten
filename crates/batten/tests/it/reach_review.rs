@@ -9,7 +9,7 @@
 use crate::common;
 
 fn shell(mode: &str, command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "permission_mode": mode,
         "tool_name": "Bash",
@@ -116,7 +116,7 @@ fn a_compound_redirect_onto_a_protected_path_is_refused() {
         "for f in a; do echo x; done > batten.toml",
     ] {
         let decided = verdict(
-            &serde_json::json!({
+            &batten_facts::json::json!({
                 "hook_event_name": "PreToolUse",
                 "tool_name": "Bash",
                 "tool_input": { "command": command },

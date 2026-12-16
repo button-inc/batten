@@ -86,7 +86,7 @@ impl Dispatch {
         )
         .unwrap();
         fs::set_permissions(&recorder, fs::Permissions::from_mode(0o755)).unwrap();
-        let program = serde_json::to_string(recorder.to_str().unwrap()).unwrap();
+        let program = batten_facts::json::to_string(recorder.to_str().unwrap()).unwrap();
         let mut declared = String::new();
         for (name, tag) in rows {
             use std::fmt::Write as _;

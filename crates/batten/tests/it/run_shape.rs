@@ -243,7 +243,7 @@ fn fixture(name: &str) -> PathBuf {
         ),
     )
     .expect("write the fixture authority");
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&root);
     root
 }
 
@@ -262,13 +262,13 @@ fn hook_background(root: &Path, command: &str, background: bool) -> (bool, Strin
 }
 
 fn decide(root: &Path, command: &str, background: Option<bool>) -> (bool, String) {
-    let mut tool_input = serde_json::json!({"command": command});
+    let mut tool_input = batten_facts::json::json!({"command": command});
     if let Some(flag) = background
         && let Some(object) = tool_input.as_object_mut()
     {
         object.insert("run_in_background".to_owned(), flag.into());
     }
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": tool_input,

@@ -123,8 +123,7 @@ fn a_linked_worktree_counts_its_own_files_rather_than_the_main_checkouts() {
         .file("shared.txt", "main's own text\n")
         .git()
         .build();
-    git_in(&main, &["add", "-A"]);
-    git_in(&main, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&main, "base");
     git_in(&main, &["branch", "sibling"]);
 
     let linked = main.join("..").join("worktree-own-files-linked");
@@ -140,8 +139,7 @@ fn a_linked_worktree_counts_its_own_files_rather_than_the_main_checkouts() {
         ],
     );
     std::fs::write(linked.join("shared.txt"), "the branch's own text\n").unwrap();
-    git_in(&linked, &["add", "-A"]);
-    git_in(&linked, &["commit", "-q", "-m", "this branch's own text"]);
+    crate::common::commit_all(&linked, "this branch's own text");
 
     // The premise: the two checkouts must actually differ, or the walk cannot
     // tell which one it read.

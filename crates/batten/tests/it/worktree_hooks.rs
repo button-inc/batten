@@ -30,7 +30,7 @@ fn canonical(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).expect("the fixture resolves")
 }
 
-fn hook(dir: &Path, payload: &serde_json::Value) -> std::process::Output {
+fn hook(dir: &Path, payload: &batten_facts::json::Value) -> std::process::Output {
     run_with_stdin(
         dir,
         &["adjudicate", "--harness", "claude-code"],
@@ -41,14 +41,14 @@ fn hook(dir: &Path, payload: &serde_json::Value) -> std::process::Output {
 fn create(dir: &Path, name: &str) -> std::process::Output {
     hook(
         dir,
-        &serde_json::json!({ "hook_event_name": "WorktreeCreate", "name": name, "cwd": dir }),
+        &batten_facts::json::json!({ "hook_event_name": "WorktreeCreate", "name": name, "cwd": dir }),
     )
 }
 
 fn remove(dir: &Path, worktree: &Path) -> std::process::Output {
     hook(
         dir,
-        &serde_json::json!({ "hook_event_name": "WorktreeRemove", "worktree_path": worktree, "cwd": dir }),
+        &batten_facts::json::json!({ "hook_event_name": "WorktreeRemove", "worktree_path": worktree, "cwd": dir }),
     )
 }
 
@@ -139,8 +139,7 @@ fn a_removed_worktree_keeps_its_branch_when_no_trunk_resolves() {
     common::write(&dir, "batten.toml", "version = 1\n");
     common::write(&dir, "notes.md", "ordinary\n");
     common::init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     let dir = canonical(&dir);
     assert_eq!(create(&dir, "c").status.code(), Some(0));
     let c = dir.join(".claude/worktrees/c");

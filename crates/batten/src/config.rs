@@ -514,11 +514,11 @@ pub fn deprecation_line(standing: &Standing) -> String {
 /// Raises a [`UsageError`] (→ exit `1`) when `text` is not a JSON object carrying
 /// a `properties` map — a schema this cannot read is not a schema with no keys.
 pub fn schema_keys(text: &str, source: &str) -> Result<std::collections::BTreeSet<String>> {
-    let parsed: serde_json::Value = serde_json::from_str(text)
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(text)
         .map_err(|err| UsageError::raise(format!("unreadable schema {source}: {err}")))?;
     let properties = parsed
         .get("properties")
-        .and_then(serde_json::Value::as_object);
+        .and_then(batten_facts::json::Value::as_object);
     let Some(properties) = properties else {
         return Err(UsageError::raise(format!(
             "unreadable schema {source}: no `properties` map, so its key set cannot be compared"
@@ -813,7 +813,7 @@ pub struct OverrideConfig {
     /// `[[waiver]]` table is removed from the engine, here as in the authority.
     #[serde(default, rename = "waiver", skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
-    pub waivers: Option<serde_json::Value>,
+    pub waivers: Option<batten_facts::json::Value>,
 }
 
 /// Parse an *override* layer, without the [`Config::min_batten_version`] gate.
@@ -895,7 +895,7 @@ pub fn parse_override(text: &str, source: &str) -> Result<OverrideConfig> {
 pub fn override_schema() -> Result<String> {
     let mut schema = schemars::schema_for!(OverrideConfig);
     cap_text_leaves(&mut schema)?;
-    Ok(serde_json::to_string_pretty(&schema)?)
+    Ok(batten_facts::json::to_string_pretty(&schema)?)
 }
 
 /// Attach a table's declared class to a validator's refusal (CLOUD-1313).
@@ -1412,8 +1412,8 @@ impl serde::ser::SerializeMap for &mut TextMeter {
         key: &T,
     ) -> std::result::Result<(), MeterError> {
         // An identifier, never metered; captured only to fill the pointer.
-        self.key = match serde_json::to_value(key) {
-            Ok(serde_json::Value::String(key)) => key,
+        self.key = match batten_facts::json::to_value(key) {
+            Ok(batten_facts::json::Value::String(key)) => key,
             Ok(other) => other.to_string(),
             Err(error) => return Err(MeterError(error.to_string())),
         };
@@ -1488,7 +1488,7 @@ fn cap_text_leaves(schema: &mut schemars::Schema) -> Result<()> {
     let mut caps = std::collections::BTreeMap::new();
     collect_text_leaves(&root, &root, "", "", &mut Vec::new(), &mut caps)?;
     for (at, (cap, _)) in caps {
-        if let Some(serde_json::Value::Object(leaf)) = schema.pointer_mut(&at) {
+        if let Some(batten_facts::json::Value::Object(leaf)) = schema.pointer_mut(&at) {
             leaf.insert("maxLength".to_owned(), cap.into());
         }
     }
@@ -1507,8 +1507,8 @@ fn extend_path(path: &str, segment: &str) -> String {
 
 /// The recursive half of [`cap_text_leaves`]: record `(cap, path)` per leaf.
 fn collect_text_leaves(
-    root: &serde_json::Value,
-    node: &serde_json::Value,
+    root: &batten_facts::json::Value,
+    node: &batten_facts::json::Value,
     at: &str,
     path: &str,
     visiting: &mut Vec<String>,
@@ -1519,7 +1519,7 @@ fn collect_text_leaves(
     };
     if let Some(name) = object
         .get("$ref")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .and_then(|reference| reference.strip_prefix("#/$defs/"))
         && !visiting.iter().any(|seen| seen == name)
         && let Some(def) = root.get("$defs").and_then(|defs| defs.get(name))
@@ -1530,8 +1530,8 @@ fn collect_text_leaves(
         visiting.pop();
     }
     let typed_text = match object.get("type") {
-        Some(serde_json::Value::String(kind)) => kind == "string",
-        Some(serde_json::Value::Array(kinds)) => kinds.iter().any(|kind| kind == "string"),
+        Some(batten_facts::json::Value::String(kind)) => kind == "string",
+        Some(batten_facts::json::Value::Array(kinds)) => kinds.iter().any(|kind| kind == "string"),
         _ => false,
     };
     if typed_text && !object.contains_key("enum") && !object.contains_key("const") {
@@ -1547,7 +1547,7 @@ fn collect_text_leaves(
             caps.insert(at.to_owned(), (cap, path.to_owned()));
         }
     }
-    if let Some(serde_json::Value::Object(properties)) = object.get("properties") {
+    if let Some(batten_facts::json::Value::Object(properties)) = object.get("properties") {
         for (key, child) in properties {
             let child_at = format!("{at}/properties/{}", pointer_token(key));
             collect_text_leaves(
@@ -1562,7 +1562,7 @@ fn collect_text_leaves(
     }
     let element = extend_path(path, "[]");
     match object.get("items") {
-        Some(items @ serde_json::Value::Object(_)) => {
+        Some(items @ batten_facts::json::Value::Object(_)) => {
             collect_text_leaves(
                 root,
                 items,
@@ -1572,7 +1572,7 @@ fn collect_text_leaves(
                 caps,
             )?;
         }
-        Some(serde_json::Value::Array(items)) => {
+        Some(batten_facts::json::Value::Array(items)) => {
             for (index, item) in items.iter().enumerate() {
                 let item_at = format!("{at}/items/{index}");
                 collect_text_leaves(root, item, &item_at, &element, visiting, caps)?;
@@ -1580,25 +1580,27 @@ fn collect_text_leaves(
         }
         _ => {}
     }
-    if let Some(serde_json::Value::Array(items)) = object.get("prefixItems") {
+    if let Some(batten_facts::json::Value::Array(items)) = object.get("prefixItems") {
         for (index, item) in items.iter().enumerate() {
             let item_at = format!("{at}/prefixItems/{index}");
             collect_text_leaves(root, item, &item_at, &element, visiting, caps)?;
         }
     }
     let value_path = extend_path(path, "*");
-    if let Some(additional @ serde_json::Value::Object(_)) = object.get("additionalProperties") {
+    if let Some(additional @ batten_facts::json::Value::Object(_)) =
+        object.get("additionalProperties")
+    {
         let child_at = format!("{at}/additionalProperties");
         collect_text_leaves(root, additional, &child_at, &value_path, visiting, caps)?;
     }
-    if let Some(serde_json::Value::Object(patterns)) = object.get("patternProperties") {
+    if let Some(batten_facts::json::Value::Object(patterns)) = object.get("patternProperties") {
         for (key, child) in patterns {
             let child_at = format!("{at}/patternProperties/{}", pointer_token(key));
             collect_text_leaves(root, child, &child_at, &value_path, visiting, caps)?;
         }
     }
     for combinator in ["anyOf", "oneOf", "allOf"] {
-        if let Some(serde_json::Value::Array(branches)) = object.get(combinator) {
+        if let Some(batten_facts::json::Value::Array(branches)) = object.get(combinator) {
             for (index, branch) in branches.iter().enumerate() {
                 let branch_at = format!("{at}/{combinator}/{index}");
                 collect_text_leaves(root, branch, &branch_at, path, visiting, caps)?;
@@ -4078,7 +4080,7 @@ pub fn schema() -> Result<String> {
     SCHEMA_DERIVATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut derived = schemars::schema_for!(Config);
     cap_text_leaves(&mut derived)?;
-    let derived = serde_json::to_string_pretty(&derived)?;
+    let derived = batten_facts::json::to_string_pretty(&derived)?;
     Ok(DERIVED.get_or_init(|| derived).clone())
 }
 
@@ -4781,7 +4783,7 @@ mod tests {
         assert_eq!(found, vec!["rule unmeterable (boom)".to_owned()]);
     }
 
-    fn capped(schema: serde_json::Value) -> Result<serde_json::Value> {
+    fn capped(schema: batten_facts::json::Value) -> Result<batten_facts::json::Value> {
         let mut schema = schemars::Schema::try_from(schema).unwrap();
         cap_text_leaves(&mut schema)?;
         Ok(schema.as_value().clone())
@@ -4791,7 +4793,7 @@ mod tests {
     /// enumerated or non-text one gets none; a `$def` two caps reach is refused.
     #[test]
     fn every_text_leaf_is_capped_by_the_column_it_is_reached_as() {
-        let row = serde_json::json!({
+        let row = batten_facts::json::json!({
             "type": "object",
             "properties": {
                 "reason": {"type": "string"},
@@ -4800,7 +4802,7 @@ mod tests {
                 "fixed": {"type": "string", "const": "a"}
             }
         });
-        let out = capped(serde_json::json!({
+        let out = capped(batten_facts::json::json!({
             "type": "object",
             "properties": {
                 "rule": {"type": "array", "items": {"$ref": "#/$defs/Row"}},
@@ -4819,7 +4821,10 @@ mod tests {
             }
         }))
         .unwrap();
-        let cap = |pointer: &str| out.pointer(pointer).and_then(serde_json::Value::as_u64);
+        let cap = |pointer: &str| {
+            out.pointer(pointer)
+                .and_then(batten_facts::json::Value::as_u64)
+        };
         let max = |limit: usize| Some(u64::try_from(limit).unwrap());
         assert_eq!(
             cap("/$defs/Row/properties/reason/maxLength"),
@@ -4853,7 +4858,7 @@ mod tests {
             "a `$def` reached through another"
         );
 
-        let twice = capped(serde_json::json!({
+        let twice = capped(batten_facts::json::json!({
             "type": "object",
             "properties": {
                 "rule": {"type": "array", "items": {"$ref": "#/$defs/Row"}},

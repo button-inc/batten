@@ -46,8 +46,7 @@ fn repo(name: &str, files: &[(&str, &str)]) -> PathBuf {
         fs::write(full, body).expect("write the fixture file");
     }
     install_module(&root);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     root
 }
 

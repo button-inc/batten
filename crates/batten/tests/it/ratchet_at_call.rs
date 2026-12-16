@@ -70,7 +70,7 @@ fn fixture_with(
     common::init_repo(&dir);
     crate::common::commit_all(&dir, "seed");
     common::git_in(&dir, &["branch", "-M", "main"]);
-    common::git_in(&dir, &["checkout", "-qb", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     if !branch.is_empty() {
         write(branch);
         crate::common::commit_all(&dir, "branch");
@@ -78,8 +78,8 @@ fn fixture_with(
     dir
 }
 
-fn hook(dir: &Path, tool: &str, input: &serde_json::Value) -> Output {
-    let payload = serde_json::json!({
+fn hook(dir: &Path, tool: &str, input: &batten_facts::json::Value) -> Output {
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": input,
@@ -108,7 +108,7 @@ fn hook(dir: &Path, tool: &str, input: &serde_json::Value) -> Output {
 /// The deny reason, or `None` when the call is not refused.
 fn denied(output: &Output) -> Option<String> {
     let raw = common::stdout(output);
-    let document: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let document: batten_facts::json::Value = batten_facts::json::from_str(raw.trim()).ok()?;
     let inner = &document["hookSpecificOutput"];
     (inner["permissionDecision"] == "deny").then(|| {
         inner["permissionDecisionReason"]
@@ -122,7 +122,7 @@ fn edit(dir: &Path, path: &str, old: &str, new: &str) -> Output {
     hook(
         dir,
         "Edit",
-        &serde_json::json!({"file_path": dir.join(path), "old_string": old, "new_string": new}),
+        &batten_facts::json::json!({"file_path": dir.join(path), "old_string": old, "new_string": new}),
     )
 }
 
@@ -130,7 +130,7 @@ fn write(dir: &Path, path: &str, content: &str) -> Output {
     hook(
         dir,
         "Write",
-        &serde_json::json!({"file_path": dir.join(path), "content": content}),
+        &batten_facts::json::json!({"file_path": dir.join(path), "content": content}),
     )
 }
 

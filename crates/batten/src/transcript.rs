@@ -83,8 +83,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use batten_facts::json::Value;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[cfg(test)]
 use crate::config_check::transcript::validate;
@@ -795,7 +795,7 @@ fn tally_under(
     let saved = entry
         .as_ref()
         .and_then(|(at, key)| crate::cache::read(at, key))
-        .and_then(|body| serde_json::from_slice::<Tallied>(&body).ok())
+        .and_then(|body| batten_facts::json::from_slice::<Tallied>(&body).ok())
         .filter(|saved| saved.head == head && saved.offset <= len);
     let (mut tally, mut read_sessions, offset) = saved.map_or_else(
         || (Tally::default(), ReadSessions::new(), 0),
@@ -828,7 +828,7 @@ fn tally_under(
     };
     if whole > 0
         && let Some((at, key)) = &entry
-        && let Ok(body) = serde_json::to_vec(&advanced)
+        && let Ok(body) = batten_facts::json::to_vec(&advanced)
     {
         crate::cache::write(at, key, &body);
     }
@@ -1479,7 +1479,7 @@ pub fn parse_keyed(
         if text.trim().is_empty() {
             continue;
         }
-        let whole: Option<Line> = serde_json::from_str(text).ok();
+        let whole: Option<Line> = batten_facts::json::from_str(text).ok();
         let parsed: Line = whole
             .or_else(|| {
                 let tail = torn_tail(text)?;
@@ -1537,7 +1537,7 @@ fn torn_tail(text: &str) -> Option<Line> {
     text.match_indices("{\"")
         .map(|(at, _)| at)
         .filter(|at| *at > 0)
-        .find_map(|at| serde_json::from_str::<Line>(&text[at..]).ok())
+        .find_map(|at| batten_facts::json::from_str::<Line>(&text[at..]).ok())
 }
 
 /// Accumulate one line's agent-context facts.
@@ -1725,7 +1725,7 @@ fn collect(
         return Ok(());
     };
     for block in blocks {
-        let Ok(block) = serde_json::from_value::<Block>(block.clone()) else {
+        let Ok(block) = batten_facts::json::from_value::<Block>(block.clone()) else {
             continue;
         };
         match block.kind.as_str() {
@@ -1886,7 +1886,7 @@ fn result_text(content: &Value) -> String {
 /// this module's own forward-compatibility law, applied from the other side.
 #[must_use]
 pub fn authored_session_id(line: &str) -> Option<String> {
-    let parsed: Line = serde_json::from_str(line).ok()?;
+    let parsed: Line = batten_facts::json::from_str(line).ok()?;
     if parsed.is_sidechain == Some(true) {
         return None;
     }
@@ -2187,7 +2187,7 @@ impl Attachment {
         if let Some(document) = self
             .stdout
             .as_deref()
-            .and_then(|stdout| serde_json::from_str::<Value>(stdout).ok())
+            .and_then(|stdout| batten_facts::json::from_str::<Value>(stdout).ok())
         {
             let specific = &document["hookSpecificOutput"];
             for key in ["permissionDecisionReason", "additionalContext"] {
@@ -2751,7 +2751,7 @@ mod tests {
     }
 
     fn attachment(json: &str) -> Attachment {
-        serde_json::from_str(json).expect("an attachment")
+        batten_facts::json::from_str(json).expect("an attachment")
     }
 
     /// Fails by: an empty stream joined in, a separator before the first part,
@@ -2960,7 +2960,8 @@ mod tests {
     /// link put anywhere but beside the transcript's.
     #[test]
     fn a_declared_path_is_read_and_its_task_link_sits_beside_it() {
-        let config = |json: &str| serde_json::from_str::<TranscriptConfig>(json).expect("config");
+        let config =
+            |json: &str| batten_facts::json::from_str::<TranscriptConfig>(json).expect("config");
         assert_eq!(
             configured_path(Some(&config(r#"{"path": "t/session.jsonl"}"#))),
             Some(PathBuf::from("t/session.jsonl"))
@@ -3217,7 +3218,7 @@ mod tests {
 
     /// The refusals one tool-result record yields, as `(call, finding count)`.
     fn refusals_in(content: &str, is_error: bool) -> Vec<(String, usize)> {
-        let record = serde_json::json!({
+        let record = batten_facts::json::json!({
             "type": "user",
             "sessionId": "s",
             "message": {"role": "user", "content": [{

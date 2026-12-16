@@ -524,7 +524,7 @@ fn stamped_pair(dir: &Path) -> Result<(String, String)> {
 pub fn commit_stamp(
     site: &crate::hook::CommitSite,
     attribution: &Attribution,
-) -> Result<serde_json::Value> {
+) -> Result<batten_facts::json::Value> {
     let deny = Matchers::compile("identity_deny", &attribution.identity_deny)?;
     let author = stamped_half(site, "author");
     let committer = stamped_half(site, "committer");
@@ -535,7 +535,7 @@ pub fn commit_stamp(
         (false, true) => "committer",
         (false, false) => "none",
     };
-    Ok(serde_json::json!({
+    Ok(batten_facts::json::json!({
         "dir": site.dir.display().to_string(),
         "placed": true,
         "denied_half": denied_half,
@@ -563,7 +563,7 @@ fn stamped_half(site: &crate::hook::CommitSite, half: &str) -> Option<String> {
     for (field, slot) in [("name", &mut name), ("email", &mut email)] {
         let env_key = format!("GIT_{}_{}", half.to_uppercase(), field.to_uppercase());
         // The hook's own environment is the shell's, and outranks `-c`.
-        if batten_base::host::var(&env_key).is_none() {
+        if batten_facts::host::var(&env_key).is_none() {
             let configured = |key: String| {
                 site.config
                     .iter()
@@ -661,7 +661,7 @@ fn forge_user() -> Option<Identity> {
     if !answer.is_reading() {
         return None;
     }
-    let user: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let user: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     let login = user["login"].as_str().filter(|login| !login.is_empty())?;
     let name = user["name"]
         .as_str()
@@ -1392,7 +1392,8 @@ mod tests {
         // from this side too: the fields degrade in their VALUE, never by
         // disappearing, so a consumer can tell "this host declares nothing" from
         // "this record predates the field".
-        let rendered = serde_json::to_value(capture(Harness::ExitCode, None, None)).unwrap();
+        let rendered =
+            batten_facts::json::to_value(capture(Harness::ExitCode, None, None)).unwrap();
         for field in ["modelId", "harness", "session"] {
             assert!(
                 rendered[field].is_string(),
@@ -1428,7 +1429,8 @@ mod tests {
         // TOKEN is Batten's own vocabulary (`--harness claude-code`), not a
         // vendor's product string in a commit.
         for harness in Harness::ALL {
-            let rendered = serde_json::to_string(&capture(*harness, Some("m"), Some("s"))).unwrap();
+            let rendered =
+                batten_facts::json::to_string(&capture(*harness, Some("m"), Some("s"))).unwrap();
             assert!(
                 !rendered.contains("Co-Authored-By") && !rendered.contains("Assisted-by"),
                 "{}: a trailer spelling reached the capture",

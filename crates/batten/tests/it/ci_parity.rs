@@ -187,7 +187,7 @@ use batten::rules;
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "job check other",
         "kind": "policy",
         "scope": "tree",
@@ -1336,7 +1336,7 @@ fn a_returned_dependabot_config_is_refused() {
     common::write(&root, ".github/dependabot.yml", "version: 2\n");
     // `tracked` is a git fact, so the fixture has to be a repository for the
     // file to be visible to the predicate at all.
-    common::git_in(&root, &["init", "-q"]);
+    crate::common::init_main(&root);
     common::git_in(&root, &["add", "-A"]);
     assert!(
         !findings(&root).is_empty(),

@@ -233,10 +233,10 @@ fn record_raw(dir: &Path, family: &str, lines: &str) {
 /// case needs a tag or it meets the tagless refusal instead of the predicate.
 fn done_repo(name: &str) -> PathBuf {
     let dir = fixture(&format!("done-{name}"), false);
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&dir, "work");
     crate::common::commit_all(&dir, "chore: init");
     git_in(&dir, &["branch", "main"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
     git_in(&dir, &["tag", "v0.0.1", "main"]);
     dir
 }
@@ -245,7 +245,7 @@ fn done_repo(name: &str) -> PathBuf {
 fn land(dir: &Path, message: &str) {
     git_in(dir, &["checkout", "-q", "main"]);
     git_in(dir, &["commit", "-q", "--allow-empty", "-m", message]);
-    git_in(dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(dir, "refs/remotes/origin/main", "main");
 }
 
 fn release(dir: &Path, tag: &str) {
@@ -424,7 +424,7 @@ fn set(issues: &[String]) -> String {
 /// The done-pr gate over `stdin`, in a fixture of its own.
 fn done_pr(name: &str, stdin: &str) -> (Option<i32>, String) {
     let dir = fixture(&format!("done-pr-{name}"), false);
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&dir, "work");
     crate::common::commit_all(&dir, "chore: init");
     gate(&dir, "done-pr", &[], stdin)
 }
@@ -617,9 +617,8 @@ fn the_output_is_a_pointer_never_a_title() {
 #[test]
 fn a_done_pr_record_without_its_census_is_torn() {
     let dir = fixture("done-pr-torn", false);
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "chore: init"]);
+    crate::common::branch_here(&dir, "work");
+    crate::common::commit_all(&dir, "chore: init");
     record_raw(&dir, "done-pr", "issue\tCLOUD-1\t0\n");
     let (code, text) = decide(&dir);
     assert_eq!(code, Some(2), "{text}");
@@ -648,7 +647,7 @@ fn row(id: &str, cancel: Option<&str>, complete: Option<&str>, dup: Option<&str>
 
 fn duplicate_repo(name: &str) -> PathBuf {
     let dir = fixture(&format!("duplicate-close-{name}"), false);
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&dir, "work");
     crate::common::commit_all(&dir, "chore: init");
     dir
 }
@@ -785,7 +784,7 @@ fn the_report_carries_no_body_and_is_byte_stable() {
 /// A repository on a keyless branch, carrying the committed pattern table.
 fn deferral_repo(name: &str) -> PathBuf {
     let dir = fixture(&format!("deferral-{name}"), true);
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&dir, "work");
     crate::common::commit_all(&dir, "chore: init");
     dir
 }
@@ -904,10 +903,10 @@ fn a_deferral_record_without_its_census_is_torn() {
 /// commits serve `served` — each entry one commit's `Refs:` trailer.
 fn closing_repo(name: &str, served: &[&str]) -> PathBuf {
     let dir = fixture(&format!("closing-key-{name}"), true);
-    git_in(&dir, &["checkout", "-q", "-b", "main"]);
+    crate::common::branch_here(&dir, "main");
     crate::common::commit_all(&dir, "chore: init");
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
+    crate::common::branch_here(&dir, "work");
     for trailer in served {
         git_in(
             &dir,

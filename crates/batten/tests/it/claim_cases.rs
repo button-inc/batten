@@ -264,7 +264,7 @@ mod claim {
             std::fs::read_to_string(self.store().join("claim.feature-claim")).ok()
         }
 
-        fn check(&self, payload: &serde_json::Value, flags: &[&str]) -> Ran {
+        fn check(&self, payload: &batten_facts::json::Value, flags: &[&str]) -> Ran {
             self.run(flags, &payload.to_string())
         }
 
@@ -435,8 +435,8 @@ mod claim {
     }
 
     /// A `get_issue` payload.
-    fn issue(id: &str, status: &str) -> serde_json::Value {
-        serde_json::json!({
+    fn issue(id: &str, status: &str) -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "id": id,
             "status": status,
             "description": refined_body(),
@@ -446,7 +446,7 @@ mod claim {
 
     /// A clone whose session stamp and read baseline both agree with the body:
     /// the legitimate path, where only the competitor rules can say anything.
-    fn ready_to_pull(name: &str) -> (Clone, serde_json::Value) {
+    fn ready_to_pull(name: &str) -> (Clone, batten_facts::json::Value) {
         let clone = Clone::new(name);
         clone.stamp();
         clone.read_receipt("CLOUD-1", &refined_body());
@@ -467,7 +467,7 @@ mod claim {
     fn a_second_session_on_the_branch_claims_a_row_the_first_moved_without_takeover() {
         let (mut clone, _) = ready_to_pull("sibling");
         let mut moved = issue("CLOUD-1", "In Progress");
-        moved["assignee"] = serde_json::json!("the shared tracker identity");
+        moved["assignee"] = batten_facts::json::json!("the shared tracker identity");
         clone.log = "feat: another row's work (CLOUD-2)\n".to_owned();
         let rival = clone.check(&moved, &[]);
         assert_eq!(rival.code, 2, "{}", rival.err);
@@ -522,7 +522,7 @@ mod claim {
         // payload.
         let (clone, _) = ready_to_pull("assigned");
         let mut payload = issue("CLOUD-1", "Todo");
-        payload["assignee"] = serde_json::json!("someone");
+        payload["assignee"] = batten_facts::json::json!("someone");
         let ran = clone.check(&payload, &[]);
         assert_eq!(ran.code, 2);
         assert!(ran.err.contains("CLOUD-1 assigned"), "{}", ran.err);
@@ -534,10 +534,10 @@ mod claim {
     /// that default is load-bearing: the narrowing can only turn a false
     /// refusal into a pull, never a real competitor into a silent pass. One
     /// case per attachment, so each stays one fast behaviour.
-    fn attachment(name: &str, value: &serde_json::Value, refuses: bool, why: &str) {
+    fn attachment(name: &str, value: &batten_facts::json::Value, refuses: bool, why: &str) {
         let (clone, _) = ready_to_pull(name);
         let mut payload = issue("CLOUD-1", "Todo");
-        payload["attachments"] = serde_json::json!([value]);
+        payload["attachments"] = batten_facts::json::json!([value]);
         let ran = clone.check(&payload, &[]);
         if refuses {
             assert_eq!(ran.code, 2, "{why}");
@@ -560,7 +560,7 @@ mod claim {
     fn a_merged_pull_request_is_a_predecessor() {
         attachment(
             "pr-merged",
-            &serde_json::json!({ "url": PR, "state": "merged" }),
+            &batten_facts::json::json!({ "url": PR, "state": "merged" }),
             false,
             "a merged pull request is a predecessor",
         );
@@ -570,7 +570,7 @@ mod claim {
     fn the_merged_boolean_alone_stands_the_pull_request_rule_down() {
         attachment(
             "pr-merged-bool",
-            &serde_json::json!({ "url": PR, "merged": true }),
+            &batten_facts::json::json!({ "url": PR, "merged": true }),
             false,
             "the merged BOOLEAN alone is enough, without a state string",
         );
@@ -580,7 +580,7 @@ mod claim {
     fn a_closed_unmerged_pull_request_is_not_in_flight() {
         attachment(
             "pr-closed",
-            &serde_json::json!({ "url": PR, "state": "closed" }),
+            &batten_facts::json::json!({ "url": PR, "state": "closed" }),
             false,
             "a closed unmerged pull request is not in flight either",
         );
@@ -590,7 +590,7 @@ mod claim {
     fn a_pull_request_state_is_read_case_insensitively() {
         attachment(
             "pr-upper",
-            &serde_json::json!({ "url": PR, "state": "MERGED" }),
+            &batten_facts::json::json!({ "url": PR, "state": "MERGED" }),
             false,
             "the state is read case-insensitively, as the API spells it",
         );
@@ -600,7 +600,7 @@ mod claim {
     fn a_pull_request_with_no_state_still_refuses() {
         attachment(
             "pr-absent",
-            &serde_json::json!({ "url": PR }),
+            &batten_facts::json::json!({ "url": PR }),
             true,
             "the SAME payload without the state still refuses",
         );
@@ -610,7 +610,7 @@ mod claim {
     fn an_open_pull_request_still_refuses() {
         attachment(
             "pr-open",
-            &serde_json::json!({ "url": PR, "state": "open" }),
+            &batten_facts::json::json!({ "url": PR, "state": "open" }),
             true,
             "an open pull request still refuses — the rule is not deleted",
         );
@@ -620,7 +620,7 @@ mod claim {
     fn a_malformed_pull_request_state_refuses() {
         attachment(
             "pr-nonsense",
-            &serde_json::json!({ "url": PR, "state": "nonsense" }),
+            &batten_facts::json::json!({ "url": PR, "state": "nonsense" }),
             true,
             "a malformed state refuses rather than reading as merged",
         );
@@ -630,7 +630,7 @@ mod claim {
     fn a_non_pr_attachment_carrying_a_state_is_ignored() {
         attachment(
             "pr-doc",
-            &serde_json::json!({ "url": "https://example.com/doc", "state": "open" }),
+            &batten_facts::json::json!({ "url": "https://example.com/doc", "state": "open" }),
             false,
             "a non-PR attachment carrying a state is still ignored",
         );
@@ -640,8 +640,8 @@ mod claim {
     fn a_set_is_judged_as_a_set_and_one_bad_apple_blocks() {
         let (clone, _) = ready_to_pull("set");
         let mut second = issue("CLOUD-2", "In Progress");
-        second["description"] = serde_json::json!(refined_body());
-        let payload = serde_json::json!([issue("CLOUD-1", "Todo"), second]);
+        second["description"] = batten_facts::json::json!(refined_body());
+        let payload = batten_facts::json::json!([issue("CLOUD-1", "Todo"), second]);
         let ran = clone.check(&payload, &[]);
         assert_eq!(ran.code, 2);
         assert!(ran.err.contains("CLOUD-2 not-todo"));
@@ -663,7 +663,7 @@ mod claim {
     #[test]
     fn an_array_is_accepted_as_well_as_a_bare_object() {
         let (clone, _) = ready_to_pull("shapes-array");
-        let array = clone.check(&serde_json::json!([issue("CLOUD-1", "Todo")]), &[]);
+        let array = clone.check(&batten_facts::json::json!([issue("CLOUD-1", "Todo")]), &[]);
         assert_eq!(array.code, 0, "{}", array.err);
     }
 
@@ -690,7 +690,7 @@ mod claim {
         // Assuming the column is how a rule silently disappears when a field is
         // absent, which is a rule an agent turns off by sending less.
         let (clone, _) = ready_to_pull("no-status");
-        let ran = clone.check(&serde_json::json!({ "id": "CLOUD-1" }), &[]);
+        let ran = clone.check(&batten_facts::json::json!({ "id": "CLOUD-1" }), &[]);
         assert_eq!(ran.code, 1);
         // Refused for the STATUS, by name: assumed Todo, the bodyless payload
         // still exits 1 for its description, and the exit code alone cannot
@@ -708,15 +708,15 @@ mod claim {
         let (clone, _) = ready_to_pull("projection");
         let cases = [
             (
-                serde_json::json!({ "id": "CLOUD-1", "status": "In Progress" }),
+                batten_facts::json::json!({ "id": "CLOUD-1", "status": "In Progress" }),
                 "not-todo",
             ),
             (
-                serde_json::json!({ "id": "CLOUD-1", "status": "Todo", "assignee": "x" }),
+                batten_facts::json::json!({ "id": "CLOUD-1", "status": "Todo", "assignee": "x" }),
                 "assigned",
             ),
             (
-                serde_json::json!({
+                batten_facts::json::json!({
                     "id": "CLOUD-1",
                     "status": "Todo",
                     "attachments": [{ "url": "https://github.com/o/r/pull/9" }],
@@ -737,7 +737,7 @@ mod claim {
         // message, which would send the reader to the wrong question.
         let (clone, _) = ready_to_pull("bodyless");
         let ran = clone.check(
-            &serde_json::json!({ "id": "CLOUD-1", "status": "Todo" }),
+            &batten_facts::json::json!({ "id": "CLOUD-1", "status": "Todo" }),
             &[],
         );
         assert_eq!(ran.code, 1);
@@ -775,7 +775,7 @@ mod claim {
         clone.stamp();
         clone.read_receipt("CLOUD-1", &refined_body());
         let mut payload = issue("CLOUD-1", "Todo");
-        payload["updatedAt"] = serde_json::json!("2099-01-01T00:00:00Z");
+        payload["updatedAt"] = batten_facts::json::json!("2099-01-01T00:00:00Z");
         let ran = clone.check(&payload, &[]);
         assert_eq!(ran.code, 0, "{}", ran.err);
     }
@@ -841,7 +841,7 @@ mod claim {
         // NO §6 CLAUSE, and that is the shape: the version the arrows depend on
         // is a property of a TREE, read lazily inside the clause.
         let mut payload = issue("CLOUD-1", "Todo");
-        payload["description"] = serde_json::json!(
+        payload["description"] = batten_facts::json::json!(
             "**Refinement — Ready**\n\n* **Source of truth (§1).** One artifact.\n"
         );
         let ran = clone.check(&payload, &[]);
@@ -853,7 +853,7 @@ mod claim {
         let clone = Clone::new("not-ready");
         clone.stamp();
         let mut payload = issue("CLOUD-1", "Todo");
-        payload["description"] = serde_json::json!("No Ready block here at all.\n");
+        payload["description"] = batten_facts::json::json!("No Ready block here at all.\n");
         clone.read_receipt("CLOUD-1", "No Ready block here at all.\n");
         let ran = clone.check(&payload, &[]);
         assert_eq!(ran.code, 2);
@@ -877,7 +877,7 @@ mod claim {
         // WRITES DOWN: which rules fired for which ids.
         let (clone, _) = ready_to_pull("takeover");
         let mut payload = issue("CLOUD-1", "Todo");
-        payload["assignee"] = serde_json::json!("someone");
+        payload["assignee"] = batten_facts::json::json!("someone");
 
         let refused = clone.check(&payload, &[]);
         assert_eq!(refused.code, 2);
@@ -1069,7 +1069,7 @@ mod claim {
 
     /// `claim check` over the real [`batten::Checkout`] of `dir`, the forge
     /// answering from an empty fixture (no open pull request, no network).
-    fn check_checkout(dir: &Path, payload: &serde_json::Value, flags: &[&str]) -> Ran {
+    fn check_checkout(dir: &Path, payload: &batten_facts::json::Value, flags: &[&str]) -> Ran {
         let forge = dir.join(".git").join("forge-fixture");
         std::fs::create_dir_all(&forge).unwrap();
         let overrides = batten::Overrides::default();
@@ -1130,7 +1130,7 @@ mod claim {
     #[test]
     fn the_checkout_reads_its_own_commits_as_this_branchs_claim() {
         let mut moved = issue("CLOUD-1", "In Progress");
-        moved["assignee"] = serde_json::json!("the shared tracker identity");
+        moved["assignee"] = batten_facts::json::json!("the shared tracker identity");
         let sibling = checkout_repo(
             "checkout-sibling",
             "feat: the first session's work (CLOUD-1)",
@@ -1161,7 +1161,7 @@ mod claim {
     #[test]
     fn the_checkout_refuses_a_row_its_commits_do_not_name() {
         let mut moved = issue("CLOUD-1", "In Progress");
-        moved["assignee"] = serde_json::json!("the shared tracker identity");
+        moved["assignee"] = batten_facts::json::json!("the shared tracker identity");
         let rival = checkout_repo("checkout-rival", "feat: another row's work (CLOUD-2)");
         let refused = check_checkout(&rival, &moved, &["--bypass-sequence"]);
         assert_eq!(refused.code, 2, "{}", refused.err);
@@ -1183,7 +1183,7 @@ mod claim {
             "CLOUD-1\nready-lint pass\nclaimed-at 2026-08-01T00:00:00Z\nbase -\nbranch feature/live\n",
         )
         .unwrap();
-        let ran = check_checkout(&dir, &serde_json::json!({}), &["--adopt"]);
+        let ran = check_checkout(&dir, &batten_facts::json::json!({}), &["--adopt"]);
         assert_eq!(ran.code, 1, "{}", ran.err);
         assert!(ran.err.contains("no orphaned claim receipt"), "{}", ran.err);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1230,8 +1230,8 @@ mod claim {
         let body = format!("**Refinement — Ready**\n\n* **Source of truth (§1).** {secret}\n");
         clone.read_receipt("CLOUD-1", &body);
         let mut payload = issue("CLOUD-1", "Todo");
-        payload["description"] = serde_json::json!(body);
-        payload["assignee"] = serde_json::json!("someone");
+        payload["description"] = batten_facts::json::json!(body);
+        payload["assignee"] = batten_facts::json::json!("someone");
 
         let ran = clone.check(&payload, &["--takeover"]);
         assert_eq!(ran.code, 0, "{}", ran.err);

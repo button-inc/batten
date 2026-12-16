@@ -2299,18 +2299,18 @@ pub(crate) fn keyable_in_tree_half(fact: crate::facts::Fact) -> bool {
 
 #[must_use]
 pub fn null_live_keys(document: &str) -> String {
-    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(document) else {
+    let Ok(mut value) = batten_facts::json::from_str::<batten_facts::json::Value>(document) else {
         return document.to_owned();
     };
     null_live_keys_in(&mut value);
-    serde_json::to_string(&value).unwrap_or_else(|_| document.to_owned())
+    batten_facts::json::to_string(&value).unwrap_or_else(|_| document.to_owned())
 }
 
 /// [`null_live_keys`] over a document already held as a value.
-fn null_live_keys_in(value: &mut serde_json::Value) {
+fn null_live_keys_in(value: &mut batten_facts::json::Value) {
     if let Some(tree) = value
         .get_mut("tree")
-        .and_then(serde_json::Value::as_object_mut)
+        .and_then(batten_facts::json::Value::as_object_mut)
     {
         for (key, slot) in tree.iter_mut() {
             // `base-delta` is kept: only rows whose `base` is a keyed base reach
@@ -2320,7 +2320,7 @@ fn null_live_keys_in(value: &mut serde_json::Value) {
                     keyable_in_tree_half(fact) || fact == crate::facts::Fact::BaseDelta
                 });
             if !tree_fact {
-                *slot = serde_json::Value::Null;
+                *slot = batten_facts::json::Value::Null;
             }
         }
     }
@@ -3029,7 +3029,7 @@ struct RunInputs<'a> {
     minted: Option<&'a BTreeMap<String, BTreeMap<String, String>>>,
     /// The declared reductions over the capture store (CLOUD-1188). `None` is
     /// could-not-look: nobody asked, or no store is readable.
-    captured: Option<&'a BTreeMap<String, serde_json::Value>>,
+    captured: Option<&'a BTreeMap<String, batten_facts::json::Value>>,
     /// The out-of-root files this rule set declared (CLOUD-1167). One read per
     /// declared id for the whole run, beside `documents`, and empty when no row
     /// declared one — which is what keeps a run that asks for none from reading
@@ -3103,7 +3103,7 @@ pub(crate) struct RunTables<'a> {
     /// The `[[pattern]]` table, compiled once for the run.
     patterns: crate::pattern::CompiledPatterns,
     /// Each declared traversal's answer, keyed id -> seed.
-    traversals: serde_json::Value,
+    traversals: batten_facts::json::Value,
     /// The working tree the shell fact reads past a row's `line_sources`
     /// (CLOUD-2628), shared by every row so the tree is probed once. `None`
     /// where no tree is under judgement.
@@ -3418,7 +3418,7 @@ pub(crate) enum Acquired {
     /// The file's unit nodes (CLOUD-1008), already in their projected shape.
     /// An EMPTY vector is a file that parsed and holds no unit; a file its
     /// backend refused is [`NotAcquired::Unparsed`], never this.
-    Units(Vec<serde_json::Value>),
+    Units(Vec<batten_facts::json::Value>),
     /// The file's `use` edges and its own export table (CLOUD-762). Both halves,
     /// because resolution is a post-pass across the declared set and the crate
     /// root's table is what it reads.
@@ -3605,6 +3605,32 @@ fn acquire_reading(
     // work is actually spent, and the `UnknownFormat` arm above deliberately
     // costs nothing and is deliberately not counted.
     DOCUMENTS_ACQUIRED.fetch_add(1, Ordering::Relaxed);
+    // A MARKDOWN DOCUMENT IS READ TO ITS CLOSING FENCE AND NO FURTHER
+    // (CLOUD-3135): its frontmatter is the document and its body is prose, so a
+    // whole-file read buffers what no answer needs. Only when nothing has read
+    // the file yet; bytes another want already holds are parsed in place.
+    if matches!(want, Want::Parsed(crate::facts::Format::Markdown)) && read.is_none() {
+        let opened = match crate::fsio::stream::open(root.join(rel_path)) {
+            Ok(opened) => opened,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Acquired::No(NotAcquired::Absent);
+            }
+            Err(_) => return Acquired::No(NotAcquired::Unreadable),
+        };
+        let mut reader = std::io::BufReader::new(opened);
+        let looked = crate::facts::Format::Markdown.read_stream(&mut reader);
+        let consumed = crate::fsio::stream::position(reader.get_ref());
+        match reads {
+            Some(reads) => reads.count(consumed),
+            None => count_read(consumed),
+        }
+        return match looked {
+            Ok(crate::facts::Look::Is(node)) => Acquired::Parsed(node),
+            Ok(crate::facts::Look::IsNot) => Acquired::No(NotAcquired::NoDocument),
+            Ok(crate::facts::Look::CouldNotLook) => Acquired::No(NotAcquired::Unparsed),
+            Err(_) => Acquired::No(NotAcquired::Unreadable),
+        };
+    }
     let read = read
         .get_or_insert_with(|| crate::fsio::read(root.join(rel_path)).map_err(|err| err.kind()));
     let bytes = match read {
@@ -3873,7 +3899,7 @@ pub(crate) fn declared_units(rule: &Rule, files: &[String]) -> anyhow::Result<Ve
 /// A Rust `fn` node's counts gain `tokens`: `o200k_base` over exactly the slice
 /// the capture-view reader would serve, so a fact about a unit agrees with what
 /// a reader of that unit is handed. Comments and strings are not tokenized.
-fn unit_nodes(rel_path: &str, text: &str) -> Option<Vec<serde_json::Value>> {
+fn unit_nodes(rel_path: &str, text: &str) -> Option<Vec<batten_facts::json::Value>> {
     let extension = rel_path.rsplit_once('.')?.1;
     // MEMOISED PER BLOB, across calls (plan item 4, CLOUD-1008's lazy half): a
     // node list is a pure function of the language and the text, so an unchanged
@@ -3893,12 +3919,12 @@ fn unit_nodes(rel_path: &str, text: &str) -> Option<Vec<serde_json::Value>> {
     if let Some(nodes) = entry
         .as_ref()
         .and_then(|(at, key)| crate::cache::read(at, key))
-        .and_then(|body| serde_json::from_slice(&body).ok())
+        .and_then(|body| batten_facts::json::from_slice(&body).ok())
     {
         return Some(nodes);
     }
     let nodes = unit_nodes_uncached(extension, rel_path, text)?;
-    if let (Some((at, key)), Ok(body)) = (&entry, serde_json::to_vec(&nodes)) {
+    if let (Some((at, key)), Ok(body)) = (&entry, batten_facts::json::to_vec(&nodes)) {
         crate::cache::write(at, key, &body);
     }
     Some(nodes)
@@ -3928,7 +3954,7 @@ fn units_cache() -> Option<&'static Path> {
 /// backend to a VERDICT only if it can abstain, and this type is how that is
 /// held: a backend that cannot say `IsNot` cannot be written, and
 /// `every_unit_backend_abstains_off_its_language` checks that each one does.
-type UnitBackend = fn(&str, &str) -> crate::facts::Look<Vec<serde_json::Value>>;
+type UnitBackend = fn(&str, &str) -> crate::facts::Look<Vec<batten_facts::json::Value>>;
 
 /// The routing table: which parser serves which language, and why. Adding a
 /// language is a row, not a new architecture (CLOUD-1578's point, mined from
@@ -3949,7 +3975,7 @@ const UNIT_BACKENDS: &[(&str, UnitBackend, &str)] = &[
 
 /// The Rust backend: the D4 units from the one lossless parse, each `fn`
 /// carrying the o200k token count of the slice a reader would be served.
-fn rust_units(rel_path: &str, text: &str) -> crate::facts::Look<Vec<serde_json::Value>> {
+fn rust_units(rel_path: &str, text: &str) -> crate::facts::Look<Vec<batten_facts::json::Value>> {
     if !std::path::Path::new(rel_path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
@@ -3966,9 +3992,10 @@ fn rust_units(rel_path: &str, text: &str) -> crate::facts::Look<Vec<serde_json::
                 let slice = (unit.kind == "fn")
                     .then(|| text.get(unit.offset..unit.offset + unit.bytes))
                     .flatten();
-                let mut node = serde_json::json!(unit);
+                let mut node = batten_facts::json::json!(unit);
                 if let Some(slice) = slice {
-                    node["counts"]["tokens"] = serde_json::json!(crate::o200k::tokens(slice));
+                    node["counts"]["tokens"] =
+                        batten_facts::json::json!(crate::o200k::tokens(slice));
                 }
                 node
             })
@@ -3977,7 +4004,7 @@ fn rust_units(rel_path: &str, text: &str) -> crate::facts::Look<Vec<serde_json::
 }
 
 /// The Rego backend, over the module regorus parses.
-fn rego_units(rel_path: &str, text: &str) -> crate::facts::Look<Vec<serde_json::Value>> {
+fn rego_units(rel_path: &str, text: &str) -> crate::facts::Look<Vec<batten_facts::json::Value>> {
     if !std::path::Path::new(rel_path)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("rego"))
@@ -3995,7 +4022,7 @@ fn unit_nodes_uncached(
     extension: &str,
     rel_path: &str,
     text: &str,
-) -> Option<Vec<serde_json::Value>> {
+) -> Option<Vec<batten_facts::json::Value>> {
     let (_, backend, _) = UNIT_BACKENDS.iter().find(|(owns, ..)| *owns == extension)?;
     match backend(rel_path, text) {
         crate::facts::Look::Is(nodes) => Some(nodes),
@@ -4491,22 +4518,24 @@ fn project_declared(
     cache: &BTreeMap<(String, Wanted), Acquired>,
     path: &str,
     wanted: Wanted,
-) -> Result<serde_json::Value, NotAcquired> {
+) -> Result<batten_facts::json::Value, NotAcquired> {
     match cache.get(&(path.to_owned(), wanted)) {
         Some(Acquired::Parsed(node)) if wanted == Wanted::Document => Ok(node.to_json()),
-        Some(Acquired::Lines(text)) if wanted == Wanted::Lines => Ok(serde_json::json!(text)),
+        Some(Acquired::Lines(text)) if wanted == Wanted::Lines => {
+            Ok(batten_facts::json::json!(text))
+        }
         // COULD NOT LOOK, NEVER AN EMPTY ARRAY, and for call sites the parser is
         // the one that can say so: `NotAcquired::Unparsed` is a file whose bytes
         // read fine and whose grammar did not. CLOUD-310 measured a matcher
         // emitting zero nodes and zero errors over a partially-parsed file, and
         // made a parse-coverage assertion the price of embedding one.
         Some(Acquired::Invocations(sites)) if wanted == Wanted::Invocations => {
-            Ok(serde_json::json!(sites))
+            Ok(batten_facts::json::json!(sites))
         }
         // The same contract for units (CLOUD-1008): a refused parse arrived
         // as `Acquired::No(Unparsed)`, so a present path is always a real answer.
         Some(Acquired::Units(nodes)) if wanted == Wanted::Units => {
-            Ok(serde_json::json!({"nodes": nodes}))
+            Ok(batten_facts::json::json!({"nodes": nodes}))
         }
         // The `use` family is handled by its caller rather than here, because an
         // edge set is completed against the crate root's re-export table and that
@@ -4547,7 +4576,7 @@ pub(crate) struct Resolved<'a> {
     pub produced: &'a BTreeMap<String, String>,
     /// Each declared traversal's answer per seed (CLOUD-1868), computed once
     /// for the run. `null` where none is declared.
-    pub traversals: &'a serde_json::Value,
+    pub traversals: &'a batten_facts::json::Value,
     /// The recorder records this branch accumulated (CLOUD-1051).
     pub records: &'a BTreeMap<String, Vec<String>>,
     /// [`crate::facts::Fact::RecordsBlocked`] — recorder id -> reason class.
@@ -4576,7 +4605,7 @@ pub(crate) struct Resolved<'a> {
     pub minted: Option<&'a BTreeMap<String, BTreeMap<String, String>>>,
     /// The declared reductions over the capture store (CLOUD-1188) — the answers
     /// a row asked for, never the responses they came from.
-    pub captured: Option<&'a BTreeMap<String, serde_json::Value>>,
+    pub captured: Option<&'a BTreeMap<String, batten_facts::json::Value>>,
     /// How far the shell fact reads past the row's `line_sources`
     /// (CLOUD-2628). `None` reads the declared lines alone, which is what a
     /// module's own suite and a fabricated tree want.
@@ -4595,7 +4624,7 @@ fn project_uses(
     cache: &BTreeMap<(String, Wanted), Acquired>,
     uses: &[String],
     key: &dyn Fn(&str) -> (String, Wanted),
-    out: &mut serde_json::Map<String, serde_json::Value>,
+    out: &mut batten_facts::json::Map<String, batten_facts::json::Value>,
     missing: &mut Vec<String>,
     causes: &mut Vec<(String, NotAcquired)>,
 ) {
@@ -4634,7 +4663,7 @@ fn project_uses(
             Some(Acquired::Uses(facts)) => {
                 let mut edges = facts.edges.clone();
                 crate::uses::resolve(&mut edges, &root_table);
-                out.insert(path.clone(), serde_json::json!(edges));
+                out.insert(path.clone(), batten_facts::json::json!(edges));
             }
             // COULD NOT LOOK, NEVER AN EMPTY EDGE SET. A layering gate whose
             // corpus failed to parse would otherwise report clean, which is
@@ -4720,7 +4749,7 @@ fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
             // path against the process's working directory, which is a different
             // file on every invocation and exactly the ambient read this fact
             // exists to refuse.
-            let Some(dir) = batten_base::host::var(&row.root)
+            let Some(dir) = batten_facts::host::var(&row.root)
                 .map(std::ffi::OsString::from)
                 .filter(|value| !value.is_empty())
             else {
@@ -4741,37 +4770,37 @@ fn external_facts(rules: &[Rule], budget: usize) -> BTreeMap<String, Acquired> {
 /// tenth `let mut` in a function already at its line ceiling.
 pub(crate) struct Projected {
     /// [`crate::facts::Fact::Document`] — path -> parsed node.
-    pub parsed: serde_json::Map<String, serde_json::Value>,
+    pub parsed: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Lines`] — path -> the file's lines.
-    pub read_lines: serde_json::Map<String, serde_json::Value>,
+    pub read_lines: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Invocations`] — path -> its call sites.
-    pub call_sites: serde_json::Map<String, serde_json::Value>,
+    pub call_sites: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Units`] — path -> its D4 unit nodes (CLOUD-1008).
-    pub units: serde_json::Map<String, serde_json::Value>,
+    pub units: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// The base side of the unit family (plan item 4): path -> `{nodes}` at the
     /// row's `base` rev. A path the base does not hold, or whose blob its parser
     /// refused, is absent, and is NOT a missing path of the row: a file new on
     /// this branch is the ordinary case.
-    pub base_units: serde_json::Map<String, serde_json::Value>,
+    pub base_units: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// The base side of the `use` family: path -> its edges at the row's
     /// `base` rev, resolved against the base root's table. Absent like
     /// [`Self::base_units`] for a path the base does not hold.
-    pub base_uses: serde_json::Map<String, serde_json::Value>,
+    pub base_uses: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Coupling`] — the measures over the head and base
     /// `use` graphs, computed once from the two maps above.
-    pub coupling: serde_json::Value,
+    pub coupling: batten_facts::json::Value,
     /// [`crate::facts::Fact::Uses`] — path -> its resolved `use` edges.
-    pub use_edges: serde_json::Map<String, serde_json::Value>,
+    pub use_edges: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::External`] — declared id -> parsed node.
-    pub external_files: serde_json::Map<String, serde_json::Value>,
+    pub external_files: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Staged`] — declared path -> its staged node.
-    pub staged_nodes: serde_json::Map<String, serde_json::Value>,
+    pub staged_nodes: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Produced`] — sink key -> an earlier run's record.
-    pub produced_records: serde_json::Map<String, serde_json::Value>,
+    pub produced_records: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::Records`] — record name -> this branch's lines.
-    pub recorder_lines: serde_json::Map<String, serde_json::Value>,
+    pub recorder_lines: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// [`crate::facts::Fact::RecordsBlocked`] — recorder id -> reason class.
-    pub recorder_blocked: serde_json::Map<String, serde_json::Value>,
+    pub recorder_blocked: batten_facts::json::Map<String, batten_facts::json::Value>,
     /// What could not be looked at, as the bare names the SKIP guard counts.
     ///
     /// Not what the document carries: since CLOUD-1309 the projection builds
@@ -4805,7 +4834,7 @@ fn project_base_side(
                 cache.get(&(format!("{base}:{path}"), Wanted::BaseUnits))
             {
                 out.base_units
-                    .insert(path.clone(), serde_json::json!({"nodes": nodes}));
+                    .insert(path.clone(), batten_facts::json::json!({"nodes": nodes}));
             }
         }
     }
@@ -4825,10 +4854,10 @@ fn project_base_side(
     // The measures, from the two edge maps just projected: one graph per side,
     // so head and base are measured by the same function over the same shape.
     if !declared.uses.is_empty() {
-        let measure = |uses: &serde_json::Map<String, serde_json::Value>| {
-            serde_json::json!(crate::coupling::measure(&crate::coupling::file_graph(uses)))
+        let measure = |uses: &batten_facts::json::Map<String, batten_facts::json::Value>| {
+            batten_facts::json::json!(crate::coupling::measure(&crate::coupling::file_graph(uses)))
         };
-        let mut coupling = serde_json::json!({"head": measure(&out.use_edges)});
+        let mut coupling = batten_facts::json::json!({"head": measure(&out.use_edges)});
         if declared.base.is_some() {
             coupling["base"] = measure(&out.base_uses);
         }
@@ -4847,30 +4876,30 @@ fn project_paths(
     resolved: &Resolved<'_>,
 ) -> Projected {
     let mut out = Projected {
-        parsed: serde_json::Map::new(),
-        read_lines: serde_json::Map::new(),
-        call_sites: serde_json::Map::new(),
-        units: serde_json::Map::new(),
-        base_units: serde_json::Map::new(),
-        base_uses: serde_json::Map::new(),
-        coupling: serde_json::Value::Null,
-        use_edges: serde_json::Map::new(),
-        external_files: serde_json::Map::new(),
-        staged_nodes: serde_json::Map::new(),
+        parsed: batten_facts::json::Map::new(),
+        read_lines: batten_facts::json::Map::new(),
+        call_sites: batten_facts::json::Map::new(),
+        units: batten_facts::json::Map::new(),
+        base_units: batten_facts::json::Map::new(),
+        base_uses: batten_facts::json::Map::new(),
+        coupling: batten_facts::json::Value::Null,
+        use_edges: batten_facts::json::Map::new(),
+        external_files: batten_facts::json::Map::new(),
+        staged_nodes: batten_facts::json::Map::new(),
         produced_records: resolved
             .produced
             .iter()
-            .map(|(key, record)| (key.clone(), serde_json::json!(record)))
+            .map(|(key, record)| (key.clone(), batten_facts::json::json!(record)))
             .collect(),
         recorder_lines: resolved
             .records
             .iter()
-            .map(|(name, lines)| (name.clone(), serde_json::json!(lines)))
+            .map(|(name, lines)| (name.clone(), batten_facts::json::json!(lines)))
             .collect(),
         recorder_blocked: resolved
             .records_blocked
             .iter()
-            .map(|(recorder, reason)| (recorder.clone(), serde_json::json!(reason)))
+            .map(|(recorder, reason)| (recorder.clone(), batten_facts::json::json!(reason)))
             .collect(),
         missing: Vec::new(),
         causes: Vec::new(),
@@ -4995,7 +5024,7 @@ fn project_paths(
 fn project_external(
     external: &BTreeMap<String, Acquired>,
     declared: &[crate::facts::Rooted],
-    out: &mut serde_json::Map<String, serde_json::Value>,
+    out: &mut batten_facts::json::Map<String, batten_facts::json::Value>,
     missing: &mut Vec<String>,
     causes: &mut Vec<(String, NotAcquired)>,
 ) {
@@ -5194,7 +5223,10 @@ fn minted_facts(
 /// reduction, and no store is readable. An empty MAP would be a third claim ("the
 /// store was read and answered nothing"), which is exactly what a board gate must
 /// not infer from a store nobody filled.
-fn captured_facts(rules: &[Rule], root: &Path) -> Option<BTreeMap<String, serde_json::Value>> {
+fn captured_facts(
+    rules: &[Rule],
+    root: &Path,
+) -> Option<BTreeMap<String, batten_facts::json::Value>> {
     let declared: Vec<crate::facts::CaptureQuery> = rules
         .iter()
         .flat_map(|rule| rule.captured.iter().cloned())
@@ -5378,16 +5410,18 @@ fn review_fact(
 /// fact exists to prevent.
 fn review_value(
     review: &crate::facts::Look<std::collections::BTreeMap<String, crate::review::Record>>,
-) -> serde_json::Value {
+) -> batten_facts::json::Value {
     match review {
-        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => serde_json::Value::Null,
-        crate::facts::Look::Is(found) => serde_json::Value::Object(
+        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+            batten_facts::json::Value::Null
+        }
+        crate::facts::Look::Is(found) => batten_facts::json::Value::Object(
             found
                 .iter()
                 .map(|(id, record)| {
                     (
                         id.clone(),
-                        serde_json::json!({
+                        batten_facts::json::json!({
                             "provenance": {
                                 "tool": record.provenance.tool,
                                 "version": record.provenance.version,
@@ -5415,10 +5449,14 @@ fn review_value(
     }
 }
 
-fn symbols_value(symbols: &crate::facts::Look<crate::symbols::Resolved>) -> serde_json::Value {
+fn symbols_value(
+    symbols: &crate::facts::Look<crate::symbols::Resolved>,
+) -> batten_facts::json::Value {
     match symbols {
-        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => serde_json::Value::Null,
-        crate::facts::Look::Is(resolved) => serde_json::json!({
+        crate::facts::Look::IsNot | crate::facts::Look::CouldNotLook => {
+            batten_facts::json::Value::Null
+        }
+        crate::facts::Look::Is(resolved) => batten_facts::json::json!({
             "provenance": {
                 "tool": resolved.provenance.tool,
                 "version": resolved.provenance.version,
@@ -5444,15 +5482,15 @@ fn symbols_value(symbols: &crate::facts::Look<crate::symbols::Resolved>) -> serd
 fn fact_value(
     fact: crate::facts::Fact,
     projected: &mut Projected,
-    shell: &mut serde_json::Value,
+    shell: &mut batten_facts::json::Value,
     tracked: &[String],
     resolved: &Resolved<'_>,
-) -> Option<serde_json::Value> {
+) -> Option<batten_facts::json::Value> {
     Some(match fact {
-        crate::facts::Fact::Document => serde_json::Value::Object(std::mem::take(&mut projected.parsed)),
-        crate::facts::Fact::Tracked => serde_json::json!(tracked),
+        crate::facts::Fact::Document => batten_facts::json::Value::Object(std::mem::take(&mut projected.parsed)),
+        crate::facts::Fact::Tracked => batten_facts::json::json!(tracked),
         crate::facts::Fact::Traversals => resolved.traversals.clone(),
-        crate::facts::Fact::Lines => serde_json::Value::Object(std::mem::take(&mut projected.read_lines)),
+        crate::facts::Fact::Lines => batten_facts::json::Value::Object(std::mem::take(&mut projected.read_lines)),
         // A path the parser refused is in `missing` rather than here,
         // carrying `unparsed` as its cause — so a module reads could-not-look
         // exactly as it does for a document, and a path present with an
@@ -5460,13 +5498,13 @@ fn fact_value(
         // two answers CLOUD-310's parse-coverage obligation demands stay
         // apart, and the projection is where they would have collapsed.
         crate::facts::Fact::Invocations => {
-            serde_json::Value::Object(std::mem::take(&mut projected.call_sites))
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.call_sites))
         }
-        crate::facts::Fact::Uses => serde_json::Value::Object(std::mem::take(&mut projected.use_edges)),
-        crate::facts::Fact::Units => serde_json::Value::Object(std::mem::take(&mut projected.units)),
+        crate::facts::Fact::Uses => batten_facts::json::Value::Object(std::mem::take(&mut projected.use_edges)),
+        crate::facts::Fact::Units => batten_facts::json::Value::Object(std::mem::take(&mut projected.units)),
         crate::facts::Fact::Coupling => std::mem::take(&mut projected.coupling),
         crate::facts::Fact::Base => {
-            serde_json::json!({
+            batten_facts::json::json!({
                 "units": std::mem::take(&mut projected.base_units),
                 "uses": std::mem::take(&mut projected.base_uses),
             })
@@ -5475,83 +5513,83 @@ fn fact_value(
         // not name is simply not here — the negative half that makes this a
         // projection of a declared set rather than a filesystem scan.
         crate::facts::Fact::External => {
-            serde_json::Value::Object(std::mem::take(&mut projected.external_files))
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.external_files))
         }
         // Hook-surface facts, filtered above. Stated as an arm so a
         // reclassification has to come through here.
         crate::facts::Fact::Produced => {
-            serde_json::Value::Object(std::mem::take(&mut projected.produced_records))
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.produced_records))
         }
         // CLOUD-1051. Handed in for `produced`'s reason: the projection is
         // pure, and the read that fills this is the caller's.
         crate::facts::Fact::Records => {
-            serde_json::Value::Object(std::mem::take(&mut projected.recorder_lines))
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.recorder_lines))
         }
         // CLOUD-1126. An EMPTY object is an answer here and means no declared
         // row was blocked on this branch, which is why this is not `null` when
         // the store is missing: the store is written only when something is
         // blocked, so its absence and its emptiness are the same fact.
         crate::facts::Fact::RecordsBlocked => {
-            serde_json::Value::Object(std::mem::take(&mut projected.recorder_blocked))
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.recorder_blocked))
         }
         // The git family (CLOUD-907). `null` rather than a skip when a
         // member is `None`, which is the same invariant the mediated
         // document holds: a key that comes and goes cannot be written
         // against at all, and `not input.tree["git-head"]` is indist-
         // inguishable from a predicate that simply does not hold.
-        crate::facts::Fact::GitHead => serde_json::json!(resolved.git.head),
-        crate::facts::Fact::GitStatus => serde_json::json!(resolved.git.status),
-        crate::facts::Fact::GitRemote => serde_json::json!(resolved.git.remote),
+        crate::facts::Fact::GitHead => batten_facts::json::json!(resolved.git.head),
+        crate::facts::Fact::GitStatus => batten_facts::json::json!(resolved.git.status),
+        crate::facts::Fact::GitRemote => batten_facts::json::json!(resolved.git.remote),
         // CLOUD-1424. `null` when nobody declared it AND when the registry
         // could not be read; an empty `linked` list is the third answer and
         // means the registry was read and holds nothing.
-        crate::facts::Fact::GitWorktrees => serde_json::json!(resolved.git.worktrees),
-        crate::facts::Fact::GitRef => serde_json::json!(resolved.git.refs),
-        crate::facts::Fact::GitRange => serde_json::json!(resolved.git.ranges),
+        crate::facts::Fact::GitWorktrees => batten_facts::json::json!(resolved.git.worktrees),
+        crate::facts::Fact::GitRef => batten_facts::json::json!(resolved.git.refs),
+        crate::facts::Fact::GitRange => batten_facts::json::json!(resolved.git.ranges),
         // CLOUD-1187. Identity fields only — the type carries no body, so
         // there is nothing here for rule 4 to have to exclude.
-        crate::facts::Fact::CommitMeta => serde_json::json!(resolved.git.metadata),
-        crate::facts::Fact::Landing => serde_json::json!(resolved.git.landing),
+        crate::facts::Fact::CommitMeta => batten_facts::json::json!(resolved.git.metadata),
+        crate::facts::Fact::Landing => batten_facts::json::json!(resolved.git.landing),
         // CLOUD-1200. `null` for both could-not-look conditions — nobody
         // declared a pattern, and the clone is shallow.
-        crate::facts::Fact::GitHistory => serde_json::json!(resolved.git.history),
+        crate::facts::Fact::GitHistory => batten_facts::json::json!(resolved.git.history),
         // CLOUD-843. `null` for both could-not-look conditions — nobody
         // declared one, and the read failed. One level down each keeps its
         // own ANSWER apart from that: a glob that matched no tag is an empty
         // list, a key no scope sets has a null `effective`, a pathspec that
         // selects nothing has three empty lists.
-        crate::facts::Fact::GitTags => serde_json::json!(resolved.git.tags),
-        crate::facts::Fact::GitConfig => serde_json::json!(resolved.git.config),
-        crate::facts::Fact::GitIndex => serde_json::json!(resolved.git.index),
+        crate::facts::Fact::GitTags => batten_facts::json::json!(resolved.git.tags),
+        crate::facts::Fact::GitConfig => batten_facts::json::json!(resolved.git.config),
+        crate::facts::Fact::GitIndex => batten_facts::json::json!(resolved.git.index),
         // CLOUD-1203 unit A. The staged bytes, PARSED by each path's own
         // format — so a module reads a node exactly as it does for
         // `documents`, and the only difference is which side of the index
         // the bytes came from. A path that could not be staged-read is in
         // `missing` with its cause rather than here.
         crate::facts::Fact::Staged => {
-            serde_json::Value::Object(std::mem::take(&mut projected.staged_nodes))
+            batten_facts::json::Value::Object(std::mem::take(&mut projected.staged_nodes))
         }
         // CLOUD-1203 unit B. `null` for both could-not-look conditions —
         // nobody declared a ref, and no store is bound — because an empty
         // listing is a third answer and means the store was read and held
         // nothing.
-        crate::facts::Fact::State => serde_json::json!(resolved.state),
+        crate::facts::Fact::State => batten_facts::json::json!(resolved.state),
         // CLOUD-1154. `null` for both could-not-look conditions — nobody
         // declared a SHA, and no record store is readable. A declared SHA
         // with no record is ABSENT from the map, which is a third answer.
-        crate::facts::Fact::Forge => serde_json::json!(resolved.forge),
+        crate::facts::Fact::Forge => batten_facts::json::json!(resolved.forge),
         // CLOUD-1171. `null` for both could-not-look conditions — nobody
         // declared a tool, and no record store is readable. A declared id
         // whose KEY has no record is ABSENT from the map, which is the third
         // answer and the one the whole keying exists to produce.
-        crate::facts::Fact::ToolVerdict => serde_json::json!(resolved.tool_verdicts),
-        crate::facts::Fact::Plan => serde_json::json!(resolved.plan),
-        crate::facts::Fact::Minted => serde_json::json!(resolved.minted),
+        crate::facts::Fact::ToolVerdict => batten_facts::json::json!(resolved.tool_verdicts),
+        crate::facts::Fact::Plan => batten_facts::json::json!(resolved.plan),
+        crate::facts::Fact::Minted => batten_facts::json::json!(resolved.minted),
         // CLOUD-1188. `null` for both could-not-look conditions — nobody
         // declared a reduction, and no store is readable. A declared id no
         // capture answered is ABSENT from the map, which is the third answer
         // and the one a board gate must not read as a negative.
-        crate::facts::Fact::Captured => serde_json::json!(resolved.captured),
+        crate::facts::Fact::Captured => batten_facts::json::json!(resolved.captured),
         // Hook-surface (CLOUD-856), filtered above by `tree_key`. Named as an
         // arm rather than wildcarded so a reclassification has to come
         // through here — the same discipline every hook-only fact in this
@@ -5571,7 +5609,7 @@ fn fact_value(
         // through here rather than defaulting into a projection.
         crate::facts::Fact::Tasks
         | crate::facts::Fact::Extracted
-        | crate::facts::Fact::Instant => serde_json::Value::Null,
+        | crate::facts::Fact::Instant => batten_facts::json::Value::Null,
         // The `Cost::Effect` fact (CLOUD-760). THREE-VALUED, and the three
         // answers get three different projections, because collapsing any
         // pair of them is CLOUD-251's vacuous pass:
@@ -5603,7 +5641,7 @@ fn fact_value(
         // second as "I could not read the base" rather than "this branch
         // changed nothing", which is the distinction the whole fact exists
         // to keep.
-        crate::facts::Fact::BaseDelta => serde_json::json!(resolved.git.base_delta),
+        crate::facts::Fact::BaseDelta => batten_facts::json::json!(resolved.git.base_delta),
         // CLOUD-2625. Computed before this loop takes `documents` and
         // `lines`, because it is derived from both.
         crate::facts::Fact::Shell => std::mem::take(shell),
@@ -5649,7 +5687,7 @@ pub(crate) fn tree_value(
     resolved: &Resolved<'_>,
     // The tree keys the module reads (CLOUD-2904): only those facts project.
     reads: &crate::policy::Reads,
-) -> (serde_json::Value, Vec<(String, NotAcquired)>) {
+) -> (batten_facts::json::Value, Vec<(String, NotAcquired)>) {
     // Every per-path family, projected once (CLOUD-1167 split this out). The
     // extraction is not tidiness: `tree_document` reached clippy's line ceiling
     // the first time a family landed after the git one, and the fact model has
@@ -5674,7 +5712,7 @@ pub(crate) fn tree_value(
             resolved.shell,
         )
     } else {
-        serde_json::Value::Null
+        batten_facts::json::Value::Null
     };
 
     // THE PROJECTION (CLOUD-845), on `hook::call_document`'s shape. Iterating
@@ -5682,7 +5720,7 @@ pub(crate) fn tree_value(
     // cannot arrive unprojected, and a key the tree emits cannot fail to name a
     // fact — which is the pair of failures that let `input.tree.tracked` be
     // documented and never built.
-    let mut tree = serde_json::Map::new();
+    let mut tree = batten_facts::json::Map::new();
     // ONLY THE KEYS THE MODULE READS (CLOUD-2904), its recorded `reads`; an
     // `Opaque` read set projects every fact the surface resolves.
     for fact in &facts {
@@ -5725,18 +5763,21 @@ pub(crate) fn tree_value(
     // VALUES, so leaving one behind would silently rebind `path` to a cause
     // string and report a gate over a name no tree carries -- a wrong gate rather
     // than a broken one, which is the class this whole channel exists to prevent.
-    let missing: serde_json::Map<String, serde_json::Value> = projected
+    let missing: batten_facts::json::Map<String, batten_facts::json::Value> = projected
         .causes
         .iter()
         .map(|(name, why)| {
             (
                 name.clone(),
-                serde_json::Value::String(why.as_str().to_owned()),
+                batten_facts::json::Value::String(why.as_str().to_owned()),
             )
         })
         .collect();
-    tree.insert(String::from("missing"), serde_json::Value::Object(missing));
-    let document = serde_json::json!({ "tree": serde_json::Value::Object(tree) });
+    tree.insert(
+        String::from("missing"),
+        batten_facts::json::Value::Object(missing),
+    );
+    let document = batten_facts::json::json!({ "tree": serde_json::Value::Object(tree) });
     (document, projected.causes)
 }
 
@@ -5775,7 +5816,7 @@ pub(crate) fn tree_document(
     // an input the evaluator will reject rather than a silent empty tree — which
     // the caller reads as could-not-look, the honest answer if it ever happened.
     (
-        serde_json::to_string(&document).unwrap_or_else(|_| String::from("{")),
+        batten_facts::json::to_string(&document).unwrap_or_else(|_| String::from("{")),
         causes,
     )
 }
@@ -6459,7 +6500,7 @@ impl BlobCounts {
         let counts = entry
             .as_ref()
             .and_then(|(at, key)| crate::cache::read(at, key))
-            .and_then(|body| serde_json::from_slice(&body).ok())
+            .and_then(|body| batten_facts::json::from_slice(&body).ok())
             .unwrap_or_default();
         Self {
             entry,
@@ -6481,7 +6522,7 @@ impl BlobCounts {
 
     fn save(&self) {
         if let (true, Some((at, key))) = (self.added, &self.entry)
-            && let Ok(body) = serde_json::to_vec(&self.counts)
+            && let Ok(body) = batten_facts::json::to_vec(&self.counts)
         {
             crate::cache::write(at, key, &body);
         }
@@ -6513,7 +6554,7 @@ impl FileCounts {
         let counts = entry
             .as_ref()
             .and_then(|(at, key)| crate::cache::read(at, key))
-            .and_then(|body| serde_json::from_slice(&body).ok())
+            .and_then(|body| batten_facts::json::from_slice(&body).ok())
             .unwrap_or_default();
         Self {
             entry,
@@ -6537,7 +6578,7 @@ impl FileCounts {
 
     fn save(&self) {
         if let (true, Some((at, key))) = (self.added, &self.entry)
-            && let Ok(body) = serde_json::to_vec(&self.counts)
+            && let Ok(body) = batten_facts::json::to_vec(&self.counts)
         {
             crate::cache::write(at, key, &body);
         }
@@ -6908,7 +6949,7 @@ fn changed_set(
     let cached = entry
         .as_ref()
         .and_then(|(at, key)| crate::cache::read(at, key))
-        .and_then(|body| serde_json::from_slice::<(String, Changed)>(&body).ok());
+        .and_then(|body| batten_facts::json::from_slice::<(String, Changed)>(&body).ok());
     let (merge_base, mut set) = if let Some(cached) = cached {
         cached
     } else {
@@ -6925,7 +6966,7 @@ fn changed_set(
                 .collect(),
         };
         if let Some((at, key)) = &entry
-            && let Ok(body) = serde_json::to_vec(&(&merge_base, &set))
+            && let Ok(body) = batten_facts::json::to_vec(&(&merge_base, &set))
         {
             crate::cache::write(at, key, &body);
         }
@@ -8494,7 +8535,7 @@ pub(crate) fn shebang_interpreter(path: &Path) -> Option<Vec<String>> {
 pub(crate) fn on_path_verbatim(program: &str) -> Option<std::path::PathBuf> {
     lookup_verbatim(
         program,
-        &batten_base::host::var("PATH").map(std::ffi::OsString::from)?,
+        &batten_facts::host::var("PATH").map(std::ffi::OsString::from)?,
     )
 }
 
@@ -8531,7 +8572,7 @@ fn lookup_verbatim(program: &str, path: &std::ffi::OsStr) -> Option<std::path::P
         program,
         path,
         &executable_extensions(
-            batten_base::host::var("PATHEXT")
+            batten_facts::host::var("PATHEXT")
                 .map(std::ffi::OsString::from)
                 .as_deref(),
         ),
@@ -8776,9 +8817,9 @@ fn spawn_resolving_pinned<T>(
         (crate::facts::Look::CouldNotLook, Some(root)) => (toolchain.repaired)(root),
         _ => read,
     };
-    let path = batten_base::host::var("PATH").map(std::ffi::OsString::from);
+    let path = batten_facts::host::var("PATH").map(std::ffi::OsString::from);
     let extensions = executable_extensions(
-        batten_base::host::var("PATHEXT")
+        batten_facts::host::var("PATHEXT")
             .map(std::ffi::OsString::from)
             .as_deref(),
     );
@@ -9881,9 +9922,9 @@ fn walk_traversals(
     root: &Path,
     files: &[String],
     patterns: &crate::pattern::CompiledPatterns,
-) -> anyhow::Result<serde_json::Value> {
+) -> anyhow::Result<batten_facts::json::Value> {
     if vocabulary.traversals.is_empty() {
-        return Ok(serde_json::Value::Null);
+        return Ok(batten_facts::json::Value::Null);
     }
     let inputs_for_registers = RegisterInputs {
         files,
@@ -9936,7 +9977,7 @@ fn walk_traversals(
     };
     let is_key =
         |register: &str, key: &str| -> Option<bool> { registers.get(register)?.contains(key) };
-    let mut out = serde_json::Map::new();
+    let mut out = batten_facts::json::Map::new();
     for row in vocabulary.traversals {
         let select = |glob: &str| -> anyhow::Result<Vec<String>> {
             let set = PathSet::selecting(&row.id, glob, &[])?;
@@ -9958,14 +9999,14 @@ fn walk_traversals(
             }
             None => vec![row.seed.clone()],
         };
-        let mut answers = serde_json::Map::new();
+        let mut answers = batten_facts::json::Map::new();
         for seed in seeds {
             let outcome = row.compiled_from(&seed).run(&graph);
             answers.insert(seed, crate::traversal::answer(&outcome));
         }
-        out.insert(row.id.clone(), serde_json::Value::Object(answers));
+        out.insert(row.id.clone(), batten_facts::json::Value::Object(answers));
     }
-    Ok(serde_json::Value::Object(out))
+    Ok(batten_facts::json::Value::Object(out))
 }
 
 fn unreadable_document(rule: &Rule, rel_path: &str, node_path: &str) -> anyhow::Result<Finding> {
@@ -10231,7 +10272,7 @@ mod tests {
         let crate::facts::Look::Is(nodes) = super::rust_units("src/x.rs", text) else {
             panic!("a rust file is read");
         };
-        let functions: Vec<&serde_json::Value> =
+        let functions: Vec<&batten_facts::json::Value> =
             nodes.iter().filter(|node| node["kind"] == "fn").collect();
         assert_eq!(functions.len(), 2, "{nodes:?}");
         for node in functions {
@@ -10299,9 +10340,10 @@ mod tests {
                 .as_str(),
         );
         let key = crate::cache::key(super::UNITS_FORMAT, &[b"rs", text.as_bytes()]);
-        let held: Vec<serde_json::Value> =
-            serde_json::from_slice(&crate::cache::read(&at, &key).expect("the entry was written"))
-                .expect("the entry is the node list");
+        let held: Vec<batten_facts::json::Value> = batten_facts::json::from_slice(
+            &crate::cache::read(&at, &key).expect("the entry was written"),
+        )
+        .expect("the entry is the node list");
         assert_eq!(held, first);
         assert_eq!(super::unit_nodes("memo_probe.rs", text), Some(first));
     }
@@ -10843,7 +10885,7 @@ mod tests {
             },
             &[],
             &super::Resolved {
-                traversals: &serde_json::Value::Null,
+                traversals: &batten_facts::json::Value::Null,
                 review: &crate::facts::Look::IsNot,
                 produced: &BTreeMap::new(),
                 records: &BTreeMap::new(),
@@ -10860,10 +10902,11 @@ mod tests {
                 shell: None,
             },
         );
-        let parsed: serde_json::Value = serde_json::from_str(&input).expect("the input is JSON");
+        let parsed: batten_facts::json::Value =
+            batten_facts::json::from_str(&input).expect("the input is JSON");
         let tree = parsed
             .get("tree")
-            .and_then(serde_json::Value::as_object)
+            .and_then(batten_facts::json::Value::as_object)
             .expect("the document has a `tree` object");
         let mut keys: Vec<String> = tree.keys().cloned().collect();
         keys.sort();
@@ -11514,7 +11557,7 @@ mod tests {
             },
             &files,
             &super::Resolved {
-                traversals: &serde_json::Value::Null,
+                traversals: &batten_facts::json::Value::Null,
                 review: &crate::facts::Look::IsNot,
                 produced: &BTreeMap::new(),
                 records: &BTreeMap::new(),
@@ -11584,7 +11627,7 @@ mod tests {
             "b/lib.rs".to_owned(),
             "a/consumer.rs".to_owned(),
         ];
-        let mut out = serde_json::Map::new();
+        let mut out = batten_facts::json::Map::new();
         let (mut missing, mut causes) = (Vec::new(), Vec::new());
         project_uses(
             &cache,
@@ -11609,7 +11652,7 @@ mod tests {
         // assertion above discriminates the root count rather than a projection
         // that never resolves anything.
         let one = ["a/lib.rs".to_owned(), "a/consumer.rs".to_owned()];
-        let mut out = serde_json::Map::new();
+        let mut out = batten_facts::json::Map::new();
         let (mut missing, mut causes) = (Vec::new(), Vec::new());
         project_uses(
             &cache,
@@ -11713,7 +11756,7 @@ mod tests {
     static NO_TABLES: super::RunTables<'static> = super::RunTables {
         registers: &[],
         patterns: crate::pattern::CompiledPatterns::empty(),
-        traversals: serde_json::Value::Null,
+        traversals: batten_facts::json::Value::Null,
         shell: None,
     };
 
@@ -11759,7 +11802,7 @@ mod tests {
     // three columns whose blank value depends on the kind are filled by
     // [`per_kind`].
     fn blank(id: &str, kind: RuleKind) -> Rule {
-        let row: Rule = serde_json::from_value(serde_json::json!({
+        let row: Rule = batten_facts::json::from_value(batten_facts::json::json!({
             "id": id,
             "kind": kind,
             "scope": kind.scopes()[0],
@@ -11845,7 +11888,7 @@ mod tests {
         // SAFETY-EQUIVALENT REASONING: this is a single-threaded assertion about
         // a name no other test uses, and it is removed rather than set.
         assert!(
-            batten_base::host::var(root).is_none(),
+            batten_facts::host::var(root).is_none(),
             "the fixture variable must be unset for this case to mean anything"
         );
 
@@ -13554,12 +13597,13 @@ mod tests {
     #[test]
     fn native_gate_all_is_every_gate_and_as_str_is_its_token() {
         for gate in NativeGate::ALL {
-            let expected = serde_json::json!(gate.as_str());
-            let token = serde_json::to_value(gate).expect("a gate serializes");
+            let expected = batten_facts::json::json!(gate.as_str());
+            let token = batten_facts::json::to_value(gate).expect("a gate serializes");
             assert_eq!(token, expected);
             // PARSES, not only renders: a deserialize-side rename would leave
             // the line above green while a `gate = "..."` row read differently.
-            let parsed: NativeGate = serde_json::from_value(expected).expect("its token parses");
+            let parsed: NativeGate =
+                batten_facts::json::from_value(expected).expect("its token parses");
             assert_eq!(parsed, *gate);
         }
     }
@@ -13926,7 +13970,7 @@ mod tests {
         assert_eq!(RuleScope::default(), RuleScope::Tree);
         assert_eq!(RuleScope::default().as_str(), "tree");
         for &scope in RuleScope::ALL {
-            let json = serde_json::to_string(&scope).unwrap();
+            let json = batten_facts::json::to_string(&scope).unwrap();
             assert_eq!(json, format!("\"{}\"", scope.as_str()));
             assert_eq!(serde_json::from_str::<RuleScope>(&json).unwrap(), scope);
         }
@@ -15940,7 +15984,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
         let schema = preset_name_schema(&mut schemars::SchemaGenerator::default());
         let names = schema
             .get("enum")
-            .and_then(serde_json::Value::as_array)
+            .and_then(batten_facts::json::Value::as_array)
             .expect("an enum of names");
         assert_eq!(names.len(), crate::config_model::preset_names().len());
         assert!(!names.is_empty());
@@ -16444,10 +16488,11 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             review: &could_not_look,
             ..blind.inputs(&files)
         };
-        let review: crate::facts::ReviewQuery = serde_json::from_value(serde_json::json!({
-            "id": "r", "prompt": "p", "runner": "x", "version": "1", "subject": "document"
-        }))
-        .expect("a review row");
+        let review: crate::facts::ReviewQuery =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "id": "r", "prompt": "p", "runner": "x", "version": "1", "subject": "document"
+            }))
+            .expect("a review row");
         let symbols = Rule {
             symbols: true,
             ..blank("s", RuleKind::Policy)
@@ -16830,7 +16875,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             (String::from("n"), Acquired::No(NotAcquired::RootUnset)),
             (String::from("l"), Acquired::Lines(Vec::new())),
         ]);
-        let mut out = serde_json::Map::new();
+        let mut out = batten_facts::json::Map::new();
         let (mut missing, mut causes) = (Vec::new(), Vec::new());
         project_external(
             &external,
@@ -18192,7 +18237,7 @@ violation contains {
         let tables = RunTables {
             registers: &registers,
             patterns: crate::pattern::CompiledPatterns::default(),
-            traversals: serde_json::Value::Null,
+            traversals: batten_facts::json::Value::Null,
             shell: None,
         };
         let facts = BareFacts::new();
@@ -18256,7 +18301,7 @@ violation contains {
         let tables = RunTables {
             registers: &registers,
             patterns: crate::pattern::CompiledPatterns::default(),
-            traversals: serde_json::Value::Null,
+            traversals: batten_facts::json::Value::Null,
             shell: None,
         };
         let facts = BareFacts::new();
@@ -18572,8 +18617,8 @@ mod half_tests {
     use crate::surface_table::Half;
 
     /// A blank row of `kind` on its first permitted scope, plus `extra`.
-    fn row(kind: RuleKind, extra: &serde_json::Value) -> Rule {
-        let mut value = serde_json::json!({
+    fn row(kind: RuleKind, extra: &batten_facts::json::Value) -> Rule {
+        let mut value = batten_facts::json::json!({
             "id": "r",
             "kind": kind,
             "scope": kind.scopes()[0],
@@ -18581,7 +18626,7 @@ mod half_tests {
         if let (Some(object), Some(more)) = (value.as_object_mut(), extra.as_object()) {
             object.extend(more.clone());
         }
-        serde_json::from_value(value).expect("a blank row deserialises")
+        batten_facts::json::from_value(value).expect("a blank row deserialises")
     }
 
     const KEYED: &[String] = &[];
@@ -18623,7 +18668,7 @@ mod half_tests {
     #[test]
     fn each_kind_falls_on_its_half() {
         for kind in RuleKind::ALL {
-            let blank = row(*kind, &serde_json::json!({}));
+            let blank = row(*kind, &batten_facts::json::json!({}));
             let expected = match kind {
                 RuleKind::Forbid | RuleKind::Document | RuleKind::Secrets | RuleKind::Reference => {
                     Half::Tree
@@ -18653,9 +18698,15 @@ mod half_tests {
     /// the row's declared facts not read at all.
     #[test]
     fn a_rows_declared_facts_decide_its_half() {
-        let lines = row(RuleKind::Forbid, &serde_json::json!({"lines": ["x"]}));
+        let lines = row(
+            RuleKind::Forbid,
+            &batten_facts::json::json!({"lines": ["x"]}),
+        );
         assert_eq!(lines.half(None, KEYED), Half::Tree);
-        let symbols = row(RuleKind::Forbid, &serde_json::json!({"symbols": true}));
+        let symbols = row(
+            RuleKind::Forbid,
+            &batten_facts::json::json!({"symbols": true}),
+        );
         assert_eq!(symbols.half(None, KEYED), Half::Live);
         assert_eq!((Half::Tree.as_str(), Half::Live.as_str()), ("tree", "live"));
     }
@@ -18664,8 +18715,8 @@ mod half_tests {
     /// no lint.
     #[test]
     fn a_lint_count_names_its_lint_and_nothing_else() {
-        let count = |extra: serde_json::Value| {
-            let mut fields = serde_json::json!({"counts": "lint_escapes"});
+        let count = |extra: batten_facts::json::Value| {
+            let mut fields = batten_facts::json::json!({"counts": "lint_escapes"});
             fields
                 .as_object_mut()
                 .unwrap()
@@ -18695,7 +18746,7 @@ mod half_tests {
     fn a_ratchet_is_tree_only_against_a_keyed_base() {
         let ratchet = row(
             RuleKind::Ratchet,
-            &serde_json::json!({"base": "origin/main"}),
+            &batten_facts::json::json!({"base": "origin/main"}),
         );
         assert_eq!(ratchet.half(None, &[]), Half::Live);
         assert_eq!(ratchet.half(None, &["origin/other".to_owned()]), Half::Live);
@@ -18708,7 +18759,7 @@ mod half_tests {
         // it is keyed exactly as a ratchet is, by the base's commit.
         let delta = row(
             RuleKind::Forbid,
-            &serde_json::json!({"base": "origin/main", "delta_sources": ["**"]}),
+            &batten_facts::json::json!({"base": "origin/main", "delta_sources": ["**"]}),
         );
         assert_eq!(delta.half(None, &[]), Half::Live);
         assert_eq!(delta.half(None, &["origin/other".to_owned()]), Half::Live);
@@ -18717,7 +18768,7 @@ mod half_tests {
 
     #[test]
     fn a_live_fact_or_an_existence_test_moves_a_tree_kind_live() {
-        let forbid = row(RuleKind::Forbid, &serde_json::json!({}));
+        let forbid = row(RuleKind::Forbid, &batten_facts::json::json!({}));
         assert_eq!(forbid.half(None, KEYED), Half::Tree, "the premise");
         let required = Rule {
             requires_path: vec!["target/x".to_owned()],
@@ -18733,7 +18784,10 @@ mod half_tests {
 
     #[test]
     fn a_policy_row_is_tree_only_when_its_bundle_reads_tree_keys() {
-        let policy = row(RuleKind::Policy, &serde_json::json!({"scope": "tree"}));
+        let policy = row(
+            RuleKind::Policy,
+            &batten_facts::json::json!({"scope": "tree"}),
+        );
         let module = |body: &str| {
             format!(
                 "package batten.r\n\nimport rego.v1\n\nrules contains \"x probe probex\"\n\n\
@@ -18745,7 +18799,7 @@ mod half_tests {
             crate::policy::compile(
                 "r",
                 &[("policy/r.rego".to_owned(), module(body))],
-                &serde_json::json!({}),
+                &batten_facts::json::json!({}),
             )
             .expect("the fixture compiles")
         };
@@ -18763,7 +18817,7 @@ mod half_tests {
 
     #[test]
     fn the_backstop_nulls_every_live_key_and_keeps_the_tree() {
-        let document = serde_json::json!({"tree": {
+        let document = batten_facts::json::json!({"tree": {
             "documents": {"a": 1},
             "staged": {"b": 2},
             "missing": {"c": "unparsed"},
@@ -18772,8 +18826,8 @@ mod half_tests {
             "forge": {},
             "unheard-of": 1,
         }});
-        let nulled: serde_json::Value =
-            serde_json::from_str(&null_live_keys(&document.to_string())).expect("json");
+        let nulled: batten_facts::json::Value =
+            batten_facts::json::from_str(&null_live_keys(&document.to_string())).expect("json");
         let tree = &nulled["tree"];
         assert_eq!(tree["documents"], serde_json::json!({"a": 1}));
         assert_eq!(tree["staged"], serde_json::json!({"b": 2}));

@@ -45,7 +45,7 @@ use batten::rules;
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so these go through
 /// the same column census a consumer's config does.
 fn stub_row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "prose carry missing",
         "kind": "policy",
         "scope": "tree",
@@ -57,7 +57,7 @@ fn stub_row() -> Rule {
 }
 
 fn skill_row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "prompt declare partial",
         "kind": "policy",
         "scope": "tree",

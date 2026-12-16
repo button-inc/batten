@@ -191,7 +191,7 @@ test_could_not_look_does_not_fault if {
 
 /// The captured response the store holds — the shape a tracker returns.
 fn payload() -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "id": DECLARED_KEY,
         "status": "unstarted",
         "labels": ["one", "two"],
@@ -214,7 +214,7 @@ fn fixture(name: &str, capture: bool) -> (PathBuf, PathBuf) {
     let home = scratch(&format!("captured-home-{name}"));
     write(&dir, "batten.toml", &config());
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     if capture {
         let store = home
             .join("data")
@@ -487,7 +487,8 @@ fn a_mentioning_document_does_not_answer_for_the_key() {
     std::fs::create_dir_all(&store).expect("create the capture store");
 
     // The record the key IS the subject of.
-    let subject = serde_json::json!({"id": DECLARED_KEY, "status": "unstarted"}).to_string();
+    let subject =
+        batten_facts::json::json!({"id": DECLARED_KEY, "status": "unstarted"}).to_string();
     let subject_digest = store_call(&store, "get_issue", &subject);
 
     // A record that merely CITES the key, under a different id and a different
@@ -495,7 +496,7 @@ fn a_mentioning_document_does_not_answer_for_the_key() {
     let mut mention = String::new();
     let mut sorts_first = false;
     for nonce in 0..512u32 {
-        mention = serde_json::json!({
+        mention = batten_facts::json::json!({
             "id": "OTHER-2",
             "status": "blocked",
             "cites": DECLARED_KEY,
@@ -577,7 +578,7 @@ target = "claim-before-code.rego"
 }
 
 /// `batten check` over the shipped module, with one `get_issue` for the key.
-fn claim_check(name: &str, record: &serde_json::Value) -> (String, String) {
+fn claim_check(name: &str, record: &batten_facts::json::Value) -> (String, String) {
     let dir = common::Fixture::new(&format!("captured-claim-{name}"))
         .git()
         .build();
@@ -599,7 +600,7 @@ fn claim_check(name: &str, record: &serde_json::Value) -> (String, String) {
 fn the_shipped_module_refuses_a_captured_row_with_no_project() {
     let (answer, cause) = claim_check(
         "unfiled",
-        &serde_json::json!({"id": DECLARED_KEY, "status": "unstarted"}),
+        &batten_facts::json::json!({"id": DECLARED_KEY, "status": "unstarted"}),
     );
     assert!(
         answer.contains(&format!("claim mint absent at {DECLARED_KEY}")),
@@ -614,7 +615,7 @@ fn the_shipped_module_refuses_a_captured_row_with_no_project() {
 fn the_shipped_module_passes_a_captured_row_on_a_project() {
     let (answer, cause) = claim_check(
         "filed",
-        &serde_json::json!({"id": DECLARED_KEY, "project": "Batten"}),
+        &batten_facts::json::json!({"id": DECLARED_KEY, "project": "Batten"}),
     );
     assert!(
         !answer.contains("claim mint absent"),

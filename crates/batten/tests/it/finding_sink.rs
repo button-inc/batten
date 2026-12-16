@@ -156,45 +156,45 @@ impl Turns {
         }
     }
 
-    fn line(mut self, value: &serde_json::Value) -> Self {
+    fn line(mut self, value: &batten_facts::json::Value) -> Self {
         let _ = writeln!(self.lines, "{value}");
         self
     }
 
     fn prompt(self) -> Self {
         self.line(
-            &serde_json::json!({"type":"user","isSidechain":false,"message":{"content":"go"}}),
+            &batten_facts::json::json!({"type":"user","isSidechain":false,"message":{"content":"go"}}),
         )
     }
 
     fn say(self, text: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"text","text":text}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"text","text":text}]}}))
     }
 
     fn tool(self, name: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":name,"input":{}}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":name,"input":{}}]}}))
     }
 
     /// A call naming a row that already exists, by `id` or `issueId`.
     fn on_row(self, name: &str, field: &str, key: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":name,"input":{field:key}}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":name,"input":{field:key}}]}}))
     }
 
     /// A `Bash` block running `command` — the route this repository files through.
     fn bash(self, command: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":command}}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":false,"message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":command}}]}}))
     }
 
     fn result(self) -> Self {
-        self.line(&serde_json::json!({"type":"user","isSidechain":false,"message":{"content":[{"type":"tool_result","content":"ok"}]}}))
+        self.line(&batten_facts::json::json!({"type":"user","isSidechain":false,"message":{"content":[{"type":"tool_result","content":"ok"}]}}))
     }
 
     fn sub_say(self, text: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":text}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":text}]}}))
     }
 
     fn sub_tool(self, name: &str) -> Self {
-        self.line(&serde_json::json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","name":name,"input":{}}]}}))
+        self.line(&batten_facts::json::json!({"type":"assistant","isSidechain":true,"message":{"content":[{"type":"tool_use","name":name,"input":{}}]}}))
     }
 
     /// Field 5 of the read receipt: the column this clone saw on its last read.
@@ -235,7 +235,7 @@ impl Turns {
     /// The check over a host `Stop` payload, the shape the handler door pipes.
     fn check_stop(&self) -> (Option<i32>, String, String) {
         self.write();
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "Stop",
             "transcript_path": self.transcript().display().to_string(),
         });
@@ -345,11 +345,7 @@ fn the_decision_is_the_named_rules_alone() {
     );
     common::write(&turns.repo, "batten.toml", &config);
     common::write(&turns.repo, "src/a.rs", "fn main() {}\n// TODO fix me\n");
-    common::git_in(&turns.repo, &["add", "-A"]);
-    common::git_in(
-        &turns.repo,
-        &["commit", "-qm", "a rule that refuses the tree"],
-    );
+    crate::common::commit_all(&turns.repo, "a rule that refuses the tree");
     let bystander = common::run(&turns.repo, &["check", "--rule", "no-todo"]);
     assert_eq!(
         bystander.status.code(),
@@ -567,8 +563,8 @@ fn a_row_with_no_readable_open_column_is_not_a_home() {
 fn outside_a_checkout_the_check_abstains() {
     let outside = common::scratch_outside_tree("finding-sink", "outside");
     let transcript = outside.join("transcript.jsonl");
-    let prompt = serde_json::json!({"type":"user","message":{"content":"go"}});
-    let say = serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":CITED}]}});
+    let prompt = batten_facts::json::json!({"type":"user","message":{"content":"go"}});
+    let say = batten_facts::json::json!({"type":"assistant","message":{"content":[{"type":"text","text":CITED}]}});
     std::fs::write(&transcript, format!("{prompt}\n{say}\n")).expect("the transcript");
     let command = committed_argv();
     let args: Vec<&str> = command.iter().map(String::as_str).collect();

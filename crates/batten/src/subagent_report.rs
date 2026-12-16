@@ -31,8 +31,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use batten_facts::json::Value;
 use serde::Deserialize;
-use serde_json::Value;
 
 /// The receipt family holding the requests and their bookkeeping.
 pub const ASKED: &str = "filed-row-asked";
@@ -338,7 +338,7 @@ impl<'a> FiledRowReport<'a> {
 /// The marker document, when `text` is one: JSON whose object carries
 /// [`MARKER`].
 fn marker_document(text: &str) -> Option<Value> {
-    let value: Value = serde_json::from_str(text.trim()).ok()?;
+    let value: Value = batten_facts::json::from_str(text.trim()).ok()?;
     value.as_object()?.contains_key(MARKER).then_some(value)
 }
 
@@ -400,7 +400,7 @@ impl SubagentReport for FiledRowReport<'_> {
         if let Some(path) = shape_path(&value) {
             return Some(Err(Refused::Parse(path)));
         }
-        let reply: Reply = match serde_json::from_value(value) {
+        let reply: Reply = match batten_facts::json::from_value(value) {
             Ok(reply) => reply,
             Err(_) => return Some(Err(Refused::Parse("$".to_owned()))),
         };

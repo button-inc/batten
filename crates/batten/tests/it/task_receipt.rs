@@ -157,7 +157,7 @@ fn contested(name: &str) -> (PathBuf, PathBuf) {
     write(&dir, "batten.toml", &contested_config());
     write(&dir, "probe.rego", PROBE);
     write(&dir, "manifest.toml", MANIFEST);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     (dir, home)
 }
 
@@ -173,13 +173,13 @@ fn with_manifest(name: &str, manifest: &str) -> (PathBuf, PathBuf) {
     write(&dir, "batten.toml", &config());
     write(&dir, "probe.rego", PROBE);
     write(&dir, "manifest.toml", manifest);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     (dir, home)
 }
 
 /// The envelope a host sends for one event.
 fn envelope(event: &str, command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": event,
         "tool_name": "Bash",
         "tool_input": {"command": command},

@@ -88,7 +88,7 @@ fn columns(line: &str) -> Vec<&str> {
 }
 
 fn hook(dir: &Path, command: &str) {
-    let input = serde_json::to_string(command).expect("encode command");
+    let input = batten_facts::json::to_string(command).expect("encode command");
     let payload = format!(
         r#"{{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{{"command":{input}}},"tool_response":{{"stdout":"","exit_code":0}}}}"#
     );

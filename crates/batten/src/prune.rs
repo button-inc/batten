@@ -149,7 +149,7 @@ impl Readings {
     fn declare(scoped: Option<&str>) -> Result<Self> {
         let Some(raw) = scoped
             .map(str::to_owned)
-            .or_else(|| batten_base::host::var(FREE_MB_VAR))
+            .or_else(|| batten_facts::host::var(FREE_MB_VAR))
         else {
             return Ok(Readings {
                 declared: None,
@@ -579,7 +579,7 @@ fn unit_identity(dir: &Path) -> Option<String> {
         .collect();
     documents.sort();
     let text = read_keeping_atime(documents.first()?).ok()?;
-    let document: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let document: batten_facts::json::Value = batten_facts::json::from_str(&text).ok()?;
     Some(
         UNIT_IDENTITY
             .iter()
@@ -783,7 +783,7 @@ fn graph_node(dir: &Path) -> Option<GraphNode> {
         let Ok(text) = read_keeping_atime(&path) else {
             continue;
         };
-        let Ok(document) = serde_json::from_str::<serde_json::Value>(&text) else {
+        let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(&text) else {
             continue;
         };
         // THE FINGERPRINT FILE BESIDE ITS DOCUMENT, `lib-x` for `lib-x.json`:
@@ -801,10 +801,10 @@ fn graph_node(dir: &Path) -> Option<GraphNode> {
         node.deps.extend(
             document
                 .get("deps")
-                .and_then(serde_json::Value::as_array)
+                .and_then(batten_facts::json::Value::as_array)
                 .into_iter()
                 .flatten()
-                .filter_map(|dep| dep.get(3).and_then(serde_json::Value::as_u64)),
+                .filter_map(|dep| dep.get(3).and_then(batten_facts::json::Value::as_u64)),
         );
         let target_kind = path
             .file_stem()
@@ -1609,7 +1609,7 @@ mod tests {
     /// a band of real width refused.
     #[test]
     fn an_empty_table_defaults_and_a_wide_band_is_valid() {
-        let empty: Prune = match serde_json::from_str("{}") {
+        let empty: Prune = match batten_facts::json::from_str("{}") {
             Ok(table) => table,
             Err(why) => panic!("an empty table: {why}"),
         };

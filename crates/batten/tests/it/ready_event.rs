@@ -48,7 +48,7 @@ fn repo(name: &str, row: &str) -> PathBuf {
         .git()
         .base_commit()
         .build();
-    git_in(&dir, &["checkout", "-q", "-b", "user/some-slug"]);
+    crate::common::branch_here(&dir, "user/some-slug");
     git_in(
         &dir,
         &["commit", "-q", "--allow-empty", "-m", "chore: tidy"],
@@ -57,7 +57,7 @@ fn repo(name: &str, row: &str) -> PathBuf {
 }
 
 /// The exit code the call earns: `2` refused, `0` allowed.
-fn exit(dir: &Path, payload: &serde_json::Value) -> Option<i32> {
+fn exit(dir: &Path, payload: &batten_facts::json::Value) -> Option<i32> {
     run_with_stdin(
         dir,
         &["adjudicate", "--harness", "exit-code"],
@@ -67,27 +67,27 @@ fn exit(dir: &Path, payload: &serde_json::Value) -> Option<i32> {
     .code()
 }
 
-fn shell(command: &str) -> serde_json::Value {
-    serde_json::json!({
+fn shell(command: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
     })
 }
 
-fn connector(method: &str, input: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
+fn connector(method: &str, input: &batten_facts::json::Value) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": format!("mcp__github__{method}"),
         "tool_input": input,
     })
 }
 
-fn refused(dir: &Path, payload: &serde_json::Value) {
+fn refused(dir: &Path, payload: &batten_facts::json::Value) {
     assert_eq!(exit(dir, payload), Some(2), "must be refused: {payload}");
 }
 
-fn allowed(dir: &Path, payload: &serde_json::Value) {
+fn allowed(dir: &Path, payload: &batten_facts::json::Value) {
     assert_eq!(exit(dir, payload), Some(0), "must be allowed: {payload}");
 }
 
@@ -95,14 +95,14 @@ fn allowed(dir: &Path, payload: &serde_json::Value) {
 fn a_connector_undraft_owes_the_on_row_and_a_body_edit_does_not() {
     let dir = repo("ready-event-undraft", RECEIPT_ROW);
     for input in [
-        serde_json::json!({"pullNumber": 1, "draft": false}),
-        serde_json::json!({"pullNumber": 1, "draft": "false"}),
+        batten_facts::json::json!({"pullNumber": 1, "draft": false}),
+        batten_facts::json::json!({"pullNumber": 1, "draft": "false"}),
     ] {
         refused(&dir, &connector("update_pull_request", &input));
     }
     for input in [
-        serde_json::json!({"pullNumber": 1, "body": "x"}),
-        serde_json::json!({"pullNumber": 1, "draft": true}),
+        batten_facts::json::json!({"pullNumber": 1, "body": "x"}),
+        batten_facts::json::json!({"pullNumber": 1, "draft": true}),
     ] {
         allowed(&dir, &connector("update_pull_request", &input));
     }
@@ -113,15 +113,21 @@ fn a_ready_create_owes_the_on_row_on_both_routes() {
     let dir = repo("ready-event-create", RECEIPT_ROW);
     refused(
         &dir,
-        &connector("create_pull_request", &serde_json::json!({})),
+        &connector("create_pull_request", &batten_facts::json::json!({})),
     );
     refused(
         &dir,
-        &connector("create_pull_request", &serde_json::json!({"draft": false})),
+        &connector(
+            "create_pull_request",
+            &batten_facts::json::json!({"draft": false}),
+        ),
     );
     allowed(
         &dir,
-        &connector("create_pull_request", &serde_json::json!({"draft": true})),
+        &connector(
+            "create_pull_request",
+            &batten_facts::json::json!({"draft": true}),
+        ),
     );
     // A quoted value is an operand, not a flag.
     refused(&dir, &shell("gh pr create --title t"));
@@ -162,20 +168,23 @@ fn a_reopen_owes_the_on_row_on_both_routes() {
     refused(&dir, &shell("gh pr reopen 1"));
     refused(
         &dir,
-        &connector("update_pull_request", &serde_json::json!({"state": "open"})),
-    );
-    allowed(
-        &dir,
         &connector(
             "update_pull_request",
-            &serde_json::json!({"state": "open", "draft": true}),
+            &batten_facts::json::json!({"state": "open"}),
         ),
     );
     allowed(
         &dir,
         &connector(
             "update_pull_request",
-            &serde_json::json!({"state": "closed"}),
+            &batten_facts::json::json!({"state": "open", "draft": true}),
+        ),
+    );
+    allowed(
+        &dir,
+        &connector(
+            "update_pull_request",
+            &batten_facts::json::json!({"state": "closed"}),
         ),
     );
 }
@@ -183,7 +192,10 @@ fn a_reopen_owes_the_on_row_on_both_routes() {
 #[test]
 fn an_on_shape_row_refuses_an_unkeyed_ready_on_both_routes() {
     let dir = repo("ready-event-shape", SHAPE_ROW);
-    let undraft = connector("update_pull_request", &serde_json::json!({"draft": false}));
+    let undraft = connector(
+        "update_pull_request",
+        &batten_facts::json::json!({"draft": false}),
+    );
     for payload in [&shell("gh pr ready 1"), &undraft] {
         let out = run_with_stdin(
             &dir,

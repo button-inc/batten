@@ -458,8 +458,7 @@ fn an_unreadable_referrer_reaches_the_could_not_look_channel() {
     // express the case at all.
     std::fs::write(dir.join("BROKEN.md"), [0x6d, 0x65, 0x6d, 0x3a, 0xff, 0xfe])
         .expect("write the unreadable referrer");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-m", "an unreadable referrer"]);
+    crate::common::commit_all(&dir, "an unreadable referrer");
 
     let (code, said) = judge(&dir);
     assert_eq!(

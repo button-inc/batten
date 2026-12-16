@@ -1237,7 +1237,7 @@ struct Homes {
 }
 
 impl Homes {
-    fn find(documents: &serde_json::Map<String, serde_json::Value>) -> Self {
+    fn find(documents: &batten_facts::json::Map<String, batten_facts::json::Value>) -> Self {
         let mut homes = Homes {
             manifests: BTreeMap::new(),
             workflows: Vec::new(),
@@ -1250,26 +1250,32 @@ impl Homes {
             .filter(|shell| shell.is_object());
         for shell in declarations {
             homes.declared = true;
-            let rows = shell.get("generated").and_then(serde_json::Value::as_array);
+            let rows = shell
+                .get("generated")
+                .and_then(batten_facts::json::Value::as_array);
             for row in rows.into_iter().flatten() {
-                let Some(path) = row.get("path").and_then(serde_json::Value::as_str) else {
+                let Some(path) = row.get("path").and_then(batten_facts::json::Value::as_str) else {
                     continue;
                 };
-                let check = row.get("check").and_then(serde_json::Value::as_str);
+                let check = row.get("check").and_then(batten_facts::json::Value::as_str);
                 homes
                     .generated
                     .push((path.to_owned(), check.map(str::to_owned)));
             }
-            let rows = shell.get("manifest").and_then(serde_json::Value::as_array);
+            let rows = shell
+                .get("manifest")
+                .and_then(batten_facts::json::Value::as_array);
             for row in rows.into_iter().flatten() {
-                let Some(path) = row.get("path").and_then(serde_json::Value::as_str) else {
+                let Some(path) = row.get("path").and_then(batten_facts::json::Value::as_str) else {
                     continue;
                 };
                 let carrier = row
                     .get("carrier")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(batten_facts::json::Value::as_str)
                     .and_then(manifest_carrier);
-                let keys = row.get("keys").and_then(serde_json::Value::as_array);
+                let keys = row
+                    .get("keys")
+                    .and_then(batten_facts::json::Value::as_array);
                 let (fields, read_as) = homes.manifests.entry(path.to_owned()).or_default();
                 if carrier.is_some() {
                     *read_as = carrier;
@@ -1280,18 +1286,20 @@ impl Homes {
                 let listed = keys
                     .into_iter()
                     .flatten()
-                    .filter_map(serde_json::Value::as_str);
+                    .filter_map(batten_facts::json::Value::as_str);
                 for key in named.chain(listed) {
                     if !fields.iter().any(|known| known == key) {
                         fields.push(key.to_owned());
                     }
                 }
             }
-            let globs = shell.get("workflows").and_then(serde_json::Value::as_array);
+            let globs = shell
+                .get("workflows")
+                .and_then(batten_facts::json::Value::as_array);
             for glob in globs
                 .into_iter()
                 .flatten()
-                .filter_map(serde_json::Value::as_str)
+                .filter_map(batten_facts::json::Value::as_str)
             {
                 if let Ok(selector) = Selector::new(glob) {
                     homes.workflows.push(selector);
@@ -1304,7 +1312,7 @@ impl Homes {
     /// One path's entry on one side: its kind and its shell lines, or `None`
     /// for a path that is no home and no shell file. `lines` is `None` where the
     /// row did not hand the path over as lines.
-    fn entry(&self, path: &str, lines: Option<&[&str]>) -> Option<serde_json::Value> {
+    fn entry(&self, path: &str, lines: Option<&[&str]>) -> Option<batten_facts::json::Value> {
         let (kind, reasons): (&str, BTreeMap<usize, &'static str>) =
             if let Some((fields, carrier)) = self.manifests.get(path) {
                 ("manifest", manifest_reasons(lines?, fields, *carrier))
@@ -1337,11 +1345,11 @@ impl Homes {
                     .collect();
                 ("file", counted)
             };
-        let lines: Vec<serde_json::Value> = reasons
+        let lines: Vec<batten_facts::json::Value> = reasons
             .into_iter()
-            .map(|(j, reason)| serde_json::json!({"line": j + 1, "reason": reason}))
+            .map(|(j, reason)| batten_facts::json::json!({"line": j + 1, "reason": reason}))
             .collect();
-        Some(serde_json::json!({"kind": kind, "lines": lines}))
+        Some(batten_facts::json::json!({"kind": kind, "lines": lines}))
     }
 }
 
@@ -1455,17 +1463,17 @@ pub struct Reach<'r, 'a> {
 /// reason, a count and a boolean. Never a byte of the body.
 #[must_use]
 pub fn tree_fact(
-    documents: &serde_json::Map<String, serde_json::Value>,
-    head: &serde_json::Map<String, serde_json::Value>,
+    documents: &batten_facts::json::Map<String, batten_facts::json::Value>,
+    head: &batten_facts::json::Map<String, batten_facts::json::Value>,
     delta: Option<&crate::git::BaseDelta>,
     tracked: &[String],
     reach: Option<Reach<'_, '_>>,
-) -> serde_json::Value {
+) -> batten_facts::json::Value {
     let homes = Homes::find(documents);
     let reader = reach
         .filter(|reach| reach.always || homes.declared)
         .map(|reach| reach.reader);
-    let lines_of = |value: &serde_json::Value| -> Vec<String> {
+    let lines_of = |value: &batten_facts::json::Value| -> Vec<String> {
         value.as_array().map_or_default(|lines| {
             lines
                 .iter()
@@ -1494,7 +1502,7 @@ pub fn tree_fact(
             .map(lines_of)
             .or_else(|| reader.and_then(|reader| reader.lines(path)))
     };
-    let mut head_side = serde_json::Map::new();
+    let mut head_side = batten_facts::json::Map::new();
     for path in paths {
         let owned = read(path);
         let borrowed: Option<Vec<&str>> = owned
@@ -1512,7 +1520,7 @@ pub fn tree_fact(
         &mut tracked.iter().map(String::as_str),
         &|file| read(file).map(|lines| lines.join("\n")),
     );
-    let mut base_side = serde_json::Map::new();
+    let mut base_side = batten_facts::json::Map::new();
     for (path, lines) in delta.map(|delta| &delta.base_lines).into_iter().flatten() {
         let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
         if let Some(entry) = homes.entry(path, Some(&borrowed)) {
@@ -1520,7 +1528,7 @@ pub fn tree_fact(
         }
     }
     let mut fact =
-        serde_json::json!({"head": head_side, "base": base_side, "generated": generated});
+        batten_facts::json::json!({"head": head_side, "base": base_side, "generated": generated});
     // Engine spawn sites (CLOUD-2770), only where the whole tree was read: a
     // fact that read a row's line sources alone would hand the ban an absent
     // site as no site, and every declared row would read as naming nothing.
@@ -1538,7 +1546,7 @@ pub fn tree_fact(
             .flatten()
             .collect();
         if let Some(object) = fact.as_object_mut() {
-            object.insert("spawn".to_owned(), serde_json::json!(spawn));
+            object.insert("spawn".to_owned(), batten_facts::json::json!(spawn));
         }
     }
     fact
@@ -2265,13 +2273,13 @@ mod tests {
     /// second distinct key dropped, by an inverted duplicate test.
     #[test]
     fn homes_union_a_manifests_keys_once_each() {
-        let documents = serde_json::json!({
+        let documents = batten_facts::json::json!({
             "batten.toml": {"census": {"shell": {"manifest": [
                 {"path": "m", "keys": ["a", "b"]},
                 {"path": "m", "keys": ["b", "c"]},
             ]}}}
         });
-        let serde_json::Value::Object(documents) = documents else {
+        let batten_facts::json::Value::Object(documents) = documents else {
             unreachable!("a json! object literal");
         };
         let homes = Homes::find(&documents);

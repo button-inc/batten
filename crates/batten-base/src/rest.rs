@@ -556,7 +556,7 @@ pub fn credential(forge: Option<&Forge>) -> Option<String> {
     // REST read then goes out unauthenticated, and every caller reads the
     // resulting 403/404 as could-not-look, so a landing reports "no in-flight
     // runs" at exit 0 while knowing nothing at all.
-    pick(forge?, crate::host::var)
+    pick(forge?, batten_facts::host::var)
 }
 
 /// [`credential`]'s choice, with the environment handed in.
@@ -808,8 +808,8 @@ fn posted(status: Option<u16>) -> Posted {
 /// than the client's comment porcelain precisely because the porcelain does not
 /// return the object.
 #[must_use]
-pub fn post_json(path: &str, body: &serde_json::Value) -> Option<Answer> {
-    let encoded = serde_json::to_vec(body).ok()?;
+pub fn post_json(path: &str, body: &batten_facts::json::Value) -> Option<Answer> {
+    let encoded = batten_facts::json::to_vec(body).ok()?;
     exchange(path, None, Some(&encoded), Method::ByBody)
 }
 
@@ -841,7 +841,7 @@ pub fn download(path: &str) -> Option<(u16, Vec<u8>)> {
         format!("{API}/{path}")
     };
     if let Some(dir) =
-        scoped_fixture().or_else(|| crate::host::var(FIXTURE).map(std::path::PathBuf::from))
+        scoped_fixture().or_else(|| batten_facts::host::var(FIXTURE).map(std::path::PathBuf::from))
     {
         let answer = from_fixture(
             &dir,
@@ -868,8 +868,8 @@ pub fn download(path: &str) -> Option<(u16, Vec<u8>)> {
 /// One PATCH carrying a JSON body — [`post_json`]'s twin for an update the forge
 /// takes only as a `PATCH`, such as rewriting a pull request's body (CLOUD-1924).
 #[must_use]
-pub fn patch_json(path: &str, body: &serde_json::Value) -> Option<Answer> {
-    let encoded = serde_json::to_vec(body).ok()?;
+pub fn patch_json(path: &str, body: &batten_facts::json::Value) -> Option<Answer> {
+    let encoded = batten_facts::json::to_vec(body).ok()?;
     exchange(path, None, Some(&encoded), Method::Patch)
 }
 
@@ -1174,7 +1174,7 @@ fn exchange(path: &str, etag: Option<&str>, body: Option<&[u8]>, chosen: Method)
     let now = crate::clock::now_unix();
     let url = format!("{API}/{path}");
     if let Some(dir) =
-        scoped_fixture().or_else(|| crate::host::var(FIXTURE).map(std::path::PathBuf::from))
+        scoped_fixture().or_else(|| batten_facts::host::var(FIXTURE).map(std::path::PathBuf::from))
     {
         return from_fixture(
             &dir,
@@ -1240,7 +1240,7 @@ fn answer_of(response: &fetch::Response, now: u64) -> Answer {
 #[must_use]
 pub fn get_many(paths: &[String]) -> Vec<Option<Answer>> {
     let now = crate::clock::now_unix();
-    if scoped_fixture().is_some() || crate::host::var(FIXTURE).is_some() {
+    if scoped_fixture().is_some() || batten_facts::host::var(FIXTURE).is_some() {
         return paths.iter().map(|path| get(path, None)).collect();
     }
     let urls: Vec<String> = paths.iter().map(|path| format!("{API}/{path}")).collect();

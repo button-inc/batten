@@ -573,7 +573,7 @@ pub fn assemble(
     // Serialization cannot fail for this type — every field is a string, a
     // number, or a Vec of the same — but the boundary must not panic, so an
     // unexpected failure refuses at the cap rather than unwrapping.
-    let serialized = serde_json::to_vec(&payload).unwrap_or_default();
+    let serialized = batten_facts::json::to_vec(&payload).unwrap_or_default();
     if serialized.len() > cap {
         return Err(Refusal::OverCap {
             rule: rule.id.clone(),
@@ -861,7 +861,7 @@ mod tests {
             model: None,
         };
         let assembled = assemble_ok(&spans, Some(&judge));
-        let record = serde_json::to_vec(&assembled.record).unwrap();
+        let record = batten_facts::json::to_vec(&assembled.record).unwrap();
 
         assert_eq!(assembled.record.rule, "a-rule");
         assert_eq!(assembled.record.matched_files, 2);

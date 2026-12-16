@@ -416,7 +416,7 @@ pub fn pair(repo: &Path, options: Options) -> Result<Outcome> {
     // SET ONLY, NEVER COMPUTED: `step::env_var` falls back to a lap base
     // computed from the process's working directory, which is not `repo`.
     let set =
-        crate::exec::published_var(BASE_REF_VAR).or_else(|| batten_base::host::var(BASE_REF_VAR));
+        crate::exec::published_var(BASE_REF_VAR).or_else(|| batten_facts::host::var(BASE_REF_VAR));
     let base_ref = match set {
         Some(named) if !named.trim().is_empty() => named,
         _ => trunk(repo, "perf-pair")?.tracking,
@@ -504,12 +504,12 @@ fn trunk(repo: &Path, verb: &str) -> Result<crate::worktree::Trunk> {
 }
 
 fn env_or(var: &str, fallback: &str) -> String {
-    batten_base::host::var(var).unwrap_or_else(|| fallback.to_owned())
+    batten_facts::host::var(var).unwrap_or_else(|| fallback.to_owned())
 }
 
 /// Whether a program resolves on PATH.
 fn which(program: &str) -> Option<PathBuf> {
-    let path = batten_base::host::var("PATH").map(std::ffi::OsString::from)?;
+    let path = batten_facts::host::var("PATH").map(std::ffi::OsString::from)?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
@@ -1183,12 +1183,15 @@ fn switches_arm(last: Option<&str>, what: &str) -> bool {
 /// Recursive because the surface is a tree and the mediation row's DEPTH is not
 /// this module's business: it is top-level today and a rename that nested it
 /// would still leave the id intact, which is the property being relied on.
-fn surface_row<'a>(node: &'a serde_json::Value, id: &str) -> Option<&'a serde_json::Value> {
-    if node.get("id").and_then(serde_json::Value::as_str) == Some(id) {
+fn surface_row<'a>(
+    node: &'a batten_facts::json::Value,
+    id: &str,
+) -> Option<&'a batten_facts::json::Value> {
+    if node.get("id").and_then(batten_facts::json::Value::as_str) == Some(id) {
         return Some(node);
     }
     node.get("subcommands")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
         .find_map(|child| surface_row(child, id))
@@ -1227,7 +1230,7 @@ fn mediation_verb(bin: &Path) -> Result<String> {
             bin.display()
         );
     }
-    let document: serde_json::Value = serde_json::from_slice(&output.stdout)
+    let document: batten_facts::json::Value = batten_facts::json::from_slice(&output.stdout)
         .with_context(|| format!("perf-pair: {} emitted no surface document.", bin.display()))?;
 
     // ABSENT IS AN ERROR, NEVER A DEFAULT. Falling back to a literal here would
@@ -1235,7 +1238,7 @@ fn mediation_verb(bin: &Path) -> Result<String> {
     // silently — the one shape a measurement must never take.
     surface_row(&document, crate::surface::MEDIATION_ID)
         .and_then(|row| row.get("path"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| {
             anyhow::anyhow!(
@@ -1278,7 +1281,7 @@ fn wired_command(tree: &Path, bin: &Path) -> Result<Invocation> {
             settings.display()
         )
     })?;
-    let parsed: serde_json::Value = serde_json::from_str(&text)
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(&text)
         .with_context(|| format!("perf-pair: {} did not parse.", settings.display()))?;
     let hooks = key.map_or(Some(&parsed), |key| parsed.get(key));
     let spelling = wiring
@@ -1289,12 +1292,12 @@ fn wired_command(tree: &Path, bin: &Path) -> Result<Invocation> {
 
     let command = hooks
         .and_then(|hooks| hooks.get(spelling))
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|group| group.get("hooks").and_then(serde_json::Value::as_array))
+        .filter_map(|group| group.get("hooks").and_then(batten_facts::json::Value::as_array))
         .flatten()
-        .filter_map(|entry| entry.get("command").and_then(serde_json::Value::as_str))
+        .filter_map(|entry| entry.get("command").and_then(batten_facts::json::Value::as_str))
         .find(|command| command.contains("batten"))
         .ok_or_else(|| {
             anyhow::anyhow!(
@@ -1960,15 +1963,15 @@ pub fn commit_arms(bin: &str, toml: &str) -> Vec<(&'static str, Vec<String>)> {
 /// the data home: `MISE_DATA_DIR`, else the XDG (or Windows) data home's
 /// `mise`, else `~/.local/share/mise`.
 fn mise_data_dir() -> Option<String> {
-    if let Some(dir) = batten_base::host::var("MISE_DATA_DIR").map(std::ffi::OsString::from) {
+    if let Some(dir) = batten_facts::host::var("MISE_DATA_DIR").map(std::ffi::OsString::from) {
         return Some(dir.to_string_lossy().into_owned());
     }
     let home = ["XDG_DATA_HOME", "LOCALAPPDATA"]
         .into_iter()
-        .find_map(batten_base::host::var)
+        .find_map(batten_facts::host::var)
         .map(PathBuf::from)
         .or_else(|| {
-            batten_base::host::var("HOME")
+            batten_facts::host::var("HOME")
                 .map(std::ffi::OsString::from)
                 .map(|home| PathBuf::from(home).join(".local/share"))
         })?;
@@ -2203,7 +2206,7 @@ const RUNNER_VAR: &str = "BENCH_RUNNER";
 /// A checkout whose branch cannot be resolved, or with no trunk to compare it to.
 pub fn on_trunk(repo: &Path) -> Result<Option<String>> {
     // `$BENCH_TRUNK`, else the declared trunk's short name (CLOUD-2188).
-    let trunk = match batten_base::host::var(TRUNK_VAR) {
+    let trunk = match batten_facts::host::var(TRUNK_VAR) {
         Some(named) => named,
         None => trunk(repo, "perf record")?.short,
     };
@@ -2253,7 +2256,7 @@ pub fn record_series(repo: &Path, records: &str) -> Result<String> {
     let commit = crate::git::head_commit(repo)?;
     let metric = env_or(METRIC_VAR, "wall-clock");
     let runner =
-        batten_base::host::var(RUNNER_VAR).unwrap_or_else(|| String::from("unknown-runner"));
+        batten_facts::host::var(RUNNER_VAR).unwrap_or_else(|| String::from("unknown-runner"));
     let note = format!("metric={metric} runner={runner}\n{}", body.join("\n"));
 
     crate::git::append_note(repo, NOTES_REF, &commit, &note)?;
@@ -2648,11 +2651,11 @@ fn bench(
 
     let text = crate::fsio::read_to_string(&json)
         .with_context(|| format!("perf-pair: could not read the {id} pair. No measurement."))?;
-    let parsed: serde_json::Value = serde_json::from_str(&text)
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(&text)
         .with_context(|| format!("perf-pair: the {id} pair did not parse. No measurement."))?;
     let results = parsed
         .get("results")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .ok_or_else(|| anyhow::anyhow!("perf-pair: the {id} pair carried no results."))?;
 
     arms.iter()
@@ -2756,15 +2759,15 @@ fn unprefixed(dir: &Path, argv: Vec<String>) -> (Vec<(String, String)>, Vec<Stri
 /// time, and hyperfine's own mean under `summary.time_wall_clock`. The 1.x keys
 /// `times` and `mean` no longer exist, so a 1.x export is reported as carrying no
 /// times rather than read under a shape it does not have.
-fn record(arm: &'static str, id: &str, result: &serde_json::Value) -> Result<Record> {
+fn record(arm: &'static str, id: &str, result: &batten_facts::json::Value) -> Result<Record> {
     let times: Vec<f64> = result
         .get("measurements")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .ok_or_else(|| anyhow::anyhow!("perf-pair: the {id} {arm} arm carried no times."))?
         .iter()
         .filter_map(|run| {
             run.pointer("/time_wall_clock/value")
-                .and_then(serde_json::Value::as_f64)
+                .and_then(batten_facts::json::Value::as_f64)
         })
         .collect();
     if times.is_empty() {
@@ -2772,7 +2775,7 @@ fn record(arm: &'static str, id: &str, result: &serde_json::Value) -> Result<Rec
     }
     let mean = result
         .pointer("/summary/time_wall_clock/mean")
-        .and_then(serde_json::Value::as_f64)
+        .and_then(batten_facts::json::Value::as_f64)
         .ok_or_else(|| anyhow::anyhow!("perf-pair: the {id} {arm} arm carried no mean."))?;
     summarise(arm, id, &times, Some(mean))
 }
@@ -3027,7 +3030,7 @@ fn parse_pairs(input: &str) -> Result<Vec<Paired>> {
 /// false green this repository keeps re-meeting.
 pub fn compare(input: &str) -> Result<Comparison> {
     let records = parse_pairs(input)?;
-    let threshold = threshold_from(batten_base::host::var(REGRESSION_RATIO_VAR).as_deref());
+    let threshold = threshold_from(batten_facts::host::var(REGRESSION_RATIO_VAR).as_deref());
 
     let heads: Vec<&Paired> = records.iter().filter(|row| row.arm == "head").collect();
     if heads.is_empty() {
@@ -3622,10 +3625,10 @@ fn release_binary(repo: &Path) -> Result<PathBuf> {
     // override still wins, and stays repo-relative as it always was.
     release_binary_in(
         repo,
-        batten_base::host::var(BIN_VAR)
+        batten_facts::host::var(BIN_VAR)
             .map(std::ffi::OsString::from)
             .as_deref(),
-        batten_base::host::var("CARGO_TARGET_DIR")
+        batten_facts::host::var("CARGO_TARGET_DIR")
             .map(std::ffi::OsString::from)
             .as_deref(),
     )
@@ -5376,7 +5379,7 @@ mod tests {
         assert_eq!(env_or("BATTEN_PERF_CASE_NEVER_SET", "fallback"), "fallback");
         assert_eq!(
             Some(env_or("PATH", "fallback")),
-            batten_base::host::var("PATH")
+            batten_facts::host::var("PATH")
         );
         assert_eq!(which("batten-perf-case-no-such-program"), None);
         if cfg!(unix) {
@@ -5442,7 +5445,7 @@ mod tests {
     /// the one asked for.
     #[test]
     fn a_surface_row_is_found_by_id_at_any_depth() {
-        let document = serde_json::json!({
+        let document = batten_facts::json::json!({
             "id": "root",
             "subcommands": [
                 {"id": "a", "path": "x"},
@@ -5452,7 +5455,7 @@ mod tests {
         let path = |id: &str| {
             surface_row(&document, id)
                 .and_then(|row| row.get("path"))
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
         };
         assert_eq!(path("deep"), Some("y"));
         assert_eq!(path("a"), Some("x"));
@@ -5477,7 +5480,7 @@ mod tests {
         // mutants go unjudged there.
         if cfg!(unix) {
             use crate::engine::make_executable;
-            let document = serde_json::json!({
+            let document = batten_facts::json::json!({
                 "id": "root",
                 "subcommands": [{"id": crate::surface::MEDIATION_ID, "path": "adjudicate"}],
             });
@@ -5524,7 +5527,7 @@ mod tests {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let document = serde_json::json!({"hooks": {"PreToolUse": [{
+            let document = batten_facts::json::json!({"hooks": {"PreToolUse": [{
                 "matcher": "*",
                 "hooks": [
                     {"type": "command", "command": "echo unrelated"},
@@ -6378,7 +6381,7 @@ mod tests {
     #[test]
     fn mise_s_data_directory_is_the_one_its_environment_names() {
         let found = mise_data_dir();
-        match batten_base::host::var("MISE_DATA_DIR") {
+        match batten_facts::host::var("MISE_DATA_DIR") {
             Some(dir) => assert_eq!(found, Some(dir)),
             None => assert!(
                 found
@@ -6397,7 +6400,7 @@ mod tests {
     fn a_named_data_home_always_yields_mise_s_directory() {
         let named = ["MISE_DATA_DIR", "XDG_DATA_HOME", "LOCALAPPDATA", "HOME"]
             .into_iter()
-            .any(|name| batten_base::host::var(name).is_some());
+            .any(|name| batten_facts::host::var(name).is_some());
         assert!(named, "the suite runs with HOME set");
         let found = mise_data_dir();
         assert!(

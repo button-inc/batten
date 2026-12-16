@@ -101,8 +101,8 @@ disallowed-methods = [
   # `host::var`, which answers a scope an in-process caller stated
   # before the process environment. A direct read skipped the scope, so a lap
   # run in process read the real host and ran every unit.
-  { path = "std::env::var", reason = "read through `batten_base::host::var`, which answers a stated scope first" },
-  { path = "std::env::var_os", reason = "read through `batten_base::host::var`, which answers a stated scope first" },
+  { path = "std::env::var", reason = "read through `batten_facts::host::var`, which answers a stated scope first" },
+  { path = "std::env::var_os", reason = "read through `batten_facts::host::var`, which answers a stated scope first" },
   # ONE RULE INTERFACE (CLOUD-2633): a line the agent reads comes off a declared
   # verdict, through `Advice::finding`. `Advice::rendered` takes text its caller
   # already rendered, and a call site that formats its own prose there skips the

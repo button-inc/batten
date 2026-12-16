@@ -107,8 +107,7 @@ fn repo_at(
         fs::create_dir_all(at.parent().expect("a parent")).expect("caller parent");
         fs::write(&at, body).expect("seed a caller");
     }
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     common::pin_origin_main(&root);
 
     // The former file stays, holding what the table left behind, as the real
@@ -144,7 +143,7 @@ fn install_module(root: &Path) {
 /// pass here — including `line_sources`, without which the caller arm reads an
 /// empty map and every added verb is refused.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "verb reach other",
         "kind": "policy",
         "scope": "tree",

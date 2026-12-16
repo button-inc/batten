@@ -307,10 +307,14 @@ impl Drift {
 /// nothing, and projecting it would commit an artifact against which every later
 /// comparison passes.
 #[must_use]
-pub fn project(value: &serde_json::Value) -> Look<Surface> {
+pub fn project(value: &batten_facts::json::Value) -> Look<Surface> {
     let (Some(hook), Some(run_type)) = (
-        value.get("hook").and_then(serde_json::Value::as_str),
-        value.get("runType").and_then(serde_json::Value::as_str),
+        value
+            .get("hook")
+            .and_then(batten_facts::json::Value::as_str),
+        value
+            .get("runType")
+            .and_then(batten_facts::json::Value::as_str),
     ) else {
         return Look::CouldNotLook;
     };
@@ -354,7 +358,7 @@ pub fn project(value: &serde_json::Value) -> Look<Surface> {
 /// An absent key is `None` rather than an empty list: the two are different
 /// answers, and a projection that read a missing `profiles` as "no profiles"
 /// would commit a claim it never read.
-fn string_list(value: Option<&serde_json::Value>) -> Option<Vec<String>> {
+fn string_list(value: Option<&batten_facts::json::Value>) -> Option<Vec<String>> {
     value?
         .as_array()?
         .iter()
@@ -369,7 +373,7 @@ fn string_list(value: Option<&serde_json::Value>) -> Option<Vec<String>> {
 /// read, where a plan carrying an empty one is a runner with nothing grouped.
 /// Collapsing them would commit a contract that compares clean against every
 /// later plan.
-fn groups_in(value: Option<&serde_json::Value>) -> Option<Vec<Group>> {
+fn groups_in(value: Option<&batten_facts::json::Value>) -> Option<Vec<Group>> {
     value?
         .as_array()?
         .iter()
@@ -389,7 +393,7 @@ fn groups_in(value: Option<&serde_json::Value>) -> Option<Vec<Group>> {
 /// `metadata` are dropped by construction rather than filtered at compare time,
 /// because a volatile field that never enters the projection cannot flap — two
 /// back-to-back plans of an unchanged tree differ in `generatedAt` alone.
-fn steps_in(value: Option<&serde_json::Value>) -> Option<Vec<Step>> {
+fn steps_in(value: Option<&batten_facts::json::Value>) -> Option<Vec<Step>> {
     value?
         .as_array()?
         .iter()
@@ -418,7 +422,7 @@ impl Contract {
     /// types above make unreachable; it is propagated rather than unwrapped
     /// because library code here does not panic.
     pub fn render(&self) -> anyhow::Result<String> {
-        let mut text = serde_json::to_string_pretty(self)
+        let mut text = batten_facts::json::to_string_pretty(self)
             .map_err(|error| crate::UsageError::raise(error.to_string()))?;
         text.push('\n');
         Ok(text)
@@ -432,7 +436,8 @@ impl Contract {
     /// committed artifact is an invalid input the caller can fix, which is `1`
     /// on the one exit table, not the `3` a failure to LOOK earns.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
-        serde_json::from_str(text).map_err(|error| crate::UsageError::raise(error.to_string()))
+        batten_facts::json::from_str(text)
+            .map_err(|error| crate::UsageError::raise(error.to_string()))
     }
 
     /// Whether a live contract was taken at the same tool version.
@@ -637,7 +642,7 @@ pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::pro
 
 /// Ask the pinned binary for one surface's plan, with any extra words the
 /// declared query adds (its `--profile` pairs).
-fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<serde_json::Value> {
+fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<batten_facts::json::Value> {
     let spawned = plan_command(root, surface, extra)
         // Both streams captured, NEITHER forwarded: the runner narrates its file
         // walk on stderr, and echoing a child's stream would put output Batten
@@ -659,7 +664,7 @@ fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<serde_json::Val
     if !output.status.success() {
         return Look::CouldNotLook;
     }
-    match serde_json::from_slice(&output.stdout) {
+    match batten_facts::json::from_slice(&output.stdout) {
         Ok(value) => Look::Is(value),
         Err(_) => Look::CouldNotLook,
     }
@@ -668,7 +673,7 @@ fn plan(root: &Path, surface: &[&str], extra: &[String]) -> Look<serde_json::Val
 /// One surface's plan, exactly as the pinned binary emits it — the value
 /// [`project`] reduces (CLOUD-2904's `hk plan`).
 #[must_use]
-pub fn plan_of(root: &Path, surface: &[&str]) -> Look<serde_json::Value> {
+pub fn plan_of(root: &Path, surface: &[&str]) -> Look<batten_facts::json::Value> {
     plan(root, surface, &[])
 }
 
@@ -819,19 +824,29 @@ pub struct Planned {
 /// [`Look::CouldNotLook`] on an EMPTY plan, for [`project`]'s reason: a plan that
 /// selected nothing looks exactly like a gate that passed.
 #[must_use]
-pub fn planned_steps(value: &serde_json::Value) -> Look<Vec<PlannedStep>> {
-    let Some(entries) = value.get("steps").and_then(serde_json::Value::as_array) else {
+pub fn planned_steps(value: &batten_facts::json::Value) -> Look<Vec<PlannedStep>> {
+    let Some(entries) = value
+        .get("steps")
+        .and_then(batten_facts::json::Value::as_array)
+    else {
         return Look::CouldNotLook;
     };
     let mut steps = Vec::with_capacity(entries.len());
     for entry in entries {
         let (Some(name), Some(status)) = (
-            entry.get("name").and_then(serde_json::Value::as_str),
-            entry.get("status").and_then(serde_json::Value::as_str),
+            entry
+                .get("name")
+                .and_then(batten_facts::json::Value::as_str),
+            entry
+                .get("status")
+                .and_then(batten_facts::json::Value::as_str),
         ) else {
             return Look::CouldNotLook;
         };
-        let Some(order_index) = entry.get("orderIndex").and_then(serde_json::Value::as_u64) else {
+        let Some(order_index) = entry
+            .get("orderIndex")
+            .and_then(batten_facts::json::Value::as_u64)
+        else {
             return Look::CouldNotLook;
         };
         // ABSENT IS NO GROUP, not could-not-look: the pinned runner omits
@@ -857,10 +872,10 @@ pub fn planned_steps(value: &serde_json::Value) -> Look<Vec<PlannedStep>> {
             // pointer does not need.
             reason_kind: entry
                 .get("reasons")
-                .and_then(serde_json::Value::as_array)
+                .and_then(batten_facts::json::Value::as_array)
                 .and_then(|reasons| reasons.first())
                 .and_then(|reason| reason.get("kind"))
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(str::to_owned),
             reason_kinds: reason_kinds(entry),
             order_index,
@@ -869,7 +884,7 @@ pub fn planned_steps(value: &serde_json::Value) -> Look<Vec<PlannedStep>> {
             // the key for a step it never filtered, which is a real count.
             file_count: entry
                 .get("fileCount")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(batten_facts::json::Value::as_u64)
                 .unwrap_or(0),
         });
     }
@@ -882,13 +897,19 @@ pub fn planned_steps(value: &serde_json::Value) -> Look<Vec<PlannedStep>> {
 /// Every reason's KIND token on one plan entry, in the runner's order; a reason
 /// carrying no kind contributes nothing, since a kind is the only field a
 /// decision may read (rule 4).
-fn reason_kinds(entry: &serde_json::Value) -> Vec<String> {
-    let Some(reasons) = entry.get("reasons").and_then(serde_json::Value::as_array) else {
+fn reason_kinds(entry: &batten_facts::json::Value) -> Vec<String> {
+    let Some(reasons) = entry
+        .get("reasons")
+        .and_then(batten_facts::json::Value::as_array)
+    else {
         return Vec::new();
     };
     let mut kinds = Vec::with_capacity(reasons.len());
     for reason in reasons {
-        if let Some(kind) = reason.get("kind").and_then(serde_json::Value::as_str) {
+        if let Some(kind) = reason
+            .get("kind")
+            .and_then(batten_facts::json::Value::as_str)
+        {
             kinds.push(kind.to_owned());
         }
     }
@@ -953,8 +974,12 @@ pub fn acquire(root: &Path, query: &PlanQuery) -> Look<Planned> {
         return Look::CouldNotLook;
     };
     let (Some(hook), Some(run_type)) = (
-        value.get("hook").and_then(serde_json::Value::as_str),
-        value.get("runType").and_then(serde_json::Value::as_str),
+        value
+            .get("hook")
+            .and_then(batten_facts::json::Value::as_str),
+        value
+            .get("runType")
+            .and_then(batten_facts::json::Value::as_str),
     ) else {
         return Look::CouldNotLook;
     };
@@ -1119,7 +1144,7 @@ pub fn observed(git_dir: &Path, session: &str, contract_digest: &str) -> Look<Ob
     let Ok(text) = crate::fsio::read_to_string(path) else {
         return Look::CouldNotLook;
     };
-    match serde_json::from_str::<Observation>(&text) {
+    match batten_facts::json::from_str::<Observation>(&text) {
         // A record whose predicate type is not this one does not answer this
         // question, so it is could-not-look rather than a value to reinterpret.
         Ok(record) if record.predicate_type == OBSERVATION_PREDICATE => Look::Is(record),
@@ -1222,7 +1247,7 @@ pub fn observe(
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut text = serde_json::to_string_pretty(&record)
+    let mut text = batten_facts::json::to_string_pretty(&record)
         .map_err(|error| crate::UsageError::raise(error.to_string()))?;
     text.push('\n');
     crate::durable::replace(&path, text)?;
@@ -1484,7 +1509,8 @@ impl Evidence {
     /// fixture is an invalid input the caller can fix, and it must never read as
     /// a capability nobody declared.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
-        serde_json::from_str(text).map_err(|error| crate::UsageError::raise(error.to_string()))
+        batten_facts::json::from_str(text)
+            .map_err(|error| crate::UsageError::raise(error.to_string()))
     }
 
     /// Render the fixture's bytes, in the artifact's own shape.
@@ -1494,7 +1520,7 @@ impl Evidence {
     /// [`crate::UsageError`] only if the value cannot be serialised, which the
     /// types make unreachable.
     pub fn render(&self) -> anyhow::Result<String> {
-        let mut text = serde_json::to_string_pretty(self)
+        let mut text = batten_facts::json::to_string_pretty(self)
             .map_err(|error| crate::UsageError::raise(error.to_string()))?;
         text.push('\n');
         Ok(text)
@@ -1536,8 +1562,8 @@ mod tests {
         }
     }
 
-    fn plan_document() -> serde_json::Value {
-        serde_json::json!({
+    fn plan_document() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "hook": "check",
             "runType": "check",
             "profiles": ["slow"],
@@ -1570,9 +1596,9 @@ mod tests {
     #[test]
     fn a_volatile_field_moving_does_not_reach_the_projection() {
         let mut later = plan_document();
-        later["generatedAt"] = serde_json::json!("2026-09-05T09:99:00.000000000+00:00");
-        later["steps"][0]["fileCount"] = serde_json::json!(3);
-        later["steps"][1]["reasons"][0]["detail"] = serde_json::json!("971 files matched");
+        later["generatedAt"] = batten_facts::json::json!("2026-09-05T09:99:00.000000000+00:00");
+        later["steps"][0]["fileCount"] = batten_facts::json::json!(3);
+        later["steps"][1]["reasons"][0]["detail"] = batten_facts::json::json!("971 files matched");
 
         let (Look::Is(first), Look::Is(second)) = (project(&plan_document()), project(&later))
         else {
@@ -1609,7 +1635,7 @@ mod tests {
     #[test]
     fn an_empty_plan_is_could_not_look() {
         let mut empty = plan_document();
-        empty["steps"] = serde_json::json!([]);
+        empty["steps"] = batten_facts::json::json!([]);
         assert_eq!(project(&empty), Look::CouldNotLook);
     }
 
@@ -1649,9 +1675,9 @@ mod tests {
     #[test]
     fn a_misshapen_profiles_key_is_could_not_look() {
         for misshapen in [
-            serde_json::json!("slow"),
-            serde_json::json!([1]),
-            serde_json::json!(null),
+            batten_facts::json::json!("slow"),
+            batten_facts::json::json!([1]),
+            batten_facts::json::json!(null),
         ] {
             let mut broken = plan_document();
             broken["profiles"] = misshapen;
@@ -1915,7 +1941,11 @@ mod tests {
     fn write_record(git_dir: &Path, record: &Observation) {
         let path = observation_path(git_dir, "one", "no-contract");
         std::fs::create_dir_all(path.parent().expect("a parent")).expect("the store");
-        std::fs::write(path, serde_json::to_string(record).expect("serialised")).expect("written");
+        std::fs::write(
+            path,
+            batten_facts::json::to_string(record).expect("serialised"),
+        )
+        .expect("written");
     }
 
     #[test]

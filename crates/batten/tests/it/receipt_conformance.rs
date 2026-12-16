@@ -444,12 +444,12 @@ fn main() {{
     let file = arg("unit=").expect("the row names its unit's file");
     let ledger = std::path::PathBuf::from(arg({ledger:?}).expect("the row names its ledger"));
     let hold = |var: &str| {{
-        if batten_base::host::var(var).as_deref() != Some(step.as_str()) {{
+        if batten_facts::host::var(var).as_deref() != Some(step.as_str()) {{
             return;
         }}
-        let report = batten_base::host::var("CONFORMANCE_REPORT").map(std::ffi::OsString::from).expect("a hold's report path");
+        let report = batten_facts::host::var("CONFORMANCE_REPORT").map(std::ffi::OsString::from).expect("a hold's report path");
         std::fs::write(report, format!("{{}}\n", std::process::id())).expect("report the hold");
-        let go = batten_base::host::var("CONFORMANCE_GO").map(std::ffi::OsString::from).expect("a hold's FIFO");
+        let go = batten_facts::host::var("CONFORMANCE_GO").map(std::ffi::OsString::from).expect("a hold's FIFO");
         let mut line = String::new();
         std::io::BufReader::new(std::fs::File::open(go).expect("open the FIFO"))
             .read_line(&mut line)
@@ -471,7 +471,7 @@ fn main() {{
         );
     }} else if let Some(variable) = file.strip_prefix('$') {{
         assert!(
-            batten_base::host::var(variable).is_some(),
+            batten_facts::host::var(variable).is_some(),
             "the unit depends on {{variable}}, which its row never declared"
         );
         std::fs::read({first:?}).expect("the unit reads its file");
@@ -759,7 +759,7 @@ fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) 
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         first
             .map(Path::to_path_buf)
@@ -827,7 +827,7 @@ pub(crate) fn wired_in_process(
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt as _;
     batten::install_process_hooks();
-    let mut hosted = batten_base::host::HostEnv::default()
+    let mut hosted = batten_facts::host::HostEnv::default()
         .set(
             batten::session::STATE_REPO_ENV,
             crate::receipt_publish::STATE_PATH,
@@ -856,7 +856,7 @@ pub(crate) fn wired_in_process(
         published,
         ..batten::lap_env::LapEnv::default()
     };
-    let ran = batten_base::host::with_env(hosted, || {
+    let ran = batten_facts::host::with_env(hosted, || {
         batten_base::lap_env::with_env(lap, || common::run_in(dir, args))
     });
     Output {
@@ -894,7 +894,7 @@ pub(crate) fn lap_wired_command(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     let mut command = common::batten();
@@ -1875,12 +1875,12 @@ fn case_d2(case: &Case) -> Outcome {
 fn case_d10(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     target_is_main(&dir);
-    common::git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     let first = lap(&dir, "D10");
     assert!(first.status.success(), "{}", stderr(&first));
     common::git_in(&dir, &["checkout", "-q", "main"]);
     commit_file(&dir, UNITS[0].file, "moved on main\n");
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
     common::git_in(&dir, &["checkout", "-q", "feature"]);
     common::git_in(&dir, &["merge", "-q", "--no-edit", "main"]);
     let from = ran(&ledger, 0).len();
@@ -1892,13 +1892,13 @@ fn case_d10(case: &Case) -> Outcome {
 fn case_d3b(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     target_is_main(&dir);
-    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     commit_file(&dir, UNITS[1].file, "topic\n");
     let first = lap(&dir, "D3b");
     assert!(first.status.success(), "{}", stderr(&first));
     common::git_in(&dir, &["checkout", "-q", "main"]);
     commit_file(&dir, UNITS[0].file, "moved\n");
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
     common::git_in(&dir, &["checkout", "-q", "topic"]);
     common::git_in(&dir, &["rebase", "-q", "main"]);
     let from = ran(&ledger, 0).len();
@@ -1927,7 +1927,7 @@ fn case_d7(case: &Case) -> Outcome {
         commit_file(dir, UNITS[0].file, "picked\n");
         let lapped = lap(dir, &case.id);
         assert!(lapped.status.success(), "{}", stderr(&lapped));
-        let tip = common::git_in(dir, &["rev-parse", "HEAD"]);
+        let tip = crate::common::head(dir);
         common::git_in(dir, &["checkout", "-q", "-b", "other", "HEAD~1"]);
         common::git_in(dir, &["cherry-pick", tip.trim()]);
     });
@@ -3102,13 +3102,13 @@ fn case_d14(case: &Case) -> Outcome {
 /// `f-b`, whose input matches no receipt, and never `f-a`, which matches.
 fn branch_name_reused(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     commit_file(&dir, "b.txt", "topic\n");
     let first = lap(&dir, &case.id);
     assert!(first.status.success(), "{}", stderr(&first));
     common::git_in(&dir, &["checkout", "-q", "main"]);
     common::git_in(&dir, &["branch", "-qD", "topic"]);
-    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     commit_file(&dir, "b.txt", "unrelated\n");
     let from = ran(&ledger, 0).len();
     let out = lap(&dir, &case.id);
@@ -3134,7 +3134,7 @@ fn rebase_keeps_patches(case: &Case) -> Outcome {
             .expect("run batten commit check");
         (out.status.success(), stderr(&out))
     };
-    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     for (path, message) in [("b.txt", "feat: one"), ("c.txt", "feat: two")] {
         common::write(&dir, path, "topic\n");
         crate::common::commit_all(&dir, message);
@@ -3188,7 +3188,7 @@ fn stale_target_ref(case: &Case) -> Outcome {
         let out = lap_wired(dir, &tag, (&pool.host, state), &["land", "verify"]);
         (out, origin(&pool.host) - rpc)
     };
-    let head = common::git_in(&pool.one, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&pool.one);
     let (stale, stale_state) = pool.container();
     commit_file(&pool.one, "unread.txt", "the target moved\n");
     push_to_origin(&pool, &pool.one, "HEAD:main");
@@ -3302,7 +3302,7 @@ fn commits_judged(dir: &Path) -> Option<usize> {
 fn rewritten_history(case: &Case) -> Outcome {
     let (dir, _) = fixture(&own(case, ""));
     commit_policy(&dir);
-    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     let mut commits = Vec::new();
     for (path, message) in [
         ("b.txt", "feat: one"),
@@ -3311,7 +3311,7 @@ fn rewritten_history(case: &Case) -> Outcome {
     ] {
         common::write(&dir, path, "topic\n");
         crate::common::commit_all(&dir, message);
-        commits.push(common::git_in(&dir, &["rev-parse", "HEAD"]));
+        commits.push(crate::common::head(&dir));
     }
     assert_eq!(commits_judged(&dir), Some(3), "the first check judges all");
     common::git_in(&dir, &["reset", "-q", "--hard", "main"]);
@@ -3350,7 +3350,7 @@ const D13_ROUNDS: usize = 1;
 /// branch, which one fast-import gives at no lap's cost.
 fn rebased_a_hundred_times(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
     common::git_in(
         &dir,
         &[
@@ -3359,7 +3359,7 @@ fn rebased_a_hundred_times(case: &Case) -> Outcome {
             "refs/remotes/origin/main",
         ],
     );
-    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     commit_file(&dir, "b.txt", "topic\n");
     let first = lap(&dir, &case.id);
     assert!(first.status.success(), "{}", stderr(&first));
@@ -3391,7 +3391,7 @@ fn rebased_a_hundred_times(case: &Case) -> Outcome {
     for round in 0..D13_ROUNDS {
         common::git_in(&dir, &["checkout", "-q", "main"]);
         commit_file(&dir, "a.txt", &format!("moved {round}\n"));
-        common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+        crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
         let target = lap(&dir, &case.id);
         assert!(target.status.success(), "{}", stderr(&target));
         common::git_in(&dir, &["checkout", "-q", "topic"]);
@@ -4966,7 +4966,7 @@ fn rebased_onto_lapped_target_as(case: &Case, (label, how): (&str, &[&str])) -> 
         common::git_in(&clone, &["checkout", "-qB", "main"]);
         clone
     };
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
     common::git_in(
         &dir,
         &[
@@ -4975,13 +4975,13 @@ fn rebased_onto_lapped_target_as(case: &Case, (label, how): (&str, &[&str])) -> 
             "refs/remotes/origin/main",
         ],
     );
-    common::git_in(&dir, &["checkout", "-qb", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     commit_file(&dir, "b.txt", "topic\n");
     let first = lap(&dir, &case.id);
     assert!(first.status.success(), "{}", stderr(&first));
     common::git_in(&dir, &["checkout", "-q", "main"]);
     commit_file(&dir, "a.txt", "moved\n");
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
     let target = lap(&dir, &case.id);
     assert!(target.status.success(), "{}", stderr(&target));
     common::git_in(&dir, &["checkout", "-q", "topic"]);
@@ -6195,7 +6195,7 @@ fn aged_a_year(case: &Case) -> Outcome {
     };
     dated(&["add", "-A"]);
     dated(&["commit", "-qm", "a budget, a year back"]);
-    common::git_in(&dir, &["checkout", "-qb", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     common::write(&dir, "a.txt", "a, changed on the branch\n");
     dated(&["add", "-A"]);
     dated(&["commit", "-qm", "a branch commit, a year back"]);
@@ -6206,7 +6206,7 @@ fn aged_a_year(case: &Case) -> Outcome {
     let second = lap(&dir, case.id.as_str());
     assert!(second.status.success(), "{}", stderr(&second));
     backdate(&dir.join(".git").join("batten-records"));
-    common::git_in(&dir, &["checkout", "-qb", "next"]);
+    crate::common::branch_here(&dir, "next");
     let from = ran(&ledger, 0).len();
     measure(&lap(&dir, case.id.as_str()), &ledger, from)
 }
@@ -6269,7 +6269,7 @@ fn three_idle_laps(case: &Case) -> Outcome {
     let id = case.id.as_str();
     let (dir, ledger) = fixture(&own(case, ""));
     let store = dir.join(".git").join("batten-records").join("units.redb");
-    common::git_in(&dir, &["checkout", "-qb", "a"]);
+    crate::common::branch_here(&dir, "a");
     commit_file(&dir, "a.txt", "on a\n");
     assert!(lap(&dir, id).status.success());
     common::git_in(&dir, &["checkout", "-qb", "b", "main"]);
@@ -6406,7 +6406,7 @@ fn scenario_a2_over(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         [shim, bin]
             .into_iter()
@@ -6548,7 +6548,7 @@ fn scenario_t1(_: &Case) -> Outcome {
 fn landed_then_branched(case: &Case, measure_target: bool) -> Outcome {
     let id = case.id.as_str();
     let (dir, ledger) = fixture(&own(case, ""));
-    common::git_in(&dir, &["checkout", "-qb", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     commit_file(&dir, "a.txt", "a, changed on the branch\n");
     let first = lap(&dir, id);
     assert!(first.status.success(), "{}", stderr(&first));
@@ -6556,7 +6556,7 @@ fn landed_then_branched(case: &Case, measure_target: bool) -> Outcome {
     common::git_in(&dir, &["merge", "-q", "--ff-only", "feature"]);
     let from = ran(&ledger, 0).len();
     let on_target = measure(&lap(&dir, id), &ledger, from);
-    common::git_in(&dir, &["checkout", "-qb", "next"]);
+    crate::common::branch_here(&dir, "next");
     let from = ran(&ledger, 0).len();
     let off_target = measure(&lap(&dir, id), &ledger, from);
     if measure_target {
@@ -6631,12 +6631,12 @@ fn tooled(case: &Case) -> (PathBuf, PathBuf, PathBuf) {
 fn after_target_moves(case: &Case, advance: impl FnOnce(&Path)) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     target_is_main(&dir);
-    common::git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     let first = lap(&dir, &case.id);
     assert!(first.status.success(), "{}", stderr(&first));
     common::git_in(&dir, &["checkout", "-q", "main"]);
     advance(&dir);
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "main");
     common::git_in(&dir, &["checkout", "-q", "feature"]);
     let from = ran(&ledger, 0).len();
     measure(&lap(&dir, &case.id), &ledger, from)
@@ -6645,7 +6645,7 @@ fn after_target_moves(case: &Case, advance: impl FnOnce(&Path)) -> Outcome {
 /// `origin/main`, the lap's target, published at `main` and named by
 /// `origin/HEAD`, as [`rebased_onto_lapped_target`] sets it.
 fn target_is_main(dir: &Path) {
-    common::git_in(dir, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(dir, "refs/remotes/origin/main", "main");
     common::git_in(
         dir,
         &[
@@ -6801,11 +6801,11 @@ fn corpus_lines(ids: &[&str]) -> Vec<String> {
 /// Fails by: a named case not answered with exactly one line.
 #[test]
 fn corpus_fixtures() {
-    let named = batten_base::host::var(batten::lap_corpus::CASES_ENV).unwrap_or_default();
+    let named = batten_facts::host::var(batten::lap_corpus::CASES_ENV).unwrap_or_default();
     let ids: Vec<&str> = named.split_whitespace().collect();
     let lines = corpus_lines(&ids);
     assert_eq!(lines.len(), ids.len(), "one line per named case: {ids:?}");
-    if let Some(out) = batten_base::host::var(batten::lap_corpus::OUT_ENV) {
+    if let Some(out) = batten_facts::host::var(batten::lap_corpus::OUT_ENV) {
         std::fs::write(out, lines.join("\n") + "\n").expect("write the fixture lines");
     }
 }
@@ -7305,7 +7305,7 @@ fn main() {{
     let own = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().and_then(|dir| dir.canonicalize().ok()));
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let rest: Vec<_> = std::env::split_paths(&inherited)
         .filter(|dir| dir.canonicalize().ok() != own)
         .collect();
@@ -7333,7 +7333,7 @@ fn compiles_is_read_from_the_shim_ledger() {
     let root = common::scratch("receipt-conformance-shim");
     let ledger = root.join("compiles");
     let shim = rustc_shim(&root, &ledger);
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     for _ in 0..2 {
@@ -7383,7 +7383,7 @@ fn lap_held_command(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     let mut command = common::batten();
@@ -8384,7 +8384,7 @@ fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
         }
         // THE START RECORDS THE KILLED LAP LEFT OPEN, counted in its own store:
         // the next run closes each once, and `records` must be exactly that.
-        let head = common::git_in(&dir, &["rev-parse", "HEAD"]);
+        let head = crate::common::head(&dir);
         let store = dir.join(".git").join("batten-records").join("units.redb");
         // OPEN AND CLOSED APART (CLOUD-2904): a K6 failure read `left_open=1`
         // with one record owed by the next run, and nothing said which kind.
@@ -8476,7 +8476,7 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
     let from = ran(&ledger, 0).len();
     let next = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
     let ran_now = ran(&ledger, from).len();
-    let head = common::git_in(&one, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&one);
     let slots = common::git_in(
         &state_git,
         &[
@@ -8552,7 +8552,7 @@ fn record_before_first_unit(case: &Case) -> Outcome {
     std::fs::write(&go, "go\n").expect("release the held unit");
     let finished = child.wait().expect("the lap ends on its own");
     await_gone(&pidfd);
-    let head = common::git_in(&one, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&one);
     let head = head.trim();
     let slots = common::git_in(
         &state_git,
@@ -8694,7 +8694,7 @@ fn off_target_over(
     };
     let pulled = lap_wired(&two, &case.id, (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
-    common::git_in(&two, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&two, "feature");
     if change {
         commit_file(&two, UNITS[0].file, "changed on the branch\n");
     }
@@ -9635,7 +9635,7 @@ fn wired_again(
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         [shim, bin]
             .into_iter()
@@ -9875,13 +9875,13 @@ fn partial_flow(clone: &Path, flow: E11) -> (String, BTreeSet<String>) {
     let target_moves = || {
         common::git_in(clone, &["checkout", "-q", "main"]);
         commit_file(clone, UNITS[1].file, "moved on the target\n");
-        common::git_in(clone, &["update-ref", "refs/remotes/origin/main", "main"]);
+        crate::common::set_ref(clone, "refs/remotes/origin/main", "main");
     };
     match flow {
         // E1 and E2: a branch cut at the lapped tip changes nothing, or `f-a`.
         E11::OffTarget(change) => {
             let lapped = tree();
-            common::git_in(clone, &["checkout", "-q", "-b", "feature"]);
+            crate::common::branch_here(clone, "feature");
             if !change {
                 return (lapped, BTreeSet::new());
             }
@@ -9893,14 +9893,14 @@ fn partial_flow(clone: &Path, flow: E11) -> (String, BTreeSet<String>) {
         E11::Moved => {
             let lapped = tree();
             target_moves();
-            common::git_in(clone, &["checkout", "-q", "-b", "feature"]);
+            crate::common::branch_here(clone, "feature");
             commit_file(clone, UNITS[0].file, "changed on the branch\n");
             (lapped, paths(&[UNITS[0].file, UNITS[1].file]))
         }
         // D4: a branch lapped with `f-a` changed, the target moved by `f-b`,
         // the branch rebased onto it: only `f-b` differs from the lap.
         E11::Rebased => {
-            common::git_in(clone, &["checkout", "-q", "-b", "topic"]);
+            crate::common::branch_here(clone, "topic");
             commit_file(clone, UNITS[0].file, "changed on the branch\n");
             let lapped = tree();
             target_moves();
@@ -9964,7 +9964,7 @@ fn unlapped_target((label, how): (&str, &[&str])) -> Outcome {
     let pulled = lap_wired(&two, &tag, (&pool.host, &two_state), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
     commit_file(&two, UNITS[1].file, "the target, unlapped\n");
-    common::git_in(&two, &["checkout", "-q", "-b", "e3"]);
+    crate::common::branch_here(&two, "e3");
     commit_file(&two, UNITS[0].file, "changed on the branch\n");
     let from = ran(&pool.ledger, 0).len();
     let out = lap_wired(&two, &tag, (&pool.host, &two_state), &["land", "verify"]);
@@ -10455,9 +10455,7 @@ fn toy_crate(dir: &Path) -> String {
         &format!("version = 1\n\n{}", mutants_provision()),
     );
     crate::common::commit_all(dir, "the toy crate");
-    common::git_in(dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned()
+    crate::common::head(dir).trim().to_owned()
 }
 
 /// G1: the text of one function changes (`add`); the sweep judges that
@@ -10496,9 +10494,7 @@ fn case_g2(case: &Case) -> Outcome {
     common::git_in(&dir, &["commit", "-qam", "both functions' text"]);
     let first = crate::receipt_conformance_traced::toy_sweep(&dir, &base);
     assert!(first.status.success(), "{}", stderr(&first));
-    let recorded = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let recorded = crate::common::head(&dir).trim().to_owned();
     common::write(
         &dir,
         "tests/t.rs",
@@ -10550,9 +10546,7 @@ fn case_b17(case: &Case) -> Outcome {
     let base = toy_crate(&dir);
     let first = crate::receipt_conformance_traced::toy_sweep(&dir, &base);
     assert!(first.status.success(), "{}", stderr(&first));
-    let recorded = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let recorded = crate::common::head(&dir).trim().to_owned();
     added(&dir);
     let out = crate::receipt_conformance_traced::toy_sweep(&dir, &recorded);
     let said = format!("{}{}", stdout(&out), stderr(&out));
@@ -10569,9 +10563,7 @@ fn case_b17(case: &Case) -> Outcome {
     let base = toy_crate(&dir);
     let first = crate::receipt_conformance_traced::toy_sweep(&dir, &base);
     assert!(first.status.success(), "{}", stderr(&first));
-    let recorded = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let recorded = crate::common::head(&dir).trim().to_owned();
     added(&dir);
     // BETWEEN THE TWO STEPS (ruled 7 Dec, lander): the test step runs the new
     // test and the lap dies before the mutation step starts; the next lap's
@@ -10617,9 +10609,7 @@ fn case_g4(case: &Case) -> Outcome {
         crate::common::commit_all(&dir, subject);
     };
     commit("base.txt", "chore: base");
-    let base = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let base = crate::common::head(&dir).trim().to_owned();
     let check = || {
         common::batten()
             .current_dir(&dir)

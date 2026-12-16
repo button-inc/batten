@@ -212,13 +212,17 @@ fn watermark(home: &Path) -> Option<(u64, String)> {
         .find(|path| path.is_dir())?;
     for entry in std::fs::read_dir(sessions).ok()?.flatten() {
         let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
-        let document: serde_json::Value = match serde_json::from_str(&text) {
+        let document: batten_facts::json::Value = match batten_facts::json::from_str(&text) {
             Ok(document) => document,
             Err(_) => continue,
         };
         if let Some(mark) = document.get("watermark") {
-            let scan = mark.get("scan").and_then(serde_json::Value::as_u64)?;
-            let id = mark.get("resultId").and_then(serde_json::Value::as_str)?;
+            let scan = mark
+                .get("scan")
+                .and_then(batten_facts::json::Value::as_u64)?;
+            let id = mark
+                .get("resultId")
+                .and_then(batten_facts::json::Value::as_str)?;
             return Some((scan, id.to_owned()));
         }
     }
@@ -293,7 +297,7 @@ fn advisory_context(output: &Output) -> Option<String> {
         1,
         "exactly one advisory document reaches stdout per call: {raw}"
     );
-    let document: serde_json::Value = serde_json::from_str(&raw)
+    let document: batten_facts::json::Value = batten_facts::json::from_str(&raw)
         .expect("anything Batten writes to stdout on a hook surface is one JSON document");
     Some(
         document["hookSpecificOutput"]["additionalContext"]
@@ -330,7 +334,8 @@ fn a_post_tool_event_drains_the_store_as_pointer_lines() {
     // that the document cannot decide anything.
     let raw = common::stdout(&first);
     assert_eq!(raw.lines().count(), 1, "one boundary, one document");
-    let document: serde_json::Value = serde_json::from_str(&raw).expect("stdout is one document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&raw).expect("stdout is one document");
     assert_eq!(
         document["hookSpecificOutput"]["hookEventName"],
         "PostToolBatch"
@@ -365,8 +370,7 @@ fn two_advisory_sources_on_one_batch_still_emit_one_document() {
         "fn main() {}\n// TODO fix me\n",
     );
     common::write(&repo, "AGENTS.md", "# the contract\n");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "contract"]);
+    crate::common::commit_all(&repo, "contract");
 
     // The first batch seeds the contract snapshot silently; only the drain
     // speaks. Then the tracked surface moves, so the second batch has both.
@@ -374,8 +378,7 @@ fn two_advisory_sources_on_one_batch_still_emit_one_document() {
     assert_eq!(seeded.status.code(), Some(0));
 
     common::write(&repo, "AGENTS.md", "# the contract, moved\n");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "moved"]);
+    crate::common::commit_all(&repo, "moved");
 
     // A second finding, so the drain has something new to say on that batch
     // rather than repeating itself into silence.
@@ -827,8 +830,8 @@ fn filters_a_code_finding_whose_file_is_not_in_the_changed_scope() {
     // immediately, with no later verb needed to fold it, because the rate this
     // feeds reads records rather than shards.
     let shown = state_cmd(&repo, &home, &["state", "list", "-J"]);
-    let document: serde_json::Value =
-        serde_json::from_slice(&shown.stdout).expect("state list -J is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&shown.stdout).expect("state list -J is JSON");
     assert_eq!(
         document[0]["presentation"]["not-shown"], "drain-suppressed",
         "the suppression is journalled, not merely skipped: {document}"
@@ -906,16 +909,17 @@ fn a_rule_past_its_location_cap_points_at_exactly_its_set() {
         &home_c,
         &["state", "list", "--rule", "no-todo", "-J"],
     );
-    let records: Vec<serde_json::Value> =
-        serde_json::from_str(&common::stdout(&listed)).expect("state list -J is a document");
+    let records: Vec<batten_facts::json::Value> =
+        batten_facts::json::from_str(&common::stdout(&listed))
+            .expect("state list -J is a document");
     assert_eq!(records.len(), 4, "the pointer returns the rule's whole set");
     let other = state_cmd(
         &capped,
         &home_c,
         &["state", "list", "--rule", "another", "-J"],
     );
-    let none: Vec<serde_json::Value> =
-        serde_json::from_str(&common::stdout(&other)).expect("state list -J is a document");
+    let none: Vec<batten_facts::json::Value> =
+        batten_facts::json::from_str(&common::stdout(&other)).expect("state list -J is a document");
     assert!(none.is_empty(), "and nothing of any other rule");
 
     let (uncapped, home_u) = spread_fixture(
@@ -968,8 +972,9 @@ fn an_over_budget_payload_is_cut_and_points_at_the_journal() {
     );
 
     let listed = state_cmd(&repo, &home, &["state", "list", "-J"]);
-    let records: Vec<serde_json::Value> =
-        serde_json::from_str(&common::stdout(&listed)).expect("state list -J is a document");
+    let records: Vec<batten_facts::json::Value> =
+        batten_facts::json::from_str(&common::stdout(&listed))
+            .expect("state list -J is a document");
     assert_eq!(records.len(), 2 * SPANS, "the journal holds every record");
     let cut = records
         .iter()
@@ -1114,7 +1119,7 @@ fn evaluate(repo: &Path, home: &Path, raised: bool) {
 }
 
 /// The one stored record, as `state list -J` reads it back.
-fn stored(repo: &Path, home: &Path) -> serde_json::Value {
+fn stored(repo: &Path, home: &Path) -> batten_facts::json::Value {
     let listed = state_cmd(repo, home, &["state", "list", "-J"]);
     assert_eq!(
         listed.status.code(),
@@ -1122,15 +1127,16 @@ fn stored(repo: &Path, home: &Path) -> serde_json::Value {
         "state list: {}",
         common::stderr(&listed)
     );
-    let records: Vec<serde_json::Value> =
-        serde_json::from_str(&common::stdout(&listed)).expect("state list -J is a document");
+    let records: Vec<batten_facts::json::Value> =
+        batten_facts::json::from_str(&common::stdout(&listed))
+            .expect("state list -J is a document");
     assert_eq!(records.len(), 1, "{records:?}");
     records.into_iter().next().expect("one record")
 }
 
 /// The occurrence count the store holds for this ref, or `None` when the
 /// observation is not a count at all.
-fn occurrences(record: &serde_json::Value) -> Option<u64> {
+fn occurrences(record: &batten_facts::json::Value) -> Option<u64> {
     record["instances"][0]["occurrences"]["Observed"].as_u64()
 }
 

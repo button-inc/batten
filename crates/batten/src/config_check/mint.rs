@@ -545,7 +545,7 @@ mod tests {
     }
 
     fn spending_row(name: &str, selects: Option<&str>) -> Declared {
-        let mut row = serde_json::json!({
+        let mut row = batten_facts::json::json!({
             "name": name,
             "tool": "get_issue",
             "key": "branch",
@@ -555,10 +555,10 @@ mod tests {
             "after": "dispatched",
         });
         if let Some(selects) = selects {
-            row["selects_at"] = serde_json::json!("/state");
-            row["selects"] = serde_json::json!(selects);
+            row["selects_at"] = batten_facts::json::json!("/state");
+            row["selects"] = batten_facts::json::json!(selects);
         }
-        serde_json::from_value(row).expect("a declared mint")
+        batten_facts::json::from_value(row).expect("a declared mint")
     }
 
     /// Two spending rows on the same call and prerequisite race for the one
@@ -568,7 +568,7 @@ mod tests {
     /// although neither selects anything there.
     #[test]
     fn two_rows_spending_one_prerequisite_on_one_call_are_refused() {
-        let writer = serde_json::from_value(serde_json::json!({
+        let writer = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "dispatched", "tool": "dispatch", "key": "branch",
             "requires": ["id"], "mode": "replace", "body": "{id}",
         }))

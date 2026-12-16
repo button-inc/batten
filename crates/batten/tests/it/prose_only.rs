@@ -48,7 +48,7 @@ use batten::rules;
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "diff ship early",
         "kind": "policy",
         "scope": "tree",
@@ -63,15 +63,12 @@ fn row() -> Rule {
 /// A repository whose `origin/main` carries `base`, with `head` applied on top.
 fn repo(name: &str, base: &[(&str, &str)], head: &Head<'_>) -> PathBuf {
     let root = common::scratch(&format!("prose-only-{name}"));
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     install_module(&root);
     crate::common::commit_all(&root, "base");
-    let base_sha = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(
-        &root,
-        &["update-ref", "refs/remotes/origin/main", &base_sha],
-    );
+    let base_sha = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &base_sha);
 
     for path in head.removed {
         fs::remove_file(root.join(path)).expect("remove at head");
@@ -365,11 +362,10 @@ fn an_unresolvable_base_says_nothing_rather_than_refusing() {
     // could not ask. `base_delta` answers `None` for an unresolvable base and
     // the module reads the undefined path as not-holding.
     let root = common::scratch("prose-only-no-base");
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     write_all(&root, &[("a.md", "prose\n")]);
     install_module(&root);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "only"]);
+    crate::common::commit_all(&root, "only");
     // No `refs/remotes/origin/main` is ever created, which is the condition.
     admitted(&root);
 }

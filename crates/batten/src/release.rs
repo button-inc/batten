@@ -142,7 +142,7 @@ fn release_path(slug: &str, tag: Option<&str>) -> String {
 
 /// A release answer's tag and assets, or `None` where the body is not one.
 fn parse_release(body: &str) -> Option<Published> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let value: batten_facts::json::Value = batten_facts::json::from_str(body).ok()?;
     let tag = value.get("tag_name")?.as_str()?.to_owned();
     let mut assets = Vec::new();
     for asset in value.get("assets")?.as_array()? {
@@ -194,12 +194,17 @@ pub fn is_draft(slug: &str, tag: &str, get: Get<'_>) -> bool {
     let Some(answer) = get(&path).filter(Answer::is_reading) else {
         return false;
     };
-    serde_json::from_str::<Vec<serde_json::Value>>(&answer.body).is_ok_and(|listed| {
-        listed.iter().any(|entry| {
-            entry.get("tag_name").and_then(|name| name.as_str()) == Some(tag)
-                && entry.get("draft").and_then(serde_json::Value::as_bool) == Some(true)
-        })
-    })
+    batten_facts::json::from_str::<Vec<batten_facts::json::Value>>(&answer.body).is_ok_and(
+        |listed| {
+            listed.iter().any(|entry| {
+                entry.get("tag_name").and_then(|name| name.as_str()) == Some(tag)
+                    && entry
+                        .get("draft")
+                        .and_then(batten_facts::json::Value::as_bool)
+                        == Some(true)
+            })
+        },
+    )
 }
 
 /// The release tagged `tag`, read from the release list (CLOUD-2121).
@@ -219,7 +224,7 @@ fn read_listed(slug: &str, tag: &str, tag_path: &str, get: Get<'_>) -> Result<Pu
             answer.status
         ));
     }
-    let listed: Vec<serde_json::Value> = serde_json::from_str(&answer.body)
+    let listed: Vec<batten_facts::json::Value> = batten_facts::json::from_str(&answer.body)
         .map_err(|_| format!("the answer for {path} is not a release list"))?;
     listed
         .iter()
@@ -729,7 +734,7 @@ fn newest_run(slug: &str, workflow: &str, get: Get<'_>) -> Option<u64> {
     if !answer.is_reading() {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let value: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     value
         .get("workflow_runs")?
         .as_array()?
@@ -748,7 +753,7 @@ fn run_state(slug: &str, id: u64, get: Get<'_>) -> (Option<crate::forge::RunStat
     if !answer.is_reading() {
         return (None, floor);
     }
-    let state = serde_json::from_str::<serde_json::Value>(&answer.body)
+    let state = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body)
         .ok()
         .map(|value| crate::forge::RunState::of_row(&value));
     (state, floor)
@@ -760,7 +765,7 @@ pub struct Forge<'a> {
     /// A JSON read.
     pub get: Get<'a>,
     /// A dispatch: the path and the JSON body, answering the status.
-    pub post: &'a dyn Fn(&str, &serde_json::Value) -> Option<u16>,
+    pub post: &'a dyn Fn(&str, &batten_facts::json::Value) -> Option<u16>,
     /// The wait between polls, in seconds.
     pub pause: &'a dyn Fn(f64),
 }
@@ -788,7 +793,7 @@ fn sweep_one(slug: &str, request: &Backfill, tag: &str, forge: &Forge<'_>) -> Re
         "repos/{slug}/actions/workflows/{}/dispatches",
         segment(&request.workflow)
     );
-    let body = serde_json::json!({"ref": request.reference, "inputs": {"tag": tag}});
+    let body = batten_facts::json::json!({"ref": request.reference, "inputs": {"tag": tag}});
     match (forge.post)(&dispatch, &body) {
         Some(status) if (200..300).contains(&status) => {}
         Some(status) => return Err(format!("the dispatch for {tag} was refused ({status})")),
@@ -913,7 +918,7 @@ pub fn run_backfill(
     };
     let forge = Forge {
         get: &|path: &str| crate::rest::get(path, None),
-        post: &|path: &str, body: &serde_json::Value| {
+        post: &|path: &str, body: &batten_facts::json::Value| {
             crate::rest::post_json(path, body).map(|answer| answer.status)
         },
         pause: &crate::pr_watch::pause,
@@ -1248,7 +1253,7 @@ mod tests {
                 ))
             }
         };
-        let post = |_: &str, _: &serde_json::Value| Some(204_u16);
+        let post = |_: &str, _: &batten_facts::json::Value| Some(204_u16);
         let pause = |_: f64| {};
         let forge = Forge {
             get: &get,
@@ -1269,7 +1274,7 @@ mod tests {
                 ))
             }
         };
-        let post = |_: &str, _: &serde_json::Value| Some(204_u16);
+        let post = |_: &str, _: &batten_facts::json::Value| Some(204_u16);
         let pause = |_: f64| {};
         // The run never changes from the one read before the dispatch.
         let forge = Forge {
@@ -1279,7 +1284,7 @@ mod tests {
         };
         let why = sweep_one("o/r", &request(), "v1", &forge).unwrap_err();
         assert!(why.contains("never appeared"), "{why}");
-        let refused = |_: &str, _: &serde_json::Value| Some(403_u16);
+        let refused = |_: &str, _: &batten_facts::json::Value| Some(403_u16);
         let forge = Forge {
             get: &failed,
             post: &refused,
@@ -1312,7 +1317,7 @@ mod tests {
     #[test]
     fn a_run_finishing_on_the_last_allowed_poll_is_recorded() {
         let get = appearing();
-        let post = |_: &str, _: &serde_json::Value| Some(204_u16);
+        let post = |_: &str, _: &batten_facts::json::Value| Some(204_u16);
         let pause = |_: f64| {};
         let forge = Forge {
             get: &get,
@@ -1330,7 +1335,7 @@ mod tests {
     #[test]
     fn a_run_that_never_appears_spends_exactly_the_poll_budget() {
         let get = |_: &str| Some(reading(r#"{"workflow_runs": [{"id": 9}]}"#));
-        let post = |_: &str, _: &serde_json::Value| Some(204_u16);
+        let post = |_: &str, _: &batten_facts::json::Value| Some(204_u16);
         let paused = std::cell::Cell::new(0_u32);
         let pause = |_: f64| {
             paused.set(paused.get() + 1);
@@ -1349,7 +1354,7 @@ mod tests {
     fn a_sweep_stopping_names_how_many_tags_it_recorded() {
         let get = appearing();
         let posted = std::cell::Cell::new(0_u32);
-        let post = |_: &str, _: &serde_json::Value| {
+        let post = |_: &str, _: &batten_facts::json::Value| {
             posted.set(posted.get() + 1);
             Some(if posted.get() == 1 { 204_u16 } else { 403 })
         };

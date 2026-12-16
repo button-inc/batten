@@ -506,7 +506,7 @@ fn bump_heading(changelog: &str, from: &str, to: &str) -> Option<String> {
 
 /// The forge's answer at `path` parsed as JSON, `Ok(None)` on a 404, or the
 /// could-not-look pointer.
-fn json_at(get: Get<'_>, path: &str) -> Result<Option<serde_json::Value>, String> {
+fn json_at(get: Get<'_>, path: &str) -> Result<Option<batten_facts::json::Value>, String> {
     let answer = get(path).ok_or_else(|| format!("{path} did not answer"))?;
     if answer.status == 404 {
         return Ok(None);
@@ -514,7 +514,7 @@ fn json_at(get: Get<'_>, path: &str) -> Result<Option<serde_json::Value>, String
     if !answer.is_reading() {
         return Err(format!("{path} answered {}", answer.status));
     }
-    serde_json::from_str(&answer.body)
+    batten_facts::json::from_str(&answer.body)
         .map(Some)
         .map_err(|_| format!("{path} is not JSON"))
 }
@@ -535,16 +535,25 @@ pub fn read_found(slug: &str, tag: &str, get: Get<'_>) -> Result<Found, String> 
         .as_array()
         .ok_or_else(|| format!("{list} is not a release list"))?
         .iter()
-        .find(|entry| entry.get("tag_name").and_then(serde_json::Value::as_str) == Some(tag));
+        .find(|entry| {
+            entry
+                .get("tag_name")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some(tag)
+        });
     let Some(entry) = entry else {
         return Ok(Found::Absent);
     };
-    if entry.get("draft").and_then(serde_json::Value::as_bool) != Some(true) {
+    if entry
+        .get("draft")
+        .and_then(batten_facts::json::Value::as_bool)
+        != Some(true)
+    {
         return Ok(Found::Published);
     }
     entry
         .get("id")
-        .and_then(serde_json::Value::as_u64)
+        .and_then(batten_facts::json::Value::as_u64)
         .map(Found::Draft)
         .ok_or_else(|| format!("the draft {tag} carries no id"))
 }
@@ -578,10 +587,10 @@ pub fn settings_green(
     };
     let Some(id) = listed
         .get("workflow_runs")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .and_then(|runs| runs.first())
         .and_then(|run| run.get("id"))
-        .and_then(serde_json::Value::as_u64)
+        .and_then(batten_facts::json::Value::as_u64)
     else {
         return Ok(false);
     };
@@ -589,11 +598,11 @@ pub fn settings_green(
     let jobs = json_at(get, &path)?.ok_or_else(|| format!("{path} answered 404"))?;
     Ok(jobs
         .get("jobs")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
         .any(|job| {
-            job.get("name").and_then(serde_json::Value::as_str) == Some("settings")
+            job.get("name").and_then(batten_facts::json::Value::as_str) == Some("settings")
                 && crate::forge::RunState::of_row(job)
                     .conclusion()
                     .is_some_and(crate::forge::Conclusion::publishes)
@@ -606,7 +615,7 @@ fn compare(slug: &str, main: &str, commit: &str, get: Get<'_>) -> Result<Relatio
     let value = json_at(get, &path)?.ok_or_else(|| format!("{path} answered 404"))?;
     value
         .get("status")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .and_then(Relation::of_compare)
         .ok_or_else(|| format!("{path} carries no status"))
 }
@@ -616,14 +625,14 @@ fn compare(slug: &str, main: &str, commit: &str, get: Get<'_>) -> Result<Relatio
 fn land_failed_ago(
     slug: &str,
     tag: &str,
-    runs: &[serde_json::Value],
+    runs: &[batten_facts::json::Value],
     now: i64,
     get: Get<'_>,
 ) -> Result<Option<u64>, String> {
-    let field = |value: &serde_json::Value, key: &str| {
+    let field = |value: &batten_facts::json::Value, key: &str| {
         value
             .get(key)
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .map(ToOwned::to_owned)
     };
     let Some(run) = runs.iter().find(|run| {
@@ -634,13 +643,13 @@ fn land_failed_ago(
     };
     let id = run
         .get("id")
-        .and_then(serde_json::Value::as_u64)
+        .and_then(batten_facts::json::Value::as_u64)
         .ok_or_else(|| format!("the build run for {tag} carries no id"))?;
     let path = format!("repos/{slug}/actions/runs/{id}/jobs?per_page=100");
     let jobs = json_at(get, &path)?.ok_or_else(|| format!("{path} answered 404"))?;
     let failed = jobs
         .get("jobs")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
         .filter(|job| field(job, "name").as_deref() == Some("land"))
@@ -679,7 +688,7 @@ pub fn read_flight(
         .find(|run| crate::forge::RunState::of_row(run).conclusion().is_none())
         .map(|run| {
             run.get("display_title")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .unwrap_or("untitled")
                 .to_owned()
         });
@@ -688,7 +697,7 @@ pub fn read_flight(
     let latest = json_at(get, &format!("repos/{slug}/releases/latest"))?.and_then(|value| {
         value
             .get("tag_name")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .map(ToOwned::to_owned)
     });
     let mut drafts = Vec::new();
@@ -696,10 +705,11 @@ pub fn read_flight(
     for entry in listed.as_array().into_iter().flatten() {
         let tag = entry
             .get("tag_name")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let flag = |key: &str| entry.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+        let flag =
+            |key: &str| entry.get(key).and_then(batten_facts::json::Value::as_bool) == Some(true);
         // A dev pre-release is ahead of `main` by construction and has no land
         // job: whatever its flags, it is never in flight (CLOUD-2954).
         if tag.starts_with("dev/") {
@@ -708,7 +718,7 @@ pub fn read_flight(
         if flag("draft") {
             let created = entry
                 .get("created_at")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .and_then(crate::ci_signal::epoch)
                 .ok_or_else(|| format!("the draft {tag} carries no created_at"))?;
             drafts.push((tag, u64::try_from(now.saturating_sub(created)).unwrap_or(0)));
@@ -1008,11 +1018,11 @@ fn sha_in(answer: Option<crate::rest::Answer>, what: &str, key: &str) -> Result<
     if !(200..300).contains(&answer.status) {
         return Err(format!("{what} answered {}", answer.status));
     }
-    let value: serde_json::Value =
-        serde_json::from_str(&answer.body).map_err(|_| format!("{what} is not JSON"))?;
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_str(&answer.body).map_err(|_| format!("{what} is not JSON"))?;
     value
         .pointer(key)
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(ToOwned::to_owned)
         .ok_or_else(|| format!("{what} names no {key}"))
 }
@@ -1055,25 +1065,26 @@ fn commit_onto(
         .and_then(|commit| {
             commit
                 .pointer("/tree/sha")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(ToOwned::to_owned)
         })
         .ok_or_else(|| format!("{commit_path} names no tree"))?;
     let mut entries = Vec::new();
     for (path, text, mode) in files {
-        let body = serde_json::json!({ "content": text, "encoding": "utf-8" });
+        let body = batten_facts::json::json!({ "content": text, "encoding": "utf-8" });
         let blob = sha_in(
             crate::rest::post_json(&format!("repos/{slug}/git/blobs"), &body),
             &format!("the blob for {path}"),
             "/sha",
         )?;
-        entries
-            .push(serde_json::json!({ "path": path, "mode": mode, "type": "blob", "sha": blob }));
+        entries.push(
+            batten_facts::json::json!({ "path": path, "mode": mode, "type": "blob", "sha": blob }),
+        );
     }
     let tree = sha_in(
         crate::rest::post_json(
             &format!("repos/{slug}/git/trees"),
-            &serde_json::json!({ "base_tree": base_tree, "tree": entries }),
+            &batten_facts::json::json!({ "base_tree": base_tree, "tree": entries }),
         ),
         "the bumped tree",
         "/sha",
@@ -1081,14 +1092,14 @@ fn commit_onto(
     let commit = sha_in(
         crate::rest::post_json(
             &format!("repos/{slug}/git/commits"),
-            &serde_json::json!({ "message": message, "tree": tree, "parents": [head] }),
+            &batten_facts::json::json!({ "message": message, "tree": tree, "parents": [head] }),
         ),
         "the bump commit",
         "/sha",
     )?;
     let moved = crate::rest::patch_json(
         &format!("repos/{slug}/git/refs/heads/{branch}"),
-        &serde_json::json!({ "sha": commit, "force": false }),
+        &batten_facts::json::json!({ "sha": commit, "force": false }),
     )
     .ok_or_else(|| format!("moving {branch} did not answer"))?;
     if (200..300).contains(&moved.status) {
@@ -1137,7 +1148,7 @@ pub fn run_bump_unusable(
             .and_then(|found| {
                 found
                     .pointer("/object/sha")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(batten_facts::json::Value::as_str)
                     .map(ToOwned::to_owned)
             })
             .ok_or_else(|| format!("{ref_path} names no commit"))?;
@@ -1292,7 +1303,8 @@ fn run_cut_in(
     };
     let get = |path: &str| crate::rest::get(path, None);
     let dispatch = |file: &str, trunk: &str| -> Result<(), String> {
-        let body = serde_json::json!({ "ref": trunk, "inputs": { "tag": tag, "sha": sha } });
+        let body =
+            batten_facts::json::json!({ "ref": trunk, "inputs": { "tag": tag, "sha": sha } });
         let path = format!("repos/{slug}/actions/workflows/{file}/dispatches");
         match crate::rest::post_json(&path, &body) {
             Some(answer) if (200..300).contains(&answer.status) => Ok(()),
@@ -1333,7 +1345,7 @@ fn run_cut_in(
                 "{changelog} at {sha} has no section for {tag}"
             )));
         };
-        let body = serde_json::json!({
+        let body = batten_facts::json::json!({
             "tag_name": tag,
             "target_commitish": sha,
             "name": tag,
@@ -1440,15 +1452,17 @@ fn head_branch(slug: &str, sha: &str, get: Get<'_>) -> Result<String, String> {
         .into_iter()
         .flatten()
         .find(|pull| {
-            pull.get("state").and_then(serde_json::Value::as_str) == Some("open")
+            pull.get("state")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some("open")
                 && pull
                     .pointer("/head/sha")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(batten_facts::json::Value::as_str)
                     == Some(sha)
         })
         .and_then(|pull| {
             pull.pointer("/head/ref")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
         })
         .map(ToOwned::to_owned)
         .ok_or_else(|| format!("no open pull request's head is {sha}; name --branch"))
@@ -1647,7 +1661,7 @@ mod tests {
     /// The slug `GH_REPO` declares, which outranks any remote, so a runner
     /// that sets it is answered too.
     fn declared_repo() -> Option<String> {
-        batten_base::host::var("GH_REPO").filter(|declared| !declared.trim().is_empty())
+        batten_facts::host::var("GH_REPO").filter(|declared| !declared.trim().is_empty())
     }
 
     /// A clone whose `origin` names `o/r` with `main` its default branch:

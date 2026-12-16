@@ -715,7 +715,7 @@ fn state_lines(shown: &BTreeMap<String, Surfaced<'_>>) -> Vec<String> {
                 || "-".to_owned(),
                 |disposition| disposition.as_str().to_owned(),
             );
-            let presentation = serde_json::to_string(&surfaced.record.presentation)
+            let presentation = batten_facts::json::to_string(&surfaced.record.presentation)
                 .unwrap_or_else(|_| "?".to_owned());
             format!("{key} {disposition} {presentation}")
         })
@@ -943,7 +943,7 @@ pub fn load_wake(store_dir: &Path, session: &str) -> WakeState {
     let Ok(text) = crate::fsio::read_to_string(wake_path(store_dir, session)) else {
         return WakeState::default();
     };
-    serde_json::from_str::<WakeState>(&text)
+    batten_facts::json::from_str::<WakeState>(&text)
         .ok()
         .filter(|state| state.schema == WAKE_SCHEMA)
         .unwrap_or_default()
@@ -2259,9 +2259,9 @@ mod tests {
 
         // A future schema reads as fresh rather than as an error.
         let path = wake_path(&dir, "session-1");
-        let mut future: serde_json::Value =
-            serde_json::from_str(&crate::fsio::read_to_string(&path).unwrap()).unwrap();
-        future["schema"] = serde_json::json!(WAKE_SCHEMA + 1);
+        let mut future: batten_facts::json::Value =
+            batten_facts::json::from_str(&crate::fsio::read_to_string(&path).unwrap()).unwrap();
+        future["schema"] = batten_facts::json::json!(WAKE_SCHEMA + 1);
         std::fs::write(&path, future.to_string()).unwrap();
         assert_eq!(load_wake(&dir, "session-1"), WakeState::default());
 
@@ -2303,7 +2303,7 @@ mod tests {
     /// its shipped constant, so an absent key and an absent table disagree.
     #[test]
     fn an_empty_drain_table_resolves_to_the_shipped_defaults() {
-        let empty: DrainConfig = serde_json::from_str("{}").unwrap();
+        let empty: DrainConfig = batten_facts::json::from_str("{}").unwrap();
         assert_eq!(empty, DrainConfig::default());
         assert_eq!(
             (

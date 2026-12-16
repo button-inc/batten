@@ -180,7 +180,7 @@ const TOY_MANIFEST: &str = "[package]\nname = \"toy\"\nversion = \"0.0.0\"\nedit
 /// A wiped scratch repository.
 fn toy(name: &str) -> PathBuf {
     let root = common::scratch(&format!("mutate-{name}"));
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     root
 }
 
@@ -371,7 +371,7 @@ fn a_mutation_whose_sed_times_out_is_not_unappliable() {
     let bin = common::scratch("mutate-sed-hangs-bin");
     write_program(&bin, "sed", "#!/bin/sh\nexec sleep 3600\n");
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(
-        &std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default()),
+        &std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default()),
     )))
     .expect("join PATH");
     let answer = common::batten()
@@ -492,8 +492,7 @@ fn the_in_diff_patch_is_written_without_git() {
     common::git_in(&root, &["config", "user.name", "t"]);
     common::write(&root, "a.rs", "one\ntwo\nthree\n");
     common::write(&root, "same.rs", "kept\n");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     common::write(&root, "a.rs", "one\nTWO\nthree\n");
     common::write(&root, "new.rs", "fresh\n");
 
@@ -1259,7 +1258,7 @@ fn a_mutation_its_suite_catches_is_a_pass() {
 /// exist — and that counts its runs into `$TOY_BUILD_COUNTER`.
 const ALWAYS_STALE_BUILD: &str = r#"fn main() {
     println!("cargo:rerun-if-changed=no-such-path");
-    if let Some(path) = batten_base::host::var("TOY_BUILD_COUNTER").map(std::ffi::OsString::from) {
+    if let Some(path) = batten_facts::host::var("TOY_BUILD_COUNTER").map(std::ffi::OsString::from) {
         use std::io::Write as _;
         let mut counter = std::fs::OpenOptions::new()
             .create(true)

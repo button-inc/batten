@@ -137,8 +137,7 @@ fn a_subject_is_matched_as_a_whole_field_never_a_prefix() {
         "# subject: mise-tasks/alpha-lock.sh\n@test \"c\" { true; }\n",
     )
     .unwrap();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "longer name"]);
+    crate::common::commit_all(&dir, "longer name");
     git_in(&dir, &["branch", "-f", "base"]);
     change(&dir, "mise-tasks/alpha.sh", "#!/usr/bin/env bash\nexit 1\n");
     let (_, stdout, _) = select(&dir, "base");
@@ -182,8 +181,7 @@ fn a_tree_that_declares_no_shared_input_runs_every_suite() {
         )
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["branch", "base"]);
     change(&dir, "mise-tasks/alpha.sh", "#!/usr/bin/env bash\nexit 1\n");
 
@@ -235,8 +233,7 @@ fn a_deleted_suite_is_not_handed_to_the_runner() {
     let dir = repo("suites-deleted");
     std::fs::remove_file(dir.join("tests/beta.bats")).unwrap();
     std::fs::remove_file(dir.join("mise-tasks/beta.sh")).unwrap();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "retire beta"]);
+    crate::common::commit_all(&dir, "retire beta");
     let (_, stdout, _) = select(&dir, "base");
     let said = named(&stdout);
     assert!(

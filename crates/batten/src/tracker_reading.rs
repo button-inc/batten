@@ -38,8 +38,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::Result;
+use batten_facts::json::Value;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::error::UsageError;
 use crate::pattern::NamedPattern;
@@ -154,7 +154,7 @@ fn payloads(family: &str, stdin: &str) -> Result<Vec<Value>> {
         return Err(refuse(family, "stdin is empty; expected tracker payloads"));
     }
     let mut values = Vec::new();
-    for value in serde_json::Deserializer::from_str(stdin).into_iter::<Value>() {
+    for value in batten_facts::json::Deserializer::from_str(stdin).into_iter::<Value>() {
         values.push(value.map_err(|_| refuse(family, "stdin is not a tracker payload set"))?);
     }
     if let [Value::Array(items)] = values.as_slice() {
@@ -881,8 +881,10 @@ mod tests {
     /// read as an issue it duplicates.
     #[test]
     fn a_duplicate_target_is_a_named_issue_however_it_is_spelled() {
-        let of = |relation: serde_json::Value| {
-            super::duplicate_target(&serde_json::json!({"relations": {"duplicateOf": relation}}))
+        let of = |relation: batten_facts::json::Value| {
+            super::duplicate_target(
+                &batten_facts::json::json!({"relations": {"duplicateOf": relation}}),
+            )
         };
         assert_eq!(of(serde_json::json!("A-777")), Some("A-777".to_owned()));
         assert_eq!(

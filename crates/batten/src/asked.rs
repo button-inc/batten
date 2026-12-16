@@ -186,7 +186,7 @@ pub fn owner_admits(root: &Path, rule: &str, verdict: &str, path: &str, since: u
         return false;
     };
     text.lines()
-        .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<Entry>(line).ok())
         .any(|entry| {
             entry.at >= since
                 && entry.names(rule)
@@ -204,10 +204,10 @@ pub fn owner_admits(root: &Path, rule: &str, verdict: &str, path: &str, since: u
 /// with no answer produces no entry: the host did not report one, and an entry
 /// with an invented answer would be exactly the forgery this module removes.
 #[must_use]
-pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<Entry> {
+pub fn entries(result: &batten_facts::json::Value, at: u64, head: Option<&str>) -> Vec<Entry> {
     let Some(questions) = result
         .get("questions")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
     else {
         return Vec::new();
     };
@@ -219,7 +219,7 @@ pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<E
             let answer = answers?.get(question)?.as_str()?;
             let options = asked
                 .get("options")
-                .and_then(serde_json::Value::as_array)
+                .and_then(batten_facts::json::Value::as_array)
                 .map_or_default(|options| {
                     options
                         .iter()
@@ -228,7 +228,7 @@ pub fn entries(result: &serde_json::Value, at: u64, head: Option<&str>) -> Vec<E
                                 label: option.get("label")?.as_str()?.to_owned(),
                                 description: option
                                     .get("description")
-                                    .and_then(serde_json::Value::as_str)
+                                    .and_then(batten_facts::json::Value::as_str)
                                     .unwrap_or_default()
                                     .to_owned(),
                             })
@@ -289,7 +289,7 @@ pub fn ledger_roots(anchor: &Path) -> Vec<std::path::PathBuf> {
 /// Returns the I/O error when the directory cannot be created or a line cannot
 /// be durably appended. The hook boundary swallows it, as every recorder there
 /// does: the admission that reads the ledger simply refuses again.
-pub fn record(root: &Path, result: &serde_json::Value, at: u64) -> Result<usize> {
+pub fn record(root: &Path, result: &batten_facts::json::Value, at: u64) -> Result<usize> {
     let head = crate::git::head_commit(root).ok();
     let found = entries(result, at, head.as_deref());
     if found.is_empty() {
@@ -300,7 +300,7 @@ pub fn record(root: &Path, result: &serde_json::Value, at: u64) -> Result<usize>
         std::fs::create_dir_all(parent)?;
     }
     for entry in &found {
-        crate::durable::append(&path, &serde_json::to_string(entry)?)?;
+        crate::durable::append(&path, &batten_facts::json::to_string(entry)?)?;
     }
     Ok(found.len())
 }
@@ -343,7 +343,7 @@ pub fn compare(base: &str, head: &str) -> Ledger {
             .get(base_lines.len()..)
             .unwrap_or_default()
             .iter()
-            .filter_map(|line| serde_json::from_str(line).ok())
+            .filter_map(|line| batten_facts::json::from_str(line).ok())
             .collect(),
     )
 }
@@ -396,7 +396,7 @@ pub fn ledger_entries(roots: &[std::path::PathBuf]) -> Vec<Entry> {
         .filter_map(|root| crate::fsio::read_to_string(root.join(LEDGER)).ok())
         .flat_map(|text| {
             text.lines()
-                .filter_map(|line| serde_json::from_str::<Entry>(line).ok())
+                .filter_map(|line| batten_facts::json::from_str::<Entry>(line).ok())
                 .collect::<Vec<_>>()
         })
         .collect()
@@ -509,7 +509,7 @@ mod tests {
     fn the_owners_answer_must_match_and_follow_the_ask() -> Result<()> {
         let root = crate::scratch::scratch("asked-owner-admits");
         let line = |question: &str, answer: &str, at: u64| {
-            serde_json::json!({
+            batten_facts::json::json!({
                 "question": question,
                 "options": [
                     {"label": "Admit the edit", "description": ""},
@@ -559,9 +559,9 @@ mod tests {
     #[cfg(test)]
     const PAIR: &str = "rule-removed rule[task carry other]";
 
-    fn result(answer: &str) -> serde_json::Value {
+    fn result(answer: &str) -> batten_facts::json::Value {
         let question = format!("Admit the weakening `{PAIR}`? It deletes the body-count ratchet.");
-        serde_json::json!({
+        batten_facts::json::json!({
             "questions": [{
                 "question": question,
                 "header": "Weakening",
@@ -615,7 +615,7 @@ mod tests {
     fn multi(answer: &str) -> Entry {
         let question = "Pairs: rule-predicate-changed rule[a].glob; \
                         rule-predicate-changed rule[b].glob. Which do you admit?";
-        let value = serde_json::json!({
+        let value = batten_facts::json::json!({
             "questions": [{
                 "question": question,
                 "header": "Widen",
@@ -667,14 +667,14 @@ mod tests {
     #[test]
     fn a_question_the_host_reported_no_answer_for_is_not_recorded() {
         let mut value = result("Admit it");
-        value["answers"] = serde_json::json!({});
+        value["answers"] = batten_facts::json::json!({});
         assert!(entries(&value, 0, None).is_empty());
     }
 
     #[test]
     fn only_lines_after_the_base_are_added() {
-        let old = serde_json::to_string(&only("Admit it")).unwrap();
-        let new = serde_json::to_string(&only("Refuse")).unwrap();
+        let old = batten_facts::json::to_string(&only("Admit it")).unwrap();
+        let new = batten_facts::json::to_string(&only("Refuse")).unwrap();
         let ledger = compare(&format!("{old}\n"), &format!("{old}\n{new}\n"));
         assert_eq!(ledger, Ledger::Added(vec![only("Refuse")]));
         // The inherited admit is not among them, so it cannot admit here.
@@ -683,8 +683,8 @@ mod tests {
 
     #[test]
     fn a_rewritten_ledger_admits_nothing() {
-        let old = serde_json::to_string(&only("Refuse")).unwrap();
-        let new = serde_json::to_string(&only("Admit it")).unwrap();
+        let old = batten_facts::json::to_string(&only("Refuse")).unwrap();
+        let new = batten_facts::json::to_string(&only("Admit it")).unwrap();
         let ledger = compare(&format!("{old}\n"), &format!("{new}\n"));
         assert_eq!(ledger, Ledger::Rewritten);
         assert!(ledger.admitting().is_empty());
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn an_absent_base_makes_every_head_line_added() {
-        let line = serde_json::to_string(&only("Admit it")).unwrap();
+        let line = batten_facts::json::to_string(&only("Admit it")).unwrap();
         let ledger = compare("", &format!("{line}\n"));
         assert!(ledger.admitting().iter().any(|entry| entry.admits(PAIR)));
     }
@@ -738,7 +738,7 @@ mod tests {
         let text = crate::fsio::read_to_string(root.join(LEDGER)).unwrap();
         assert_eq!(text.lines().count(), 2);
         let mut unanswered = result("Admit it");
-        unanswered["answers"] = serde_json::json!({});
+        unanswered["answers"] = batten_facts::json::json!({});
         assert_eq!(record(&root, &unanswered, 9).unwrap(), 0);
     }
 
@@ -748,8 +748,8 @@ mod tests {
     fn only_lines_after_the_fork_points_ledger_are_added() {
         let root = crate::scratch::scratch("asked-added-since");
         crate::gitwrite::init_on_main(&root).unwrap();
-        let old = serde_json::to_string(&only("Admit it")).unwrap();
-        let new = serde_json::to_string(&only("Refuse")).unwrap();
+        let old = batten_facts::json::to_string(&only("Admit it")).unwrap();
+        let new = batten_facts::json::to_string(&only("Refuse")).unwrap();
         std::fs::create_dir_all(root.join(".batten")).unwrap();
         std::fs::write(root.join(LEDGER), format!("{old}\n")).unwrap();
         crate::gitwrite::commit_paths(&root, &[LEDGER.to_owned()], "base").unwrap();

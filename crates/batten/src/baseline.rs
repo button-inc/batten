@@ -316,7 +316,7 @@ pub fn load(root: &Path) -> Result<Option<Baseline>> {
         return Ok(None);
     }
     let bytes = crate::fsio::read(&file).with_context(|| format!("read {}", file.display()))?;
-    let baseline: Baseline = serde_json::from_slice(&bytes)
+    let baseline: Baseline = batten_facts::json::from_slice(&bytes)
         .with_context(|| format!("parse the baseline at {}", file.display()))?;
     if baseline.schema != BASELINE_SCHEMA {
         anyhow::bail!(
@@ -349,7 +349,7 @@ pub fn save(root: &Path, baseline: &Baseline) -> Result<PathBuf> {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
     let temp = file.with_extension("json.tmp");
-    let mut json = serde_json::to_string_pretty(baseline)?;
+    let mut json = batten_facts::json::to_string_pretty(baseline)?;
     json.push('\n');
     crate::durable::replace(&temp, json).with_context(|| format!("write {}", temp.display()))?;
     std::fs::rename(&temp, &file)

@@ -27,7 +27,7 @@ const CALLS: &[&str] = &[
 ];
 
 fn payload(command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": command },

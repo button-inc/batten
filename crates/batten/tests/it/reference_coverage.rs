@@ -80,23 +80,27 @@ fn spec_flag_ids() -> BTreeSet<String> {
         Some(0),
         "the binary could not emit its spec, so there is nothing to compare against"
     );
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the spec is JSON");
     let mut ids = BTreeSet::new();
     collect_flag_ids(&spec, &mut ids);
     ids
 }
 
-fn collect_flag_ids(node: &serde_json::Value, into: &mut BTreeSet<String>) {
-    if let Some(flags) = node.get("flags").and_then(serde_json::Value::as_array) {
+fn collect_flag_ids(node: &batten_facts::json::Value, into: &mut BTreeSet<String>) {
+    if let Some(flags) = node
+        .get("flags")
+        .and_then(batten_facts::json::Value::as_array)
+    {
         for flag in flags {
-            if let Some(name) = flag.get("name").and_then(serde_json::Value::as_str) {
+            if let Some(name) = flag.get("name").and_then(batten_facts::json::Value::as_str) {
                 into.insert(name.to_owned());
             }
         }
     }
     if let Some(children) = node
         .get("subcommands")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
     {
         for child in children {
             collect_flag_ids(child, into);

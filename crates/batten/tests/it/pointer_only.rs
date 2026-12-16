@@ -3731,9 +3731,10 @@ fn no_verb_in_slot_emits_content_it_merely_read(slot: usize) {
 /// leaf, so the case consults the schema rather than accepting any string.
 #[test]
 fn every_echo_declaration_resolves_to_capped_config_leaves() {
-    let schema: serde_json::Value =
-        serde_json::from_str(&batten::loader::config::schema().expect("the schema derives"))
-            .expect("the schema is JSON");
+    let schema: batten_facts::json::Value = batten_facts::json::from_str(
+        &batten::loader::config::schema().expect("the schema derives"),
+    )
+    .expect("the schema is JSON");
     let mut problems = Vec::new();
     let mut whole: Vec<&str> = Vec::new();
     let mut columns: Vec<(&str, &str)> = Vec::new();
@@ -3759,8 +3760,8 @@ fn every_echo_declaration_resolves_to_capped_config_leaves() {
             problems.push(format!("{owner}: {column} is no leaf of the config schema"));
             continue;
         };
-        let text =
-            leaf["type"] == "string" || leaf["type"] == serde_json::json!(["string", "null"]);
+        let text = leaf["type"] == "string"
+            || leaf["type"] == batten_facts::json::json!(["string", "null"]);
         if !text {
             problems.push(format!("{owner}: {column} is not a string leaf"));
         }

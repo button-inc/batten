@@ -67,7 +67,7 @@ fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn row(id: &str, documents: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",
@@ -245,7 +245,7 @@ fn a_glob_source_resolves_against_the_walk_rather_than_being_read_literally() {
     fs::write(root.join("config.toml"), "stray = true\n").expect("fixture");
     write_bundles(&root, &["globbed"]);
 
-    let globbed: Rule = serde_json::from_value(serde_json::json!({
+    let globbed: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "globbed",
         "kind": "policy",
         "scope": "tree",

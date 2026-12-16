@@ -968,7 +968,7 @@ severity = "deny"
 /// init — `check` resolves its base against a HEAD, so an init-only repo
 /// answers could-not-look instead of judging the config under test.
 fn init_repo(dir: &Path) {
-    git_in(dir, &["init", "--initial-branch=main"]);
+    crate::common::init_main(dir);
     crate::common::commit_all(dir, "fixture");
 }
 

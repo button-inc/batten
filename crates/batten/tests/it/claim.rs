@@ -42,7 +42,7 @@ fn repo(name: &str) -> PathBuf {
         .git()
         .base_commit()
         .build();
-    git_in(&dir, &["checkout", "-q", "-b", "feature/claim"]);
+    crate::common::branch_here(&dir, "feature/claim");
     dir
 }
 
@@ -100,8 +100,8 @@ pub(crate) fn refined_body() -> String {
 }
 
 /// A `get_issue` payload.
-fn issue(id: &str, status: &str) -> serde_json::Value {
-    serde_json::json!({
+fn issue(id: &str, status: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "id": id,
         "status": status,
         "description": refined_body(),
@@ -109,7 +109,7 @@ fn issue(id: &str, status: &str) -> serde_json::Value {
     })
 }
 
-pub(crate) fn check(dir: &Path, payload: &serde_json::Value, flags: &[&str]) -> Output {
+pub(crate) fn check(dir: &Path, payload: &batten_facts::json::Value, flags: &[&str]) -> Output {
     let mut args = vec!["claim", "check"];
     args.extend_from_slice(flags);
     run_with_stdin(dir, &args, &payload.to_string())
@@ -118,10 +118,10 @@ pub(crate) fn check(dir: &Path, payload: &serde_json::Value, flags: &[&str]) -> 
 /// [`ready_to_pull`] with the row's body under the caller's control: the read
 /// receipt records the same body, so the sequence rules still pass and only the
 /// body's own content differs (CLOUD-2810's decided-mechanism bullets).
-pub(crate) fn ready_to_pull_with(name: &str, body: &str) -> (PathBuf, serde_json::Value) {
+pub(crate) fn ready_to_pull_with(name: &str, body: &str) -> (PathBuf, batten_facts::json::Value) {
     let dir = repo(name);
     let mut payload = issue("CLOUD-1", "Todo");
-    payload["description"] = serde_json::Value::String(body.to_owned());
+    payload["description"] = batten_facts::json::Value::String(body.to_owned());
     stamp(&dir);
     read_receipt(&dir, "CLOUD-1", body);
     (dir, payload)

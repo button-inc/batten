@@ -99,7 +99,7 @@ pub(crate) fn scratch_parent() -> PathBuf {
     // A RUNTIME OVERRIDE FIRST: cargo bakes `CARGO_TARGET_TMPDIR` into the
     // binary, so a mutation sweep running one case on several workers at once
     // gives each its own root here, or two runs would share a fixture path.
-    batten_base::host::var(TEST_TMPDIR)
+    batten_facts::host::var(TEST_TMPDIR)
         .map(std::ffi::OsString::from)
         .map_or_else(|| PathBuf::from(env!("CARGO_TARGET_TMPDIR")), PathBuf::from)
 }
@@ -109,7 +109,7 @@ pub(crate) const RUN_LOCK: &str = ".lock";
 
 /// This run's directory name: one per nextest invocation, shared by its cases.
 fn run_name() -> String {
-    match batten_base::host::var("NEXTEST_RUN_ID") {
+    match batten_facts::host::var("NEXTEST_RUN_ID") {
         Some(id) if !id.is_empty() => format!("run-{}", id.chars().take(8).collect::<String>()),
         _ => format!("run-pid{}", std::process::id()),
     }
@@ -373,11 +373,11 @@ fn collect_leaked_state() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    let Some(home) = batten_base::host::var("XDG_DATA_HOME")
+    let Some(home) = batten_facts::host::var("XDG_DATA_HOME")
         .map(std::ffi::OsString::from)
         .map(PathBuf::from)
         .or_else(|| {
-            batten_base::host::var("HOME")
+            batten_facts::host::var("HOME")
                 .map(std::ffi::OsString::from)
                 .map(|home| PathBuf::from(home).join(".local/share"))
         })
@@ -1366,8 +1366,8 @@ pub(crate) enum Settled {
 
 impl Settled {
     /// The in-process scope's answer for `name` under `env`, as a [`Settled`].
-    pub(crate) fn scoped(env: batten_base::host::HostEnv, name: &str) -> Self {
-        let settled = batten_base::host::with_env(env, || batten_base::host::scoped(name));
+    pub(crate) fn scoped(env: batten_facts::host::HostEnv, name: &str) -> Self {
+        let settled = batten_facts::host::with_env(env, || batten_facts::host::scoped(name));
         match settled {
             None => Self::Inherited,
             Some(None) => Self::Removed,
@@ -1485,7 +1485,7 @@ fn pin_home(command: &mut Command) {
             [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")]
                 .into_iter()
                 .filter_map(|(name, default)| {
-                    batten_base::host::var(name)
+                    batten_facts::host::var(name)
                         .map(std::ffi::OsString::from)
                         .map(PathBuf::from)
                         .or_else(|| home.as_ref().map(|home| home.join(default)))
@@ -1915,7 +1915,7 @@ impl Drop for Batten {
 pub(crate) fn ambient_path() -> std::ffi::OsString {
     static MASKED: std::sync::LazyLock<std::ffi::OsString> = std::sync::LazyLock::new(|| {
         mask_batten(
-            &std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default()),
+            &std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default()),
             &target_tmp().join("no-batten-path"),
         )
     });
@@ -2001,15 +2001,15 @@ fn shadow_of(_dir: &Path, shadow: &Path) {
 fn mise_dirs() -> &'static [(&'static str, PathBuf)] {
     static DIRS: std::sync::LazyLock<Vec<(&'static str, PathBuf)>> =
         std::sync::LazyLock::new(|| {
-            let home = batten_base::host::var("HOME")
+            let home = batten_facts::host::var("HOME")
                 .map(std::ffi::OsString::from)
                 .map(PathBuf::from);
             let resolve = |own: &str, xdg: &str, fallback: &[&str]| {
-                batten_base::host::var(own)
+                batten_facts::host::var(own)
                     .map(std::ffi::OsString::from)
                     .map(PathBuf::from)
                     .or_else(|| {
-                        batten_base::host::var(xdg)
+                        batten_facts::host::var(xdg)
                             .map(std::ffi::OsString::from)
                             .map(|base| PathBuf::from(base).join("mise"))
                     })
@@ -2244,7 +2244,7 @@ fn scrub(command: &mut std::process::Command, dir: &Path) {
         .get_envs()
         .find(|(name, _)| *name == "PATH")
         .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
-        .or_else(|| batten_base::host::var("PATH").map(std::ffi::OsString::from))
+        .or_else(|| batten_facts::host::var("PATH").map(std::ffi::OsString::from))
         .unwrap_or_default();
     // The engine under test follows the stubs, ahead of any installed release.
     let engine = Path::new(batten_exe()).parent().map(Path::to_path_buf);
@@ -2356,11 +2356,11 @@ pub(crate) fn traced() -> bool {
                 .is_some_and(|pid| pid.trim() != "0")
         })
         && std::env::split_paths(&std::ffi::OsString::from(
-            batten_base::host::var("PATH").unwrap_or_default(),
+            batten_facts::host::var("PATH").unwrap_or_default(),
         ))
         .any(|dir| dir.join("strace").is_file());
     assert!(
-        traced || batten_base::host::var(TRACED_REQUIRED).is_none(),
+        traced || batten_facts::host::var(TRACED_REQUIRED).is_none(),
         "`{TRACED_REQUIRED}` is set, so this lane must trace: Linux, `strace` on PATH, \
          and no tracer already attached (run it outside `step run`)"
     );
@@ -2436,8 +2436,8 @@ pub(crate) fn pkl_ca_selection(
 pub(crate) fn pkl_command() -> Command {
     let mut command = Command::new(require_tool("pkl"));
     command.args(pkl_argv(
-        batten_base::host::var("BATTEN_CA_BUNDLE").map(std::ffi::OsString::from),
-        batten_base::host::var("SSL_CERT_FILE").map(std::ffi::OsString::from),
+        batten_facts::host::var("BATTEN_CA_BUNDLE").map(std::ffi::OsString::from),
+        batten_facts::host::var("SSL_CERT_FILE").map(std::ffi::OsString::from),
     ));
     command
 }
@@ -2815,7 +2815,7 @@ pub(crate) fn owner_admits(dir: &Path, rule: &str, verdict: &str, subject: &str)
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let entry = serde_json::json!({
+    let entry = batten_facts::json::json!({
         "question": format!("Override `{rule}` (verdict `{verdict}`) for {path}?"),
         "options": [
             {"label": "Admit the edit", "description": "Override and make the edit."},
@@ -2844,10 +2844,10 @@ pub(crate) fn run_with_stdin(dir: &Path, args: &[&str], input: &str) -> Output {
 pub(crate) fn post_tool(
     dir: &Path,
     tool: &str,
-    input: &serde_json::Value,
-    response: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    response: &batten_facts::json::Value,
 ) {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "tool_name": tool,
         "tool_input": input,
@@ -2865,15 +2865,15 @@ pub(crate) fn dispatch_skill(dir: &Path, skill: &str) {
 
 /// [`dispatch_skill`], with the `args` the skill was invoked with.
 pub(crate) fn dispatch_skill_with(dir: &Path, skill: &str, args: Option<&str>) {
-    let mut input = serde_json::json!({"skill": skill});
+    let mut input = batten_facts::json::json!({"skill": skill});
     if let Some(args) = args {
-        input["args"] = serde_json::json!(args);
+        input["args"] = batten_facts::json::json!(args);
     }
     post_tool(
         dir,
         "Skill",
         &input,
-        &serde_json::json!(format!("Launching skill: {skill}")),
+        &batten_facts::json::json!(format!("Launching skill: {skill}")),
     );
 }
 
@@ -3195,7 +3195,7 @@ pub(crate) fn native_row(gate: &str, severity: &str) -> String {
 /// is removed whole, by a reaper holding that run's lock ([`target_tmp`]),
 /// never by sparing or matching names.
 fn in_lane(name: &str) -> String {
-    match batten_base::host::var("BATTEN_TEST_SCRATCH_LANE") {
+    match batten_facts::host::var("BATTEN_TEST_SCRATCH_LANE") {
         Some(lane) if !lane.is_empty() => format!("{name}.lane-{lane}-{}", std::process::id()),
         _ => name.to_owned(),
     }
@@ -3233,6 +3233,48 @@ pub(crate) fn commit_all(dir: &Path, message: &str) {
     // fixture's ignored `target/` never enters the tree.
     let paths = batten::git::tree_files(dir).expect("walk the worktree");
     batten::gitwrite::commit_paths(dir, &paths, message).expect("commit the worktree in process");
+}
+
+/// `git init -b main` in `dir`, IN THIS PROCESS (CLOUD-3135).
+pub(crate) fn init_main(dir: &Path) {
+    batten::gitwrite::init_on_main(dir).expect("init in process");
+}
+
+/// `git rev-parse HEAD` in `dir`, IN THIS PROCESS (CLOUD-3135).
+pub(crate) fn head(dir: &Path) -> String {
+    batten::git::head_commit(dir).expect("resolve HEAD in process")
+}
+
+/// `git update-ref <reference> <rev>` in `dir`, IN THIS PROCESS (CLOUD-3135):
+/// `rev` is `HEAD`, a branch name, or a full id.
+pub(crate) fn set_ref(dir: &Path, reference: &str, rev: &str) {
+    let id = match rev {
+        "HEAD" => head(dir),
+        id if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) => id.to_owned(),
+        branch => batten::git::resolve_ref(dir, &format!("refs/heads/{branch}"))
+            .expect("read the branch")
+            .expect("the branch exists"),
+    };
+    batten::gitwrite::set_ref(dir, reference, &id).expect("set the ref in process");
+}
+
+/// `git checkout -b <branch>` in `dir`, IN THIS PROCESS (CLOUD-3135): the
+/// branch is made at HEAD and HEAD attached to it, the worktree untouched.
+pub(crate) fn branch_here(dir: &Path, branch: &str) {
+    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit};
+    let reference = format!("refs/heads/{branch}");
+    set_ref(dir, &reference, "HEAD");
+    let repo = gix::open(dir).expect("open in process");
+    repo.edit_reference(RefEdit {
+        change: Change::Update {
+            log: LogChange::default(),
+            expected: PreviousValue::Any,
+            new: gix::refs::Target::Symbolic(reference.as_str().try_into().expect("a ref name")),
+        },
+        name: "HEAD".try_into().expect("HEAD"),
+        deref: false,
+    })
+    .expect("attach HEAD in process");
 }
 
 pub(crate) fn git_in(dir: &Path, args: &[&str]) -> String {
@@ -3344,7 +3386,7 @@ pub(crate) fn feature_clone(dir: &Path, origin: &Path, name: &str, shallow: bool
 pub(crate) fn git_exe() -> &'static Path {
     static GIT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     GIT.get_or_init(|| {
-        batten_base::host::var("PATH")
+        batten_facts::host::var("PATH")
             .map(std::ffi::OsString::from)
             .iter()
             .flat_map(std::env::split_paths)
@@ -3634,7 +3676,7 @@ pub(crate) fn is_template(dir: &Path) -> bool {
 /// fails at the first [`git_in`] regardless.
 fn git_stamp() -> String {
     static STAMP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let Some(path) = batten_base::host::var("PATH").map(std::ffi::OsString::from) else {
+        let Some(path) = batten_facts::host::var("PATH").map(std::ffi::OsString::from) else {
             return "unresolved".to_owned();
         };
         for dir in std::env::split_paths(&path) {
@@ -3720,7 +3762,7 @@ pub(crate) fn init_repo(dir: &Path) {
         dir.display()
     );
     if !dir.starts_with(target_tmp()) {
-        git_in(dir, &["init", "-q"]);
+        crate::common::init_main(dir);
         return;
     }
     let Some(template) = git_init_template() else {
@@ -4543,27 +4585,30 @@ fn collect_rust(dir: &Path, found: &mut Vec<PathBuf>) {
 /// step dereferences `$ref` into `$defs` and an `anyOf` with exactly one
 /// non-null branch into that branch.
 pub(crate) fn schema_leaf<'a>(
-    schema: &'a serde_json::Value,
+    schema: &'a batten_facts::json::Value,
     path: &str,
-) -> Option<&'a serde_json::Value> {
+) -> Option<&'a batten_facts::json::Value> {
     fn resolve<'a>(
-        schema: &'a serde_json::Value,
-        mut node: &'a serde_json::Value,
-    ) -> Option<&'a serde_json::Value> {
+        schema: &'a batten_facts::json::Value,
+        mut node: &'a batten_facts::json::Value,
+    ) -> Option<&'a batten_facts::json::Value> {
         // Bounded, so a self-referencing `$def` cannot spin.
         for _ in 0..64 {
             if let Some(name) = node
                 .get("$ref")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .and_then(|reference| reference.strip_prefix("#/$defs/"))
             {
                 node = schema.get("$defs")?.get(name)?;
                 continue;
             }
-            if let Some(branches) = node.get("anyOf").and_then(serde_json::Value::as_array) {
-                let non_null: Vec<&serde_json::Value> = branches
+            if let Some(branches) = node
+                .get("anyOf")
+                .and_then(batten_facts::json::Value::as_array)
+            {
+                let non_null: Vec<&batten_facts::json::Value> = branches
                     .iter()
-                    .filter(|branch| branch.get("type") != Some(&serde_json::json!("null")))
+                    .filter(|branch| branch.get("type") != Some(&batten_facts::json::json!("null")))
                     .collect();
                 if let [only] = non_null.as_slice() {
                     node = only;
@@ -5026,36 +5071,16 @@ pub(crate) fn committed_config_file(name: &str) -> PathBuf {
 /// target so `cross-check` type-checks its callers; a caller off Unix returns
 /// before reaching it, by `cfg!`.
 ///
-/// IN PROCESS ON LINUX (CLOUD-2904): `mknodat` makes it where `mkfifo` cost a
-/// fork and a fourteen-entry PATH search per fifo. Off Linux rustix makes none,
-/// so the program stays there.
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: `mkfifo` is the POSIX way to make a fifo, and this suite runs on macOS, where rustix makes none"
-    )
-)]
+/// IN PROCESS ON EVERY UNIX (CLOUD-2904, CLOUD-3135): `mkfifoat` makes it
+/// where `mkfifo` cost a fork and a PATH search per fifo, macOS included.
+#[cfg(unix)]
 pub(crate) fn fifo(path: &Path) {
-    #[cfg(target_os = "linux")]
-    {
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            path,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::from_raw_mode(0o600),
-            0,
-        )
-        .unwrap_or_else(|err| panic!("mkfifo {}: {err}", path.display()));
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let made = std::process::Command::new("mkfifo")
-            .arg(path)
-            .status()
-            .expect("run mkfifo");
-        assert!(made.success(), "mkfifo {}", path.display());
-    }
+    rustix::fs::mkfifoat(
+        rustix::fs::CWD,
+        path,
+        rustix::fs::Mode::from_raw_mode(0o600),
+    )
+    .unwrap_or_else(|err| panic!("mkfifo {}: {err}", path.display()));
 }
 
 /// Block until `pid`, no child of this case, has exited: its pidfd reads ready
@@ -5100,7 +5125,7 @@ pub(crate) fn policy_module(name: &str) -> String {
 pub(crate) fn named_data_homes() -> Vec<PathBuf> {
     ["XDG_DATA_HOME", "APPDATA"]
         .iter()
-        .filter_map(|name| batten_base::host::var(name))
+        .filter_map(|name| batten_facts::host::var(name))
         .map(PathBuf::from)
         .collect()
 }
@@ -5115,7 +5140,7 @@ pub(crate) fn named_data_homes() -> Vec<PathBuf> {
 pub(crate) fn batten_exe() -> &'static str {
     static EXE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     EXE.get_or_init(|| {
-        batten_base::host::var("NEXTEST_BIN_EXE_batten")
+        batten_facts::host::var("NEXTEST_BIN_EXE_batten")
             .filter(|path| !path.is_empty())
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_batten").to_owned())
     })
@@ -5664,7 +5689,7 @@ pub(crate) fn adjudicate_as(
 /// host variable (`BASH_MAX_TIMEOUT_MS`, say) sets it on the spawn's scope,
 /// as a spawned case sets it on the child (CLOUD-2904).
 pub(crate) fn adjudicate_under(
-    env: batten_base::host::HostEnv,
+    env: batten_facts::host::HostEnv,
     dir: &Path,
     flags: &[&str],
     payload: &str,
@@ -5683,7 +5708,7 @@ pub(crate) fn adjudicate_under(
         let value = words.next().expect("a flag carries its value");
         match *flag {
             "--harness" => {
-                harness = serde_json::from_value(serde_json::Value::from(*value))
+                harness = batten_facts::json::from_value(batten_facts::json::Value::from(*value))
                     .unwrap_or_else(|_| panic!("a harness named {value}"));
             }
             "--instant" => {
@@ -5706,7 +5731,7 @@ pub(crate) fn adjudicate_under(
     // THE SPAWN'S ENVIRONMENT, IN PROCESS (CLOUD-2904): what [`batten_as`] pins
     // and removes, answered through the engine's host-environment seam, so
     // this path decides what the spawned hook decides.
-    let answered = batten_base::host::with_env(env, || {
+    let answered = batten_facts::host::with_env(env, || {
         batten::adjudicate_payload_promoted(harness, instant, promoted, payload, &mut out, &mut err)
     });
     let code = match answered {
@@ -5888,10 +5913,10 @@ impl GixRepo {
 
 /// The environment [`batten_as`] gives a spawned engine, as the host-environment
 /// seam's scope: its pinned home, and the host variables it removes.
-pub(crate) fn spawn_env() -> batten_base::host::HostEnv {
+pub(crate) fn spawn_env() -> batten_facts::host::HostEnv {
     let home = scratch_home();
     let home = home.to_string_lossy();
-    let mut env = batten_base::host::HostEnv::default()
+    let mut env = batten_facts::host::HostEnv::default()
         .set("HOME", home.as_ref())
         .set("USERPROFILE", home.as_ref())
         .unset("GIT_CONFIG_GLOBAL");

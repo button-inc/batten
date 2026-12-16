@@ -54,15 +54,11 @@ fn speculating(name: &str) -> (PathBuf, String, String) {
         .git()
         .base_commit()
         .build();
-    common::git_in(&dir, &["checkout", "-q", "-b", "work"]);
-    let own = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    crate::common::branch_here(&dir, "work");
+    let own = crate::common::head(&dir).trim().to_owned();
     std::fs::write(dir.join("borrowed.txt"), "another session\n").expect("write");
     crate::common::commit_all(&dir, "borrowed");
-    let borrowed = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let borrowed = crate::common::head(&dir).trim().to_owned();
     common::git_in(&dir, &["update-ref", BASE_REF, &borrowed]);
     common::git_in(&dir, &["update-ref", LIVE_REF, &borrowed]);
     (dir, own, borrowed)
@@ -120,13 +116,13 @@ fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -
 #[test]
 #[ignore = "the child the cases below spawn; it arms over the repository they name"]
 fn armed_child() {
-    let dir =
-        batten_base::host::var(CHILD).expect("spawned by a case below, which names the repository");
-    let undo = batten_base::host::var(UNDO).expect("the head to unwind to");
+    let dir = batten_facts::host::var(CHILD)
+        .expect("spawned by a case below, which names the repository");
+    let undo = batten_facts::host::var(UNDO).expect("the head to unwind to");
     let dir = Path::new(&dir);
     let bet_head = batten::git::head_commit(dir).expect("the bet's head");
     speculation::arm(dir, "work", &undo, &bet_head);
-    if batten_base::host::var(SETTLED).is_some() {
+    if batten_facts::host::var(SETTLED).is_some() {
         speculation::disarm();
     }
     // The parent's pipe, unbuffered by libtest under `--nocapture`.
@@ -174,8 +170,7 @@ fn a_sigterm_after_new_work_leaves_the_branch_alone() {
     let (dir, own, _) = speculating("land-signal-new-work");
     let died = terminated(&dir, &own, false, || {
         common::write(&dir, "later.txt", "made after the bet\n");
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-q", "-m", "later"]);
+        crate::common::commit_all(&dir, "later");
     });
     assert_eq!(died, Some(15), "the child still dies of SIGTERM");
     assert!(

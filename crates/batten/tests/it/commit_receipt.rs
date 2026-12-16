@@ -44,7 +44,7 @@ fn fixture(name: &str) -> (PathBuf, String) {
 }
 
 fn head(dir: &Path) -> String {
-    git_in(dir, &["rev-parse", "HEAD"]).trim().to_owned()
+    crate::common::head(dir).trim().to_owned()
 }
 
 /// Write `path` and commit it with `message`.
@@ -208,8 +208,7 @@ fn a_passing_commit_is_held_under_this_repositorys_own_policy() {
     git_in(&dir, &["config", "user.name", "Accountable Human"]);
     git_in(&dir, &["config", "user.email", "human@example.test"]);
     write(&dir, "batten.toml", &common::committed_config());
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
     let base = head(&dir);
     commit(&dir, "a.txt", "a\n", "feat: one");
     let (_, said) = commit_check(&dir, &base);
@@ -256,7 +255,7 @@ fn attribution_judges_one_new_commit() {
 #[test]
 fn a_merge_in_the_range_is_not_judged() {
     let (dir, base) = fixture("receipt-merge");
-    git_in(&dir, &["checkout", "-q", "-b", "side"]);
+    crate::common::branch_here(&dir, "side");
     commit(&dir, "s.txt", "s\n", "feat: side");
     git_in(&dir, &["checkout", "-q", "main"]);
     commit(&dir, "a.txt", "a\n", "feat: one");

@@ -863,10 +863,13 @@ fn explained_by_moves(
             let selectors =
                 |config: &crate::config_model::Config| -> Option<Vec<crate::selector::Selector>> {
                     let rule = config.rules().iter().find(|rule| rule.id == id)?;
-                    let value = serde_json::to_value(rule).ok()?.get(column)?.clone();
+                    let value = batten_facts::json::to_value(rule)
+                        .ok()?
+                        .get(column)?
+                        .clone();
                     let globs: Vec<String> = match value {
-                        serde_json::Value::String(glob) => vec![glob],
-                        serde_json::Value::Array(items) => items
+                        batten_facts::json::Value::String(glob) => vec![glob],
+                        batten_facts::json::Value::Array(items) => items
                             .into_iter()
                             .map(|item| item.as_str().map(str::to_owned))
                             .collect::<Option<_>>()?,
@@ -937,7 +940,7 @@ pub fn host_drift(
     // would compare an all-absent projection and find agreement, which turns a
     // failed fetch into a pass. An object this does not recognise falls through
     // to the rules arm and gets that arm's refusal, unchanged.
-    let looks_like_host = serde_json::from_str::<serde_json::Value>(&payload)
+    let looks_like_host = batten_facts::json::from_str::<batten_facts::json::Value>(&payload)
         .ok()
         .and_then(|value| value.as_object().map(crate::ci::is_host_payload))
         .unwrap_or(false);

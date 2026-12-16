@@ -367,7 +367,7 @@ pub struct Windows {
 }
 
 /// The command a call ran, as a route is compared against it.
-fn command_of(name: &str, input: &serde_json::Value) -> String {
+fn command_of(name: &str, input: &batten_facts::json::Value) -> String {
     match input["command"].as_str() {
         Some(command) if name == "Bash" => command.to_owned(),
         _ => input.to_string(),
@@ -421,8 +421,8 @@ fn takes(route: &str, name: &str, command: &str) -> bool {
 fn follow(
     findings: &[(String, crate::refusal::Arm)],
     offered: &[String],
-    refused: Option<(&str, &serde_json::Value)>,
-    next: Option<(&str, &serde_json::Value)>,
+    refused: Option<(&str, &batten_facts::json::Value)>,
+    next: Option<(&str, &batten_facts::json::Value)>,
     routes: &BTreeMap<String, Vec<String>>,
 ) -> Follow {
     let Some((name, input)) = next else {
@@ -467,7 +467,7 @@ fn follow(
 /// registry declares routes per class only.
 #[must_use]
 pub fn windows(stream: &Stream, routes: &BTreeMap<String, Vec<String>>) -> Windows {
-    let calls: BTreeMap<&str, (&str, &serde_json::Value)> = stream
+    let calls: BTreeMap<&str, (&str, &batten_facts::json::Value)> = stream
         .records
         .iter()
         .filter_map(|record| match &record.event {
@@ -663,7 +663,7 @@ mod tests {
             event: Event::ToolCall {
                 id: id.to_owned(),
                 name: name.to_owned(),
-                input: serde_json::json!({ "command": command }),
+                input: batten_facts::json::json!({ "command": command }),
             },
         }
     }
@@ -1114,7 +1114,7 @@ mod tests {
     /// Fails by: a non-`Bash` call's `command` field read as the command it ran.
     #[test]
     fn only_a_bash_call_runs_its_command_field() {
-        let input = serde_json::json!({"command": "ls"});
+        let input = batten_facts::json::json!({"command": "ls"});
         assert_eq!(command_of("Bash", &input), "ls");
         assert_eq!(command_of("Other", &input), input.to_string());
     }

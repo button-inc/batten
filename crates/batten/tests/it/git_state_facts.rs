@@ -368,7 +368,7 @@ fn a_signature_header_reads_signed_and_the_same_word_in_a_body_does_not() {
          \tnot prose.signed",
     );
     let tree = git_in(&dir, &["rev-parse", "HEAD^{tree}"]);
-    let base = git_in(&dir, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&dir);
     let identity = "t <t@example.com> 1577934245 +0000";
     let signed = raw_commit(
         &dir,
@@ -610,8 +610,7 @@ fn divergence_and_untracked_paths_are_reported_beneath_the_pathspec_only() {
     );
     write(&dir, ".gitignore", "*.log\n");
     write(&dir, "docs/a.md", "# a\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "ignore logs"]);
+    crate::common::commit_all(&dir, "ignore logs");
     write(&dir, "src/lib.rs", "fn main() { /* edited */ }\n");
     write(&dir, "src/new.rs", "fn new() {}\n");
     write(&dir, "src/noise.log", "ignored\n");
@@ -759,12 +758,12 @@ fn a_trunk_whose_history_breaks_partway_is_could_not_look() {
             "feat: work\n\nCloses CLOUD-179",
         ],
     );
-    let closing = git_in(&dir, &["rev-parse", "HEAD"]);
+    let closing = crate::common::head(&dir);
     git_in(
         &dir,
         &["commit", "-q", "--allow-empty", "-m", "chore: later"],
     );
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     git_in(
         &dir,
         &[

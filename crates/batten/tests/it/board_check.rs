@@ -260,7 +260,7 @@ fn key(n: u32) -> String {
 mod graph_check {
     use super::{board_check, code, text, vocabulary};
     use crate::common;
-    use serde_json::{Value, json};
+    use batten_facts::json::{Value, json};
     use std::path::{Path, PathBuf};
 
     /// ONE PASSING READY BLOCK, shared by every row: a Todo row whose block fails
@@ -1637,7 +1637,7 @@ mod graph_check {
 mod ready_cites {
     use super::{board_check, code, key, text, vocabulary};
     use crate::common;
-    use serde_json::json;
+    use batten_facts::json::json;
     use std::path::{Path, PathBuf};
 
     /// A synthetic corpus: a real repository so the tracked paths answer, and
@@ -1874,8 +1874,7 @@ mod ready_cites {
     fn a_marker_on_a_deleted_path_is_refused_not_believed() {
         let (dir, config) = synthetic("deleted");
         common::write(&dir, "tests/was_here.bats", "old cases\n");
-        common::git_in(&dir, &["add", "-A"]);
-        common::git_in(&dir, &["commit", "-q", "-m", "add"]);
+        crate::common::commit_all(&dir, "add");
         common::git_in(&dir, &["rm", "-q", "tests/was_here.bats"]);
         common::git_in(&dir, &["commit", "-q", "-m", "delete"]);
         let output = cites(
@@ -1994,7 +1993,7 @@ mod ready_cites {
 mod spec_ref {
     use super::{board_check, code, key, text, vocabulary};
     use crate::common;
-    use serde_json::json;
+    use batten_facts::json::json;
     use std::path::{Path, PathBuf};
 
     /// The witness issue's real clause set: §1, §2, §3, §6, §8 and no §4, with

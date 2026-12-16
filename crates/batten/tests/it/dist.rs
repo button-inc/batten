@@ -87,13 +87,13 @@ fn bench(name: &str, version: &str, bins: &[&str]) -> Bench {
                 .unwrap();
         }
     }
-    let mut targets: Vec<serde_json::Value> = bins
+    let mut targets: Vec<batten_facts::json::Value> = bins
         .iter()
-        .map(|bin| serde_json::json!({"kind": ["bin"], "name": bin}))
+        .map(|bin| batten_facts::json::json!({"kind": ["bin"], "name": bin}))
         .collect();
-    targets.push(serde_json::json!({"kind": ["lib"], "name": "widget"}));
+    targets.push(batten_facts::json::json!({"kind": ["lib"], "name": "widget"}));
     let id = "widget 0.0.0 (path+file:///widget)";
-    let metadata = serde_json::json!({
+    let metadata = batten_facts::json::json!({
         "packages": [{"id": id, "name": "widget", "version": version, "targets": targets}],
         "workspace_members": [id],
         "workspace_root": root.to_string_lossy(),
@@ -106,7 +106,7 @@ fn bench(name: &str, version: &str, bins: &[&str]) -> Bench {
 
 /// Run `batten dist <args>` in the bench with the stubs first on `PATH`.
 fn dist(bench: &Bench, args: &[&str], env: &[(&str, &str)]) -> Output {
-    let path = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let path = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let mut paths = vec![bench.stubs.clone()];
     paths.extend(std::env::split_paths(&path));
     let mut command = batten();

@@ -86,7 +86,7 @@ fn module_policy(dir: &Path) -> Policy {
 /// better shape anyway: it is the route the binary itself takes, so this case
 /// cannot pass over an envelope the decoder would never produce.
 fn envelope(command: &str) -> Envelope {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},

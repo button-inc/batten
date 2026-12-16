@@ -37,7 +37,7 @@ use batten::hk::{self, Capability};
 
 /// A contract with one step, at a stated tool version.
 fn contract(tool_version: &str, step: &str) -> hk::Contract {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "version": 1,
         "toolVersion": tool_version,
         "surfaces": [{
@@ -169,7 +169,7 @@ fn a_second_event_in_one_session_does_not_reprobe() {
     seeded.tool_version = Some("a version no probe would report".to_owned());
     fs::write(
         &path,
-        serde_json::to_string(&seeded).expect("the seed serialises"),
+        batten_facts::json::to_string(&seeded).expect("the seed serialises"),
     )
     .expect("seed the record");
 
@@ -263,7 +263,7 @@ fn a_record_of_another_predicate_is_could_not_look() {
         .expect("the store directory");
     fs::write(
         &path,
-        serde_json::json!({
+        batten_facts::json::json!({
             "predicateType": "hk-session-capability/v2",
             "session": "abc",
             "contractDigest": "digest",

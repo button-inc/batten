@@ -196,7 +196,7 @@ fn rebase_lap(repo: &mut Repo) {
 }
 
 fn write_payload(path: &str) -> String {
-    let encoded = serde_json::to_string(path).expect("a path is encodable");
+    let encoded = batten_facts::json::to_string(path).expect("a path is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Write\",\
          \"tool_input\":{{\"file_path\":{encoded}}}}}"

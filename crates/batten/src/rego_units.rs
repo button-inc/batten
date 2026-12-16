@@ -12,7 +12,7 @@
 //!
 //! A module regorus refuses is could-not-look, never an empty node list.
 
-use serde_json::{Value, json};
+use batten_facts::json::{Value, json};
 
 /// The units of one Rego module, or `None` when regorus refused it.
 #[must_use]
@@ -20,7 +20,7 @@ pub fn units(path: &str, text: &str) -> Option<Vec<Value>> {
     let mut engine = regorus::Engine::new();
     engine.add_policy(path.to_owned(), text.to_owned()).ok()?;
     let json = engine.get_ast_as_json().ok()?;
-    let mut policies: Vec<Value> = serde_json::from_str(&json).ok()?;
+    let mut policies: Vec<Value> = batten_facts::json::from_str(&json).ok()?;
     let ast = policies.pop()?.get("ast")?.clone();
     let rules = ast.get("rules")?.as_array()?;
 

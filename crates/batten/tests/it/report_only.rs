@@ -27,14 +27,14 @@
 
 use crate::common;
 
-use serde_json::{Value, json};
+use batten_facts::json::{Value, json};
 
 /// The committed module, loaded once as the tree surface loads it.
 fn module() -> &'static batten::policy::Bundle {
     static BUNDLE: std::sync::OnceLock<batten::policy::Bundle> = std::sync::OnceLock::new();
     BUNDLE.get_or_init(|| {
         common::scratch_state_root();
-        let row: batten::config_model::Rule = serde_json::from_value(json!({
+        let row: batten::config_model::Rule = batten_facts::json::from_value(json!({
             "id": "gate report silent",
             "kind": "policy",
             "scope": "tree",
@@ -62,7 +62,7 @@ fn judged(documents: &Value) -> Vec<(String, String)> {
         batten::facts::Look::Is(violations) => violations
             .iter()
             .map(|violation| {
-                let path = serde_json::to_value(&violation.subjects)
+                let path = batten_facts::json::to_value(&violation.subjects)
                     .ok()
                     .and_then(|subjects| subjects.get(0)?.get("path")?.as_str().map(str::to_owned))
                     .unwrap_or_default();

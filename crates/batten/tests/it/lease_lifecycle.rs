@@ -827,8 +827,7 @@ fn the_base_is_subtracted_rather_than_resent() {
     for n in 0..24 {
         write(&dir, &format!("file-{n}.txt"), &format!("file {n}\n"));
     }
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "the files exist"]);
+    crate::common::commit_all(&dir, "the files exist");
     for n in 0..2 {
         write(
             &dir,
@@ -892,23 +891,17 @@ fn a_wider_base_may_enumerate_fewer_objects_than_a_narrower_one() {
         write(&dir, &format!("page-{n}.txt"), &format!("page {n}\n"));
     }
     write(&dir, "keep.txt", "keep\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "the pages exist"]);
+    crate::common::commit_all(&dir, "the pages exist");
 
     for n in 0..24 {
         std::fs::remove_file(dir.join(format!("page-{n}.txt"))).expect("delete a page");
     }
-    git_in(&dir, &["add", "-A"]);
-    git_in(
-        &dir,
-        &["commit", "-qm", "a partial regeneration deletes them"],
-    );
+    crate::common::commit_all(&dir, "a partial regeneration deletes them");
 
     for n in 0..24 {
         write(&dir, &format!("page-{n}.txt"), &format!("page {n}\n"));
     }
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "and the remedy restores them"]);
+    crate::common::commit_all(&dir, "and the remedy restores them");
 
     let head = batten::git::head_commit(&dir).expect("resolve the fixture head");
     let narrow =

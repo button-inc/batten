@@ -58,7 +58,7 @@ pub fn owed(facts: &Facts) -> Vec<String> {
 
 /// The forge's answer at `path` parsed as JSON, `Ok(None)` on a 404, or the
 /// could-not-look pointer.
-fn json_at(get: Get<'_>, path: &str) -> Result<Option<serde_json::Value>, String> {
+fn json_at(get: Get<'_>, path: &str) -> Result<Option<batten_facts::json::Value>, String> {
     let answer = get(path).ok_or_else(|| format!("{path} did not answer"))?;
     if answer.status == 404 {
         return Ok(None);
@@ -66,20 +66,20 @@ fn json_at(get: Get<'_>, path: &str) -> Result<Option<serde_json::Value>, String
     if !answer.is_reading() {
         return Err(format!("{path} answered {}", answer.status));
     }
-    serde_json::from_str(&answer.body)
+    batten_facts::json::from_str(&answer.body)
         .map(Some)
         .map_err(|_| format!("{path} is not JSON"))
 }
 
 /// Whether `conditions` target `refs/heads/<branch>` (or the default branch,
 /// when `branch` is the trunk) by an include pattern.
-fn targets(ruleset: &serde_json::Value, wanted: &[String]) -> bool {
+fn targets(ruleset: &batten_facts::json::Value, wanted: &[String]) -> bool {
     ruleset
         .pointer("/conditions/ref_name/include")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(serde_json::Value::as_str)
+        .filter_map(batten_facts::json::Value::as_str)
         .any(|pattern| wanted.iter().any(|want| want == pattern))
 }
 
@@ -97,34 +97,39 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
         format!("refs/heads/{trunk}"),
     ];
     for summary in listed.as_array().into_iter().flatten() {
-        let Some(id) = summary.get("id").and_then(serde_json::Value::as_u64) else {
+        let Some(id) = summary
+            .get("id")
+            .and_then(batten_facts::json::Value::as_u64)
+        else {
             continue;
         };
         let path = format!("repos/{slug}/rulesets/{id}");
         let ruleset = json_at(get, &path)?.ok_or_else(|| format!("{path} answered 404"))?;
         if ruleset
             .get("enforcement")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             != Some("active")
         {
             continue;
         }
         let name = ruleset
             .get("name")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or("unnamed")
             .to_owned();
         let target = ruleset
             .get("target")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or("branch");
         let has = |kind: &str| {
             ruleset
                 .get("rules")
-                .and_then(serde_json::Value::as_array)
+                .and_then(batten_facts::json::Value::as_array)
                 .into_iter()
                 .flatten()
-                .any(|rule| rule.get("type").and_then(serde_json::Value::as_str) == Some(kind))
+                .any(|rule| {
+                    rule.get("type").and_then(batten_facts::json::Value::as_str) == Some(kind)
+                })
         };
         let guards_trunk = target == "branch" && targets(&ruleset, &trunk_names);
         let guards_tags = target == "tag" && targets(&ruleset, &[String::from("refs/tags/v*")]);
@@ -136,7 +141,7 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
         }
         let bypassed = ruleset
             .get("bypass_actors")
-            .and_then(serde_json::Value::as_array)
+            .and_then(batten_facts::json::Value::as_array)
             .is_none_or(|actors| !actors.is_empty());
         if (guards_trunk || guards_tags) && bypassed {
             facts.bypassed.push(name);
@@ -144,7 +149,10 @@ pub fn read(slug: &str, trunk: &str, get: Get<'_>) -> Result<Facts, String> {
     }
     let immutable = format!("repos/{slug}/immutable-releases");
     facts.immutable_releases = json_at(get, &immutable)?.is_some_and(|value| {
-        value.get("enabled").and_then(serde_json::Value::as_bool) != Some(false)
+        value
+            .get("enabled")
+            .and_then(batten_facts::json::Value::as_bool)
+            != Some(false)
     });
     Ok(facts)
 }
@@ -272,7 +280,7 @@ mod tests {
 
     #[test]
     fn a_ruleset_targets_a_branch_only_by_an_include_pattern() {
-        let ruleset = serde_json::json!({"conditions": {"ref_name": {
+        let ruleset = batten_facts::json::json!({"conditions": {"ref_name": {
             "include": ["refs/heads/main"], "exclude": ["refs/heads/other"]}}});
         assert!(targets(&ruleset, &[String::from("refs/heads/main")]));
         assert!(!targets(&ruleset, &[String::from("refs/heads/other")]));
@@ -281,7 +289,7 @@ mod tests {
     #[test]
     fn the_settings_are_read_from_every_active_ruleset_and_the_release_setting() {
         let slug = "o/r";
-        let ruleset = |id: u64, body: serde_json::Value| {
+        let ruleset = |id: u64, body: batten_facts::json::Value| {
             (format!("repos/{slug}/rulesets/{id}"), body.to_string())
         };
         let routes = vec![

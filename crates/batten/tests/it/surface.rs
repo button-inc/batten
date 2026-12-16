@@ -172,7 +172,8 @@ fn the_spec_carries_the_new_verbs_with_their_declared_effects() {
         .streamed_output()
         .expect("run batten spec");
     assert_eq!(output.status.code(), Some(0));
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
 
     let generate = spec["subcommands"]
         .as_array()
@@ -299,15 +300,15 @@ fn declared_pages() -> BTreeSet<String> {
 /// the sets — but the ambiguity is in the scheme rather than in this test.
 /// The compiled binary's `batten spec`, spawned once per test process and
 /// shared by [`declared_pages`] and [`declared_commands`].
-fn emitted_spec() -> &'static serde_json::Value {
-    static SPEC: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+fn emitted_spec() -> &'static batten_facts::json::Value {
+    static SPEC: std::sync::OnceLock<batten_facts::json::Value> = std::sync::OnceLock::new();
     SPEC.get_or_init(|| {
         let output = batten()
             .arg("spec")
             .streamed_output()
             .expect("run batten spec");
         assert_eq!(output.status.code(), Some(0), "batten spec did not emit");
-        serde_json::from_slice(&output.stdout).expect("the spec is JSON")
+        batten_facts::json::from_slice(&output.stdout).expect("the spec is JSON")
     })
 }
 
@@ -323,7 +324,7 @@ fn declared_commands() -> std::collections::BTreeMap<String, String> {
 
 /// Walk every `subcommands` level, recording stem → argv.
 fn collect_commands(
-    node: &serde_json::Value,
+    node: &batten_facts::json::Value,
     program: &str,
     into: &mut std::collections::BTreeMap<String, String>,
 ) {
@@ -342,7 +343,7 @@ fn collect_commands(
 }
 
 /// Walk every `subcommands` level, adding one page path per command path.
-fn collect_pages(node: &serde_json::Value, program: &str, into: &mut BTreeSet<String>) {
+fn collect_pages(node: &batten_facts::json::Value, program: &str, into: &mut BTreeSet<String>) {
     let Some(children) = node["subcommands"].as_array() else {
         return;
     };

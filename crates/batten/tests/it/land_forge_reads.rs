@@ -34,7 +34,7 @@ const NO_PULL_REQUESTS: &str = "HTTP/2 200\ncontent-type: application/json\n\n[]
 fn fixture(name: &str) -> std::path::PathBuf {
     let dir = common::scratch(name);
     common::init_repo(&dir);
-    common::git_in(&dir, &["checkout", "-q", "-b", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     std::fs::write(dir.join("resp.last"), NO_PULL_REQUESTS).expect("write the canned answer");
     dir
 }
@@ -247,7 +247,7 @@ fn a_lap_killed_in_the_ci_wait_resumes_the_wait() {
         &dir,
         &["commit", "-q", "--allow-empty", "-m", "a head to wait on"],
     );
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     let json = |body: &str| format!("HTTP/2 200\ncontent-type: application/json\n\n{body}\n");
     std::fs::write(
         dir.join("checks"),

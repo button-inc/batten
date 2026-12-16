@@ -782,7 +782,7 @@ pub fn load(repo_root: &Path, admission: &str) -> Option<Record> {
             .ok()
             .flatten()
     })?;
-    let record: Record = serde_json::from_slice(&bytes).ok()?;
+    let record: Record = batten_facts::json::from_slice(&bytes).ok()?;
     (record.predicate_type == PREDICATE_TYPE).then_some(record)
 }
 
@@ -820,7 +820,8 @@ fn store(repo_root: &Path, record: &Record) -> Result<()> {
         .context("the override record path has a parent")?;
     std::fs::create_dir_all(dir)
         .with_context(|| format!("create the override store at {}", dir.display()))?;
-    let bytes = serde_json::to_vec_pretty(record).context("serialize the override record")?;
+    let bytes =
+        batten_facts::json::to_vec_pretty(record).context("serialize the override record")?;
     crate::durable::replace(&path, bytes).with_context(|| format!("install {}", path.display()))
 }
 
@@ -895,7 +896,8 @@ pub fn consume(
     // so the next container reads it spent. No store (not a repository)
     // keeps the file alone.
     if let Some(units) = crate::record::open_units(repo_root) {
-        let bytes = serde_json::to_vec_pretty(&spent).context("serialize the override record")?;
+        let bytes =
+            batten_facts::json::to_vec_pretty(&spent).context("serialize the override record")?;
         units
             .put(
                 batten_facts::unit_store::OVERRIDE,
@@ -1033,7 +1035,7 @@ pub fn chain_head(repo_root: &Path, rule: &str, subject: &str) -> Result<Option<
         let Ok(bytes) = crate::fsio::read(&path) else {
             continue;
         };
-        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+        let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {
             continue;
         };
         if record.binding.rule == rule && record.binding.subject == subject {
@@ -1125,7 +1127,7 @@ pub fn admitted(
         let Ok(bytes) = crate::fsio::read(&path) else {
             continue;
         };
-        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+        let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {
             continue;
         };
         if record.state != State::Spent {
@@ -1208,7 +1210,7 @@ pub fn admitted_path(
         let Ok(bytes) = crate::fsio::read(&file) else {
             continue;
         };
-        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
+        let Ok(record) = batten_facts::json::from_slice::<Record>(&bytes) else {
             continue;
         };
         let binding = &record.binding;
@@ -1638,7 +1640,7 @@ mod tests {
         // field that could carry one must fail here rather than produce a silent
         // wrong address. `serde_json` is the reader because it is the shape any
         // future field would arrive through.
-        let value = serde_json::to_value(binding()).unwrap();
+        let value = batten_facts::json::to_value(binding()).unwrap();
         let object = value.as_object().expect("a binding is an object");
         for (key, field) in object {
             assert!(

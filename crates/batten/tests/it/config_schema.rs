@@ -51,18 +51,18 @@ use common::{Fixture, at_root, batten};
 // carried: "schema-check.bats::this repo's committed schema matches its config types — the gate on the real tree" crates/batten/tests/it/config_schema.rs
 
 /// The schema as the binary derives it, parsed.
-fn derived_schema() -> serde_json::Value {
+fn derived_schema() -> batten_facts::json::Value {
     let output = batten()
         .args(["generate", "schema"])
         .streamed_output()
         .expect("run batten generate schema");
     assert_eq!(output.status.code(), Some(0));
-    serde_json::from_slice(&output.stdout).expect("the schema is JSON")
+    batten_facts::json::from_slice(&output.stdout).expect("the schema is JSON")
 }
 
 /// A `batten.toml` body, converted to the JSON the schema validates against.
-fn as_json(toml_text: &str) -> serde_json::Value {
-    toml::from_str::<serde_json::Value>(toml_text).expect("config is valid TOML")
+fn as_json(toml_text: &str) -> batten_facts::json::Value {
+    toml::from_str::<batten_facts::json::Value>(toml_text).expect("config is valid TOML")
 }
 
 /// Create a temp repo containing a `batten.toml` with `contents`.
@@ -437,13 +437,13 @@ fn the_schema_cannot_express_per_kind_requirements() {
 // the operator's tightening vanished without a word).
 
 /// The override schema as the binary derives it, parsed.
-fn derived_override_schema() -> serde_json::Value {
+fn derived_override_schema() -> batten_facts::json::Value {
     let output = batten()
         .args(["generate", "schema", "--surface", "override"])
         .streamed_output()
         .expect("run batten generate schema --surface override");
     assert_eq!(output.status.code(), Some(0));
-    serde_json::from_slice(&output.stdout).expect("the override schema is JSON")
+    batten_facts::json::from_slice(&output.stdout).expect("the override schema is JSON")
 }
 
 /// A repo with both an authority and a local override.
@@ -485,7 +485,7 @@ fn the_override_schema_describes_only_keys_the_loader_honours() {
     let schema = derived_override_schema();
     let properties = schema
         .get("properties")
-        .and_then(serde_json::Value::as_object)
+        .and_then(batten_facts::json::Value::as_object)
         .expect("the override schema has properties");
     let mut keys: Vec<&str> = properties.keys().map(String::as_str).collect();
     keys.sort_unstable();
@@ -550,8 +550,8 @@ fn a_local_protected_is_applied_rather_than_dropped() {
     );
     let output = show_in(&dir);
     assert_eq!(output.status.code(), Some(0));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show emits JSON");
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
     assert_eq!(
         doc["protected"]["value"],
         serde_json::json!(["a/**", "migrations/**"]),
@@ -573,8 +573,8 @@ fn a_local_unlanded_is_applied_too() {
     );
     let output = show_in(&dir);
     assert_eq!(output.status.code(), Some(0));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show emits JSON");
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
     assert_eq!(doc["unlanded"]["value"], serde_json::json!(["wip/**"]));
     assert_eq!(doc["unlanded"]["source"], serde_json::json!("local-file"));
 }
@@ -588,8 +588,8 @@ fn a_local_scope_narrows_by_excluding() {
     );
     let output = show_in(&dir);
     assert_eq!(output.status.code(), Some(0));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show emits JSON");
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
     assert_eq!(
         doc["scope"]["value"],
         serde_json::json!(["src/**", "!src/vendor/**"]),
@@ -707,8 +707,8 @@ fn the_honoured_keys_still_load_together() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let doc: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show emits JSON");
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
     assert_eq!(doc["strictness"]["value"], serde_json::json!("strict"));
     assert_eq!(doc["fail_on_warning"]["value"], serde_json::json!(true));
     assert_eq!(
@@ -1037,7 +1037,7 @@ fn the_reading_leaves_the_tree_it_judges_unmodified() {
 /// A SECOND walker, deliberately not a call into the one that writes the caps:
 /// the property is that the published schema agrees with the census, and a
 /// case reusing the writer's own walk would agree with it by construction.
-fn text_leaves(schema: &serde_json::Value) -> Vec<(String, Option<u64>)> {
+fn text_leaves(schema: &batten_facts::json::Value) -> Vec<(String, Option<u64>)> {
     fn extend(path: &str, segment: &str) -> String {
         if path.is_empty() || segment.starts_with('[') {
             format!("{path}{segment}")
@@ -1046,8 +1046,8 @@ fn text_leaves(schema: &serde_json::Value) -> Vec<(String, Option<u64>)> {
         }
     }
     fn walk(
-        root: &serde_json::Value,
-        node: &serde_json::Value,
+        root: &batten_facts::json::Value,
+        node: &batten_facts::json::Value,
         path: &str,
         stack: &mut Vec<String>,
         out: &mut Vec<(String, Option<u64>)>,
@@ -1066,14 +1066,16 @@ fn text_leaves(schema: &serde_json::Value) -> Vec<(String, Option<u64>)> {
             stack.pop();
         }
         let text = match object.get("type") {
-            Some(serde_json::Value::String(kind)) => kind == "string",
-            Some(serde_json::Value::Array(kinds)) => kinds.iter().any(|k| k == "string"),
+            Some(batten_facts::json::Value::String(kind)) => kind == "string",
+            Some(batten_facts::json::Value::Array(kinds)) => kinds.iter().any(|k| k == "string"),
             _ => false,
         };
         if text && !object.contains_key("enum") && !object.contains_key("const") {
             out.push((
                 path.to_owned(),
-                object.get("maxLength").and_then(serde_json::Value::as_u64),
+                object
+                    .get("maxLength")
+                    .and_then(batten_facts::json::Value::as_u64),
             ));
         }
         if let Some(properties) = object.get("properties").and_then(|p| p.as_object()) {

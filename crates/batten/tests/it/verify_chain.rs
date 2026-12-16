@@ -409,8 +409,8 @@ fn hk_check_steps() -> std::collections::BTreeMap<String, (Vec<String>, String)>
         "pkl eval hk.pkl failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let config: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("`-f json` prints one JSON document");
+    let config: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("`-f json` prints one JSON document");
     config["hooks"]["check"]["steps"]
         .as_object()
         .expect("hk.pkl declares a `check` hook with steps")
@@ -418,7 +418,7 @@ fn hk_check_steps() -> std::collections::BTreeMap<String, (Vec<String>, String)>
         .map(|(name, step)| {
             let profiles = step["profiles"].as_array().map_or_default(|all| {
                 all.iter()
-                    .filter_map(serde_json::Value::as_str)
+                    .filter_map(batten_facts::json::Value::as_str)
                     .map(ToOwned::to_owned)
                     .collect()
             });
@@ -934,7 +934,7 @@ fn repo(name: &str) -> std::path::PathBuf {
         .git()
         .base_commit()
         .build();
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
@@ -1028,9 +1028,8 @@ fn a_restarted_branch_is_a_re_claim_and_not_a_first_claim() {
     git_in(&dir, &["checkout", "-q", "-b", branch]);
     mint_claim(&dir, branch);
     common::write(&dir, "src.rs", "fn main() { /* landed */ }\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "landed work"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "landed work");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     git_in(&dir, &["checkout", "-q", "-B", branch, "origin/main"]);
 
     let (code, out) = status(

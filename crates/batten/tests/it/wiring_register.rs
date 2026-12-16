@@ -64,19 +64,20 @@ fn registers_batten(file: &Path) -> bool {
 }
 
 /// What `register_committed` writes for Claude Code, as `generate hooks` derives it.
-fn derived_hooks(repo: &Path) -> serde_json::Value {
+fn derived_hooks(repo: &Path) -> batten_facts::json::Value {
     let generated = common::batten()
         .current_dir(repo)
         .args(["generate", "hooks", "--harness", "claude-code"])
         .streamed_output()
         .expect("the binary runs");
-    let generated: serde_json::Value =
-        serde_json::from_slice(&generated.stdout).expect("generate hooks parses");
-    serde_json::Value::Object(events_of(&generated))
+    let generated: batten_facts::json::Value =
+        batten_facts::json::from_slice(&generated.stdout).expect("generate hooks parses");
+    batten_facts::json::Value::Object(events_of(&generated))
 }
 
-fn read_json(path: &Path) -> serde_json::Value {
-    serde_json::from_str(&std::fs::read_to_string(path).expect("the file")).expect("it parses")
+fn read_json(path: &Path) -> batten_facts::json::Value {
+    batten_facts::json::from_str(&std::fs::read_to_string(path).expect("the file"))
+        .expect("it parses")
 }
 
 /// A Claude Code hook block registering one foreign command on `PreToolUse`.
@@ -209,16 +210,15 @@ fn a_disposable_repair_leaves_exactly_battens_identical_registration() {
         .as_str()
         .expect("a command")
         .to_owned();
-    entries[0]["hooks"][0]["command"] = serde_json::Value::from(format!("{command}x"));
-    entries
-        .as_array_mut()
-        .expect("entries")
-        .push(serde_json::json!({"hooks": [{"type": "command", "command": "/opt/tool/hook.sh"}]}));
+    entries[0]["hooks"][0]["command"] = batten_facts::json::Value::from(format!("{command}x"));
+    entries.as_array_mut().expect("entries").push(
+        batten_facts::json::json!({"hooks": [{"type": "command", "command": "/opt/tool/hook.sh"}]}),
+    );
     let home = bare_home("disposable-exact");
     std::fs::create_dir_all(home.join(".claude")).expect("config dir");
     std::fs::write(
         user_surface(&home),
-        serde_json::json!({"model": "kept", "hooks": seeded}).to_string(),
+        batten_facts::json::json!({"model": "kept", "hooks": seeded}).to_string(),
     )
     .expect("seed");
 
@@ -349,9 +349,9 @@ fn a_machine_not_declared_disposable_owes_nothing_outside_a_session() {
 
 // --- part 5: doctor judges the user level, never the process's directory ------
 
-fn claude_findings(output: &Output) -> Vec<serde_json::Value> {
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("doctor hooks --json parses");
+fn claude_findings(output: &Output) -> Vec<batten_facts::json::Value> {
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("doctor hooks --json parses");
     let claude = report["harnesses"]
         .as_array()
         .expect("harnesses")
@@ -362,7 +362,7 @@ fn claude_findings(output: &Output) -> Vec<serde_json::Value> {
     claude["findings"].as_array().cloned().unwrap_or_default()
 }
 
-fn merged_registration(findings: &[serde_json::Value]) -> bool {
+fn merged_registration(findings: &[batten_facts::json::Value]) -> bool {
     findings
         .iter()
         .any(|finding| finding["reason"] == "hook-wiring-merged-registration")
@@ -379,7 +379,7 @@ fn doctor_accepts_an_identical_user_registration_and_refuses_a_differing_one() {
     assert_eq!(all.status.code(), Some(0), "{}", stderr(&all));
     let derived = derived_hooks(&repo);
     let doctor = |env: &[(&str, &str)]| run(&home, &repo, &["doctor", "hooks", "--json"], env);
-    let identical_block = serde_json::json!({"hooks": derived}).to_string();
+    let identical_block = batten_facts::json::json!({"hooks": derived}).to_string();
 
     common::write(&home, ".claude/settings.json", &identical_block);
     let identical = claude_findings(&doctor(&[]));
@@ -437,7 +437,9 @@ fn register_all(home: &Path, repo: &Path, args: &[&str]) -> Output {
 }
 
 /// The events map a wiring document carries, wherever its host keys it.
-fn events_of(document: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+fn events_of(
+    document: &batten_facts::json::Value,
+) -> batten_facts::json::Map<String, batten_facts::json::Value> {
     document
         .get("hooks")
         .unwrap_or(document)
@@ -460,8 +462,8 @@ fn register_all_writes_every_committed_surface() {
     assert_eq!(again.status.code(), Some(0), "a second run owes nothing");
 
     let hooks = run(&home, &repo, &["doctor", "hooks", "--json"], &[]);
-    let report: serde_json::Value =
-        serde_json::from_slice(&hooks.stdout).expect("doctor hooks --json parses");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&hooks.stdout).expect("doctor hooks --json parses");
     assert_eq!(hooks.status.code(), Some(0), "{report}");
     for harness in report["harnesses"].as_array().expect("harnesses") {
         assert_eq!(harness["ok"], true, "{harness}");
@@ -473,10 +475,11 @@ fn register_all_writes_every_committed_surface() {
             .args(["generate", "hooks", "--harness", token])
             .streamed_output()
             .expect("the binary runs");
-        let generated: serde_json::Value =
-            serde_json::from_slice(&generated.stdout).expect("generate hooks parses");
+        let generated: batten_facts::json::Value =
+            batten_facts::json::from_slice(&generated.stdout).expect("generate hooks parses");
         let file = std::fs::read_to_string(repo.join(surface)).expect("the surface was written");
-        let file: serde_json::Value = serde_json::from_str(&file).expect("the surface parses");
+        let file: batten_facts::json::Value =
+            batten_facts::json::from_str(&file).expect("the surface parses");
         assert_eq!(
             events_of(&file),
             events_of(&generated),
@@ -499,7 +502,8 @@ fn register_all_writes_flat_hosts_flat() {
     assert_eq!(written.status.code(), Some(0), "{}", stderr(&written));
     let path = repo.join(".github/hooks/batten.json");
     let first = std::fs::read(&path).expect("the surface");
-    let file: serde_json::Value = serde_json::from_slice(&first).expect("the surface parses");
+    let file: batten_facts::json::Value =
+        batten_facts::json::from_slice(&first).expect("the surface parses");
     assert_eq!(file["version"], 1, "{file}");
     for (_, entries) in events_of(&file) {
         for entry in entries.as_array().expect("an event's entries") {

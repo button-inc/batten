@@ -232,7 +232,7 @@ fn tricky_head(dir: &Path) {
 /// The ban's refusals as `(path, line)` pointers, read off `-J`.
 fn ban(dir: &Path) -> (Option<i32>, Vec<(String, Option<u64>)>) {
     let output = run(dir, &["check", "-J", "--rule", RULE]);
-    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+    let report: batten_facts::json::Value = batten_facts::json::from_str(&stdout(&output)).unwrap();
     let found = report["findings"]
         .as_array()
         .unwrap()
@@ -249,13 +249,13 @@ fn ban(dir: &Path) -> (Option<i32>, Vec<(String, Option<u64>)>) {
 }
 
 /// The census's `-J` document.
-fn census(dir: &Path) -> serde_json::Value {
+fn census(dir: &Path) -> batten_facts::json::Value {
     let output = run(dir, &["census", "shell", "-J"]);
     assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
-    serde_json::from_str(&stdout(&output)).unwrap()
+    batten_facts::json::from_str(&stdout(&output)).unwrap()
 }
 
-fn total(document: &serde_json::Value, key: &str) -> usize {
+fn total(document: &batten_facts::json::Value, key: &str) -> usize {
     usize::try_from(document["totals"][key].as_u64().unwrap()).unwrap()
 }
 
@@ -646,7 +646,8 @@ fn this_repositorys_own_census_answers() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let document: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).unwrap();
     assert!(
         document["exempt"]
             .as_array()

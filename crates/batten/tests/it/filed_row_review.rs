@@ -83,7 +83,7 @@ fn spawn(dir: &Path, args: &[&str], stdin: &str) -> Output {
     crate::common::finished(child).expect("run batten")
 }
 
-fn hook(dir: &Path, harness: &str, payload: &serde_json::Value) -> Output {
+fn hook(dir: &Path, harness: &str, payload: &batten_facts::json::Value) -> Output {
     spawn(
         dir,
         &["adjudicate", "--harness", harness],
@@ -96,8 +96,8 @@ fn submit(dir: &Path, document: &str) -> Output {
 }
 
 /// Claude Code's hand-back: the subagent's pre-tool call carrying its report.
-fn handback(agent: &str, message: &str) -> serde_json::Value {
-    serde_json::json!({
+fn handback(agent: &str, message: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("s-1"),
         "agent_id": agent,
@@ -106,8 +106,8 @@ fn handback(agent: &str, message: &str) -> serde_json::Value {
     })
 }
 
-fn subagent_stop(agent: &str, message: &str, active: bool) -> serde_json::Value {
-    serde_json::json!({
+fn subagent_stop(agent: &str, message: &str, active: bool) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "hook_event_name": "SubagentStop",
         "session_id": common::session_id("s-1"),
         "agent_id": agent,
@@ -117,7 +117,7 @@ fn subagent_stop(agent: &str, message: &str, active: bool) -> serde_json::Value 
 }
 
 fn report(token: &str, rows: &[(&str, &str)]) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "filed_row_review": token,
         "rows": rows
             .iter()
@@ -355,7 +355,7 @@ fn text_without_the_marker_is_ignored() {
 fn the_main_threads_own_message_records_nothing() {
     let dir = repo("frr-main-thread");
     native_asks(&dir);
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "Stop",
         "session_id": common::session_id("s-1"),
         "stop_hook_active": false,
@@ -399,7 +399,7 @@ fn a_conflicting_second_delivery_does_not_change_the_label() {
 fn a_spawn_naming_the_token_records_the_dispatch_once() {
     let dir = repo("frr-spawn");
     native_asks(&dir);
-    let spawn = serde_json::json!({
+    let spawn = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("s-1"),
         "tool_name": "Agent",
@@ -487,15 +487,15 @@ fn copilot_refuses_a_subagent_stop_in_band_and_other_events_as_before() {
         &subagent_stop("a1", &report("t1", &[("CLOUD-1", "maybe")]), false),
     );
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let document: serde_json::Value =
-        serde_json::from_str(stdout.trim()).expect("an in-band refusal document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(stdout.trim()).expect("an in-band refusal document");
     assert_eq!(document["decision"], "block");
     assert_eq!(document["reason"], "report parse $.rows[0].label");
     // A pre-tool call with no report is untouched by the subagent path.
     let other = hook(
         &dir,
         "copilot-cli",
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "session_id": common::session_id("s-1"),
             "tool_name": "Bash",

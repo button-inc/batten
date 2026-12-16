@@ -45,7 +45,7 @@ impl Env {
         let repo = Fixture::at(root.join("repo"))
             .file("README.md", "base\n")
             .build();
-        git_in(&repo, &["init", "-q"]);
+        crate::common::init_main(&repo);
         crate::common::commit_all(&repo, "base");
         let artifacts = root.join("artifacts");
         fs::create_dir_all(&artifacts).unwrap();

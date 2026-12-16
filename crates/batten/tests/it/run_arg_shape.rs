@@ -49,14 +49,13 @@ fn repo(name: &str, mise_toml: &str) -> PathBuf {
 /// `line_sources` reads TRACKED paths, so an uncommitted `mise.toml` is invisible
 /// to the engine and every refusal case would pass vacuously.
 fn commit(root: &Path) {
-    common::git_in(root, &["add", "-A"]);
-    common::git_in(root, &["commit", "--quiet", "-m", "fixture"]);
+    crate::common::commit_all(root, "fixture");
 }
 
 /// The committed row's shape, `line_sources` included: without it the module
 /// reads no lines and refuses nothing.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "task read dropped",
         "kind": "policy",
         "scope": "tree",

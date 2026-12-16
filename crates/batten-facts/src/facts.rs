@@ -2315,31 +2315,31 @@ impl Fact {
     /// state their fragment in a function of their own (#1276): the match hit
     /// its 100-line ceiling again, and the ceiling is right.
     #[must_use]
-    pub fn schema_fragment(self) -> serde_json::Value {
+    pub fn schema_fragment(self) -> batten_facts::json::Value {
         match self {
-            Fact::Document => serde_json::json!({
+            Fact::Document => batten_facts::json::json!({
                 "type": "object",
                 "description": "Fact::Document. Path -> the parsed node. Contents are arbitrary consumer TOML/YAML/JSON, so values are deliberately unconstrained; the schema's job here is the key set one level up, not the shape of somebody else's config.",
                 "additionalProperties": true,
             }),
-            Fact::Traversals => serde_json::json!({
+            Fact::Traversals => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::Traversals. Traversal id -> seed path -> {outcome, path|broke_at|bound|at, visited}. Pointers only: every node is a path or a register node name.",
                 "additionalProperties": {"type": "object", "additionalProperties": {"type": "object"}},
             }),
-            Fact::Tracked => serde_json::json!({
+            Fact::Tracked => batten_facts::json::json!({
                 "type": "array",
                 "description": "Fact::Tracked. Repository-relative paths the working-tree walk yields -- paths, never content.",
                 "items": {"type": "string"},
             }),
-            Fact::Lines => serde_json::json!({
+            Fact::Lines => batten_facts::json::json!({
                 "type": "object",
                 "description": "Fact::Lines. Path -> the file's lines, unparsed (CLOUD-846).",
                 "additionalProperties": {"type": "array", "items": {"type": "string"}},
             }),
             Fact::External => Self::external_schema_fragment(),
             Fact::Units => Self::units_schema_fragment(),
-            Fact::Coupling => serde_json::json!({
+            Fact::Coupling => batten_facts::json::json!({
                 "type": "object",
                 "description": "Fact::Coupling (plan step 3). Measures over the row's declared `use` graph at file level, each an object {decoupling_level, propagation_cost, largest_component, files}: `head` over the working tree, `base` over the row's `base` rev (absent when the row declares none). Decoupling Level is Mo et al. ICSE 2016 §3.1 with SCCs standing in for Design Rule Hierarchy modules (checked against the paper's Figure 2); propagation cost is reported for a reader and falls as unconnected files are added, so a ratchet gates `decoupling_level`, never it.",
                 "properties": {
@@ -2393,7 +2393,7 @@ impl Fact {
             Fact::Pinned => Self::pinned_schema_fragment(),
             Fact::RedHead => Self::red_head_schema_fragment(),
             Fact::PathspecStatus => Self::pathspec_status_schema_fragment(),
-            Fact::Budgeted => serde_json::json!({
+            Fact::Budgeted => batten_facts::json::json!({
                 "type": ["array", "null"],
                 "description": "Fact::Budgeted (CLOUD-2661) -- each `[budget.*]` set this write would change, by name, with whether the call breaches a ceiling it grows past; null when no set selects the call. Counts only, never content.",
                 "items": {"type": "object", "properties": {"name": {"type": "string"}, "breach": {"type": "boolean"}}, "required": ["name", "breach"], "additionalProperties": false},
@@ -2426,8 +2426,8 @@ impl Fact {
     }
 
     /// [`Fact::Units`]'s fragment (CLOUD-1008).
-    fn units_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn units_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::Units (CLOUD-1008). Path -> {nodes}: every function, comment and string literal in that source file as a D4 node `{kind, position, line, name, offset, bytes, counts}`. Rust is read through the one lossless parse; Rego through regorus, as `function` (counts.total: has a default or an else) and `binding` (a `:=` whose right side is a call, a lookup, or whose left side is `_`; name is a bare callee or empty, counts.lookup and counts.wildcard say which) nodes. Counts are integers and booleans only, never source text; a Rust `fn`'s counts carry `tokens` (o200k_base over its slice, the capture-view reader's counter). A path absent from this map is could-not-look; a path present with no nodes parsed and holds none.",
             "additionalProperties": {
@@ -2439,8 +2439,8 @@ impl Fact {
     }
 
     /// [`Fact::Base`]'s fragment: the per-file facts at the row's `base` rev.
-    fn base_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn base_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::Base (plan item 4, CLOUD-1008's base side). The per-file facts a row declares, acquired at the row's `base` rev from git objects rather than the working tree, keyed by family: `units` is Path -> {nodes} exactly as Fact::Units, at the base; `uses` is Path -> that file's `use` edges exactly as Fact::Uses, resolved against the BASE root's re-export table. A path the base does not hold, or whose blob its parser refused, is absent (could-not-look), never an empty node list.",
             "properties": {
@@ -2461,8 +2461,8 @@ impl Fact {
     }
 
     /// [`Fact::Invocations`]'s fragment (CLOUD-914).
-    fn invocations_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn invocations_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::Invocations (CLOUD-914). Path -> the call sites in that Rust file, each `program` (the callee as written), `arguments` (the string literals it PASSES -- never its receiver) and `line`. A path absent from this map is could-not-look: the parser could not read it. A path present with an empty list is a file that parsed and calls nothing. Rego reads an undefined path as `does not hold`, so those two must never collapse.",
             "additionalProperties": {
@@ -2481,8 +2481,8 @@ impl Fact {
     }
 
     /// [`Fact::Uses`]'s fragment (CLOUD-762).
-    fn uses_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn uses_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::Uses (CLOUD-762). Path -> that file's `use` edges. `to` is the module or crate reached AFTER resolution through the crate root's re-export table; `item` the imported leaf name; `origin` one of internal/external/root-item/local; `via_root` whether resolution supplied `to` rather than the text, which is the flag that marks an edge a line predicate reads wrongly. `qualified` whether the edge was written as a qualified path in code (`crate::m::f()`, a `crate::m::T` type) rather than a `use` item; one per distinct (to, item) per file, and paths inside macro token streams are not seen. An edge still `root-item` is one the root's table could not name, and is could-not-look at the edge level rather than an edge onto nothing. A path absent from this map could not be parsed; a path present with an empty array imports nothing.",
             "additionalProperties": {
@@ -2503,8 +2503,8 @@ impl Fact {
     }
 
     /// [`Fact::Shell`]'s fragment (CLOUD-2625).
-    fn shell_schema_fragment() -> serde_json::Value {
-        let side = serde_json::json!({
+    fn shell_schema_fragment() -> batten_facts::json::Value {
+        let side = batten_facts::json::json!({
             "type": "object",
             "additionalProperties": {
                 "type": "object",
@@ -2525,7 +2525,7 @@ impl Fact {
                 "additionalProperties": false,
             },
         });
-        serde_json::json!({
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::Shell (CLOUD-2625). The shell detector's answer (`batten_core::shell_logic::logic`, decided on the `rable` AST) over the tree: `head` from `lines` and the delta's `added`, `base` from the delta's `base-lines`. Path -> {kind, lines}: `kind` is `manifest` or `workflow` for a declared `[census.shell]` home and `file` for a path that is shell by its extension or its shebang; `lines` holds each shell line's 1-based `line` and the detector's `reason`. A path absent from a side is no home there, or one that side could not read -- never a clean reading. For a row enabling `shell-hygiene` or handing over a `[census.shell]` table, `head` also reads every tracked file that can be shell, every declared manifest and every path a workflow glob selects (CLOUD-2628). `generated` is one {path, matches, check_found} per `[[census.shell.generated]]` entry: how many tracked paths its glob matches, and whether a line of its `check` file holds the test name (an unreadable file is false).",
             "properties": {
@@ -2565,8 +2565,8 @@ impl Fact {
     /// [`Fact::BaseDelta`]'s fragment (CLOUD-1059), lifted out of
     /// [`Fact::schema_fragment`] when CLOUD-843's three facts took that function
     /// past its line ceiling. The shape is unchanged; only its address moved.
-    fn base_delta_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn base_delta_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::BaseDelta (CLOUD-1059). How the declared globs' paths differ from the declared base rev: `added` present now and not at base, `edited` present in both with different content, `deleted` present at base and not now. Repo-relative paths only -- never a hunk and never a line, non-negotiable rule 4. NULL when the base rev does not resolve, never an empty delta: `this branch changed nothing` and `I could not read the base` are the two answers a migration gate must keep apart, and a fabricated empty set passes the gate on ignorance.",
             "properties": {
@@ -2633,8 +2633,8 @@ impl Fact {
     /// another. NULLABLE at the leaf for [`Self::symbols_schema_fragment`]'s
     /// reason — a plan that could not be acquired is `null`, and a schema typing
     /// this as a bare object refuses the module that handles the arm.
-    fn plan_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn plan_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::Plan (CLOUD-949). Declared id -> the adopted gate runner's EFFECTIVE plan for that surface, acquired from the runner rather than re-derived. Bound to the invocation, the tool version and an `inputFingerprint` over HEAD and every differing path's current bytes -- HEAD alone is insufficient, because dirty and index state change the selection without moving HEAD. `required` and `prohibitedProfiles` are the consumer's own row, carried alongside so a module compares two halves of one document. Pointer-only: a step's identity, its status, the reason KIND (the first reason's, and every reason's in `reasonKinds`), its order, its group and a file COUNT -- never a command, a matched path, or a reason's prose. An id absent from the map could not be acquired, which is a reacquire and never a clean plan.",
             "additionalProperties": {
@@ -2671,8 +2671,8 @@ impl Fact {
         })
     }
 
-    fn symbols_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn symbols_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             // NULLABLE, like the git family and for its reason: the projection
             // emits `null` for both did-not-look answers, and a schema typing
             // this as a bare object refuses the module that handles them. Caught
@@ -2713,8 +2713,8 @@ impl Fact {
     /// structural here rather than a habit the resolution has to keep: there is
     /// no string field an agent's prose could occupy, so a module cannot lift a
     /// sentence into a finding even if one were recorded.
-    fn review_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn review_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             // NULLABLE for `symbols_schema_fragment`'s reason: the projection
             // emits `null` for both did-not-look answers, and a schema typing
             // this as a bare object refuses the module that handles them.
@@ -2762,8 +2762,8 @@ impl Fact {
     /// `Fact::OwnerQuote`'s fragment, out of [`Fact::scalar_schema_fragment`]
     /// the way `worktree_schema_fragment` is, so that match stays a routing
     /// table under clippy's `too_many_lines` (CLOUD-2980).
-    fn owner_quote_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn owner_quote_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::OwnerQuote (CLOUD-2968). The quoted owner answers (`> owner (asked <at>): ...`) in a judged call's text (`send_message` message, `create_session` prompt, `save_comment` body, `save_issue` description and patch texts): `markers` found and `unfound`, those no asked-ledger entry answers with an equal `at` and byte-equal `answer`. Counts only, never a byte of the text. NULL on every call that is not judged.",
             "properties": {
@@ -2776,8 +2776,8 @@ impl Fact {
     }
 
     /// `Fact::RowRulings`'s fragment, out of the same match for the same reason.
-    fn row_rulings_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn row_rulings_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::RowRulings (CLOUD-2966). For a pre-tool `save_issue` naming its row by key in `id`: `recorded` counts the owner-ruling markers the row's `issue-read` receipt holds (one per marker, duplicates kept), `kept` the size of the multiset intersection of those digests with the digests of the markers in the call's `description` (equal to `recorded` when the call carries no `description`), and `patch` whether the call carries a partial description edit. NULL with no receipt, or when the receipt records no marker or could not read the body.",
             "properties": {
@@ -2791,8 +2791,8 @@ impl Fact {
     }
 
     /// `Fact::DispatchRow`'s fragment, out of the same match for the same reason.
-    fn dispatch_row_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn dispatch_row_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::DispatchRow (CLOUD-2965). The row a session-management call's message names on its `row:` line, and whether it may be built: `state` is `unread` (no issue-read receipt), `unready` (its Ready verdict is not `ready`), `ungroomed` (no groom receipt), `stale` (the groom's digest is not the read's) or `ready`. NULL on every call that is not such a method or names no row.",
             "properties": {
@@ -2805,8 +2805,8 @@ impl Fact {
     }
 
     /// `Fact::DispatchArchive`'s fragment, out of the same match for the same reason.
-    fn dispatch_archive_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn dispatch_archive_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::DispatchArchive (CLOUD-3140). On an `archive_session` call: `admitted`, whether the named session has an exit-0 goal-Check receipt (`batten session verify`) at the current remote-tracking tip of the branch it was dispatched on. False when no goal, branch, tip or receipt is recorded. NULL on every other call.",
             "properties": { "admitted": { "type": "boolean" } },
@@ -2816,8 +2816,8 @@ impl Fact {
     }
 
     /// `Fact::DispatchRevision`'s fragment, out of the same match for the same reason.
-    fn dispatch_revision_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn dispatch_revision_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::DispatchRevision (CLOUD-2949). Whether the commit a `create_session` call's `source_revision` names is in this clone (`known`) and reachable from a remote-tracking ref (`pushed`, which implies `known`). Read from the object database and refs, no network. NULL on every call that is not such a method or carries no `source_revision`, and when this clone could not answer (no repository, or a walk past its commit budget), which a module reads as unproven.",
             "properties": {
@@ -2830,8 +2830,8 @@ impl Fact {
     }
 
     /// `Fact::DispatchBrief`'s fragment, out of the same match for the same reason.
-    fn dispatch_brief_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn dispatch_brief_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::DispatchBrief (CLOUD-2858). The `batten lint brief` report on the message a session-management call (`create_session`, `send_message`) carries, linted in process at pre-tool: `clean`, and the `missing`, `unrunnable` and `ungated` section ids; `ungated` names a Check whose fenced commands omit the consumer's `[receipt] dispatch_check` (CLOUD-3129). Ids only, never a byte of the message. NULL on every call that is not such a method.",
             "properties": {
@@ -2859,7 +2859,7 @@ impl Fact {
     /// [`Fact::described_schema_fragment`] states it: no `debug_assert`,
     /// exhaustive arms, and a misrouted fact gets its own fragment rather than a
     /// panic.
-    fn scalar_schema_fragment(self) -> serde_json::Value {
+    fn scalar_schema_fragment(self) -> batten_facts::json::Value {
         match self {
             // NULL IS COULD-NOT-LOOK AND IS NOT AN INSTANT OF ZERO. A caller that
             // supplied none has not named the epoch, it has said nothing, and a
@@ -2872,11 +2872,11 @@ impl Fact {
             Fact::DispatchArchive => Self::dispatch_archive_schema_fragment(),
             Fact::RowRulings => Self::row_rulings_schema_fragment(),
             Fact::DispatchBrief => Self::dispatch_brief_schema_fragment(),
-            Fact::LandLive => serde_json::json!({
+            Fact::LandLive => batten_facts::json::json!({
                 "type": ["string", "null"],
                 "description": "Fact::LandLive (CLOUD-2781, CLOUD-2789). The absolute root of a checkout this call WRITES in (a program's directory as its own options move it, an output redirection's target, a write tool's target) whose singleton lock a live `land` lap holds under the per-worktree git dir, by the same reading `land` uses to refuse a second lap (`task::singleton_holder`: the lock names a pid and that pid exists). NULL when no such lap is live or the lock could not be read. A path and nothing else: a module judges an absolute target by whether it lies under it.",
             }),
-            Fact::InstallPending => serde_json::json!({
+            Fact::InstallPending => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::InstallPending (CLOUD-2840). The session's setup task, read from the task registry: `state` is `undispatched` (SessionStart prepared setup and the agent has not dispatched it: no record, `pid` null), `running`, `ok`, `failed` or `crashed` (the task's own last phase, or a pid gone without one), `task` its registry name and `pid` its pid. `pending` lists this call's command-position programs that resolve to nothing on PATH, resolve under the environment manager's install root, or are the manager itself -- what the task may still be installing -- and is empty once the task's install phase said `ok`, when nothing is resolved at all; before dispatch it is resolved too, so a read naming a shim is not admitted. `dispatch` is the one command the agent runs to start the task, `dispatching` whether this call is exactly that command, and `background` whether this host can run it as a background task (where it cannot, the inline dispatch is the one it can make). NULL when SessionStart prepared no setup or the registry could not be read.",
                 "properties": {
@@ -2889,7 +2889,7 @@ impl Fact {
                     "background": {"type": "boolean"},
                 },
             }),
-            Fact::SessionParent => serde_json::json!({
+            Fact::SessionParent => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::SessionParent (CLOUD-3000). Whether this session's own parent record (`session_setup::parent_record`, written from the session's `get_session` payload) names a parent: `parent` true when it names one, false when it names none. NULL when the session has no record or the call's envelope carries no session id.",
                 "properties": {
@@ -2898,7 +2898,7 @@ impl Fact {
                 "required": ["parent"],
                 "additionalProperties": false,
             }),
-            Fact::StateRepo => serde_json::json!({
+            Fact::StateRepo => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::StateRepo (CLOUD-2939). Null unless BATTEN_STATE_REPO is set, the config does not declare `[receipt] state_repo_optional`, and ref discovery on the state repository answered 401, 403 or 404: then `state` is `unattached`, `status` that answer and `repository` the variable's value. Never a transport failure, which is could-not-look and holds nothing.",
                 "properties": {
@@ -2907,7 +2907,7 @@ impl Fact {
                     "repository": {"type": "string"},
                 },
             }),
-            Fact::Instant => serde_json::json!({
+            Fact::Instant => batten_facts::json::json!({
                 "type": ["integer", "null"],
                 "description": "Fact::Instant (CLOUD-1170). The epoch second the CALLER supplied, as data -- never a clock the engine read. A module compares a recorded stamp against it and a fixture pins both, so the same instant yields byte-identical output, which is what a clock READ can never do. NULL when the caller supplied none: that is could-not-look, NOT the epoch, and a predicate over it must not hold.",
             }),
@@ -2962,7 +2962,7 @@ impl Fact {
             | Fact::PathspecStatus
             | Fact::Budgeted
             | Fact::ShellIntroduced
-            | Fact::Review => serde_json::json!({
+            | Fact::Review => batten_facts::json::json!({
                 "description": "unrouted fact -- schema_fragment delegated a fact scalar_schema_fragment does not own",
             }),
         }
@@ -2980,36 +2980,36 @@ impl Fact {
     /// Unreachable for every other fact, and stated the way
     /// [`Fact::git_schema_fragment`] states it: no `debug_assert`, exhaustive
     /// arms, and a misrouted fact gets its own fragment rather than a panic.
-    fn described_schema_fragment(self) -> serde_json::Value {
+    fn described_schema_fragment(self) -> batten_facts::json::Value {
         match self {
-            Fact::Receipts => serde_json::json!({
+            Fact::Receipts => batten_facts::json::json!({
                 "description": "Fact::Receipts -- check -> verdict token, or null for could-not-look.",
             }),
-            Fact::Keys => serde_json::json!({
+            Fact::Keys => batten_facts::json::json!({
                 "description": "Fact::Keys -- the tracker-key evidence, or null for could-not-look.",
             }),
-            Fact::Stop => serde_json::json!({
+            Fact::Stop => batten_facts::json::json!({
                 "description": "Fact::Stop -- the end-of-turn facts.",
             }),
-            Fact::AgentSourced => serde_json::json!({
+            Fact::AgentSourced => batten_facts::json::json!({
                 "description": "Fact::AgentSourced -- what a command the AGENT ran said (CLOUD-776), or null.",
             }),
-            Fact::Prospective => serde_json::json!({
+            Fact::Prospective => batten_facts::json::json!({
                 "description": "Fact::Prospective -- the SHAPE of what a write would land (CLOUD-758): look, bytes, lines. Never the content, which is where rule 4 is decided rather than promised.",
             }),
-            Fact::Extracted => serde_json::json!({
+            Fact::Extracted => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::Extracted (CLOUD-1172). Declared extractor id -> its result, which is an INTEGER and can be nothing else: the extractor set is closed and every member counts TYPED events -- a tool call, a result the host flagged as an error, a hook run's exit code -- never prose. No span of session text can reach this document by construction. NULL for could-not-look, which is the COMMON case here rather than the edge one (CLOUD-388: transcripts die with their container): no transcript on the envelope, a host that keeps none, and one that would not parse are all null, and all three are DIFFERENT from an extractor that ran and counted zero. A gate that confused them reports `nothing was stranded` on every host that never had a transcript. An id no row declared is ABSENT from the map: an undeclared extractor yields nothing, which is what makes this a projection of a declared set rather than a reader of sessions.",
                 "additionalProperties": {"type": "integer"},
             }),
-            Fact::Tasks => serde_json::json!({
+            Fact::Tasks => batten_facts::json::json!({
                 "description": "Fact::Tasks (CLOUD-856). Task NAME -> its normalised argv as a word list, or null where the task exists and is not a single command -- a pipeline, a sequence, a multi-line body. Those two are different answers and a name ABSENT from the map is a third: the task is not defined. Read from a receipt minted OUTSIDE the mediated call, at session start, so this path parses no manifest, invokes no runner, probes no binary and walks no tree. The receipt's key is recomputed from the manifest as it stands, so a record about a manifest that has since moved does not answer -- null for the whole fact, never a task table trusted a little. Also null for an unwritten record, a schema this build does not read, and one past the size cap; a guard comparing against an empty table would permit every substitution it exists to refuse.",
             }),
             // Not this family: `schema_fragment` constrains this one itself,
             // because its shape is certain. Named here rather than dropped for
             // the reason the tail arm states — a wildcard would let a later fact
             // classify itself instead of failing to compile.
-            Fact::Pinned => serde_json::json!({
+            Fact::Pinned => batten_facts::json::json!({
                 "description": "unrouted fact -- schema_fragment does not delegate this one",
             }),
             // NOT THIS FAMILY, AND NAMED RATHER THAN WILDCARDED, for the reason
@@ -3066,7 +3066,7 @@ impl Fact {
             | Fact::PathspecStatus
             | Fact::Budgeted
             | Fact::ShellIntroduced
-            | Fact::Instant => serde_json::json!({
+            | Fact::Instant => batten_facts::json::json!({
                 "description": "unrouted fact -- schema_fragment delegated a fact described_schema_fragment does not own",
             }),
         }
@@ -3084,8 +3084,8 @@ impl Fact {
     /// build-time half CLOUD-876 wants — `opa check -s` then refuses a module
     /// that iterates the fact without reading the null, which is exactly the
     /// could-not-look arm a predicate over it must not skip.
-    fn pinned_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn pinned_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["array", "null"],
             "items": {"type": "string"},
             "description": "Fact::Pinned (CLOUD-1028) -- the program NAMES the project's pin puts on PATH, sorted, or null for could-not-look. Names only: what a program is for, and every byte it would print, is somebody else's fact.",
@@ -3095,8 +3095,8 @@ impl Fact {
     /// The schema fragment for [`Fact::RedHead`] (CLOUD-2270): the record's
     /// shape, stated so `opa check -s` refuses a module that walks `failed`
     /// without reading the `null` a branch with no red head carries.
-    fn pathspec_status_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn pathspec_status_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::PathspecStatus (CLOUD-2684) -- one entry per pathspec of every `git checkout`/`git restore` program in the call, or null when the call has none or one cannot be placed. `path` is repo-relative; `literal` is false for `.`, pathspec magic, a glob or a directory; `tracked` that the index holds a path under it; `clean` that HEAD, the index and the worktree agree there. Paths only, never content.",
             "properties": {
@@ -3120,8 +3120,8 @@ impl Fact {
         })
     }
 
-    fn red_head_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn red_head_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::RedHead (CLOUD-2270) -- the current branch's red-head record, or null when none exists. `head` is the sha a lap's wait stopped red on; `failed` each failed required check's newest run, its id and name, and whether a check-log-read or check-run-read receipt keyed by that id exists; `running` each required check the stop abandoned unconcluded. Pointers only, never a log line.",
             "properties": {
@@ -3149,8 +3149,8 @@ impl Fact {
     /// The schema fragment for [`Fact::ShellIntroduced`] (CLOUD-2335): the look
     /// and a reason token, stated so `opa check -s` refuses a module reading a
     /// key the fact does not carry.
-    fn shell_introduced_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn shell_introduced_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::ShellIntroduced (CLOUD-2335) -- whether this call's write authors shell into the repository. `look` is is, is-not or could-not-look; `reason` is shell-path (the write creates an absent file at a shell path) or shebang (line 1 would name a shell and does not on disk) when `look` is is, else null. A token, never the content; the path is `call.writes`.",
             "properties": {
@@ -3175,8 +3175,8 @@ impl Fact {
     /// refuse a module that indexes it as an array. What stays unconstrained is
     /// the value, for [`Fact::schema_fragment`]'s stated reason — typing somebody
     /// else's configuration file is not this schema's job.
-    fn external_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn external_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::External (CLOUD-1167). DECLARED ID -> the parsed node of a file outside the repository root. Keyed by the declaring row's id and NEVER by the resolved path, because a resolved path is a machine's home directory and rule 4 keeps one off this document. An id ABSENT from this map could not be looked at -- its root environment variable is unset, the file is missing, unreadable, or the parser refused it -- and `missing` names the id with the cause. Absent is never an empty node: a module handed one would decide over a file it never saw. A path no row declares is unreadable by any module, which is what makes this a projection of a declared set rather than a filesystem scan.",
             "additionalProperties": true,
@@ -3201,9 +3201,9 @@ impl Fact {
     /// The stores the engine writes itself (`Records`, `RecordsBlocked`,
     /// `Produced`) left for functions of their own (#1276): they are not reads
     /// of a record a producer wrote outside the engine, which this family is.
-    fn keyed_read_schema_fragment(self) -> serde_json::Value {
+    fn keyed_read_schema_fragment(self) -> batten_facts::json::Value {
         match self {
-            Fact::Forge => serde_json::json!({
+            Fact::Forge => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::Forge (CLOUD-1154). Declared SHA -> the forge's check verdicts for it, as `name -> conclusion` TOKENS. Read back from a record a producer wrote OUTSIDE the engine: the engine opens no socket, which `evaluator-io-check` gates. KEYED BY SHA -- a record taken against a different commit is not evidence about this one, so it is simply not in the map; that keying is the safety property and the difference between reading a verdict and inheriting a stale one. Tokens only -- a check's name and its conclusion, never a check-run body or an annotation. NULL when no row declared a SHA and when no record store is readable; a declared SHA with no record is ABSENT from the map, and a declared SHA whose record holds no checks is present with an EMPTY object. Those three are different answers and a gate that confuses them reports green on a commit nothing ever judged.",
                 "additionalProperties": {
@@ -3211,7 +3211,7 @@ impl Fact {
                     "additionalProperties": {"type": "string"},
                 },
             }),
-            Fact::ToolVerdict => serde_json::json!({
+            Fact::ToolVerdict => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::ToolVerdict (CLOUD-1171). Declared id -> a third-party tool's verdict for it, as `finding name -> pointer` TOKENS. Read back from a record a producer wrote OUTSIDE the engine, because `check` is read-only and structurally cannot run a validator. KEYED BY (tool, pinned version, input digest) -- a record from a differently-pinned tool, or one taken over bytes that have since changed, lives under a different name and does not answer; that keying is the safety property and closes CLOUD-646's shape for this path. Pointers only -- a finding id and a `path:line`, never a tool's report. NULL when no row declared a tool and when no record store is readable; a declared id whose key has no record is ABSENT from the map, and one whose record holds no findings is present with an EMPTY object. Those three are different answers and a gate that confuses them reports clean over a validator that never ran.",
                 "additionalProperties": {
@@ -3219,7 +3219,7 @@ impl Fact {
                     "additionalProperties": {"type": "string"},
                 },
             }),
-            Fact::Minted => serde_json::json!({
+            Fact::Minted => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::Minted (CLOUD-1310). Declared id -> the field that row names, as `subject -> value` TOKENS, read off receipts the MEDIATED boundary already minted. The engine fetches nothing: the credential existed in the session that read the subject, and what happens here is a line off disk and a clock comparison. BOUNDED BY AGE -- a receipt older than the row's declared max_age is not evidence about now, so it is simply not in the map; that bound is why this is not Fact::Captured, whose store is keyed by content, carries no clock, and would answer from whichever read sorts first by digest. POSITIONAL, because `claim::read_baseline` already reads this store with nth() and a body template is the consumer's, so a field has an index and not a name. One token per subject -- never a line of the receipt and never the prose the subject came from. NULL when no row declared a mint and when no receipt store is readable; a subject with no receipt, or with one too old, is ABSENT from the map. Absent is could-not-look and never agreement: on a fresh clone or any CI runner the store is empty, so the ordinary answer here is that nobody has read this subject.",
                 "additionalProperties": {
@@ -3227,17 +3227,17 @@ impl Fact {
                     "additionalProperties": {"type": "string"},
                 },
             }),
-            Fact::Captured => serde_json::json!({
+            Fact::Captured => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::Captured (CLOUD-1188). Declared id -> the REDUCTION that row asked for over a response the agent already captured: a boolean for `present`, an integer for `count`, a bounded whitespace-free string for `token`. THE REDUCTION IS PART OF THE FACT rather than the consumer's discipline -- a payload on this document could be lifted into a `subjects` pointer by any module, so non-negotiable rule 4 is decided here. A `token` reduction over a value that is not a bounded token is REFUSED and the id is absent, which is what makes `tokens, not prose` structural. Resolved from the capture store and NEVER from stdin: the store is sorted by handle, so two runs over unchanged bytes agree, which is what `Surface::Check` requires. NULL when no row declared a reduction and when no store is readable; a declared id no capture answers is ABSENT from the map, never a false negative.",
                 "additionalProperties": {"type": ["boolean", "integer", "string"]},
             }),
-            Fact::Staged => serde_json::json!({
+            Fact::Staged => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::Staged (CLOUD-1203). Declared path -> its STAGED content, parsed by the path's format -- `git show :<path>`, which `tracked` explicitly is NOT: that fact walks the WORKING TREE. A path with no staged entry, one whose bytes are not UTF-8, and one whose format this build cannot parse are each ABSENT from this map rather than present with an empty node, and `missing` names the path with the cause. NULL when no row declared a staged read, so a module can tell `nobody asked` from `nothing is staged`.",
                 "additionalProperties": true,
             }),
-            Fact::State => serde_json::json!({
+            Fact::State => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::State (CLOUD-1203). Declared ref -> the finding pointer lines the engine's own store accumulated on it, in `findings::pointer_lines`' own spelling: `<fingerprint> <rule> <ref> <count>`. The SAME shape `input.tree.records` carries, and the same reason -- these are the lines `unlanded-check` already reads, so a successor reads what the program read rather than a re-derivation that could disagree. KEYED BY REF: a finding observed on another branch is not evidence about this one, so a listing keyed elsewhere is simply not in the map. Pointers only -- a fingerprint, a rule id and a number, never a finding's message or the line it pointed at. NULL when no row declared a state read, or when no store is bound to this checkout: `nobody asked` and `nothing was ever recorded` are both could-not-look, and neither is an empty listing.",
                 "additionalProperties": {"type": "array", "items": {"type": "string"}},
@@ -3299,15 +3299,15 @@ impl Fact {
             | Fact::Records
             | Fact::RecordsBlocked
             | Fact::Produced
-            | Fact::Instant => serde_json::json!({
+            | Fact::Instant => batten_facts::json::json!({
                 "description": "unrouted fact -- schema_fragment delegated a fact keyed_read_schema_fragment does not own",
             }),
         }
     }
 
     /// [`Fact::RecordsBlocked`]'s fragment (CLOUD-1126).
-    fn records_blocked_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn records_blocked_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::RecordsBlocked (CLOUD-1126). RECORDER id -> the reason class its selected call could not be answered, e.g. `required-absent`. The could-not-look channel `input.tree.records` does not have: a record ABSENT from that map could not be read and a short one is a recorder that ran and found nothing, while an entry HERE is a row whose subject arrived and whose call produced none of the inputs the row reads. Two pointers per entry -- a declared id and a class -- and never a byte of what the call produced (non-negotiable rule 4). An EMPTY object is an answer and means nothing was blocked on this branch: the store is written only when something is, so its absence and its emptiness are one fact. A recorder absent from the map is therefore NOT blocked, and a predicate must read a PRESENT entry rather than infer one from an absence.",
             "additionalProperties": {"type": "string"},
@@ -3315,8 +3315,8 @@ impl Fact {
     }
 
     /// [`Fact::Records`]'s fragment (CLOUD-1051).
-    fn records_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn records_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::Records (CLOUD-1051). RECORD name -> the lines accumulated in it on this branch, in write order. Keyed by the record rather than by the recorder row because several rows may write one record. Each line is the recorder's own whitespace-free columns; the projection adds nothing and reads nothing out of them. A record ABSENT from this map could not be read; the collapse into an empty list is what this keeps open.",
             "additionalProperties": {
@@ -3327,8 +3327,8 @@ impl Fact {
     }
 
     /// [`Fact::Produced`]'s fragment (CLOUD-851).
-    fn produced_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn produced_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": "object",
             "description": "Fact::Produced. Sink key -> the record an earlier run's boundary wrote: a digest and a count for a baseline, the empty string for a marker. Never content -- non-negotiable rule 4 holds at the sink harder than at a report (CLOUD-851).",
             "additionalProperties": {"type": "string"},
@@ -3342,8 +3342,8 @@ impl Fact {
     /// this family arrived. The seam is the one the model already has — the git
     /// family answers questions about the repository's SHAPE, and this one about
     /// a commit's identity fields.
-    fn commit_meta_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn commit_meta_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::CommitMeta (CLOUD-1187, widened by CLOUD-843). Declared range -> each NON-MERGE commit's identity fields: `commit` the sha, `subject` git's `%s`, `author` and `committer` as `Name <email>`, `authored` and `committed` as fixed-width ISO-8601 UTC, `signed` whether the commit HEADER carries a signature (`gpgsig`/`gpgsig-sha256`; presence, never validity), `paths` the sorted repo-relative paths it changed against its first parent (`show --name-only`), and `trailers` as whole `Key: value` lines. THERE IS NO MESSAGE BODY AND NO HUNK, and none can be added by accident -- `git::CommitMeta` has no such field, so non-negotiable rule 4 is decided by the type rather than by this projection remembering to drop something. A range whose endpoints do not resolve is ABSENT rather than an empty list, matching `git-ranges`: `no commits in this range` and `I could not look` are the two answers a history gate must keep apart. Declared separately from `git-ranges` because this peels an object and diffs a tree per commit, and a row wanting subjects must not pay for that.",
                 "additionalProperties": {
@@ -3374,8 +3374,8 @@ impl Fact {
     /// when this arrived. The seam is real — the git family answers what a
     /// NAMED ref or range holds, and this one answers what a PATTERN matches,
     /// which is the distinction the whole variant exists for.
-    fn history_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn history_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::GitHistory (CLOUD-1200). Declared query id -> the commits its PATTERN matched: every tag matching a glob, or the commits that added or deleted a path. This is the half `git-refs` and `git-ranges` cannot reach -- they resolve what a rule NAMES, and here the answer set is not knowable at declaration time. Each entry is a sha, a subject, and the tag name for a tag query: a history fact widens WHICH commits are visible, never WHAT one carries, so there is no body and no hunk. NULL when no row declared a pattern AND when the repository is SHALLOW -- a shallow clone cannot see the history a path query walks, and a truncated walk reported as a result is a gate deciding over history it could not see. A declared pattern that matched nothing is present with an EMPTY list, which is a real answer and not could-not-look.",
                 "additionalProperties": {
@@ -3404,8 +3404,8 @@ impl Fact {
     ///
     /// Takes no `self`: it describes exactly one fact, so a parameter would be a
     /// value it never reads and an arm nobody can reach.
-    fn worktree_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn worktree_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::GitWorktrees (CLOUD-1424). `linked` is every LINKED worktree registration, ordered by id: `id` is the entry under the common dir's `worktrees/` directory, `present` whether the directory it records still exists, `locked` whether it is deliberately unavailable. There is no path field -- a linked worktree may live anywhere on the machine, so the base is read to decide `present` and dropped, which is non-negotiable rule 4 held at the boundary. An EMPTY `linked` is an answer (the main checkout keeps no registration, so there is genuinely nothing to report); could-not-look is the whole fact being null, and a registration whose own record will not read is dropped rather than reported as a directory that is gone.",
             "properties": {
@@ -3429,8 +3429,8 @@ impl Fact {
     /// The schema fragment for `Fact::GitRange` (CLOUD-907), split out of
     /// [`Fact::git_schema_fragment`] as its siblings are, so that function stays
     /// under `clippy::too_many_lines`.
-    fn range_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn range_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::GitRange (CLOUD-907). Declared range -> the commits in it, each a sha and a subject. A range whose endpoints do not resolve is ABSENT rather than an empty list -- `no commits landed` and `I could not look` are the two answers this map must keep apart. Subject only: a message body or a diff would put tracked content on the input.",
             "additionalProperties": {
@@ -3462,8 +3462,8 @@ impl Fact {
     /// `Fact::Landing`'s fragment, out of [`Fact::git_schema_fragment`] the way
     /// `worktree_schema_fragment` is, so that match stays a routing table under
     /// clippy's `too_many_lines` (CLOUD-2980).
-    fn landing_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn landing_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::Landing (CLOUD-880). Declared target -> whether this branch's work is on it, BY PATCH IDENTITY. `verdict` is the answer, `landed` whether there is no unlanded content, and `unlanded` the head-side commits with no proof on the target -- shas only. A target that does not resolve is ABSENT from this map rather than present with a negative: `nothing landed` and `I could not look` are the two answers a landing gate must never confuse, because the second read as the first passes a gate on ignorance. Ancestry is deliberately not the test -- CLOUD-36 decides merged-ness by patch identity, since a rebased landing is invisible to ancestry.",
             "additionalProperties": {
@@ -3478,9 +3478,9 @@ impl Fact {
         })
     }
 
-    fn git_schema_fragment(self) -> serde_json::Value {
+    fn git_schema_fragment(self) -> batten_facts::json::Value {
         match self {
-            Fact::GitHead => serde_json::json!({
+            Fact::GitHead => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::GitHead (CLOUD-907). `commit` is HEAD's sha, `branch` the branch it is on, `detached` whether it is on one at all. `commit` is null in an empty repository and `branch` is null on a detached HEAD -- could-not-look, never an empty string, because Rego reads an undefined path as `does not hold`.",
                 "properties": {
@@ -3490,7 +3490,7 @@ impl Fact {
                 },
                 "additionalProperties": false,
             }),
-            Fact::GitStatus => serde_json::json!({
+            Fact::GitStatus => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::GitStatus (CLOUD-907). Repository-relative paths the working tree differs from HEAD on, plus a count of uncommitted entries. Paths, never a diff hunk and never a line -- non-negotiable rule 4.",
                 "properties": {
@@ -3499,7 +3499,7 @@ impl Fact {
                 },
                 "additionalProperties": false,
             }),
-            Fact::GitRemote => serde_json::json!({
+            Fact::GitRemote => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::GitRemote (CLOUD-907). `remotes` is name -> URL as `.git/config` holds it and `upstream` is HEAD's tracking ref, null when it has none. Read from disk: asking a remote what it holds would be Cost::Effect and a different fact.",
                 "properties": {
@@ -3509,7 +3509,7 @@ impl Fact {
                 "additionalProperties": false,
             }),
             Fact::GitWorktrees => Self::worktree_schema_fragment(),
-            Fact::GitRef => serde_json::json!({
+            Fact::GitRef => batten_facts::json::json!({
                 "type": ["object", "null"],
                 "description": "Fact::GitRef (CLOUD-907). Declared ref -> the commit it names. A ref that does not resolve is ABSENT from this map rather than present with a null: `origin/main` missing in a shallow clone is not an answer about that ref. Reachability is deliberately not here -- CLOUD-36 decides merged-ness by patch identity, because a rebased landing is invisible to ancestry.",
                 "additionalProperties": {"type": "string"},
@@ -3575,7 +3575,7 @@ impl Fact {
             | Fact::PathspecStatus
             | Fact::Budgeted
             | Fact::ShellIntroduced
-            | Fact::Instant => serde_json::json!({
+            | Fact::Instant => batten_facts::json::json!({
                 "description": "unrouted fact -- schema_fragment delegated a fact git_schema_fragment does not own",
             }),
         }
@@ -3592,7 +3592,7 @@ impl Fact {
     /// All three are NULLABLE at the top for the family's two could-not-look
     /// conditions — nobody declared one, and the read failed — and each keys by
     /// the declaration as written, so a module reads the answer to its own row.
-    fn repository_schema_fragment(self) -> serde_json::Value {
+    fn repository_schema_fragment(self) -> batten_facts::json::Value {
         match self {
             Fact::GitTags => Self::tags_schema_fragment(),
             Fact::GitConfig => Self::config_schema_fragment(),
@@ -3654,15 +3654,15 @@ impl Fact {
             | Fact::PathspecStatus
             | Fact::Budgeted
             | Fact::ShellIntroduced
-            | Fact::Pinned => serde_json::json!({
+            | Fact::Pinned => batten_facts::json::json!({
                 "description": "unrouted fact -- schema_fragment delegated a fact repository_schema_fragment does not own",
             }),
         }
     }
 
     /// [`Fact::GitTags`]' fragment (CLOUD-843).
-    fn tags_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn tags_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::GitTags (CLOUD-843). Declared glob -> every tag it matches, by `git tag --list`'s own wildmatch over the short name: `tag` the name, `commit` the commit it peels to, `annotated` whether a tag object exists, `created` when it was cut (the tagger's time for an annotated tag, the commit's committer time for a lightweight one -- git's `creatordate`) and `committed` the commit's committer date. Dates are fixed-width ISO-8601 UTC, so `<` orders them. `created` is NULL for an annotated tag whose header carries no tagger, never a fabricated instant. Sorted by tag name, byte order; version order is a decision and belongs to the module. A glob that matched nothing is PRESENT with an EMPTY list, which is an answer. No tag message ever -- prose, which rule 4 refuses. NULL when no row declared a glob or the references could not be read. Unlike `git-history` this does NOT null on a shallow clone: a listing walks no history.",
             "additionalProperties": {
@@ -3683,12 +3683,12 @@ impl Fact {
     }
 
     /// [`Fact::GitConfig`]'s fragment (CLOUD-843).
-    fn config_schema_fragment() -> serde_json::Value {
+    fn config_schema_fragment() -> batten_facts::json::Value {
         // One config value's shape, inlined at both uses rather than behind a
         // `$ref`: a fragment is embedded under the document's `tree` key, so a
         // `#/$defs/...` pointer would resolve against the WHOLE document's root
         // and name nothing.
-        let value = serde_json::json!({
+        let value = batten_facts::json::json!({
             "type": ["object", "null"],
             "properties": {
                 "value": {"type": ["string", "null"]},
@@ -3696,7 +3696,7 @@ impl Fact {
             },
             "additionalProperties": false,
         });
-        serde_json::json!({
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::GitConfig (CLOUD-843). Declared key -> how git resolves it. `effective` is the value in force (git's last-one-wins across every scope), NULL when no scope sets the key -- an ANSWER, because the config was read. `scopes` is scope -> the value that scope sets, keyed by git's own names (`system`, `global`, `local`, `worktree`, `command`); a scope that does not set the key is ABSENT. Each value carries `value`, the raw text or NULL for an IMPLICIT key written with no `=`, and `boolean`, git's `--type=bool` reading or NULL when the text is not a boolean git accepts -- normalised by git's own parser, so `1`, `on` and `yes` read true and `0`, `off`, `no` and the empty string read false. Only DECLARED keys are ever read, which is what keeps a credential in a config file off this document. NULL for the whole fact when no row declared a key or the repository could not be opened.",
             "additionalProperties": {
@@ -3714,8 +3714,8 @@ impl Fact {
     }
 
     /// [`Fact::GitIndex`]' fragment (CLOUD-843).
-    fn index_schema_fragment() -> serde_json::Value {
-        serde_json::json!({
+    fn index_schema_fragment() -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "type": ["object", "null"],
             "description": "Fact::GitIndex (CLOUD-843). Declared pathspec -> what the INDEX records under it and whether the working tree still agrees. `entries` is `git ls-files -s -- <spec>`: `path`, `mode` (six octal digits), `oid` and `stage` (0, or 1-3 for a conflict's sides), in index order. `diverged` is `git diff --name-only -- <spec>`: tracked paths edited, deleted, re-typed, with a flipped executable bit where core.fileMode is on, or unmerged -- compared by content hash, with clean/smudge filters NOT applied, so it can over-report and never under-report. `untracked` is `git ls-files --others --exclude-standard -- <spec>` on the crate's one tree walker. Pathspecs are git's without magic: a literal selects itself and everything beneath it, a wildcard is git's wildmatch with `*` crossing `/`, `.` is everything; a `:`-magic spec is refused at load. Paths only -- never a byte of any file. NULL when no row declared a pathspec or the index could not be read; an EMPTY list in any member is an answer.",
             "additionalProperties": {
@@ -3922,6 +3922,33 @@ impl Format {
     /// malformed fence that is simply absent — CLOUD-1787's own harm, one
     /// argument over.
     #[must_use]
+    /// [`Self::read`] off a stream, reading no more than the answer needs
+    /// (CLOUD-3135). Markdown reads its frontmatter fence and stops at the
+    /// closer, so the body is never read: the one form a document is wanted in
+    /// whose bytes are mostly not the document.
+    ///
+    /// # Errors
+    ///
+    /// The reader's own IO failure.
+    pub fn read_stream(self, reader: &mut impl std::io::BufRead) -> std::io::Result<Look<Node>> {
+        if self == Format::Markdown {
+            return Ok(match read_frontmatter(reader)? {
+                // Present and empty is an answer, before any dialect: see
+                // `read`'s markdown arm.
+                Some(found) if found.block.trim().is_empty() => {
+                    Look::Is(Node::Map(std::collections::BTreeMap::new()))
+                }
+                Some(found) => found.dialect.format().read(&found.block),
+                None => Look::IsNot,
+            });
+        }
+        let mut text = String::new();
+        if std::io::Read::read_to_string(reader, &mut text).is_err() {
+            return Ok(Look::CouldNotLook);
+        }
+        Ok(self.read(&text))
+    }
+
     pub fn read(self, text: &str) -> Look<Node> {
         match self {
             Format::Toml => match toml::from_str::<toml::Value>(text) {
@@ -3929,11 +3956,11 @@ impl Format {
                 Err(_) => Look::CouldNotLook,
             },
             Format::Yaml => read_yaml(text),
-            Format::Json => match serde_json::from_str::<serde_json::Value>(text) {
+            Format::Json => match batten_facts::json::from_str::<batten_facts::json::Value>(text) {
                 Ok(value) => Look::Is(Node::from_json(&value)),
                 Err(_) => Look::CouldNotLook,
             },
-            Format::Json5 => match json5::from_str::<serde_json::Value>(text) {
+            Format::Json5 => match json5::from_str::<batten_facts::json::Value>(text) {
                 Ok(value) => Look::Is(Node::from_json(&value)),
                 Err(_) => Look::CouldNotLook,
             },
@@ -4224,7 +4251,8 @@ fn split_json_object(text: &str) -> Option<Frontmatter<'_>> {
     if !text.starts_with('{') {
         return None;
     }
-    let mut stream = serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>();
+    let mut stream =
+        batten_facts::json::Deserializer::from_str(text).into_iter::<batten_facts::json::Value>();
     let value = stream.next()?.ok()?;
     if !value.is_object() {
         return None;
@@ -4239,6 +4267,105 @@ fn split_json_object(text: &str) -> Option<Frontmatter<'_>> {
         dialect: Dialect::Json,
         block: &text[..end],
         body,
+    })
+}
+
+/// The most a fence may hold before the read stops, in bytes. An opener with
+/// no closer would otherwise read the whole file to learn it has no
+/// frontmatter, which is the full-file buffering this reader exists to refuse.
+pub const FENCE_BOUND: usize = 1 << 20;
+
+/// A leading frontmatter block read OFF A STREAM (CLOUD-3135): the reader is
+/// consumed through the closing delimiter and no further, so the body is never
+/// read, and a caller that wants the body (`budget`) reads on from where this
+/// left the reader. Same grammar as [`split_frontmatter`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct StreamedFrontmatter {
+    /// Which syntax [`Self::block`] is written in.
+    pub dialect: Dialect,
+    /// What the fence encloses, without either delimiter line; the unfenced
+    /// JSON form's object, re-spelled from the value the parser stopped at.
+    pub block: String,
+}
+
+/// Read a leading frontmatter fence from `reader`, stopping at its closer.
+///
+/// `Ok(None)` is no frontmatter: no opener on the first line, an opener with
+/// no closer within [`FENCE_BOUND`], or a leading `{` that is not one JSON
+/// object. Never reads past the closing delimiter's line (or, unfenced, past
+/// the object and one line ending).
+///
+/// # Errors
+///
+/// The reader's own IO failure.
+pub fn read_frontmatter(
+    reader: &mut impl std::io::BufRead,
+) -> std::io::Result<Option<StreamedFrontmatter>> {
+    // THE BOM, and only the BOM, may precede the fence.
+    if reader.fill_buf()?.starts_with("\u{feff}".as_bytes()) {
+        reader.consume(3);
+    }
+    if reader.fill_buf()?.first() == Some(&b'{') {
+        return Ok(read_json_object(reader));
+    }
+    let mut first = Vec::new();
+    reader.read_until(b'\n', &mut first)?;
+    if first.last() != Some(&b'\n') {
+        return Ok(None);
+    }
+    let Ok(first) = std::str::from_utf8(&first) else {
+        return Ok(None);
+    };
+    let Some(fence) = FENCES.iter().find(|fence| fence.opener == first.trim_end()) else {
+        return Ok(None);
+    };
+    let mut block = Vec::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        let bare = line.strip_suffix(b"\n").unwrap_or(&line);
+        let bare = bare.strip_suffix(b"\r").unwrap_or(bare);
+        if std::str::from_utf8(bare).is_ok_and(|bare| fence.closers.contains(&bare.trim_end())) {
+            return Ok(String::from_utf8(block)
+                .ok()
+                .map(|block| StreamedFrontmatter {
+                    dialect: fence.dialect,
+                    block,
+                }));
+        }
+        if block.len() + line.len() > FENCE_BOUND {
+            return Ok(None);
+        }
+        block.extend_from_slice(&line);
+    }
+}
+
+/// The unfenced JSON form off a stream: the parser reads the object and stops
+/// where it ends (it reads the underlying bytes one at a time), then the one
+/// line ending after it is consumed.
+fn read_json_object(reader: &mut impl std::io::BufRead) -> Option<StreamedFrontmatter> {
+    let value = {
+        let mut values = batten_facts::json::Deserializer::from_reader(&mut *reader)
+            .into_iter::<batten_facts::json::Value>();
+        values.next()?.ok()?
+    };
+    if !value.is_object() {
+        return None;
+    }
+    if let Ok(rest) = reader.fill_buf() {
+        let skip = if rest.starts_with(b"\r\n") {
+            2
+        } else {
+            usize::from(rest.starts_with(b"\n"))
+        };
+        reader.consume(skip);
+    }
+    Some(StreamedFrontmatter {
+        dialect: Dialect::Json,
+        block: value.to_string(),
     })
 }
 
@@ -4304,19 +4431,19 @@ impl Node {
     /// a TOML datetime or an oversized integer keeps its bytes rather than being
     /// silently reshaped into something the source did not say.
     #[must_use]
-    pub fn to_json(&self) -> serde_json::Value {
+    pub fn to_json(&self) -> batten_facts::json::Value {
         match self {
-            Node::Null => serde_json::Value::Null,
-            Node::Bool(flag) => serde_json::Value::Bool(*flag),
-            Node::Number(text) => text.parse::<serde_json::Number>().map_or_else(
-                |_| serde_json::Value::String(text.clone()),
-                serde_json::Value::Number,
+            Node::Null => batten_facts::json::Value::Null,
+            Node::Bool(flag) => batten_facts::json::Value::Bool(*flag),
+            Node::Number(text) => text.parse::<batten_facts::json::Number>().map_or_else(
+                |_| batten_facts::json::Value::String(text.clone()),
+                batten_facts::json::Value::Number,
             ),
-            Node::Text(text) => serde_json::Value::String(text.clone()),
+            Node::Text(text) => batten_facts::json::Value::String(text.clone()),
             Node::List(items) => {
-                serde_json::Value::Array(items.iter().map(Node::to_json).collect())
+                batten_facts::json::Value::Array(items.iter().map(Node::to_json).collect())
             }
-            Node::Map(map) => serde_json::Value::Object(
+            Node::Map(map) => batten_facts::json::Value::Object(
                 map.iter()
                     .map(|(key, item)| (key.clone(), item.to_json()))
                     .collect(),
@@ -4343,16 +4470,16 @@ impl Node {
         }
     }
 
-    fn from_json(value: &serde_json::Value) -> Node {
+    fn from_json(value: &batten_facts::json::Value) -> Node {
         match value {
-            serde_json::Value::Null => Node::Null,
-            serde_json::Value::Bool(flag) => Node::Bool(*flag),
-            serde_json::Value::Number(number) => Node::Number(number.to_string()),
-            serde_json::Value::String(text) => Node::Text(text.clone()),
-            serde_json::Value::Array(items) => {
+            batten_facts::json::Value::Null => Node::Null,
+            batten_facts::json::Value::Bool(flag) => Node::Bool(*flag),
+            batten_facts::json::Value::Number(number) => Node::Number(number.to_string()),
+            batten_facts::json::Value::String(text) => Node::Text(text.clone()),
+            batten_facts::json::Value::Array(items) => {
                 Node::List(items.iter().map(Node::from_json).collect())
             }
-            serde_json::Value::Object(map) => Node::Map(
+            batten_facts::json::Value::Object(map) => Node::Map(
                 map.iter()
                     .map(|(key, item)| (key.clone(), Node::from_json(item)))
                     .collect(),
@@ -4803,14 +4930,14 @@ impl Reduction {
     /// `None`: there is no token to carry, and inventing an empty string would
     /// let a predicate comparing against `""` succeed over a node nobody read.
     #[must_use]
-    pub fn apply(self, found: &Look<&Node>) -> Option<serde_json::Value> {
+    pub fn apply(self, found: &Look<&Node>) -> Option<batten_facts::json::Value> {
         let node = match found {
             Look::Is(node) => Some(*node),
             Look::IsNot | Look::CouldNotLook => None,
         };
         match self {
-            Reduction::Present => Some(serde_json::json!(node.is_some())),
-            Reduction::Count => Some(serde_json::json!(match node {
+            Reduction::Present => Some(batten_facts::json::json!(node.is_some())),
+            Reduction::Count => Some(batten_facts::json::json!(match node {
                 Some(Node::List(items)) => items.len(),
                 Some(Node::Map(entries)) => entries.len(),
                 Some(_) => 1,
@@ -4828,7 +4955,7 @@ impl Reduction {
                 {
                     return None;
                 }
-                Some(serde_json::json!(text))
+                Some(batten_facts::json::json!(text))
             }
         }
     }
@@ -5363,12 +5490,12 @@ pub fn sourced(record: Option<&Sourced>, asked_for: &str) -> Look<usize> {
 ///
 /// No byte of the buffer is returned (rule 4). The count is the whole answer.
 #[must_use]
-pub fn rows_in(result: &serde_json::Value) -> Look<usize> {
+pub fn rows_in(result: &batten_facts::json::Value) -> Look<usize> {
     match result {
         // An absent buffer is not a reading. Distinct from an empty one, which
         // at least says a tool answered.
-        serde_json::Value::Null => Look::CouldNotLook,
-        serde_json::Value::Array(items) => {
+        batten_facts::json::Value::Null => Look::CouldNotLook,
+        batten_facts::json::Value::Array(items) => {
             // ENVELOPE SEMANTICS DEMAND THE WHOLE ARRAY, NOT A MEMBER OF IT. A
             // row array may legitimately contain a row that happens to be
             // text-shaped, and treating that array as an envelope reads the one
@@ -5401,7 +5528,10 @@ pub fn rows_in(result: &serde_json::Value) -> Look<usize> {
             // always been.
             let mut rows = 0;
             for block in items {
-                let Some(text) = block.get("text").and_then(serde_json::Value::as_str) else {
+                let Some(text) = block
+                    .get("text")
+                    .and_then(batten_facts::json::Value::as_str)
+                else {
                     return Look::CouldNotLook;
                 };
                 let Some(count) = rows_in_text(text) else {
@@ -5411,7 +5541,9 @@ pub fn rows_in(result: &serde_json::Value) -> Look<usize> {
             }
             Look::Is(rows)
         }
-        serde_json::Value::String(text) => rows_in_text(text).map_or(Look::CouldNotLook, Look::Is),
+        batten_facts::json::Value::String(text) => {
+            rows_in_text(text).map_or(Look::CouldNotLook, Look::Is)
+        }
         // A SHELL TOOL'S BUFFER IS A MEMBER OF THIS OBJECT, NEVER THE OBJECT.
         // This is the arm the whole capability turned on and the one a shape
         // table could not see: Claude Code hands a Bash call's response back as
@@ -5426,7 +5558,7 @@ pub fn rows_in(result: &serde_json::Value) -> Look<usize> {
         // copy of the field list here is the "two copies drifted" failure this
         // repository keeps recording — so this defers to it rather than
         // restating it.
-        serde_json::Value::Object(map) => match shell_streams(map) {
+        batten_facts::json::Value::Object(map) => match shell_streams(map) {
             // A shell envelope: count what the tool actually printed.
             (bytes, 1..) => match std::str::from_utf8(&bytes) {
                 Ok(text) => rows_in_text(text).map_or(Look::CouldNotLook, Look::Is),
@@ -5440,7 +5572,7 @@ pub fn rows_in(result: &serde_json::Value) -> Look<usize> {
         },
         // A single number or boolean is one element. Wrapping it is what makes
         // the count obvious rather than making the caller project.
-        serde_json::Value::Number(_) | serde_json::Value::Bool(_) => Look::Is(1),
+        batten_facts::json::Value::Number(_) | batten_facts::json::Value::Bool(_) => Look::Is(1),
     }
 }
 
@@ -5461,8 +5593,8 @@ fn rows_in_text(text: &str) -> Option<usize> {
         // Nothing was said. Neither `0` nor `1` is knowable here; see the doc.
         return None;
     }
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(serde_json::Value::Array(inner)) => Some(inner.len()),
+    match batten_facts::json::from_str::<batten_facts::json::Value>(text) {
+        Ok(batten_facts::json::Value::Array(inner)) => Some(inner.len()),
         // Any other JSON value is one element; prose that does not parse is one
         // opaque row. Both are "we saw something", which is what matters.
         Ok(_) | Err(_) => Some(1),
@@ -5491,7 +5623,7 @@ fn rows_in_text(text: &str) -> Option<usize> {
 /// because a buffer that failed to parse is the likeliest thing in the envelope
 /// to be holding a secret, and quoting it in a deny is how that would escape.
 #[must_use]
-pub fn rows_declared(result: &serde_json::Value, returns: Returns) -> Look<usize> {
+pub fn rows_declared(result: &batten_facts::json::Value, returns: Returns) -> Look<usize> {
     // WHICH CONTRACT, NAMED VARIANT BY VARIANT. No wildcard on either axis:
     // `tests/facts.rs`'s `no_axis_match_carries_a_wildcard_arm` refuses one, and
     // its reasoning is exactly this function's risk — a `_` arm would classify a
@@ -5527,7 +5659,7 @@ pub fn rows_declared(result: &serde_json::Value, returns: Returns) -> Look<usize
         // there are elements" is the inference, spelled as a declaration.
         Returns::Opaque => return Look::Is(1),
     };
-    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(parsed) = batten_facts::json::from_str::<batten_facts::json::Value>(&text) else {
         // Prose under a JSON contract. THE case this function exists for: the
         // interim reading counted this as one opaque row, which is
         // indistinguishable from the tool honestly finding one thing.
@@ -5537,17 +5669,17 @@ pub fn rows_declared(result: &serde_json::Value, returns: Returns) -> Look<usize
     // the `demands_array` match above names every contract.
     match parsed {
         // An array satisfies both JSON contracts, and its length is the count.
-        serde_json::Value::Array(rows) => Look::Is(rows.len()),
+        batten_facts::json::Value::Array(rows) => Look::Is(rows.len()),
         // Every other JSON shape. Under `json-array` it is a mismatch: a JSON
         // OBJECT here is the raw `gh api graphql` shape, which counts as `1`
         // under the inferring reader and looks entirely fine, so declaring the
         // array is what turns a missing `--jq '[…]'` projection into a refusal.
         // Under `json` the same value is legitimate and counts as one element.
-        serde_json::Value::Object(_)
-        | serde_json::Value::String(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Null => {
+        batten_facts::json::Value::Object(_)
+        | batten_facts::json::Value::String(_)
+        | batten_facts::json::Value::Number(_)
+        | batten_facts::json::Value::Bool(_)
+        | batten_facts::json::Value::Null => {
             if demands_array {
                 Look::CouldNotLook
             } else {
@@ -5563,19 +5695,23 @@ pub fn rows_declared(result: &serde_json::Value, returns: Returns) -> Look<usize
 /// the bytes live. The three shapes are [`rows_in`]'s and stay its authority; a
 /// content-block envelope concatenates its blocks, which is the same summing
 /// `rows_in` does one level up.
-fn buffer_text(result: &serde_json::Value) -> Option<String> {
+fn buffer_text(result: &batten_facts::json::Value) -> Option<String> {
     match result {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Object(map) => {
+        batten_facts::json::Value::String(text) => Some(text.clone()),
+        batten_facts::json::Value::Object(map) => {
             let (bytes, blocks) = shell_streams(map);
             (blocks > 0)
                 .then_some(bytes)
                 .and_then(|bytes| String::from_utf8(bytes).ok())
         }
-        serde_json::Value::Array(items) if items.iter().all(is_text_block) => {
+        batten_facts::json::Value::Array(items) if items.iter().all(is_text_block) => {
             let mut joined = String::new();
             for block in items {
-                joined.push_str(block.get("text").and_then(serde_json::Value::as_str)?);
+                joined.push_str(
+                    block
+                        .get("text")
+                        .and_then(batten_facts::json::Value::as_str)?,
+                );
             }
             Some(joined)
         }
@@ -5584,10 +5720,10 @@ fn buffer_text(result: &serde_json::Value) -> Option<String> {
         // Answering `None` sends that to could-not-look, which is honest — the
         // declaration said the COMMAND emits an array, and an already-decomposed
         // array is not something this path can attribute to it.
-        serde_json::Value::Array(_)
-        | serde_json::Value::Null
-        | serde_json::Value::Number(_)
-        | serde_json::Value::Bool(_) => None,
+        batten_facts::json::Value::Array(_)
+        | batten_facts::json::Value::Null
+        | batten_facts::json::Value::Number(_)
+        | batten_facts::json::Value::Bool(_) => None,
     }
 }
 
@@ -5604,9 +5740,14 @@ fn buffer_text(result: &serde_json::Value) -> Option<String> {
 /// decides in the more useful direction: a malformed block is not a content
 /// block, so its array is not an envelope at all and counts as ordinary rows.
 /// Two rows is what that buffer carries, and saying so beats refusing it.
-fn is_text_block(value: &serde_json::Value) -> bool {
-    value.get("type").and_then(serde_json::Value::as_str) == Some("text")
-        && value.get("text").is_some_and(serde_json::Value::is_string)
+fn is_text_block(value: &batten_facts::json::Value) -> bool {
+    value
+        .get("type")
+        .and_then(batten_facts::json::Value::as_str)
+        == Some("text")
+        && value
+            .get("text")
+            .is_some_and(batten_facts::json::Value::is_string)
 }
 
 /// The JSON a tool actually returned, unwrapped from the envelope it arrived in
@@ -5630,27 +5771,29 @@ fn is_text_block(value: &serde_json::Value) -> bool {
 /// parses to `null`, which is a reading of nothing rather than a failure to read
 /// — the three-valued discipline [`Look`] states for the count.
 #[must_use]
-pub fn payload_in(result: &serde_json::Value) -> Option<serde_json::Value> {
+pub fn payload_in(result: &batten_facts::json::Value) -> Option<batten_facts::json::Value> {
     match result {
         // An envelope only when EVERY item is a content block, which is
         // `rows_in`'s rule and for its reason: a row array may legitimately hold
         // a text-shaped row, and reading that as an envelope would drop every
         // other row.
-        serde_json::Value::Array(items) if !items.is_empty() && items.iter().all(is_text_block) => {
+        batten_facts::json::Value::Array(items)
+            if !items.is_empty() && items.iter().all(is_text_block) =>
+        {
             let joined: String = items
                 .iter()
-                .filter_map(|item| item.get("text").and_then(serde_json::Value::as_str))
+                .filter_map(|item| item.get("text").and_then(batten_facts::json::Value::as_str))
                 .collect();
-            serde_json::from_str(&joined).ok()
+            batten_facts::json::from_str(&joined).ok()
         }
         // The other envelope the survey records: the blocks under a `content`
         // member rather than at the top level.
-        serde_json::Value::Object(members) => {
+        batten_facts::json::Value::Object(members) => {
             // An `if let` rather than a `match`, because the wildcard arm the
             // other spelling needs is refused by `no_axis_match_carries_a_
             // wildcard_arm` — a text scan over this module, which cannot tell an
             // `Option` match from an axis one and is right not to try.
-            if let Some(inner @ serde_json::Value::Array(_)) = members.get("content") {
+            if let Some(inner @ batten_facts::json::Value::Array(_)) = members.get("content") {
                 payload_in(inner)
             } else {
                 // An ordinary object IS the payload. The common case, and the one
@@ -5659,8 +5802,8 @@ pub fn payload_in(result: &serde_json::Value) -> Option<serde_json::Value> {
             }
         }
         // A tool that answered with a JSON string still answered.
-        serde_json::Value::String(text) => serde_json::from_str(text).ok(),
-        serde_json::Value::Null => None,
+        batten_facts::json::Value::String(text) => batten_facts::json::from_str(text).ok(),
+        batten_facts::json::Value::Null => None,
         // A bare array that is NOT an envelope, and the two scalars. Each is a
         // real answer carrying no members, so it is returned rather than refused
         // — a caller's required projection is what decides it says nothing, and
@@ -5669,9 +5812,9 @@ pub fn payload_in(result: &serde_json::Value) -> Option<serde_json::Value> {
         // Spelled out rather than left to a wildcard: `no_axis_match_carries_a_
         // wildcard_arm` refuses one, so a value variant added later fails to
         // compile instead of classifying itself (CLOUD-757).
-        serde_json::Value::Array(_) | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
-            Some(result.clone())
-        }
+        batten_facts::json::Value::Array(_)
+        | batten_facts::json::Value::Bool(_)
+        | batten_facts::json::Value::Number(_) => Some(result.clone()),
     }
 }
 
@@ -5916,7 +6059,7 @@ pub struct Declared {
 /// consumer's `where` name a value without that value becoming a payload the
 /// engine carries.
 #[must_use]
-pub fn counted(result: &serde_json::Value, declared: &Declared) -> Look<usize> {
+pub fn counted(result: &batten_facts::json::Value, declared: &Declared) -> Look<usize> {
     let Some(path) = declared.counts.as_deref() else {
         // No collection declared: the pre-CLOUD-690 reading, unchanged, which is
         // Acceptance's "a row declaring neither column behaves exactly as before".
@@ -5988,7 +6131,7 @@ pub fn counted(result: &serde_json::Value, declared: &Declared) -> Look<usize> {
 /// element twin takes and the safe one here: a mistyped `blocking` path adds
 /// nothing rather than refusing every call, so the failure is a gate that is no
 /// stronger than before rather than one nobody can clear.
-fn holds_over(payload: &serde_json::Value, path: &str, wanted: &Literal) -> bool {
+fn holds_over(payload: &batten_facts::json::Value, path: &str, wanted: &Literal) -> bool {
     let Some(found) = select(payload, path) else {
         return false;
     };
@@ -6013,7 +6156,7 @@ fn holds_over(payload: &serde_json::Value, path: &str, wanted: &Literal) -> bool
 /// odd element take the whole count to could-not-look, which is a verdict about
 /// the array drawn from a fact about one of its members.
 fn matches_every_clause(
-    element: &serde_json::Value,
+    element: &batten_facts::json::Value,
     clauses: &std::collections::BTreeMap<String, Literal>,
 ) -> bool {
     clauses.iter().all(|(path, wanted)| {
@@ -6090,7 +6233,7 @@ impl Declared {
     /// column exists to remove. Both directions are the one that cannot turn a
     /// typo into a satisfied gate.
     #[must_use]
-    pub fn selected_by(&self, input: &serde_json::Value) -> bool {
+    pub fn selected_by(&self, input: &batten_facts::json::Value) -> bool {
         matches_every_clause(input, &self.called_with)
     }
 }
@@ -6123,7 +6266,7 @@ impl Literal {
     /// config that looks right decide wrong, and a tool result's booleans are
     /// booleans.
     #[must_use]
-    fn matches(&self, found: &serde_json::Value) -> bool {
+    fn matches(&self, found: &batten_facts::json::Value) -> bool {
         match self {
             Literal::Bool(wanted) => found.as_bool() == Some(*wanted),
             Literal::Integer(wanted) => found.as_i64() == Some(*wanted),
@@ -6388,7 +6531,10 @@ fn validate_one(fact: &Declared) -> anyhow::Result<()> {
 /// Housed in `facts` and re-exported from `crate::mint` (CLOUD-2789), so the
 /// module the engine reads facts through names no module above it.
 #[must_use]
-pub fn select<'a>(value: &'a serde_json::Value, path: &str) -> Option<Vec<&'a serde_json::Value>> {
+pub fn select<'a>(
+    value: &'a batten_facts::json::Value,
+    path: &str,
+) -> Option<Vec<&'a batten_facts::json::Value>> {
     let mut current = vec![value];
     for segment in path.split('.') {
         let (name, iterate) = match segment.strip_suffix("[]") {
@@ -6460,11 +6606,13 @@ pub fn selects_tool_name(selector: &str, raw_tool: &str) -> bool {
 /// object response through it and the row counters here read a buffer through
 /// it. Housed in `facts` (CLOUD-2789) so `facts` names no module above it.
 #[must_use]
-pub fn shell_streams(map: &serde_json::Map<String, serde_json::Value>) -> (Vec<u8>, usize) {
+pub fn shell_streams(
+    map: &batten_facts::json::Map<String, batten_facts::json::Value>,
+) -> (Vec<u8>, usize) {
     let mut bytes = Vec::new();
     let mut blocks = 0;
     for key in ["stdout", "stderr"] {
-        if let Some(text) = map.get(key).and_then(serde_json::Value::as_str) {
+        if let Some(text) = map.get(key).and_then(batten_facts::json::Value::as_str) {
             bytes.extend_from_slice(text.as_bytes());
             blocks += 1;
         }
@@ -6477,13 +6625,81 @@ pub fn shell_streams(map: &serde_json::Map<String, serde_json::Value>) -> (Vec<u
 mod tests {
     use super::*;
 
+    /// A source whose first `fence` bytes read normally and whose every byte
+    /// after them fails the read: a reader that touched the body errors.
+    struct BodyIsPoison {
+        text: Vec<u8>,
+        fence: usize,
+        at: usize,
+    }
+
+    impl std::io::Read for BodyIsPoison {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            if self.at >= self.fence {
+                return Err(std::io::Error::other("the body was read"));
+            }
+            let end = self.fence.min(self.at + out.len()).min(self.text.len());
+            let n = end - self.at;
+            out[..n].copy_from_slice(&self.text[self.at..end]);
+            self.at = end;
+            Ok(n)
+        }
+    }
+
+    /// FRONTMATTER NEVER BUFFERS THE BODY (CLOUD-3135), in every dialect.
+    /// Fails by: a reader that reads the file whole (or one chunk past the
+    /// closer) before splitting, which errors on the poisoned body.
+    #[test]
+    fn frontmatter_is_read_to_its_closer_and_the_body_never_is() {
+        for (text, fence, dialect) in [
+            (
+                "---\npin: 1\n---\n",
+                "---\npin: 1\n---\n".len(),
+                Dialect::Yaml,
+            ),
+            (
+                "+++\npin = 1\n+++\n",
+                "+++\npin = 1\n+++\n".len(),
+                Dialect::Toml,
+            ),
+            ("{\"pin\": 1}\n", "{\"pin\": 1}\n".len(), Dialect::Json),
+        ] {
+            let source = BodyIsPoison {
+                text: format!("{text}# body\n").into_bytes(),
+                fence,
+                at: 0,
+            };
+            // Capacity 1: a BufReader never asks the source for more than the
+            // byte it is about to hand on, so the poison is reached only by a
+            // reader that wants the body.
+            let mut reader = std::io::BufReader::with_capacity(1, source);
+            let found = read_frontmatter(&mut reader)
+                .expect("the fence reads without touching the body")
+                .expect("a fence");
+            assert_eq!(found.dialect, dialect, "{text}");
+            assert!(found.block.contains("pin"), "{text}");
+        }
+    }
+
+    /// An opener with no closer stops at the bound rather than reading on.
+    #[test]
+    fn an_unclosed_fence_is_none_within_its_bound() {
+        let text = format!("---\n{}", "a: 1\n".repeat(FENCE_BOUND / 5 + 2));
+        let mut reader = std::io::Cursor::new(text.into_bytes());
+        assert_eq!(read_frontmatter(&mut reader).expect("reads"), None);
+        assert!(
+            usize::try_from(reader.position()).expect("fits") <= FENCE_BOUND + 64,
+            "the read stopped at the bound"
+        );
+    }
+
     /// Fails by: every prompt channel read as the default (`is_default` as
     /// `true`), so a row declaring `positional` loses it on the way out and
     /// re-reads as stdin (CLOUD-2789).
     #[test]
     fn a_positional_prompt_survives_serialization_and_stdin_stays_quiet() {
         let row = |prompt_arg: Option<&str>| -> ReviewQuery {
-            let mut row = serde_json::json!({
+            let mut row = batten_facts::json::json!({
                 "id": "r",
                 "prompt": "p",
                 "runner": "x",
@@ -6491,13 +6707,13 @@ mod tests {
                 "subject": "s",
             });
             if let Some(arg) = prompt_arg {
-                row["prompt_arg"] = serde_json::json!(arg);
+                row["prompt_arg"] = batten_facts::json::json!(arg);
             }
-            serde_json::from_value(row).expect("a review row")
+            batten_facts::json::from_value(row).expect("a review row")
         };
-        let positional = serde_json::to_value(row(Some("positional"))).expect("serializes");
+        let positional = batten_facts::json::to_value(row(Some("positional"))).expect("serializes");
         assert_eq!(positional["prompt_arg"], "positional");
-        let stdin = serde_json::to_value(row(None)).expect("serializes");
+        let stdin = batten_facts::json::to_value(row(None)).expect("serializes");
         assert!(stdin.get("prompt_arg").is_none(), "{stdin}");
     }
 
@@ -6507,7 +6723,7 @@ mod tests {
     #[test]
     fn a_blank_command_or_tool_is_refused_and_a_written_one_loads() {
         let row = |selector: &str, value: &str| -> Declared {
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "name": "f",
                 selector: value,
                 "returns": "json-array",
@@ -6614,7 +6830,7 @@ mod tests {
     /// its own.
     #[test]
     fn a_row_with_both_selectors_is_answered_by_its_command() {
-        let declared: Declared = serde_json::from_value(serde_json::json!({
+        let declared: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "n",
             "command": "run me",
             "tool": "T",

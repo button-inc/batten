@@ -174,13 +174,13 @@ fn pre_release(name: &str) -> PathBuf {
 
 /// A `get_issue` payload: a body, and the `blockedBy` ids the board carries.
 fn payload(description: &str, blocked_by: &[&str]) -> String {
-    let relations = serde_json::json!({
+    let relations = batten_facts::json::json!({
         "blockedBy": blocked_by
             .iter()
             .map(|id| serde_json::json!({ "id": id }))
             .collect::<Vec<_>>(),
     });
-    serde_json::json!({
+    batten_facts::json::json!({
         "id": "CLOUD-999",
         "description": description,
         "relations": relations,
@@ -255,8 +255,8 @@ fn claims_block(object: &str) -> String {
 }
 
 /// Every required key filled, so a case can remove exactly one.
-fn complete_claims() -> serde_json::Value {
-    serde_json::json!({
+fn complete_claims() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "source_of_truth": "crates/batten/src/ready.rs",
         "gate": { "task": "verify", "exits": [0, 2] },
         "commit_type": "feat",
@@ -280,9 +280,9 @@ fn complete_claims() -> serde_json::Value {
     })
 }
 
-fn claims_payload(object: &serde_json::Value, blocked_by: &[&str]) -> String {
+fn claims_payload(object: &batten_facts::json::Value, blocked_by: &[&str]) -> String {
     payload(
-        &claims_block(&serde_json::to_string_pretty(object).expect("encodable")),
+        &claims_block(&batten_facts::json::to_string_pretty(object).expect("encodable")),
         blocked_by,
     )
 }
@@ -299,13 +299,13 @@ const BEFORE_CUTOVER: &str = "2026-01-01T00:00:00.000Z";
 /// these cases have to state their own instant rather than reusing the shared
 /// builder.
 fn dated_payload(created_at: Option<&str>, description: &str) -> String {
-    let mut value = serde_json::json!({
+    let mut value = batten_facts::json::json!({
         "id": "CLOUD-999",
         "description": description,
         "relations": { "blockedBy": [] },
     });
     if let Some(created_at) = created_at {
-        value["createdAt"] = serde_json::json!(created_at);
+        value["createdAt"] = batten_facts::json::json!(created_at);
     }
     value.to_string()
 }
@@ -520,7 +520,7 @@ fn a_claims_object_past_the_cutover_is_clean() {
     // The remedy has to be REACHABLE from the refusal above, or the ratchet is a
     // wall. Same key, same fixture, the object supplied.
     let dir = with_tasks("ready-object-past-cutover");
-    let object = serde_json::to_string_pretty(&complete_claims()).expect("encodable");
+    let object = batten_facts::json::to_string_pretty(&complete_claims()).expect("encodable");
     let output = lint(
         &dir,
         &dated_payload(Some(AFTER_CUTOVER), &claims_block(&object)),
@@ -580,10 +580,10 @@ fn a_complete_claims_object_passes_and_names_its_dialect() {
 }
 
 /// A claims object on a row created at `created_at`, for the prior-art cutover.
-fn dated_claims(object: &serde_json::Value, created_at: &str) -> String {
+fn dated_claims(object: &batten_facts::json::Value, created_at: &str) -> String {
     dated_payload(
         Some(created_at),
-        &claims_block(&serde_json::to_string_pretty(object).expect("encodable")),
+        &claims_block(&batten_facts::json::to_string_pretty(object).expect("encodable")),
     )
 }
 
@@ -594,8 +594,8 @@ fn a_feat_row_without_prior_art_is_not_ready() {
     let dir = with_tasks("ready-claims-feat-no-prior-art");
     for prior_art in [
         None,
-        Some(serde_json::Value::Null),
-        Some(serde_json::json!([])),
+        Some(batten_facts::json::Value::Null),
+        Some(batten_facts::json::json!([])),
     ] {
         let mut object = complete_claims();
         let fields = object.as_object_mut().expect("the fixture is an object");
@@ -621,7 +621,7 @@ fn a_feat_row_without_prior_art_is_not_ready() {
     };
     // And `feat!` is a `feat`.
     let mut breaking = without_prior_art();
-    breaking["commit_type"] = serde_json::json!("feat!");
+    breaking["commit_type"] = batten_facts::json::json!("feat!");
     let output = lint(&dir, &dated_claims(&breaking, AFTER_CUTOVER));
     assert!(
         stderr(&output).contains("claim-missing (prior_art)"),
@@ -641,7 +641,7 @@ fn a_feat_row_without_prior_art_is_not_ready() {
 fn a_rejection_without_a_reason_is_not_ready() {
     let dir = with_tasks("ready-claims-prior-art-unreasoned");
     let mut object = complete_claims();
-    object["prior_art"][0]["reason"] = serde_json::json!("  ");
+    object["prior_art"][0]["reason"] = batten_facts::json::json!("  ");
     let output = lint(&dir, &claims_payload(&object, &[]));
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
@@ -653,20 +653,20 @@ fn a_rejection_without_a_reason_is_not_ready() {
     // An adoption needs no reason: the tool IS the answer. The verdict is read
     // trimmed and case-insensitive, as `commit_type` is.
     let mut adopted = complete_claims();
-    adopted["prior_art"] = serde_json::json!([
+    adopted["prior_art"] = batten_facts::json::json!([
         {"tool": "cargo-mutants", "url": "https://example.invalid/m", "verdict": " Adopt"}
     ]);
     let output = lint(&dir, &claims_payload(&adopted, &[]));
     assert_eq!(code(&output), 0, "{}", stderr(&output));
 
     for incomplete in [
-        serde_json::json!([{"url": "https://example.invalid/m", "verdict": "adopt"}]),
-        serde_json::json!([{"tool": "t", "verdict": "adopt"}]),
-        serde_json::json!([{"tool": "t", "url": "https://example.invalid/m", "verdict": "maybe"}]),
+        batten_facts::json::json!([{"url": "https://example.invalid/m", "verdict": "adopt"}]),
+        batten_facts::json::json!([{"tool": "t", "verdict": "adopt"}]),
+        batten_facts::json::json!([{"tool": "t", "url": "https://example.invalid/m", "verdict": "maybe"}]),
         // Not a list at all: a sentence or an object passes presence, so the
         // shape check must refuse it rather than skip it.
-        serde_json::json!("searched, nothing fits"),
-        serde_json::json!({"note": 1}),
+        batten_facts::json::json!("searched, nothing fits"),
+        batten_facts::json::json!({"note": 1}),
     ] {
         let mut object = complete_claims();
         object["prior_art"] = incomplete.clone();
@@ -685,7 +685,7 @@ fn a_rejection_without_a_reason_is_not_ready() {
 fn a_fix_row_needs_no_prior_art() {
     let dir = with_tasks("ready-claims-fix-no-prior-art");
     let mut object = complete_claims();
-    object["commit_type"] = serde_json::json!("fix");
+    object["commit_type"] = batten_facts::json::json!("fix");
     object
         .as_object_mut()
         .expect("the fixture is an object")
@@ -738,7 +738,7 @@ fn an_empty_value_is_an_omission_wearing_a_declarations_shape() {
     // row exists to make writable: a row with no blockers must be able to SAY so.
     let dir = with_tasks("ready-claims-empty");
     let mut blank = complete_claims();
-    blank["source_of_truth"] = serde_json::json!("   ");
+    blank["source_of_truth"] = batten_facts::json::json!("   ");
     let output = lint(&dir, &claims_payload(&blank, &[]));
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
@@ -748,7 +748,7 @@ fn an_empty_value_is_an_omission_wearing_a_declarations_shape() {
     );
 
     let mut empty_tests = complete_claims();
-    empty_tests["tests"] = serde_json::json!([]);
+    empty_tests["tests"] = batten_facts::json::json!([]);
     let refused = lint(&dir, &claims_payload(&empty_tests, &[]));
     assert_eq!(code(&refused), 2, "{}", stderr(&refused));
 
@@ -773,8 +773,8 @@ fn a_docs_row_may_declare_no_tests() {
     // `none` lands nothing at all, so it has nothing to test either.
     for commit_type in ["docs", "DOCS", "none"] {
         let mut row = complete_claims();
-        row["commit_type"] = serde_json::json!(commit_type);
-        row["tests"] = serde_json::json!([]);
+        row["commit_type"] = batten_facts::json::json!(commit_type);
+        row["tests"] = batten_facts::json::json!([]);
         let output = lint(&dir, &claims_payload(&row, &[]));
         assert_eq!(code(&output), 0, "{commit_type}\n{}", stderr(&output));
     }
@@ -782,8 +782,8 @@ fn a_docs_row_may_declare_no_tests() {
     // The exemption is from TESTS, never from the gate: a docs row still names
     // the check that covers what it edits.
     let mut ungated = complete_claims();
-    ungated["commit_type"] = serde_json::json!("docs");
-    ungated["tests"] = serde_json::json!([]);
+    ungated["commit_type"] = batten_facts::json::json!("docs");
+    ungated["tests"] = batten_facts::json::json!([]);
     ungated
         .as_object_mut()
         .expect("the fixture is an object")
@@ -806,8 +806,8 @@ fn a_refactor_row_still_owes_its_tests() {
     // `docs!` claims a breaking change, so it owes tests like any other change.
     for commit_type in ["refactor", "perf", "chore", "fix", "docs!"] {
         let mut row = complete_claims();
-        row["commit_type"] = serde_json::json!(commit_type);
-        row["tests"] = serde_json::json!([]);
+        row["commit_type"] = batten_facts::json::json!(commit_type);
+        row["tests"] = batten_facts::json::json!([]);
         let output = lint(&dir, &claims_payload(&row, &[]));
         assert_eq!(code(&output), 2, "{commit_type}\n{}", stderr(&output));
         assert!(
@@ -831,7 +831,7 @@ fn a_refactor_row_still_owes_its_tests() {
 fn a_mutation_written_as_prose_rather_than_a_slug_is_refused() {
     let dir = with_tasks("ready-claims-mutation-prose");
     let mut object = complete_claims();
-    object["tests"][0]["mutation"] = serde_json::json!("drop the required-key check");
+    object["tests"][0]["mutation"] = batten_facts::json::json!("drop the required-key check");
     let output = lint(&dir, &claims_payload(&object, &[]));
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
@@ -859,8 +859,8 @@ fn a_gate_that_names_no_task_is_refused() {
     // twice would be a second authority with only the newer one deciding.
     let dir = with_tasks("ready-claims-gate-task");
     for gate in [
-        serde_json::json!({ "exits": [0, 2] }),
-        serde_json::json!({ "task": "   ", "exits": [0, 2] }),
+        batten_facts::json::json!({ "exits": [0, 2] }),
+        batten_facts::json::json!({ "task": "   ", "exits": [0, 2] }),
     ] {
         let mut object = complete_claims();
         object["gate"] = gate;
@@ -878,7 +878,7 @@ fn a_gate_that_names_no_task_is_refused() {
 fn a_gate_exit_outside_the_one_contract_is_refused() {
     let dir = with_tasks("ready-claims-exits");
     let mut object = complete_claims();
-    object["gate"] = serde_json::json!({ "task": "verify", "exits": [0, 7] });
+    object["gate"] = batten_facts::json::json!({ "task": "verify", "exits": [0, 7] });
     let output = lint(&dir, &claims_payload(&object, &[]));
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
@@ -897,7 +897,7 @@ fn a_commit_type_the_arrow_table_does_not_know_is_refused() {
     // because it compared two things.
     let dir = with_tasks("ready-claims-type");
     let mut object = complete_claims();
-    object["commit_type"] = serde_json::json!("fixx");
+    object["commit_type"] = batten_facts::json::json!("fixx");
     let output = lint(&dir, &claims_payload(&object, &[]));
     assert_eq!(code(&output), 2, "{}", stderr(&output));
     assert!(
@@ -922,7 +922,7 @@ fn the_bump_is_derived_from_the_type_rather_than_declared_beside_it() {
         ("none", "bump none"),
     ] {
         let mut object = complete_claims();
-        object["commit_type"] = serde_json::json!(commit_type);
+        object["commit_type"] = batten_facts::json::json!(commit_type);
         let output = lint(&dir, &claims_payload(&object, &[]));
         assert_eq!(code(&output), 0, "{commit_type}\n{}", stderr(&output));
         assert!(
@@ -940,7 +940,7 @@ fn a_claimed_blocker_is_cross_checked_exactly_as_the_prose_clause_is() {
     // neighbours record is unreachable from here by construction.
     let dir = with_tasks("ready-claims-blockers");
     let mut object = complete_claims();
-    object["blockers"] = serde_json::json!(["CLOUD-29"]);
+    object["blockers"] = batten_facts::json::json!(["CLOUD-29"]);
 
     let missing = lint(&dir, &claims_payload(&object, &[]));
     assert_eq!(code(&missing), 2, "{}", stderr(&missing));
@@ -962,12 +962,12 @@ fn a_test_claim_missing_its_mutation_is_refused() {
     let dir = with_tasks("ready-claims-tests");
     for key in ["file", "mutation"] {
         let mut object = complete_claims();
-        let mut entry = serde_json::json!({
+        let mut entry = batten_facts::json::json!({
             "file": "crates/batten/tests/it/ready.rs",
             "mutation": "drop the required-key check",
         });
         entry.as_object_mut().expect("an object").remove(key);
-        object["tests"] = serde_json::json!([entry]);
+        object["tests"] = batten_facts::json::json!([entry]);
         let output = lint(&dir, &claims_payload(&object, &[]));
         assert_eq!(code(&output), 2, "{key}\n{}", stderr(&output));
         assert!(
@@ -989,7 +989,7 @@ fn the_object_wins_and_the_prose_goes_unread() {
     // contradicts its type, and a §8 claiming a blocker the board does not
     // carry. Either would refuse the row on the prose path; neither is read.
     let dir = with_tasks("ready-claims-authority");
-    let object = serde_json::to_string_pretty(&complete_claims()).expect("encodable");
+    let object = batten_facts::json::to_string_pretty(&complete_claims()).expect("encodable");
     let body = format!(
         "**Why**\nSomething needs doing.\n\n\
          **Refinement — Ready**\n\n\
@@ -1164,7 +1164,7 @@ fn a_section_eight_sentence_is_never_read_as_a_claim() {
 
     // No relations key: the sentence still costs nothing, where the parse it
     // replaced answered could-not-look for a citation it could not check.
-    let no_key = serde_json::json!({ "id": "CLOUD-999", "description": body }).to_string();
+    let no_key = batten_facts::json::json!({ "id": "CLOUD-999", "description": body }).to_string();
     let quiet = lint(&dir, &no_key);
     assert_eq!(code(&quiet), 0, "{}", stderr(&quiet));
     assert!(
@@ -1570,7 +1570,7 @@ fn a_fenced_rule_declaration_is_a_gate_introduction_too() {
 
 /// A payload built by hand, so a case can omit the `relations` key entirely —
 /// which is a different answer from carrying it empty.
-fn raw_payload(value: &serde_json::Value) -> String {
+fn raw_payload(value: &batten_facts::json::Value) -> String {
     value.to_string()
 }
 
@@ -1588,10 +1588,11 @@ fn a_missing_relations_key_is_a_gap_and_never_a_phantom_blocker() {
     // the §8 sentence: the key is the citation the gap is about.
     let dir = with_tasks("ready-gap");
     let mut object = complete_claims();
-    object["blockers"] = serde_json::json!(["CLOUD-29"]);
-    let body = claims_block(&serde_json::to_string_pretty(&object).expect("encodable"));
+    object["blockers"] = batten_facts::json::json!(["CLOUD-29"]);
+    let body = claims_block(&batten_facts::json::to_string_pretty(&object).expect("encodable"));
 
-    let no_key = raw_payload(&serde_json::json!({ "id": "CLOUD-999", "description": body }));
+    let no_key =
+        raw_payload(&batten_facts::json::json!({ "id": "CLOUD-999", "description": body }));
     let gap = lint(&dir, &no_key);
     assert_eq!(code(&gap), 1, "{}", stderr(&gap));
     let text = stderr(&gap);
@@ -1619,7 +1620,7 @@ fn a_judgeable_violation_outranks_the_gap() {
         "{}\n\nThe rest is deferred to CLOUD-44.\n",
         block("* **Commit / bump (§6).** `feat` → **minor**.")
     );
-    let value = serde_json::json!({ "id": "CLOUD-999", "description": body });
+    let value = batten_facts::json::json!({ "id": "CLOUD-999", "description": body });
     let output = lint(&dir, &raw_payload(&value));
     assert_eq!(code(&output), 2);
     let text = stderr(&output);
@@ -1632,7 +1633,7 @@ fn a_missing_key_costs_nothing_when_the_block_cites_nothing() {
     // Finding the citation is what makes "the missing key is the SOLE reason"
     // computable at all: a payload with no key and nothing cited lost nothing.
     let dir = pre_release("ready-gap-quiet");
-    let value = serde_json::json!({ "id": "CLOUD-999", "description": block("") });
+    let value = batten_facts::json::json!({ "id": "CLOUD-999", "description": block("") });
     let output = lint(&dir, &raw_payload(&value));
     assert_eq!(code(&output), 0, "{}", stderr(&output));
 }
@@ -1647,7 +1648,7 @@ fn the_deferral_rule_carries_the_same_gap_and_it_reaches_further() {
     let dir = pre_release("ready-deferral");
     let body = format!("{}\n\nThe rest is deferred to CLOUD-44.\n", block(""));
 
-    let no_key = serde_json::json!({ "id": "CLOUD-999", "description": body });
+    let no_key = batten_facts::json::json!({ "id": "CLOUD-999", "description": body });
     let gap = lint(&dir, &raw_payload(&no_key));
     assert_eq!(code(&gap), 1);
     let text = stderr(&gap);
@@ -1655,7 +1656,7 @@ fn the_deferral_rule_carries_the_same_gap_and_it_reaches_further() {
     assert!(!text.contains("deferral-cited-without-relation"), "{text}");
 
     // Present and empty is an answer, so the hand-off is reported …
-    let unlinked = serde_json::json!({
+    let unlinked = batten_facts::json::json!({
         "id": "CLOUD-999",
         "description": body,
         "relations": { "blockedBy": [] },
@@ -1667,7 +1668,7 @@ fn the_deferral_rule_carries_the_same_gap_and_it_reaches_further() {
     // … and ANY relation direction satisfies it, because a deferral is not
     // necessarily a blocker and demanding `blockedBy` would push authors to
     // declare false dependencies to pass a lint.
-    let related = serde_json::json!({
+    let related = batten_facts::json::json!({
         "id": "CLOUD-999",
         "description": body,
         "relations": { "relatedTo": [{ "id": "CLOUD-44" }] },
@@ -1683,7 +1684,7 @@ fn a_payload_with_no_description_is_could_not_look_and_names_the_field() {
     let dir = pre_release("ready-no-description");
     let output = lint(
         &dir,
-        &raw_payload(&serde_json::json!({ "id": "CLOUD-999" })),
+        &raw_payload(&batten_facts::json::json!({ "id": "CLOUD-999" })),
     );
     assert_eq!(code(&output), 1);
     assert!(
@@ -1711,7 +1712,7 @@ fn a_payload_carrying_only_the_declared_field_set_is_judged_on_its_merits() {
     // predicate names away, so the narrowest legitimate payload must reach a
     // verdict rather than a refusal.
     let dir = pre_release("ready-projection");
-    let value = serde_json::json!({
+    let value = batten_facts::json::json!({
         "id": "CLOUD-999",
         "description": block("* **Commit / bump (§6).** `ci` → **no bump**."),
         "relations": { "blockedBy": [] },
@@ -2041,11 +2042,11 @@ fn an_issue_key_against_an_empty_store_is_could_not_look_and_never_a_verdict() {
 /// is the whole reason this tier exists: a fixture that assembled the store by
 /// hand would prove the reader can read what the test writes, and say nothing
 /// about whether the writer produces it.
-fn seed_response(dir: &Path, home: &Path, document: &serde_json::Value) {
+fn seed_response(dir: &Path, home: &Path, document: &batten_facts::json::Value) {
     use std::io::Write as _;
     use std::process::Stdio;
 
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("ready-suite"),
         "tool_name": "mcp__tracker__get_issue",
@@ -2091,7 +2092,7 @@ fn an_issue_key_reaches_the_same_verdict_as_the_piped_payload_with_stdin_closed(
     std::fs::create_dir_all(&home).expect("a state home");
 
     let body = block("* **Commit / bump (§6).** `ci` → **no bump**.");
-    let document = serde_json::json!({
+    let document = batten_facts::json::json!({
         "id": "CLOUD-424",
         "status": "Todo",
         "description": body,
@@ -2249,7 +2250,7 @@ fn pointer_repo(name: &str, origin: bool) -> PathBuf {
     std::fs::write(dir.join("crates/demo/src/lib.rs"), "one\ntwo\nthree\n").expect("write");
     crate::common::commit_all(&dir, "demo");
     if origin {
-        git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
         std::fs::write(dir.join("crates/demo/src/branch_only.rs"), "x\n").expect("write");
         crate::common::commit_all(&dir, "branch moves ahead");
     } else {
@@ -2260,7 +2261,7 @@ fn pointer_repo(name: &str, origin: bool) -> PathBuf {
 }
 
 /// A claims-dialect row whose object carries `extra` keys, and `body` in prose.
-fn pointer_row(body: &str, extra: &serde_json::Value) -> String {
+fn pointer_row(body: &str, extra: &batten_facts::json::Value) -> String {
     let mut object = complete_claims();
     for (key, value) in extra.as_object().expect("object") {
         object[key] = value.clone();
@@ -2283,7 +2284,7 @@ fn a_pointer_to_an_absent_path_is_noted_not_refused() {
         &dir,
         &pointer_row(
             "See `crates/batten/tests/it/replay.rs:1`.",
-            &serde_json::json!({}),
+            &batten_facts::json::json!({}),
         ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
@@ -2303,13 +2304,19 @@ fn a_pointer_past_the_end_of_its_file_is_noted() {
     let dir = pointer_repo("ready-pointer-past-end", false);
     let fine = lint(
         &dir,
-        &pointer_row("See `crates/demo/src/lib.rs:2-3`.", &serde_json::json!({})),
+        &pointer_row(
+            "See `crates/demo/src/lib.rs:2-3`.",
+            &batten_facts::json::json!({}),
+        ),
     );
     assert_eq!(code(&fine), 0, "{}", stderr(&fine));
     assert!(!stdout(&fine).contains("pointer-"), "{}", stdout(&fine));
     let output = lint(
         &dir,
-        &pointer_row("See `crates/demo/src/lib.rs:2-4`.", &serde_json::json!({})),
+        &pointer_row(
+            "See `crates/demo/src/lib.rs:2-4`.",
+            &batten_facts::json::json!({}),
+        ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
     assert!(
@@ -2326,7 +2333,7 @@ fn a_path_the_row_creates_is_not_noted() {
         &dir,
         &pointer_row(
             "Adds `crates/demo/src/new.rs`.",
-            &serde_json::json!({"creates": ["crates/demo/src/new.rs"]}),
+            &batten_facts::json::json!({"creates": ["crates/demo/src/new.rs"]}),
         ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
@@ -2340,7 +2347,7 @@ fn a_tests_file_that_does_not_exist_yet_is_not_noted() {
         &dir,
         &pointer_row(
             "Cases in `crates/demo/tests/new.rs`.",
-            &serde_json::json!({"tests": [{"file": "crates/demo/tests/new.rs", "mutation": "cargo-mutants"}]}),
+            &batten_facts::json::json!({"tests": [{"file": "crates/demo/tests/new.rs", "mutation": "cargo-mutants"}]}),
         ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
@@ -2404,7 +2411,7 @@ fn a_declared_ref_is_not_read() {
         &dir,
         &pointer_row(
             "See `crates/demo/src/lib.rs:1`.",
-            &serde_json::json!({"ref": "0123456789abcdef0123456789abcdef01234567"}),
+            &batten_facts::json::json!({"ref": "0123456789abcdef0123456789abcdef01234567"}),
         ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
@@ -2416,7 +2423,7 @@ fn a_ref_like_span_such_as_origin_main_is_not_a_pointer() {
     let dir = pointer_repo("ready-pointer-ref-span", false);
     let output = lint(
         &dir,
-        &pointer_row("Rebase on `origin/main`.", &serde_json::json!({})),
+        &pointer_row("Rebase on `origin/main`.", &batten_facts::json::json!({})),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
 }
@@ -2428,7 +2435,7 @@ fn a_command_span_is_not_a_pointer() {
         &dir,
         &pointer_row(
             "Run `mise run land` or `cat crates/x/y.rs`.",
-            &serde_json::json!({}),
+            &batten_facts::json::json!({}),
         ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
@@ -2439,7 +2446,10 @@ fn a_bare_basename_is_not_judged() {
     let dir = pointer_repo("ready-pointer-basename", false);
     let output = lint(
         &dir,
-        &pointer_row("See `replay.rs:1045` and `:12`.", &serde_json::json!({})),
+        &pointer_row(
+            "See `replay.rs:1045` and `:12`.",
+            &batten_facts::json::json!({}),
+        ),
     );
     assert_eq!(code(&output), 0, "{}", stderr(&output));
 }

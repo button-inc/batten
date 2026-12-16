@@ -798,7 +798,7 @@ fn project_reading(
             }
         }
     }
-    let projected = serde_json::to_vec(&value)
+    let projected = batten_facts::json::to_vec(&value)
         .map_err(|err| UsageError::raise(format!("batten.toml will not project: {err}")))?;
     Ok((projected, module))
 }
@@ -1629,7 +1629,8 @@ record = "other"
             };
             let (projected, _) =
                 super::project_reading(config.as_bytes(), "own", "own", &answer).unwrap();
-            let value: serde_json::Value = serde_json::from_slice(&projected).unwrap();
+            let value: batten_facts::json::Value =
+                batten_facts::json::from_slice(&projected).unwrap();
             value[table].as_array().map_or_default(|rows| {
                 rows.iter()
                     .filter_map(|row| row["id"].as_str().map(str::to_owned))
@@ -1682,7 +1683,7 @@ record = "other"
         [census.shell]\nexempt = []\n";
 
     /// The projection of [`PROJECTED`] for a module whose input reads `input`.
-    fn projected(input: &[&str]) -> serde_json::Value {
+    fn projected(input: &[&str]) -> batten_facts::json::Value {
         let answer = |_: &str| -> anyhow::Result<super::Reads> {
             Ok(super::Reads {
                 patterns: None,
@@ -1691,7 +1692,7 @@ record = "other"
         };
         let (bytes, _) =
             super::project_reading(PROJECTED.as_bytes(), "own", "held", &answer).unwrap();
-        serde_json::from_slice(&bytes).unwrap()
+        batten_facts::json::from_slice(&bytes).unwrap()
     }
 
     /// Fails by: a module reading a key built from every row (`forge`)

@@ -28,23 +28,23 @@ regex = '\bsession_[0-9A-Za-z]{20,}\b'
     .to_owned()
 }
 
-fn prompt() -> serde_json::Value {
-    serde_json::json!({
+fn prompt() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "user", "sessionId": common::session_id("s-1"),
         "message": {"role": "user", "content": "how are the workers doing"},
     })
 }
 
-fn said() -> serde_json::Value {
-    serde_json::json!({
+fn said() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant", "sessionId": common::session_id("s-1"),
         "message": {"role": "assistant", "content": [{"type": "text", "text": "checking"}]},
     })
 }
 
 /// A `list_events` call on `session`.
-fn read(index: usize, session: &str) -> serde_json::Value {
-    serde_json::json!({
+fn read(index: usize, session: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant", "sessionId": common::session_id("s-1"),
         "message": {"role": "assistant", "content": [
             {"type": "tool_use", "id": format!("t{index}"),
@@ -54,8 +54,8 @@ fn read(index: usize, session: &str) -> serde_json::Value {
     })
 }
 
-fn result(index: usize) -> serde_json::Value {
-    serde_json::json!({
+fn result(index: usize) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "user", "sessionId": common::session_id("s-1"),
         "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": format!("t{index}"), "content": "events"}
@@ -63,14 +63,14 @@ fn result(index: usize) -> serde_json::Value {
     })
 }
 
-fn fixture(name: &str, records: &[serde_json::Value]) -> (PathBuf, PathBuf, PathBuf) {
+fn fixture(name: &str, records: &[batten_facts::json::Value]) -> (PathBuf, PathBuf, PathBuf) {
     let dir = scratch(&format!("turn-report-{name}"));
     let home = scratch(&format!("turn-report-home-{name}"));
     write(&dir, "batten.toml", &config());
     init_repo(&dir);
     let jsonl = records
         .iter()
-        .map(serde_json::Value::to_string)
+        .map(batten_facts::json::Value::to_string)
         .collect::<Vec<_>>()
         .join("\n");
     write(&dir, "session.jsonl", &jsonl);
@@ -80,7 +80,7 @@ fn fixture(name: &str, records: &[serde_json::Value]) -> (PathBuf, PathBuf, Path
 
 /// A Claude Code Stop whose final message is `message`.
 fn stopped(dir: &Path, home: &Path, transcript: &Path, message: &str) -> (Option<i32>, String) {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "Stop",
         "session_id": common::session_id("s-1"),
         "stop_hook_active": false,

@@ -86,7 +86,7 @@ fn fixture(name: &str, body: Option<&str>) -> PathBuf {
     if let Some(body) = body {
         write(&repo, ".claude/settings.json", body);
     }
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     // Tracked, because a consumer's settings file is committed and a suite that
     // only ever judged an untracked one would not be asking this repository's
     // question.

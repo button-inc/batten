@@ -60,7 +60,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn payload(tool: &str, input: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!("{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{encoded},\"tool_input\":{input}}}")
 }
 
@@ -157,8 +157,8 @@ fn a_dispatch_at_a_short_or_named_revision_is_refused() {
         "a source with no revision is the default branch and is refused"
     );
     common::git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "pushed"]);
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"]);
-    common::git_in(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
+    let head = crate::common::head(&repo);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", &head);
     assert_eq!(
         verdict(&repo, CREATE, &dispatch_at(&head)),
         Some(0),
@@ -178,7 +178,7 @@ fn dispatch_at(revision: &str) -> String {
 fn a_dispatch_at_an_unknown_or_unpushed_commit_is_refused() {
     let repo = repo("dispatch-tier-reached");
     common::git_in(&repo, &["commit", "-q", "--allow-empty", "-m", "local"]);
-    let head = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&repo);
     assert_eq!(
         verdict(&repo, CREATE, &dispatch_at(&"0".repeat(40))),
         Some(2),
@@ -189,7 +189,7 @@ fn a_dispatch_at_an_unknown_or_unpushed_commit_is_refused() {
         Some(2),
         "a local commit no remote-tracking ref reaches is refused"
     );
-    common::git_in(&repo, &["update-ref", "refs/remotes/origin/main", &head]);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", &head);
     assert_eq!(
         verdict(&repo, CREATE, &dispatch_at(&head)),
         Some(0),

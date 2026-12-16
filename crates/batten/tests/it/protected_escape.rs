@@ -45,7 +45,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn payload(event: &str, call: &str, command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     let response = if event == "PostToolUse" {
         ",\"tool_response\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false}"
     } else {
@@ -346,9 +346,10 @@ fn a_pre_call_snapshot_writes_its_digest_cache() {
     assert!(!cache.exists(), "premise: no cache before the first call");
     let (code, said) = around_with(&dir, "call-cache", "ls", |_| {});
     assert_eq!(code, Some(0), "{said}");
-    let digests: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&cache).expect("the cache is written"))
-            .unwrap();
+    let digests: batten_facts::json::Value = batten_facts::json::from_str(
+        &std::fs::read_to_string(&cache).expect("the cache is written"),
+    )
+    .unwrap();
     assert!(digests.get(GUARDED).is_some(), "{digests}");
 }
 
@@ -447,7 +448,8 @@ fn snapshot_at(dir: &Path, call: &str) -> i64 {
         .join(".git/batten-facts/protected-watch")
         .join(format!("{call}.json"));
     let text = std::fs::read_to_string(&path).expect("the pre-call snapshot is pending");
-    let snapshot: serde_json::Value = serde_json::from_str(&text).expect("a snapshot is JSON");
+    let snapshot: batten_facts::json::Value =
+        batten_facts::json::from_str(&text).expect("a snapshot is JSON");
     snapshot["at"].as_i64().expect("the snapshot records `at`")
 }
 
@@ -852,9 +854,9 @@ fn a_rebase_replaying_a_local_protected_change_is_still_refused() {
 
 /// One hook call made from `cwd`, the directory the host reports the call in.
 fn payload_in(event: &str, call: &str, command: &str, cwd: &Path) -> String {
-    let mut value: serde_json::Value =
-        serde_json::from_str(&payload(event, call, command)).expect("the payload parses");
-    value["cwd"] = serde_json::Value::from(cwd.display().to_string());
+    let mut value: batten_facts::json::Value =
+        batten_facts::json::from_str(&payload(event, call, command)).expect("the payload parses");
+    value["cwd"] = batten_facts::json::Value::from(cwd.display().to_string());
     value.to_string()
 }
 

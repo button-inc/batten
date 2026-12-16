@@ -20,7 +20,7 @@ fn repo(name: &str) -> &str {
 /// The rule that refused `command`, or `None` when nothing did.
 fn refusing(dir: &str, command: &str) -> Option<String> {
     let _ = dir;
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},

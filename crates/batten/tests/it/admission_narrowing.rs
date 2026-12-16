@@ -79,7 +79,7 @@ fn write_bundle(root: &Path, row_id: &str, predicate: &str) {
 }
 
 fn row(id: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",

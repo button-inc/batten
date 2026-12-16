@@ -57,7 +57,7 @@ use std::io::Write;
 use std::path::Path;
 
 use anyhow::Result;
-use serde_json::Value;
+use batten_facts::json::Value;
 
 use crate::error::UsageError;
 use crate::exit::ExitCode;
@@ -682,7 +682,7 @@ pub fn nonverdict(spec: &Nonverdict, slug: &str, git_dir: &Path, fetch: Transpor
 fn flag_or_env(flag: Option<&str>, variable: &str) -> Option<String> {
     flag.map(str::to_owned)
         .filter(|value| !value.trim().is_empty())
-        .or_else(|| batten_base::host::var(variable).filter(|value| !value.trim().is_empty()))
+        .or_else(|| batten_facts::host::var(variable).filter(|value| !value.trim().is_empty()))
 }
 
 /// A repeatable flag's values, else a comma-separated environment variable's.
@@ -702,7 +702,7 @@ fn listed(flags: &[String], variable: &str, trim: bool) -> Vec<String> {
     if !given.is_empty() {
         return given;
     }
-    batten_base::host::var(variable)
+    batten_facts::host::var(variable)
         .unwrap_or_default()
         .split(',')
         .map(|entry| if trim { entry.trim() } else { entry })
@@ -969,7 +969,7 @@ mod tests {
 
     #[test]
     fn a_field_reads_as_jq_alternative_reads_it() {
-        let row = serde_json::json!({"a": null, "b": false, "c": 7, "d": "x"});
+        let row = batten_facts::json::json!({"a": null, "b": false, "c": 7, "d": "x"});
         assert_eq!(field(&row, "a"), None);
         assert_eq!(field(&row, "b"), None);
         assert_eq!(field(&row, "c").as_deref(), Some("7"));
@@ -983,7 +983,7 @@ mod tests {
             String::from("Run mise run "),
             String::from("Run mise exec -- "),
         ];
-        let job = serde_json::json!({"steps": [
+        let job = batten_facts::json::json!({"steps": [
             {"number": 2, "name": "Run mise exec -- cargo test", "conclusion": "failure"},
             {"number": 1, "name": "Set up job", "conclusion": "success"},
         ]});
@@ -991,7 +991,7 @@ mod tests {
             classify(&job, &steps),
             ("verdict", String::from("Run mise exec -- cargo test"))
         );
-        let died = serde_json::json!({"steps": [
+        let died = batten_facts::json::json!({"steps": [
             {"number": 3, "name": "Run actions/checkout@x", "conclusion": "failure"},
             {"number": 2, "name": "Set up job", "conclusion": "failure"},
         ]});
@@ -1005,13 +1005,13 @@ mod tests {
         );
     }
 
-    fn run(row: &serde_json::Value) -> Run {
+    fn run(row: &batten_facts::json::Value) -> Run {
         Run::of(row)
     }
 
     /// A run on `branch`, created at `created`, concluded `conclusion`.
     fn graded(branch: &str, created: &str, conclusion: &str) -> Run {
-        run(&serde_json::json!({
+        run(&batten_facts::json::json!({
             "id": 1, "head_branch": branch, "status": "completed",
             "conclusion": conclusion, "created_at": created,
         }))
@@ -1051,7 +1051,7 @@ mod tests {
     #[test]
     fn a_cancellation_is_its_lifetime_and_an_undated_one_is_skipped() {
         let cancelled = |started: &str, updated: &str| {
-            run(&serde_json::json!({
+            run(&batten_facts::json::json!({
                 "id": 5, "head_branch": "a", "status": "completed", "conclusion": "cancelled",
                 "run_started_at": started, "updated_at": updated,
             }))
@@ -1076,7 +1076,7 @@ mod tests {
     #[test]
     fn peak_concurrency_counts_overlap_and_skips_undated_and_skipped_runs() {
         let span = |started: &str, updated: &str, conclusion: &str| {
-            run(&serde_json::json!({
+            run(&batten_facts::json::json!({
                 "status": "completed", "conclusion": conclusion,
                 "run_started_at": started, "updated_at": updated,
             }))
@@ -1095,7 +1095,7 @@ mod tests {
     #[test]
     fn only_a_row_updated_strictly_before_the_window_ends_the_walk() {
         let since = epoch("2026-01-01T00:00:00Z").unwrap();
-        let row = |at: &str| serde_json::json!({"updated_at": at});
+        let row = |at: &str| batten_facts::json::json!({"updated_at": at});
         assert!(updated_before(&row("2025-12-31T23:59:59Z"), since));
         assert!(!updated_before(&row("2026-01-01T00:00:00Z"), since));
         assert!(!updated_before(&serde_json::json!({}), since));

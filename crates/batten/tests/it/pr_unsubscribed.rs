@@ -279,8 +279,7 @@ fn check_decides_with_its_named_rule_alone() {
     );
     write(&dir, "batten.toml", &config);
     write(&dir, "src/a.rs", "fn main() {}\n// TODO fix me\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "a rule that refuses the tree"]);
+    crate::common::commit_all(&dir, "a rule that refuses the tree");
     let bystander = common::run(&dir, &["check", "--rule", "no-todo"]);
     assert_eq!(
         bystander.status.code(),
@@ -407,8 +406,8 @@ fn the_task_is_the_verb_and_land_still_names_it() {
         .iter()
         .position(|word| word == "--arguments")
         .expect("the task declares the tool's arguments");
-    let template: serde_json::Value =
-        serde_json::from_str(&argv[at + 1]).expect("the template is JSON");
+    let template: batten_facts::json::Value =
+        batten_facts::json::from_str(&argv[at + 1]).expect("the template is JSON");
     assert_eq!(
         template,
         serde_json::json!({"owner":"{owner}","repo":"{repo}","pullNumber":"{pr}"})

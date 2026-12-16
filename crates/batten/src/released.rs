@@ -34,8 +34,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::Result;
+use batten_facts::json::Value;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::board::Board;
 use crate::error::UsageError;
@@ -461,7 +461,7 @@ mod tests {
         let commits: std::collections::BTreeSet<String> = ["aaaa".to_owned()].into_iter().collect();
         let resolve = |sha: &str| ["aaaa", "bbbb"].contains(&sha).then(|| sha.to_owned());
         let release = release_of("", &commits, &resolve);
-        let set: Vec<serde_json::Value> = serde_json::from_str(
+        let set: Vec<batten_facts::json::Value> = batten_facts::json::from_str(
             r#"[{"id":"CLOUD-1","commit":"aaaa"},{"id":"CLOUD-2","commit":"bbbb"},
                 {"id":"CLOUD-3","commit":"zzzz"},{"id":"CLOUD-4","commit":""},{"id":"CLOUD-5"}]"#,
         )?;

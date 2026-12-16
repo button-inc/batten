@@ -105,7 +105,7 @@ fn fixture(name: &str, workflow: &str, body: &str) -> PathBuf {
     // No global or system config: a contributor's own git settings must not be
     // able to change a verdict here (CLOUD-282). `common::git_in` already fences
     // discovery; `init` is what makes the walk a repository walk.
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&root);
     root
 }
 

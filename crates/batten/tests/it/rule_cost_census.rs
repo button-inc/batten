@@ -52,7 +52,7 @@ fn vocabulary() -> batten::policy::Vocabulary<'static> {
 /// census is about what a rule READ, so a row that finds nothing still has to
 /// report the files it opened to find that out.
 fn row(id: &str, glob: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "forbid",
         "scope": "tree",
@@ -222,7 +222,7 @@ fn the_census_describes_the_last_run_rather_than_accumulating() {
 /// is empty by design, and a module raising a token nothing declares fails the
 /// load.
 fn policy_row(id: &str, sources: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",

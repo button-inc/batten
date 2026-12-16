@@ -132,7 +132,7 @@ fn unpushed(dir: &Path, name: &str) {
 }
 
 fn payload(command: &str) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded}}}}}"
@@ -493,8 +493,7 @@ fn a_repository_with_no_remote_refuses_nothing_it_should_not() {
         .file("guarded.txt", "guarded\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "only commit"]);
+    crate::common::commit_all(&dir, "only commit");
     unpushed(&dir, "local.txt");
     let (code, cause) = adjudicate(&dir, "git reset --hard HEAD~1");
     // THE HONEST ANSWER IS A DENY, and this case pins which one it is rather

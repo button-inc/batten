@@ -56,11 +56,11 @@ fn ask(dir: &std::path::Path, question: &str, labels: &[&str]) -> String {
 
 /// [`ask`] with each option's description given: `(label, description)`.
 fn described(dir: &std::path::Path, question: &str, options: &[(&str, &str)]) -> String {
-    let options: Vec<serde_json::Value> = options
+    let options: Vec<batten_facts::json::Value> = options
         .iter()
-        .map(|(label, description)| serde_json::json!({"label": label, "description": description}))
+        .map(|(label, description)| batten_facts::json::json!({"label": label, "description": description}))
         .collect();
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "AskUserQuestion",
         "tool_input": {"questions": [{

@@ -137,7 +137,9 @@ pub fn run(
     // counted: it says which kind of token this is, not that a claim is missing.
     let login = get("user")
         .filter(Answer::is_reading)
-        .and_then(|answer| serde_json::from_str::<serde_json::Value>(&answer.body).ok())
+        .and_then(|answer| {
+            batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body).ok()
+        })
         .and_then(|user| user.get("login")?.as_str().map(str::to_owned));
     match login {
         Some(login) => writeln!(out, "token   present, authenticated as {login}")?,

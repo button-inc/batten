@@ -47,6 +47,24 @@ pub const RECIPES: &[Recipe] = &[
         apply: rand_random,
     },
     Recipe {
+        name: "host-owner",
+        summary: "host reads move below `batten-base`: `batten_facts::host` (CLOUD-3135, modules-ratchet)",
+        edition: Edition::E2024,
+        skip: &["mutation_markers.rs"],
+        apply: host_owner,
+    },
+    Recipe {
+        name: "json-owner",
+        summary: "every `serde_json::` path goes through `serde_json`, its one owner (CLOUD-3135)",
+        edition: Edition::E2024,
+        skip: &[
+            "mutation_markers.rs",
+            "batten-facts/src/json.rs",
+            "batten-codemods/",
+        ],
+        apply: json_owner,
+    },
+    Recipe {
         name: "fsio-reads",
         summary: "a `std::fs` read becomes `fsio::read` / `fsio::read_to_string` (CLOUD-2692)",
         edition: Edition::E2024,
@@ -239,6 +257,29 @@ fn one_rust_parse(source: &str, _base: &str) -> Result<String, CouldNotLook> {
 
 fn rand_random(source: &str, _base: &str) -> Result<String, CouldNotLook> {
     codemod::rename_method_calls(source, Edition::E2021, "gen", "random")
+}
+
+/// The crate root's own segment, rewritten wherever it is spelled: a path's
+/// innermost qualifier, a `use` tree, a macro's path (`serde_json::json!`).
+/// One spelling serves every crate, `batten-facts` included, which names
+/// itself (`extern crate self as batten_facts`). Blind spot: a spelling inside
+/// a macro's token tree that is not itself a path node.
+fn json_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
+    codemod::rewrite_paths(source, Edition::E2024, "serde_json", "batten_facts::json")
+}
+
+/// `host` left `batten-base` for `batten-facts`, where its fan-in costs no
+/// propagation in `batten-base`'s own module graph. Both spellings of the old
+/// home become the one new one, which `batten-facts` itself also answers to
+/// (`extern crate self as batten_facts`).
+fn host_owner(source: &str, _base: &str) -> Result<String, CouldNotLook> {
+    let text = codemod::rewrite_paths(
+        source,
+        Edition::E2024,
+        "batten_facts::host",
+        "batten_facts::host",
+    )?;
+    codemod::rewrite_paths(&text, Edition::E2024, "crate::host", "batten_facts::host")
 }
 
 fn fsio_reads(source: &str, base: &str) -> Result<String, CouldNotLook> {

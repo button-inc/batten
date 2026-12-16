@@ -203,7 +203,7 @@ pub fn open(store_dir: &Path) -> Result<Access> {
     let path = format_path(store_dir);
     // PARSED AS IT ARRIVES (CLOUD-3134), never read whole first.
     let format = match crate::fsio::stream::open(&path) {
-        Ok(stream) => serde_json::from_reader::<_, Format>(std::io::BufReader::new(stream))
+        Ok(stream) => batten_facts::json::from_reader::<_, Format>(std::io::BufReader::new(stream))
             .with_context(|| format!("read the store format {}", path.display()))?,
         Err(_) if legacy_records_exist(store_dir) => Format {
             schema: JOURNAL_SCHEMA,
@@ -238,7 +238,7 @@ fn write_format(store_dir: &Path, format: &Format) -> Result<()> {
     let dir = journal_dir(store_dir);
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create the journal directory {}", dir.display()))?;
-    let json = serde_json::to_string_pretty(format)?;
+    let json = batten_facts::json::to_string_pretty(format)?;
     let temp = dir.join(format!("{FORMAT_FILE}.{}.tmp", std::process::id()));
     crate::durable::replace(&temp, format!("{json}\n"))
         .with_context(|| format!("write the store format {}", temp.display()))?;
@@ -420,7 +420,7 @@ pub fn append(store_dir: &Path, shard: &str, entry: &Entry) -> Result<()> {
             ..entry.clone()
         },
     };
-    append_line(store_dir, shard, &serde_json::to_string(&stamped)?)
+    append_line(store_dir, shard, &batten_facts::json::to_string(&stamped)?)
 }
 
 /// Nanoseconds since the Unix epoch, saturating at `u64::MAX`.
@@ -615,7 +615,7 @@ fn read_shards(store_dir: &Path) -> Result<Vec<Entry>> {
         // one partial write would make a crash contagious. Folded as it arrives
         // (CLOUD-3134).
         crate::fsio::stream::fold_lines(&path, (), |(), line| {
-            if let Ok(entry) = serde_json::from_str::<Entry>(line) {
+            if let Ok(entry) = batten_facts::json::from_str::<Entry>(line) {
                 all.push(entry);
             }
             std::ops::ControlFlow::Continue(())
@@ -859,7 +859,7 @@ fn read_past_marks(
         fresh.extend(
             String::from_utf8_lossy(&tail[..whole])
                 .lines()
-                .filter_map(|line| serde_json::from_str::<Entry>(line).ok()),
+                .filter_map(|line| batten_facts::json::from_str::<Entry>(line).ok()),
         );
         moved.insert(name.clone(), from + whole as u64);
     }
@@ -882,7 +882,7 @@ fn read_pending(store_dir: &Path) -> Vec<Entry> {
 /// unreadable file holds none.
 fn entries_of(path: &Path) -> Vec<Entry> {
     crate::fsio::stream::fold_lines(path, Vec::new(), |mut held, line| {
-        if let Ok(entry) = serde_json::from_str::<Entry>(line) {
+        if let Ok(entry) = batten_facts::json::from_str::<Entry>(line) {
             held.push(entry);
         }
         std::ops::ControlFlow::Continue(held)
@@ -902,7 +902,7 @@ fn write_pending(store_dir: &Path, pending: &[Entry]) -> Result<()> {
     }
     let mut body = String::new();
     for entry in pending {
-        body.push_str(&serde_json::to_string(entry)?);
+        body.push_str(&batten_facts::json::to_string(entry)?);
         body.push('\n');
     }
     let temp = journal_dir(store_dir).join(format!("{PENDING_FILE}.{}.tmp", std::process::id()));
@@ -924,7 +924,7 @@ fn write_merged(store_dir: &Path, entries: &[Entry]) -> Result<()> {
     let temp = dir.join(format!("{MERGED_FILE}.{}.tmp", std::process::id()));
     let mut body = String::new();
     for entry in entries {
-        body.push_str(&serde_json::to_string(entry)?);
+        body.push_str(&batten_facts::json::to_string(entry)?);
         body.push('\n');
     }
     crate::durable::replace(&temp, body)
@@ -1494,7 +1494,7 @@ mod tests {
         // Written by hand rather than through `append`, because `append` is
         // exactly what stamps: this is the older binary's bytes, and there is no
         // other way to produce them from this one.
-        let old = serde_json::to_string(&Entry {
+        let old = batten_facts::json::to_string(&Entry {
             identity: identity_for("TODO").fingerprint.to_hex(),
             rule: "old".to_owned(),
             origin: Origin::Scan,
@@ -1542,7 +1542,7 @@ mod tests {
             presentation: Presentation::NotShown(NotShown::OverCardinalityCap),
             at: None,
         };
-        let json = serde_json::to_string(&entry).unwrap();
+        let json = batten_facts::json::to_string(&entry).unwrap();
         assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), entry);
     }
 
@@ -1558,7 +1558,7 @@ mod tests {
             r#"{{"identity":"{}","rule":"r","presentation":"shown"}}"#,
             identity_for("TODO").fingerprint.to_hex()
         );
-        let entry: Entry = serde_json::from_str(&json).unwrap();
+        let entry: Entry = batten_facts::json::from_str(&json).unwrap();
         assert_eq!(entry.origin, Origin::Drain);
         assert_eq!(entry.context, None);
         assert_eq!(entry.observation, None);
@@ -1579,7 +1579,7 @@ mod tests {
             presentation: Presentation::Shown,
             at: None,
         };
-        let json = serde_json::to_string(&entry).unwrap();
+        let json = batten_facts::json::to_string(&entry).unwrap();
         assert!(!json.contains("origin"), "{json}");
         assert!(!json.contains("context"), "{json}");
         assert!(!json.contains("observation"), "{json}");

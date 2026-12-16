@@ -43,7 +43,7 @@ fn a_healthy_set_sweeps_clean_and_reaches_every_module() {
                 "package batten.b\nimport rego.v1\nrules contains \"b\"\nviolation contains {\"rule\": \"b\", \"msg\": \"m\"} if { input.call.operation == \"read\" }\n",
             ),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("a healthy set compiles");
 
@@ -89,7 +89,7 @@ fn a_module_the_sweep_never_entered_is_reported() {
                 "package batten.dark\nimport rego.v1\nnever_called(x) := y if {\n\ty := x\n}\n",
             ),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("both compile — being unentered is not a compile error");
 
@@ -125,7 +125,7 @@ fn two_contradicting_complete_rules_are_refused_by_the_sweep() {
             module("one", "package batten.c\nimport rego.v1\nverdict := 1\n"),
             module("two", "package batten.c\nimport rego.v1\nverdict := 2\n"),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     );
     // The conflict may be caught by `compile`'s own smoke query — which is the
     // correct earliest place — or by the driven sweep. Either is a refusal at
@@ -165,7 +165,7 @@ fn a_cyclic_set_is_refused_by_the_sweep() {
                 "package batten.cyc\nimport rego.v1\nright contains x if { left[x] }\n",
             ),
         ],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     );
     match bundle {
         Err(refused) => {
@@ -199,7 +199,7 @@ fn the_analysis_carries_no_byte_of_any_policy_body() {
                 "package batten.p\nimport rego.v1\nrules contains \"p\"\nviolation contains {{\"rule\": \"p\", \"msg\": \"{DISTINCTIVE}\"}} if {{ input.call.operation == \"write\" }}\n"
             ),
         )],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("compiles");
 

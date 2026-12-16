@@ -384,12 +384,13 @@ fn the_materialized_fixture_validates_against_the_derived_schema() {
         .streamed_output()
         .expect("run batten generate schema");
     assert_eq!(output.status.code(), Some(0));
-    let schema: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the schema is JSON");
+    let schema: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the schema is JSON");
     let validator = jsonschema::validator_for(&schema).expect("the schema compiles");
 
     let text = fs::read_to_string(dir.join("batten.toml")).expect("read the materialized config");
-    let document: serde_json::Value = toml::from_str(&text).expect("the fixture is valid TOML");
+    let document: batten_facts::json::Value =
+        toml::from_str(&text).expect("the fixture is valid TOML");
     let errors: Vec<String> = validator
         .iter_errors(&document)
         .map(|error| error.to_string())

@@ -39,7 +39,7 @@ use batten::rules;
 
 /// `pin add unsafe` as `batten.toml` declares it.
 fn no_source_built_tool() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "pin add unsafe",
         "kind": "forbid",
         "glob": "mise.toml",
@@ -53,7 +53,7 @@ fn no_source_built_tool() -> Rule {
 
 /// `cargo add loose` as `batten.toml` declares it.
 fn no_cargo_install_in_ci() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "cargo add loose",
         "kind": "forbid",
         "glob": ".github/workflows/*.yml",

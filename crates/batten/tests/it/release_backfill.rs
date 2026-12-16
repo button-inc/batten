@@ -213,7 +213,7 @@ fn named_tags_win_over_the_repository_tags() {
     assert_eq!(recorded(&out), ["v0.0.78"]);
     assert_eq!(dispatched(&forge), 1);
     let body = std::fs::read_to_string(forge.join("dispatch.request")).expect("the dispatch body");
-    let body: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    let body: batten_facts::json::Value = batten_facts::json::from_str(&body).expect("JSON");
     assert_eq!(body["ref"], "main");
     assert_eq!(body["inputs"]["tag"], "v0.0.78");
 }

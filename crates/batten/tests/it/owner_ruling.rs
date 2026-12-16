@@ -103,7 +103,7 @@ const AT: u64 = 1_700_000_000;
 /// Append the owner's `answer` at [`AT`] to `dir`'s asked ledger.
 fn recorded(dir: &Path, answer: &str) {
     use std::io::Write as _;
-    let entry = serde_json::json!({
+    let entry = batten_facts::json::json!({
         "question": "Does a key cover what the unit reads?",
         "options": [{"label": "Yes", "description": "It does."}],
         "answer": answer,
@@ -127,7 +127,7 @@ const UNRULED: &str = "## Why\n\nsome prose\n";
 
 /// Mint `issue-read.CLOUD-1` from a `get_issue` result carrying `description`.
 fn read_the_row(repo: &Path, description: &str) {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "tool_name": "mcp__Linear__get_issue",
         "tool_input": {"id": "CLOUD-1"},
@@ -143,8 +143,8 @@ fn read_the_row(repo: &Path, description: &str) {
 }
 
 /// Decide one `save_issue` with `arguments`: the exit code and all it said.
-fn edit(repo: &Path, arguments: &serde_json::Value) -> (Option<i32>, String) {
-    let envelope = serde_json::json!({
+fn edit(repo: &Path, arguments: &batten_facts::json::Value) -> (Option<i32>, String) {
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "mcp__Linear__save_issue",
         "tool_input": arguments,
@@ -159,8 +159,8 @@ fn edit(repo: &Path, arguments: &serde_json::Value) -> (Option<i32>, String) {
     )
 }
 
-fn with_description(description: &str) -> serde_json::Value {
-    serde_json::json!({ "id": "CLOUD-1", "description": description })
+fn with_description(description: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({ "id": "CLOUD-1", "description": description })
 }
 
 /// Fails by: the drop conjunct removed (`ruling-drop-unchecked`), or a fact that
@@ -220,7 +220,7 @@ fn a_patch_to_a_row_with_a_marker_is_denied() {
     read_the_row(&repo, RULED);
     let (code, said) = edit(
         &repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "id": "CLOUD-1",
             "patch": [{"old_string": "more prose", "new_string": "other prose"}],
         }),
@@ -323,7 +323,7 @@ fn a_state_change_with_no_description_passes() {
     let (code, said) = edit(
         &repo,
         // A field no other row gates: a status move would meet the board's own.
-        &serde_json::json!({ "id": "CLOUD-1", "title": "A clearer title" }),
+        &batten_facts::json::json!({ "id": "CLOUD-1", "title": "A clearer title" }),
     );
     assert_eq!(
         code,
@@ -359,14 +359,15 @@ fn an_uncounted_kept_raises_nothing_on_either_evaluator() {
     // the whole repository's policy loads is `config-loads`' to say.
     common::scratch_state_root();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let row: batten::config_model::Rule = serde_json::from_value(serde_json::json!({
-        "id": RULE,
-        "kind": "policy",
-        "scope": "mediated_call",
-        "module": "policy/owner-ruling.rego",
-        "severity": "deny",
-    }))
-    .expect("the row the committed config declares");
+    let row: batten::config_model::Rule =
+        batten_facts::json::from_value(batten_facts::json::json!({
+            "id": RULE,
+            "kind": "policy",
+            "scope": "mediated_call",
+            "module": "policy/owner-ruling.rego",
+            "severity": "deny",
+        }))
+        .expect("the row the committed config declares");
     let verdicts = common::verdicts(&[RULE]);
     let vocabulary = batten::policy::Vocabulary {
         patterns: &[],

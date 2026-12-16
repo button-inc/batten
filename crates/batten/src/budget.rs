@@ -460,8 +460,8 @@ fn embedded_value(root: &Path, name: &str, decl: &EmbeddedDecl) -> Result<Option
             Ok(node.as_str().map(ToOwned::to_owned))
         }
         "json" => {
-            let value: serde_json::Value =
-                serde_json::from_str(&text).map_err(|_| unreadable("JSON"))?;
+            let value: batten_facts::json::Value =
+                batten_facts::json::from_str(&text).map_err(|_| unreadable("JSON"))?;
             let mut node = &value;
             for key in keys {
                 match node.get(key) {

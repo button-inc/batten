@@ -217,7 +217,7 @@ pub(crate) fn recorded_for_digest(root: &Path) -> Option<String> {
         Some(config) => recorded_stores(root, config.recorders(), config.records()),
         None => recorded_stores(root, &[], &[]),
     };
-    serde_json::to_string(&(records, blocked)).ok()
+    batten_facts::json::to_string(&(records, blocked)).ok()
 }
 
 #[cfg(test)]
@@ -362,22 +362,24 @@ pub fn outcome(declared: &Declared, context: &Context<'_>) -> Outcome {
 /// never write a JSON fragment into a record a positional reader parses —
 /// [`crate::mint::scalar`]'s rule, and it matters more here because this record's
 /// columns are positional by construction.
-fn scalar(value: &serde_json::Value, path: &str) -> Option<String> {
+fn scalar(value: &batten_facts::json::Value, path: &str) -> Option<String> {
     let mut current = value;
     for segment in path.split('.') {
         current = current.get(segment)?;
     }
     match current {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => Some(current.to_string()),
-        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            None
+        batten_facts::json::Value::String(text) => Some(text.clone()),
+        batten_facts::json::Value::Bool(_) | batten_facts::json::Value::Number(_) => {
+            Some(current.to_string())
         }
+        batten_facts::json::Value::Null
+        | batten_facts::json::Value::Array(_)
+        | batten_facts::json::Value::Object(_) => None,
     }
 }
 
 /// Every string an iterating path yields.
-fn strings(value: &serde_json::Value, path: &str) -> Vec<String> {
+fn strings(value: &batten_facts::json::Value, path: &str) -> Vec<String> {
     let (name, iterate) = match path.strip_suffix("[]") {
         Some(name) => (name, true),
         None => (path, false),
@@ -408,9 +410,9 @@ fn strings(value: &serde_json::Value, path: &str) -> Vec<String> {
 #[derive(Debug)]
 pub struct Context<'a> {
     /// What the far end stored. The unforgeable half.
-    pub result: &'a serde_json::Value,
+    pub result: &'a batten_facts::json::Value,
     /// What the caller asked for.
-    pub input: &'a serde_json::Value,
+    pub input: &'a batten_facts::json::Value,
     /// The programs the committed config declares, by id.
     pub programs: &'a BTreeMap<String, Program>,
     /// The patterns the committed config declares, by id.
@@ -452,37 +454,37 @@ pub struct Context<'a> {
 /// (an empty-but-present relation set asserts *this row has no blockers*, which is
 /// a claim nothing here checked).
 #[must_use]
-pub fn evaluate(value: &Value, context: &Context<'_>) -> Option<serde_json::Value> {
+pub fn evaluate(value: &Value, context: &Context<'_>) -> Option<batten_facts::json::Value> {
     match value {
-        Value::Literal(text) => Some(serde_json::Value::String(text.clone())),
+        Value::Literal(text) => Some(batten_facts::json::Value::String(text.clone())),
         Value::Branch => context
             .branch
-            .map(|branch| serde_json::Value::String(branch.to_owned())),
-        Value::Inputs(paths) => Some(serde_json::Value::String(
+            .map(|branch| batten_facts::json::Value::String(branch.to_owned())),
+        Value::Inputs(paths) => Some(batten_facts::json::Value::String(
             paths
                 .iter()
                 .flat_map(|path| strings(context.input, path))
                 .collect::<Vec<String>>()
                 .join(" "),
         )),
-        Value::Result(path) => scalar(context.result, path).map(serde_json::Value::String),
-        Value::Input(path) => scalar(context.input, path).map(serde_json::Value::String),
+        Value::Result(path) => scalar(context.result, path).map(batten_facts::json::Value::String),
+        Value::Input(path) => scalar(context.input, path).map(batten_facts::json::Value::String),
         Value::Object(fields) => {
-            let mut object = serde_json::Map::new();
+            let mut object = batten_facts::json::Map::new();
             for (key, expression) in fields {
                 if let Some(rendered) = evaluate(expression, context) {
                     object.insert(key.clone(), rendered);
                 }
             }
-            Some(serde_json::Value::Object(object))
+            Some(batten_facts::json::Value::Object(object))
         }
-        Value::Wrap { from, key } => Some(serde_json::Value::Array(
+        Value::Wrap { from, key } => Some(batten_facts::json::Value::Array(
             strings(context.input, from)
                 .into_iter()
                 .map(|element| {
-                    let mut object = serde_json::Map::new();
-                    object.insert(key.clone(), serde_json::Value::String(element));
-                    serde_json::Value::Object(object)
+                    let mut object = batten_facts::json::Map::new();
+                    object.insert(key.clone(), batten_facts::json::Value::String(element));
+                    batten_facts::json::Value::Object(object)
                 })
                 .collect(),
         )),
@@ -498,7 +500,7 @@ pub fn evaluate(value: &Value, context: &Context<'_>) -> Option<serde_json::Valu
             if span.is_empty() {
                 return None;
             }
-            Some(serde_json::Value::String(span))
+            Some(batten_facts::json::Value::String(span))
         }
         Value::Program { run, stdin, read } => {
             let declared = context.programs.get(run)?;
@@ -551,17 +553,17 @@ pub fn evaluate(value: &Value, context: &Context<'_>) -> Option<serde_json::Valu
 /// switched from one to the other must keep its `read` table's meaning exactly,
 /// and two copies of this match is where that guarantee would quietly stop
 /// holding.
-fn read_back(read: &Read, status: i32, out: &str) -> Option<serde_json::Value> {
+fn read_back(read: &Read, status: i32, out: &str) -> Option<batten_facts::json::Value> {
     match read {
         Read::Status(map) => map
             .get(&status.to_string())
             .cloned()
-            .map(serde_json::Value::String),
-        Read::Stdout => Some(serde_json::Value::String(out.to_owned())),
+            .map(batten_facts::json::Value::String),
+        Read::Stdout => Some(batten_facts::json::Value::String(out.to_owned())),
         Read::StdoutLine(prefix) => out
             .lines()
             .find_map(|line| line.strip_prefix(prefix.as_str()))
-            .map(|rest| serde_json::Value::String(rest.to_owned())),
+            .map(|rest| batten_facts::json::Value::String(rest.to_owned())),
     }
 }
 
@@ -570,11 +572,11 @@ fn read_back(read: &Read, status: i32, out: &str) -> Option<serde_json::Value> {
 /// A string is itself; anything else is its compact JSON. That split is what lets
 /// one `stdin` slot carry both a bare body and an assembled payload without the
 /// consumer declaring which.
-fn as_text(value: &serde_json::Value) -> Option<String> {
+fn as_text(value: &batten_facts::json::Value) -> Option<String> {
     match value {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Null => None,
-        other => serde_json::to_string(other).ok(),
+        batten_facts::json::Value::String(text) => Some(text.clone()),
+        batten_facts::json::Value::Null => None,
+        other => batten_facts::json::to_string(other).ok(),
     }
 }
 
@@ -685,12 +687,14 @@ pub fn render(declared: &Declared, context: &Context<'_>) -> Option<String> {
 /// column recording could-not-look, never a wrong token.
 #[must_use]
 pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
-    fn walk(value: &serde_json::Value, ids: &mut std::collections::BTreeSet<String>) {
+    fn walk(value: &batten_facts::json::Value, ids: &mut std::collections::BTreeSet<String>) {
         match value {
-            serde_json::Value::Object(fields) => {
+            batten_facts::json::Value::Object(fields) => {
                 if let Some(section) = fields.get("section") {
                     for key in ["label", "select"] {
-                        if let Some(id) = section.get(key).and_then(serde_json::Value::as_str) {
+                        if let Some(id) =
+                            section.get(key).and_then(batten_facts::json::Value::as_str)
+                        {
                             ids.insert(id.to_owned());
                         }
                     }
@@ -698,7 +702,7 @@ pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
                 if let Some(ask) = fields
                     .get("authority")
                     .and_then(|authority| authority.get("ask"))
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(batten_facts::json::Value::as_str)
                     && matches!(ask, "ready" | "closing-keys")
                 {
                     ids.extend(
@@ -711,14 +715,16 @@ pub fn pattern_ids(rows: &[&Declared]) -> std::collections::BTreeSet<String> {
                     walk(nested, ids);
                 }
             }
-            serde_json::Value::Array(items) => items.iter().for_each(|item| walk(item, ids)),
+            batten_facts::json::Value::Array(items) => {
+                items.iter().for_each(|item| walk(item, ids))
+            }
             _ => {}
         }
     }
     let mut ids = std::collections::BTreeSet::new();
     for row in rows {
         ids.extend(row.requires_input_matching.values().cloned());
-        if let Ok(serialised) = serde_json::to_value(row) {
+        if let Ok(serialised) = batten_facts::json::to_value(row) {
             walk(&serialised, &mut ids);
         }
     }
@@ -1051,7 +1057,7 @@ mod outcome_tests {
     #[test]
     fn a_rows_pattern_ids_are_every_one_it_can_read() {
         let mut row = declared(&[], &[("command", "fetch")]);
-        let column: Column = serde_json::from_value(serde_json::json!({
+        let column: Column = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "c",
             "value": {"section": {"from": {"result": "body"}, "label": "lab", "select": "sel"}},
         }))
@@ -1066,7 +1072,7 @@ mod outcome_tests {
 
         let mut asking = declared(&[], &[]);
         asking.columns.push(
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "name": "r",
                 "value": {"authority": {"ask": "ready", "stdin": {"result": "body"},
                                         "read": {"status": {"0": "ready"}}}},
@@ -1106,28 +1112,28 @@ mod outcome_tests {
         );
         let patterns = crate::pattern::CompiledPatterns::new([("fetch", "gh pr view")]);
         let programs = std::collections::BTreeMap::new();
-        let selected = serde_json::json!({"command": "gh pr view --json body"});
-        let unselected = serde_json::json!({"command": "ls -la"});
-        let empty = serde_json::json!({});
-        let answered = serde_json::json!({"stdout": "Closes CLOUD-1"});
+        let selected = batten_facts::json::json!({"command": "gh pr view --json body"});
+        let unselected = batten_facts::json::json!({"command": "ls -la"});
+        let empty = batten_facts::json::json!({});
+        let answered = batten_facts::json::json!({"stdout": "Closes CLOUD-1"});
         let row = declared(&["stdout"], &[("command", "fetch")]);
 
-        let context =
-            |input: &'static serde_json::Value, result: &'static serde_json::Value| Context {
-                input,
-                result,
-                branch: Some("work"),
-                root: &fixture,
-                patterns: &patterns,
-                programs: &programs,
-                grammar: None,
-                // FIXED, because this row grades no lifetime. `now` reached
-                // `Context` on trunk while this case was on a branch, and the
-                // rebase merged the two without a textual conflict; the value
-                // is unread here, so a clock would only make the case
-                // non-deterministic for nothing.
-                now: 0,
-            };
+        let context = |input: &'static batten_facts::json::Value,
+                       result: &'static batten_facts::json::Value| Context {
+            input,
+            result,
+            branch: Some("work"),
+            root: &fixture,
+            patterns: &patterns,
+            programs: &programs,
+            grammar: None,
+            // FIXED, because this row grades no lifetime. `now` reached
+            // `Context` on trunk while this case was on a branch, and the
+            // rebase merged the two without a textual conflict; the value
+            // is unread here, so a clock would only make the case
+            // non-deterministic for nothing.
+            now: 0,
+        };
         let _ = &context;
 
         let blocked = Context {
@@ -1185,12 +1191,12 @@ mod outcome_tests {
         let fixture = crate::fixture_root::fixture_root("a_backgrounded_result_is_not_recorded");
         let patterns = crate::pattern::CompiledPatterns::new([("fetch", "gh pr view")]);
         let programs = std::collections::BTreeMap::new();
-        let input = serde_json::json!({"command": "gh pr view --json body"});
-        let backgrounded = serde_json::json!({
+        let input = batten_facts::json::json!({"command": "gh pr view --json body"});
+        let backgrounded = batten_facts::json::json!({
             "stdout": "Command running in background with ID: b1.",
             "backgroundTaskId": "b1",
         });
-        let foreground = serde_json::json!({"stdout": "Closes CLOUD-1"});
+        let foreground = batten_facts::json::json!({"stdout": "Closes CLOUD-1"});
         let mut row = declared(&["stdout"], &[("command", "fetch")]);
         row.refused_when_result = vec!["backgroundTaskId".to_owned()];
         let context = |result| Context {
@@ -1210,8 +1216,8 @@ mod outcome_tests {
     /// A context over `input` and `result` with the given tables, rooted at
     /// `root`. `now` is fixed: nothing here grades a lifetime.
     fn context_over<'a>(
-        input: &'a serde_json::Value,
-        result: &'a serde_json::Value,
+        input: &'a batten_facts::json::Value,
+        result: &'a batten_facts::json::Value,
         programs: &'a BTreeMap<String, Program>,
         patterns: &'a crate::pattern::CompiledPatterns,
         root: &'a Path,
@@ -1253,7 +1259,7 @@ mod outcome_tests {
     /// yield other than exactly the strings the path selects.
     #[test]
     fn strings_yields_exactly_what_the_path_selects() {
-        let value = serde_json::json!({"a": {"list": ["x", 1, "y"], "one": "s"}});
+        let value = batten_facts::json::json!({"a": {"list": ["x", 1, "y"], "one": "s"}});
         assert_eq!(strings(&value, "a.list[]"), vec!["x", "y"]);
         assert_eq!(strings(&value, "a.one"), vec!["s"]);
         assert_eq!(strings(&value, "a.one[]"), Vec::<String>::new());
@@ -1283,8 +1289,8 @@ mod outcome_tests {
         let fixture = crate::fixture_root::fixture_root("evaluate_and_read_back_answer_exactly");
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
-        let input = serde_json::json!({"ids": ["A", "B"]});
-        let result = serde_json::json!({"id": "R"});
+        let input = batten_facts::json::json!({"ids": ["A", "B"]});
+        let result = batten_facts::json::json!({"id": "R"});
         let root = &fixture;
         let context = context_over(&input, &result, &programs, &patterns, root);
         assert_eq!(
@@ -1340,8 +1346,8 @@ mod outcome_tests {
         );
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
-        let input = serde_json::json!({});
-        let result = serde_json::json!({});
+        let input = batten_facts::json::json!({});
+        let result = batten_facts::json::json!({});
         let context = context_over(&input, &result, &programs, &patterns, &fixture);
         let mut col = column(Value::Literal("a b c d".to_owned()));
         col.minus = Some(Value::Literal("b".to_owned()));
@@ -1459,8 +1465,8 @@ mod outcome_tests {
         );
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
-        let input = serde_json::json!({});
-        let result = serde_json::json!({});
+        let input = batten_facts::json::json!({});
+        let result = batten_facts::json::json!({});
         let context = context_over(&input, &result, &programs, &patterns, &fixture);
         let recorded = Recorded {
             matches: [
@@ -1490,8 +1496,8 @@ mod outcome_tests {
         let git_dir = crate::scratch::scratch("recorder-append-all");
         let programs = BTreeMap::new();
         let patterns = crate::pattern::CompiledPatterns::default();
-        let input = serde_json::json!({});
-        let result = serde_json::json!({});
+        let input = batten_facts::json::json!({});
+        let result = batten_facts::json::json!({});
         let context = context_over(&input, &result, &programs, &patterns, &git_dir);
         let mut follow = literal_row("follow", "rec", "Bash", "two");
         follow.requires_recorded = Some(Recorded {

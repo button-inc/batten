@@ -220,8 +220,8 @@ fn doctor_hooks_counts_each_merged_surface_under_the_resolved_home() {
         .at_home(&home)
         .streamed_output()
         .expect("run batten doctor hooks");
-    let document: serde_json::Value =
-        serde_json::from_str(&stdout(&output)).expect("the report is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("the report is JSON");
     let rows = document["harnesses"]
         .as_array()
         .expect("harnesses is a list");
@@ -519,8 +519,8 @@ fn the_data_channel_emits_a_document_even_when_current() {
     let dir = mediator_fixture("mediator-json", b"same", b"same");
     let output = mediator(&dir, Some(&dir.join("planted-bin")), &["--json"]);
     assert_eq!(output.status.code(), Some(0));
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the verdict is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the verdict is JSON");
     assert_eq!(report["state"], "current");
 }
 
@@ -858,8 +858,8 @@ fn json_is_valid_and_carries_every_check() {
     let dir = scratch("doctor-json", true, Some("version = 1\n"));
     let output = doctor(&dir, &["--json"]);
     assert_eq!(output.status.code(), Some(0));
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert_eq!(report["ok"], true);
     let checks = report["checks"].as_array().expect("checks is an array");
     let names: Vec<&str> = checks.iter().filter_map(|c| c["name"].as_str()).collect();
@@ -902,7 +902,8 @@ fn json_carries_a_failure_reason_and_no_path() {
     let dir = scratch("doctor-json-reason", false, None);
     let output = doctor(&dir, &["--json"]);
     let text = String::from_utf8_lossy(&output.stdout);
-    let report: serde_json::Value = serde_json::from_str(&text).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_str(&text).expect("the report is JSON");
     assert_eq!(report["ok"], false);
     assert_eq!(report["checks"][0]["reason"], "config-missing");
     assert!(
@@ -916,8 +917,8 @@ fn a_passing_check_omits_the_reason_rather_than_nulling_it() {
     // An absent field says "there is no reason"; a null one invites a consumer
     // to render the word "null" as though it were one.
     let dir = scratch("doctor-json-omit", true, Some("version = 1\n"));
-    let report: serde_json::Value =
-        serde_json::from_slice(&doctor(&dir, &["--json"]).stdout).expect("JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&doctor(&dir, &["--json"]).stdout).expect("JSON");
     assert!(report["checks"][0].get("reason").is_none());
 }
 
@@ -983,7 +984,8 @@ fn doctor_is_declared_read_in_the_spec() {
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
     let doctor = spec["subcommands"]
         .as_array()
         .expect("subcommands")
@@ -1021,15 +1023,15 @@ fn this_repository_is_healthy() {
         .current_dir(&repo)
         .streamed_output()
         .expect("run batten doctor");
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     let checks = report["checks"].as_array().expect("checks");
     // Excluding a check this run never saw would pass vacuously.
     let transcript = checks
         .iter()
         .find(|check| check["name"] == "transcript")
         .expect("doctor reports the transcript check");
-    let failing: Vec<&serde_json::Value> = checks
+    let failing: Vec<&batten_facts::json::Value> = checks
         .iter()
         .filter(|check| check["ok"] != true && check["name"] != "transcript")
         .map(|check| &check["name"])
@@ -1174,8 +1176,8 @@ fn egress_state(dir: &Path, proxy: Option<&str>, no_proxy: Option<&str>) -> Stri
         .env_remove("BATTEN_CONFIG_FROM")
         .streamed_output()
         .expect("run batten doctor egress -J");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stdout(&json)).expect("the data channel is parseable");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&json)).expect("the data channel is parseable");
     parsed["state"].as_str().unwrap_or_default().to_owned()
 }
 
@@ -1379,8 +1381,8 @@ fn the_data_channel_emits_a_document_even_when_unproxied() {
         .streamed_output()
         .expect("run batten doctor egress -J");
     assert_eq!(json.status.code(), Some(0), "{json:?}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stdout(&json)).expect("the data channel is parseable");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&json)).expect("the data channel is parseable");
     assert_eq!(parsed["state"], "unproxied", "{parsed:?}");
     // The pointer channel and the data channel agree about the same verdict.
     assert_eq!(stdout(&output).trim(), "egress ok");
@@ -1401,8 +1403,8 @@ fn the_data_channel_names_the_failing_state() {
         .streamed_output()
         .expect("run batten doctor egress -J");
     assert_eq!(json.status.code(), Some(1), "{json:?}");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stdout(&json)).expect("the data channel is parseable");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&json)).expect("the data channel is parseable");
     assert_eq!(parsed["state"], "partial", "{parsed:?}");
 }
 
@@ -1435,8 +1437,8 @@ fn the_lowercase_spellings_are_honoured() {
     let output = run(false);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(stdout(&output).trim(), "egress ok");
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stdout(&run(true))).expect("the data channel is parseable");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&run(true))).expect("the data channel is parseable");
     assert_eq!(parsed["state"], "routed", "{parsed:?}");
 }
 
@@ -1521,7 +1523,7 @@ fn gaps_fixture(name: &str) -> PathBuf {
 
 /// One `PreToolUse` shell call in `mode`, adjudicated; returns what the host saw.
 fn adjudicate_shell(dir: &Path, mode: &str, command: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "permission_mode": mode,
         "tool_name": "Bash",
@@ -1604,7 +1606,7 @@ fn the_gap_record_holds_no_argument_text() {
 fn plain_doctor_fails_hook_wiring_on_an_unwired_checkout() {
     // Built by hand rather than through `scratch`, which seeds the wiring.
     let dir = common::scratch_outside_tree("batten-doctor-e2e", "hook-wiring-unwired");
-    common::git_in(&dir, &["init", "-q"]);
+    crate::common::init_main(&dir);
     common::write(&dir, "batten.toml", "version = 1\n");
     let output = doctor(&dir, &[]);
     let out = stdout(&output);
@@ -1631,7 +1633,7 @@ fn plain_doctor_ignores_a_merged_home_registration() {
 
     let hooks = doctor_with_home(&dir, &home, &["hooks", "--json"]);
     assert_eq!(hooks.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_str(&stdout(&hooks)).unwrap();
+    let report: batten_facts::json::Value = batten_facts::json::from_str(&stdout(&hooks)).unwrap();
     let merged = report["harnesses"]
         .as_array()
         .unwrap()

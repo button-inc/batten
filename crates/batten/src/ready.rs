@@ -116,10 +116,10 @@ impl Payload {
     /// [`UsageError`] when the value carries no `.description` — exit 1's
     /// "could not read the input", distinct from a failing block, so a caller
     /// piping the wrong thing never looks like an unrefined issue.
-    pub fn parse(value: &serde_json::Value) -> Result<Self> {
+    pub fn parse(value: &batten_facts::json::Value) -> Result<Self> {
         let description = value
             .get("description")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .ok_or_else(|| {
                 UsageError::raise(
                     "ready: not a get_issue payload with a .description field".to_owned(),
@@ -130,17 +130,17 @@ impl Payload {
         let relations_present = relations.is_some_and(|r| !r.is_null());
         let blocked_by = relations
             .and_then(|r| r.get("blockedBy"))
-            .and_then(serde_json::Value::as_array)
+            .and_then(batten_facts::json::Value::as_array)
             .map_or_default(|edges| ids_of(edges));
         let all_relations = relations
-            .and_then(serde_json::Value::as_object)
+            .and_then(batten_facts::json::Value::as_object)
             .map_or_default(|map| {
                 map.values()
                     .flat_map(|value| match value {
-                        serde_json::Value::Array(edges) => ids_of(edges),
+                        batten_facts::json::Value::Array(edges) => ids_of(edges),
                         other => other
                             .get("id")
-                            .and_then(serde_json::Value::as_str)
+                            .and_then(batten_facts::json::Value::as_str)
                             .map_or_default(|id| vec![id.to_owned()]),
                     })
                     .collect()
@@ -148,12 +148,12 @@ impl Payload {
         Ok(Self {
             id: value
                 .get("id")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .unwrap_or("?")
                 .to_owned(),
             created_at: value
                 .get("createdAt")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(str::to_owned),
             description,
             relations_present,
@@ -164,10 +164,10 @@ impl Payload {
 }
 
 /// Every `id` in a relation array.
-fn ids_of(edges: &[serde_json::Value]) -> Vec<String> {
+fn ids_of(edges: &[batten_facts::json::Value]) -> Vec<String> {
     edges
         .iter()
-        .filter_map(|edge| edge.get("id").and_then(serde_json::Value::as_str))
+        .filter_map(|edge| edge.get("id").and_then(batten_facts::json::Value::as_str))
         .map(str::to_owned)
         .collect()
 }
@@ -1586,7 +1586,7 @@ fn check_claims(
     // A fence that is not an object is a violation rather than an absent one:
     // the author reached for the mechanism and mis-typed it, and reading that as
     // "no object here" would silently drop them back onto the prose path.
-    let Ok(claims) = serde_json::from_str::<serde_json::Value>(source) else {
+    let Ok(claims) = batten_facts::json::from_str::<batten_facts::json::Value>(source) else {
         report.findings.push(Finding {
             line: block_line,
             rule: "claims-object-unparseable".to_owned(),
@@ -1606,7 +1606,7 @@ fn check_claims(
     // still has to name its `gate`.
     let declared = claims
         .get("commit_type")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(|declared| declared.trim().to_ascii_lowercase());
     let prose_only = declared
         .as_deref()
@@ -1629,12 +1629,12 @@ fn check_claims(
         // must be able to SAY so, which is the absence this row exists to make
         // writable. `tests: []` joins it for a `docs` row alone, above.
         let present = match claims.get(key) {
-            None | Some(serde_json::Value::Null) => false,
-            Some(serde_json::Value::String(text)) => !text.trim().is_empty(),
-            Some(serde_json::Value::Array(items)) => {
+            None | Some(batten_facts::json::Value::Null) => false,
+            Some(batten_facts::json::Value::String(text)) => !text.trim().is_empty(),
+            Some(batten_facts::json::Value::Array(items)) => {
                 key == "blockers" || (key == "tests" && prose_only) || !items.is_empty()
             }
-            Some(serde_json::Value::Object(fields)) => !fields.is_empty(),
+            Some(batten_facts::json::Value::Object(fields)) => !fields.is_empty(),
             Some(_) => true,
         };
         if !present {
@@ -1696,10 +1696,10 @@ fn check_claims(
 /// What is decided is the SHAPE — a tool, where it lives, adopt or reject, and a
 /// reason for a rejection. Whether the reason is any good is a judgement, and no
 /// gate here makes one.
-fn check_claimed_prior_art(claims: &serde_json::Value, line: usize, report: &mut Report) {
+fn check_claimed_prior_art(claims: &batten_facts::json::Value, line: usize, report: &mut Report) {
     let entries = match claims.get("prior_art") {
-        None | Some(serde_json::Value::Null) => return,
-        Some(serde_json::Value::Array(entries)) => entries,
+        None | Some(batten_facts::json::Value::Null) => return,
+        Some(batten_facts::json::Value::Array(entries)) => entries,
         // A STRING OR AN OBJECT IS NOT A SEARCH: it passes presence and would
         // otherwise skip every check below.
         Some(_) => {
@@ -1714,7 +1714,7 @@ fn check_claimed_prior_art(claims: &serde_json::Value, line: usize, report: &mut
         // Read the way `commit_type` is: trimmed, case-insensitive.
         let verdict = entry
             .get("verdict")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .map(|verdict| verdict.trim().to_ascii_lowercase());
         if !filled(entry, "tool")
             || !filled(entry, "url")
@@ -1836,17 +1836,17 @@ fn single_spans(line: &str) -> Vec<&str> {
 
 /// The `file` strings of `claims[key][]`, or the strings of `claims[key][]`.
 fn claimed_paths(
-    claims: Option<&serde_json::Value>,
+    claims: Option<&batten_facts::json::Value>,
     key: &str,
     field: Option<&str>,
 ) -> Vec<String> {
     claims
         .and_then(|claims| claims.get(key))
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|entry| match field {
-            Some(field) => entry.get(field).and_then(serde_json::Value::as_str),
+            Some(field) => entry.get(field).and_then(batten_facts::json::Value::as_str),
             None => entry.as_str(),
         })
         .map(|path| path.trim().to_owned())
@@ -1867,7 +1867,7 @@ fn claimed_paths(
 /// code is not on the trunk yet. The note carries the body line, never the path.
 fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
     let claims = claims_fence(&payload.description)
-        .and_then(|source| serde_json::from_str::<serde_json::Value>(source).ok());
+        .and_then(|source| batten_facts::json::from_str::<batten_facts::json::Value>(source).ok());
     let mut exempt = claimed_paths(claims.as_ref(), "tests", Some("file"));
     exempt.extend(claimed_paths(claims.as_ref(), "creates", None));
 
@@ -1915,10 +1915,10 @@ fn check_pointers(payload: &Payload, root: &Path, report: &mut Report) {
 
 /// Whether `entry[key]` is a string with something in it — the one reading of
 /// "filled" every claims list holds an entry's fields to.
-fn filled(entry: &serde_json::Value, key: &str) -> bool {
+fn filled(entry: &batten_facts::json::Value, key: &str) -> bool {
     entry
         .get(key)
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .is_some_and(|text| !text.trim().is_empty())
 }
 
@@ -1945,7 +1945,7 @@ fn filled(entry: &serde_json::Value, key: &str) -> bool {
 /// So what this checks is that a task is NAMED. That is the half that makes the
 /// mechanism unwritable as prose, which is the row's actual point: a field wants
 /// a command, and a sentence does not fit in it.
-fn check_claimed_gate(claims: &serde_json::Value, line: usize, report: &mut Report) {
+fn check_claimed_gate(claims: &batten_facts::json::Value, line: usize, report: &mut Report) {
     let Some(gate) = claims.get("gate") else {
         return;
     };
@@ -1955,7 +1955,10 @@ fn check_claimed_gate(claims: &serde_json::Value, line: usize, report: &mut Repo
             rule: "gate-task-unnamed".to_owned(),
         });
     }
-    if let Some(exits) = gate.get("exits").and_then(serde_json::Value::as_array) {
+    if let Some(exits) = gate
+        .get("exits")
+        .and_then(batten_facts::json::Value::as_array)
+    {
         for exit in exits {
             let outside = exit
                 .as_u64()
@@ -1972,14 +1975,14 @@ fn check_claimed_gate(claims: &serde_json::Value, line: usize, report: &mut Repo
 
 /// `commit_type` — a type the arrow table knows, with the bump derived from it.
 fn check_claimed_type(
-    claims: &serde_json::Value,
+    claims: &batten_facts::json::Value,
     root: &Path,
     line: usize,
     report: &mut Report,
 ) -> Result<()> {
     let Some(declared) = claims
         .get("commit_type")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
     else {
         return Ok(());
     };
@@ -2036,11 +2039,14 @@ fn check_claimed_type(
 fn check_claimed_blockers(
     grammar: &Grammar,
     payload: &Payload,
-    claims: &serde_json::Value,
+    claims: &batten_facts::json::Value,
     line: usize,
     report: &mut Report,
 ) {
-    let Some(blockers) = claims.get("blockers").and_then(serde_json::Value::as_array) else {
+    let Some(blockers) = claims
+        .get("blockers")
+        .and_then(batten_facts::json::Value::as_array)
+    else {
         return;
     };
     let cited: Vec<String> = blockers
@@ -2072,8 +2078,11 @@ fn check_claimed_blockers(
 /// CLOUD-418's obligation as a field. A `§7` paragraph can promise a test and
 /// name no way to tell a discriminating one from coverage; an entry missing
 /// `mutation` cannot.
-fn check_claimed_tests(claims: &serde_json::Value, line: usize, report: &mut Report) {
-    let Some(tests) = claims.get("tests").and_then(serde_json::Value::as_array) else {
+fn check_claimed_tests(claims: &batten_facts::json::Value, line: usize, report: &mut Report) {
+    let Some(tests) = claims
+        .get("tests")
+        .and_then(batten_facts::json::Value::as_array)
+    else {
         return;
     };
     for entry in tests {
@@ -2103,7 +2112,7 @@ fn check_claimed_tests(claims: &serde_json::Value, line: usize, report: &mut Rep
         // format already requires of it.
         let prose = entry
             .get("mutation")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .is_some_and(|text| text.split_whitespace().count() > 1);
         if prose {
             report.findings.push(Finding {
@@ -2247,7 +2256,7 @@ const CLOSED_STATUS_TYPES: [&str; 3] = ["completed", "canceled", "duplicate"];
 #[must_use]
 pub fn adjudicate(
     grammar: &Grammar,
-    payload: &serde_json::Value,
+    payload: &batten_facts::json::Value,
     root: &Path,
 ) -> Option<(i32, String)> {
     let parsed = Payload::parse(payload).ok()?;
@@ -2295,7 +2304,7 @@ pub fn adjudicate(
 /// `None` is could-not-look — an unreadable payload, or a tree whose index will
 /// not open. An empty answer is the honest zero and renders as `0`.
 #[must_use]
-pub fn named_paths(payload: &serde_json::Value, root: &Path) -> Option<(i32, String)> {
+pub fn named_paths(payload: &batten_facts::json::Value, root: &Path) -> Option<(i32, String)> {
     let body = body_text(payload)?;
     let tracked = crate::git::tracked_paths(root).ok()?;
     if tracked.is_empty() {
@@ -2382,12 +2391,12 @@ fn tokens_in(body: &str, by_base: &BTreeMap<&str, Vec<&String>>) -> BTreeSet<Str
 }
 
 /// The body text out of a tracker payload, whatever shape the result carries.
-fn body_text(payload: &serde_json::Value) -> Option<String> {
+fn body_text(payload: &batten_facts::json::Value) -> Option<String> {
     if let Some(text) = payload.as_str() {
         return Some(text.to_owned());
     }
     for key in ["description", "body"] {
-        if let Some(text) = payload.get(key).and_then(serde_json::Value::as_str) {
+        if let Some(text) = payload.get(key).and_then(batten_facts::json::Value::as_str) {
             return Some(text.to_owned());
         }
     }
@@ -2401,7 +2410,7 @@ fn body_text(payload: &serde_json::Value) -> Option<String> {
 #[must_use]
 pub fn verdict_token(
     grammar: &Grammar,
-    payload: &serde_json::Value,
+    payload: &batten_facts::json::Value,
     root: &Path,
 ) -> Option<&'static str> {
     // A CLOSED ROW IS SETTLED, NOT UNREFINED (CLOUD-3078): "close the row you
@@ -2410,7 +2419,7 @@ pub fn verdict_token(
     // write it asks for and every edit after it.
     if payload
         .get("statusType")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .is_some_and(|status| CLOSED_STATUS_TYPES.contains(&status))
     {
         return Some(VERDICT_CLOSED);
@@ -2656,7 +2665,7 @@ mod lint_tests {
         named_paths, owed_from, tokens_in, verdict_token, workspace_version,
     };
     #[cfg(test)]
-    use serde_json::{Value, json};
+    use batten_facts::json::{Value, json};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
@@ -2994,7 +3003,7 @@ mod lint_tests {
         );
     }
 
-    fn complete() -> serde_json::Map<String, Value> {
+    fn complete() -> batten_facts::json::Map<String, Value> {
         let Value::Object(map) = json!({
             "source_of_truth": "the row",
             "gate": {"task": "verify", "exits": [0, 2]},
@@ -3014,7 +3023,7 @@ mod lint_tests {
     fn claimed(
         grammar: &Grammar,
         root: &Path,
-        edit: impl FnOnce(&mut serde_json::Map<String, Value>),
+        edit: impl FnOnce(&mut batten_facts::json::Map<String, Value>),
     ) -> Report {
         let mut object = complete();
         edit(&mut object);
@@ -3048,8 +3057,9 @@ mod lint_tests {
     fn a_required_claim_must_be_present_and_non_empty() {
         let grammar = Grammar::committed();
         let root = versioned("ready-claims-required", "1.2.0");
-        let missing =
-            |edit: fn(&mut serde_json::Map<String, Value>)| rules(&claimed(grammar, &root, edit));
+        let missing = |edit: fn(&mut batten_facts::json::Map<String, Value>)| {
+            rules(&claimed(grammar, &root, edit))
+        };
         assert_eq!(
             missing(|o| {
                 o.insert("source_of_truth".into(), json!(" "));
@@ -3096,7 +3106,7 @@ mod lint_tests {
         let mut grammar = Grammar::resolve_lazily(&super::committed_patterns())
             .expect("the committed table declares the grammar");
         let root = versioned("ready-prior-art", "1.2.0");
-        let feat = |o: &mut serde_json::Map<String, Value>| {
+        let feat = |o: &mut batten_facts::json::Map<String, Value>| {
             o.insert("commit_type".into(), json!("feat"));
         };
         assert!(rules(&claimed(&grammar, &root, feat)).is_empty());

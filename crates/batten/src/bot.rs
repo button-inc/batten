@@ -309,12 +309,15 @@ pub mod forge {
     ///
     /// Anything but a readable answer is an internal error (→ exit `3`): a lane
     /// that cannot read the pull request must not report that it filed nothing.
-    fn get(endpoint: &str) -> Result<serde_json::Value> {
+    fn get(endpoint: &str) -> Result<batten_facts::json::Value> {
         read(endpoint, crate::rest::get(endpoint, None))
     }
 
     /// A read's answer as JSON, refused unless the forge answered it.
-    fn read(endpoint: &str, answer: Option<crate::rest::Answer>) -> Result<serde_json::Value> {
+    fn read(
+        endpoint: &str,
+        answer: Option<crate::rest::Answer>,
+    ) -> Result<batten_facts::json::Value> {
         let answer = answer.ok_or_else(|| {
             anyhow::anyhow!("bot lane: cannot reach the forge for {endpoint} — nothing is written")
         })?;
@@ -325,13 +328,16 @@ pub mod forge {
                 answer.status
             ));
         }
-        serde_json::from_str(&answer.body).map_err(|_| {
+        batten_facts::json::from_str(&answer.body).map_err(|_| {
             anyhow::anyhow!("bot lane: {endpoint} answered with no JSON — nothing is written")
         })
     }
 
     /// A write's answer, refused unless the forge accepted it.
-    fn written(endpoint: &str, answer: Option<crate::rest::Answer>) -> Result<serde_json::Value> {
+    fn written(
+        endpoint: &str,
+        answer: Option<crate::rest::Answer>,
+    ) -> Result<batten_facts::json::Value> {
         let answer = answer.ok_or_else(|| {
             anyhow::anyhow!("bot lane: cannot reach the forge for {endpoint} — nothing is written")
         })?;
@@ -341,21 +347,21 @@ pub mod forge {
                 answer.status
             ));
         }
-        Ok(serde_json::from_str(&answer.body).unwrap_or(serde_json::Value::Null))
+        Ok(batten_facts::json::from_str(&answer.body).unwrap_or(batten_facts::json::Value::Null))
     }
 
     /// A JSON value as the text `--jq` printed for it: a string raw, a number
     /// in decimal, anything absent or null as empty.
-    fn text(value: &serde_json::Value) -> String {
+    fn text(value: &batten_facts::json::Value) -> String {
         match value {
-            serde_json::Value::String(text) => text.clone(),
-            serde_json::Value::Null => String::new(),
+            batten_facts::json::Value::String(text) => text.clone(),
+            batten_facts::json::Value::Null => String::new(),
             other => other.to_string(),
         }
     }
 
     /// The elements of a listing, or none where the answer was not one.
-    fn items(listing: &serde_json::Value) -> &[serde_json::Value] {
+    fn items(listing: &batten_facts::json::Value) -> &[batten_facts::json::Value] {
         listing.as_array().map_or(&[], Vec::as_slice)
     }
 
@@ -370,7 +376,7 @@ pub mod forge {
     }
 
     /// [`pull`]'s reading of the forge's answer.
-    fn pull_of(number: &str, pull: &serde_json::Value) -> Result<Pull> {
+    fn pull_of(number: &str, pull: &batten_facts::json::Value) -> Result<Pull> {
         let title = text(&pull["title"]);
         if title.is_empty() {
             return Err(UsageError::raise(format!(
@@ -462,7 +468,7 @@ pub mod forge {
                 &endpoint,
                 crate::rest::post_json(
                     &endpoint,
-                    &serde_json::json!({ "title": title, "body": body }),
+                    &batten_facts::json::json!({ "title": title, "body": body }),
                 ),
             )?["number"],
         );
@@ -485,7 +491,7 @@ pub mod forge {
         let endpoint = format!("repos/{repo}/pulls/{number}");
         written(
             &endpoint,
-            crate::rest::patch_json(&endpoint, &serde_json::json!({ "body": body })),
+            crate::rest::patch_json(&endpoint, &batten_facts::json::json!({ "body": body })),
         )
         .map(|_| ())
     }
@@ -594,7 +600,7 @@ pub mod forge {
     }
 
     /// Each commit of a pull's listing: its SHA and message.
-    fn commits_of(listing: &serde_json::Value) -> Vec<(String, String)> {
+    fn commits_of(listing: &batten_facts::json::Value) -> Vec<(String, String)> {
         items(listing)
             .iter()
             .map(|commit| (text(&commit["sha"]), text(&commit["commit"]["message"])))
@@ -635,7 +641,7 @@ pub mod forge {
 
         #[test]
         fn text_is_what_the_jq_filter_printed() {
-            let value = serde_json::json!({ "s": "raw", "n": 41, "z": null });
+            let value = batten_facts::json::json!({ "s": "raw", "n": 41, "z": null });
             assert_eq!(text(&value["s"]), "raw");
             assert_eq!(text(&value["n"]), "41");
             assert_eq!(text(&value["z"]), "");
@@ -644,7 +650,7 @@ pub mod forge {
 
         #[test]
         fn items_are_a_listing_s_elements_and_nothing_else() {
-            let listing = serde_json::json!([{ "a": 1 }, { "a": 2 }]);
+            let listing = batten_facts::json::json!([{ "a": 1 }, { "a": 2 }]);
             assert_eq!(items(&listing).len(), 2);
             assert_eq!(items(&listing)[1]["a"], 2);
             assert!(items(&serde_json::json!({ "a": 1 })).is_empty());
@@ -664,7 +670,7 @@ pub mod forge {
 
         #[test]
         fn a_pull_is_read_from_its_fields_and_one_with_no_title_is_refused() {
-            let answer = serde_json::json!({
+            let answer = batten_facts::json::json!({
                 "title": "build(deps): x",
                 "body": "b",
                 "user": { "login": "renovate[bot]" },

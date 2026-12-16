@@ -95,7 +95,7 @@ fn repo(name: &str, recorded: Recorded) -> PathBuf {
             ],
         );
     }
-    git_in(&dir, &["checkout", "-q", "-b", "feature/claim"]);
+    crate::common::branch_here(&dir, "feature/claim");
     dir
 }
 
@@ -134,7 +134,7 @@ fn claim_check(dir: &Path) -> Output {
         format!("issue-read CLOUD-1 - {}\n", digest.trim()),
     )
     .expect("the read receipt");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "id": "CLOUD-1",
         "status": "Todo",
         "description": refined_body(),
@@ -228,7 +228,7 @@ fn assert_resolves_trunk(dir: &Path) {
         "`trunk` is the trunk: {}",
         said(&on_trunk)
     );
-    git_in(dir, &["checkout", "-q", "-b", "elsewhere"]);
+    crate::common::branch_here(dir, "elsewhere");
     let off_trunk = perf_record(dir);
     assert!(
         said(&off_trunk).contains("not the trunk"),

@@ -247,8 +247,8 @@ mod tests {
     fn the_reading_is_byte_stable_across_two_calls() {
         // §6. No clock, no filesystem, no map iteration order reaches the
         // document, so two calls over one input are identical.
-        let first = serde_json::to_string(&capabilities(None)).unwrap();
-        let second = serde_json::to_string(&capabilities(None)).unwrap();
+        let first = batten_facts::json::to_string(&capabilities(None)).unwrap();
+        let second = batten_facts::json::to_string(&capabilities(None)).unwrap();
         assert_eq!(first, second);
     }
 
@@ -278,7 +278,7 @@ mod tests {
             severity: String::from("deny"),
         };
         assert_eq!(gate.line(), "gate no-secrets deny");
-        let json = serde_json::to_string(&gate).unwrap();
+        let json = batten_facts::json::to_string(&gate).unwrap();
         assert_eq!(json, r#"{"id":"no-secrets","severity":"deny"}"#);
     }
 

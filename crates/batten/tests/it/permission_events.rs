@@ -30,17 +30,22 @@ fn root(case: &str) -> PathBuf {
 
 /// A permission event's envelope: `event` is the host's name for it, and
 /// `mode` the `permission_mode` field, absent where `None`.
-fn envelope(event: &str, mode: Option<&str>, tool: &str, input: &serde_json::Value) -> String {
-    let mut payload = serde_json::json!({
+fn envelope(
+    event: &str,
+    mode: Option<&str>,
+    tool: &str,
+    input: &batten_facts::json::Value,
+) -> String {
+    let mut payload = batten_facts::json::json!({
         "hook_event_name": event,
         "tool_name": tool,
         "tool_input": input,
     });
     if let Some(mode) = mode {
-        payload["permission_mode"] = serde_json::Value::from(mode);
+        payload["permission_mode"] = batten_facts::json::Value::from(mode);
     }
     if event == "PermissionDenied" {
-        payload["reason"] = serde_json::Value::from("the classifier's text");
+        payload["reason"] = batten_facts::json::Value::from("the classifier's text");
     }
     payload.to_string()
 }
@@ -50,12 +55,12 @@ fn shell(event: &str, mode: Option<&str>, command: &str) -> String {
         event,
         mode,
         "Bash",
-        &serde_json::json!({ "command": command }),
+        &batten_facts::json::json!({ "command": command }),
     )
 }
 
 /// The hook's exit, and every document it put on stdout, parsed.
-fn adjudicate(root: &Path, payload: &str) -> (Option<i32>, Vec<serde_json::Value>) {
+fn adjudicate(root: &Path, payload: &str) -> (Option<i32>, Vec<batten_facts::json::Value>) {
     let outcome = common::stdin_run(
         &mut common::batten(),
         root,
@@ -65,7 +70,7 @@ fn adjudicate(root: &Path, payload: &str) -> (Option<i32>, Vec<serde_json::Value
     let documents = stdout(&outcome)
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).expect("the host reads JSON"))
+        .map(|line| batten_facts::json::from_str(line).expect("the host reads JSON"))
         .collect();
     (outcome.status.code(), documents)
 }
@@ -87,7 +92,7 @@ fn gaps(root: &Path) -> Vec<String> {
 }
 
 /// Whether `documents` holds the `PermissionRequest` allow.
-fn allowed(documents: &[serde_json::Value]) -> bool {
+fn allowed(documents: &[batten_facts::json::Value]) -> bool {
     documents.iter().any(|document| {
         document["hookSpecificOutput"]["hookEventName"] == "PermissionRequest"
             && document["hookSpecificOutput"]["decision"]["behavior"] == "allow"
@@ -95,7 +100,7 @@ fn allowed(documents: &[serde_json::Value]) -> bool {
 }
 
 /// Whether `documents` holds the `PermissionDenied` retry.
-fn retried(documents: &[serde_json::Value]) -> bool {
+fn retried(documents: &[batten_facts::json::Value]) -> bool {
     documents.iter().any(|document| {
         document["hookSpecificOutput"]["hookEventName"] == "PermissionDenied"
             && document["hookSpecificOutput"]["retry"] == true
@@ -236,7 +241,7 @@ fn a_read_prompt_in_plan_mode_is_granted() {
         "PermissionRequest",
         Some("plan"),
         "Read",
-        &serde_json::json!({ "file_path": "README.md" }),
+        &batten_facts::json::json!({ "file_path": "README.md" }),
     );
     let (code, documents) = adjudicate(&root, &payload);
     assert_eq!(code, Some(0), "{documents:?}");
@@ -274,7 +279,7 @@ fn a_tool_with_no_command_is_answered_too() {
         "PermissionRequest",
         Some("auto"),
         "Read",
-        &serde_json::json!({ "file_path": "README.md" }),
+        &batten_facts::json::json!({ "file_path": "README.md" }),
     );
     let (code, documents) = adjudicate(&root, &payload);
     assert_eq!(code, Some(0), "{documents:?}");
@@ -300,7 +305,7 @@ fn a_dispatch_prompt_in_plan_mode_is_not_granted() {
         "PermissionRequest",
         Some("plan"),
         "mcp__Claude_Code_Remote__create_session",
-        &serde_json::json!({ "prompt": message }),
+        &batten_facts::json::json!({ "prompt": message }),
     );
     let (code, documents) = adjudicate(&root, &payload);
     assert_eq!(code, Some(0), "{documents:?}");
@@ -313,13 +318,13 @@ fn a_dispatch_prompt_in_plan_mode_is_not_granted() {
 #[test]
 fn no_argument_reaches_the_gap_list() {
     let root = root("no-argument");
-    let mut payload: serde_json::Value = serde_json::from_str(&shell(
+    let mut payload: batten_facts::json::Value = batten_facts::json::from_str(&shell(
         "PermissionDenied",
         Some("auto"),
         "ls argument-marker-0b7c",
     ))
     .expect("the envelope parses");
-    payload["reason"] = serde_json::Value::from("reason-marker-3f1a");
+    payload["reason"] = batten_facts::json::Value::from("reason-marker-3f1a");
     let (_, documents) = adjudicate(&root, &payload.to_string());
     let gaps = gaps(&root);
     let seen = format!("{documents:?}{gaps:?}");

@@ -77,11 +77,11 @@ fn resolved(pairs: &[(&str, &str)]) -> Option<String> {
         "mise env exits 0: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let resolved: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("mise env --json is json");
+    let resolved: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("mise env --json is json");
     resolved
         .get("GITHUB_TOKEN")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(str::to_owned)
         .filter(|value| !value.is_empty())
 }

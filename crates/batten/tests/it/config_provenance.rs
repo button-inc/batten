@@ -21,7 +21,7 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::Value;
+use batten_facts::json::Value;
 
 use common::Fixture;
 
@@ -56,7 +56,8 @@ fn shown(dir: &Path, env: &[(&str, &str)]) -> (Vec<u8>, BTreeMap<String, Value>)
         "config show failed: {}",
         common::stderr(&output)
     );
-    let parsed = serde_json::from_slice(&output.stdout).expect("the document is one JSON object");
+    let parsed =
+        batten_facts::json::from_slice(&output.stdout).expect("the document is one JSON object");
     (output.stdout, parsed)
 }
 

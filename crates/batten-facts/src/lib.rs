@@ -23,9 +23,15 @@ pub mod dispatch_goal;
 pub use batten_fsio::durable;
 pub mod error;
 pub mod facts;
+pub mod host;
 pub mod identity;
 /// Rust call sites, parsed — where a token sits, not merely that it appears.
 pub mod invocation;
+pub mod json;
+
+// `batten_facts::json` is the one spelling of JSON in every crate, this one
+// included (CLOUD-3135).
+extern crate self as batten_facts;
 pub mod lap_probe;
 pub mod lock_wait;
 pub mod minted;

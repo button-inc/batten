@@ -43,7 +43,7 @@ impl Env {
         let repo = Fixture::at(root.join("repo"))
             .file("README.md", "base\n")
             .build();
-        git_in(&repo, &["init", "-q"]);
+        crate::common::init_main(&repo);
         crate::common::commit_all(&repo, "base");
         let artifacts = root.join("artifacts");
         fs::create_dir_all(&artifacts).unwrap();
@@ -123,7 +123,7 @@ impl Env {
     }
 
     /// Every stored record, as `state list -J` parses it.
-    fn records(&self) -> Vec<serde_json::Value> {
+    fn records(&self) -> Vec<batten_facts::json::Value> {
         let listed = self.run(&["state", "list", "-J"]);
         assert_eq!(
             listed.status.code(),
@@ -131,11 +131,11 @@ impl Env {
             "state list: {}",
             common::stderr(&listed)
         );
-        serde_json::from_str(&common::stdout(&listed)).expect("state list -J is a document")
+        batten_facts::json::from_str(&common::stdout(&listed)).expect("state list -J is a document")
     }
 
     /// One record by rule id, or `None`.
-    fn record(&self, rule: &str) -> Option<serde_json::Value> {
+    fn record(&self, rule: &str) -> Option<batten_facts::json::Value> {
         self.records()
             .into_iter()
             .find(|record| record["rule"] == rule)
@@ -154,10 +154,10 @@ impl Env {
             .segment()
             .join("findings")
             .join(format!("{fingerprint}.json"));
-        let mut record: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        record["disposition"] = serde_json::Value::String(disposition.to_owned());
-        fs::write(&path, serde_json::to_string(&record).unwrap()).unwrap();
+        let mut record: batten_facts::json::Value =
+            batten_facts::json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        record["disposition"] = batten_facts::json::Value::String(disposition.to_owned());
+        fs::write(&path, batten_facts::json::to_string(&record).unwrap()).unwrap();
         assert_eq!(
             self.records()
                 .iter()
@@ -312,8 +312,7 @@ fn a_module_only_finding_can_be_baselined() {
     // the verb rather than anything about policy findings, and a fixture that
     // tripped it would report a refusal about the tree while claiming to say
     // something about the finding.
-    git_in(&env.repo, &["add", "-A"]);
-    git_in(&env.repo, &["commit", "-q", "-m", "the fixture"]);
+    crate::common::commit_all(&env.repo, "the fixture");
     // AND THE LANDING TARGET, which `Fixture::base_commit` mints and `Env` does
     // not. `baseline` refuses a tree it cannot call landed, and it takes THREE
     // things to call it that: committed paths, the ref itself, and a declared
@@ -325,10 +324,7 @@ fn a_module_only_finding_can_be_baselined() {
     // policy findings; a fixture tripping one would report about the tree while
     // claiming to report about the finding. Guessed twice before reading
     // `worktree.rs`, which is what settled it.
-    git_in(
-        &env.repo,
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    );
+    crate::common::set_ref(&env.repo, "refs/remotes/origin/main", "HEAD");
     assert_eq!(env.run(&["enforce"]).status.code(), Some(2));
 
     let baselined = env.run(&["baseline"]);

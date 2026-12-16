@@ -172,7 +172,7 @@ fn fixture(name: &str, config: &str, diverge: bool) -> PathBuf {
     write(&dir, "batten.toml", config);
     write(&dir, "probe.rego", PROBE);
     write(&dir, "pinned.toml", "pin = \"staged\"\n");
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
     crate::common::commit_all(&dir, "chore: base");
@@ -247,7 +247,7 @@ fn an_unstaged_path_is_could_not_look_never_an_empty_node() {
     let dir = scratch("staged-facts-unstaged");
     write(&dir, "batten.toml", CONFIG);
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     // `pinned.toml` is never written and never staged.
     let outcome = check(&dir);
     let (answer, cause) = (stdout(&outcome), stderr(&outcome));
@@ -404,11 +404,10 @@ fn a_declared_lock_path_is_could_not_look_rather_than_a_silent_pass() {
     // Valid TOML, and identical in content to the `pinned.toml` fixture above
     // that DOES resolve. Only the extension differs, which is the whole finding.
     write(&dir, "pinned.lock", "pin = \"staged\"\n");
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
     let outcome = check(&dir);
     let (answer, cause) = (stdout(&outcome), stderr(&outcome));
     assert!(
@@ -443,11 +442,10 @@ fn a_declared_format_resolves_a_staged_path_the_extension_cannot() {
     write(&dir, "batten.toml", LOCK_DECLARED);
     write(&dir, "lock.rego", LOCK_PROBE);
     write(&dir, "pinned.lock", "pin = \"staged\"\n");
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
     let outcome = check(&dir);
     let (answer, cause) = (stdout(&outcome), stderr(&outcome));
     assert!(
@@ -529,7 +527,7 @@ fn lock_fixture(name: &str, lock: &str) -> PathBuf {
     write(&dir, "batten.toml", crate::lock_complete::CONFIG);
     write(&dir, "policy/lock-complete.rego", &module);
     write(&dir, "mise.lock", lock);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
     crate::common::commit_all(&dir, "chore: base");

@@ -230,7 +230,7 @@ pub fn document(root: &Command) -> SpecDocument {
 /// Returns an error only if serialization itself fails, which for this
 /// data-only tree does not occur in practice.
 pub fn to_json(spec: &SpecDocument) -> anyhow::Result<String> {
-    Ok(serde_json::to_string_pretty(spec)?)
+    Ok(batten_facts::json::to_string_pretty(spec)?)
 }
 
 /// The derived agent read-only allowlist (CLOUD-28): every command path whose
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn json_parses_and_names_the_root() {
         let json = to_json(&doc()).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let value: batten_facts::json::Value = batten_facts::json::from_str(&json).unwrap();
         // Flattened, so the tree's own keys stay at the document root: adding a
         // derivation beside them must not re-nest what a consumer already reads.
         assert_eq!(value["path"], "batten");

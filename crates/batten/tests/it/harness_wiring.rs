@@ -365,7 +365,7 @@ fn fixture(name: &str, committed: &str, merged: Option<&str>) -> (PathBuf, PathB
     let module = std::fs::read_to_string(at_root("policy/harness-wiring.rego")).unwrap();
     write(&repo, "harness-wiring.rego", &module);
     write(&repo, ".claude/settings.json", committed);
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     git_in(&repo, &["add", "-A"]);
 
     // OUTSIDE the repository, which is the point of the merged half: a path under
@@ -518,7 +518,7 @@ fn a_tree_with_no_wiring_surface_is_clean() {
     write(&repo, "batten.toml", &config());
     let module = std::fs::read_to_string(at_root("policy/harness-wiring.rego")).unwrap();
     write(&repo, "harness-wiring.rego", &module);
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     git_in(&repo, &["add", "-A"]);
     let output = check(&repo, None);
     assert!(
@@ -870,7 +870,8 @@ fn a_missing_surface_names_its_file_and_fix() {
             .expect("the binary runs")
     };
     let json = run(&["doctor", "hooks", "--json"]);
-    let report: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json parses");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&json.stdout).expect("json parses");
     let cursor = report["harnesses"]
         .as_array()
         .expect("harnesses")
@@ -900,7 +901,7 @@ fn a_missing_surface_names_its_file_and_fix() {
 
 /// A git repository with `body` at `.cursor/hooks.json`, and the cursor row of
 /// `doctor hooks --json` over it.
-fn cursor_row(name: &str, body: &serde_json::Value) -> serde_json::Value {
+fn cursor_row(name: &str, body: &batten_facts::json::Value) -> batten_facts::json::Value {
     let repo = common::scratch(name).join("repo");
     std::fs::create_dir_all(&repo).expect("the fixture");
     common::init_repo(&repo);
@@ -914,7 +915,8 @@ fn cursor_row(name: &str, body: &serde_json::Value) -> serde_json::Value {
         .env_remove("CLAUDE_PID")
         .streamed_output()
         .expect("the binary runs");
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json parses");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("json parses");
     report["harnesses"]
         .as_array()
         .expect("harnesses")
@@ -952,7 +954,7 @@ const CURSOR_EVENTS: [&str; 20] = [
     "afterTabFileEdit",
 ];
 
-fn unregistered(row: &serde_json::Value) -> Vec<serde_json::Value> {
+fn unregistered(row: &batten_facts::json::Value) -> Vec<batten_facts::json::Value> {
     row["findings"]
         .as_array()
         .expect("findings")
@@ -964,13 +966,13 @@ fn unregistered(row: &serde_json::Value) -> Vec<serde_json::Value> {
 
 #[test]
 fn a_flat_host_is_generated_flat() {
-    let generate = |harness: &str| -> serde_json::Value {
+    let generate = |harness: &str| -> batten_facts::json::Value {
         let output = common::batten()
             .current_dir(common::committed_repo())
             .args(["generate", "hooks", "--harness", harness])
             .streamed_output()
             .expect("the binary runs");
-        serde_json::from_slice(&output.stdout).expect("generate hooks parses")
+        batten_facts::json::from_slice(&output.stdout).expect("generate hooks parses")
     };
     let cursor = generate("cursor");
     assert_eq!(cursor["version"], 1, "{cursor}");
@@ -987,16 +989,16 @@ fn a_flat_host_is_generated_flat() {
 
 #[test]
 fn a_hand_written_flat_cursor_file_is_registered() {
-    let mut hooks = serde_json::Map::new();
+    let mut hooks = batten_facts::json::Map::new();
     for event in CURSOR_EVENTS {
         hooks.insert(
             event.to_owned(),
-            serde_json::json!([{"command": "batten adjudicate --harness cursor"}]),
+            batten_facts::json::json!([{"command": "batten adjudicate --harness cursor"}]),
         );
     }
     let row = cursor_row(
         "cursor-flat-registered",
-        &serde_json::json!({"version": 1, "hooks": hooks}),
+        &batten_facts::json::json!({"version": 1, "hooks": hooks}),
     );
     assert!(unregistered(&row).is_empty(), "{row}");
     assert_eq!(row["registrations"], CURSOR_EVENTS.len(), "{row}");
@@ -1004,14 +1006,17 @@ fn a_hand_written_flat_cursor_file_is_registered() {
 
 #[test]
 fn a_nested_cursor_file_reads_unregistered() {
-    let mut hooks = serde_json::Map::new();
+    let mut hooks = batten_facts::json::Map::new();
     for event in CURSOR_EVENTS {
         hooks.insert(
             event.to_owned(),
-            serde_json::json!([{"hooks": [{"type": "command", "command": "batten adjudicate --harness cursor"}]}]),
+            batten_facts::json::json!([{"hooks": [{"type": "command", "command": "batten adjudicate --harness cursor"}]}]),
         );
     }
-    let row = cursor_row("cursor-nested-unread", &serde_json::json!({"hooks": hooks}));
+    let row = cursor_row(
+        "cursor-nested-unread",
+        &batten_facts::json::json!({"hooks": hooks}),
+    );
     let owed = unregistered(&row);
     assert_eq!(owed.len(), CURSOR_EVENTS.len(), "{row}");
     assert!(

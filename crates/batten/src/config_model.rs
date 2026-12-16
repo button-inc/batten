@@ -498,7 +498,7 @@ pub struct Config {
     /// a dead gate and no date decides a verdict.
     #[serde(default, rename = "waiver", skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
-    waivers: Option<serde_json::Value>,
+    waivers: Option<batten_facts::json::Value>,
     /// Decisions deferred on a condition the tree can check (CLOUD-759).
     ///
     /// The condition lives here as DATA rather than as prose in a tracker body,
@@ -1076,7 +1076,7 @@ pub struct Perf {
     /// judged at the gate's one threshold.
     #[serde(default, rename = "exempt", skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
-    pub exempt: Option<serde_json::Value>,
+    pub exempt: Option<batten_facts::json::Value>,
     /// The wall-clock budget `batten perf latency` holds a command to
     /// (CLOUD-843). Absent means the verb has nothing to time, which it refuses
     /// rather than reporting a measurement it never took.
@@ -2738,14 +2738,14 @@ pub struct Prune {
     /// written for the floor model still loads while its pin moves; the
     /// collector's band ([`Prune::min_free_mb`]) replaces it.
     #[serde(default, skip_serializing)]
-    pub warm: Option<serde_json::Value>,
+    pub warm: Option<batten_facts::json::Value>,
     /// RETIRED (CLOUD-2198): the cold floor. Read and ignored, as `warm`.
     #[serde(default, skip_serializing)]
-    pub cold: Option<serde_json::Value>,
+    pub cold: Option<batten_facts::json::Value>,
     /// RETIRED (CLOUD-2198): the escalation's regrowable roots. Read and
     /// ignored, as `warm`: the collector never drops a cache whole.
     #[serde(default, skip_serializing)]
-    pub regrowable: Option<serde_json::Value>,
+    pub regrowable: Option<batten_facts::json::Value>,
     /// Below this much free space, in MB, the disk collector runs (CLOUD-2197):
     /// on every mediated call, and throughout `land` and `mutate sweep`. Nix's
     /// `min-free`. Declared with [`Prune::max_free_mb`] or not at all; absent,
@@ -3551,9 +3551,9 @@ pub enum RuleKind {
 /// refuses, or refusing one it accepts.
 pub(crate) fn preset_name_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let _ = generator;
-    let names: Vec<serde_json::Value> = preset_names()
+    let names: Vec<batten_facts::json::Value> = preset_names()
         .into_iter()
-        .map(|name| serde_json::Value::String(name.to_owned()))
+        .map(|name| batten_facts::json::Value::String(name.to_owned()))
         .collect();
     schemars::json_schema!({
         "type": ["string", "null"],
@@ -7632,7 +7632,7 @@ pub struct Handler {
     /// decides a handler's standing; its `owner` names the issue retiring it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
-    pub expires: Option<serde_json::Value>,
+    pub expires: Option<batten_facts::json::Value>,
     /// Whether this handler's advisory is a **pre-approval** rather than a note.
     ///
     /// CLOUD-191's channel, and the reason it is a column rather than a new exit
@@ -8324,7 +8324,7 @@ impl Config {
 
     /// The `waiver` part, recorded as read.
     #[must_use]
-    pub fn waivers(&self) -> &Option<serde_json::Value> {
+    pub fn waivers(&self) -> &Option<batten_facts::json::Value> {
         batten_base::config_reads::mark("waiver");
         &self.waivers
     }
@@ -9020,12 +9020,12 @@ impl Config {
 
     /// The `waivers` field, unrecorded, for the loader.
     #[must_use]
-    pub(in crate::loader) fn waivers_raw(&self) -> &Option<serde_json::Value> {
+    pub(in crate::loader) fn waivers_raw(&self) -> &Option<batten_facts::json::Value> {
         &self.waivers
     }
 
     /// The `waivers` field, mutably, for the loader.
-    pub(in crate::loader) fn waivers_mut(&mut self) -> &mut Option<serde_json::Value> {
+    pub(in crate::loader) fn waivers_mut(&mut self) -> &mut Option<batten_facts::json::Value> {
         &mut self.waivers
     }
 

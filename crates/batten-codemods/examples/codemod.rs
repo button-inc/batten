@@ -49,7 +49,14 @@ fn main() -> std::io::Result<()> {
     let (mut read, mut rewritten, mut refused) = (0_usize, 0_usize, 0_usize);
     for path in walk(std::path::Path::new(&root)) {
         let spelled = path.to_string_lossy();
-        if chosen.skip.iter().any(|suffix| spelled.ends_with(suffix)) {
+        // A suffix ending `/` names a directory: every file under it is skipped.
+        if chosen.skip.iter().any(|suffix| {
+            if suffix.ends_with('/') {
+                spelled.contains(suffix)
+            } else {
+                spelled.ends_with(suffix)
+            }
+        }) {
             continue;
         }
         let Ok(text) = batten::fsio::read_to_string(&path) else {

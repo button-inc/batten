@@ -157,7 +157,7 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
     }
     // No global or system config: a contributor's own git settings must not be
     // able to change a verdict here (CLOUD-282).
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&root);
     root
 }
 

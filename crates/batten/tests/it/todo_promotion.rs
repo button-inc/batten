@@ -101,7 +101,7 @@ fn read_result(description: &str) -> String {
 
 /// A post-tool envelope: the event the mint reads, with the host's own result key.
 fn post_tool(tool: &str, response: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!(
         "{{\"hook_event_name\":\"PostToolUse\",\"tool_name\":{encoded},\
          \"tool_input\":{{}},\"tool_response\":{response}}}"
@@ -110,7 +110,7 @@ fn post_tool(tool: &str, response: &str) -> String {
 
 /// A pre-tool envelope: the event the row decides.
 fn pre_tool(tool: &str, input: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!("{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{encoded},\"tool_input\":{input}}}")
 }
 

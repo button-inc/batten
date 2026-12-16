@@ -74,8 +74,8 @@ fn root() -> PathBuf {
     .clone()
 }
 
-fn envelope(mode: &str, tool: &str, input: &serde_json::Value) -> String {
-    serde_json::json!({
+fn envelope(mode: &str, tool: &str, input: &batten_facts::json::Value) -> String {
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "permission_mode": mode,
         "tool_name": tool,
@@ -85,7 +85,11 @@ fn envelope(mode: &str, tool: &str, input: &serde_json::Value) -> String {
 }
 
 fn shell(mode: &str, command: &str) -> String {
-    envelope(mode, "Bash", &serde_json::json!({ "command": command }))
+    envelope(
+        mode,
+        "Bash",
+        &batten_facts::json::json!({ "command": command }),
+    )
 }
 
 /// The committed rows with `auto-mode-is-preapproved` left out of the preset
@@ -155,7 +159,7 @@ fn assert_narrow_not_granted(payload: &str) {
 /// Every document the hook put on stdout, parsed, decided in process over
 /// [`root`] (CLOUD-2904): its reviewed scripts, session window and `batten mcp
 /// call` rewrite included, under the environment a spawn is given.
-fn documents(payload: &str) -> Vec<serde_json::Value> {
+fn documents(payload: &str) -> Vec<batten_facts::json::Value> {
     parsed(&common::adjudicate_output(
         &root(),
         &["--harness", "claude-code"],
@@ -164,13 +168,13 @@ fn documents(payload: &str) -> Vec<serde_json::Value> {
 }
 
 /// [`documents`] with the host's background maximum raised to `ms`.
-fn documents_at_host_max(ms: &str, payload: &str) -> Vec<serde_json::Value> {
+fn documents_at_host_max(ms: &str, payload: &str) -> Vec<batten_facts::json::Value> {
     documents_with(&[("BASH_MAX_TIMEOUT_MS", ms)], payload)
 }
 
 /// [`documents`] with each of `vars` set on the spawn's environment, through
 /// the host-environment seam rather than a spawned child's (CLOUD-2904).
-fn documents_with(vars: &[(&str, &str)], payload: &str) -> Vec<serde_json::Value> {
+fn documents_with(vars: &[(&str, &str)], payload: &str) -> Vec<batten_facts::json::Value> {
     let env = vars.iter().fold(common::spawn_env(), |env, (name, value)| {
         env.set(name, *value)
     });
@@ -178,7 +182,7 @@ fn documents_with(vars: &[(&str, &str)], payload: &str) -> Vec<serde_json::Value
         common::adjudicate_under(env, &root(), &["--harness", "claude-code"], payload);
     assert_ne!(code, Some(3), "the verb answered: {err}");
     out.lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
+        .filter_map(|line| batten_facts::json::from_str(line).ok())
         .collect()
 }
 
@@ -230,11 +234,11 @@ fn a_host_global_git_config_never_reaches_the_hook() {
     );
 }
 
-fn parsed(outcome: &std::process::Output) -> Vec<serde_json::Value> {
+fn parsed(outcome: &std::process::Output) -> Vec<batten_facts::json::Value> {
     stdout(outcome)
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).expect("the host reads JSON"))
+        .map(|line| batten_facts::json::from_str(line).expect("the host reads JSON"))
         .collect()
 }
 
@@ -339,11 +343,11 @@ fn assert_not_plan_refused(payload: &str) {
 }
 
 /// The `updatedInput` the grant carries, or `None` where it carries none.
-fn updated_input(payload: &str) -> Option<serde_json::Value> {
+fn updated_input(payload: &str) -> Option<batten_facts::json::Value> {
     updated_in(documents(payload))
 }
 
-fn updated_in(documents: Vec<serde_json::Value>) -> Option<serde_json::Value> {
+fn updated_in(documents: Vec<batten_facts::json::Value>) -> Option<batten_facts::json::Value> {
     documents.into_iter().find_map(|document| {
         document
             .get("hookSpecificOutput")?
@@ -352,7 +356,7 @@ fn updated_in(documents: Vec<serde_json::Value>) -> Option<serde_json::Value> {
     })
 }
 
-fn background(input: &serde_json::Value) -> String {
+fn background(input: &batten_facts::json::Value) -> String {
     envelope("auto", "Bash", input)
 }
 
@@ -389,7 +393,7 @@ fn a_bare_pinned_call_runs_under_the_pin_and_says_so() {
             &[("MISE_DATA_DIR", &data.to_string_lossy())],
             &shell("default", command),
         );
-        let text = serde_json::to_string(&documents).expect("documents");
+        let text = batten_facts::json::to_string(&documents).expect("documents");
         assert!(
             text.contains("call pin now"),
             "the declared verdict says so: {text}"
@@ -426,7 +430,7 @@ fn a_pinned_read_keeps_its_grant_and_its_warnings() {
         &[("MISE_DATA_DIR", &data.to_string_lossy())],
         &shell("default", "gh pr view 1"),
     );
-    let text = serde_json::to_string(&documents).expect("documents");
+    let text = batten_facts::json::to_string(&documents).expect("documents");
     assert!(
         text.contains("call read now"),
         "the read's grant stands: {text}"
@@ -454,7 +458,7 @@ fn the_bypass_variable_keeps_a_pinned_call_bare() {
         updated_in(documents.clone()).is_none(),
         "no rewrite: {documents:?}"
     );
-    let text = serde_json::to_string(&documents).expect("documents");
+    let text = batten_facts::json::to_string(&documents).expect("documents");
     assert!(!text.contains("\"deny\""), "not refused: {text}");
 }
 
@@ -494,7 +498,7 @@ fn a_bare_call_another_row_refuses_is_not_rewritten() {
 /// sweep backgrounded with no `timeout` was killed at the 30-minute default.
 #[test]
 fn a_backgrounded_call_without_a_timeout_is_rewritten_to_the_maximum() {
-    let payload = background(&serde_json::json!({
+    let payload = background(&batten_facts::json::json!({
         "command": "mise run mutant",
         "run_in_background": true,
         "description": "Run the mutant task",
@@ -515,7 +519,7 @@ fn a_backgrounded_call_without_a_timeout_is_rewritten_to_the_maximum() {
 /// longer background call, so the pin is that maximum rather than two hours.
 #[test]
 fn a_raised_host_maximum_is_the_pinned_timeout() {
-    let payload = background(&serde_json::json!({
+    let payload = background(&batten_facts::json::json!({
         "command": "mise run mutant",
         "run_in_background": true,
     }));
@@ -526,7 +530,7 @@ fn a_raised_host_maximum_is_the_pinned_timeout() {
 
 #[test]
 fn an_explicit_timeout_is_left_alone() {
-    let payload = background(&serde_json::json!({
+    let payload = background(&batten_facts::json::json!({
         "command": "mise run mutant",
         "run_in_background": true,
         "timeout": 600_000,
@@ -542,7 +546,7 @@ fn an_explicit_timeout_is_left_alone() {
 /// with the ceiling. Measured 29 Nov: a lap named 14400000 was killed 4 h in.
 #[test]
 fn a_backgrounded_lap_with_a_short_timeout_takes_the_maximum() {
-    let call = serde_json::json!({
+    let call = batten_facts::json::json!({
         "command": "mise run land --hold",
         "run_in_background": true,
         "timeout": 14_400_000,
@@ -564,7 +568,7 @@ fn a_backgrounded_lap_with_a_short_timeout_takes_the_maximum() {
 /// lap that names exactly that is already at the maximum and is not rewritten.
 #[test]
 fn a_backgrounded_lap_at_the_maximum_is_not_rewritten() {
-    let payload = background(&serde_json::json!({
+    let payload = background(&batten_facts::json::json!({
         "command": "mise run land --hold",
         "run_in_background": true,
         "timeout": 7_200_000,
@@ -577,8 +581,8 @@ fn a_foreground_call_is_not_rewritten() {
     // A GRANTED foreground call: the rewrite rides only a grant, so a call this
     // repository refuses (a foreground `mise`) would pass whatever the module did.
     for input in [
-        serde_json::json!({ "command": "git status", "run_in_background": false }),
-        serde_json::json!({ "command": "git status" }),
+        batten_facts::json::json!({ "command": "git status", "run_in_background": false }),
+        batten_facts::json::json!({ "command": "git status" }),
     ] {
         let payload = background(&input);
         let (decision, _) = verdict(&payload).unwrap_or_default();
@@ -593,7 +597,7 @@ fn a_host_read_is_preapproved_in_every_mode() {
         let read = envelope(
             mode,
             "Read",
-            &serde_json::json!({ "file_path": "README.md" }),
+            &batten_facts::json::json!({ "file_path": "README.md" }),
         );
         assert_granted_by(&read, "call read now");
     }
@@ -605,7 +609,7 @@ fn a_host_read_is_preapproved_in_every_mode() {
 #[test]
 fn a_grant_says_its_definition_once_per_window() {
     let read = |session: &str| {
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "session_id": session,
             "permission_mode": "default",
@@ -646,7 +650,7 @@ fn a_preapproval_reason_labels_its_rule_and_verdict() {
     let read = envelope(
         "default",
         "Read",
-        &serde_json::json!({ "file_path": "README.md" }),
+        &batten_facts::json::json!({ "file_path": "README.md" }),
     );
     let (decision, reason) = verdict(&read).unwrap_or_default();
     assert_eq!(decision, "allow", "{reason}");
@@ -667,7 +671,7 @@ fn a_preapproval_reason_labels_its_rule_and_verdict() {
 #[test]
 fn an_unsubscribe_is_preapproved_in_every_mode() {
     let _in_process = InProcess::on();
-    let drop = serde_json::json!({ "owner": "o", "repo": "r", "pullNumber": 1 });
+    let drop = batten_facts::json::json!({ "owner": "o", "repo": "r", "pullNumber": 1 });
     for mode in ["default", "plan", "auto", "acceptEdits"] {
         for tool in [
             "mcp__Claude_Code_Remote__unsubscribe_pr_activity",
@@ -710,7 +714,7 @@ fn an_mcp_read_verb_is_preapproved() {
     let read = envelope(
         "default",
         "mcp__serena__list_memories",
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     );
     assert_granted_by(&read, "call read now");
 }
@@ -723,7 +727,7 @@ fn a_session_read_is_preapproved_in_plan_mode() {
     let read = envelope(
         "plan",
         "mcp__Claude_Code_Remote__get_session",
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     );
     assert_granted_by(&read, "call read now");
 }
@@ -747,7 +751,7 @@ fn dispatch_root() -> PathBuf {
 }
 
 /// Every document the hook put on stdout in [`dispatch_root`], parsed.
-fn dispatch_documents(payload: &str) -> Vec<serde_json::Value> {
+fn dispatch_documents(payload: &str) -> Vec<batten_facts::json::Value> {
     let outcome =
         common::adjudicate_output(&dispatch_root(), &["--harness", "claude-code"], payload);
     parsed(&outcome)
@@ -776,7 +780,7 @@ fn linted_brief(marker: &str) -> String {
 
 /// A `send_message` carrying `message`, in `mode`, at the event the host names.
 fn dispatch_at(event: &str, mode: &str, message: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": event,
         "permission_mode": mode,
         "tool_name": "mcp__Claude_Code_Remote__send_message",
@@ -847,13 +851,13 @@ fn an_implementer_subagent_and_a_workflow_are_preapproved_in_auto() {
     let implementer = envelope(
         "auto",
         "Agent",
-        &serde_json::json!({ "subagent_type": "general-purpose", "prompt": "x", "description": "x" }),
+        &batten_facts::json::json!({ "subagent_type": "general-purpose", "prompt": "x", "description": "x" }),
     );
     assert_granted_by(&implementer, "agent open now");
     let workflow = envelope(
         "auto",
         "Workflow",
-        &serde_json::json!({ "script": "export const meta = {}" }),
+        &batten_facts::json::json!({ "script": "export const meta = {}" }),
     );
     assert_granted_by(&workflow, "agent open now");
 }
@@ -867,7 +871,7 @@ fn an_implementer_subagent_is_not_preapproved_in_default_mode() {
     let implementer = envelope(
         "default",
         "Agent",
-        &serde_json::json!({ "subagent_type": "general-purpose", "prompt": "x", "description": "x" }),
+        &batten_facts::json::json!({ "subagent_type": "general-purpose", "prompt": "x", "description": "x" }),
     );
     assert_not_granted_by(&implementer, "agent open now");
 }
@@ -878,7 +882,7 @@ fn an_implementer_subagent_is_not_preapproved_in_plan_mode() {
     let implementer = envelope(
         "plan",
         "Agent",
-        &serde_json::json!({ "subagent_type": "general-purpose", "prompt": "x", "description": "x" }),
+        &batten_facts::json::json!({ "subagent_type": "general-purpose", "prompt": "x", "description": "x" }),
     );
     assert_plan_refused(&implementer);
 }
@@ -891,7 +895,7 @@ fn a_worktree_spawn_is_refused_in_auto() {
     let worktree = envelope(
         "auto",
         "Agent",
-        &serde_json::json!({ "subagent_type": "general-purpose", "isolation": "worktree", "prompt": "x" }),
+        &batten_facts::json::json!({ "subagent_type": "general-purpose", "isolation": "worktree", "prompt": "x" }),
     );
     let (decision, reason) = documents_with(&[("CLAUDE_CODE_REMOTE", "true")], &worktree)
         .iter()
@@ -932,8 +936,7 @@ fn a_worktree_spawn_is_refused_in_auto() {
 #[test]
 fn a_memory_write_is_preapproved_outside_plan_mode() {
     let _in_process = InProcess::on();
-    let edit =
-        serde_json::json!({ "memory_name": "x", "needle": "a", "repl": "b", "mode": "literal" });
+    let edit = batten_facts::json::json!({ "memory_name": "x", "needle": "a", "repl": "b", "mode": "literal" });
     for tool in [
         "mcp__serena__write_memory",
         "mcp__serena__edit_memory",
@@ -957,7 +960,7 @@ fn a_noun_first_mcp_read_is_preapproved() {
         "mcp__Miro__board_preview_read",
     ] {
         assert_granted_by(
-            &envelope("plan", tool, &serde_json::json!({})),
+            &envelope("plan", tool, &batten_facts::json::json!({})),
             "call read now",
         );
     }
@@ -979,7 +982,7 @@ fn a_write_named_like_a_list_is_not_preapproved() {
         "mcp__Claude_Docs__mark_as_read",
     ] {
         assert_not_granted_by(
-            &envelope("default", tool, &serde_json::json!({})),
+            &envelope("default", tool, &batten_facts::json::json!({})),
             "call read now",
         );
     }
@@ -991,7 +994,7 @@ fn an_mcp_trigger_is_not_preapproved() {
     let trigger = envelope(
         "default",
         "mcp__github__actions_run_trigger",
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     );
     assert_not_granted_by(&trigger, "call read now");
 }
@@ -1001,7 +1004,7 @@ fn an_mcp_write_is_not_preapproved() {
     let write = envelope(
         "default",
         "mcp__Linear__save_comment",
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     );
     assert_not_granted_by(&write, "call read now");
 }
@@ -1011,7 +1014,7 @@ fn a_declared_read_only_subagent_is_preapproved() {
     let explore = envelope(
         "plan",
         "Agent",
-        &serde_json::json!({ "subagent_type": "Explore", "prompt": "x", "description": "x" }),
+        &batten_facts::json::json!({ "subagent_type": "Explore", "prompt": "x", "description": "x" }),
     );
     assert_granted_by(&explore, "call read now");
 }
@@ -1042,13 +1045,13 @@ fn an_edit_and_a_shell_write_are_preapproved_in_auto() {
     let edit = envelope(
         "auto",
         "Edit",
-        &serde_json::json!({ "file_path": "/tmp/batten-preapprove/notes.md", "old_string": "a", "new_string": "b" }),
+        &batten_facts::json::json!({ "file_path": "/tmp/batten-preapprove/notes.md", "old_string": "a", "new_string": "b" }),
     );
     assert_granted_by(&edit, "call grant now");
     let write = envelope(
         "auto",
         "Write",
-        &serde_json::json!({ "file_path": "/tmp/batten-preapprove/notes.txt", "content": "x" }),
+        &batten_facts::json::json!({ "file_path": "/tmp/batten-preapprove/notes.txt", "content": "x" }),
     );
     assert_granted_by(&write, "call grant now");
     assert_granted_by(&shell("auto", "python3 tools/x.py"), "call grant now");
@@ -1067,7 +1070,7 @@ fn an_edit_is_not_preapproved_in_default_mode() {
         envelope(
             mode,
             "Write",
-            &serde_json::json!({ "file_path": "/tmp/batten-preapprove/notes.txt", "content": "x" }),
+            &batten_facts::json::json!({ "file_path": "/tmp/batten-preapprove/notes.txt", "content": "x" }),
         )
     };
     assert_narrow_granted_by(&write("auto"), "call grant now");
@@ -1148,7 +1151,7 @@ fn a_plan_mode_batten_mcp_read_is_allowed_and_a_write_is_not() {
     let direct = verdict(&envelope(
         "plan",
         "mcp__Linear__save_issue",
-        &serde_json::json!({"id": "CLOUD-1"}),
+        &batten_facts::json::json!({"id": "CLOUD-1"}),
     ));
     assert_eq!(
         mediated.as_ref().map(|(decision, _)| decision.as_str()),
@@ -1177,7 +1180,7 @@ fn a_plan_mode_batten_mcp_read_beside_another_read_is_allowed() {
 /// CLOUD-2289: reading the session's own notification queue is a read.
 #[test]
 fn a_plan_mode_read_notifications_is_allowed() {
-    let read = envelope("plan", "ReadNotifications", &serde_json::json!({}));
+    let read = envelope("plan", "ReadNotifications", &batten_facts::json::json!({}));
     assert_not_plan_refused(&read);
     assert_granted_by(&read, "call read now");
 }
@@ -1189,7 +1192,7 @@ fn a_plan_mode_guide_subagent_is_allowed() {
     let guide = envelope(
         "plan",
         "Agent",
-        &serde_json::json!({ "subagent_type": "claude-code-guide", "prompt": "x", "description": "x" }),
+        &batten_facts::json::json!({ "subagent_type": "claude-code-guide", "prompt": "x", "description": "x" }),
     );
     assert_not_plan_refused(&guide);
     assert_granted_by(&guide, "call read now");
@@ -1300,10 +1303,14 @@ fn the_plan_file_is_writable_in_plan_mode() {
     let write = envelope(
         "plan",
         "Write",
-        &serde_json::json!({ "file_path": "/root/.claude/plans/a-plan.md", "content": "x" }),
+        &batten_facts::json::json!({ "file_path": "/root/.claude/plans/a-plan.md", "content": "x" }),
     );
     assert_not_plan_refused(&write);
-    assert_not_plan_refused(&envelope("plan", "ExitPlanMode", &serde_json::json!({})));
+    assert_not_plan_refused(&envelope(
+        "plan",
+        "ExitPlanMode",
+        &batten_facts::json::json!({}),
+    ));
 }
 
 /// A PLAN-MODE SESSION CAN STILL DISPATCH ITS SETUP (CLOUD-2840). Measured
@@ -1322,7 +1329,7 @@ fn a_plan_mode_session_dispatches_its_setup() {
         "preapprove-plan-setup-{}",
         std::process::id()
     ));
-    let ask = |payload: serde_json::Value| -> (String, String) {
+    let ask = |payload: batten_facts::json::Value| -> (String, String) {
         let outcome =
             common::adjudicate_output(&dir, &["--harness", "claude-code"], &payload.to_string());
         parsed(&outcome)
@@ -1337,7 +1344,7 @@ fn a_plan_mode_session_dispatches_its_setup() {
             .unwrap_or_default()
     };
     let plan = |command: &str| {
-        serde_json::json!({
+        batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "permission_mode": "plan",
             "cwd": dir,
@@ -1345,7 +1352,7 @@ fn a_plan_mode_session_dispatches_its_setup() {
             "tool_input": { "command": command, "run_in_background": true },
         })
     };
-    let _ = ask(serde_json::json!({
+    let _ = ask(batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "source": "startup",
         "cwd": dir,
@@ -1353,7 +1360,7 @@ fn a_plan_mode_session_dispatches_its_setup() {
     // ANTI-VACUITY: setup is prepared and undispatched, so the install gate is
     // judging this session. The dispatch run inline is the call it holds by
     // name, and no other row refuses it.
-    let (decision, reason) = ask(serde_json::json!({
+    let (decision, reason) = ask(batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "permission_mode": "plan",
         "cwd": dir,
@@ -1417,7 +1424,7 @@ fn a_plan_mode_session_attaches_its_state_repository() {
         .as_secs();
     record(format!("refused 404 {now}\n"));
     let ask = |tool: &str| -> (String, String) {
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "permission_mode": "plan",
             "cwd": dir,
@@ -1431,7 +1438,7 @@ fn a_plan_mode_session_attaches_its_state_repository() {
             &payload.to_string(),
         );
         out.lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|line| batten_facts::json::from_str::<batten_facts::json::Value>(line).ok())
             .collect::<Vec<_>>()
             .iter()
             .find_map(|document| {
@@ -1471,7 +1478,7 @@ fn outside_plan_mode_a_write_is_not_the_presets_to_refuse() {
     assert_not_plan_refused(&shell("default", "python3 x.py"));
     // A host that sent no mode is not in plan mode: nothing acts on a mode it was
     // not told.
-    let unmoded = serde_json::json!({
+    let unmoded = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": "python3 x.py" },
@@ -1553,10 +1560,10 @@ fn a_preapproval_carries_the_calls_advice_in_one_document() {
     common::init_repo(&dir);
     let outcome =
         common::adjudicate_output(&dir, &["--harness", "claude-code"], &shell("default", "ls"));
-    let documents: Vec<serde_json::Value> = stdout(&outcome)
+    let documents: Vec<batten_facts::json::Value> = stdout(&outcome)
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .map(|line| serde_json::from_str(line).expect("the host reads JSON"))
+        .map(|line| batten_facts::json::from_str(line).expect("the host reads JSON"))
         .collect();
     assert_eq!(documents.len(), 1, "one document per call: {documents:?}");
     let inner = &documents[0]["hookSpecificOutput"];
@@ -1839,13 +1846,17 @@ fn a_plan_mode_read_loop_is_allowed_and_a_writing_loop_is_refused() {
 /// Loading a skill writes nothing; a plan-mode `Write` is still not granted.
 #[test]
 fn a_plan_mode_skill_is_allowed_and_a_write_tool_is_not() {
-    let skill = envelope("plan", "Skill", &serde_json::json!({"skill": "batten"}));
+    let skill = envelope(
+        "plan",
+        "Skill",
+        &batten_facts::json::json!({"skill": "batten"}),
+    );
     assert_not_plan_refused(&skill);
     assert_granted_by(&skill, "call read now");
     assert_not_granted(&envelope(
         "plan",
         "Write",
-        &serde_json::json!({"file_path": "README.md", "content": "x"}),
+        &batten_facts::json::json!({"file_path": "README.md", "content": "x"}),
     ));
 }
 
@@ -1889,8 +1900,8 @@ fn read_row(dir: &std::path::Path, key: &str, description: &str, status: &str) {
     common::post_tool(
         dir,
         "mcp__Linear__get_issue",
-        &serde_json::json!({ "id": key }),
-        &serde_json::json!({
+        &batten_facts::json::json!({ "id": key }),
+        &batten_facts::json::json!({
             "id": key,
             "updatedAt": format!("2026-12-02T00:00:0{}Z", status.len() % 10),
             "description": description,
@@ -2054,7 +2065,7 @@ fn a_message_naming_the_target_dir_is_not_refused() {
 /// command is refused again.
 #[test]
 fn a_post_tool_echo_of_a_target_dir_is_not_refused_again() {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "permission_mode": "default",
         "tool_name": "Bash",

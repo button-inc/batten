@@ -727,7 +727,7 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
     // reads on the row it is posted to, and `--write`'s committed corpus is the
     // bats lane's contract alone.
     if tracked.is_empty() {
-        let profile = profile_or_default(batten_base::host::var("NEXTEST_PROFILE"));
+        let profile = profile_or_default(batten_facts::host::var("NEXTEST_PROFILE"));
         let (rows, text) = crate::suites::derive_nextest(root, &profile)?;
         write!(out, "{text}")?;
         if write {
@@ -1275,7 +1275,7 @@ pub const LAP_BRANCH: &str = "BATTEN_LAP_BRANCH";
 /// that is not there.
 pub(crate) fn origin(root: &Path) -> (String, String) {
     let none = || batten_facts::unit_store::NO_ORIGIN.to_owned();
-    let named = |name: &str| batten_base::host::var(name).filter(|value| !value.is_empty());
+    let named = |name: &str| batten_facts::host::var(name).filter(|value| !value.is_empty());
     let step = named(batten_facts::unit_store::STEP_ENV).unwrap_or_else(none);
     let branch = named(LAP_BRANCH)
         .or_else(|| match head_branch(root) {
@@ -1582,7 +1582,7 @@ fn declared_pattern(
 /// that resolved and found nothing.
 fn graph_on_stdin(family: &str, document: Option<&str>) -> Result<crate::cargo_graph::Graph> {
     let raw = document_or_stdin(document)?;
-    let meta: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
+    let meta: batten_facts::json::Value = batten_facts::json::from_str(&raw).map_err(|_| {
         UsageError::raise(format!(
             "record derive {family}: stdin is not a `cargo metadata` document"
         ))
@@ -1643,7 +1643,7 @@ fn graph_for(
             "record derive {family}: could not look: `cargo metadata` did not resolve the graph; nothing recorded"
         ));
     };
-    let meta: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
+    let meta: batten_facts::json::Value = batten_facts::json::from_str(&raw).map_err(|_| {
         anyhow::anyhow!(
             "record derive {family}: could not look: `cargo metadata` answered no document; nothing recorded"
         )
@@ -3121,14 +3121,14 @@ mod tests {
     fn the_crate_reach_reading_lists_each_members_reached_members_sorted() {
         enter_repo("record-crate-reach", &[("batten.toml", PATTERNS)]);
         let package = |name: &str, deps: &[&str]| {
-            serde_json::json!({
+            batten_facts::json::json!({
                 "id": format!("{name} 1.0.0"),
                 "name": name,
                 "dependencies": deps.iter().map(|dep| serde_json::json!({ "name": dep })).collect::<Vec<_>>(),
             })
         };
         let node = |name: &str, deps: &[&str]| {
-            serde_json::json!({
+            batten_facts::json::json!({
                 "id": format!("{name} 1.0.0"),
                 "features": [],
                 "deps": deps
@@ -3139,7 +3139,7 @@ mod tests {
         };
         // `top` reaches `mid` directly and `low` through it; `ext` is not a
         // member and is never listed.
-        let meta = serde_json::json!({
+        let meta = batten_facts::json::json!({
             "packages": [
                 package("top", &["mid", "ext"]),
                 package("mid", &["low"]),
@@ -3170,13 +3170,13 @@ mod tests {
     fn the_macos_link_reading_names_exactly_what_needs_an_sdk() {
         enter_repo("record-macos-link", &[("batten.toml", PATTERNS)]);
         let package = |name: &str, links: Option<&str>| {
-            let mut package = serde_json::json!({
+            let mut package = batten_facts::json::json!({
                 "id": format!("{name} 1.0.0"),
                 "name": name,
                 "dependencies": [],
             });
             if let Some(links) = links {
-                package["links"] = serde_json::json!(links);
+                package["links"] = batten_facts::json::json!(links);
             }
             package
         };
@@ -3184,7 +3184,7 @@ mod tests {
         let mut app = package("app", None);
         app["dependencies"] = leaves
             .iter()
-            .map(|name| serde_json::json!({ "name": name }))
+            .map(|name| batten_facts::json::json!({ "name": name }))
             .collect();
         let mut nodes = vec![serde_json::json!({
             "id": "app 1.0.0",
@@ -3195,9 +3195,9 @@ mod tests {
                 .collect::<Vec<_>>(),
         })];
         nodes.extend(leaves.iter().map(
-            |name| serde_json::json!({ "id": format!("{name} 1.0.0"), "features": [], "deps": [] }),
+            |name| batten_facts::json::json!({ "id": format!("{name} 1.0.0"), "features": [], "deps": [] }),
         ));
-        let meta = serde_json::json!({
+        let meta = batten_facts::json::json!({
             "packages": [
                 app,
                 package("sys", Some("ssl")),

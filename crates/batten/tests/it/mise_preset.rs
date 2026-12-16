@@ -44,7 +44,7 @@ use batten::rules;
 /// column this whole file exists to hold. Drop it and every case below still
 /// compiles, the suite still runs, and the deny cases silently stop denying.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "task table other",
         "kind": "policy",
         "scope": "tree",

@@ -1190,8 +1190,8 @@ impl Refusal {
     ///
     /// Serialization of this fixed shape cannot practically fail; the `Result` is
     /// the honest signature for a serde boundary.
-    pub fn to_json(&self) -> serde_json::Result<String> {
-        serde_json::to_string(self)
+    pub fn to_json(&self) -> batten_facts::json::Result<String> {
+        batten_facts::json::to_string(self)
     }
 }
 

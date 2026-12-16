@@ -2143,7 +2143,7 @@ impl TermsMissing {
 /// guard's fail-open posture is unchanged.
 ///
 /// `lookup` is the environment, supplied by the caller (`|name|
-/// batten_base::host::var(name)`), so every branch here is a case rather than a
+/// batten_facts::host::var(name)`), so every branch here is a case rather than a
 /// process variable a suite would need `unsafe` to set.
 #[must_use]
 pub fn terms_from_environment(lookup: impl Fn(&str) -> Option<String>) -> Option<Terms> {
@@ -2222,7 +2222,7 @@ fn bound_the_relation(resolved: &mut Terms) {
 /// that reports a missing remote must agree on which name went missing.
 #[must_use]
 pub fn remote_name() -> String {
-    remote_name_from(&|name| batten_base::host::var(name))
+    remote_name_from(&|name| batten_facts::host::var(name))
 }
 
 /// [`remote_name`] through a caller's lookup, so the one default has one home
@@ -2238,7 +2238,7 @@ fn remote_name_from(lookup: &impl Fn(&str) -> Option<String>) -> String {
 /// into a tighter test.
 #[must_use]
 pub fn env_secs(name: &str) -> Option<i64> {
-    batten_base::host::var(name)
+    batten_facts::host::var(name)
         .as_deref()
         .and_then(positive_secs)
 }
@@ -2337,7 +2337,7 @@ pub fn terms(root: &Path) -> std::result::Result<Terms, TermsMissing> {
     // holder is alive. That is the same two-landers outcome the measurement above
     // describes, reached by an env var rather than by two.
     bound_the_relation(&mut resolved);
-    if let Some(reference) = batten_base::host::var("LAND_LOCK_BRANCH") {
+    if let Some(reference) = batten_facts::host::var("LAND_LOCK_BRANCH") {
         resolved.reference = format!("refs/heads/{reference}");
     }
     Ok(resolved)
@@ -2985,7 +2985,7 @@ impl Local {
         }
         let minted = format!(
             "{}-{}-{}",
-            batten_base::host::var("HOSTNAME").unwrap_or_else(|| String::from("host")),
+            batten_facts::host::var("HOSTNAME").unwrap_or_else(|| String::from("host")),
             std::process::id(),
             nonce()
         );
@@ -4470,7 +4470,7 @@ pub fn newest_landing_commit(
         // reported `Current` for a head missing whatever the unread path landed
         // — the same too-lenient answer the ancestry ordering above exists to
         // stop, reached by the other route.
-        let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw) else {
             return None;
         };
         let rows = document.as_array()?;
@@ -4480,7 +4480,9 @@ pub fn newest_landing_commit(
         let Some(entry) = rows.first() else {
             continue;
         };
-        let sha = entry.get("sha").and_then(serde_json::Value::as_str)?;
+        let sha = entry
+            .get("sha")
+            .and_then(batten_facts::json::Value::as_str)?;
         let Some((held, _)) = newest.as_ref() else {
             newest = Some((sha.to_owned(), path.clone()));
             continue;
@@ -4525,7 +4527,7 @@ pub fn head_carries(repo: &str, wanted: &str, head: &str) -> Option<bool> {
         path_value(wanted),
         path_value(head)
     ));
-    let document = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let document = batten_facts::json::from_str::<batten_facts::json::Value>(&raw).ok()?;
     let status = document.get("status")?.as_str()?;
     match status {
         "identical" | "ahead" => Some(true),
@@ -5066,7 +5068,7 @@ mod tests {
             .find(|(_, value)| positive_secs(value).is_some())
             .expect("the premise: a released version has a positive component");
         assert_eq!(
-            batten_base::host::var(name).as_deref(),
+            batten_facts::host::var(name).as_deref(),
             Some(*value),
             "the premise: the runner exports the package version"
         );
@@ -6678,9 +6680,9 @@ mod tests {
         if !cfg!(feature = "live-remote") {
             return;
         }
-        let reference = batten_base::host::var("BATTEN_LIVE_FETCH_REF")
+        let reference = batten_facts::host::var("BATTEN_LIVE_FETCH_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_FETCH_REF");
-        let remote = batten_base::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
+        let remote = batten_facts::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let repo = std::path::Path::new(".");
         let fetched = fetch(&remote, repo, &reference).expect("fetch");
         assert_eq!(fetched.head.len(), 40, "the head must be a full sha");
@@ -6714,9 +6716,9 @@ mod tests {
         if !cfg!(feature = "live-remote") {
             return;
         }
-        let reference = batten_base::host::var("BATTEN_LIVE_ROUNDTRIP_REF")
+        let reference = batten_facts::host::var("BATTEN_LIVE_ROUNDTRIP_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_ROUNDTRIP_REF");
-        let remote = batten_base::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
+        let remote = batten_facts::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let repo = std::path::Path::new(".");
         let fetched = fetch(&remote, repo, &reference).expect("fetch");
         let written =
@@ -6757,9 +6759,9 @@ mod tests {
         if !cfg!(feature = "live-remote") {
             return;
         }
-        let reference = batten_base::host::var("BATTEN_LIVE_DELETE_REF")
+        let reference = batten_facts::host::var("BATTEN_LIVE_DELETE_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_DELETE_REF");
-        let remote = batten_base::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
+        let remote = batten_facts::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let outcome = delete_ref(&remote, &reference).expect("delete");
         assert_eq!(outcome, Outcome::Applied, "the scratch delete must apply");
     }
@@ -6775,10 +6777,10 @@ mod tests {
         if !cfg!(feature = "live-remote") {
             return;
         }
-        let reference = batten_base::host::var("BATTEN_LIVE_PUSH_REF")
+        let reference = batten_facts::host::var("BATTEN_LIVE_PUSH_REF")
             .expect("`live-remote` names the ref in BATTEN_LIVE_PUSH_REF");
         let repo = std::path::Path::new(".");
-        let remote = batten_base::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
+        let remote = batten_facts::host::var("BATTEN_LIVE_PUSH_REMOTE").expect("remote url");
         let head = crate::git::head_commit(repo).expect("head");
         let outcome = push(&remote, repo, &reference, &head, &|_| true).expect("push");
         assert_eq!(outcome, Outcome::Applied, "the scratch push must apply");

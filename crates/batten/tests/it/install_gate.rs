@@ -89,7 +89,7 @@ fn call_with(dir: &Path, command: &str, envs: &[(&str, &std::ffi::OsStr)]) -> St
     tool_call(
         dir,
         "Bash",
-        &serde_json::json!({"command": command, "run_in_background": true}),
+        &batten_facts::json::json!({"command": command, "run_in_background": true}),
         envs,
     )
 }
@@ -98,10 +98,10 @@ fn call_with(dir: &Path, command: &str, envs: &[(&str, &std::ffi::OsStr)]) -> St
 fn tool_call(
     dir: &Path,
     tool: &str,
-    input: &serde_json::Value,
+    input: &batten_facts::json::Value,
     envs: &[(&str, &std::ffi::OsStr)],
 ) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "cwd": dir,
         "tool_name": tool,
@@ -128,7 +128,7 @@ fn session_start(dir: &Path) -> String {
 
 /// [`session_start`], with `envs` set.
 fn session_start_with(dir: &Path, envs: &[(&str, &std::ffi::OsStr)]) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "source": "startup",
         "cwd": dir,
@@ -169,7 +169,7 @@ fn shimmed(dir: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
 /// The policy input `adjudicate --show-input` stored for this Bash call at
 /// `event`: the view its pointer names, one `## /path` heading per field.
 fn input_at(dir: &Path, event: &str, command: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": event,
         "cwd": dir,
         "tool_name": "Bash",
@@ -260,12 +260,17 @@ fn a_call_before_the_dispatch_is_held_and_a_read_is_not() {
     let said = tool_call(
         &dir,
         "Write",
-        &serde_json::json!({"file_path": target, "content": "x"}),
+        &batten_facts::json::json!({"file_path": target, "content": "x"}),
         &[],
     );
     assert!(held(&said), "a write tool is held: {said}");
     let source = dir.join("README").display().to_string();
-    let said = tool_call(&dir, "Read", &serde_json::json!({"file_path": source}), &[]);
+    let said = tool_call(
+        &dir,
+        "Read",
+        &batten_facts::json::json!({"file_path": source}),
+        &[],
+    );
     assert!(!held(&said), "a read is admitted: {said}");
     // GIT IS NO READ BEFORE THE DISPATCH (r5): its options and `GIT_*`
     // variables can make it run a program, and the reading that tells them
@@ -289,7 +294,7 @@ fn a_call_before_the_dispatch_is_held_and_a_read_is_not() {
     let foreground = tool_call(
         &dir,
         "Bash",
-        &serde_json::json!({"command": "batten startup --repair", "run_in_background": false}),
+        &batten_facts::json::json!({"command": "batten startup --repair", "run_in_background": false}),
         &[],
     );
     assert!(
@@ -301,7 +306,7 @@ fn a_call_before_the_dispatch_is_held_and_a_read_is_not() {
     let inline = tool_call(
         &dir,
         "Bash",
-        &serde_json::json!({"command": "batten startup --repair"}),
+        &batten_facts::json::json!({"command": "batten startup --repair"}),
         &[],
     );
     assert!(
@@ -363,7 +368,7 @@ fn an_inline_dispatch_is_held_in_every_state() {
         tool_call(
             dir,
             "Bash",
-            &serde_json::json!({"command": "batten startup --repair"}),
+            &batten_facts::json::json!({"command": "batten startup --repair"}),
             &[],
         )
     };
@@ -392,7 +397,7 @@ fn an_inline_dispatch_is_held_in_every_state() {
 /// nested under `tool_input` as every host but Cursor's specialized events
 /// nests it: what the door said.
 fn host_call(dir: &Path, harness: &str, event: &str, command: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": event,
         "cwd": dir,
         "tool_name": "Bash",
@@ -484,7 +489,7 @@ fn a_reader_the_install_may_own_is_held_before_the_dispatch() {
 
 /// A call through Cursor's shell hook, which names its tool `Shell`.
 fn cursor_shell(dir: &Path, command: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "beforeShellExecution",
         "cwd": dir,
         "command": command,
@@ -530,7 +535,7 @@ fn states() -> Vec<(&'static str, Option<(String, &'static str)>)> {
 /// A tool call with no arguments: the shape of a notification read or of an
 /// MCP method called bare.
 fn bare(dir: &Path, tool: &str) -> String {
-    tool_call(dir, tool, &serde_json::json!({}), &[])
+    tool_call(dir, tool, &batten_facts::json::json!({}), &[])
 }
 
 /// THE CALLS THAT DELIVER INSTRUCTIONS ARE NEVER HELD (CLOUD-2840 r6). A held
@@ -630,7 +635,7 @@ fn remedies(said: &str) -> Vec<String> {
 fn every_remedy_the_gate_prints_is_admitted_in_its_state() {
     let dir = bench("install-gate-remedies");
     let _ = session_start(&dir);
-    let inline = serde_json::json!({"command": "batten startup --repair"});
+    let inline = batten_facts::json::json!({"command": "batten startup --repair"});
     let mut judged = 0;
     for (state, record) in states() {
         if let Some((pid, phase)) = &record {
@@ -870,7 +875,7 @@ fn a_failed_or_dead_task_is_refused_naming_it() {
 
 /// A `PreToolUse` Bash call for session `session`, standing in `cwd`.
 fn session_call(cwd: &Path, session: &str, command: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": session,
         "cwd": cwd,
@@ -930,7 +935,7 @@ fn setup_from_outside_the_checkout_sets_up_the_prepared_one() {
 fn a_hold_from_outside_the_checkout_admits_the_move_back_with_the_dispatch() {
     let dir = bench("install-gate-hold-outside");
     let session = "cloud-2953-outside";
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "source": "startup",
         "session_id": session,
@@ -982,7 +987,7 @@ fn a_hold_at_the_checkouts_parent_is_cleared_by_the_admitted_dispatch() {
     let dir = parent.join("checkout");
     common::copy_tree(&bench("install-gate-hold-parent"), &dir);
     let session = "cloud-2953-parent";
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "source": "startup",
         "session_id": session,
@@ -1018,7 +1023,7 @@ fn a_hold_at_the_checkouts_parent_is_cleared_by_the_admitted_dispatch() {
 /// A `SessionStart` at `dir` carrying `session`, so the session's home is
 /// recorded under its id.
 fn start_as(dir: &Path, session: &str) {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "source": "startup",
         "session_id": session,

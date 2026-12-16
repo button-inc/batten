@@ -209,14 +209,14 @@ fn forge(name: &str, assets: &[String], manifest: Option<&str>) -> PathBuf {
     if let Some(text) = manifest {
         served.push((manifest_name(), text.to_owned()));
     }
-    let listing: Vec<serde_json::Value> = served
+    let listing: Vec<batten_facts::json::Value> = served
         .iter()
         .enumerate()
-        .map(|(index, (asset, _))| serde_json::json!({"id": 10 + index, "name": asset}))
+        .map(|(index, (asset, _))| batten_facts::json::json!({"id": 10 + index, "name": asset}))
         .collect();
     // Published, immutable and tagged at its target, so `release verify` reads
     // it as `record release` does and judges only what the module demands.
-    let body = serde_json::json!({
+    let body = batten_facts::json::json!({
         "tag_name": TAG,
         "assets": listing,
         "draft": false,
@@ -592,8 +592,7 @@ fn a_called_workflow_that_cannot_be_read_is_partial_never_complete() {
         let dir = repo(name, Some(&calling));
         if let Some(legs) = legs {
             write(&dir, LEGS_PATH, legs);
-            git_in(&dir, &["add", "-A"]);
-            git_in(&dir, &["commit", "-qm", "the callee"]);
+            crate::common::commit_all(&dir, "the callee");
         }
         let (code, text) = decide(&dir, &forge);
         let flagged = text

@@ -345,7 +345,7 @@ impl GroupDecision {
     fn observe(opt_in: bool) -> Self {
         Self::decide(
             opt_in,
-            batten_base::host::var(TASK_PGID_MANAGED_ENV).is_some(),
+            batten_facts::host::var(TASK_PGID_MANAGED_ENV).is_some(),
             is_session_leader(),
         )
     }
@@ -2952,7 +2952,7 @@ pub(crate) fn end_with_starter() {
         // THE LAP'S OWNER, when a `land` exported one: watched like an
         // ancestor, and already gone means this process was started by an
         // orphaned fan after the lap died, so it ends before doing anything.
-        if let Some(owner) = batten_base::host::var(LAP_PID)
+        if let Some(owner) = batten_facts::host::var(LAP_PID)
             .and_then(|raw| raw.trim().parse::<i32>().ok())
             .and_then(rustix::process::Pid::from_raw)
         {
@@ -3972,7 +3972,7 @@ pub(crate) fn classify_bounded(
         wants_group(settings),
         // THROUGH THE HOST SEAM (CLOUD-2904): an in-process caller states the
         // environment it means, rather than inheriting its harness's marker.
-        batten_base::host::var(TASK_PGID_MANAGED_ENV).is_some(),
+        batten_facts::host::var(TASK_PGID_MANAGED_ENV).is_some(),
         is_session_leader(),
     );
     // NO SECOND OBSERVATION (CLOUD-427, `the_decision_is_observed_exactly_once_
@@ -4205,7 +4205,7 @@ fn spawn_child(
         // THE CALLER'S STATED HOST REACHES THE CHILD (CLOUD-2904): a scope
         // answers only this process's reads, so a gate spawned under an
         // in-process lap read the real host's state home and saw no reach.
-        for (name, value) in batten_base::host::overrides() {
+        for (name, value) in batten_facts::host::overrides() {
             match value {
                 Some(value) => {
                     builder.env(name, value);
@@ -5430,7 +5430,7 @@ mod tests {
     /// Fails by: an absent `jobs` key reading as anything but one at a time.
     #[test]
     fn an_empty_exec_table_runs_one_job_at_a_time() {
-        let empty: ExecConfig = serde_json::from_str("{}").expect("an empty table parses");
+        let empty: ExecConfig = batten_facts::json::from_str("{}").expect("an empty table parses");
         assert_eq!(empty.jobs, 1);
         assert_eq!(empty, ExecConfig::DEFAULT);
     }

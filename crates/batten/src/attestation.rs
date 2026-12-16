@@ -185,10 +185,10 @@ fn latest_tag(slug: &str) -> Option<String> {
     if !answer.is_reading() {
         return None;
     }
-    let parsed: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     parsed
         .get("tag_name")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(str::trim)
         .filter(|tag| !tag.is_empty())
         .map(ToOwned::to_owned)

@@ -126,7 +126,7 @@ pub fn chosen(
 /// Whether this process runs under CI, where the baseline always runs.
 #[must_use]
 pub fn under_ci() -> bool {
-    batten_base::host::var("CI").is_some_and(|value| !value.trim().is_empty() && value != "false")
+    batten_facts::host::var("CI").is_some_and(|value| !value.trim().is_empty() && value != "false")
 }
 
 #[cfg(test)]
@@ -134,43 +134,22 @@ pub fn under_ci() -> bool {
 mod tests {
     use super::*;
 
-    /// A repository at a fresh temp directory, with a store beside it.
+    /// The shared fixture history (`tests/fixtures/since_history.sh`), built
+    /// once by gix-testtools so no case spawns git (CLOUD-3135), with a fresh
+    /// store beside it.
     fn repo(tag: &str) -> (PathBuf, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("batten-since-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("repo")).unwrap();
-        git(&dir.join("repo"), &["init", "-q", "-b", "main"]);
-        (dir.join("repo"), dir.join("store"))
+        let dir = gix_testtools::scripted_fixture_read_only("since_history.sh")
+            .expect("the fixture builds");
+        let store = crate::scratch::scratch(&format!("since-store-{tag}"));
+        let _ = std::fs::remove_dir_all(&store);
+        (dir, store)
     }
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: a test fixture's own git history, built in a temp directory (CLOUD-2973)"
-    )]
-    fn git(dir: &Path, args: &[&str]) -> String {
-        use crate::capture::Streamed as _;
-        let out = std::process::Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .streamed_output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    }
-
-    fn commit(dir: &Path, file: &str) -> String {
-        std::fs::write(dir.join(file), file).unwrap();
-        git(dir, &["add", "-A"]);
-        git(dir, &["commit", "-q", "-m", file]);
-        git(dir, &["rev-parse", "HEAD"])
+    /// The commit the fixture tagged `name`.
+    fn commit(dir: &Path, name: &str) -> String {
+        batten_core::git::resolve_ref(dir, &format!("refs/tags/{name}"))
+            .unwrap()
+            .expect("the fixture tags it")
     }
 
     /// A recorded passing run at head-1 makes the next run judge only the one
@@ -186,8 +165,12 @@ mod tests {
         let head = commit(&dir, "d");
         let chosen = chosen(&dir, &store, "mutant-changed", (&base, &head), false).unwrap();
         assert_eq!(chosen, ran);
-        let diff = git(&dir, &["diff", "--name-only", &format!("{chosen}..{head}")]);
-        assert_eq!(diff, "d", "only the one touched file is in the range");
+        let diff = batten_core::git::paths_changed_between(&dir, &chosen, &head).unwrap();
+        assert_eq!(
+            diff.into_iter().collect::<Vec<_>>(),
+            ["d"],
+            "only the one touched file is in the range"
+        );
     }
 
     /// Fails by: a step with no record judging from anything but the baseline.
@@ -208,9 +191,7 @@ mod tests {
     fn a_recorded_commit_that_is_not_an_ancestor_takes_the_baseline() {
         let (dir, store) = repo("stray");
         let base = commit(&dir, "a");
-        git(&dir, &["checkout", "-q", "-b", "other"]);
         let stray = commit(&dir, "x");
-        git(&dir, &["checkout", "-q", "main"]);
         let head = commit(&dir, "b");
         record(&store, "mutant-changed", &stray, 1).unwrap();
         assert_eq!(

@@ -42,6 +42,7 @@ syn.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+gix-testtools.workspace = true
 # `lease` and `main_watch` cases stand up `fetch` and `rest` fixtures.
 batten-base = { path = "../batten-base", version = "=0.0.225", features = ["seam"] }
 # The walk memo's cases pin the wall clock past a directory's creation tick.

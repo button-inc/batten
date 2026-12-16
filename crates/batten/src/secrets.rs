@@ -676,7 +676,7 @@ fn append_event(key: &Path, event: &Event) -> Result<()> {
     let path = ledger_beside(key);
     let parent = path.parent().unwrap_or(&path);
     create_dir_private(parent)?;
-    let line = serde_json::to_string(event)?;
+    let line = batten_facts::json::to_string(event)?;
     crate::durable::append_with_mode(&path, &line, KEY_MODE)
         .with_context(|| format!("append to the custody ledger {}", path.display()))
 }
@@ -711,7 +711,7 @@ pub fn events_at(path: &Path) -> Result<Vec<Event>> {
     };
     Ok(text
         .lines()
-        .filter_map(|line| serde_json::from_str::<Event>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<Event>(line).ok())
         .collect())
 }
 

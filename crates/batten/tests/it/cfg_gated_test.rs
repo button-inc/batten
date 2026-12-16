@@ -68,8 +68,7 @@ fn repo(name: &str, before: &[&str], after: &[&str]) -> PathBuf {
     let subject = root.join("crates/batten/src/subject.rs");
     fs::create_dir_all(subject.parent().expect("a parent")).expect("scratch parent");
     fs::write(&subject, join(before)).expect("seed the committed side");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     common::pin_origin_main(&root);
 
     fs::write(&subject, join(after)).expect("write the working side");
@@ -99,7 +98,7 @@ fn install_module(root: &Path) {
 /// pass here — including the `line_sources` glob, without which the module reads
 /// no lines and refuses nothing.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "test cover missing",
         "kind": "policy",
         "scope": "tree",

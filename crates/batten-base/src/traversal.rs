@@ -352,16 +352,16 @@ impl crate::graph::GraphSource for DocumentGraph<'_> {
 /// the node where it broke when it did not. Every node is a path or a register
 /// node name, so all of it is pointers (rule 4).
 #[must_use]
-pub fn answer(outcome: &crate::graph::Outcome) -> serde_json::Value {
+pub fn answer(outcome: &crate::graph::Outcome) -> batten_facts::json::Value {
     use crate::graph::Outcome;
     match outcome {
-        Outcome::Reached { at, path } => serde_json::json!({
+        Outcome::Reached { at, path } => batten_facts::json::json!({
             "outcome": "reached", "at": at, "path": path,
         }),
-        Outcome::Exhausted { visited, dead_end } => serde_json::json!({
+        Outcome::Exhausted { visited, dead_end } => batten_facts::json::json!({
             "outcome": "exhausted", "visited": visited, "broke_at": dead_end,
         }),
-        Outcome::BoundExceeded { bound, visited } => serde_json::json!({
+        Outcome::BoundExceeded { bound, visited } => batten_facts::json::json!({
             "outcome": "bound-exceeded",
             "bound": match bound {
                 crate::graph::Bound::Visits => "visits",
@@ -369,7 +369,7 @@ pub fn answer(outcome: &crate::graph::Outcome) -> serde_json::Value {
             },
             "visited": visited,
         }),
-        Outcome::CouldNotLook { at } => serde_json::json!({
+        Outcome::CouldNotLook { at } => batten_facts::json::json!({
             "outcome": "could-not-look", "at": at,
         }),
     }
@@ -685,7 +685,7 @@ mod tests {
     }
 
     /// Walk `db/e.md` over `docs` with `registered` keys; return the answer.
-    fn walk(docs: &[(&str, Node)], registered: &[&str]) -> serde_json::Value {
+    fn walk(docs: &[(&str, Node)], registered: &[&str]) -> batten_facts::json::Value {
         let row = chain_row();
         let tracked: Vec<String> = docs.iter().map(|(path, _)| (*path).to_owned()).collect();
         let registers = keyset(registered);

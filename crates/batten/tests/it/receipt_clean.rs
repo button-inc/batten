@@ -145,8 +145,7 @@ fn an_ignored_file_is_not_dirty_because_scratch_is_excluded_structurally() {
     // `batten.local.toml` are outside the judgement rather than carved out of it.
     let dir = repo("ignored");
     common::write(&dir, ".gitignore", "junk/\n");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "ignore"]);
+    crate::common::commit_all(&dir, "ignore");
     std::fs::create_dir_all(dir.join("junk")).unwrap();
     common::write(&dir.join("junk"), "big.log", "noise\n");
     let output = clean(&dir);

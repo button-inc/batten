@@ -39,8 +39,7 @@ fn the_record_writer_emits_sorted_stable_reach_lines() {
     let dir = common::scratch("crate-reach-writer");
     common::write(&dir, "batten.toml", "version = 1\n");
     common::init_repo(&dir);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&dir, "seed");
     let derive = || {
         let written = common::run_with_stdin(&dir, &["record", "derive", "crate-reach"], METADATA);
         assert!(

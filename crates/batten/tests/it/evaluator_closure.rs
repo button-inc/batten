@@ -473,7 +473,8 @@ fn a_resolution_that_would_rewrite_the_lockfile_is_could_not_look() {
 fn the_closure_walk_reaches_only_what_the_evaluator_builds() {
     use batten::cargo_graph::Graph;
     let reached = |document: &str| -> Vec<String> {
-        let meta: serde_json::Value = serde_json::from_str(document).expect("a metadata document");
+        let meta: batten_facts::json::Value =
+            batten_facts::json::from_str(document).expect("a metadata document");
         let graph = Graph::from_metadata(&meta);
         let roots = graph.roots_matching(|name| name == "batten");
         assert!(!roots.is_empty(), "the evaluator is in the graph");

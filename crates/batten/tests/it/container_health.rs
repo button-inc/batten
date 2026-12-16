@@ -67,7 +67,7 @@ fn fixture(name: &str, program: &str) -> std::path::PathBuf {
     )
     .unwrap();
     std::fs::write(dir.join("a.txt"), "x\n").unwrap();
-    common::git_in(&dir, &["init", "-q"]);
+    crate::common::init_main(&dir);
     crate::common::commit_all(&dir, "seed");
     dir
 }
@@ -128,7 +128,7 @@ fn session_report(dir: &Path) -> Option<String> {
     // `session_start` is unix-only, as is the detached setup task it waits on.
     #[cfg(unix)]
     let _ = crate::session_start::settle(dir);
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("s-health"),
         "cwd": dir,
@@ -155,7 +155,8 @@ fn advisory(output: &Output) -> Option<String> {
         1,
         "exactly one advisory document reaches stdout per call: {raw}"
     );
-    let document: serde_json::Value = serde_json::from_str(&raw).expect("stdout is one document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&raw).expect("stdout is one document");
     assert!(
         document["hookSpecificOutput"]["permissionDecision"].is_null(),
         "a health advisory carries no verdict field: SessionStart is not a call being adjudicated"

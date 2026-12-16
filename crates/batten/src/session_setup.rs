@@ -401,7 +401,7 @@ pub fn installed(git_dir: &Path) -> bool {
 pub trait Steps {
     /// `get_session` through the declared `[mcp] session_server`: its
     /// payload, or `None` on every failure (CLOUD-2888).
-    fn read_parent(&mut self) -> Option<serde_json::Value>;
+    fn read_parent(&mut self) -> Option<batten_facts::json::Value>;
     /// Run the install rows; whether every one passed.
     fn install(&mut self, rows: &[crate::config_model::Startup]) -> bool;
     /// Dispatch the `SessionStart` handlers over the spooled `payload`: what
@@ -436,10 +436,11 @@ fn read_parent(git_dir: &Path, steps: &mut dyn Steps) {
 /// The `session_id` of the `SessionStart` payload the hook spooled.
 fn spooled_session(git_dir: &Path) -> Option<String> {
     let raw = crate::fsio::stream::open(payload_path(git_dir)).ok()?;
-    let payload: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(raw)).ok()?;
+    let payload: batten_facts::json::Value =
+        batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
     payload
         .get("session_id")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .map(str::to_owned)
 }
 
@@ -448,13 +449,15 @@ fn spooled_session(git_dir: &Path) -> Option<String> {
 /// for a session with no parent. A payload that is no session record writes
 /// nothing, and that is the return: whether a record was written.
 #[must_use]
-pub fn record_parent(git_dir: &Path, session: &str, payload: &serde_json::Value) -> bool {
+pub fn record_parent(git_dir: &Path, session: &str, payload: &batten_facts::json::Value) -> bool {
     let ccr = match batten_facts::dispatch::parent_of(payload) {
         batten_facts::dispatch::Parent::Unread => return false,
-        batten_facts::dispatch::Parent::Orphan => serde_json::json!({}),
-        batten_facts::dispatch::Parent::Is(id) => serde_json::json!({ "parent_session_id": id }),
+        batten_facts::dispatch::Parent::Orphan => batten_facts::json::json!({}),
+        batten_facts::dispatch::Parent::Is(id) => {
+            batten_facts::json::json!({ "parent_session_id": id })
+        }
     };
-    let record = serde_json::json!({ "session": session, "ccr": ccr });
+    let record = batten_facts::json::json!({ "session": session, "ccr": ccr });
     let here = dir(git_dir);
     std::fs::create_dir_all(&here).is_ok()
         && crate::durable::replace(here.join(PARENT), record.to_string()).is_ok()
@@ -464,10 +467,15 @@ pub fn record_parent(git_dir: &Path, session: &str, payload: &serde_json::Value)
 /// another session left in the same checkout never answers, so a stale record
 /// can never yield a `parent` verdict.
 #[must_use]
-pub fn parent_record(git_dir: &Path, session: &str) -> Option<serde_json::Value> {
+pub fn parent_record(git_dir: &Path, session: &str) -> Option<batten_facts::json::Value> {
     let raw = crate::fsio::stream::open(dir(git_dir).join(PARENT)).ok()?;
-    let record: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(raw)).ok()?;
-    (record.get("session").and_then(serde_json::Value::as_str) == Some(session)).then_some(record)
+    let record: batten_facts::json::Value =
+        batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
+    (record
+        .get("session")
+        .and_then(batten_facts::json::Value::as_str)
+        == Some(session))
+    .then_some(record)
 }
 
 /// What one finding is, recorded as the inputs its refusal is built from.
@@ -579,7 +587,7 @@ pub fn run(git_dir: &Path, rows: &[crate::config_model::Startup], steps: &mut dy
 
     let body: String = findings
         .iter()
-        .filter_map(|finding| serde_json::to_string(finding).ok())
+        .filter_map(|finding| batten_facts::json::to_string(finding).ok())
         .map(|line| line + "\n")
         .collect();
     let _ = crate::durable::replace(dir(git_dir).join(OUTCOME), body);
@@ -659,7 +667,7 @@ pub fn surface(git_dir: &Path) -> Vec<Finding> {
     crate::fsio::read_to_string(&surfaced)
         .unwrap_or_default()
         .lines()
-        .filter_map(|line| serde_json::from_str::<Finding>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<Finding>(line).ok())
         .collect()
 }
 
@@ -774,8 +782,8 @@ mod tests {
             id: "step".to_owned(),
             text: "said".to_owned(),
         };
-        let line = serde_json::to_string(&report).unwrap_or_default();
-        let back: Option<Finding> = serde_json::from_str(&line).ok();
+        let line = batten_facts::json::to_string(&report).unwrap_or_default();
+        let back: Option<Finding> = batten_facts::json::from_str(&line).ok();
         assert_eq!(back.as_ref(), Some(&report));
         assert_eq!(
             crate::session_refusal(&report),
@@ -1056,7 +1064,7 @@ mod tests {
             id: "step".to_owned(),
             text: "said".to_owned(),
         };
-        let line = serde_json::to_string(&report).unwrap_or_default();
+        let line = batten_facts::json::to_string(&report).unwrap_or_default();
         std::fs::write(dir(&git_dir).join(OUTCOME), format!("{line}\n"))?;
         std::fs::write(dir(&git_dir).join(SURFACED), "")?;
         assert_eq!(surface(&git_dir), vec![report]);
@@ -1145,8 +1153,7 @@ mod tests {
             .join("parent-record");
         let _ = std::fs::remove_dir_all(&git_dir);
         assert!(std::fs::create_dir_all(&git_dir).is_ok());
-        let child =
-            serde_json::json!({"ccr": {"id": "c", "parent_session_id": "p"}, "lineage": {}});
+        let child = batten_facts::json::json!({"ccr": {"id": "c", "parent_session_id": "p"}, "lineage": {}});
         assert!(record_parent(&git_dir, "s1", &child));
         let believed = parent_record(&git_dir, "s1");
         assert_eq!(
@@ -1155,7 +1162,7 @@ mod tests {
         );
         assert_eq!(parent_record(&git_dir, "s2"), None);
 
-        let orphan = serde_json::json!({"ccr": {"id": "t"}, "lineage": {}});
+        let orphan = batten_facts::json::json!({"ccr": {"id": "t"}, "lineage": {}});
         assert!(record_parent(&git_dir, "s3", &orphan));
         assert_eq!(
             parent_record(&git_dir, "s3")
@@ -1166,7 +1173,7 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&git_dir);
         assert!(std::fs::create_dir_all(&git_dir).is_ok());
-        let unread = serde_json::json!({"content": [{"type": "text", "text": "x"}]});
+        let unread = batten_facts::json::json!({"content": [{"type": "text", "text": "x"}]});
         assert!(!record_parent(&git_dir, "s1", &unread));
         assert!(!git_dir.join(DIR).join(PARENT).exists());
         assert_eq!(parent_record(&git_dir, "s1"), None);

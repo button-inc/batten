@@ -20,8 +20,7 @@ fn repo(name: &str) -> PathBuf {
     common::init_repo(&root);
     common::git_in(&root, &["symbolic-ref", "HEAD", "refs/heads/work"]);
     std::fs::write(root.join("seed.txt"), "seed\n").expect("seed");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     std::fs::write(root.join("batten.toml"), authority())
         .expect("install the recorder's authority");
     root
@@ -82,7 +81,7 @@ fn recorded(root: &Path) -> Option<String> {
 }
 
 /// One hook call, with `transcript` named the way the host names it.
-fn hook(root: &Path, event: &str, response: &serde_json::Value, transcript: &Path) {
+fn hook(root: &Path, event: &str, response: &batten_facts::json::Value, transcript: &Path) {
     hook_running(root, event, FETCH, response, transcript);
 }
 
@@ -91,10 +90,10 @@ fn hook_running(
     root: &Path,
     event: &str,
     command: &str,
-    response: &serde_json::Value,
+    response: &batten_facts::json::Value,
     transcript: &Path,
 ) {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": event,
         "tool_name": "Bash",
         "tool_input": {"command": command},
@@ -110,8 +109,8 @@ fn hook_running(
 }
 
 /// The measured backgrounded result.
-fn backgrounded(id: &str) -> serde_json::Value {
-    serde_json::json!({
+fn backgrounded(id: &str) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "stdout": "", "stderr": "", "interrupted": false, "isImage": false,
         "noOutputExpected": false, "backgroundTaskId": id,
     })
@@ -119,7 +118,7 @@ fn backgrounded(id: &str) -> serde_json::Value {
 
 /// The measured notification line the host appends when task `id` exits.
 fn notification(id: &str, output: &Path, status: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "type": "user",
         "origin": {"kind": "task-notification"},
         "message": {"role": "user", "content": format!(
@@ -145,7 +144,12 @@ fn a_backgrounded_fetch_records_its_output_when_the_task_exits() {
     let output = root.join("b1.output");
     std::fs::write(&output, "Consolidated.\n\nCloses CLOUD-1295\n").expect("output");
     std::fs::write(&transcript, notification("b1", &output, "completed") + "\n").expect("notify");
-    hook(&root, "PreToolUse", &serde_json::Value::Null, &transcript);
+    hook(
+        &root,
+        "PreToolUse",
+        &batten_facts::json::Value::Null,
+        &transcript,
+    );
     assert_eq!(recorded(&root).as_deref(), Some("closes 1:CLOUD-1295\n"));
 }
 
@@ -158,7 +162,12 @@ fn a_task_that_did_not_complete_records_nothing() {
     let output = root.join("b2.output");
     std::fs::write(&output, "Closes CLOUD-1295\n").expect("output");
     std::fs::write(&transcript, notification("b2", &output, "failed") + "\n").expect("notify");
-    hook(&root, "PreToolUse", &serde_json::Value::Null, &transcript);
+    hook(
+        &root,
+        "PreToolUse",
+        &batten_facts::json::Value::Null,
+        &transcript,
+    );
     assert_eq!(recorded(&root), None);
 }
 
@@ -173,7 +182,12 @@ fn an_unreadable_output_records_nothing() {
         notification("b3", &root.join("gone.output"), "completed") + "\n",
     )
     .expect("notify");
-    hook(&root, "PreToolUse", &serde_json::Value::Null, &transcript);
+    hook(
+        &root,
+        "PreToolUse",
+        &batten_facts::json::Value::Null,
+        &transcript,
+    );
     assert_eq!(recorded(&root), None);
 }
 
@@ -214,7 +228,7 @@ fn exit(root: &Path, command: &str, id: &str, status: &str, out: &str, transcrip
         root,
         "PreToolUse",
         command,
-        &serde_json::Value::Null,
+        &batten_facts::json::Value::Null,
         transcript,
     );
 }

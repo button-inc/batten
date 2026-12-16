@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use common::{StateHome as _, stdout};
 
 fn shell(mode: &str, command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "permission_mode": mode,
         "tool_name": "Bash",
@@ -324,7 +324,7 @@ fn pathspec_tree(name: &str) -> PathBuf {
 /// mode, where a grant is the module's and never auto mode's.
 fn granted_at(dir: &Path, cwd: &Path, command: &str) -> bool {
     let home = common::scratch(&format!("{}-home", dir.display()).replace('/', "_"));
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "permission_mode": "default",

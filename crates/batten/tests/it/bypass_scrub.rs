@@ -110,7 +110,7 @@ fn the_removed_global_hatch_opens_nothing() {
     // A COMMAND RATHER THAN A WRITE TOOL, following the row above. The path-in-JSON
     // hazard the comment above records belonged to the `file_path` field; a shape
     // row matches the command line, which carries no absolute path at all.
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "touch guarded.txt"},
@@ -217,7 +217,7 @@ fn an_admission_in_the_store_disarms_the_committed_protected_gate() {
         .base_commit()
         .build();
     let root = root.as_path();
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": format!("mv {subject} elsewhere")},

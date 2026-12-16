@@ -106,7 +106,7 @@ fn claim_check(dir: &Path, store: &Path) -> Output {
         format!("issue-read CLOUD-1 - {}\n", digest.trim()),
     )
     .expect("the read receipt");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "id": "CLOUD-1",
         "status": "Todo",
         "description": refined_body(),

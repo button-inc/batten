@@ -47,8 +47,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use batten_facts::json::Value;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 /// The toolbox method listing sessions.
 pub const LIST_SESSIONS: &str = "list_sessions";
@@ -357,7 +357,7 @@ pub fn document(payload: &Value) -> Option<Value> {
     let nonce = &text[nonce_at..nonce_at + text[nonce_at..].find('"')?];
     let close = text.rfind(&format!("</other-session nonce=\"{nonce}\">"))?;
     let start = nonce_at + text[nonce_at..close].find('{')?;
-    serde_json::from_str(text[start..close].trim()).ok()
+    batten_facts::json::from_str(text[start..close].trim()).ok()
 }
 
 /// Where the watch reads its facts: the toolbox, or a recording of it.
@@ -396,7 +396,7 @@ impl Cache {
     #[must_use]
     pub fn load(&self, session: &str) -> Option<Inventory> {
         let bytes = crate::fsio::read(&self.file(session)?).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        batten_facts::json::from_slice(&bytes).ok()
     }
 
     /// Keep `inventory`. A failed write costs the next run a cold page, never
@@ -408,7 +408,7 @@ impl Cache {
         if std::fs::create_dir_all(&self.dir).is_err() {
             return;
         }
-        if let Ok(body) = serde_json::to_vec(inventory) {
+        if let Ok(body) = batten_facts::json::to_vec(inventory) {
             drop(crate::durable::replace(file, body));
         }
     }
@@ -712,7 +712,7 @@ impl Source for Mcp {
 /// The `list_sessions` arguments for one page of the caller's children.
 #[must_use]
 pub fn sessions_arguments(after: Option<&str>) -> Value {
-    let mut arguments = serde_json::json!({"children": true, "limit": PAGE});
+    let mut arguments = batten_facts::json::json!({"children": true, "limit": PAGE});
     if let Some(after) = after {
         arguments["after_id"] = Value::from(after);
     }
@@ -722,7 +722,7 @@ pub fn sessions_arguments(after: Option<&str>) -> Value {
 /// The `list_events` arguments for one page of `session`'s transcript.
 #[must_use]
 pub fn events_arguments(session: &str, before: Option<&str>, after: Option<&str>) -> Value {
-    let mut arguments = serde_json::json!({"session_id": session, "limit": PAGE});
+    let mut arguments = batten_facts::json::json!({"session_id": session, "limit": PAGE});
     if let Some(before) = before {
         arguments["before_id"] = Value::from(before);
     }
@@ -762,7 +762,7 @@ pub fn envelope(report: &Report) -> crate::hook::Envelope {
         raw_event: Event::ChildSession.as_str().to_owned(),
         raw_tool: format!("session.{state}"),
         operation: crate::hook::Operation::Other("session".to_owned()),
-        input: serde_json::json!({
+        input: batten_facts::json::json!({
             "session": report.session,
             "state": state,
             "open": report.inventory.open(),
@@ -807,7 +807,7 @@ pub fn inventory_document(reports: &[Report]) -> Value {
         reports
             .iter()
             .map(|report| {
-                serde_json::json!({
+                batten_facts::json::json!({
                     "session": report.session,
                     "state": report.state.as_str(),
                     "open": report.inventory.open(),
@@ -948,7 +948,7 @@ mod tests {
     #[test]
     fn the_envelope_is_unwrapped_only_at_its_own_nonce() {
         let text = "<other-session nonce=\"ab\" untrusted=\"true\">\nheader (JSON):\n    {\"ccr\":{\"data\":[],\"note\":\"</other-session nonce=\\\"zz\\\">\"}}\n</other-session nonce=\"ab\">";
-        let payload = serde_json::json!({"content": [{"type": "text", "text": text}]});
+        let payload = batten_facts::json::json!({"content": [{"type": "text", "text": text}]});
         let document = document(&payload).expect("the envelope unwraps");
         assert_eq!(document["ccr"]["data"], serde_json::json!([]));
     }
@@ -959,7 +959,7 @@ mod tests {
     /// carries no `ccr` body at all is still could-not-look.
     #[test]
     fn a_page_answered_with_no_rows_is_empty_and_not_unread() {
-        let empty = serde_json::json!({"ccr": {"first_id": "a", "last_id": "b"}});
+        let empty = batten_facts::json::json!({"ccr": {"first_id": "a", "last_id": "b"}});
         let page = Page::of(&empty).expect("an answered page with no rows is a page");
         assert!(page.items.is_empty());
         assert_eq!(page.first_id.as_deref(), Some("a"));
@@ -976,7 +976,7 @@ mod tests {
                 .iter()
                 .map(|call| {
                     let request: Value =
-                        serde_json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
+                        batten_facts::json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
                     let (status, body) = match request.get("method").and_then(Value::as_str) {
                         Some("initialize") => (200, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
                         Some("notifications/initialized") => (202, ""),
@@ -1016,7 +1016,7 @@ mod tests {
                 .iter()
                 .map(|call| {
                     let request: Value =
-                        serde_json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
+                        batten_facts::json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
                     let (status, body) = match request.get("method").and_then(Value::as_str) {
                         Some("initialize") => (200, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
                         Some("notifications/initialized") => (202, ""),
@@ -1094,10 +1094,10 @@ mod tests {
     /// `waiting` while it can never wake (CLOUD-2951).
     #[test]
     fn a_refused_wake_with_no_turn_after_it_is_stalled() {
-        let started = serde_json::json!({"system": {"subtype": STARTED, "task_id": "t1"}});
-        let turn = serde_json::json!({"assistant": {}});
-        let refused = serde_json::json!({"created_at":"2026-11-27T22:50:53Z","rate_limit_event":{"uuid":"e6238898","internal_anthropic_catchall":{"rate_limit_info":{"rateLimitType":"five_hour","status":"rejected","resetsAt":1_795_821_600_u64},"session_id":"c5f20df5"}}});
-        let allowed = serde_json::json!({"rate_limit_event":{"internal_anthropic_catchall":{"rate_limit_info":{"status":"allowed"}}}});
+        let started = batten_facts::json::json!({"system": {"subtype": STARTED, "task_id": "t1"}});
+        let turn = batten_facts::json::json!({"assistant": {}});
+        let refused = batten_facts::json::json!({"created_at":"2026-11-27T22:50:53Z","rate_limit_event":{"uuid":"e6238898","internal_anthropic_catchall":{"rate_limit_info":{"rateLimitType":"five_hour","status":"rejected","resetsAt":1_795_821_600_u64},"session_id":"c5f20df5"}}});
+        let allowed = batten_facts::json::json!({"rate_limit_event":{"internal_anthropic_catchall":{"rate_limit_info":{"status":"allowed"}}}});
         let idle = row("IDLE");
         let folded = |events: &[Value]| {
             let mut inventory = Inventory::default();
@@ -1118,12 +1118,12 @@ mod tests {
         assert_eq!(state(&idle, &answered), State::Waiting);
         let let_through = folded(&[started, turn, allowed]);
         assert_eq!(state(&idle, &let_through), State::Waiting);
-        let mut old = serde_json::to_value(&stalled).unwrap();
+        let mut old = batten_facts::json::to_value(&stalled).unwrap();
         let fields = old.as_object_mut().unwrap();
         fields.retain(|key, _| {
             ["cursor", "launched", "exited", "handoff", "prompted"].contains(&key.as_str())
         });
-        let cached: Inventory = serde_json::from_value(old).unwrap();
+        let cached: Inventory = batten_facts::json::from_value(old).unwrap();
         assert_eq!(state(&idle, &cached), State::Waiting);
     }
 

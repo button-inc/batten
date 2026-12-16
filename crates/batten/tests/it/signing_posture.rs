@@ -158,7 +158,7 @@ fn signing_key(dir: &Path, contents: &str) {
 /// test is the header's presence, never whether a key verifies.
 fn signed_commit(dir: &Path, subject: &str) -> String {
     let tree = git_in(dir, &["rev-parse", "HEAD^{tree}"]);
-    let parent = git_in(dir, &["rev-parse", "HEAD"]);
+    let parent = crate::common::head(dir);
     let identity = "t <t@example.com> 1577934245 +0000";
     write(
         dir,
@@ -356,8 +356,7 @@ fn an_unsigned_range_with_the_override_in_place_passes() {
     std::fs::write(&global, "[commit]\n\tgpgsign = true\n").expect("global config");
     git_in(&dir, &["config", "commit.gpgsign", "false"]);
     write(&dir, "src/more.rs", "fn more() {}\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "an unsigned commit in range"]);
+    crate::common::commit_all(&dir, "an unsigned commit in range");
 
     let quiet = gate(&dir, &global);
     assert_eq!(quiet.status.code(), Some(0), "{}", said(&quiet));

@@ -731,7 +731,7 @@ pub const LOCAL_ENV: &str = "BATTEN_ENGINE";
 /// names (CLOUD-2903) — never another release: a release pin is a published
 /// engine's name, and running another under it is the skew this check refuses.
 pub(crate) fn runs_local() -> bool {
-    batten_base::host::var(LOCAL_ENV)
+    batten_facts::host::var(LOCAL_ENV)
         .map(std::ffi::OsString::from)
         .is_some_and(|value| value == "local")
 }
@@ -824,7 +824,7 @@ pub fn own_build(root: &Path) -> Option<PathBuf> {
 pub fn release_build(root: &Path) -> PathBuf {
     release_build_in(
         root,
-        batten_base::host::var("CARGO_TARGET_DIR")
+        batten_facts::host::var("CARGO_TARGET_DIR")
             .map(std::ffi::OsString::from)
             .as_deref(),
     )
@@ -972,7 +972,7 @@ pub fn source_engine(root: &Path, digest: &str) -> Option<PathBuf> {
         |exe| {
             install_targets(
                 &exe,
-                batten_base::host::var("PATH")
+                batten_facts::host::var("PATH")
                     .map(std::ffi::OsString::from)
                     .as_deref(),
                 root,
@@ -1041,7 +1041,8 @@ pub fn held_names(held: &str) -> std::collections::BTreeSet<String> {
 /// is not a JSON object.
 #[must_use]
 pub fn tools_reading(output: &str, held: &str) -> Option<ToolsReading> {
-    let mut values = serde_json::Deserializer::from_str(output).into_iter::<serde_json::Value>();
+    let mut values =
+        batten_facts::json::Deserializer::from_str(output).into_iter::<batten_facts::json::Value>();
     let first = values.next()?.ok()?;
     let behind_keys = first.as_object()?;
     let stderr = output.get(values.byte_offset()..).unwrap_or_default();

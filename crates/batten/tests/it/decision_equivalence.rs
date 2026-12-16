@@ -45,7 +45,7 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn bash(command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": command },
@@ -92,18 +92,18 @@ fn every_committed_row_decides_as_it_did() {
             // A row selecting on a TOOL: that tool, with the input its own
             // columns name (`when_present`/`when_value`, `measures`).
             let tool = text("tool").expect("a shape row has a pattern or a tool");
-            let mut input = serde_json::Map::new();
+            let mut input = batten_facts::json::Map::new();
             if let (Some(present), Some(value)) = (text("when_present"), text("when_value")) {
                 let key = present.strip_prefix("input-").unwrap_or(present);
-                input.insert(key.to_owned(), serde_json::Value::from(value));
+                input.insert(key.to_owned(), batten_facts::json::Value::from(value));
             }
             if text("measures") == Some("prompt") {
                 input.insert(
                     String::from("prompt"),
-                    serde_json::Value::from("x".repeat(6100)),
+                    batten_facts::json::Value::from("x".repeat(6100)),
                 );
             }
-            serde_json::json!({
+            batten_facts::json::json!({
                 "hook_event_name": "PreToolUse",
                 "tool_name": tool,
                 "tool_input": input,

@@ -318,8 +318,8 @@ fn git(dir: &Path, args: &[&str]) {
 /// One review thread as the tool reports one, carrying the member the `where`
 /// clause reads and one it does not — so a clause matching on presence rather
 /// than on VALUE would pass every case here and fail the discriminating pair.
-fn thread(resolved: bool) -> serde_json::Value {
-    serde_json::json!({
+fn thread(resolved: bool) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "id": "PRRT_PLANTED", "is_resolved": resolved, "is_outdated": false,
     })
 }
@@ -331,7 +331,7 @@ fn thread(resolved: bool) -> serde_json::Value {
 /// an unresolvable guard path adds nothing, so a fixture that left it out would
 /// exercise that fail-open arm on every case and never the guard itself.
 fn threads(truncated: bool, resolved: &[bool]) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "review_threads": resolved.iter().map(|r| thread(*r)).collect::<Vec<_>>(),
         "pageInfo": {"hasNextPage": truncated},
     })
@@ -341,9 +341,9 @@ fn threads(truncated: bool, resolved: &[bool]) -> String {
 /// A `get_reviews` result: a BARE TOP-LEVEL ARRAY, which is the shape the second
 /// row's `counts = "."` exists for.
 fn reviews(count: usize) -> String {
-    serde_json::Value::Array(
+    batten_facts::json::Value::Array(
         (0..count)
-            .map(|i| serde_json::json!({"state": "COMMENTED", "user": {"login": format!("r{i}")}}))
+            .map(|i| batten_facts::json::json!({"state": "COMMENTED", "user": {"login": format!("r{i}")}}))
             .collect(),
     )
     .to_string()
@@ -356,9 +356,14 @@ fn reviews(count: usize) -> String {
 /// no-clause arm and never the selection — which is the arm the defect this
 /// column closes lived in.
 fn record(dir: &Path, tool: &str, method: &str, result: &str) {
-    let parsed: serde_json::Value = serde_json::from_str(result)
-        .unwrap_or_else(|_| serde_json::Value::String(result.to_owned()));
-    post(dir, tool, &serde_json::json!({"method": method}), &parsed);
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(result)
+        .unwrap_or_else(|_| batten_facts::json::Value::String(result.to_owned()));
+    post(
+        dir,
+        tool,
+        &batten_facts::json::json!({"method": method}),
+        &parsed,
+    );
 }
 
 /// A read of the review THREADS, under the selector and method that row declares.
@@ -381,13 +386,18 @@ fn record_shell(dir: &Path, command: &str, stdout: &str) {
     post(
         dir,
         "Bash",
-        &serde_json::json!({"command": command}),
-        &serde_json::json!({"stdout": stdout, "stderr": ""}),
+        &batten_facts::json::json!({"command": command}),
+        &batten_facts::json::json!({"stdout": stdout, "stderr": ""}),
     );
 }
 
-fn post(dir: &Path, tool: &str, input: &serde_json::Value, response: &serde_json::Value) {
-    let payload = serde_json::json!({
+fn post(
+    dir: &Path,
+    tool: &str,
+    input: &batten_facts::json::Value,
+    response: &batten_facts::json::Value,
+) {
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("sess-review"),
         "cwd": "/repo",
@@ -409,7 +419,7 @@ fn post(dir: &Path, tool: &str, input: &serde_json::Value, response: &serde_json
 
 /// Read it: the call the gate exists to judge.
 fn call(dir: &Path, command: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
@@ -832,7 +842,7 @@ fn reading_the_review_is_never_refused_so_the_remedy_is_reachable() {
     record_threads(&dir, &declared, &threads(false, &[false]));
     reviewed(&dir, &declared);
 
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": declared.raw_tool(),
         // NEUTRAL owner and repo, which `forge name other` is right

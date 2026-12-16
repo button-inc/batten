@@ -266,18 +266,15 @@ fn a_real_conflict_writes_the_record_the_module_refuses_on() {
 
     // Two sides edit one path, which is the shape a replay cannot resolve.
     common::write(&repo, "shared.txt", "base\n");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "shared"]);
+    crate::common::commit_all(&repo, "shared");
     common::git_in(&repo, &["branch", "-f", "trunk"]);
 
     common::write(&repo, "shared.txt", "the branch's line\n");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "branch side"]);
+    crate::common::commit_all(&repo, "branch side");
 
     common::git_in(&repo, &["checkout", "-q", "trunk"]);
     common::write(&repo, "shared.txt", "the trunk's line\n");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "trunk side"]);
+    crate::common::commit_all(&repo, "trunk side");
     common::git_in(&repo, &["checkout", "-q", &branch]);
 
     // `replay_onto` rather than `replay`: the only difference is the FETCH, which
@@ -669,8 +666,7 @@ fn a_declared_land_verify_is_the_gate_when_the_variable_is_empty() {
     let branch = branch_of(&repo);
     let passes = gate(&repo, "passes.sh", 0);
     // `[land] verify` is retired; the committed gate is `[land] groups`.
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "the gate program"]);
+    crate::common::commit_all(&repo, "the gate program");
     common::declare_land_gate(&repo, &passes);
 
     let (code, out, err) = land_verify(&repo, "");
@@ -949,8 +945,8 @@ fn a_cancel_that_beats_the_gates_spawn_still_stops_it() {
     // managing parent (`batten step run`, mise) the harness carries
     // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
     // there is no group of its own to cancel.
-    let verified = batten_base::host::with_env(
-        batten_base::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
+    let verified = batten_facts::host::with_env(
+        batten_facts::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
         || {
             batten::land::verify(
                 &repo,
@@ -1026,8 +1022,8 @@ fn a_still_gate_is_cancelled_and_its_group_reclaimed_in_process() {
     // managing parent (`batten step run`, mise) the harness carries
     // `MISE_TASK_PGID_MANAGED`, the gate then joins that parent's group, and
     // there is no group of its own to cancel.
-    let verified = batten_base::host::with_env(
-        batten_base::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
+    let verified = batten_facts::host::with_env(
+        batten_facts::host::HostEnv::default().unset(batten::exec::TASK_PGID_MANAGED_ENV),
         || {
             batten::land::verify_raced(
                 &repo,
@@ -1713,9 +1709,7 @@ fn a_refused_second_land_does_not_move_the_live_laps_tree() {
     let repo = repo("land-lap-held-tree");
     let url = repo.display().to_string();
     common::git_in(&repo, &["remote", "add", "origin", &url]);
-    let first = common::git_in(&repo, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let first = crate::common::head(&repo).trim().to_owned();
     let (tree, _) =
         batten::lap_tree::provision(&repo, &first).expect("provision the live lap's tree");
     let abandon = batten::lap_tree::Abandon::new(tree);
@@ -2062,7 +2056,7 @@ fn a_red_head_s_other_runs_finish_and_every_other_stop_cancels() {
 /// sibling clone or a pre-rebase head looks like to this clone.
 fn commit_on(repo: &Path, subject: &str) -> String {
     common::git_in(repo, &["commit", "-q", "--allow-empty", "-m", subject]);
-    common::git_in(repo, &["rev-parse", "HEAD"])
+    crate::common::head(repo)
 }
 
 fn reset_to(repo: &Path, sha: &str) {
@@ -2076,7 +2070,7 @@ fn reset_to(repo: &Path, sha: &str) {
 fn a_sibling_commit_on_the_branch_is_never_admitted() {
     let repo = repo("land-admit-sibling");
     let branch = branch_of(&repo);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&repo);
     let sibling = commit_on(&repo, "sibling: pushed by another clone");
     reset_to(&repo, &base);
     let head = commit_on(&repo, "ours");
@@ -2095,7 +2089,7 @@ fn change_on(repo: &Path, file: &str, body: &str, subject: &str) -> String {
     std::fs::write(repo.join(file), body).expect("write the change");
     common::git_in(repo, &["add", file]);
     common::git_in(repo, &["commit", "-q", "-m", subject]);
-    common::git_in(repo, &["rev-parse", "HEAD"])
+    crate::common::head(repo)
 }
 
 /// CLOUD-2089: a head pushed by hand and then replayed onto a moved trunk. No
@@ -2105,7 +2099,7 @@ fn change_on(repo: &Path, file: &str, body: &str, subject: &str) -> String {
 fn a_hand_pushed_head_replayed_onto_trunk_is_admitted() {
     let repo = repo("land-admit-hand-pushed");
     let branch = branch_of(&repo);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&repo);
     let pushed = change_on(&repo, "ours.txt", "the fix\n", "ours, pushed by hand");
     reset_to(&repo, &base);
     change_on(&repo, "trunk.txt", "someone else's\n", "trunk moved");
@@ -2122,7 +2116,7 @@ fn a_hand_pushed_head_replayed_onto_trunk_is_admitted() {
 fn an_empty_sibling_commit_is_never_admitted_by_patch_identity() {
     let repo = repo("land-admit-empty-sibling");
     let branch = branch_of(&repo);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&repo);
     let empty = commit_on(&repo, "sibling: empty");
     reset_to(&repo, &base);
     let different = change_on(&repo, "theirs.txt", "theirs\n", "sibling: a change");
@@ -2143,7 +2137,7 @@ fn an_empty_sibling_commit_is_never_admitted_by_patch_identity() {
 fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
     let repo = repo("land-admit-rebased");
     let branch = branch_of(&repo);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&repo);
     let before = commit_on(&repo, "ours, before the replay");
     reset_to(&repo, &base);
     let after = commit_on(&repo, "ours, replayed");
@@ -2171,7 +2165,7 @@ fn a_rebased_branch_replaces_its_own_pre_rebase_head() {
 fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
     let repo = repo("land-admit-replayed-twice");
     let branch = branch_of(&repo);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&repo);
     let pushed = commit_on(&repo, "ours, pushed");
     reset_to(&repo, &base);
     let middle = commit_on(&repo, "ours, replayed once");
@@ -2208,7 +2202,7 @@ fn a_branch_replayed_twice_replaces_its_first_pre_rebase_head() {
 fn a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head() {
     let repo = repo("land-admit-reclaimed");
     let branch = branch_of(&repo);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&repo);
     let before = commit_on(&repo, "ours, before the replay");
     reset_to(&repo, &base);
     let after = commit_on(&repo, "ours, replayed");
@@ -2239,7 +2233,7 @@ fn a_replay_recorded_before_a_re_claim_still_admits_its_pre_rebase_head() {
 fn an_unpushed_commit_on_top_still_lands() {
     let repo = repo("land-admit-unpushed");
     let branch = branch_of(&repo);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&repo);
     let pushed = commit_on(&repo, "ours, pushed");
     let before = commit_on(&repo, "ours, not yet pushed");
     reset_to(&repo, &base);
@@ -2270,7 +2264,7 @@ fn staged_clone(name: &str, stages: &str) -> (std::path::PathBuf, String) {
     let _gate = gate(&clone, "pass", 0);
     common::git_in(&clone, &["add", "batten.toml", "pass"]);
     common::git_in(&clone, &["commit", "-q", "-m", "stages"]);
-    let head = common::git_in(&clone, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&clone);
     let seed = clone.parent().expect("the scratch dir").join("seed");
     let origin = clone.parent().expect("the scratch dir").join("origin");
     let url = format!("file://{}", origin.display());
@@ -2318,7 +2312,7 @@ fn a_second_repository_laps_with_its_own_table() {
         !held_line.contains("replay-ms="),
         "no replay ran: {held_line}"
     );
-    assert_eq!(common::git_in(&clone, &["rev-parse", "HEAD"]), head);
+    assert_eq!(crate::common::head(&clone), head);
 }
 
 /// **AN INVALID COMPOSITION REFUSES BEFORE ANY STAGE**: `verify` then `push`
@@ -2334,5 +2328,5 @@ fn an_invalid_composition_refuses_before_any_stage() {
     assert_eq!(code, batten::exit::ExitCode::Usage.code(), "{out}{err}");
     assert!(err.contains("NoCommitPoint"), "{err}");
     assert_eq!(lap_record(&clone, "feature"), "");
-    assert_eq!(common::git_in(&clone, &["rev-parse", "HEAD"]), head);
+    assert_eq!(crate::common::head(&clone), head);
 }

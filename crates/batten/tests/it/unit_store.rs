@@ -51,9 +51,7 @@ fn recorded_at(repo: &Repo) -> Vec<String> {
 
 /// The commit checked out in `dir`.
 fn head(dir: &std::path::Path) -> String {
-    common::git_in(dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned()
+    crate::common::head(dir).trim().to_owned()
 }
 
 // RETENTION IS ONE RULE, NEVER A COUNT: thirty-two was the cap, and the
@@ -117,7 +115,7 @@ fn a_landed_record_survives_a_step_run() {
     common::git_in(&repo.dir, &["add", "later.txt"]);
     common::git_in(&repo.dir, &["commit", "-qm", "later"]);
     let tip = head(&repo.dir);
-    common::git_in(&repo.dir, &["update-ref", "refs/remotes/origin/main", &tip]);
+    crate::common::set_ref(&repo.dir, "refs/remotes/origin/main", &tip);
     let out = repo.run_step(&["mystep"], &["ok"], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", common::stderr(&out));
     assert!(

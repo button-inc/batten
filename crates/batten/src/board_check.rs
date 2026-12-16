@@ -94,8 +94,8 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
+use batten_facts::json::Value;
 use regex::Regex;
-use serde_json::Value;
 
 use crate::Result;
 use crate::board::Board;
@@ -267,7 +267,7 @@ pub fn run(
 #[must_use]
 pub fn payload_set(text: &str) -> Option<Vec<Value>> {
     let mut values = Vec::new();
-    for value in serde_json::Deserializer::from_str(text).into_iter::<Value>() {
+    for value in batten_facts::json::Deserializer::from_str(text).into_iter::<Value>() {
         values.push(value.ok()?);
     }
     if let [Value::Array(items)] = values.as_slice() {
@@ -449,9 +449,13 @@ pub fn record_refusals(family: &str, record: &str) -> Result<Vec<crate::policy::
             "the `{PRESET}` preset ships no module reading the {family} record"
         )));
     }
-    let bundle = crate::policy::compile(PRESET, &sources, &Value::Object(serde_json::Map::new()))?;
+    let bundle = crate::policy::compile(
+        PRESET,
+        &sources,
+        &Value::Object(batten_facts::json::Map::new()),
+    )?;
     let lines: Vec<&str> = record.lines().collect();
-    let input = serde_json::json!({"tree": {"records": {family: lines}}}).to_string();
+    let input = batten_facts::json::json!({"tree": {"records": {family: lines}}}).to_string();
     match crate::policy::deny(&bundle, &input) {
         Look::Is(found) => Ok(found),
         Look::IsNot | Look::CouldNotLook => Err(UsageError::raise(format!(
@@ -511,11 +515,11 @@ fn decide(
     let bundle = crate::policy::compile_shipped(root, PRESET, &narrowed)
         .or_else(|_| crate::policy::compile_shipped(root, PRESET, &all))
         .map_err(|_| format!("the `{PRESET}` preset does not compile"))?;
-    let mut records = serde_json::Map::new();
+    let mut records = batten_facts::json::Map::new();
     records.insert(family.to_owned(), Value::from(lines.to_vec()));
-    let mut tree = serde_json::Map::new();
+    let mut tree = batten_facts::json::Map::new();
     tree.insert("records".to_owned(), Value::Object(records));
-    let mut document = serde_json::Map::new();
+    let mut document = batten_facts::json::Map::new();
     document.insert("tree".to_owned(), Value::Object(tree));
     let input = Value::Object(document).to_string();
     let faulted = || format!("the `{PRESET}` preset could not decide over the {family} reading");
@@ -1641,7 +1645,7 @@ mod tests {
     use crate::exit::ExitCode;
     use crate::pattern::NamedPattern;
     use crate::ready::{Grammar, committed_patterns};
-    use serde_json::{Value, json};
+    use batten_facts::json::{Value, json};
     use std::collections::BTreeSet;
     use std::path::Path;
 

@@ -357,13 +357,13 @@ fn the_push_asks_whether_the_engine_resolves_every_row() {
 
 /// One resolved step command as a single line: a string as written, or an
 /// `argv` joined by spaces.
-fn command_text(spec: &serde_json::Value) -> Option<String> {
+fn command_text(spec: &batten_facts::json::Value) -> Option<String> {
     let command = spec.get("command").unwrap_or(spec);
     command.as_str().map(str::to_owned).or_else(|| {
         let argv = command.get("argv")?.as_array()?;
         Some(
             argv.iter()
-                .filter_map(serde_json::Value::as_str)
+                .filter_map(batten_facts::json::Value::as_str)
                 .collect::<Vec<_>>()
                 .join(" "),
         )
@@ -371,7 +371,7 @@ fn command_text(spec: &serde_json::Value) -> Option<String> {
 }
 
 /// `hk.pkl` as hk resolves it: `pkl eval` with its pinned `Builtins`.
-fn resolved_hk() -> serde_json::Value {
+fn resolved_hk() -> batten_facts::json::Value {
     let mut command = common::pkl_command();
     command
         .args(["-f", "json", "hk.pkl"])
@@ -382,7 +382,7 @@ fn resolved_hk() -> serde_json::Value {
         "pkl eval hk.pkl failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).expect("`-f json` prints one JSON document")
+    batten_facts::json::from_slice(&output.stdout).expect("`-f json` prints one JSON document")
 }
 
 /// No command a plain commit runs, as hk resolves it from its builtins as well
@@ -522,7 +522,7 @@ fn schema_bound_toml_is_linted_at_landing_and_the_rest_at_the_commit() {
     );
     let config = resolved_hk();
     let steps = &config["hooks"]["pre-commit"]["steps"];
-    let listed = |value: &serde_json::Value| -> Vec<String> {
+    let listed = |value: &batten_facts::json::Value| -> Vec<String> {
         let mut globs: Vec<String> = value.as_array().map_or_default(|globs| {
             globs
                 .iter()
@@ -743,8 +743,8 @@ fn tracked_entries(dir: &Path) -> Vec<String> {
 fn the_generator_is_a_write_and_the_gate_is_a_read() {
     let root = common::committed_repo().to_path_buf();
     let output = common::run(&root, &["spec", "--format", "json"]);
-    let spec: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the spec is one JSON document");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the spec is one JSON document");
     let mut seen = 0;
     let mut pending = vec![&spec];
     while let Some(command) = pending.pop() {
@@ -894,7 +894,8 @@ fn the_committed_contract_is_the_one_the_binary_derives() {
             let name = argv.last().expect("a surface names itself");
             let text = fs::read_to_string(fixtures.join(format!("{name}.json")))
                 .unwrap_or_else(|_| panic!("the {name} plan fixture is committed"));
-            let value: serde_json::Value = serde_json::from_str(&text).expect("a plan is JSON");
+            let value: batten_facts::json::Value =
+                batten_facts::json::from_str(&text).expect("a plan is JSON");
             match hk::project(&value) {
                 batten::facts::Look::Is(surface) => surface,
                 _ => panic!("the {name} plan projects"),

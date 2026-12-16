@@ -446,7 +446,7 @@ fn changed_fields(recorded: &KeyMaterial, observed: &KeyMaterial) -> Vec<String>
 /// loud fresh-mint or a stranger report rather than a silent half-read.
 fn read_record(dir: &Path) -> Option<StoreRecord> {
     let text = crate::fsio::read_to_string(dir.join(STORE_FILE)).ok()?;
-    let record: StoreRecord = serde_json::from_str(&text).ok()?;
+    let record: StoreRecord = batten_facts::json::from_str(&text).ok()?;
     (record.schema == STORE_SCHEMA).then_some(record)
 }
 
@@ -459,7 +459,7 @@ fn read_record(dir: &Path) -> Option<StoreRecord> {
 fn write_record(dir: &Path, record: &StoreRecord) -> Result<()> {
     std::fs::create_dir_all(dir)
         .with_context(|| format!("create the store directory {}", dir.display()))?;
-    let json = serde_json::to_string_pretty(record)?;
+    let json = batten_facts::json::to_string_pretty(record)?;
     let temp = dir.join(format!("{STORE_FILE}.{}.tmp", std::process::id()));
     crate::durable::replace(&temp, format!("{json}\n"))
         .with_context(|| format!("write the store record {}", temp.display()))?;

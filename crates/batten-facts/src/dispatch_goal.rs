@@ -77,10 +77,10 @@ pub fn session_in(result: &str) -> Option<&str> {
 /// The branch a `create_session` dispatches on: `outcome_branch`, else the
 /// first backticked name after `Branch ` in the brief.
 #[must_use]
-pub fn branch_of<'a>(arguments: &'a serde_json::Value, prompt: &'a str) -> Option<&'a str> {
+pub fn branch_of<'a>(arguments: &'a batten_facts::json::Value, prompt: &'a str) -> Option<&'a str> {
     if let Some(branch) = arguments
         .get("outcome_branch")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .filter(|branch| !branch.is_empty())
     {
         return Some(branch);
@@ -106,13 +106,16 @@ pub fn branch_of<'a>(arguments: &'a serde_json::Value, prompt: &'a str) -> Optio
 pub fn record(
     dir: &Path,
     tool: &str,
-    arguments: &serde_json::Value,
+    arguments: &batten_facts::json::Value,
     result: &str,
 ) -> std::io::Result<bool> {
     if !tool.starts_with("mcp__") || tool.rsplit("__").next() != Some("create_session") {
         return Ok(false);
     }
-    let Some(prompt) = arguments.get("prompt").and_then(serde_json::Value::as_str) else {
+    let Some(prompt) = arguments
+        .get("prompt")
+        .and_then(batten_facts::json::Value::as_str)
+    else {
         return Ok(false);
     };
     let (Some(check), Some(session)) = (goal_check(prompt), session_in(result)) else {

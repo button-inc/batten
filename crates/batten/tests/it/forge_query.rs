@@ -399,8 +399,7 @@ fn a_query_whose_family_no_record_row_declares_is_refused_at_load() {
         ),
     );
     write(&dir, "policy/reads-the-runs.rego", READS_THE_RUNS);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "declare the query"]);
+    crate::common::commit_all(&dir, "declare the query");
     let refused = common::run(&dir, &["config", "lint"]);
     assert_eq!(
         refused.status.code(),
@@ -422,8 +421,7 @@ fn a_span_with_either_instant_unreadable_is_refused_at_load() {
         );
         write(&dir, "batten.toml", &format!("{}{span}", config("")));
         write(&dir, "policy/reads-the-runs.rego", READS_THE_RUNS);
-        git_in(&dir, &["add", "-A"]);
-        git_in(&dir, &["commit", "-qm", "declare the span"]);
+        crate::common::commit_all(&dir, "declare the span");
         let out = common::run(&dir, &["config", "lint"]);
         (out.status.code(), stderr(&out))
     };

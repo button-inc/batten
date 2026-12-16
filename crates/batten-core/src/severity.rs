@@ -636,17 +636,17 @@ mod tests {
         // Serde and `as_str` are one vocabulary, not two that happen to agree
         // today — and every token parses back to the variant it came from.
         for &rule in RuleSeverity::ALL {
-            let json = serde_json::to_string(&rule).unwrap();
+            let json = batten_facts::json::to_string(&rule).unwrap();
             assert_eq!(json, format!("\"{}\"", rule.as_str()));
             assert_eq!(serde_json::from_str::<RuleSeverity>(&json).unwrap(), rule);
         }
         for &tier in AdvisoryTier::ALL {
-            let json = serde_json::to_string(&tier).unwrap();
+            let json = batten_facts::json::to_string(&tier).unwrap();
             assert_eq!(json, format!("\"{}\"", tier.as_str()));
             assert_eq!(serde_json::from_str::<AdvisoryTier>(&json).unwrap(), tier);
         }
         for &report in ReportLevel::ALL {
-            let json = serde_json::to_string(&report).unwrap();
+            let json = batten_facts::json::to_string(&report).unwrap();
             assert_eq!(json, format!("\"{}\"", report.as_str()));
             assert_eq!(serde_json::from_str::<ReportLevel>(&json).unwrap(), report);
         }

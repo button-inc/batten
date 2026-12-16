@@ -63,7 +63,7 @@ use batten::rules;
 /// recursively, so a row narrowed back stayed green under this suite.
 fn row() -> Rule {
     let sources = |key| crate::source_scope::committed_rule_sources("spawn add other", key);
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "spawn add other",
         "kind": "policy",
         "scope": "tree",
@@ -85,15 +85,12 @@ struct Head<'a> {
 /// A repository whose `origin/main` carries `base`, with `head` applied on top.
 fn repo(name: &str, base: &[(&str, &str)], head: &Head<'_>) -> PathBuf {
     let root = common::scratch(&format!("spawn-widening-{name}"));
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     install_module(&root);
     crate::common::commit_all(&root, "base");
-    let base_sha = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(
-        &root,
-        &["update-ref", "refs/remotes/origin/main", &base_sha],
-    );
+    let base_sha = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &base_sha);
 
     for path in head.removed {
         fs::remove_file(root.join(path)).expect("remove at head");

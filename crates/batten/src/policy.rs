@@ -1213,7 +1213,7 @@ fn preset_rule_sources(
 /// pattern table, the registry a checked load reads, and the check level.
 struct Loading<'a> {
     root: &'a Path,
-    data: (&'a serde_json::Value, &'a PatternText),
+    data: (&'a batten_facts::json::Value, &'a PatternText),
     registry: Option<&'a [crate::config_model::DeclaredVerdict]>,
     declared_patterns: &'a BTreeSet<&'a str>,
     checks: ModuleChecks,
@@ -1600,7 +1600,7 @@ type PatternText = std::cell::OnceCell<(String, [u8; 32])>;
 
 /// The pattern table's text and digest, rendered on the first ask.
 fn pattern_text_of<'a>(
-    (pattern_data, pattern_text): (&serde_json::Value, &'a PatternText),
+    (pattern_data, pattern_text): (&batten_facts::json::Value, &'a PatternText),
 ) -> (&'a str, &'a [u8; 32]) {
     let (text, digest) = pattern_text.get_or_init(|| {
         let text = pattern_data.to_string();
@@ -1617,7 +1617,7 @@ fn compile_for(
     root: &Path,
     id: &str,
     sources: &[(String, String)],
-    (pattern_data, pattern_text): (&serde_json::Value, &PatternText),
+    (pattern_data, pattern_text): (&batten_facts::json::Value, &PatternText),
     (checks, origin): (ModuleChecks, Origin),
 ) -> Result<Bundle> {
     let (text, digest) = pattern_text_of((pattern_data, pattern_text));
@@ -1940,7 +1940,7 @@ fn asks_library(sources: &[(String, String)]) -> bool {
 /// name. Everything [`compile`] does before its smoke query.
 type Prepared = (regorus::Engine, Vec<Module>, BTreeSet<Vec<String>>);
 
-fn prepared(sources: &[(String, String)], data: &serde_json::Value) -> Result<Prepared> {
+fn prepared(sources: &[(String, String)], data: &batten_facts::json::Value) -> Result<Prepared> {
     // ONE ENGINE FOR THE WHOLE BUNDLE. `add_policy` once per file into it, so
     // the bundle compiles once and a helper defined in one module is callable
     // from another. This is how Conftest and OPA load a policy directory, and
@@ -2012,7 +2012,7 @@ fn prepared(sources: &[(String, String)], data: &serde_json::Value) -> Result<Pr
 /// `test_` rule is, are `full`'s. A cold load evaluated every row twice.
 fn compile_stripped(
     sources: &[(String, String)],
-    data: &serde_json::Value,
+    data: &batten_facts::json::Value,
     full: &Bundle,
 ) -> Result<Bundle> {
     let (engine, modules, packages) = prepared(sources, data)?;
@@ -2059,7 +2059,7 @@ pub fn compile(
     // The declared pattern table as a `data` document (CLOUD-885). Handed in
     // rather than read here, so `compile` stays a pure function of what it is
     // given and the one authority for the table remains `Config`.
-    data: &serde_json::Value,
+    data: &batten_facts::json::Value,
 ) -> Result<Bundle> {
     let (mut engine, modules, packages) = prepared(sources, data)?;
     let pointer = sources
@@ -2282,7 +2282,7 @@ fn read_subjects(value: &regorus::Value) -> Option<Vec<crate::verdict::Subject>>
     };
     let mut subjects = Vec::new();
     for item in items {
-        let json = serde_json::to_value(item).ok()?;
+        let json = batten_facts::json::to_value(item).ok()?;
         subjects.push(crate::verdict::Subject::from_json(&json)?);
     }
     Some(subjects)
@@ -2395,7 +2395,7 @@ enum Evaluator {
 /// smoke query and an AST render per row per process, for nothing.
 struct Interp {
     engine: std::sync::OnceLock<Option<regorus::Engine>>,
-    from: Option<(Vec<(String, String)>, serde_json::Value)>,
+    from: Option<(Vec<(String, String)>, batten_facts::json::Value)>,
 }
 
 impl Interp {
@@ -2408,7 +2408,7 @@ impl Interp {
     }
 
     /// One compiled from `sources` over `data` when first read.
-    fn lazy(sources: &[(String, String)], data: &serde_json::Value) -> Self {
+    fn lazy(sources: &[(String, String)], data: &batten_facts::json::Value) -> Self {
         Self {
             engine: std::sync::OnceLock::new(),
             from: Some((sources.to_vec(), data.clone())),
@@ -3221,7 +3221,7 @@ fn bound_vars(node: &crate::policy::ast_node::Node, vars: &mut BTreeSet<String>)
 ///
 /// [`compile`]'s, on a miss.
 pub fn compile_shipped(root: &Path, id: &str, sources: &[(String, String)]) -> Result<Bundle> {
-    let data = serde_json::Value::Object(serde_json::Map::new());
+    let data = batten_facts::json::Value::Object(batten_facts::json::Map::new());
     let text = data.to_string();
     let digest = *blake3::hash(text.as_bytes()).as_bytes();
     compile_cached(root, id, sources, &data, (&text, &digest), Origin::Shipped)
@@ -3242,7 +3242,7 @@ fn compile_cached(
     root: &Path,
     id: &str,
     sources: &[(String, String)],
-    data: &serde_json::Value,
+    data: &batten_facts::json::Value,
     (text, digest): (&str, &[u8; 32]),
     origin: Origin,
 ) -> Result<Bundle> {
@@ -3274,7 +3274,7 @@ fn compile_cached(
 fn with_bytecode(
     root: &Path,
     (id, sources, origin): (&str, &[(String, String)], Origin),
-    (data, text, digest): (&serde_json::Value, &str, &[u8; 32]),
+    (data, text, digest): (&batten_facts::json::Value, &str, &[u8; 32]),
     bundle: Bundle,
     keep_ast: bool,
 ) -> Bundle {
@@ -3348,7 +3348,7 @@ fn with_bytecode(
 /// it feeds. Empty where there is no interpreter or nothing compiles.
 #[doc(hidden)]
 #[must_use]
-pub fn rule_splits(bundle: &Bundle, data: &serde_json::Value, input: &str) -> Vec<String> {
+pub fn rule_splits(bundle: &Bundle, data: &batten_facts::json::Value, input: &str) -> Vec<String> {
     use regorus::languages::rego::compiler::Compiler;
     let Some(source) = bundle.evaluator.engine() else {
         return Vec::new();
@@ -3917,7 +3917,7 @@ fn read_program(path: &Path, key: &str, data: &str) -> Option<(CacheHeader, Comp
     let bytes = crate::cache::read(path, key)?;
     let split = bytes.iter().position(|byte| *byte == b'\n')?;
     let (head, body) = bytes.split_at(split);
-    let header: CacheHeader = serde_json::from_slice(head).ok()?;
+    let header: CacheHeader = batten_facts::json::from_slice(head).ok()?;
     // Only a whole program: a partial one is regorus asking to recompile, and
     // none at all is an interpreted bundle's read set ([`remember_reads`]).
     let program = body.get(1..).filter(|program| !program.is_empty())?;
@@ -3986,7 +3986,7 @@ fn checked_key(
     (declared_patterns, registry): (&BTreeSet<&str>, &[crate::config_model::DeclaredVerdict]),
     origin: Origin,
 ) -> Option<String> {
-    let row = serde_json::to_vec(rule).ok()?;
+    let row = batten_facts::json::to_vec(rule).ok()?;
     // WHAT THE CHECKS READ OF THE REGISTRY, AND ONLY THAT: each token and
     // whether it is retired (`declared_tokens`, `live_tokens`). Serialising
     // every row's class text instead was 79% of a warm checked load.
@@ -4030,11 +4030,12 @@ fn read_checked(
     root: &Path,
     (rule, key): (&Rule, &str),
     sources: &[(String, String)],
-    (data, text, digest): (&serde_json::Value, &str, &[u8; 32]),
+    (data, text, digest): (&batten_facts::json::Value, &str, &[u8; 32]),
     origin: Origin,
 ) -> Option<(Bundle, BTreeSet<String>)> {
     let entry: CheckedEntry =
-        serde_json::from_slice(&crate::cache::read(&checked_path(root, key)?, key)?).ok()?;
+        batten_facts::json::from_slice(&crate::cache::read(&checked_path(root, key)?, key)?)
+            .ok()?;
     let stripped: Vec<(String, String)> = sources
         .iter()
         .map(|(path, text)| (path.clone(), without_test_rules(text)))
@@ -4072,7 +4073,7 @@ fn write_checked(root: &Path, key: &str, bundle: &Bundle, classes: &BTreeSet<Str
         packages: bundle.packages.clone(),
         classes: classes.clone(),
     };
-    if let Ok(bytes) = serde_json::to_vec(&entry) {
+    if let Ok(bytes) = batten_facts::json::to_vec(&entry) {
         crate::cache::write(&path, key, &bytes);
     }
 }
@@ -4089,7 +4090,7 @@ fn write_checked(root: &Path, key: &str, bundle: &Bundle, classes: &BTreeSet<Str
 fn remember_reads(path: &Path, key: &str, bundle: &Bundle) {
     let held = crate::cache::read(path, key).and_then(|bytes| {
         let head = bytes.split(|byte| *byte == b'\n').next()?;
-        serde_json::from_slice::<CacheHeader>(head).ok()
+        batten_facts::json::from_slice::<CacheHeader>(head).ok()
     });
     if let Some(header) = held {
         let reads = header.reads.map_or(Reads::Opaque, |keys| {
@@ -4116,7 +4117,7 @@ fn remember_reads(path: &Path, key: &str, bundle: &Bundle) {
             Reads::Opaque => None,
         },
     };
-    let Ok(mut bytes) = serde_json::to_vec(&header) else {
+    let Ok(mut bytes) = batten_facts::json::to_vec(&header) else {
         return;
     };
     bytes.push(b'\n');
@@ -4136,7 +4137,7 @@ fn write_cached(path: &Path, key: &str, bundle: &Bundle, compiled: &Compiled) {
         fact_reads: compiled.fact_reads.clone(),
     };
     let (Ok(mut bytes), Ok(program)) = (
-        serde_json::to_vec(&header),
+        batten_facts::json::to_vec(&header),
         compiled.program.serialize_binary(),
     ) else {
         return;
@@ -4187,7 +4188,7 @@ impl Compiled {
     /// compiler cannot express it: the [`Fallback`] and the compiler's words.
     fn from_bundle(
         bundle: &Bundle,
-        data: &serde_json::Value,
+        data: &batten_facts::json::Value,
     ) -> std::result::Result<Self, (Fallback, String)> {
         // The constructs regorus 0.15 compiles WRONGLY rather than refusing:
         // batten refuses them, so a bundle using one decides on the
@@ -4205,7 +4206,7 @@ impl Compiled {
     #[cfg(test)]
     fn compile_unchecked(
         bundle: &Bundle,
-        data: &serde_json::Value,
+        data: &batten_facts::json::Value,
     ) -> std::result::Result<Self, (Fallback, String)> {
         Self::compile_guarded(bundle, data)
     }
@@ -4213,7 +4214,7 @@ impl Compiled {
     /// The program compiled from `bundle`'s interpreter's guarded text.
     fn compile_guarded(
         bundle: &Bundle,
-        data: &serde_json::Value,
+        data: &batten_facts::json::Value,
     ) -> std::result::Result<Self, (Fallback, String)> {
         use regorus::languages::rego::compiler::Compiler;
         // `Debug`, not `Display`: the compiler's errors can render empty.
@@ -4485,7 +4486,10 @@ pub fn deny_why(bundle: &Bundle, input: &str) -> Result<Vec<Violation>, String> 
 /// # Errors
 ///
 /// As [`deny_why`].
-pub fn deny_why_value(bundle: &Bundle, input: serde_json::Value) -> Result<Vec<Violation>, String> {
+pub fn deny_why_value(
+    bundle: &Bundle,
+    input: batten_facts::json::Value,
+) -> Result<Vec<Violation>, String> {
     let rules = [DENY_RULE, VIOLATION_RULE];
     if let Evaluator::Compiled(compiled, _) = &bundle.evaluator
         && !Answers::open()
@@ -4496,7 +4500,7 @@ pub fn deny_why_value(bundle: &Bundle, input: serde_json::Value) -> Result<Vec<V
             compiled.answer(&regorus::Value::from(input), &rules),
         );
     }
-    let text = serde_json::to_string(&input).unwrap_or_else(|_| String::from("{"));
+    let text = batten_facts::json::to_string(&input).unwrap_or_else(|_| String::from("{"));
     deny_why(bundle, &text)
 }
 
@@ -6061,7 +6065,7 @@ fn head_of(head: &crate::policy::ast_node::Node) -> Option<(String, u32)> {
 ///
 /// Propagates a serialization failure, which the shapes below cannot produce.
 pub fn tree_input_schema() -> Result<String> {
-    let mut properties = serde_json::Map::new();
+    let mut properties = batten_facts::json::Map::new();
     for fact in crate::facts::Fact::ALL {
         if let Some(key) = fact.tree_key() {
             properties.insert(key.to_owned(), fact.schema_fragment());
@@ -6069,13 +6073,13 @@ pub fn tree_input_schema() -> Result<String> {
     }
     properties.insert(
         "missing".to_owned(),
-        serde_json::json!({
+        batten_facts::json::json!({
             "type": "object",
             "description": "Could-not-look, and NOT a Fact: a declared name the engine could not acquire, mapped to WHY (CLOUD-1309). Distinct from an empty result, which is the distinction that keeps a vacuous pass out (CLOUD-251, CLOUD-845). The cause is one of `absent`, `unparsed`, `unreadable`, `unknown-format`, `root-unset` or `no-document` -- `NotAcquired::as_str`'s own tokens -- and carrying it is what makes `rules/policy-modules.md`'s \"the two causes stay distinct and a module may rely on that\" true of this surface rather than only of the Rust enum. A module keys by name: `input.tree.missing[path] == \"unparsed\"`. It was an array of bare names until CLOUD-1309, so a predicate could see THAT a source failed and never WHY, and firing on membership alone reddened every consumer that declares an optional source.",
             "additionalProperties": {"type": "string"},
         }),
     );
-    let document = serde_json::json!({
+    let document = batten_facts::json::json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "batten tree-surface policy input",
         "description": "The document a tree-scoped Rego module reads as `input`. CLOUD-876: `opa check -s` types a module against this at build time, so a rule naming a key the engine never emits fails the build rather than evaluating to undefined and reporting green. Generated from `Fact::tree_key()` by `batten generate schema --surface policy-input` (CLOUD-879); edit the facts, never this file.",
@@ -6090,7 +6094,7 @@ pub fn tree_input_schema() -> Result<String> {
             },
         },
     });
-    Ok(serde_json::to_string_pretty(&document)?)
+    Ok(batten_facts::json::to_string_pretty(&document)?)
 }
 
 /// The JSON Schema for the **mediated-call** surface's `input` document, derived
@@ -6112,13 +6116,13 @@ pub fn tree_input_schema() -> Result<String> {
 ///
 /// Propagates a serialization failure, which the shapes below cannot produce.
 pub fn call_input_schema() -> Result<String> {
-    let mut facts = serde_json::Map::new();
+    let mut facts = batten_facts::json::Map::new();
     for fact in crate::facts::Fact::ALL {
         if fact.class().surface == crate::facts::Surface::Hook {
             facts.insert(fact.as_str().to_owned(), fact.schema_fragment());
         }
     }
-    let mut document = serde_json::json!({
+    let mut document = batten_facts::json::json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "batten mediated-call policy input",
         "description": "The document a `scope = \"mediated_call\"` Rego module reads as `input`. Companion to policy-input.schema.json, which describes the TREE surface: the two share no keys, and a module type checked against the wrong one is CLOUD-845's defect deliberately introduced. Generated from `Fact::ALL` filtered to `Surface::Hook` by `batten generate schema --surface policy-call` (CLOUD-879); edit the facts, never this file.",
@@ -6237,39 +6241,42 @@ pub fn call_input_schema() -> Result<String> {
     });
     extend_call_schema(&mut document);
     segment_schema_keys(&mut document);
-    Ok(serde_json::to_string_pretty(&document)?)
+    Ok(batten_facts::json::to_string_pretty(&document)?)
 }
 
 /// The keys each `input.call.programs` entry carries beyond the base schema,
 /// out of [`extend_call_schema`] so that function stays under
 /// `too_many_lines` (CLOUD-2980).
-fn extend_program_schema(program: &mut serde_json::Map<String, serde_json::Value>) {
+fn extend_program_schema(program: &mut batten_facts::json::Map<String, batten_facts::json::Value>) {
     program.insert(
         "subcommand".to_owned(),
-        serde_json::json!({"type": ["string", "null"]}),
+        batten_facts::json::json!({"type": ["string", "null"]}),
     );
     program.insert(
         "global-options".to_owned(),
-        serde_json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
+        batten_facts::json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
     );
     // Step 14: how the entry was reached, whether its text parsed, the
     // verb after the subcommand, and the tasks a `mise` starts.
     program.insert(
         "via".to_owned(),
-        serde_json::json!({"type": ["string", "null"], "enum": [null, "script", "cargo run", "step run", "ci step", "exec", "task"]}),
+        batten_facts::json::json!({"type": ["string", "null"], "enum": [null, "script", "cargo run", "step run", "ci step", "exec", "task"]}),
     );
-    program.insert("unread".to_owned(), serde_json::json!({"type": "boolean"}));
+    program.insert(
+        "unread".to_owned(),
+        batten_facts::json::json!({"type": "boolean"}),
+    );
     program.insert(
         "receipted".to_owned(),
-        serde_json::json!({"type": "boolean"}),
+        batten_facts::json::json!({"type": "boolean"}),
     );
     program.insert(
         "nested".to_owned(),
-        serde_json::json!({"type": ["string", "null"]}),
+        batten_facts::json::json!({"type": ["string", "null"]}),
     );
     program.insert(
         "tasks".to_owned(),
-        serde_json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
+        batten_facts::json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
     );
     opaque_reach_keys(program);
 }
@@ -6277,20 +6284,20 @@ fn extend_program_schema(program: &mut serde_json::Map<String, serde_json::Value
 /// Step 23 (#1276, CLOUD-2775): an interpreter's spawn whose argv is not a
 /// literal — reached but unreadable — names the file it came from and whether
 /// that file is tracked and clean. Absent on every other `programs` entry.
-fn opaque_reach_keys(program: &mut serde_json::Map<String, serde_json::Value>) {
+fn opaque_reach_keys(program: &mut batten_facts::json::Map<String, batten_facts::json::Value>) {
     for (key, kind) in [
         ("opaque", "boolean"),
         ("source", "string"),
         ("trusted", "boolean"),
     ] {
-        program.insert(key.to_owned(), serde_json::json!({ "type": kind }));
+        program.insert(key.to_owned(), batten_facts::json::json!({ "type": kind }));
     }
 }
 
 /// The call's `lap-held` key (CLOUD-2832): each of the call's writes that lands
 /// in the live lap's checkout, judged by the checkout it lands in.
-fn lap_held_schema() -> serde_json::Value {
-    serde_json::json!({
+fn lap_held_schema() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": ["array", "null"],
         "description": "Each write of this call that lands in the checkout a live `land` lap holds (`input.facts[\"land-live\"]`): `{\"path\": <target as written>}` for a write tool's or an output redirection's target, `{\"git\": <subcommand>}` for a git program acting there. Judged by the checkout the write lands in, never by its path prefix, so a clone nested inside the lap's directory is not the lap's. NULL while no lap is live, or where the writes could not be placed.",
         "items": {
@@ -6306,8 +6313,8 @@ fn lap_held_schema() -> serde_json::Value {
 
 /// The call's `commit-stamp` key (CLOUD-2976): what each commit-creating git
 /// program would stamp and sign with where it acts.
-fn commit_stamp_schema() -> serde_json::Value {
-    serde_json::json!({
+fn commit_stamp_schema() -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "array",
         "description": "One entry per commit-creating git program of this call (`commit`, `commit-tree`, `cherry-pick`, `merge`, `pull`, `rebase`, `revert`, `am`, `stash`), judged in the directory it acts in with the call's own `-c`, env-prefix, `--author` and signing overrides applied: which half `[attribution] identity_deny` matches (never the identity's text), whether a half resolves to nothing, and whether signing is on with a signer the posture refuses. Always an array: empty where nothing was judged or the directories could not be placed, which `commit-unplaced` tells apart.",
         "items": {
@@ -6330,14 +6337,14 @@ fn commit_stamp_schema() -> serde_json::Value {
 /// `env -S`, whose string is split into the command (`hook.rs`'s
 /// `segment_assignments`). Added here rather than in the literal, which is at
 /// `json!`'s recursion limit.
-fn segment_schema_keys(document: &mut serde_json::Value) {
+fn segment_schema_keys(document: &mut batten_facts::json::Value) {
     if let Some(segment) = document
         .pointer_mut("/properties/call/properties/segments/items/properties")
-        .and_then(serde_json::Value::as_object_mut)
+        .and_then(batten_facts::json::Value::as_object_mut)
     {
         segment.insert(
             "assigns".to_owned(),
-            serde_json::json!({
+            batten_facts::json::json!({
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "Every assignment the segment's programs run under, as `NAME=value` with quotes resolved, wrappers included: read per line (a later line of a newline-joined segment keeps its own prefix) and through `env -S`, whose string is split into the command. The value rides with the name, because an inert name can carry a value that is not (`GIT_PAGER=./x`)."
@@ -6356,8 +6363,8 @@ fn segment_schema_keys(document: &mut serde_json::Value) {
 /// * a program's `via`, `unread`, `nested` and `tasks`, and the call's
 ///   `task-programs` (step 14) and `step-programs` (step 21).
 /// * the call's `lap-held` (CLOUD-2832), from [`lap_held_schema`].
-fn extend_call_schema(document: &mut serde_json::Value) {
-    let forge = serde_json::json!({
+fn extend_call_schema(document: &mut batten_facts::json::Value) {
+    let forge = batten_facts::json::json!({
         "type": ["object", "null"],
         "additionalProperties": false,
         "properties": {
@@ -6372,7 +6379,7 @@ fn extend_call_schema(document: &mut serde_json::Value) {
     });
     if let Some(call) = document
         .pointer_mut("/properties/call/properties")
-        .and_then(serde_json::Value::as_object_mut)
+        .and_then(batten_facts::json::Value::as_object_mut)
     {
         call.insert("forge".to_owned(), forge);
         call.insert("lap-held".to_owned(), lap_held_schema());
@@ -6381,7 +6388,7 @@ fn extend_call_schema(document: &mut serde_json::Value) {
         // `null` and no module faults iterating it.
         call.insert(
             "commit-unplaced".to_owned(),
-            serde_json::json!({
+            batten_facts::json::json!({
                 "type": "boolean",
                 "description": "True where the call runs a commit-creating git program in a directory that could not be placed (a `cd` the engine cannot follow, or a command that does not parse), so where a commit lands is unknown.",
             }),
@@ -6390,34 +6397,34 @@ fn extend_call_schema(document: &mut serde_json::Value) {
         // `disposable` where `BATTEN_ENVIRONMENT` says so, `machine` otherwise.
         call.insert(
             "host".to_owned(),
-            serde_json::json!({"type": "string", "enum": ["disposable", "machine"]}),
+            batten_facts::json::json!({"type": "string", "enum": ["disposable", "machine"]}),
         );
         // CLOUD-2672: where the call stands, what it reaches, and its home.
         call.insert(
             "cwd".to_owned(),
-            serde_json::json!({"type": ["string", "null"]}),
+            batten_facts::json::json!({"type": ["string", "null"]}),
         );
         call.insert(
             "roots".to_owned(),
-            serde_json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
+            batten_facts::json::json!({"type": ["array", "null"], "items": {"type": "string"}}),
         );
         call.insert(
             "home".to_owned(),
-            serde_json::json!({"type": ["string", "null"]}),
+            batten_facts::json::json!({"type": ["string", "null"]}),
         );
     }
     if let Some(segment) = document
         .pointer_mut("/properties/call/properties/segments/items/properties")
-        .and_then(serde_json::Value::as_object_mut)
+        .and_then(batten_facts::json::Value::as_object_mut)
     {
         segment.insert(
             "redirects".to_owned(),
-            serde_json::json!({"type": "array", "items": {"type": "string"}}),
+            batten_facts::json::json!({"type": "array", "items": {"type": "string"}}),
         );
     }
     if let Some(program) = document
         .pointer_mut("/properties/call/properties/programs/items/properties")
-        .and_then(serde_json::Value::as_object_mut)
+        .and_then(batten_facts::json::Value::as_object_mut)
     {
         extend_program_schema(program);
     }
@@ -6431,21 +6438,24 @@ fn extend_call_schema(document: &mut serde_json::Value) {
         entry,
         document
             .pointer_mut("/properties/call/properties")
-            .and_then(serde_json::Value::as_object_mut),
+            .and_then(batten_facts::json::Value::as_object_mut),
     ) {
         if let Some(properties) = entry
             .get_mut("properties")
-            .and_then(serde_json::Value::as_object_mut)
+            .and_then(batten_facts::json::Value::as_object_mut)
         {
-            properties.insert("task".to_owned(), serde_json::json!({"type": "string"}));
+            properties.insert(
+                "task".to_owned(),
+                batten_facts::json::json!({"type": "string"}),
+            );
         }
         call.insert(
             "task-programs".to_owned(),
-            serde_json::json!({"type": ["array", "null"], "items": entry.clone()}),
+            batten_facts::json::json!({"type": ["array", "null"], "items": entry.clone()}),
         );
         call.insert(
             "step-programs".to_owned(),
-            serde_json::json!({"type": ["array", "null"], "items": entry}),
+            batten_facts::json::json!({"type": ["array", "null"], "items": entry}),
         );
     }
 }
@@ -7636,7 +7646,7 @@ impl SuiteProgram {
         let bytes = crate::cache::read(path, key)?;
         let split = bytes.iter().position(|byte| *byte == b'\n')?;
         let (head, body) = bytes.split_at(split);
-        let tests: Vec<PlannedTest> = serde_json::from_slice(head).ok()?;
+        let tests: Vec<PlannedTest> = batten_facts::json::from_slice(head).ok()?;
         let regorus::rvm::program::DeserializationResult::Complete(program) =
             regorus::rvm::program::Program::deserialize_binary(body.get(1..)?).ok()?
         else {
@@ -7652,7 +7662,7 @@ impl SuiteProgram {
 
     fn write(&self, path: &Path, key: &str) {
         let (Ok(mut bytes), Ok(program)) = (
-            serde_json::to_vec(&self.tests),
+            batten_facts::json::to_vec(&self.tests),
             self.program.serialize_binary(),
         ) else {
             return;
@@ -8570,7 +8580,7 @@ pub(crate) fn suite_input_of(
         // so every member here is empty for one reason: this call builds the
         // SHAPE, and the case chooses the values.
         &crate::rules::Resolved {
-            traversals: &serde_json::Value::Null,
+            traversals: &batten_facts::json::Value::Null,
             review: &crate::facts::Look::IsNot,
             produced: &std::collections::BTreeMap::new(),
             records: &std::collections::BTreeMap::new(),
@@ -8751,7 +8761,7 @@ pub(crate) fn policy_rule_verdict(
             }
         }
         sources.sort();
-        let bundle = compile(module, &sources, &serde_json::json!({}))?;
+        let bundle = compile(module, &sources, &batten_facts::json::json!({}))?;
         return Ok(test_rule(&bundle, "{}", module, rule));
     }
     let config = crate::resolve::resolve(root, &crate::resolve::Overrides::default())?;
@@ -8851,7 +8861,8 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
     }
 
     fn bundle_of(id: &str, sources: &[(&str, &str)]) -> Bundle {
-        compile(id, &sources_of(sources), &serde_json::json!({})).expect("the fixture compiles")
+        compile(id, &sources_of(sources), &batten_facts::json::json!({}))
+            .expect("the fixture compiles")
     }
 
     /// The verdicts `deny` answers over `input`, or `None` for could-not-look.
@@ -8890,12 +8901,12 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
             ],
         );
         let engine = bundle.evaluator.engine().expect("an interpreter");
-        let rendered: Vec<serde_json::Value> =
-            serde_json::from_str(&engine.get_ast_as_json().expect("the AST renders"))
+        let rendered: Vec<batten_facts::json::Value> =
+            batten_facts::json::from_str(&engine.get_ast_as_json().expect("the AST renders"))
                 .expect("the rendered AST parses");
         let ast = Ast::of(engine).expect("the AST serialises");
         assert_eq!(ast.0.len(), 2);
-        let ours: Vec<serde_json::Value> = ast
+        let ours: Vec<batten_facts::json::Value> = ast
             .0
             .iter()
             .map(crate::policy::ast_node::Node::to_json)
@@ -8948,8 +8959,8 @@ test_a_write_is_refused if {\n\tcount(violation) == 1 with input as {\"call\": {
     #[test]
     fn the_committed_corpus_renders_as_regorus_renders_it() {
         let engine = committed_corpus();
-        let rendered: Vec<serde_json::Value> =
-            serde_json::from_str(&engine.get_ast_as_json().expect("the AST renders"))
+        let rendered: Vec<batten_facts::json::Value> =
+            batten_facts::json::from_str(&engine.get_ast_as_json().expect("the AST renders"))
                 .expect("the rendered AST parses");
         let ast = Ast::of(&engine).expect("the AST serialises");
         assert_eq!(ast.0.len(), rendered.len());
@@ -9271,7 +9282,7 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         let bundle = compile(
             "row",
             &sources_of(&[("policy/p.rego", KEYED)]),
-            &serde_json::json!({"batten": {"patterns": {"foo": 0}}}),
+            &batten_facts::json::json!({"batten": {"patterns": {"foo": 0}}}),
         )
         .expect("the fixture compiles");
         assert_eq!(suite_splits(&bundle, "{}"), Vec::<String>::new());
@@ -9285,7 +9296,7 @@ test_string if {\n\t\"x\" == \"x\"\n\tcount(violation) == 1 with input as \"writ
         const SET: &str = "package batten.s\n\nimport rego.v1\n\n\
             violation contains x if some x in data.extra\n";
         let bundle = bundle_of("row", &[("policy/s.rego", SET)]);
-        let splits = rule_splits(&bundle, &serde_json::json!({"extra": ["a"]}), "{}");
+        let splits = rule_splits(&bundle, &batten_facts::json::json!({"extra": ["a"]}), "{}");
         assert_eq!(splits.len(), 1, "{splits:?}");
         assert!(
             splits[0].contains("only bytecode [\"a\"] only interpreter []"),
@@ -9550,7 +9561,7 @@ rules contains not_quoted\n";
     #[test]
     fn both_input_schemas_are_objects_with_properties() {
         for schema in [tree_input_schema().unwrap(), call_input_schema().unwrap()] {
-            let parsed: serde_json::Value = serde_json::from_str(&schema).unwrap();
+            let parsed: batten_facts::json::Value = batten_facts::json::from_str(&schema).unwrap();
             assert!(
                 parsed
                     .get("properties")
@@ -9559,7 +9570,8 @@ rules contains not_quoted\n";
                 "{schema}"
             );
         }
-        let call: serde_json::Value = serde_json::from_str(&call_input_schema().unwrap()).unwrap();
+        let call: batten_facts::json::Value =
+            batten_facts::json::from_str(&call_input_schema().unwrap()).unwrap();
         let facts = &call["properties"]["facts"]["properties"];
         for fact in crate::facts::Fact::ALL {
             assert_eq!(
@@ -9589,7 +9601,7 @@ rules contains not_quoted\n";
     const STOP: &str = r#"{"stop":true}"#;
 
     fn bytecode(bundle: Bundle) -> Bundle {
-        Compiled::from_bundle(&bundle, &serde_json::json!({}))
+        Compiled::from_bundle(&bundle, &batten_facts::json::json!({}))
             .expect("the fixture compiles to bytecode")
             .into_bundle(bundle, false)
     }
@@ -9597,7 +9609,7 @@ rules contains not_quoted\n";
     /// [`bytecode`] past batten's own refusals of known miscompiles, to show
     /// what regorus would answer.
     fn bytecode_unchecked(bundle: Bundle) -> Bundle {
-        Compiled::compile_unchecked(&bundle, &serde_json::json!({}))
+        Compiled::compile_unchecked(&bundle, &batten_facts::json::json!({}))
             .expect("regorus compiles the fixture")
             .into_bundle(bundle, false)
     }
@@ -9727,7 +9739,7 @@ violation contains {"rule": "commit name refused", "verdict": "commit name refus
     fn a_binding_naming_no_variable_is_refused_bytecode() {
         let interpreted = bundle_of("row", &[("policy/u.rego", UNGUARDABLE)]);
         assert_eq!(verdicts(&interpreted, "{}"), Some(Vec::new()), "no pair");
-        let refused = Compiled::from_bundle(&interpreted, &serde_json::json!({}))
+        let refused = Compiled::from_bundle(&interpreted, &batten_facts::json::json!({}))
             .err()
             .expect("the shape is not compiled");
         assert_eq!(refused.0, Fallback::GuardUnavailable, "{refused:?}");
@@ -9767,7 +9779,7 @@ violation contains {"rule": "commit name refused", "verdict": "commit name refus
         let interpreted = bundle_of("row", &[("policy/e.rego", FUNCTION_ELSE)]);
         let all: Vec<String> = ["f", "g", "h", "i", "j", "k"].map(str::to_owned).into();
         assert_eq!(verdicts(&interpreted, "{}"), Some(all), "interpreted");
-        let refused = Compiled::from_bundle(&interpreted, &serde_json::json!({}))
+        let refused = Compiled::from_bundle(&interpreted, &batten_facts::json::json!({}))
             .err()
             .expect("a bundle with an `else` is not compiled");
         assert_eq!(refused.0, Fallback::RuleElse, "{refused:?}");
@@ -9801,7 +9813,7 @@ violation contains {"rule": "commit name refused", "verdict": "commit name refus
             Some(vec!["keyed".to_owned()]),
             "the interpreter answers the keyed set"
         );
-        let refused = Compiled::from_bundle(&interpreted, &serde_json::json!({}))
+        let refused = Compiled::from_bundle(&interpreted, &batten_facts::json::json!({}))
             .err()
             .expect("the bytecode would flatten it, so it is not compiled");
         assert_eq!(refused.0, Fallback::KeyedPartialSet, "{refused:?}");
@@ -9930,7 +9942,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         root: &Path,
         id: &str,
         sources: &[(String, String)],
-        data: &serde_json::Value,
+        data: &batten_facts::json::Value,
     ) -> Bundle {
         let text = PatternText::new();
         compile_for(
@@ -9963,8 +9975,8 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         std::fs::create_dir_all(&root).unwrap();
         let module =
             "package batten.c\nimport rego.v1\n\ndeny contains \"on\" if {\n\tdata.flag\n}\n";
-        let on = serde_json::json!({"flag": true});
-        let off = serde_json::json!({"flag": false});
+        let on = batten_facts::json::json!({"flag": true});
+        let off = batten_facts::json::json!({"flag": false});
         let sources = sources_of(&[("policy/c.rego", module)]);
         assert!(hot(&root, "one", &sources, &on).is_bytecode());
         hot(&root, "two", &sources, &off);
@@ -10195,7 +10207,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         let dropped = bytecode(bundle_of("row", &[("policy/a.rego", MODULE)]));
         assert!(dropped.evaluator.engine().is_none());
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
-        let kept = Compiled::from_bundle(&bundle, &serde_json::json!({}))
+        let kept = Compiled::from_bundle(&bundle, &batten_facts::json::json!({}))
             .expect("the fixture compiles to bytecode")
             .into_bundle(bundle, true);
         assert!(kept.evaluator.engine().is_some());
@@ -10214,7 +10226,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
                 "package batten.h\nimport rego.v1\n\nhelper(x) := x\n",
             )],
         );
-        let reason = Compiled::compile_unchecked(&helpers, &serde_json::json!({}))
+        let reason = Compiled::compile_unchecked(&helpers, &batten_facts::json::json!({}))
             .err()
             .map(|(reason, _)| reason);
         assert_eq!(reason, Some(Fallback::NoAnsweredRule));
@@ -10225,7 +10237,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
                 "package batten.w\nimport rego.v1\n\ndeny contains \"t\" if {\n\tinput.a with input as {\"a\": true}\n}\n",
             )],
         );
-        let reason = Compiled::compile_unchecked(&with, &serde_json::json!({}))
+        let reason = Compiled::compile_unchecked(&with, &batten_facts::json::json!({}))
             .err()
             .map(|(reason, _)| reason);
         assert_eq!(reason, Some(Fallback::CompileRefused));
@@ -10284,7 +10296,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         };
         let cut_at = |at: usize| {
             [crate::policy::ast_node::Node::from(
-                &serde_json::json!({"span": {"start": at, "end": at + 4}}),
+                &batten_facts::json::json!({"span": {"start": at, "end": at + 4}}),
             )]
         };
         let bare = case("ab cd WITH");
@@ -10318,7 +10330,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
             locals: &locals,
         };
         let modifier = |path: &str| {
-            crate::policy::ast_node::Node::from(&serde_json::json!({
+            crate::policy::ast_node::Node::from(&batten_facts::json::json!({
                 "refr": {"Var": {"value": path}},
                 "as": {"Number": {"span": {"start": 33, "end": 34}}},
             }))
@@ -10425,7 +10437,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
         // Fails by: `deny_why_value` handing the module a different input than
         // `deny_why` over the same document's text — a number widened, an
         // escape lost, a null dropped.
-        let document = serde_json::json!({
+        let document = batten_facts::json::json!({
             "tree": {
                 "n": [0, -1, 9_007_199_254_740_993_u64, -9_007_199_254_740_993_i64, 1.5, 1e300],
                 "s": ["", "é\u{1F600}\"\\\n", "\u{0}"],
@@ -10434,7 +10446,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
                 "o": { "": {}, "a": [[]] },
             }
         });
-        let text = serde_json::to_string(&document).expect("a json value serialises");
+        let text = batten_facts::json::to_string(&document).expect("a json value serialises");
         let parsed = regorus::Value::from_json_str(&text).expect("its own text parses");
         assert_eq!(regorus::Value::from(document), parsed);
     }
@@ -10898,7 +10910,7 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
     fn bytecode_carries_the_read_set_and_an_entry_without_one_is_opaque() {
         let module = reading("\tsome path, _ in input.tree.lines\n\tpath != \"\"");
         let sources = sources_of(&[("policy/r.rego", &module)]);
-        let data = serde_json::json!({});
+        let data = batten_facts::json::json!({});
         let bundle = compile("row", &sources, &data).expect("the fixture compiles");
         let compiled =
             Compiled::from_bundle(&bundle, &data).expect("the fixture compiles to bytecode");
@@ -10907,9 +10919,10 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
         assert!(carried.is_bytecode());
         assert_eq!(carried.tree_reads(), known(&["lines"]));
         // An entry written before the read set existed deserialises with none.
-        let header: CacheHeader =
-            serde_json::from_str(r#"{"declared":[],"packages":[],"entries":[],"facts":[]}"#)
-                .expect("an old header still parses");
+        let header: CacheHeader = batten_facts::json::from_str(
+            r#"{"declared":[],"packages":[],"entries":[],"facts":[]}"#,
+        )
+        .expect("an old header still parses");
         assert!(header.reads.is_none(), "an old entry carries no read set");
         let old = Compiled::from_bundle(&bundle, &data).expect("bytecode");
         let old = Compiled {
@@ -10928,7 +10941,7 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
     fn an_interpreted_bundle_reads_its_read_set_off_the_entry_under_its_key() {
         let module = reading("\tsome path, _ in input.tree.lines\n\tpath != \"\"");
         let sources = sources_of(&[("policy/r.rego", &module)]);
-        let data = serde_json::json!({});
+        let data = batten_facts::json::json!({});
         let path = crate::scratch::scratch("policy-interpreted-reads").join("row.rvm");
         let key = cache_key("row", &sources, &[0; 32], Origin::Tree);
         let first = compile("row", &sources, &data).expect("the fixture compiles");
@@ -10952,7 +10965,7 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
             call_reads: None,
             fact_reads: None,
         };
-        let mut bytes = serde_json::to_vec(&header).unwrap();
+        let mut bytes = batten_facts::json::to_vec(&header).unwrap();
         bytes.push(b'\n');
         crate::cache::write(&path, &key, &bytes);
         let third = compile("row", &sources, &data).expect("the fixture compiles");
@@ -10975,7 +10988,7 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
         let refused = Err(String::from("a function reading the input under `with`"));
         let locals = BTreeSet::new();
         let mods = [crate::policy::ast_node::Node::from(
-            &serde_json::json!({"span": {"start": 6, "end": 10}}),
+            &batten_facts::json::json!({"span": {"start": 6, "end": 10}}),
         )];
         for (function, called) in [(false, true), (true, false)] {
             let facts: BTreeMap<String, RuleFacts> = [(
@@ -11021,7 +11034,7 @@ test_b_fires if {\n\tcount(violation) == 1 with input as {\"call\": {\"operation
             locals: &locals,
         };
         let mods = [crate::policy::ast_node::Node::from(
-            &serde_json::json!({"span": {"start": 6, "end": 6}}),
+            &batten_facts::json::json!({"span": {"start": 6, "end": 6}}),
         )];
         let at = |start: usize, end: usize| {
             redirected_statement(&case, 0, &mods, &[("r".to_owned(), start, end, false)], "k")
@@ -11215,7 +11228,7 @@ violation contains {\"rule\": \"d\", \"verdict\": \"d\"} if {\n\tinput.call.oper
         const NONE: &str = "package batten.none\nimport rego.v1\n\nhelper := 1\n";
         let refused = Compiled::from_bundle(
             &bundle_of("row", &[("policy/none.rego", NONE)]),
-            &serde_json::json!({}),
+            &batten_facts::json::json!({}),
         )
         .err()
         .expect("nothing to answer");
@@ -11242,7 +11255,7 @@ violation contains {\"rule\": \"d\", \"verdict\": \"d\"} if {\n\tinput.call.oper
             a := [v | some v in f.b]\n\n\
             deny contains \"keyed\" if f.b == {\"y\"}\n";
         let bundle = bundle_of("row", &[("policy/k.rego", ARRAYED)]);
-        let found = rule_splits(&bundle, &serde_json::json!({}), "{}");
+        let found = rule_splits(&bundle, &batten_facts::json::json!({}), "{}");
         assert!(
             found
                 .iter()
@@ -11382,7 +11395,7 @@ test_c if {\n\t\"n\" in rules\n}\n";
     /// the compiled arm of `into_bundle`).
     #[test]
     fn a_compiled_bundle_compiled_again_keeps_its_interpreter_where_asked() {
-        let data = serde_json::json!({});
+        let data = batten_facts::json::json!({});
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         let first = Compiled::from_bundle(&bundle, &data).expect("compiles to bytecode");
         let second = Compiled::from_bundle(&bundle, &data).expect("compiles to bytecode");
@@ -11407,7 +11420,7 @@ test_c if {\n\t\"n\" in rules\n}\n";
     /// path holds a rendered AST for an engine it no longer has (CLOUD-2789).
     #[test]
     fn a_bundle_compiled_without_its_ast_keeps_no_reading_of_it() {
-        let data = serde_json::json!({});
+        let data = batten_facts::json::json!({});
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         assert!(bundle.ast().is_some(), "premise: the interpreter renders");
         assert!(bundle.described().is_some(), "premise: and describes");
@@ -11425,7 +11438,7 @@ test_c if {\n\t\"n\" in rules\n}\n";
     /// bundle, so the parity check compares bytecode against itself.
     #[test]
     fn a_bundle_read_as_interpreted_evaluates_on_its_interpreter() {
-        let data = serde_json::json!({});
+        let data = batten_facts::json::json!({});
         let bundle = bundle_of("row", &[("policy/a.rego", MODULE)]);
         let compiled = Compiled::from_bundle(&bundle, &data).expect("compiles to bytecode");
         let kept = compiled.into_bundle(bundle, true);

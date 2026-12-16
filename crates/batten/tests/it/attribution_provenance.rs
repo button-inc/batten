@@ -252,8 +252,9 @@ fn no_planted_subject_or_context_byte_reaches_the_answer() {
         )],
     );
 
-    let rendered = serde_json::to_string(&attribution_for(&dir, &commit).expect("query the log"))
-        .expect("render the answer");
+    let rendered =
+        batten_facts::json::to_string(&attribution_for(&dir, &commit).expect("query the log"))
+            .expect("render the answer");
     for planted in [
         "secret-path",
         "planted",

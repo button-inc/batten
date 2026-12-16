@@ -72,9 +72,9 @@ use crate::config_model::Disarm;
 /// about what a sibling is could not be summed with it" — and a second copy in
 /// the write path would be the same defect one layer over.
 pub(crate) fn committed_events(
-    document: &serde_json::Value,
+    document: &batten_facts::json::Value,
     file: hook::WiringFile,
-) -> Option<Cow<'_, serde_json::Map<String, serde_json::Value>>> {
+) -> Option<Cow<'_, batten_facts::json::Map<String, batten_facts::json::Value>>> {
     let key = event_key(file);
     // AN ABSENT KEY IS AN EMPTY MAP, NEVER UNREADABLE, and the distinction is a
     // verdict rather than a detail. A settings file carrying `permissions` and no
@@ -88,7 +88,7 @@ pub(crate) fn committed_events(
     match document.get(key) {
         None => document
             .is_object()
-            .then(|| Cow::Owned(serde_json::Map::new())),
+            .then(|| Cow::Owned(batten_facts::json::Map::new())),
         Some(value) => value.as_object().map(Cow::Borrowed),
     }
 }
@@ -113,12 +113,14 @@ const fn event_key(file: hook::WiringFile) -> &'static str {
 /// One shape per host, never both: a nested entry on a flat host is a hook that
 /// can never fire, so counting it would report it installed.
 pub(crate) fn entries_under(
-    value: &serde_json::Value,
+    value: &batten_facts::json::Value,
     shape: hook::EntryShape,
 ) -> Vec<(Option<&str>, &str)> {
     let mut pairs = Vec::new();
     for entry in value.as_array().into_iter().flatten() {
-        let matcher = entry.get("matcher").and_then(serde_json::Value::as_str);
+        let matcher = entry
+            .get("matcher")
+            .and_then(batten_facts::json::Value::as_str);
         for command in entry_commands(entry, shape) {
             pairs.push((matcher, command));
         }
@@ -127,7 +129,7 @@ pub(crate) fn entries_under(
 }
 
 /// The commands one entry registers, in `shape`.
-fn entry_commands(entry: &serde_json::Value, shape: hook::EntryShape) -> Vec<&str> {
+fn entry_commands(entry: &batten_facts::json::Value, shape: hook::EntryShape) -> Vec<&str> {
     match shape {
         hook::EntryShape::Flat { read, .. } => flat_command(entry, read).into_iter().collect(),
         hook::EntryShape::Nested => nested_commands(entry),
@@ -135,19 +137,22 @@ fn entry_commands(entry: &serde_json::Value, shape: hook::EntryShape) -> Vec<&st
 }
 
 /// A flat entry's command: the first of `read` it carries as a string.
-fn flat_command<'a>(entry: &'a serde_json::Value, read: &[&str]) -> Option<&'a str> {
+fn flat_command<'a>(entry: &'a batten_facts::json::Value, read: &[&str]) -> Option<&'a str> {
     read.iter()
-        .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_str))
+        .find_map(|key| entry.get(*key).and_then(batten_facts::json::Value::as_str))
 }
 
 /// A nested entry's commands: `hooks[].command`.
-fn nested_commands(entry: &serde_json::Value) -> Vec<&str> {
+fn nested_commands(entry: &batten_facts::json::Value) -> Vec<&str> {
     entry
         .get("hooks")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|hook| hook.get("command").and_then(serde_json::Value::as_str))
+        .filter_map(|hook| {
+            hook.get("command")
+                .and_then(batten_facts::json::Value::as_str)
+        })
         .collect()
 }
 
@@ -158,19 +163,22 @@ fn new_entry(
     shape: hook::EntryShape,
     spelling: &str,
     command: &str,
-) -> serde_json::Value {
+) -> batten_facts::json::Value {
     match shape {
         hook::EntryShape::Flat { write, .. } => {
-            let mut entry = serde_json::Map::new();
-            entry.insert("type".to_owned(), serde_json::Value::from("command"));
-            entry.insert(write.to_owned(), serde_json::Value::from(command));
-            serde_json::Value::Object(entry)
+            let mut entry = batten_facts::json::Map::new();
+            entry.insert(
+                "type".to_owned(),
+                batten_facts::json::Value::from("command"),
+            );
+            entry.insert(write.to_owned(), batten_facts::json::Value::from(command));
+            batten_facts::json::Value::Object(entry)
         }
         hook::EntryShape::Nested => match hook::entry_timeout(harness, spelling) {
-            Some(seconds) => serde_json::json!({
+            Some(seconds) => batten_facts::json::json!({
                 "hooks": [{"type": "command", "command": command, "timeout": seconds}]
             }),
-            None => serde_json::json!({"hooks": [{"type": "command", "command": command}]}),
+            None => batten_facts::json::json!({"hooks": [{"type": "command", "command": command}]}),
         },
     }
 }
@@ -257,7 +265,7 @@ pub fn read_at_load(dir: &Path) -> Result<Option<AtLoad>> {
     let Ok(raw) = crate::fsio::read_to_string(path) else {
         return Ok(None);
     };
-    Ok(serde_json::from_str(&raw).ok())
+    Ok(batten_facts::json::from_str(&raw).ok())
 }
 
 /// Drop the at-load record, and say whether there was one.
@@ -378,7 +386,7 @@ pub(crate) fn reclaim_in(
     let dry_run = dry_run || !out.authoritative;
     // Planned in full before anything is written, so the record describes the
     // whole pre-repair state even if a later surface refuses the write.
-    let mut planned: Vec<(PathBuf, serde_json::Value)> = Vec::new();
+    let mut planned: Vec<(PathBuf, batten_facts::json::Value)> = Vec::new();
     for harness in crate::config_model::Harness::ALL {
         let command = hook::wiring_command(*harness);
         let key = harness
@@ -394,7 +402,8 @@ pub(crate) fn reclaim_in(
             let Ok(raw) = crate::fsio::read_to_string(&path) else {
                 continue;
             };
-            let Ok(mut document) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            let Ok(mut document) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw)
+            else {
                 continue;
             };
             if committed_events(&document, key).is_none() {
@@ -480,7 +489,7 @@ fn write_at_load(dir: &Path, rows: &[AtLoadRow]) -> Result<bool> {
 /// `read: 1, commands: 0`, which is a real disposition and would now be a lie
 /// about how the file got there.
 fn prune_siblings(
-    document: &mut serde_json::Value,
+    document: &mut batten_facts::json::Value,
     file: hook::WiringFile,
     command: &str,
     shape: hook::EntryShape,
@@ -488,7 +497,7 @@ fn prune_siblings(
     let key = event_key(file);
     let Some(events) = document
         .get_mut(key)
-        .and_then(serde_json::Value::as_object_mut)
+        .and_then(batten_facts::json::Value::as_object_mut)
     else {
         return Vec::new();
     };
@@ -503,7 +512,7 @@ fn prune_siblings(
         // is the whole entry, dropped whole.
         if let hook::EntryShape::Flat { read, .. } = shape {
             let before = entries.len();
-            let ours = |entry: &serde_json::Value| {
+            let ours = |entry: &batten_facts::json::Value| {
                 flat_command(entry, read).is_none_or(|cmd| is_batten(cmd, command))
             };
             entries.retain(ours);
@@ -519,12 +528,15 @@ fn prune_siblings(
         for entry in entries.iter_mut() {
             let Some(hooks) = entry
                 .get_mut("hooks")
-                .and_then(serde_json::Value::as_array_mut)
+                .and_then(batten_facts::json::Value::as_array_mut)
             else {
                 continue;
             };
             hooks.retain(|hook| {
-                let Some(cmd) = hook.get("command").and_then(serde_json::Value::as_str) else {
+                let Some(cmd) = hook
+                    .get("command")
+                    .and_then(batten_facts::json::Value::as_str)
+                else {
                     // A hook object with no command string registers nothing this
                     // path can judge, so it is left exactly where it is. Removing
                     // it would be this verb deciding about a shape it does not
@@ -544,7 +556,7 @@ fn prune_siblings(
         entries.retain(|entry| {
             entry
                 .get("hooks")
-                .and_then(serde_json::Value::as_array)
+                .and_then(batten_facts::json::Value::as_array)
                 .is_none_or(|hooks| !hooks.is_empty())
         });
         removed.push((event.clone(), count));
@@ -628,7 +640,7 @@ pub fn register_user(home: &Path, repo: Option<&Path>, check: bool) -> Result<Us
         authoritative: hook::disposable_here(Some(home)),
         ..UserRegistration::default()
     };
-    let mut planned: Vec<(PathBuf, serde_json::Value)> = Vec::new();
+    let mut planned: Vec<(PathBuf, batten_facts::json::Value)> = Vec::new();
     for harness in crate::config_model::Harness::ALL {
         let Some(wiring) = harness.wiring() else {
             continue;
@@ -648,12 +660,12 @@ pub fn register_user(home: &Path, repo: Option<&Path>, check: bool) -> Result<Us
             }
             let is_user = user == Some(*surface);
             let mut document = match crate::fsio::read_to_string(&path) {
-                Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+                Ok(raw) => match batten_facts::json::from_str::<batten_facts::json::Value>(&raw) {
                     Ok(document) if document.is_object() => document,
                     _ => continue,
                 },
                 Err(error) if is_user && error.kind() == std::io::ErrorKind::NotFound => {
-                    serde_json::Value::Object(serde_json::Map::new())
+                    batten_facts::json::Value::Object(batten_facts::json::Map::new())
                 }
                 Err(_) => continue,
             };
@@ -712,8 +724,8 @@ pub(crate) fn owned_events(
     wiring: hook::Wiring,
     harness: crate::config_model::Harness,
     command: &str,
-) -> serde_json::Value {
-    let mut fresh = serde_json::Value::Object(serde_json::Map::new());
+) -> batten_facts::json::Value {
+    let mut fresh = batten_facts::json::Value::Object(batten_facts::json::Map::new());
     let spellings: Vec<&str> = wiring
         .registrations(harness)
         .into_iter()
@@ -723,13 +735,13 @@ pub(crate) fn owned_events(
     fresh
         .get(event_key(wiring.file))
         .cloned()
-        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+        .unwrap_or_else(|| batten_facts::json::Value::Object(batten_facts::json::Map::new()))
 }
 
 /// Make `document`'s event map exactly [`owned_events`], and answer whether it
 /// changed. Every other key is left as it is.
 fn own_exactly(
-    document: &mut serde_json::Value,
+    document: &mut batten_facts::json::Value,
     wiring: hook::Wiring,
     harness: crate::config_model::Harness,
     command: &str,
@@ -773,12 +785,12 @@ pub fn register_committed(
         let mut document = match crate::fsio::read_to_string(&path) {
             // A document that is not an object gains nothing: `add_missing`
             // answers no event for it, and the file is left as it is.
-            Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
+            Ok(raw) => match batten_facts::json::from_str::<batten_facts::json::Value>(&raw) {
                 Ok(document) => document,
                 Err(_) => continue,
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                serde_json::Value::Object(serde_json::Map::new())
+                batten_facts::json::Value::Object(batten_facts::json::Map::new())
             }
             Err(_) => continue,
         };
@@ -821,7 +833,7 @@ pub fn register_committed(
 /// bound [`hook::entry_timeout`] no longer plants (CLOUD-2840), so a second run
 /// changes nothing — the property the `[[startup]]` check relies on.
 fn add_missing(
-    document: &mut serde_json::Value,
+    document: &mut batten_facts::json::Value,
     file: hook::WiringFile,
     spellings: &[&str],
     command: &str,
@@ -834,11 +846,11 @@ fn add_missing(
     // A flat host's file carries `"version": 1`, and a user's own `version` is
     // never changed (CLOUD-2694).
     if matches!(shape, hook::EntryShape::Flat { .. }) && !root.contains_key("version") {
-        root.insert("version".to_owned(), serde_json::Value::from(1));
+        root.insert("version".to_owned(), batten_facts::json::Value::from(1));
     }
     let events = root
         .entry(event_key(file))
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        .or_insert_with(|| batten_facts::json::Value::Object(batten_facts::json::Map::new()));
     let Some(events) = events.as_object_mut() else {
         return Vec::new();
     };
@@ -889,13 +901,13 @@ fn add_missing(
         let entry = new_entry(harness, shape, spelling, &named);
         match events
             .get_mut(*spelling)
-            .and_then(serde_json::Value::as_array_mut)
+            .and_then(batten_facts::json::Value::as_array_mut)
         {
             Some(entries) => entries.push(entry),
             None => {
                 events.insert(
                     (*spelling).to_owned(),
-                    serde_json::Value::Array(vec![entry]),
+                    batten_facts::json::Value::Array(vec![entry]),
                 );
             }
         }
@@ -907,16 +919,16 @@ fn add_missing(
 /// Remove `timeout` from every nested hook under `value` whose command is
 /// batten's, and answer whether one was removed. Anybody else's hook keeps its
 /// bound: the engine owes nothing about a program it does not run.
-fn strip_bound(value: &mut serde_json::Value, command: &str) -> bool {
+fn strip_bound(value: &mut batten_facts::json::Value, command: &str) -> bool {
     let mut stripped = false;
     for entry in value.as_array_mut().into_iter().flatten() {
         let hooks = entry
             .get_mut("hooks")
-            .and_then(serde_json::Value::as_array_mut);
+            .and_then(batten_facts::json::Value::as_array_mut);
         for hook in hooks.into_iter().flatten() {
             let ours = hook
                 .get("command")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .is_some_and(|registered| is_batten(registered, command));
             if let (true, Some(object)) = (ours, hook.as_object_mut()) {
                 stripped |= object.remove("timeout").is_some();
@@ -1305,8 +1317,8 @@ mod tests {
     use super::*;
     #[cfg(test)]
     /// Build a claude-code merged surface carrying `commands` on one event.
-    fn surface(commands: &[&str]) -> serde_json::Value {
-        serde_json::json!({
+    fn surface(commands: &[&str]) -> batten_facts::json::Value {
+        batten_facts::json::json!({
             "hooks": {
                 "SessionStart": [{
                     "hooks": commands
@@ -1381,12 +1393,12 @@ mod tests {
         let surface = match claude() {
             hook::WiringFile::Key { path, .. } | hook::WiringFile::Whole(path) => path,
         };
-        let settings: serde_json::Value = serde_json::from_str(
+        let settings: batten_facts::json::Value = batten_facts::json::from_str(
             &crate::fsio::read_to_string(root.join(surface)).expect("the committed surface"),
         )
         .expect("the surface parses");
         let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
-        let bounded: Vec<&serde_json::Value> = settings["hooks"]["SessionStart"]
+        let bounded: Vec<&batten_facts::json::Value> = settings["hooks"]["SessionStart"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1487,7 +1499,7 @@ mod tests {
     #[test]
     fn a_registration_with_no_command_is_not_this_verbs_business() {
         let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
-        let mut document = serde_json::json!({
+        let mut document = batten_facts::json::json!({
             "hooks": {"Stop": [{"hooks": [{"type": "command"}]}]}
         });
         let before = document.clone();
@@ -1571,7 +1583,7 @@ mod tests {
 
     #[test]
     fn a_second_run_adds_nothing() {
-        let mut document = serde_json::json!({"permissions": {"allow": []}});
+        let mut document = batten_facts::json::json!({"permissions": {"allow": []}});
         let spellings = ["SessionStart", "Stop"];
         let command = "batten adjudicate --harness claude-code";
         assert_eq!(
@@ -1606,7 +1618,7 @@ mod tests {
     #[test]
     fn a_stale_session_start_bound_is_removed_from_battens_entry_only() {
         let command = "batten adjudicate --harness claude-code";
-        let mut document = serde_json::json!({"hooks": {"SessionStart": [{"hooks": [
+        let mut document = batten_facts::json::json!({"hooks": {"SessionStart": [{"hooks": [
             {"type": "command", "command": command, "timeout": 10},
             {"type": "command", "command": "their-hook", "timeout": 30},
         ]}]}});
@@ -1622,7 +1634,7 @@ mod tests {
         assert_eq!(owed, vec!["SessionStart".to_owned()]);
         let hooks = &document["hooks"]["SessionStart"][0]["hooks"];
         assert!(hooks[0].get("timeout").is_none(), "{hooks}");
-        let mut other = serde_json::json!({"hooks": {"PreToolUse": [{"hooks": [
+        let mut other = batten_facts::json::json!({"hooks": {"PreToolUse": [{"hooks": [
             {"type": "command", "command": command, "timeout": 30},
         ]}]}});
         assert!(
@@ -1722,8 +1734,8 @@ mod tests {
         std::fs::write(&path, "{\"permissions\": {}}\n").unwrap();
         let done = register_user(&home, None, false).unwrap();
         assert_eq!(done.written, done.authoritative);
-        let after: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let after: batten_facts::json::Value =
+            batten_facts::json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(after.get("permissions").is_some(), "{after}");
         let harness = crate::config_model::Harness::ClaudeCode;
         let owned = owned_events(
@@ -1941,7 +1953,7 @@ mod tests {
     fn a_flat_merged_sibling_is_pruned() {
         // CLOUD-2694: on a flat host the entry IS the registration, so a
         // sibling is dropped whole and batten's own entry stays.
-        let mut document = serde_json::json!({"version": 1, "hooks": {"stop": [
+        let mut document = batten_facts::json::json!({"version": 1, "hooks": {"stop": [
             {"command": "other-tool"},
             {"command": "batten adjudicate --harness cursor"}
         ]}});
@@ -1963,7 +1975,7 @@ mod tests {
     #[test]
     fn an_event_with_only_batten_reports_no_removal() {
         let command = hook::wiring_command(crate::config_model::Harness::Cursor);
-        let mut document = serde_json::json!({"version": 1, "hooks": {
+        let mut document = batten_facts::json::json!({"version": 1, "hooks": {
             "stop": [{"command": "other-tool"}, {"command": command}],
             "start": [{"command": command}]
         }});
@@ -2003,7 +2015,7 @@ mod tests {
     /// user set.
     #[test]
     fn only_a_flat_file_gains_a_version_and_never_over_its_own() {
-        let mut nested = serde_json::json!({});
+        let mut nested = batten_facts::json::json!({});
         let _ = add_missing(
             &mut nested,
             claude(),
@@ -2014,7 +2026,7 @@ mod tests {
         assert!(nested.get("version").is_none(), "{nested}");
         let cursor = hook::WiringFile::Whole(".cursor/hooks.json");
         let command = hook::wiring_command(crate::config_model::Harness::Cursor);
-        let mut flat = serde_json::json!({});
+        let mut flat = batten_facts::json::json!({});
         let _ = add_missing(
             &mut flat,
             cursor,
@@ -2023,7 +2035,7 @@ mod tests {
             crate::config_model::Harness::Cursor,
         );
         assert_eq!(flat["version"], 1);
-        let mut own = serde_json::json!({"version": 2});
+        let mut own = batten_facts::json::json!({"version": 2});
         let _ = add_missing(
             &mut own,
             cursor,

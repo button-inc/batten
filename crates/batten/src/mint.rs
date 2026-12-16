@@ -87,17 +87,19 @@ use crate::facts::select;
 /// stored response by the same dotted path this module keys a receipt on. One
 /// selector rather than two: a resolver that addressed `id` differently from the
 /// mint that filed the receipt would look up a payload under a key nothing wrote.
-pub(crate) fn scalar(value: &serde_json::Value, path: &str) -> Option<String> {
+pub(crate) fn scalar(value: &batten_facts::json::Value, path: &str) -> Option<String> {
     let selected = select(value, path)?;
     let [only] = selected.as_slice() else {
         return None;
     };
     match only {
-        serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Bool(_) | serde_json::Value::Number(_) => Some(only.to_string()),
-        serde_json::Value::Null | serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            None
+        batten_facts::json::Value::String(text) => Some(text.clone()),
+        batten_facts::json::Value::Bool(_) | batten_facts::json::Value::Number(_) => {
+            Some(only.to_string())
         }
+        batten_facts::json::Value::Null
+        | batten_facts::json::Value::Array(_)
+        | batten_facts::json::Value::Object(_) => None,
     }
 }
 
@@ -126,7 +128,7 @@ pub(crate) fn scalar(value: &serde_json::Value, path: &str) -> Option<String> {
 /// again with the same remedy, which is the safe direction and one the agent can
 /// see.
 #[must_use]
-pub fn selects(declared: &Declared, input: &serde_json::Value) -> bool {
+pub fn selects(declared: &Declared, input: &batten_facts::json::Value) -> bool {
     let (Some(path), Some(expected)) =
         (declared.selects_at.as_deref(), declared.selects.as_deref())
     else {
@@ -137,7 +139,7 @@ pub fn selects(declared: &Declared, input: &serde_json::Value) -> bool {
 
 /// Whether every required path resolved, which is this module's success test.
 #[must_use]
-pub fn satisfied(declared: &Declared, result: &serde_json::Value) -> bool {
+pub fn satisfied(declared: &Declared, result: &batten_facts::json::Value) -> bool {
     declared
         .requires
         .iter()
@@ -155,8 +157,8 @@ pub fn satisfied(declared: &Declared, result: &serde_json::Value) -> bool {
 #[must_use]
 pub fn subject(
     declared: &Declared,
-    input: &serde_json::Value,
-    result: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    result: &batten_facts::json::Value,
 ) -> Option<String> {
     let subject = match declared.key_from_input.as_deref() {
         Some(from) => scalar(input, from)?,
@@ -252,7 +254,7 @@ fn slug(text: &str) -> String {
 #[must_use]
 pub fn render(
     declared: &Declared,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     now: u64,
     resolve_ref: &dyn Fn(&str) -> Option<String>,
     resolve_field: &dyn Fn(&str, usize) -> Option<String>,
@@ -354,7 +356,7 @@ mod tests {
     /// remove — the receipt would attest that *something* ran.
     #[test]
     fn a_selector_admits_only_the_value_it_names() {
-        let row: Declared = serde_json::from_value(serde_json::json!({
+        let row: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "code-review", "tool": "Skill",
             "selects_at": "skill", "selects": "code-review",
             "key": "delta", "key_base": "origin/main",
@@ -389,7 +391,7 @@ mod tests {
     /// column read by nothing, loading clean.
     #[test]
     fn a_projection_no_key_reads_is_refused_whichever_column_it_is() {
-        let named: Declared = serde_json::from_value(serde_json::json!({
+        let named: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "r", "tool": "T", "key": "named", "key_from": "id",
             "mode": "replace", "body": "{id}",
         }))
@@ -399,7 +401,7 @@ mod tests {
             "`key_from` on a `named` row is what it is for"
         );
 
-        let delta: Declared = serde_json::from_value(serde_json::json!({
+        let delta: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "r", "tool": "T", "key": "delta", "key_base": "origin/main",
             "key_from": "id", "mode": "replace", "body": "{now}",
         }))
@@ -412,26 +414,26 @@ mod tests {
     }
 
     /// A row from JSON, for the `after_mode` cases (CLOUD-2680).
-    fn row(value: serde_json::Value) -> Declared {
-        serde_json::from_value(value).expect("shape loads")
+    fn row(value: batten_facts::json::Value) -> Declared {
+        batten_facts::json::from_value(value).expect("shape loads")
     }
 
     /// A writer of `gates` keyed on the delta, and a dependent named `name`
     /// selecting `selects`, in `mode` (`None` for the default).
     fn bridged(name: &str, tool: &str, selects: &str, mode: Option<&str>) -> Declared {
-        let mut value = serde_json::json!({
+        let mut value = batten_facts::json::json!({
             "name": name, "tool": tool, "key": "delta", "key_base": "origin/main",
             "selects_at": "skill", "selects": selects, "after": "gates",
             "mode": "replace", "body": "{now}",
         });
         if let Some(mode) = mode {
-            value["after_mode"] = serde_json::json!(mode);
+            value["after_mode"] = batten_facts::json::json!(mode);
         }
         row(value)
     }
 
     fn gates() -> Declared {
-        row(serde_json::json!({
+        row(batten_facts::json::json!({
             "name": "gates", "tool": "Bash", "key": "delta", "key_base": "origin/main",
             "mode": "replace", "body": "{now}",
         }))
@@ -495,13 +497,13 @@ mod tests {
     #[test]
     fn an_after_mode_without_an_after_refuses() {
         for mode in ["spend", "require"] {
-            let orphan = row(serde_json::json!({
+            let orphan = row(batten_facts::json::json!({
                 "name": "r", "tool": "T", "key": "named", "key_from": "id",
                 "after_mode": mode, "mode": "replace", "body": "{id}",
             }));
             assert!(validate(&[orphan]).is_err(), "{mode}");
         }
-        let clear = row(serde_json::json!({
+        let clear = row(batten_facts::json::json!({
             "name": "gates", "tool": "T", "key": "delta", "key_base": "origin/main",
             "after_mode": "require", "mode": "clear", "body": "",
         }));
@@ -512,7 +514,7 @@ mod tests {
     /// existed, which is every landed row.
     #[test]
     fn a_row_with_no_selector_selects_everything_its_tool_matched() {
-        let row: Declared = serde_json::from_value(serde_json::json!({
+        let row: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "issue-read", "tool": "get_issue", "key": "named",
             "key_from": "id", "mode": "replace", "body": "{id}",
         }))
@@ -526,7 +528,7 @@ mod tests {
     #[test]
     fn a_clear_row_loads_only_beside_the_one_writer_it_ends() {
         let row = |mode: &str| -> Declared {
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "name": "pr-open", "tool": "T", "key": "branch",
                 "mode": mode, "body": "{now}",
             }))
@@ -553,16 +555,16 @@ mod tests {
     #[test]
     fn an_after_loads_only_beside_a_writer_keyed_alike() {
         let row = |name: &str, key: &str, after: Option<&str>| -> Declared {
-            let mut value = serde_json::json!({
+            let mut value = batten_facts::json::json!({
                 "name": name, "tool": "T", "key": key, "mode": "replace", "body": "{now}",
             });
             if key == "delta" {
-                value["key_base"] = serde_json::json!("origin/main");
+                value["key_base"] = batten_facts::json::json!("origin/main");
             }
             if let Some(after) = after {
-                value["after"] = serde_json::json!(after);
+                value["after"] = batten_facts::json::json!(after);
             }
-            serde_json::from_value(value).expect("shape loads")
+            batten_facts::json::from_value(value).expect("shape loads")
         };
         let asked = row("asked", "delta", None);
         assert!(validate(&[asked.clone(), row("done", "delta", Some("asked"))]).is_ok());
@@ -642,8 +644,8 @@ mod tests {
     /// `selects_at` alone narrows nothing while reading as though it did.
     #[test]
     fn the_new_load_refusals_each_fire() {
-        let row = |extra: serde_json::Value| -> Declared {
-            let mut base = serde_json::json!({
+        let row = |extra: batten_facts::json::Value| -> Declared {
+            let mut base = batten_facts::json::json!({
                 "name": "r", "tool": "T", "key": "delta",
                 "key_base": "origin/main", "mode": "replace", "body": "{now}",
             });
@@ -657,7 +659,7 @@ mod tests {
                     o.insert(k.clone(), v.clone());
                 }
             }
-            serde_json::from_value(base).expect("shape loads")
+            batten_facts::json::from_value(base).expect("shape loads")
         };
 
         assert!(
@@ -730,8 +732,8 @@ mod tests {
     #[test]
     fn a_path_that_does_not_resolve_and_one_resolving_to_nothing_are_different_answers() {
         // The distinction a zero-hit search rests on.
-        let empty = serde_json::json!({ "issues": [] });
-        let absent = serde_json::json!({});
+        let empty = batten_facts::json::json!({ "issues": [] });
+        let absent = batten_facts::json::json!({});
         assert_eq!(select(&empty, "issues[].id").map(|v| v.len()), Some(0));
         assert!(select(&absent, "issues[].id").is_none());
     }
@@ -783,7 +785,7 @@ mod tests {
     /// A result missing any required path is not a success.
     #[test]
     fn a_result_missing_a_required_path_is_unsatisfied() {
-        let declared: Declared = serde_json::from_value(serde_json::json!({
+        let declared: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "r", "tool": "T", "key": "named", "key_from": "id",
             "requires": ["id", "state"], "mode": "replace", "body": "{id}",
         }))
@@ -799,23 +801,24 @@ mod tests {
     /// only where it fits the declared shape.
     #[test]
     fn the_subject_is_the_declared_scalar_held_to_its_shape() {
-        let row = |columns: serde_json::Value| -> Declared {
-            let mut value = serde_json::json!({
+        let row = |columns: batten_facts::json::Value| -> Declared {
+            let mut value = batten_facts::json::json!({
                 "name": "r", "tool": "T", "key": "named", "mode": "replace", "body": "{now}",
             });
             for (column, declared) in columns.as_object().expect("columns are an object") {
                 value[column] = declared.clone();
             }
-            serde_json::from_value(value).expect("shape loads")
+            batten_facts::json::from_value(value).expect("shape loads")
         };
-        let input = serde_json::json!({"args": "B-2"});
-        let result = serde_json::json!({"id": "A-1"});
+        let input = batten_facts::json::json!({"args": "B-2"});
+        let result = batten_facts::json::json!({"id": "A-1"});
         assert_eq!(
             subject(&row(serde_json::json!({"key_from": "id"})), &input, &result).as_deref(),
             Some("A-1")
         );
-        let from_input =
-            row(serde_json::json!({"key_from_input": "args", "key_shape": "^[A-Z]-[0-9]$"}));
+        let from_input = row(
+            batten_facts::json::json!({"key_from_input": "args", "key_shape": "^[A-Z]-[0-9]$"}),
+        );
         assert_eq!(
             subject(&from_input, &input, &result).as_deref(),
             Some("B-2")
@@ -879,7 +882,7 @@ mod tests {
         // The committed grammar, so this case asserts as a side effect that
         // `batten.toml` still declares the whole vocabulary the authority reads.
         let grammar = crate::ready::Grammar::committed();
-        let bodyless = serde_json::json!({ "id": "CLOUD-1" });
+        let bodyless = batten_facts::json::json!({ "id": "CLOUD-1" });
         assert_eq!(
             render(
                 &declared,
@@ -895,7 +898,7 @@ mod tests {
             "a payload the authority cannot parse records could-not-look"
         );
 
-        let unready = serde_json::json!({
+        let unready = batten_facts::json::json!({
             "id": "CLOUD-1",
             "description": "**Refinement — Ready**\n\nnothing checkable here",
         });
@@ -946,7 +949,7 @@ mod tests {
                 .then(|| receipt.split_whitespace().nth(index - 1).map(str::to_owned))
                 .flatten()
         };
-        let skill = serde_json::Value::String("Launching skill: groom".to_owned());
+        let skill = batten_facts::json::Value::String("Launching skill: groom".to_owned());
         assert_eq!(
             render(&groom(), &skill, 9, &|_| None, &resolve_field, None, root).as_deref(),
             Some("9 abc123\n"),
@@ -982,16 +985,16 @@ mod tests {
     /// on a `delta` or `branch` row is read by nothing.
     #[test]
     fn a_named_row_takes_one_subject_source_and_a_shape_that_compiles() {
-        let row = |columns: serde_json::Value| -> Declared {
-            let mut value = serde_json::json!({
+        let row = |columns: batten_facts::json::Value| -> Declared {
+            let mut value = batten_facts::json::json!({
                 "name": "groom", "tool": "Skill", "mode": "replace", "body": "{now}",
             });
             for (column, declared) in columns.as_object().expect("columns are an object") {
                 value[column] = declared.clone();
             }
-            serde_json::from_value(value).expect("shape loads")
+            batten_facts::json::from_value(value).expect("shape loads")
         };
-        let refused = |columns: serde_json::Value| {
+        let refused = |columns: batten_facts::json::Value| {
             validate(&[row(columns)]).map_or_else(|error| error.to_string(), |()| "<loaded>".into())
         };
 
@@ -1007,37 +1010,40 @@ mod tests {
             );
         }
         for (columns, refusal) in [
-            (serde_json::json!({"key": "named"}), "exactly one of"),
             (
-                serde_json::json!({"key": "named", "key_from": "id", "key_from_input": "args"}),
+                batten_facts::json::json!({"key": "named"}),
                 "exactly one of",
             ),
             (
-                serde_json::json!({"key": "named", "key_from": " "}),
+                batten_facts::json::json!({"key": "named", "key_from": "id", "key_from_input": "args"}),
+                "exactly one of",
+            ),
+            (
+                batten_facts::json::json!({"key": "named", "key_from": " "}),
                 "an empty `key_from`",
             ),
             (
-                serde_json::json!({"key": "named", "key_from_input": " "}),
+                batten_facts::json::json!({"key": "named", "key_from_input": " "}),
                 "an empty `key_from_input`",
             ),
             (
-                serde_json::json!({"key": "delta", "key_base": "origin/main", "key_shape": "("}),
+                batten_facts::json::json!({"key": "delta", "key_base": "origin/main", "key_shape": "("}),
                 "declares a `key_shape` and is not keyed `named`",
             ),
             (
-                serde_json::json!({"key": "named", "key_from_input": "args", "key_shape": "("}),
+                batten_facts::json::json!({"key": "named", "key_from_input": "args", "key_shape": "("}),
                 "`key_shape` is not a valid regular expression",
             ),
             (
-                serde_json::json!({"key": "delta", "key_base": "origin/main", "key_shape": "^x$"}),
+                batten_facts::json::json!({"key": "delta", "key_base": "origin/main", "key_shape": "^x$"}),
                 "declares a `key_shape` and is not keyed `named`",
             ),
             (
-                serde_json::json!({"key": "branch", "key_shape": "^x$"}),
+                batten_facts::json::json!({"key": "branch", "key_shape": "^x$"}),
                 "declares a `key_shape` and is not keyed `named`",
             ),
             (
-                serde_json::json!({"key": "branch", "key_from_input": "args"}),
+                batten_facts::json::json!({"key": "branch", "key_from_input": "args"}),
                 "declares a `key_from_input` and is not keyed `named`",
             ),
         ] {
@@ -1047,8 +1053,8 @@ mod tests {
     }
 
     /// Render `{rulings:description}` over `result`, as the `issue-read` row will.
-    fn render_rulings(result: &serde_json::Value, case: &str) -> Option<String> {
-        let declared: Declared = serde_json::from_value(serde_json::json!({
+    fn render_rulings(result: &batten_facts::json::Value, case: &str) -> Option<String> {
+        let declared: Declared = batten_facts::json::from_value(batten_facts::json::json!({
             "name": "issue-read", "tool": "get_issue", "key": "named", "key_from": "id",
             "requires": ["id"], "mode": "replace", "body": "{rulings:description}",
         }))
@@ -1073,7 +1079,7 @@ mod tests {
             blob_hash("3\nno"),
         ];
         expected.sort_unstable();
-        let result = serde_json::json!({ "id": "CLOUD-1", "description": body });
+        let result = batten_facts::json::json!({ "id": "CLOUD-1", "description": body });
         assert_eq!(
             render_rulings(&result, "the_rulings_placeholder_digests_each_marker").as_deref(),
             Some(format!("{}\n", expected.join(",")).as_str())
@@ -1084,7 +1090,8 @@ mod tests {
     /// A body with no marker renders the `none` token, never an empty field.
     #[test]
     fn a_body_with_no_marker_renders_none() {
-        let result = serde_json::json!({ "id": "CLOUD-1", "description": "> owner said yes\n" });
+        let result =
+            batten_facts::json::json!({ "id": "CLOUD-1", "description": "> owner said yes\n" });
         assert_eq!(
             render_rulings(&result, "a_body_with_no_marker_renders_none").as_deref(),
             Some("none\n")
@@ -1094,7 +1101,7 @@ mod tests {
     /// A result with no body renders could-not-look, distinct from `none`.
     #[test]
     fn a_bodyless_result_renders_the_absent_token() {
-        let result = serde_json::json!({ "id": "CLOUD-1" });
+        let result = batten_facts::json::json!({ "id": "CLOUD-1" });
         assert_eq!(
             render_rulings(&result, "a_bodyless_result_renders_the_absent_token").as_deref(),
             Some("-\n")

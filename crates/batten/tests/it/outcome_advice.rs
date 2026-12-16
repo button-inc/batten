@@ -39,12 +39,12 @@ use std::fs;
 use batten::outcome::{self, Class, Signature};
 
 /// The measured, sanitized failing payload this repository commits.
-fn measured() -> serde_json::Value {
+fn measured() -> batten_facts::json::Value {
     let text = fs::read_to_string(common::at_root(
         "crates/batten/tests/fixtures/hooks/claude-code-posttool-failure.json",
     ))
     .expect("the measured failure payload is committed");
-    serde_json::from_str(&text).expect("the fixture is JSON")
+    batten_facts::json::from_str(&text).expect("the fixture is JSON")
 }
 
 /// The signatures the committed config declares, read from it rather than
@@ -121,7 +121,7 @@ fn the_measured_failure_advises_nothing_on_this_host() {
     let command = payload
         .get("tool_input")
         .and_then(|input| input.get("command"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .expect("the measured payload carries a command");
 
     let classified = outcome::classify(result, command, &declared());
@@ -141,7 +141,7 @@ fn the_measured_failure_advises_nothing_on_this_host() {
 #[test]
 fn arbitrary_output_containing_the_phrase_advises_nothing() {
     let phrase = "sh: 1: example-program: not found";
-    let echoed = serde_json::json!({
+    let echoed = batten_facts::json::json!({
         "stdout": format!("{phrase}\n"),
         "stderr": "",
         "interrupted": false,
@@ -154,7 +154,7 @@ fn arbitrary_output_containing_the_phrase_advises_nothing() {
     );
 
     // And in a commit message, which is the shape that actually recurs here.
-    let committing = serde_json::json!({
+    let committing = batten_facts::json::json!({
         "stdout": format!("[branch abc1234] fix: stop reporting `{phrase}` as a class\n"),
         "stderr": "",
         "exitCode": 0,
@@ -168,7 +168,7 @@ fn arbitrary_output_containing_the_phrase_advises_nothing() {
 /// A successful command advises nothing, whatever it printed.
 #[test]
 fn a_successful_command_advises_nothing() {
-    let clean = serde_json::json!({"stdout": "ok\n", "stderr": "", "exitCode": 0});
+    let clean = batten_facts::json::json!({"stdout": "ok\n", "stderr": "", "exitCode": 0});
     assert_eq!(
         outcome::classify(&clean, "true", &declared()).class,
         Class::Unknown
@@ -186,7 +186,7 @@ fn a_successful_command_advises_nothing() {
 /// so config is the only way to make one from outside the crate — which is the
 /// type saying that a signature is a declaration rather than a literal.
 fn signature_for(family: &str) -> Signature {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "class": "command-not-found",
         "code": 127,
         "family": family,
@@ -195,8 +195,8 @@ fn signature_for(family: &str) -> Signature {
 }
 
 fn host_family() -> String {
-    let outcome = outcome::classify(&serde_json::json!({}), "true", &[]);
-    serde_json::to_value(outcome.family)
+    let outcome = outcome::classify(&batten_facts::json::json!({}), "true", &[]);
+    batten_facts::json::to_value(outcome.family)
         .expect("the family serializes")
         .as_str()
         .expect("as its declared token")
@@ -233,7 +233,7 @@ fn a_code_bearing_host_reaches_the_declared_arm() {
         signatures.push(signature_for(&family));
     }
 
-    let with_code = serde_json::json!({
+    let with_code = batten_facts::json::json!({
         "stdout": "",
         "stderr": "sh: 1: example-program: not found",
         "interrupted": false,
@@ -260,7 +260,7 @@ fn a_signature_for_another_family_reaches_no_class() {
     } else {
         "unix"
     })];
-    let with_code = serde_json::json!({"stdout": "", "stderr": "", "exitCode": 127});
+    let with_code = batten_facts::json::json!({"stdout": "", "stderr": "", "exitCode": 127});
     assert_eq!(
         outcome::classify(&with_code, "example-program --version", &elsewhere).class,
         Class::Unknown,
@@ -275,13 +275,13 @@ fn a_signature_for_another_family_reaches_no_class() {
 /// written to a log by construction.
 #[test]
 fn no_payload_byte_reaches_the_advisory() {
-    let secretish = serde_json::json!({
+    let secretish = batten_facts::json::json!({
         "stdout": "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI",
         "stderr": "sh: 1: example-program: not found",
         "exitCode": 127,
     });
     let classified = outcome::classify(&secretish, "example-program --flag", &declared());
-    let rendered = serde_json::to_string(&classified).expect("the outcome serialises");
+    let rendered = batten_facts::json::to_string(&classified).expect("the outcome serialises");
     for leaked in ["wJalrXUtnFEMI", "AWS_SECRET", "not found", "sh: 1"] {
         assert!(
             !rendered.contains(leaked),

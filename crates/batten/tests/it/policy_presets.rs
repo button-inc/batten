@@ -47,7 +47,7 @@ fn provider_at(preset: &str, scope: batten::preset_catalog::RuleScope) -> Option
 
 /// A mediated-call row enabling a vendored preset by name.
 fn preset_row(id: &str, preset: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "mediated_call",
@@ -119,11 +119,17 @@ fn call(command: &str) -> String {
         "a fixture with a global option needs the real projection: use tests/preset_segments.rs"
     );
     let (subcommand, global_options) = if tabled {
-        (serde_json::json!(first), serde_json::json!([]))
+        (
+            batten_facts::json::json!(first),
+            batten_facts::json::json!([]),
+        )
     } else {
-        (serde_json::Value::Null, serde_json::Value::Null)
+        (
+            batten_facts::json::Value::Null,
+            batten_facts::json::Value::Null,
+        )
     };
-    serde_json::json!({"call": {
+    batten_facts::json::json!({"call": {
         "command": command,
         "segments": [{"words": words, "raw": command, "terminator": null}],
         "programs": [{
@@ -314,7 +320,7 @@ fn the_mise_preset_names_the_task_and_fails_open_on_a_stale_receipt() {
 
     // A receipt naming one task, and a call reaching that task's own program.
     let receipted = |mediated: bool| {
-        serde_json::json!({
+        batten_facts::json::json!({
             "facts": {"tasks": {"a-task": ["a-program", "--flag"]}},
             "call": {
                 "command": "a-program --flag",
@@ -359,7 +365,7 @@ fn the_mise_preset_names_the_task_and_fails_open_on_a_stale_receipt() {
 
     // COULD-NOT-LOOK, never allow-by-emptiness: a stale, tampered or unwritten
     // receipt makes the whole fact null, and nothing is judged.
-    let stale = serde_json::json!({
+    let stale = batten_facts::json::json!({
         "facts": {"tasks": null},
         "call": {
             "command": "a-program --flag",
@@ -438,7 +444,7 @@ fn a_preset_id_colliding_with_an_in_repo_id_is_refused_at_load() {
         "package batten\nimport rego.v1\nrules contains \"trunk push forced\"\n",
     )
     .expect("write module");
-    let mine: Rule = serde_json::from_value(serde_json::json!({
+    let mine: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "mine",
         "kind": "policy",
         "scope": "mediated_call",
@@ -723,7 +729,7 @@ mod suite_of {
 /// and a helper that took the scope as an argument would invite one fixture to
 /// be pointed at both.
 fn tree_preset_row(id: &str, preset: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",
@@ -885,7 +891,7 @@ fn the_ci_signal_preset_reads_a_budget_off_the_consumers_own_lines() {
         )))
         .collect();
     let document = |declared: u32| {
-        serde_json::json!({"tree": {
+        batten_facts::json::json!({"tree": {
             "lines": {"ci/pipeline.yml": [
                 "name: pipeline",
                 "jobs:",
@@ -959,7 +965,7 @@ fn the_landing_loop_preset_refuses_a_regrade_and_is_green_by_turns() {
 fn the_check_verdict_preset_decides_for_a_consumer_that_is_not_this_one() {
     let bundle = loaded("check-verdict", tree_preset_row("verdict", "check-verdict"));
     let family = |conclusion: &str, window: &str| {
-        let row = serde_json::json!({
+        let row = batten_facts::json::json!({
             "status": "completed",
             "conclusion": conclusion,
             "name": "lint",
@@ -967,7 +973,7 @@ fn the_check_verdict_preset_decides_for_a_consumer_that_is_not_this_one() {
             "completed_at": "2026-08-12T03:01:00Z",
             "id": 1,
         });
-        serde_json::json!({"tree": {"records": {"check-runs": [
+        batten_facts::json::json!({"tree": {"records": {"check-runs": [
             format!("row\t{row}"),
             window,
         ]}}})
@@ -1028,7 +1034,7 @@ fn a_mediated_module_reading_a_tree_key_is_refused_at_load() {
          reaches if { input.tree.tracked[_] }\n",
     )
     .expect("write module");
-    let crossed: Rule = serde_json::from_value(serde_json::json!({
+    let crossed: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "crossed",
         "kind": "policy",
         "scope": "mediated_call",
@@ -1058,7 +1064,7 @@ fn a_mediated_module_reading_a_tree_key_is_refused_at_load() {
     // THE ANTI-VACUITY MIRROR. `input.tree.tracked` is a key the engine emits
     // perfectly well — on the OTHER surface — so a guard comparing against a key
     // set would have waved it through. The same module, tree-scoped, loads.
-    let fine: Rule = serde_json::from_value(serde_json::json!({
+    let fine: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "crossed",
         "kind": "policy",
         "scope": "tree",
@@ -1094,7 +1100,7 @@ fn a_tree_module_reading_a_call_fact_is_refused_at_load() {
     )
     .expect("write module");
     let row = |scope: &str| -> Rule {
-        serde_json::from_value(serde_json::json!({
+        batten_facts::json::from_value(batten_facts::json::json!({
             "id": "reversed",
             "kind": "policy",
             "scope": scope,
@@ -1471,7 +1477,7 @@ fn the_landing_loop_preset_refuses_a_lap_that_read_both_answers() {
 
 /// The `claude-code-cloud` row, mediated, excepting `except`.
 fn cloud_row(except: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "cloud",
         "kind": "policy",
         "scope": "mediated_call",
@@ -1508,7 +1514,7 @@ fn an_excepted_module_lets_a_local_copy_load_without_collision() {
         dispatch.text()
     );
     fs::write(root.join("dispatch.rego"), &copied).expect("write the copy");
-    let copy: Rule = serde_json::from_value(serde_json::json!({
+    let copy: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "mine",
         "kind": "policy",
         "scope": "mediated_call",

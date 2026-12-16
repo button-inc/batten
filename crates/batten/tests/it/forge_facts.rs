@@ -116,7 +116,7 @@ fn fixture(name: &str, record_sha: Option<&str>, conclusion: &str) -> PathBuf {
     let dir = scratch(&format!("forge-facts-{name}"));
     write(&dir, "batten.toml", &config(DECLARED_SHA));
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     if let Some(sha) = record_sha {
         // The producer's half, written here rather than fetched: the engine
         // reads a record something else wrote, which is the entire shape of the
@@ -313,10 +313,10 @@ fn no_record_at_all_is_could_not_look() {
 fn produced_fixture(name: &str) -> (PathBuf, String) {
     let dir = scratch(&format!("forge-produced-{name}"));
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     write(&dir, "seed.txt", "seed\n");
     crate::common::commit_all(&dir, "seed");
-    let head = git_in(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    let head = crate::common::head(&dir).trim().to_owned();
     write(&dir, "batten.toml", &config(&head));
     (dir, head)
 }

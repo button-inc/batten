@@ -66,7 +66,7 @@ fn bench(name: &str, code: i32, say: &str) -> Bench {
 
 /// Pipe one `UserPromptSubmit` envelope to `adjudicate --harness exit-code`.
 fn submit(bench: &Bench) -> std::process::Output {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "UserPromptSubmit",
         "session_id": bench.session,
         "prompt": "hi",

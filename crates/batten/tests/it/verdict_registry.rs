@@ -39,7 +39,7 @@ use batten::verdict::Subject;
 
 /// A mediated-call policy row naming `module`.
 fn row(id: &str, module: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "mediated_call",
@@ -350,7 +350,7 @@ fn a_consumer_row_colliding_with_a_vendored_class_is_refused() {
 #[test]
 fn a_vendored_preset_loads_with_no_consumer_rows_at_all() {
     let root = common::scratch_repo("verdict-registry-preset");
-    let preset: Rule = serde_json::from_value(serde_json::json!({
+    let preset: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "hygiene",
         "kind": "policy",
         "scope": "mediated_call",
@@ -440,9 +440,9 @@ fn route_findings(name: &str, authority: &str, manifest: &str) -> Vec<String> {
     install_routes_module(&root);
     fs::write(root.join("batten.toml"), authority).expect("write authority");
     fs::write(root.join("mise.toml"), manifest).expect("write manifest");
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     crate::common::commit_all(&root, "fixture");
-    let routes_row: Rule = serde_json::from_value(serde_json::json!({
+    let routes_row: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "route resolve missing",
         "kind": "policy",
         "scope": "tree",

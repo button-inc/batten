@@ -297,6 +297,7 @@ dependencies = [
  "gix-diff",
  "gix-fs",
  "gix-packetline",
+ "gix-testtools",
  "globset",
  "ignore",
  "ra_ap_syntax",

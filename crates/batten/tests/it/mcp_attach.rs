@@ -100,11 +100,11 @@ impl Session {
 
     /// A generated wiring file in the host's shape, with per-tool postures.
     fn wiring(&self, key: &str, url: &str, tools: &[(&str, &str)]) -> &Self {
-        let tools: Vec<serde_json::Value> = tools
+        let tools: Vec<batten_facts::json::Value> = tools
             .iter()
-            .map(|(name, policy)| serde_json::json!({"name": name, "permission_policy": policy}))
+            .map(|(name, policy)| batten_facts::json::json!({"name": name, "permission_policy": policy}))
             .collect();
-        let config = serde_json::json!({"mcpServers": {key: {
+        let config = batten_facts::json::json!({"mcpServers": {key: {
             "type": "http", "url": url,
             "headers": {"authorization": "Bearer s3cr3t"},
             "tools": tools,

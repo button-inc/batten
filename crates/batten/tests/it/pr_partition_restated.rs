@@ -113,7 +113,7 @@ fn fixture(name: &str, prose: &str) -> PathBuf {
     write(&repo, "batten.toml", &config());
     write(&repo, "pr-partition-restated.rego", MODULE.as_str());
     write(&repo, "prose/notes.md", prose);
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     // Tracked, because `line_sources` reads the tracked set and a suite over an
     // untracked file would not be asking this repository's question.
     git_in(&repo, &["add", "-A"]);
@@ -211,7 +211,7 @@ fn an_unreadable_source_is_reported_rather_than_passed() {
     std::fs::create_dir_all(repo.join("prose")).expect("create prose dir");
     std::fs::write(repo.join("prose/notes.md"), [0xff, 0xfe, 0x00, 0x80])
         .expect("write invalid utf-8");
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     git_in(&repo, &["add", "-A"]);
 
     let outcome = check(&repo);

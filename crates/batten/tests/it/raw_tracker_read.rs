@@ -68,7 +68,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn payload(tool: &str) -> String {
-    let tool = serde_json::to_string(tool).expect("a tool name is encodable");
+    let tool = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!("{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{tool},\"tool_input\":{{}}}}")
 }
 
@@ -113,7 +113,7 @@ fn every_spelling_of_the_raw_read_is_refused() {
 fn the_mediated_read_the_row_names_is_not_refused_by_it() {
     let repo = repo("raw-read-mediated");
     let command = r#"batten mcp call Linear get_issue '{"id":"CLOUD-1"}'"#;
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
@@ -179,7 +179,7 @@ fn the_row_reaches_no_verb_it_does_not_name() {
 fn the_refusal_carries_no_byte_of_the_call() {
     let repo = repo("raw-read-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     let with_secret = format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__Linear__get_issue\",\
          \"tool_input\":{{\"id\":{encoded}}}}}"

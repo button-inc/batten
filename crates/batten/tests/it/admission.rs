@@ -72,7 +72,7 @@ precondition = "the prose IS the deliverable and cannot wait for the next change
 fn fixture(name: &str) -> PathBuf {
     let root = common::scratch(&format!("admission-{name}"));
     common::write(&root, "batten.toml", AUTHORITY);
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&root);
     crate::common::commit_all(&root, "seed");
     // THE STORE OUTLIVES THE CHECKOUT, and that is the design rather than a
     // leak: an override record is an out-of-tree receipt, so `common::scratch`
@@ -339,7 +339,7 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
 
     let path = admission::record_path(&root, &issued).expect("record path");
     let mut record: Record =
-        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
     record
         .binding
         .answers
@@ -347,7 +347,7 @@ fn a_record_edited_after_issuance_no_longer_recomputes_and_is_refused() {
     assert!(!record.recomputes(), "the edit broke the address");
     std::fs::write(
         &path,
-        serde_json::to_vec_pretty(&record).expect("serialize"),
+        batten_facts::json::to_vec_pretty(&record).expect("serialize"),
     )
     .expect("write");
 
@@ -397,7 +397,7 @@ fn a_cycle_cannot_be_constructed_without_breaking_an_address() {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("store dir");
         std::fs::write(
             &path,
-            serde_json::to_vec_pretty(&record).expect("serialize"),
+            batten_facts::json::to_vec_pretty(&record).expect("serialize"),
         )
         .expect("write");
     }
@@ -1092,7 +1092,7 @@ fn admits_fixture_of(name: &str, module: &str, files: &[&str]) -> PathBuf {
     for file in files {
         common::write(&root, file, "fn main() {}\n");
     }
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&root);
     crate::common::commit_all(&root, "seed");
     // The store outlives the checkout, for `fixture`'s reason.
     if let Ok(store) = admission::store_dir(&root) {
@@ -1269,8 +1269,8 @@ fn a_spent_block_in_the_head_commit_admits_with_no_store() {
 /// the forge, so its message is never an author's, and the branch head is its
 /// second parent. `ci.yml:252` already records that this is what CI checks out.
 fn merge_ref_over(root: &Path, carried: &str, message: &str) {
-    let base = common::git_in(root, &["rev-parse", "HEAD"]);
-    common::git_in(root, &["checkout", "-q", "-b", "pr"]);
+    let base = crate::common::head(root);
+    crate::common::branch_here(root, "pr");
     common::git_in(root, &["commit", "-q", "--allow-empty", "-m", carried]);
     common::git_in(root, &["checkout", "-q", &base]);
     common::git_in(root, &["merge", "-q", "--no-ff", "-m", message, "pr"]);
@@ -1700,7 +1700,7 @@ fn a_mint_for_a_rule_that_produced_no_finding_still_falls_back_to_the_call() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Call { .. }),
         "and it binds the HEAD exactly as every binding did: {:?}",
@@ -1733,8 +1733,7 @@ fn an_admission_does_not_survive_a_change_to_the_finding_it_was_taken_against() 
     // commit no longer expires it. Nothing about the finding moved, so the answer
     // is exactly as true as when it was given.
     common::write(&root, "c.rs", "fn later() {}\n");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "an unrelated commit"]);
+    crate::common::commit_all(&root, "an unrelated commit");
     let moved = common::run(&root, &["check"]);
     assert_eq!(
         moved.status.code(),
@@ -1808,7 +1807,7 @@ fn a_mint_for_a_mediated_rule_anchors_the_call_not_a_tree_finding() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Call { .. }),
         "a mediated rule mints the arm the hook queries, not a tree finding's: {:?}",
@@ -1856,8 +1855,7 @@ fn a_mediated_admission_spends_after_the_tree_moves_under_it() {
     // anchor names the HEAD it was minted at, so this is precisely the state a
     // re-deriving spend could not reproduce.
     common::write(&root, "c.rs", "fn later() {}\n");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "an unrelated commit"]);
+    crate::common::commit_all(&root, "an unrelated commit");
 
     let spent = common::run(
         &root,
@@ -1971,7 +1969,7 @@ fn a_mint_for_a_policy_predicate_anchors_the_finding_not_the_call() {
 
     let path = batten::admission::record_path(&root, &address).expect("record path");
     let record: Record =
-        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
+        batten_facts::json::from_slice(&std::fs::read(&path).expect("read")).expect("parse");
     assert!(
         matches!(record.binding.anchor, Anchor::Finding(_)),
         "a policy predicate's mint anchors the finding it answers, never the HEAD: {:?}",
@@ -2144,8 +2142,7 @@ fn an_unrelated_commit_leaves_a_predicate_admission_valid() {
     let admitted = common::run(&root, &["check"]);
     assert_eq!(admitted.status.code(), ok, "{}", common::stderr(&admitted));
     common::write(&root, "c.rs", "fn later() {}\n");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-qm", "an unrelated commit"]);
+    crate::common::commit_all(&root, "an unrelated commit");
     let moved = common::run(&root, &["check"]);
     assert_eq!(moved.status.code(), ok, "{}", common::stderr(&moved));
 }

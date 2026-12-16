@@ -211,8 +211,8 @@ fn a_trunk_requiring_linear_history_refuses_a_merge_commit() {
     )
     .expect("the recorded rules payload");
     let requiring = batten::ci::derive(&recorded).expect("the payload derives");
-    let without: serde_json::Value = serde_json::from_str(&recorded).expect("JSON");
-    let without = serde_json::Value::Array(
+    let without: batten_facts::json::Value = batten_facts::json::from_str(&recorded).expect("JSON");
+    let without = batten_facts::json::Value::Array(
         without
             .as_array()
             .expect("a rules array")

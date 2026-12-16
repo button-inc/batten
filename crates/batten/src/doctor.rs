@@ -804,7 +804,7 @@ pub fn record_gap(root: &Path, refusal: &crate::refusal::Refusal) {
     let (Ok(git_dir), Ok(today)) = (crate::git::store_git_dir(root), crate::waiver::today()) else {
         return;
     };
-    let line = serde_json::json!({
+    let line = batten_facts::json::json!({
         "rule": refusal.rule(),
         "subject": refusal.subjects_text(),
         "date": today.text(),
@@ -824,7 +824,7 @@ pub fn record_permission_event(root: &Path, event: &str, subject: &str) {
     let (Ok(git_dir), Ok(today)) = (crate::git::store_git_dir(root), crate::waiver::today()) else {
         return;
     };
-    let line = serde_json::json!({
+    let line = batten_facts::json::json!({
         "rule": event,
         "subject": subject,
         "date": today.text(),
@@ -876,7 +876,7 @@ pub fn run_gaps(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let mut tally: std::collections::BTreeMap<_, (usize, std::borrow::Cow<'_, str>)> =
         std::collections::BTreeMap::new();
     for record in &records {
-        let Ok(gap) = serde_json::from_str::<GapRecord<'_>>(record) else {
+        let Ok(gap) = batten_facts::json::from_str::<GapRecord<'_>>(record) else {
             continue;
         };
         let entry = tally.entry((gap.rule, gap.subject)).or_default();
@@ -1233,7 +1233,7 @@ struct ProbedInstall {
 #[must_use]
 pub fn installed_tools(probe: &str) -> Option<Vec<String>> {
     let reported: std::collections::BTreeMap<String, Vec<ProbedInstall>> =
-        serde_json::from_str(probe).ok()?;
+        batten_facts::json::from_str(probe).ok()?;
     Some(
         reported
             .into_iter()
@@ -2394,7 +2394,7 @@ fn diagnose_harness_in(
             0,
         ))
     };
-    let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else {
+    let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw) else {
         return unreadable();
     };
     let Some(events) = committed_events(&document, wiring.file) else {
@@ -2752,7 +2752,7 @@ fn merged_under_in(
             }
             continue;
         };
-        let Ok(document) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw) else {
             tally.unreadable += 1;
             continue;
         };
@@ -2782,7 +2782,7 @@ fn merged_under_in(
         // batten on any other merged surface, is still a finding.
         if harness.user_surface() == Some(*surface)
             && harness.wiring().is_some_and(|wiring| {
-                serde_json::Value::Object(events.clone().into_owned())
+                batten_facts::json::Value::Object(events.clone().into_owned())
                     == wiring::owned_events(wiring, harness, &hook::wiring_command(harness))
             })
         {
@@ -3152,7 +3152,7 @@ fn transcript_evidence(
     let expected = crate::transcript::tasks_dir(
         template,
         session,
-        batten_base::host::var("HOME")
+        batten_facts::host::var("HOME")
             .map(std::ffi::OsString::from)
             .as_deref(),
     );
@@ -3293,12 +3293,15 @@ pub fn diagnose_session(dir: &Path) -> SessionReport {
             // failure mode that matters is under-reporting.
             return unreadable;
         };
-        let Ok(task) = serde_json::from_str::<serde_json::Value>(&bytes) else {
+        let Ok(task) = batten_facts::json::from_str::<batten_facts::json::Value>(&bytes) else {
             return unreadable;
         };
         total += 1;
-        if task.get("status").and_then(serde_json::Value::as_str) != Some("completed")
-            && let Some(id) = task.get("id").and_then(serde_json::Value::as_str)
+        if task
+            .get("status")
+            .and_then(batten_facts::json::Value::as_str)
+            != Some("completed")
+            && let Some(id) = task.get("id").and_then(batten_facts::json::Value::as_str)
         {
             ids.push(id.to_owned());
         }
@@ -3456,7 +3459,7 @@ mod tests {
         assert!(
             command_program_resolves(&dir, "sh"),
             "a program PATH resolves is reachable: {:?}",
-            batten_base::host::var("PATH").map(std::ffi::OsString::from)
+            batten_facts::host::var("PATH").map(std::ffi::OsString::from)
         );
 
         // NEITHER, so the check still names something. A probe that answered
@@ -3678,16 +3681,16 @@ mod tests {
     // each case states its whole world rather than depending on the checkout.
 
     /// Claude Code's eight events, each carrying the derived command once.
-    fn complete_wiring() -> serde_json::Value {
+    fn complete_wiring() -> batten_facts::json::Value {
         let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
-        let mut events = serde_json::Map::new();
+        let mut events = batten_facts::json::Map::new();
         for spelling in claude_spellings() {
             events.insert(
                 spelling,
-                serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]),
+                batten_facts::json::json!([{ "hooks": [{ "type": "command", "command": command }] }]),
             );
         }
-        serde_json::json!({ "hooks": events })
+        batten_facts::json::json!({ "hooks": events })
     }
 
     /// The events the derivation registers for Claude Code, in its order.
@@ -3722,11 +3725,11 @@ mod tests {
     }
 
     /// Write `wiring` where Claude Code's surface lives, and diagnose that row.
-    fn claude_row(name: &str, wiring: &serde_json::Value) -> HarnessWiring {
+    fn claude_row(name: &str, wiring: &batten_facts::json::Value) -> HarnessWiring {
         let dir = write_surface(
             name,
             crate::config_model::Harness::ClaudeCode,
-            &serde_json::to_string_pretty(wiring).unwrap(),
+            &batten_facts::json::to_string_pretty(wiring).unwrap(),
         );
         diagnose_hooks(&dir)
             .harnesses
@@ -3771,7 +3774,7 @@ mod tests {
         // absent-matcher default is every tool, which is what lets
         // `batten.toml`'s `mediated_call` rows be the only narrowing.
         let mut wiring = complete_wiring();
-        wiring["hooks"]["PreToolUse"][0]["matcher"] = serde_json::json!("Bash");
+        wiring["hooks"]["PreToolUse"][0]["matcher"] = batten_facts::json::json!("Bash");
         let row = claude_row("hooks-matcher", &wiring);
         assert!(!row.ok);
         assert_eq!(reasons(&row), vec![MATCHER_NARROWS]);
@@ -3782,7 +3785,7 @@ mod tests {
     fn a_second_command_on_one_event_is_a_second_authority() {
         let mut wiring = complete_wiring();
         let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
-        wiring["hooks"]["Stop"] = serde_json::json!([
+        wiring["hooks"]["Stop"] = batten_facts::json::json!([
             { "hooks": [{ "type": "command", "command": command }] },
             { "hooks": [{ "type": "command", "command": command }] },
         ]);
@@ -3813,7 +3816,7 @@ mod tests {
         // pass. So the selector asks only whether a command mentions batten.
         let mut wiring = complete_wiring();
         wiring["hooks"]["PreToolUse"][0]["hooks"][0]["command"] =
-            serde_json::json!(".claude/hooks/batten-hook-typo.sh");
+            batten_facts::json::json!(".claude/hooks/batten-hook-typo.sh");
         let row = claude_row("hooks-drift", &wiring);
         assert!(!row.ok);
         assert_eq!(reasons(&row), vec![COMMAND_DRIFT]);
@@ -3824,7 +3827,7 @@ mod tests {
         let mut wiring = complete_wiring();
         let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
         wiring["hooks"]["SomethingThisHostDoesNotEmit"] =
-            serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]);
+            batten_facts::json::json!([{ "hooks": [{ "type": "command", "command": command }] }]);
         let row = claude_row("hooks-underived", &wiring);
         assert!(!row.ok);
         assert_eq!(reasons(&row), vec![EVENT_UNDERIVED]);
@@ -3836,16 +3839,16 @@ mod tests {
     }
 
     /// One batten registration under each of `spellings`.
-    fn wiring_on(spellings: &[&str]) -> serde_json::Value {
+    fn wiring_on(spellings: &[&str]) -> batten_facts::json::Value {
         let command = hook::wiring_command(crate::config_model::Harness::ClaudeCode);
-        let mut events = serde_json::Map::new();
+        let mut events = batten_facts::json::Map::new();
         for spelling in spellings {
             events.insert(
                 (*spelling).to_owned(),
-                serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }]),
+                batten_facts::json::json!([{ "hooks": [{ "type": "command", "command": command }] }]),
             );
         }
-        serde_json::json!({ "hooks": events })
+        batten_facts::json::json!({ "hooks": events })
     }
 
     #[test]
@@ -3859,21 +3862,21 @@ mod tests {
             let command = hook::wiring_command(harness);
             let entry = match harness.entry_shape() {
                 hook::EntryShape::Flat { write, .. } => {
-                    serde_json::json!([{ "type": "command", (write): command }])
+                    batten_facts::json::json!([{ "type": "command", (write): command }])
                 }
                 hook::EntryShape::Nested => {
-                    serde_json::json!([{ "hooks": [{ "type": "command", "command": command }] }])
+                    batten_facts::json::json!([{ "hooks": [{ "type": "command", "command": command }] }])
                 }
             };
-            let mut events = serde_json::Map::new();
+            let mut events = batten_facts::json::Map::new();
             for spelling in spellings {
                 events.insert((*spelling).to_owned(), entry.clone());
             }
-            let body = serde_json::json!({ "version": 1, "hooks": events });
+            let body = batten_facts::json::json!({ "version": 1, "hooks": events });
             let dir = write_surface(
                 &format!("hooks-every-derived-{}", harness.as_str()),
                 harness,
-                &serde_json::to_string_pretty(&body).unwrap(),
+                &batten_facts::json::to_string_pretty(&body).unwrap(),
             );
             let row = diagnose_hooks(&dir)
                 .harnesses
@@ -4087,7 +4090,7 @@ mod tests {
         // refuses them, which is a fact about this repository (non-negotiable
         // rule 1).
         let mut wiring = complete_wiring();
-        wiring["hooks"]["Stop"] = serde_json::json!([
+        wiring["hooks"]["Stop"] = batten_facts::json::json!([
             { "hooks": [{ "type": "command", "command": hook::wiring_command(crate::config_model::Harness::ClaudeCode) }] },
             { "hooks": [{ "type": "command", "command": "/home/someone/mise-tasks/stop-guard.sh" }] },
         ]);
@@ -4098,7 +4101,7 @@ mod tests {
             row.findings
         );
         assert_eq!(row.siblings, 1);
-        let rendered = serde_json::to_string(&row).unwrap();
+        let rendered = batten_facts::json::to_string(&row).unwrap();
         assert!(
             !rendered.contains("stop-guard") && !rendered.contains("/home/someone"),
             "a sibling is a count, never a name: {rendered}"
@@ -4185,13 +4188,13 @@ mod tests {
             key: "hooks",
         };
         // An array where the map belongs: parses, and is not a wiring file.
-        let wrong_shape = serde_json::json!({ "hooks": [] });
+        let wrong_shape = batten_facts::json::json!({ "hooks": [] });
         assert!(
             committed_events(&wrong_shape, file).is_none(),
             "a `hooks` that is not an object is unreadable, not empty"
         );
         // And a genuinely empty map IS readable, so the two answers differ.
-        let empty = serde_json::json!({ "hooks": {} });
+        let empty = batten_facts::json::json!({ "hooks": {} });
         assert!(
             committed_events(&empty, file).is_some_and(|events| events.is_empty()),
             "an empty hook map is a valid surface declaring nothing"
@@ -4281,7 +4284,11 @@ mod tests {
         let shared = scratch("merged-partition-dedup");
         let surface = shared.join(harness.merge_surfaces()[0]);
         fs::create_dir_all(surface.parent().unwrap()).unwrap();
-        fs::write(&surface, serde_json::json!({ "hooks": {} }).to_string()).unwrap();
+        fs::write(
+            &surface,
+            batten_facts::json::json!({ "hooks": {} }).to_string(),
+        )
+        .unwrap();
         let tally = merged_under(&shared, &shared, harness, "batten hook", false);
         assert_eq!(
             tally.deduplicated, 1,
@@ -4360,7 +4367,7 @@ mod tests {
         let command = hook::wiring_command(harness);
         fs::write(
             &surface,
-            serde_json::json!({
+            batten_facts::json::json!({
                 "hooks": {
                     "Stop": [
                         { "hooks": [{ "type": "command", "command": command }] },
@@ -4406,14 +4413,14 @@ mod tests {
     fn a_sibling_refuses_only_where_the_consumer_declared_the_surface_exclusive() {
         let harness = crate::config_model::Harness::ClaudeCode;
         let mut wiring = complete_wiring();
-        wiring["hooks"]["Stop"] = serde_json::json!([
+        wiring["hooks"]["Stop"] = batten_facts::json::json!([
             { "hooks": [{ "type": "command", "command": hook::wiring_command(harness) }] },
             { "hooks": [{ "type": "command", "command": "/home/someone/mise-tasks/stop-guard.sh" }] },
         ]);
         let dir = write_surface(
             "hooks-exclusive",
             harness,
-            &serde_json::to_string_pretty(&wiring).unwrap(),
+            &batten_facts::json::to_string_pretty(&wiring).unwrap(),
         );
 
         let permissive =
@@ -4451,7 +4458,7 @@ mod tests {
         // and the refusal is the consumer's, and they are separately readable.
         assert_eq!(declared.siblings, permissive.siblings);
         // Rule 4 survives the new finding — still no command, still no path.
-        let rendered = serde_json::to_string(&declared).unwrap();
+        let rendered = batten_facts::json::to_string(&declared).unwrap();
         assert!(
             !rendered.contains("stop-guard") && !rendered.contains("/home/someone"),
             "the finding names the event, never the command: {rendered}"
@@ -4474,7 +4481,7 @@ mod tests {
         fs::create_dir_all(surface.parent().unwrap()).unwrap();
         fs::write(
             &surface,
-            serde_json::json!({
+            batten_facts::json::json!({
                 "hooks": {
                     "Stop": [{ "hooks": [{ "type": "command",
                                            "command": "~/.claude/stop-hook-git-check.sh" }] }]
@@ -4579,9 +4586,9 @@ mod tests {
         // The sibling of `a_reason_id_never_carries_a_path`, over the type that
         // makes CLOUD-525's `$HOME` surface reportable without leaking one.
         let mut wiring = complete_wiring();
-        wiring["hooks"]["PreToolUse"][0]["matcher"] = serde_json::json!("Bash");
+        wiring["hooks"]["PreToolUse"][0]["matcher"] = batten_facts::json::json!("Bash");
         wiring["hooks"]["PreToolUse"][0]["hooks"][0]["command"] =
-            serde_json::json!("/home/someone/.claude/hooks/batten-hook.sh");
+            batten_facts::json::json!("/home/someone/.claude/hooks/batten-hook.sh");
         let mut rows = vec![claude_row("hooks-no-paths", &wiring)];
         rows.extend(diagnose_hooks(&scratch("hooks-no-paths-absent")).harnesses);
         for row in rows {
@@ -4875,7 +4882,7 @@ mod probe_tests {
             ("q", "", "2026-09-01"),
             ("r", "s", "2026-10-02"),
         ] {
-            let line = serde_json::json!({"rule": rule, "subject": subject, "date": date});
+            let line = batten_facts::json::json!({"rule": rule, "subject": subject, "date": date});
             crate::journal::append_line(&store, &shard, &line.to_string()).expect("appended");
         }
         assert_eq!(

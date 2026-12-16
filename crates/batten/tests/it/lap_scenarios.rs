@@ -134,7 +134,7 @@ fn batten_on_path(command: &mut common::Batten) {
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let joined =
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
             .expect("join PATH");
@@ -209,9 +209,7 @@ fn record(dir: &Path) -> Vec<String> {
 }
 
 fn head(dir: &Path) -> String {
-    common::git_in(dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned()
+    crate::common::head(dir).trim().to_owned()
 }
 
 fn green(out: &Output) {
@@ -739,7 +737,7 @@ fn spawn_land_lap_shell(dir: &Path, leak: &Path) -> std::process::Child {
         .parent()
         .expect("the binary's directory")
         .to_path_buf();
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     shell.env(
         "PATH",
         std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))

@@ -168,7 +168,7 @@ pub struct Progress {
 /// yet", so the poll continues instead of reporting a verdict it never took.
 #[must_use]
 pub fn runs_from_body(body: &str) -> Vec<Run> {
-    let Ok(document) = serde_json::from_str::<serde_json::Value>(body) else {
+    let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(body) else {
         return Vec::new();
     };
     let Some(rows) = document.get("check_runs").and_then(|v| v.as_array()) else {
@@ -187,7 +187,7 @@ pub fn runs_from_body(body: &str) -> Vec<Run> {
                 // member of any answered set.
                 conclusion: row
                     .get("conclusion")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(batten_facts::json::Value::as_str)
                     .unwrap_or("-")
                     .to_owned(),
                 name: name.to_owned(),
@@ -197,16 +197,16 @@ pub fn runs_from_body(body: &str) -> Vec<Run> {
                 completed_at: string_at(row, "completed_at"),
                 id: row
                     .get("id")
-                    .and_then(serde_json::Value::as_u64)
+                    .and_then(batten_facts::json::Value::as_u64)
                     .unwrap_or(0),
             })
         })
         .collect()
 }
 
-fn string_at(row: &serde_json::Value, key: &str) -> String {
+fn string_at(row: &batten_facts::json::Value, key: &str) -> String {
     row.get(key)
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .unwrap_or_default()
         .to_owned()
 }
@@ -784,7 +784,7 @@ fn read_with(
         taken = page_rows.len();
         rows.extend(page_rows);
     }
-    answer.body = serde_json::json!({ "check_runs": rows }).to_string();
+    answer.body = batten_facts::json::json!({ "check_runs": rows }).to_string();
     Some(answer)
 }
 
@@ -807,13 +807,13 @@ pub fn page(config: &Config, number: u32) -> String {
 /// parse, or carries no array, yields no rows rather than an error. A page the
 /// forge answered with something unexpected ends the walk at the caller, and the
 /// poll survives to ask again.
-fn check_runs_in(body: &str) -> Vec<serde_json::Value> {
-    serde_json::from_str::<serde_json::Value>(body)
+fn check_runs_in(body: &str) -> Vec<batten_facts::json::Value> {
+    batten_facts::json::from_str::<batten_facts::json::Value>(body)
         .ok()
         .and_then(|document| {
             document
                 .get("check_runs")
-                .and_then(serde_json::Value::as_array)
+                .and_then(batten_facts::json::Value::as_array)
                 .cloned()
         })
         .unwrap_or_default()
@@ -1078,10 +1078,10 @@ mod tests {
 
     /// One page of `count` check runs.
     fn runs(count: usize) -> String {
-        let rows: Vec<serde_json::Value> = (0..count)
-            .map(|at| serde_json::json!({"name": format!("c{at}"), "status": "completed"}))
+        let rows: Vec<batten_facts::json::Value> = (0..count)
+            .map(|at| batten_facts::json::json!({"name": format!("c{at}"), "status": "completed"}))
             .collect();
-        serde_json::json!({ "check_runs": rows }).to_string()
+        batten_facts::json::json!({ "check_runs": rows }).to_string()
     }
 
     #[test]

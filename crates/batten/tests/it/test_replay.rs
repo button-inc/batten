@@ -46,7 +46,7 @@ fn repo(name: &str) -> (PathBuf, String) {
     common::write(&dir, ".gitignore", "target/\nCargo.lock\n");
     common::init_repo(&dir);
     crate::common::commit_all(&dir, "base");
-    let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&dir);
     (dir, base)
 }
 
@@ -155,7 +155,7 @@ fn an_answer_that_does_not_admit_names_its_cause() {
     let (dir, base) = repo("replay-not-admitted");
     narrowed(&dir);
     let pair = "test-expectation-changed src/lib.rs::tests::sums";
-    let entry = serde_json::json!({
+    let entry = batten_facts::json::json!({
         "question": format!("Override `{pair}`?"),
         "options": [
             {"label": "Yes, override", "description": "the expectation changes"},
@@ -180,7 +180,7 @@ fn an_asked_admission_lets_it_land() {
     let (dir, base) = repo("replay-admitted");
     narrowed(&dir);
     let pair = "test-expectation-changed src/lib.rs::tests::sums";
-    let entry = serde_json::json!({
+    let entry = batten_facts::json::json!({
         "question": format!("Admit `{pair}`? add(2, 2) is 5 now, by design."),
         "options": [
             {"label": "Admit", "description": "the expectation changes"},
@@ -481,9 +481,8 @@ fn items_repo(name: &str) -> (PathBuf, String) {
     common::write(&dir, "src/b.rs", "");
     common::write(&dir, ".gitignore", "target/\nCargo.lock\n");
     common::init_repo(&dir);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "base"]);
-    let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    crate::common::commit_all(&dir, "base");
+    let base = crate::common::head(&dir);
     (dir, base)
 }
 
@@ -559,7 +558,7 @@ fn two_crates(name: &str) -> (PathBuf, String) {
     common::write(&dir, ".gitignore", "target/\nCargo.lock\n");
     common::init_repo(&dir);
     crate::common::commit_all(&dir, "base");
-    let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&dir);
     (dir, base)
 }
 
@@ -591,8 +590,7 @@ fn a_test_moved_to_another_crate_is_not_removed() {
         "two/src/testing.rs",
         &format!("pub fn other() {{}}\n{MOVED}"),
     );
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "head"]);
+    crate::common::commit_all(&dir, "head");
     let output = common::batten()
         .state_dir(&data_dir(&dir))
         .args(["test", "replay", "--structural", "--base", base.trim()])
@@ -603,8 +601,7 @@ fn a_test_moved_to_another_crate_is_not_removed() {
     assert!(output.stdout.is_empty(), "{}", text(&output));
     // Anti-vacuity: the same test deleted outright is still refused.
     common::write(&dir, "two/src/testing.rs", "pub fn other() {}\n");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "gone"]);
+    crate::common::commit_all(&dir, "gone");
     let output = common::batten()
         .state_dir(&data_dir(&dir))
         .args(["test", "replay", "--structural", "--base", base.trim()])
@@ -658,7 +655,7 @@ fn uncut(name: &str) -> (PathBuf, String) {
     common::write(&dir, ".gitignore", "target/\nCargo.lock\n");
     common::init_repo(&dir);
     crate::common::commit_all(&dir, "base");
-    let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&dir);
     (dir, base)
 }
 
@@ -747,7 +744,7 @@ fn a_checked_test(name: &str) -> (PathBuf, String) {
     );
     common::init_repo(&dir);
     crate::common::commit_all(&dir, "base");
-    let base = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    let base = crate::common::head(&dir);
     (dir, base)
 }
 

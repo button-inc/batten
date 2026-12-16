@@ -1236,15 +1236,18 @@ fn suites_reading(
     answer: Option<&crate::rest::Answer>,
 ) -> Option<(std::collections::BTreeSet<u64>, bool)> {
     let answer = answer.filter(|answer| answer.is_reading())?;
-    let document: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let document: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     let suites = document.get("check_suites")?.as_array()?;
     let ids = suites
         .iter()
-        .filter_map(|suite| suite.get("id").and_then(serde_json::Value::as_u64))
+        .filter_map(|suite| suite.get("id").and_then(batten_facts::json::Value::as_u64))
         .collect();
-    let closed = suites
-        .iter()
-        .all(|suite| suite.get("status").and_then(serde_json::Value::as_str) == Some("completed"));
+    let closed = suites.iter().all(|suite| {
+        suite
+            .get("status")
+            .and_then(batten_facts::json::Value::as_str)
+            == Some("completed")
+    });
     Some((ids, closed))
 }
 
@@ -1296,14 +1299,14 @@ fn run_less(
 /// open pull request still at `sha` or a reading that could not be taken.
 fn pull_ended(answer: Option<&crate::rest::Answer>, sha: &str) -> Option<Waited> {
     let answer = answer.filter(|answer| answer.is_reading())?;
-    let document: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let document: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     let entries = document.as_array()?;
     let Some(entry) = entries.first() else {
         return Some(Waited::Closed);
     };
     let head = entry
         .pointer("/head/sha")
-        .and_then(serde_json::Value::as_str)?;
+        .and_then(batten_facts::json::Value::as_str)?;
     (head != sha).then(|| Waited::Moved {
         head: head.to_owned(),
     })
@@ -1850,7 +1853,7 @@ fn read_red_head(root: &Path, branch: &str) -> crate::facts::Look<RedHead> {
 /// on); `CouldNotLook` outside a repository or on a record that will not read.
 /// `read` is [`run_was_read`]'s stat of a receipt, never the log itself.
 #[must_use]
-pub fn red_head_fact(root: &Path) -> crate::facts::Look<serde_json::Value> {
+pub fn red_head_fact(root: &Path) -> crate::facts::Look<batten_facts::json::Value> {
     let Ok(branch) = crate::git::current_branch(root) else {
         return crate::facts::Look::CouldNotLook;
     };
@@ -1858,7 +1861,7 @@ pub fn red_head_fact(root: &Path) -> crate::facts::Look<serde_json::Value> {
         return crate::facts::Look::IsNot;
     };
     match read_red_head(root, &branch) {
-        crate::facts::Look::Is(record) => match serde_json::to_value(record) {
+        crate::facts::Look::Is(record) => match batten_facts::json::to_value(record) {
             Ok(document) => crate::facts::Look::Is(document),
             Err(_) => crate::facts::Look::CouldNotLook,
         },
@@ -2217,8 +2220,8 @@ pub fn in_this_lap() -> bool {
     *HERE.get_or_init(|| {
         let here = crate::git::store_git_dir(Path::new(".")).ok();
         in_lap_for(
-            batten_base::host::var(LAP_PID).is_some(),
-            batten_base::host::var(LAP_STORE)
+            batten_facts::host::var(LAP_PID).is_some(),
+            batten_facts::host::var(LAP_STORE)
                 .map(std::ffi::OsString::from)
                 .as_deref()
                 .map(Path::new),
@@ -3253,7 +3256,7 @@ pub fn verify_raced(
     // decision reads the host's `MISE_TASK_PGID_MANAGED`, and a thread sees no
     // scope it was not handed, so an in-process caller stating its environment
     // had the gate decide on its harness's instead.
-    let host = batten_base::host::current();
+    let host = batten_facts::host::current();
     // THE GATE IS THE RUNTIME POOL'S ONE BLOCKING JOB AND EACH ARM A TASK
     // (CLOUD-3135): the arms race it on this thread's runtime, woken by the
     // bell, never a scope of threads polling a flag.
@@ -3360,7 +3363,7 @@ fn gate_on_pool(
     (boundary, ceiling): (&crate::exec::Boundary, Option<&Ceiling>),
     (lap, host, gate_forge): (
         Option<crate::lap_env::LapEnv>,
-        Option<batten_base::host::HostEnv>,
+        Option<batten_facts::host::HostEnv>,
         Option<std::path::PathBuf>,
     ),
     (stop, bell, to_race): (
@@ -3385,7 +3388,7 @@ fn gate_on_pool(
             };
             let run = || verify_in_scope(lap, (&root, &branch), gate, &boundary, ceiling.as_ref());
             let answer = match host {
-                Some(env) => batten_base::host::with_env(env, run),
+                Some(env) => batten_facts::host::with_env(env, run),
                 None => run(),
             };
             // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that
@@ -5222,7 +5225,7 @@ pub fn spending(repo: &str, sha: &str) -> Option<Vec<Spending>> {
         &format!("repos/{repo}/actions/runs?head_sha={sha}&per_page=100"),
         None,
     )?;
-    let document = serde_json::from_str::<serde_json::Value>(&answer.body).ok()?;
+    let document = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body).ok()?;
     let runs = document.get("workflow_runs")?.as_array()?;
     Some(
         runs.iter()
@@ -5465,7 +5468,7 @@ impl TapVerdict {
 #[must_use]
 pub fn draft_state(repo: &str, pr: &str) -> Option<Readiness> {
     let answer = crate::rest::get(&format!("repos/{repo}/pulls/{pr}"), None)?;
-    let document = serde_json::from_str::<serde_json::Value>(&answer.body).ok()?;
+    let document = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body).ok()?;
     let draft = document.get("draft")?.as_bool()?;
     let node = document.get("node_id")?.as_str()?.to_owned();
     // FROM THE SAME DOCUMENT, so it costs no round trip and cannot describe a
@@ -5541,13 +5544,13 @@ pub fn mark_ready(repo: &str, pr: &str, node: &str) -> bool {
 /// re-draft. Off that proxy the route does not exist and answers non-2xx, so
 /// the fallback costs one refused call and changes no verdict.
 fn mutate(repo: &str, pr: &str, node: &str, query: &str, route: &str) -> bool {
-    let body = serde_json::json!({ "query": query, "variables": { "id": node } });
+    let body = batten_facts::json::json!({ "query": query, "variables": { "id": node } });
     if graphql_took(crate::rest::post_json("graphql", &body).as_ref()) {
         return true;
     }
     crate::rest::post_json(
         &format!("repos/{repo}/pulls/{pr}/ccr/{route}"),
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .is_some_and(|answer| (200..300).contains(&answer.status))
 }
@@ -5564,7 +5567,7 @@ fn graphql_took(answer: Option<&crate::rest::Answer>) -> bool {
     if !(200..300).contains(&answer.status) {
         return false;
     }
-    serde_json::from_str::<serde_json::Value>(&answer.body)
+    batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body)
         .is_ok_and(|document| document.get("errors").is_none())
 }
 
@@ -6321,54 +6324,28 @@ mod forge_tests {
     /// Fails by: `None` with no tracking ref, which disarms the watcher, or the
     /// newer tracking tip, which leaves a lap on the older commit running.
     #[test]
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: a test fixture's own git history, built in scratch (CLOUD-2973)"
-    )]
     fn a_lap_starts_from_the_commit_it_verifies() {
-        use crate::capture::Streamed as _;
-        let dir = crate::scratch::scratch("land-start-tip");
-        let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@t",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .current_dir(&dir)
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .streamed_output_keeping(crate::capture::Keep {
-                    stdin: false,
-                    stdout: true,
-                    stderr: true,
-                })
-                .unwrap();
-            assert!(out.status.success(), "{args:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
-        git(&["init", "-q", "-b", "b"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
-        let lapped = git(&["rev-parse", "HEAD"]);
+        // SCRIPTED FIXTURES (CLOUD-3135): real git builds each once, cached by
+        // gix-testtools, and the case spawns nothing.
         let tracking = "refs/remotes/origin/b";
-        assert_eq!(
-            lap_start_tip(&dir, &dir, tracking).as_deref(),
-            Some(lapped.as_str()),
-            "no tracking ref"
-        );
-        git(&["commit", "-q", "--allow-empty", "-m", "two"]);
-        let pushed = git(&["rev-parse", "HEAD"]);
-        git(&["update-ref", tracking, &pushed]);
-        git(&["checkout", "-q", "--detach", &lapped]);
-        assert_eq!(
-            lap_start_tip(&dir, &dir, tracking).as_deref(),
-            Some(lapped.as_str()),
-            "a push already past the lapped commit"
-        );
+        for (script, case) in [
+            ("lap_untracked.sh", "no tracking ref"),
+            (
+                "lap_pushed_past.sh",
+                "a push already past the lapped commit",
+            ),
+        ] {
+            let dir =
+                gix_testtools::scripted_fixture_read_only(script).expect("the fixture builds");
+            let lapped = batten_core::git::resolve_ref(&dir, "refs/tags/lapped")
+                .unwrap()
+                .expect("the fixture tags it");
+            assert_eq!(
+                lap_start_tip(&dir, &dir, tracking).as_deref(),
+                Some(lapped.as_str()),
+                "{case}"
+            );
+        }
     }
 
     #[test]

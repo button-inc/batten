@@ -149,7 +149,7 @@ fn fixture(name: &str, files: &[(&str, &str)]) -> PathBuf {
     for (path, body) in files {
         write(&dir, path, body);
     }
-    git_in(&dir, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&dir);
     crate::common::commit_all(&dir, "fixture");
     dir
 }

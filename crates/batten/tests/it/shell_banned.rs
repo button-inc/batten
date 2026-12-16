@@ -140,7 +140,7 @@ fn manifest(tasks: &[(&str, &[&str])]) -> String {
 /// the other two at their own paths.
 fn findings(dir: &Path) -> (Option<i32>, Vec<(String, Option<u64>)>) {
     let output = run(dir, &["check", "-J", "--rule", ROW]);
-    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).unwrap();
+    let report: batten_facts::json::Value = batten_facts::json::from_str(&stdout(&output)).unwrap();
     let found = report["findings"]
         .as_array()
         .unwrap()

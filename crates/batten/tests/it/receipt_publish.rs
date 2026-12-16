@@ -75,7 +75,7 @@ fn first_clone(case: &str) -> PathBuf {
         .git()
         .base_commit()
         .build();
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
@@ -139,7 +139,7 @@ fn publish(repo: &Path, state: &Path, name: &str, seconds: i64) -> receipts::Mov
 
 /// Pull `name` into `repo`.
 fn pull(repo: &Path, state: &Path, name: &str) -> receipts::Moved {
-    let head = git_in(repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let head = crate::common::head(repo).trim().to_owned();
     receipts::pull(
         REMOTE,
         &repo.join(".git"),
@@ -289,10 +289,14 @@ fn a_published_receipt_under_another_epoch_is_missing() {
     for entry in std::fs::read_dir(receipts_dir(&state_one, &one)).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "json") {
-            let mut statement: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut statement: batten_facts::json::Value =
+                batten_facts::json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             statement["predicate"]["configEpoch"] = "0".repeat(64).into();
-            std::fs::write(&path, serde_json::to_vec_pretty(&statement).unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                batten_facts::json::to_vec_pretty(&statement).unwrap(),
+            )
+            .unwrap();
         }
     }
     publish(&one, &state_one, &name, 1_700_000_000);
@@ -437,7 +441,7 @@ pub(crate) const STATE_PATH: &str = "owner/state";
 /// A clone on branch `work` whose origin is `host`'s `owner/repo`.
 pub(crate) fn wired_clone(case: &str, host: &Host) -> PathBuf {
     let dir = first_clone(case);
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&dir, "work");
     git_in(
         &dir,
         &[
@@ -797,7 +801,7 @@ fn in_container_naming(
     state_repo: &str,
     args: &[&str],
 ) -> std::process::Output {
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(
         std::iter::once(repo.join("bin")).chain(std::env::split_paths(&inherited)),
     )
@@ -841,15 +845,15 @@ fn a_second_container_hits_the_step_the_first_ran() {
     crate::common::write(&one, "batten.toml", &format!("{CONFIG}{STEP_ROW}"));
     crate::common::write(&one, "input.txt", "one\n");
     crate::common::write(&one, ".gitignore", "bin/\n");
-    git_in(&one, &["add", "-A"]);
-    git_in(&one, &["commit", "-qm", "a step"]);
+    crate::common::commit_all(&one, "a step");
     step_stubs(&one);
     // MINTED AS THE ENGINE MINTS (CLOUD-1544): the claim is a `claim` row
     // beside its file, and the row is what crosses to B.
     let claims = one.join(".git").join("batten-receipts");
     let mint = |branch: &str, id: &str| {
         let issue =
-            batten::claim::Issue::parse(&serde_json::json!({"id": id, "status": "Todo"})).unwrap();
+            batten::claim::Issue::parse(&batten_facts::json::json!({"id": id, "status": "Todo"}))
+                .unwrap();
         batten::claim::mint(
             &claims,
             branch,
@@ -1089,8 +1093,7 @@ fn no_publish_of_any_ref_reaches_origin() {
     crate::common::write(&one, "batten.toml", &format!("{CONFIG}{STEP_ROW}"));
     crate::common::write(&one, "input.txt", "one\n");
     crate::common::write(&one, ".gitignore", "bin/\n");
-    git_in(&one, &["add", "-A"]);
-    git_in(&one, &["commit", "-qm", "a step"]);
+    crate::common::commit_all(&one, "a step");
     step_stubs(&one);
     let claims = one.join(".git").join("batten-receipts");
     std::fs::create_dir_all(&claims).unwrap();
@@ -1424,7 +1427,7 @@ fn a_branch_cut_after_a_landing_reads_the_landed_rows() {
     stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
-    git_in(&two, &["checkout", "-q", "-b", "cut-after-landing"]);
+    crate::common::branch_here(&two, "cut-after-landing");
     let writer = units_at(case, "writer");
     writer.set_origin("verify", BRANCH);
     writer
@@ -1459,8 +1462,7 @@ fn a_start_pushes_what_a_killed_process_left_unexported() {
     crate::common::write(&one, "batten.toml", &format!("{CONFIG}{STEP_ROW}"));
     crate::common::write(&one, "input.txt", "one\n");
     crate::common::write(&one, ".gitignore", "bin/\n");
-    git_in(&one, &["add", "-A"]);
-    git_in(&one, &["commit", "-qm", "a step"]);
+    crate::common::commit_all(&one, "a step");
     step_stubs(&one);
     let state = scratch(&format!("{case}-state")).join("state");
 
@@ -1542,9 +1544,10 @@ fn a_claim_crosses_as_its_record_alone() {
     let one = first_clone(case);
     let two = second_clone(case, &one);
     let receipts_one = one.join(".git").join("batten-receipts");
-    let issue =
-        batten::claim::Issue::parse(&serde_json::json!({"id": "CLOUD-7", "status": "Todo"}))
-            .unwrap();
+    let issue = batten::claim::Issue::parse(
+        &batten_facts::json::json!({"id": "CLOUD-7", "status": "Todo"}),
+    )
+    .unwrap();
     batten::claim::mint(
         &receipts_one,
         "work",
@@ -1602,9 +1605,10 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     let two = second_clone(case, &one);
     let receipts_one = one.join(".git").join("batten-receipts");
     let receipts_two = two.join(".git").join("batten-receipts");
-    let issue =
-        batten::claim::Issue::parse(&serde_json::json!({"id": "CLOUD-7", "status": "Todo"}))
-            .unwrap();
+    let issue = batten::claim::Issue::parse(
+        &batten_facts::json::json!({"id": "CLOUD-7", "status": "Todo"}),
+    )
+    .unwrap();
     batten::claim::mint(
         &receipts_one,
         "work",

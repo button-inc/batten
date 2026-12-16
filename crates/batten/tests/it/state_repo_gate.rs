@@ -49,8 +49,8 @@ fn record(dir: &Path, answer: &str) {
 
 /// A `PreToolUse` call to `tool` with `input`, `BATTEN_STATE_REPO` set to
 /// `state` or unset: what the door said.
-fn call(dir: &Path, tool: &str, input: &serde_json::Value, state: Option<&str>) -> String {
-    let payload = serde_json::json!({
+fn call(dir: &Path, tool: &str, input: &batten_facts::json::Value, state: Option<&str>) -> String {
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "cwd": dir,
         "tool_name": tool,
@@ -75,7 +75,7 @@ fn edit(dir: &Path, state: Option<&str>) -> String {
     call(
         dir,
         "Edit",
-        &serde_json::json!({"file_path": dir.join("a.txt"), "old_string": "a", "new_string": "b"}),
+        &batten_facts::json::json!({"file_path": dir.join("a.txt"), "old_string": "a", "new_string": "b"}),
         state,
     )
 }
@@ -106,21 +106,21 @@ fn the_attach_and_the_reads_are_admitted_while_held() {
     let attach = call(
         &dir,
         "mcp__claude-code-remote__add_repo",
-        &serde_json::json!({"owner": "acme", "repo": "state", "access": "push"}),
+        &batten_facts::json::json!({"owner": "acme", "repo": "state", "access": "push"}),
         Some("acme/state"),
     );
     assert!(!held(&attach), "{attach}");
     let read = call(
         &dir,
         "Read",
-        &serde_json::json!({"file_path": dir.join("batten.toml")}),
+        &batten_facts::json::json!({"file_path": dir.join("batten.toml")}),
         Some("acme/state"),
     );
     assert!(!held(&read), "{read}");
     let notes = call(
         &dir,
         "ReadNotifications",
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
         Some("acme/state"),
     );
     assert!(!held(&notes), "{notes}");
@@ -165,14 +165,14 @@ fn a_shell_read_is_admitted_while_held() {
     let read = call(
         &dir,
         "Bash",
-        &serde_json::json!({"command": "cat batten.toml"}),
+        &batten_facts::json::json!({"command": "cat batten.toml"}),
         Some("acme/state"),
     );
     assert!(!held(&read), "{read}");
     let write = call(
         &dir,
         "Bash",
-        &serde_json::json!({"command": "cat batten.toml > copy.toml"}),
+        &batten_facts::json::json!({"command": "cat batten.toml > copy.toml"}),
         Some("acme/state"),
     );
     assert!(held(&write), "{write}");

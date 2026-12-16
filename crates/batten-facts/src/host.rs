@@ -1,6 +1,6 @@
 //! The host environment the engine reads, through one seam (CLOUD-2904).
 //!
-//! **THE SAME SEAM [`crate::lap_env`] IS, FOR THE HOOK.** A library caller
+//! **THE SAME SEAM `batten_base::lap_env` IS, FOR THE HOOK.** A library caller
 //! cannot set the environment (the workspace forbids the `unsafe` `set_var`
 //! needs), so an in-process adjudication read the HOST's: a container whose
 //! `BASH_MAX_TIMEOUT_MS` is raised pinned that ceiling, and one whose global git

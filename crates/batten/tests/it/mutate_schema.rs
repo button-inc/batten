@@ -23,14 +23,14 @@ fn mutant(
     replacement: &str,
     span: [usize; 4],
     function: (&str, &str, [usize; 4]),
-) -> serde_json::Value {
+) -> batten_facts::json::Value {
     let at = |s: [usize; 4]| {
-        serde_json::json!({
+        batten_facts::json::json!({
             "start": {"line": s[0], "column": s[1]},
             "end": {"line": s[2], "column": s[3]},
         })
     };
-    serde_json::json!({
+    batten_facts::json::json!({
         "name": name,
         "file": "src/lib.rs",
         "package": "fix",
@@ -81,7 +81,7 @@ fn seeded_with(name: &str, lib: &str) -> std::path::PathBuf {
 pub(crate) fn listing(name: &str) -> String {
     let add = ("add", "-> u8", [1, 1, 3, 2]);
     let untested = ("untested", "-> bool", [7, 1, 9, 2]);
-    let listing = serde_json::json!([
+    let listing = batten_facts::json::json!([
         mutant("kill", "BinaryOperator", "*", [2, 7, 2, 8], add),
         mutant(
             "survive",
@@ -429,7 +429,7 @@ pub fn id(x: u8) -> u8 {\n    x\n}\n\
 
 /// The listing over [`RED_LIB`], one mutant per rule.
 fn red_listing(name: &str) -> String {
-    let listing = serde_json::json!([
+    let listing = batten_facts::json::json!([
         mutant(
             "kill",
             "BinaryOperator",
@@ -562,7 +562,7 @@ pub fn three() -> u8 {\n    3\n}\n\
 fn a_null_mutant_control_excludes_a_case_red_only_under_the_judge() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let repo = seeded_with("mutate-schema-control", JUDGE_LIB);
-    let listing = serde_json::json!([
+    let listing = batten_facts::json::json!([
         mutant(
             "kill",
             "BinaryOperator",
@@ -803,14 +803,13 @@ fn independent_crates_are_refused_in_one_round() {
             [2, 5, 2, 10],
             ("add", "-> u8", [1, 1, 3, 2]),
         );
-        ill["file"] = serde_json::json!(format!("{package}/src/lib.rs"));
-        ill["package"] = serde_json::json!(package);
+        ill["file"] = batten_facts::json::json!(format!("{package}/src/lib.rs"));
+        ill["package"] = batten_facts::json::json!(package);
         listed.push(ill);
     }
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "seed"]);
+    crate::common::commit_all(&repo, "seed");
     let file = common::scratch("mutate-schema-one-round-listing").join("listing.json");
-    std::fs::write(&file, serde_json::Value::Array(listed).to_string()).unwrap();
+    std::fs::write(&file, batten_facts::json::Value::Array(listed).to_string()).unwrap();
     let output = common::batten()
         .args(["__mutate-schema", &file.to_string_lossy(), "2"])
         .current_dir(&repo)
@@ -974,9 +973,8 @@ fn a_cargo_run_over_a_tree_seen_passing_whole_is_not_run_again() {
         &format!("version = 1\n{}", crate::step_journal::MUTANTS_PROVISION),
     );
     common::write(&repo, "pin", "two\n");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "provision and pin"]);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    crate::common::commit_all(&repo, "provision and pin");
+    let base = crate::common::head(&repo);
     let base = base.trim();
     common::write(&repo, "src/lib.rs", PASSING_LIB);
     common::git_in(&repo, &["commit", "-qam", "two"]);
@@ -1030,9 +1028,8 @@ fn a_hand_back_is_decided_by_its_journaled_pairs() {
         "batten.toml",
         &format!("version = 1\n{}", crate::step_journal::MUTANTS_PROVISION),
     );
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "provision"]);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    crate::common::commit_all(&repo, "provision");
+    let base = crate::common::head(&repo);
     let base = base.trim();
     common::write(
         &repo,
@@ -1092,9 +1089,8 @@ fn every_handed_back_survivor_is_listed_and_counted_once() {
         "batten.toml",
         &format!("version = 1\n{}", crate::step_journal::MUTANTS_PROVISION),
     );
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-qm", "provision"]);
-    let base = common::git_in(&repo, &["rev-parse", "HEAD"]);
+    crate::common::commit_all(&repo, "provision");
+    let base = crate::common::head(&repo);
     let base = base.trim();
     common::write(&repo, "src/lib.rs", SIBLING_FIELDS_LIB);
     common::git_in(&repo, &["commit", "-qam", "make"]);

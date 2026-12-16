@@ -159,13 +159,15 @@ pub fn malformed(gates: &[SweepGate]) -> Option<String> {
 /// shapes the retired task's `jq -s` slurp accepted. `None` is "not JSON", which
 /// is could-not-look rather than an empty set.
 #[must_use]
-pub fn payload_set(text: &str) -> Option<Vec<serde_json::Value>> {
+pub fn payload_set(text: &str) -> Option<Vec<batten_facts::json::Value>> {
     let mut values = Vec::new();
-    for value in serde_json::Deserializer::from_str(text).into_iter::<serde_json::Value>() {
+    for value in
+        batten_facts::json::Deserializer::from_str(text).into_iter::<batten_facts::json::Value>()
+    {
         values.push(value.ok()?);
     }
     Some(match values.as_slice() {
-        [serde_json::Value::Array(inner)] => inner.clone(),
+        [batten_facts::json::Value::Array(inner)] => inner.clone(),
         _ => values,
     })
 }
@@ -196,7 +198,7 @@ pub fn prepare(text: &str) -> std::result::Result<(String, usize), &'static str>
         );
     }
     let issues = set.len();
-    Ok((serde_json::Value::Array(set).to_string(), issues))
+    Ok((batten_facts::json::Value::Array(set).to_string(), issues))
 }
 
 /// Run every declared gate over `payload` and report the set.

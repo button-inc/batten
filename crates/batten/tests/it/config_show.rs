@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Output;
 
-use serde_json::Value;
+use batten_facts::json::Value;
 
 use common::Fixture;
 
@@ -112,7 +112,7 @@ fn document(dir: &Path) -> BTreeMap<String, Value> {
         "config show failed: {}",
         common::stderr(&output)
     );
-    serde_json::from_slice(&output.stdout).expect("the document is one JSON object")
+    batten_facts::json::from_slice(&output.stdout).expect("the document is one JSON object")
 }
 
 // --- (a) every emitted key carries both halves -------------------------------
@@ -221,13 +221,13 @@ fn each_layer_is_named_by_its_token_when_it_wins() {
         .streamed_output()
         .expect("run batten config show");
     let parsed: BTreeMap<String, Value> =
-        serde_json::from_slice(&env_output.stdout).expect("one JSON object");
+        batten_facts::json::from_slice(&env_output.stdout).expect("one JSON object");
     assert_eq!(parsed["strictness"]["source"], "env");
 
     // `flag` — the highest layer.
     let flagged = show(&bare, &["--json", "--strictness", "strict"]);
     let parsed: BTreeMap<String, Value> =
-        serde_json::from_slice(&flagged.stdout).expect("one JSON object");
+        batten_facts::json::from_slice(&flagged.stdout).expect("one JSON object");
     assert_eq!(parsed["strictness"]["source"], "flag");
 }
 
@@ -248,7 +248,8 @@ fn document_with_strictness_env(dir: &Path, value: &str) -> (Vec<u8>, BTreeMap<S
         "config show failed: {}",
         common::stderr(&output)
     );
-    let parsed = serde_json::from_slice(&output.stdout).expect("the document is one JSON object");
+    let parsed =
+        batten_facts::json::from_slice(&output.stdout).expect("the document is one JSON object");
     (output.stdout, parsed)
 }
 

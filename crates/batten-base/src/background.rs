@@ -57,7 +57,7 @@ pub struct Pending {
     /// The tool name as the host spelled it.
     pub tool: String,
     /// The call's input, which the recorder's selectors read.
-    pub input: serde_json::Value,
+    pub input: batten_facts::json::Value,
     /// When it was deferred, in Unix seconds.
     pub at: u64,
     /// The commit HEAD named when the call launched (CLOUD-2677). A mint over
@@ -72,7 +72,7 @@ pub struct Pending {
 /// Only an id that can be a file name is accepted: it becomes one in [`defer`],
 /// and a host value carrying a separator must not choose where that file goes.
 #[must_use]
-pub fn task_id(result: &serde_json::Value) -> Option<&str> {
+pub fn task_id(result: &batten_facts::json::Value) -> Option<&str> {
     result.get("backgroundTaskId")?.as_str().filter(|id| {
         !id.is_empty()
             && id
@@ -89,7 +89,7 @@ pub fn task_id(result: &serde_json::Value) -> Option<&str> {
 pub fn defer(git_dir: &Path, id: &str, pending: &Pending) -> std::io::Result<()> {
     let dir = git_dir.join(DIR);
     std::fs::create_dir_all(&dir)?;
-    let body = serde_json::to_vec(pending).map_err(std::io::Error::other)?;
+    let body = batten_facts::json::to_vec(pending).map_err(std::io::Error::other)?;
     crate::durable::replace(dir.join(format!("{id}.json")), body)
 }
 
@@ -117,10 +117,14 @@ pub fn exits<S: std::hash::BuildHasher>(
         if !line.contains("<task-notification>") {
             continue;
         }
-        let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(entry) = batten_facts::json::from_str::<batten_facts::json::Value>(line) else {
             continue;
         };
-        if entry.get("type").and_then(serde_json::Value::as_str) != Some("user") {
+        if entry
+            .get("type")
+            .and_then(batten_facts::json::Value::as_str)
+            != Some("user")
+        {
             continue;
         }
         let Some(text) = message_text(&entry) else {
@@ -147,7 +151,7 @@ pub fn exits<S: std::hash::BuildHasher>(
 }
 
 /// A user entry's message text, whether the host wrote a string or text blocks.
-fn message_text(entry: &serde_json::Value) -> Option<String> {
+fn message_text(entry: &batten_facts::json::Value) -> Option<String> {
     let content = entry.get("message")?.get("content")?;
     if let Some(text) = content.as_str() {
         return Some(text.to_owned());
@@ -156,7 +160,11 @@ fn message_text(entry: &serde_json::Value) -> Option<String> {
     Some(
         blocks
             .iter()
-            .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
+            .filter_map(|block| {
+                block
+                    .get("text")
+                    .and_then(batten_facts::json::Value::as_str)
+            })
             .collect::<Vec<_>>()
             .join("\n"),
     )
@@ -195,7 +203,7 @@ pub fn resolve(git_dir: &Path, transcript: Option<&Path>, now: u64) -> Vec<(Pend
         };
         let Some(pending) = crate::fsio::read(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Pending>(&bytes).ok())
+            .and_then(|bytes| batten_facts::json::from_slice::<Pending>(&bytes).ok())
         else {
             let _ = std::fs::remove_file(&path);
             continue;
@@ -235,7 +243,7 @@ mod tests {
     use super::*;
 
     fn notification(id: &str, output: &str, status: &str) -> String {
-        serde_json::json!({
+        batten_facts::json::json!({
             "type": "user",
             "origin": {"kind": "task-notification"},
             "message": {"role": "user", "content": format!(
@@ -269,7 +277,7 @@ mod tests {
         let now = 1_000_000;
         let pending = |at| Pending {
             tool: String::from("Bash"),
-            input: serde_json::json!({}),
+            input: batten_facts::json::json!({}),
             at,
             head: None,
         };

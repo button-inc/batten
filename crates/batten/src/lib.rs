@@ -18,7 +18,7 @@ use crate::hook::HarnessExt as _;
 use crate::prune::PruneExt as _;
 use crate::rules::RuleExt as _;
 use crate::rules::RuleKindExt as _;
-use batten_base::host;
+use batten_facts::host;
 // `token_enum!` lives in `batten-facts` with `error::Native`, the first enum
 // declared through it (CLOUD-2789); `crate::config_model::NativeGate` and `lint` declare
 // through it here. Moving the crate's other hand-kept tokened enums onto it is
@@ -1241,7 +1241,7 @@ fn run_forge_intake(
                     .to_owned(),
             ));
         };
-        serde_json::from_str::<serde_json::Value>(&raw)
+        batten_facts::json::from_str::<batten_facts::json::Value>(&raw)
             .ok()
             .map(|body| (name, body))
     };
@@ -1445,7 +1445,7 @@ fn forge_round(
     for envelope in events {
         // A polled event has no webhook body of its own: the handler reads its
         // tokens (`input.call.forge`'s shape), never a payload (rule 4).
-        let document = serde_json::to_string(&envelope.forge).unwrap_or_default();
+        let document = batten_facts::json::to_string(&envelope.forge).unwrap_or_default();
         match intake_one(
             root,
             &ring,
@@ -1788,7 +1788,7 @@ fn follow_line(pinned: &str) -> String {
 /// A payload naming no session says the line every time, as a sighting does.
 fn say_follow_once(
     target: &FollowTarget,
-    value: &serde_json::Value,
+    value: &batten_facts::json::Value,
     err: &mut dyn Write,
 ) -> Result<()> {
     let line = follow_line(&target.pinned);
@@ -5678,13 +5678,13 @@ fn run_mcp(
     // The arguments are the CALLER's document and are parsed before anything is
     // dispatched: a malformed object is the caller's mistake, and discovering it
     // after the call would mean a round trip nobody can use.
-    let params: serde_json::Value = match params {
-        Some(raw) => serde_json::from_str(raw).map_err(|err| {
+    let params: batten_facts::json::Value = match params {
+        Some(raw) => batten_facts::json::from_str(raw).map_err(|err| {
             UsageError::raise(format!(
                 "mcp call: the params are not a readable JSON document: {err}"
             ))
         })?,
-        None => serde_json::json!({}),
+        None => batten_facts::json::json!({}),
     };
 
     let wiring = match mcp::wiring(&config, &repo, server) {
@@ -5847,7 +5847,7 @@ fn run_session(
     let inventory = dir.join("inventory.json");
     durable::replace(
         &inventory,
-        serde_json::to_vec_pretty(&session_watch::inventory_document(&reports))?,
+        batten_facts::json::to_vec_pretty(&session_watch::inventory_document(&reports))?,
     )?;
     writeln!(out, "inventory {}", inventory.display())?;
     dispatch_session_endings(&watch, &reports, &dir.join("seen"), (mode, overrides), err)?;
@@ -6062,11 +6062,11 @@ struct McpAnswer<'a> {
     method: &'a str,
     /// The params it was handed, which a `[[mint]]` row's `selects_at` reads
     /// exactly as it reads a direct call's input (CLOUD-2789).
-    params: &'a serde_json::Value,
+    params: &'a batten_facts::json::Value,
     /// Which `[[mcp.source]]` row resolved the wiring, by id.
     source: &'a str,
     /// The JSON-RPC result, still framed.
-    result: &'a serde_json::Value,
+    result: &'a batten_facts::json::Value,
     /// The receipts this repository mints from a tool result.
     ///
     /// Borrowed rather than resolved here: this boundary already loaded the
@@ -6101,8 +6101,8 @@ fn mint_dispatched(
     mints: &[crate::config_model::MintDeclared],
     patterns: &[crate::pattern::NamedPattern],
     method: &str,
-    params: &serde_json::Value,
-    payload: &serde_json::Value,
+    params: &batten_facts::json::Value,
+    payload: &batten_facts::json::Value,
     repo: &Path,
 ) {
     mint_receipts(
@@ -6129,8 +6129,8 @@ fn mint_dispatched(
 pub fn mint_dispatched_for_test(
     start: &Path,
     method: &str,
-    params: &serde_json::Value,
-    payload: &serde_json::Value,
+    params: &batten_facts::json::Value,
+    payload: &batten_facts::json::Value,
 ) -> Result<()> {
     let resolved = resolve::resolve(start, &Overrides::default())?;
     mint_dispatched(
@@ -6176,7 +6176,7 @@ fn file_and_report(
     // levels down, every one of those lookups would silently resolve nothing, and
     // the gates would report could-not-look over a store that was full.
     let payload = mcp::payload(result);
-    let whole = serde_json::to_vec(&payload.value)?;
+    let whole = batten_facts::json::to_vec(&payload.value)?;
     let stored = capture::store(repo, capture::Stream::Response, &whole)?;
     // The call log, so a later reader can resolve this response by the key it
     // carries without the bytes ever having entered anyone's context — the same
@@ -6442,7 +6442,7 @@ fn field_text(
     bytes: &[u8],
     pointer: &str,
 ) -> Result<Vec<u8>> {
-    let Ok(document) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+    let Ok(document) = batten_facts::json::from_slice::<batten_facts::json::Value>(bytes) else {
         // A SPILLED LEAF IS ITS RAW TEXT (CLOUD-2284), so its field is read
         // from the view its index names: the lines the pointer printed.
         return capture::view_field(repo, &parsed.digest, pointer).ok_or_else(|| {
@@ -6458,8 +6458,8 @@ fn field_text(
         ))
     })?;
     Ok(match value {
-        serde_json::Value::String(text) => text.clone().into_bytes(),
-        other => serde_json::to_vec_pretty(other)?,
+        batten_facts::json::Value::String(text) => text.clone().into_bytes(),
+        other => batten_facts::json::to_vec_pretty(other)?,
     })
 }
 
@@ -7118,7 +7118,7 @@ fn remote_branches(root: &Path) -> std::result::Result<std::collections::BTreeSe
     };
     let names: std::collections::BTreeSet<String> = rows
         .iter()
-        .filter_map(|row| row.get("name").and_then(serde_json::Value::as_str))
+        .filter_map(|row| row.get("name").and_then(batten_facts::json::Value::as_str))
         .map(str::to_owned)
         .collect();
     if names.is_empty() {
@@ -7174,9 +7174,10 @@ fn run_landed_check(
             "landed: stdin is empty; expected get_issue payloads".to_owned(),
         ));
     }
-    let value: serde_json::Value = serde_json::from_str(&payload).map_err(|_| {
-        UsageError::raise("landed: stdin is not JSON; expected get_issue payloads".to_owned())
-    })?;
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_str(&payload).map_err(|_| {
+            UsageError::raise("landed: stdin is not JSON; expected get_issue payloads".to_owned())
+        })?;
     let rows = landed::rows_from(&value)?;
 
     let mut evidence = landed::Evidence::default();
@@ -7432,9 +7433,10 @@ fn run_landed_abandoned(
             "landed: stdin is empty; expected get_issue payloads".to_owned(),
         ));
     }
-    let value: serde_json::Value = serde_json::from_str(&payload).map_err(|_| {
-        UsageError::raise("landed: stdin is not JSON; expected get_issue payloads".to_owned())
-    })?;
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_str(&payload).map_err(|_| {
+            UsageError::raise("landed: stdin is not JSON; expected get_issue payloads".to_owned())
+        })?;
     let claims = landed::claims_from(&value)?;
 
     // THE GATHER RUNS AFTER THE PAYLOAD READS, so a caller piping the wrong
@@ -7761,7 +7763,7 @@ fn run_checks(
     };
 
     if json {
-        let document = serde_json::json!({ "verdict": word, "detail": detail });
+        let document = batten_facts::json::json!({ "verdict": word, "detail": detail });
         writeln!(out, "{document}")?;
     } else {
         writeln!(out, "checks green: {word} — {detail}")?;
@@ -8782,7 +8784,7 @@ fn run_pr_derive(number: &str, overrides: &Overrides, out: &mut dyn Write) -> Re
     // put a forge that could not be reached and a pull request the lane declines
     // to file on the same exit code, and those are different claims.
     let (_, title, body) = derive_row(&lane, number)?;
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "id": "CLOUD-NEW",
         "status": "Todo",
         "title": title,
@@ -9294,7 +9296,7 @@ fn merged_pr_lines(
     // MERGED, not merely closed. The forge's listing has no merged state, so the
     // filter is `merged_at`; a closed-unmerged pull request closes nothing and
     // counting it would report abandoned work as landed.
-    let merged: Vec<&serde_json::Value> = rows
+    let merged: Vec<&batten_facts::json::Value> = rows
         .iter()
         .filter(|row| row.get("merged_at").is_some_and(|at| !at.is_null()))
         .collect();
@@ -9309,14 +9311,17 @@ fn merged_pr_lines(
     let grammar = board_grammar(overrides)?;
     let mut lines: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for row in merged {
-        let Some(number) = row.get("number").and_then(serde_json::Value::as_u64) else {
+        let Some(number) = row
+            .get("number")
+            .and_then(batten_facts::json::Value::as_u64)
+        else {
             return Ok(Err(
                 "a pull request in the reading carries no usable number".to_owned(),
             ));
         };
         let body = row
             .get("body")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or_default();
         for key in race::claimed_from("", "", "", body, &grammar, race::Source::ClosingOnly) {
             lines.insert(format!("{key}\t{number}"));
@@ -10267,8 +10272,8 @@ fn ready_payload(
 }
 
 /// One JSON document, or the could-not-read refusal.
-fn parse_json(text: &str) -> Result<serde_json::Value> {
-    serde_json::from_str(text).map_err(|_| {
+fn parse_json(text: &str) -> Result<batten_facts::json::Value> {
+    batten_facts::json::from_str(text).map_err(|_| {
         UsageError::raise(
             "the input is not a get_issue payload with a .description field".to_owned(),
         )
@@ -10718,11 +10723,13 @@ fn claim_check_judged(
 /// with whatever pointer it carries. Never a licence and never a holder — those
 /// are the bytes the table exists to hold.
 fn carry_document(branch: &str, carried: usize, refusal: Option<&str>) -> Result<String> {
-    Ok(serde_json::to_string_pretty(&serde_json::json!({
-        "branch": branch,
-        "carried": carried,
-        "refusals": refusal.map_or_else(Vec::new, |line| vec![line]),
-    }))?)
+    Ok(batten_facts::json::to_string_pretty(
+        &batten_facts::json::json!({
+            "branch": branch,
+            "carried": carried,
+            "refusals": refusal.map_or_else(Vec::new, |line| vec![line]),
+        }),
+    )?)
 }
 
 /// `batten claim carry`: does this branch only carry licence rows forward?
@@ -10903,14 +10910,14 @@ fn claim_payloads(
 /// object or an array of them.
 #[doc(hidden)]
 pub fn claim_issues(text: &str) -> Result<Vec<claim::Issue>> {
-    let value = serde_json::from_str::<serde_json::Value>(text).map_err(|_| {
+    let value = batten_facts::json::from_str::<batten_facts::json::Value>(text).map_err(|_| {
         UsageError::raise(
             "the input is not a set of get_issue payloads (need id and status per issue)"
                 .to_owned(),
         )
     })?;
     let values = match value {
-        serde_json::Value::Array(items) => items,
+        batten_facts::json::Value::Array(items) => items,
         other => vec![other],
     };
     if values.is_empty() {
@@ -11729,7 +11736,7 @@ fn run_policy_tools(json: bool, overrides: &Overrides, out: &mut dyn Write) -> R
         .filter_map(|rule| rule.tool.as_deref())
         .collect();
     if json {
-        let document = serde_json::json!({ "tools": names.iter().collect::<Vec<_>>() });
+        let document = batten_facts::json::json!({ "tools": names.iter().collect::<Vec<_>>() });
         writeln!(out, "{}", serde_json::to_string_pretty(&document)?)?;
     } else {
         for name in &names {
@@ -11744,7 +11751,7 @@ struct Explained {
     /// The section as the text channel prints it, newline-terminated.
     text: String,
     /// The section as one `-J` array element.
-    json: serde_json::Value,
+    json: batten_facts::json::Value,
 }
 
 /// Resolve a name to its row, its class and routes, or its engine definition.
@@ -11808,7 +11815,7 @@ fn run_policy_explain(
         Some(config) => policy::registry_for(&config.verdicts)?,
         None => crate::config_check::verdict::vendored(),
     };
-    let mut documents: Vec<serde_json::Value> = Vec::new();
+    let mut documents: Vec<batten_facts::json::Value> = Vec::new();
     let mut misses: Vec<&str> = Vec::new();
     for name in names {
         let sections = explain_name(name, config.as_ref(), &registry)?;
@@ -11876,7 +11883,7 @@ fn run_policy_history(names: &[String], json: bool, out: &mut dyn Write) -> Resu
             continue;
         };
         if json {
-            documents.push(serde_json::json!({ "name": name, "history": text }));
+            documents.push(batten_facts::json::json!({ "name": name, "history": text }));
         } else {
             writeln!(out, "== {name}\n")?;
             write!(out, "{text}")?;
@@ -11968,7 +11975,7 @@ fn explain_name(
 fn flat_section(name: &str, heading: &str, key: &'static str, definition: &str) -> Explained {
     Explained {
         text: format!("{name} {heading}\n\n{definition}\n"),
-        json: serde_json::json!({ "name": name, key: definition }),
+        json: batten_facts::json::json!({ "name": name, key: definition }),
     }
 }
 
@@ -12010,7 +12017,7 @@ fn explain_redirects(
     verbs: &[verbs::MutatingVerb],
 ) -> Result<Explained> {
     use std::fmt::Write as _;
-    let json = serde_json::json!({
+    let json = batten_facts::json::json!({
         "name": name,
         "rule": hook::PROTECTED_MUTATION,
         "redirects": serde_json::to_value(redirects)?,
@@ -12070,7 +12077,7 @@ fn explain_rule(
         .filter_map(|check| facts.iter().find(|fact| &fact.name == check))
         .filter_map(|fact| fact.command.as_deref())
         .collect();
-    let json = serde_json::json!({
+    let json = batten_facts::json::json!({
         "name": name,
         "rule": rule.id,
         "kind": rule.kind.as_str(),
@@ -13053,12 +13060,12 @@ fn explain_json(
     name: &str,
     resolved: &crate::config_model::DeclaredVerdict,
     retired: bool,
-) -> serde_json::Value {
-    let routes: Vec<serde_json::Value> = resolved
+) -> batten_facts::json::Value {
+    let routes: Vec<batten_facts::json::Value> = resolved
         .routes
         .iter()
         .map(|route| {
-            serde_json::json!({
+            batten_facts::json::json!({
                 "id": route.id,
                 "kind": route.kind.as_str(),
                 "target": route.target,
@@ -13066,7 +13073,7 @@ fn explain_json(
             })
         })
         .collect();
-    serde_json::json!({
+    batten_facts::json::json!({
         "name": name,
         "resolved": resolved.id,
         "retired": retired,
@@ -14716,7 +14723,7 @@ fn built_engine(root: &Path) -> Option<PathBuf> {
 fn engine_executable(stdout: &str) -> Option<PathBuf> {
     stdout
         .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<batten_facts::json::Value>(line).ok())
         .filter(|message| message["target"]["name"] == "batten")
         .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
         .next_back()
@@ -18474,7 +18481,7 @@ fn cancel_observed(repo: &str, run: &str) -> Option<bool> {
     if !answer.is_reading() {
         return None;
     }
-    let row: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let row: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     Some(matches!(
         crate::forge::RunState::of_row(&row),
         crate::forge::RunState::Completed(_)
@@ -20337,13 +20344,16 @@ fn lease_report(
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     if json {
-        let mut document = serde_json::Map::new();
+        let mut document = batten_facts::json::Map::new();
         document.insert(
             String::from("state"),
-            serde_json::Value::String(state.to_owned()),
+            batten_facts::json::Value::String(state.to_owned()),
         );
         for (key, value) in fields {
-            document.insert((*key).to_owned(), serde_json::Value::String(value.clone()));
+            document.insert(
+                (*key).to_owned(),
+                batten_facts::json::Value::String(value.clone()),
+            );
         }
         writeln!(
             out,
@@ -23237,13 +23247,13 @@ impl ReceiptLedger {
 /// key came out absent: nothing was ever held. A null is an absent key in
 /// either spelling, so dropping it loses nothing the verdict reads.
 fn receipt_policy_digest(overrides: &Overrides) -> Result<Option<String>> {
-    fn pruned(value: serde_json::Value) -> Option<serde_json::Value> {
+    fn pruned(value: batten_facts::json::Value) -> Option<batten_facts::json::Value> {
         match value {
-            serde_json::Value::Null => None,
-            serde_json::Value::Array(items) => Some(serde_json::Value::Array(
+            batten_facts::json::Value::Null => None,
+            batten_facts::json::Value::Array(items) => Some(batten_facts::json::Value::Array(
                 items.into_iter().filter_map(pruned).collect(),
             )),
-            serde_json::Value::Object(map) => Some(serde_json::Value::Object(
+            batten_facts::json::Value::Object(map) => Some(batten_facts::json::Value::Object(
                 map.into_iter()
                     .filter_map(|(key, value)| pruned(value).map(|value| (key, value)))
                     .collect(),
@@ -23252,7 +23262,7 @@ fn receipt_policy_digest(overrides: &Overrides) -> Result<Option<String>> {
         }
     }
     let resolved = resolve::resolve(Path::new("."), overrides)?;
-    let text = serde_json::to_value(&resolved)
+    let text = batten_facts::json::to_value(&resolved)
         .ok()
         .and_then(pruned)
         .and_then(|value| toml::Value::try_from(value).ok())
@@ -23895,7 +23905,7 @@ fn pinned_for(
 fn red_head_for(
     policy: &hook::Policy,
     envelope: &hook::Envelope,
-) -> facts::Look<serde_json::Value> {
+) -> facts::Look<batten_facts::json::Value> {
     // A PUSH OR NOTHING: the fact decides only `git push`, so every other call
     // opens no repository for it (the common call does no I/O here at all).
     if envelope.event == crate::config_model::Event::PreTool
@@ -23937,7 +23947,7 @@ pub fn land_live_at(
     envelope: &hook::Envelope,
     judging: &Path,
     ours: Option<&str>,
-) -> (Option<String>, Option<Vec<serde_json::Value>>) {
+) -> (Option<String>, Option<Vec<batten_facts::json::Value>>) {
     let live = land_live_in(envelope, judging, ours);
     let held = live
         .as_deref()
@@ -23988,7 +23998,7 @@ fn land_live_in(envelope: &hook::Envelope, judging: &Path, ours: Option<&str>) -
 /// directory is its own checkout, so `echo x > <root>/nested-clone/f` writes
 /// that clone and is not held, and `git -C <B> commit` run from the lap's
 /// checkout writes B. Asked only while a lap is live.
-fn lap_held_for(envelope: &hook::Envelope, root: &str) -> Option<Vec<serde_json::Value>> {
+fn lap_held_for(envelope: &hook::Envelope, root: &str) -> Option<Vec<batten_facts::json::Value>> {
     let start = envelope
         .cwd
         .clone()
@@ -24068,7 +24078,7 @@ fn live_lap_outside_its_gate(holder: Option<String>, ours: Option<&str>) -> Opti
 fn session_parent_for(
     rules: &hook::Policy,
     envelope: &hook::Envelope,
-) -> Option<serde_json::Value> {
+) -> Option<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool || !rules.reads_pinned(envelope) {
         return None;
     }
@@ -24076,7 +24086,7 @@ fn session_parent_for(
     let git_dir = session_setup::git_dir_of(hook_authority_root())?;
     let record = session_setup::parent_record(&git_dir, session)?;
     let parent = matches!(dispatch::parent_of(&record), dispatch::Parent::Is(_));
-    Some(serde_json::json!({ "parent": parent }))
+    Some(batten_facts::json::json!({ "parent": parent }))
 }
 
 /// What the session's setup task is doing, and which of this call's
@@ -24095,7 +24105,7 @@ fn install_pending_for(
     rules: &hook::Policy,
     envelope: &hook::Envelope,
     harness: crate::config_model::Harness,
-) -> Option<serde_json::Value> {
+) -> Option<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool || !rules.reads_pinned(envelope) {
         return None;
     }
@@ -24133,7 +24143,7 @@ fn install_pending_for(
             })
             .collect()
     };
-    Some(serde_json::json!({
+    Some(batten_facts::json::json!({
         "state": state,
         "task": session_setup::TASK,
         "pid": setup.pid(),
@@ -24153,7 +24163,10 @@ fn install_pending_for(
 /// INERT UNLESS ASKED: no pre-tool call, an opt-out declared
 /// (`[receipt] state_repo_optional`), no module on the call, or
 /// [`session::STATE_REPO_ENV`] unset, and nothing is probed.
-fn state_repo_for(policy: &hook::Policy, envelope: &hook::Envelope) -> Option<serde_json::Value> {
+fn state_repo_for(
+    policy: &hook::Policy,
+    envelope: &hook::Envelope,
+) -> Option<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool
         || policy.state_repo_optional
         || !policy.reads_pinned(envelope)
@@ -24195,8 +24208,8 @@ fn state_repo_hold(
     origin: Option<&str>,
     now: u64,
     probe: impl Fn(&str) -> land::receipts::Access,
-) -> Option<serde_json::Value> {
-    let held = |status: u16| serde_json::json!({ "state": "unattached", "status": status, "repository": value.trim() });
+) -> Option<batten_facts::json::Value> {
+    let held = |status: u16| batten_facts::json::json!({ "state": "unattached", "status": status, "repository": value.trim() });
     let record = git_dir.join(STATE_REPO_RECORD);
     let recorded = crate::fsio::read_to_string(&record).unwrap_or_default();
     let mut words = recorded.split_whitespace();
@@ -24278,22 +24291,22 @@ struct CallFacts {
     discards: facts::Look<Vec<String>>,
     singleton: Option<(String, String)>,
     land_live: Option<String>,
-    install_pending: Option<serde_json::Value>,
-    session_parent: Option<serde_json::Value>,
-    state_repo: Option<serde_json::Value>,
-    lap_held: Option<Vec<serde_json::Value>>,
+    install_pending: Option<batten_facts::json::Value>,
+    session_parent: Option<batten_facts::json::Value>,
+    state_repo: Option<batten_facts::json::Value>,
+    lap_held: Option<Vec<batten_facts::json::Value>>,
     commit_stamp: hook::CommitStamp,
     unread_history: facts::Look<Vec<String>>,
     dispatch: facts::Look<brief::Report>,
     owner_quote: facts::Look<(usize, usize)>,
-    dispatch_row: facts::Look<serde_json::Value>,
-    dispatch_revision: facts::Look<serde_json::Value>,
-    dispatch_archive: facts::Look<serde_json::Value>,
-    row_rulings: facts::Look<serde_json::Value>,
+    dispatch_row: facts::Look<batten_facts::json::Value>,
+    dispatch_revision: facts::Look<batten_facts::json::Value>,
+    dispatch_archive: facts::Look<batten_facts::json::Value>,
+    row_rulings: facts::Look<batten_facts::json::Value>,
     pinned: facts::Look<std::collections::BTreeSet<String>>,
-    red_head: facts::Look<serde_json::Value>,
+    red_head: facts::Look<batten_facts::json::Value>,
     commit_subject: facts::Look<String>,
-    pathspec_status: facts::Look<serde_json::Value>,
+    pathspec_status: facts::Look<batten_facts::json::Value>,
     shell_introduced: hook::ShellIntroducedFacts,
     prospective: hook::ProspectiveFacts,
     budgeted: hook::BudgetFacts,
@@ -24343,7 +24356,7 @@ fn call_facts(
 fn pathspec_status_for(
     policy: &hook::Policy,
     envelope: &hook::Envelope,
-) -> facts::Look<serde_json::Value> {
+) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool || !policy.reads_pinned(envelope) {
         return facts::Look::CouldNotLook;
     }
@@ -24361,7 +24374,7 @@ fn pathspec_status_for(
         };
         entries.extend(placed);
     }
-    facts::Look::Is(serde_json::json!({ "pathspecs": entries }))
+    facts::Look::Is(batten_facts::json::json!({ "pathspecs": entries }))
 }
 
 fn current_process_dir() -> Option<PathBuf> {
@@ -24370,7 +24383,7 @@ fn current_process_dir() -> Option<PathBuf> {
 
 /// One call's pathspecs, repo-relative with their status, or `None` where one
 /// leaves the repository or the repository cannot be read.
-fn placed_pathspecs(call: &hook::PathspecCall) -> Option<Vec<serde_json::Value>> {
+fn placed_pathspecs(call: &hook::PathspecCall) -> Option<Vec<batten_facts::json::Value>> {
     let dir = git::canonical(&call.dir);
     let root = git::worktree_root(&dir).ok()?;
     let tracked = git::tracked_paths(&root).ok()?;
@@ -24394,7 +24407,7 @@ fn placed_pathspecs(call: &hook::PathspecCall) -> Option<Vec<serde_json::Value>>
             && !spec.starts_with(':')
             && !spec.contains(['*', '?', '['])
             && !root.join(&path).is_dir();
-        entries.push(serde_json::json!({
+        entries.push(batten_facts::json::json!({
             "path": path,
             "literal": literal,
             "tracked": tracked.iter().any(under),
@@ -24478,7 +24491,7 @@ fn unread_history(envelope: &hook::Envelope) -> facts::Look<Vec<String>> {
     let written = envelope
         .input
         .pointer("/content")
-        .and_then(serde_json::Value::as_str);
+        .and_then(batten_facts::json::Value::as_str);
     let spans = hook::edit_spans_of(&envelope.input).unwrap_or_default();
     let Some(ranges) = history::changed_ranges(&current, written, &spans) else {
         return facts::Look::CouldNotLook;
@@ -24780,7 +24793,7 @@ fn subagent_report_boundary(
             envelope
                 .input
                 .get("message")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(ToOwned::to_owned)
         }
         Event::SubagentStop => envelope.last_message.clone(),
@@ -25364,14 +25377,14 @@ fn rewrite_through_pin(
     (policy, facts): (&hook::Policy, &hook::Facts<'_>),
     envelope: &hook::Envelope,
     advice: &mut Vec<advisory::Advice>,
-) -> (hook::Decision, Option<serde_json::Value>) {
+) -> (hook::Decision, Option<batten_facts::json::Value>) {
     let hook::Decision::Deny(refusal) = decision else {
         return (decision, None);
     };
     let command = envelope
         .input
         .get("command")
-        .and_then(serde_json::Value::as_str);
+        .and_then(batten_facts::json::Value::as_str);
     let (true, Some(command), Some(input)) = (
         refusal.verdict() == Some(PIN_REACH),
         command,
@@ -25409,11 +25422,11 @@ fn rewrite_through_pin(
     let granted = grant_rewrite(&rest, &unpinned, envelope, facts);
     let (input, command) = match granted
         .as_ref()
-        .and_then(serde_json::Value::as_object)
+        .and_then(batten_facts::json::Value::as_object)
         .and_then(|object| {
             object
                 .get("command")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(|command| (object, command))
         }) {
         Some(rewritten) => rewritten,
@@ -25430,7 +25443,7 @@ fn rewrite_through_pin(
     let mut updated = input.clone();
     updated.insert(
         String::from("command"),
-        serde_json::Value::from(through_pin(command)),
+        batten_facts::json::Value::from(through_pin(command)),
     );
     // A DECLARED VERDICT, NEVER PROSE: the line, its gloss and its route come
     // off the vendored registry like every other rule's.
@@ -25453,7 +25466,7 @@ fn rewrite_through_pin(
     };
     (
         hook::Decision::Preapproved(grant),
-        Some(serde_json::Value::Object(updated)),
+        Some(batten_facts::json::Value::Object(updated)),
     )
 }
 
@@ -25483,8 +25496,8 @@ fn through_pin(command: &str) -> String {
 /// nothing and still reads as an edit.
 fn carried_rewrite(
     envelope: &hook::Envelope,
-    rewrite: Option<serde_json::Value>,
-) -> Option<serde_json::Value> {
+    rewrite: Option<batten_facts::json::Value>,
+) -> Option<batten_facts::json::Value> {
     rewrite.filter(|input| envelope.raw_tool != hook::PLAN_EXIT_TOOL && *input != envelope.input)
 }
 
@@ -25493,7 +25506,7 @@ fn grant_rewrite(
     policy: &hook::Policy,
     envelope: &hook::Envelope,
     facts: &hook::Facts<'_>,
-) -> Option<serde_json::Value> {
+) -> Option<batten_facts::json::Value> {
     matches!(decision, hook::Decision::Preapproved(_))
         .then(|| hook::policy_rewrite(policy, envelope, facts))
         .flatten()
@@ -25721,7 +25734,7 @@ fn decode_payload(
     let raw = if streamed.spilled.is_empty() {
         streamed.raw.text().unwrap_or_default()
     } else {
-        serde_json::to_string(&streamed.value).unwrap_or_default()
+        batten_facts::json::to_string(&streamed.value).unwrap_or_default()
     };
     streamed.raw.discard();
     Ok(Some((raw, envelope, streamed.spilled, spool)))
@@ -26826,7 +26839,7 @@ fn snapshot_protected(policy: &hook::Policy, envelope: &hook::Envelope, decision
     let prior: Option<std::collections::BTreeMap<String, String>> = digests
         .as_deref()
         .and_then(|path| fsio::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str(&text).ok());
+        .and_then(|text| batten_facts::json::from_str(&text).ok());
     let Some((root, patterns, state)) = policy.protected_snapshot(prior.as_ref()) else {
         return;
     };
@@ -26842,7 +26855,7 @@ fn snapshot_protected(policy: &hook::Policy, envelope: &hook::Envelope, decision
         && let Some(parent) = cache.parent()
         && std::fs::create_dir_all(parent).is_ok()
     {
-        let _cached = crate::durable::replace(cache, serde_json::json!(state).to_string());
+        let _cached = crate::durable::replace(cache, batten_facts::json::json!(state).to_string());
     }
     // WHERE HISTORY STOOD BEFORE THE CALL (CLOUD-2923): the post-call arm
     // excuses a change that is only `HEAD` moving forward onto commits the
@@ -26855,7 +26868,7 @@ fn snapshot_protected(policy: &hook::Policy, envelope: &hook::Envelope, decision
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    let body = serde_json::json!({
+    let body = batten_facts::json::json!({
         "root": root, "patterns": patterns, "state": state,
         "head": head, "at": at,
     });
@@ -26900,7 +26913,7 @@ fn paths_at_head(root: &Path, paths: &[String]) -> std::collections::BTreeSet<St
 /// cannot be read, answers empty, which excuses nothing.
 fn moved_in_by_history(
     root: &Path,
-    snapshot: &serde_json::Value,
+    snapshot: &batten_facts::json::Value,
     paths: &[String],
 ) -> std::collections::BTreeSet<String> {
     let (Some(before), Some(at)) = (snapshot["head"].as_str(), snapshot["at"].as_i64()) else {
@@ -26980,14 +26993,14 @@ fn protected_escape(
         return Ok(None);
     };
     let _removed = std::fs::remove_file(&path);
-    let Ok(snapshot) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(snapshot) = batten_facts::json::from_str::<batten_facts::json::Value>(&text) else {
         return Ok(None);
     };
     let root = PathBuf::from(snapshot["root"].as_str().unwrap_or_default());
     let patterns: Vec<String> =
-        serde_json::from_value(snapshot["patterns"].clone()).unwrap_or_default();
+        batten_facts::json::from_value(snapshot["patterns"].clone()).unwrap_or_default();
     let before: std::collections::BTreeMap<String, String> =
-        serde_json::from_value(snapshot["state"].clone()).unwrap_or_default();
+        batten_facts::json::from_value(snapshot["state"].clone()).unwrap_or_default();
     let Some(after) = hook::protected_state_of(&root, &patterns, Some(&before)) else {
         return Ok(None);
     };
@@ -27450,7 +27463,7 @@ fn show_policy_input(envelope: &hook::Envelope, facts: &hook::Facts<'_>) {
     let Ok(root) = git::repo_root(hook_session_home()) else {
         return;
     };
-    let Ok(bytes) = serde_json::to_vec(&input) else {
+    let Ok(bytes) = batten_facts::json::to_vec(&input) else {
         return;
     };
     let Ok(stored) = capture::store(&root, capture::Stream::Response, &bytes) else {
@@ -27796,8 +27809,8 @@ const PEER_MESSAGE_ORIGIN: &str = "mcp_send_message";
 fn annotate_peer_messages(
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
-    current: &serde_json::Value,
-) -> Option<serde_json::Value> {
+    current: &batten_facts::json::Value,
+) -> Option<batten_facts::json::Value> {
     use batten_facts::dispatch;
     if harness != crate::config_model::Harness::ClaudeCode
         || envelope.raw_tool != READ_NOTIFICATIONS
@@ -27811,10 +27824,14 @@ fn annotate_peer_messages(
         .iter()
         .enumerate()
         .filter(|(_, item)| {
-            item.get("origin").and_then(serde_json::Value::as_str) == Some(PEER_MESSAGE_ORIGIN)
+            item.get("origin")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some(PEER_MESSAGE_ORIGIN)
         })
         .map(|(at, item)| {
-            let content = item.get("content").and_then(serde_json::Value::as_str);
+            let content = item
+                .get("content")
+                .and_then(batten_facts::json::Value::as_str);
             (at, content.and_then(dispatch::sender_of))
         })
         .collect();
@@ -27831,9 +27848,9 @@ fn annotate_peer_messages(
     let mut annotated = current.clone();
     let items = annotated
         .get_mut("notifications")
-        .and_then(serde_json::Value::as_array_mut)?;
+        .and_then(batten_facts::json::Value::as_array_mut)?;
     for (at, sender) in peers {
-        let Some(serde_json::Value::String(content)) =
+        let Some(batten_facts::json::Value::String(content)) =
             items.get_mut(at).and_then(|item| item.get_mut("content"))
         else {
             continue;
@@ -27890,16 +27907,16 @@ fn post_tool(
 fn point_at_spills(
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     spilled: &[stream_input::Spilled],
-) -> Option<(serde_json::Value, refusal::Refusal)> {
-    fn replace(value: &mut serde_json::Value, marker: &str, line: &str) {
+) -> Option<(batten_facts::json::Value, refusal::Refusal)> {
+    fn replace(value: &mut batten_facts::json::Value, marker: &str, line: &str) {
         match value {
-            serde_json::Value::String(text) if text == marker => line.clone_into(text),
-            serde_json::Value::Array(items) => items
+            batten_facts::json::Value::String(text) if text == marker => line.clone_into(text),
+            batten_facts::json::Value::Array(items) => items
                 .iter_mut()
                 .for_each(|item| replace(item, marker, line)),
-            serde_json::Value::Object(fields) => {
+            batten_facts::json::Value::Object(fields) => {
                 fields
                     .values_mut()
                     .for_each(|field| replace(field, marker, line));
@@ -27945,7 +27962,10 @@ fn point_at_spills(
 /// Counted from the files in chunks, stopping once past the bound; a file whose
 /// bytes alone prove it over (an `o200k` token is at most 128 bytes) is never
 /// read. At or under the default, nothing spilled can be within it.
-fn spills_within_bound(result: &serde_json::Value, spilled: &[stream_input::Spilled]) -> bool {
+fn spills_within_bound(
+    result: &batten_facts::json::Value,
+    spilled: &[stream_input::Spilled],
+) -> bool {
     spills_admitted(result, spilled, result_bound())
 }
 
@@ -27953,7 +27973,7 @@ fn spills_within_bound(result: &serde_json::Value, spilled: &[stream_input::Spil
 /// raised past the default can hold a spilled result, and then only when the
 /// result fits it.
 fn spills_admitted(
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     spilled: &[stream_input::Spilled],
     configured: u64,
 ) -> bool {
@@ -27963,15 +27983,17 @@ fn spills_admitted(
 /// Whether `result`'s inline text and its `spilled` files hold at most
 /// `configured` tokens, counted in chunks and stopping once past it.
 fn spills_within(
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     spilled: &[stream_input::Spilled],
     configured: u64,
 ) -> bool {
-    fn inline(value: &serde_json::Value, into: &mut u64) {
+    fn inline(value: &batten_facts::json::Value, into: &mut u64) {
         match value {
-            serde_json::Value::String(text) => *into += o200k::tokens(text),
-            serde_json::Value::Array(items) => items.iter().for_each(|item| inline(item, into)),
-            serde_json::Value::Object(fields) => {
+            batten_facts::json::Value::String(text) => *into += o200k::tokens(text),
+            batten_facts::json::Value::Array(items) => {
+                items.iter().for_each(|item| inline(item, into))
+            }
+            batten_facts::json::Value::Object(fields) => {
                 fields.values().for_each(|field| inline(field, into));
             }
             _ => {}
@@ -28023,7 +28045,7 @@ fn reads_a_view(envelope: &hook::Envelope) -> bool {
             envelope
                 .input
                 .pointer(pointer)
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
         })
         .collect();
     if named.is_empty() && envelope.command.is_empty() {
@@ -28071,7 +28093,7 @@ fn shows_a_capture(command: &str) -> bool {
 /// same lifecycle as a hook one. The rewrite document is emitted only where the
 /// host is measured to honour it ([`hook::encode_tool_output`]) and only when a
 /// line changed. A session-less payload marks nothing.
-fn collapse_seen_output(envelope: &hook::Envelope) -> Option<serde_json::Value> {
+fn collapse_seen_output(envelope: &hook::Envelope) -> Option<batten_facts::json::Value> {
     let context = envelope.context()?;
     // DATA IS NEVER REWRITTEN (CLOUD-2215): a `gh pr view` or a `cat` quoting a
     // finding is a document, and cutting its lines handed the model an altered
@@ -28091,7 +28113,7 @@ fn collapse_seen_output(envelope: &hook::Envelope) -> Option<serde_json::Value> 
         });
         if cut != text {
             changed = true;
-            rewritten[stream] = serde_json::Value::String(cut);
+            rewritten[stream] = batten_facts::json::Value::String(cut);
         }
     }
     changed.then_some(rewritten)
@@ -28116,17 +28138,17 @@ fn collapse_seen_output(envelope: &hook::Envelope) -> Option<serde_json::Value> 
 fn bound_result(
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
-    result: &serde_json::Value,
-) -> Option<(serde_json::Value, refusal::Refusal)> {
-    fn texts<'a>(value: &'a serde_json::Value, into: &mut Vec<&'a str>) {
+    result: &batten_facts::json::Value,
+) -> Option<(batten_facts::json::Value, refusal::Refusal)> {
+    fn texts<'a>(value: &'a batten_facts::json::Value, into: &mut Vec<&'a str>) {
         match value {
-            serde_json::Value::String(text) => into.push(text),
-            serde_json::Value::Array(items) => {
+            batten_facts::json::Value::String(text) => into.push(text),
+            batten_facts::json::Value::Array(items) => {
                 for item in items {
                     texts(item, into);
                 }
             }
-            serde_json::Value::Object(fields) => {
+            batten_facts::json::Value::Object(fields) => {
                 for field in fields.values() {
                     texts(field, into);
                 }
@@ -28134,19 +28156,19 @@ fn bound_result(
             _ => {}
         }
     }
-    fn replace_bulk(value: &mut serde_json::Value, pointer: &str) {
+    fn replace_bulk(value: &mut batten_facts::json::Value, pointer: &str) {
         match value {
-            serde_json::Value::String(text)
+            batten_facts::json::Value::String(text)
                 if text.len() > crate::stream_input::LEAF_KEEP_BYTES =>
             {
                 pointer.clone_into(text);
             }
-            serde_json::Value::Array(items) => {
+            batten_facts::json::Value::Array(items) => {
                 for item in items {
                     replace_bulk(item, pointer);
                 }
             }
-            serde_json::Value::Object(fields) => {
+            batten_facts::json::Value::Object(fields) => {
                 for field in fields.values_mut() {
                     replace_bulk(field, pointer);
                 }
@@ -28174,7 +28196,7 @@ fn bound_result(
     // takes out of the window, and minting a state root under the cwd is what
     // `capture_response` refuses for the same reason.
     let root = git::repo_root(hook_session_home()).ok()?;
-    let bytes = serde_json::to_vec(result).ok()?;
+    let bytes = batten_facts::json::to_vec(result).ok()?;
     let stored = capture::store(&root, capture::Stream::Response, &bytes).ok()?;
     record_stored(&root, envelope, harness, capture::POST_TOOL_MEMBER, &stored);
     let (path, index) = capture::result_view(&root, &stored, result).ok()?;
@@ -28218,12 +28240,12 @@ fn forget_drain_result(envelope: &hook::Envelope) {
 /// it mediates (CLOUD-2789): its tool-name and tool-input members, in whichever
 /// spelling the host used, name `tool` and carry `params`; every other member
 /// is the host's own. `None` where the payload is no JSON object.
-fn mediated_payload(raw: &str, tool: &str, params: &serde_json::Value) -> Option<String> {
-    let mut value: serde_json::Value = serde_json::from_str(raw).ok()?;
+fn mediated_payload(raw: &str, tool: &str, params: &batten_facts::json::Value) -> Option<String> {
+    let mut value: batten_facts::json::Value = batten_facts::json::from_str(raw).ok()?;
     let object = value.as_object_mut()?;
     for key in ["tool_name", "toolName"] {
         if let Some(slot) = object.get_mut(key) {
-            *slot = serde_json::Value::from(tool);
+            *slot = batten_facts::json::Value::from(tool);
         }
     }
     for key in ["tool_input", "toolArgs"] {
@@ -28317,13 +28339,13 @@ pub(crate) struct SessionSteps<'a> {
 }
 
 impl session_setup::Steps for SessionSteps<'_> {
-    fn read_parent(&mut self) -> Option<serde_json::Value> {
+    fn read_parent(&mut self) -> Option<batten_facts::json::Value> {
         // The transport is reached only with a listener, the bound
         // `tests/it/mcp_dispatch.rs` states for every dispatch (CLOUD-2888).
         let config = self.mcp?;
         let server = config.session_server.as_deref()?;
         let wiring = mcp::wiring(config, self.root, server).ok()?;
-        let params = serde_json::json!({ "name": "get_session", "arguments": {} });
+        let params = batten_facts::json::json!({ "name": "get_session", "arguments": {} });
         let result = mcp::dispatch(&wiring, "tools/call", &params).ok()?;
         Some(mcp::payload(&result).value)
     }
@@ -28852,11 +28874,11 @@ fn worktree_answer(
         }
         return Ok(Some(ExitCode::Violation));
     }
-    let payload: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+    let payload: batten_facts::json::Value = batten_facts::json::from_str(raw).unwrap_or_default();
     let field = |key: &str| {
         payload
             .get(key)
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .unwrap_or_default()
             .to_owned()
     };
@@ -29218,7 +29240,7 @@ fn projected_write(
         envelope
             .input
             .pointer(key)
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
     });
     let projected = match written {
         Some(text) => text.to_owned(),
@@ -29757,7 +29779,7 @@ fn dispatch_facts(policy: &hook::Policy, envelope: &hook::Envelope) -> facts::Lo
 pub fn dispatch_brief_report(
     policy: &hook::Policy,
     raw_tool: &str,
-    input: &serde_json::Value,
+    input: &batten_facts::json::Value,
 ) -> Option<brief::Report> {
     dispatch::prompt_of(raw_tool, input).map(|message| {
         // A REPLY TO THE DISPATCHER IS A REPORT, linted for a result and its
@@ -29813,7 +29835,7 @@ fn owner_quote_facts(envelope: &hook::Envelope) -> facts::Look<(usize, usize)> {
 ///
 /// No age is asked: the digest comparison catches every edit to the body, and
 /// a state-only edit such as the promotion itself changes nothing judged.
-fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
+fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool {
         return facts::Look::IsNot;
     }
@@ -29825,7 +29847,7 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value>
     let state = crate::git::store_git_dir(hook_authority_root()).map_or("unread", |git_dir| {
         dispatch_row_state(&git_dir.join("batten-receipts"), key)
     });
-    facts::Look::Is(serde_json::json!({ "key": key, "state": state }))
+    facts::Look::Is(batten_facts::json::json!({ "key": key, "state": state }))
 }
 
 /// Whether an `archive_session` call's session has an exit-0 goal-Check
@@ -29836,7 +29858,7 @@ fn dispatch_row_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value>
 /// recorded, the branch's remote-tracking ref does not resolve, or the ledger
 /// holds no exit-0 row at that tip. A store that cannot be found is
 /// could-not-look, projected `null`, which the module refuses on.
-fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
+fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool
         || !envelope.raw_tool.starts_with("mcp__")
         || !envelope.raw_tool.ends_with("__archive_session")
@@ -29851,7 +29873,7 @@ fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Va
     let session = envelope
         .input
         .get("session_id")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .unwrap_or_default();
     let admitted = batten_facts::dispatch_goal::branch(&dir, session)
         .and_then(|branch| {
@@ -29860,7 +29882,7 @@ fn dispatch_archive_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Va
                 .flatten()
         })
         .is_some_and(|tip| batten_facts::dispatch_goal::archive_admitted_in(&dir, session, &tip));
-    facts::Look::Is(serde_json::json!({ "admitted": admitted }))
+    facts::Look::Is(batten_facts::json::json!({ "admitted": admitted }))
 }
 
 /// Record a dispatched child's goal Check when `create_session` returns its
@@ -29892,7 +29914,7 @@ fn record_dispatch_goal(envelope: &hook::Envelope) {
 /// object id, or names no commit here, is `{false, false}`. A repository that
 /// cannot be opened, or a walk that spent [`git::REVISION_WALK_BUDGET`], is
 /// could-not-look, projected `null`: unproven, which a module refuses on.
-fn dispatch_revision_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
+fn dispatch_revision_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool
         || !envelope.raw_tool.starts_with("mcp__")
         || !envelope.raw_tool.ends_with("__create_session")
@@ -29902,14 +29924,14 @@ fn dispatch_revision_for(envelope: &hook::Envelope) -> facts::Look<serde_json::V
     let Some(revision) = envelope
         .input
         .get("source_revision")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .filter(|revision| !revision.is_empty())
     else {
         return facts::Look::IsNot;
     };
     match git::revision_presence(hook_authority_root(), revision) {
         Ok(Some((known, pushed))) => {
-            facts::Look::Is(serde_json::json!({ "known": known, "pushed": pushed }))
+            facts::Look::Is(batten_facts::json::json!({ "known": known, "pushed": pushed }))
         }
         Ok(None) | Err(_) => facts::Look::CouldNotLook,
     }
@@ -29924,14 +29946,18 @@ fn dispatch_revision_for(envelope: &hook::Envelope) -> facts::Look<serde_json::V
 /// `kept` the multiset intersection with the call's `description` markers
 /// (`recorded` when there is no `description`), and `patch` whether the call
 /// carries one. Counts only, never a byte of the body.
-fn row_rulings_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> {
+fn row_rulings_for(envelope: &hook::Envelope) -> facts::Look<batten_facts::json::Value> {
     if envelope.event != crate::config_model::Event::PreTool
         || !envelope.raw_tool.starts_with("mcp__")
         || envelope.raw_tool.rsplit("__").next() != Some("save_issue")
     {
         return facts::Look::IsNot;
     }
-    let Some(key) = envelope.input.get("id").and_then(serde_json::Value::as_str) else {
+    let Some(key) = envelope
+        .input
+        .get("id")
+        .and_then(batten_facts::json::Value::as_str)
+    else {
         return facts::Look::IsNot;
     };
     if !receipt_safe_key(key) {
@@ -29955,7 +29981,10 @@ fn row_rulings_for(envelope: &hook::Envelope) -> facts::Look<serde_json::Value> 
 
 /// [`row_rulings_for`]'s judgement of one recorded field 7 against a call's
 /// arguments, or `None` where the field records no marker.
-fn row_rulings(recorded: &str, arguments: &serde_json::Value) -> Option<serde_json::Value> {
+fn row_rulings(
+    recorded: &str,
+    arguments: &batten_facts::json::Value,
+) -> Option<batten_facts::json::Value> {
     if recorded == crate::mint::NO_RULING || recorded == "-" || recorded.is_empty() {
         return None;
     }
@@ -29963,7 +29992,7 @@ fn row_rulings(recorded: &str, arguments: &serde_json::Value) -> Option<serde_js
     let count = remaining.len();
     let kept = match arguments
         .get("description")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
     {
         None => count,
         Some(body) => crate::mint::ruling_digests(body)
@@ -29978,7 +30007,7 @@ fn row_rulings(recorded: &str, arguments: &serde_json::Value) -> Option<serde_js
             .count(),
     };
     let patch = arguments.get("patch").is_some_and(|patch| !patch.is_null());
-    Some(serde_json::json!({ "recorded": count, "kept": kept, "patch": patch }))
+    Some(batten_facts::json::json!({ "recorded": count, "kept": kept, "patch": patch }))
 }
 
 /// Whether `key` has a tracker key's shape, so it can name a receipt and no
@@ -30118,7 +30147,7 @@ fn record_history_reads(envelope: &hook::Envelope) {
     if facts::payload_in(&envelope.result)
         .unwrap_or_else(|| envelope.result.clone())
         .pointer("/is_error")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(batten_facts::json::Value::as_bool)
         == Some(true)
     {
         return;
@@ -30484,7 +30513,7 @@ fn filed_rows_rung(
         .and_then(|record| {
             record
                 .pointer("/ccr/parent_session_id")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(ToOwned::to_owned)
         })
         .unwrap_or_else(|| "-".to_owned());
@@ -30968,7 +30997,7 @@ fn record_directive(capabilities: &hook::Capabilities, envelope: &hook::Envelope
     let Some(prompt) = envelope
         .input
         .get("prompt")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .filter(|prompt| !prompt.trim().is_empty() && !capabilities.injected(prompt))
     else {
         return;
@@ -30983,7 +31012,7 @@ fn record_directive(capabilities: &hook::Capabilities, envelope: &hook::Envelope
     if let Some(parent) = journal.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let line = serde_json::json!({ "text": prompt }).to_string();
+    let line = batten_facts::json::json!({ "text": prompt }).to_string();
     let _ = crate::durable::append(&journal, &line);
 }
 
@@ -31485,7 +31514,7 @@ fn note_turn_wake(envelope: &hook::Envelope) {
     let command = envelope
         .input
         .get("command")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .unwrap_or("");
     let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return;
@@ -32192,10 +32221,10 @@ fn row_closed(authority: &Path, key: &str) -> bool {
     };
     capture::read(repo, &found.capture)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|bytes| batten_facts::json::from_slice::<batten_facts::json::Value>(&bytes).ok())
         .and_then(|row| {
             row.get("statusType")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(|kind| matches!(kind, "canceled" | "duplicate" | "completed"))
         })
         .unwrap_or(false)
@@ -32404,7 +32433,7 @@ pub mod hook_work {
         inputs: &[&[u8]],
     ) -> Option<T> {
         let (at, key) = entry(cache?, name, inputs);
-        serde_json::from_slice(&crate::cache::read(&at, &key)?).ok()
+        batten_facts::json::from_slice(&crate::cache::read(&at, &key)?).ok()
     }
 
     /// Write `value` where [`load`] reads it. Best-effort: a cache that cannot
@@ -32417,7 +32446,7 @@ pub mod hook_work {
     ) {
         let Some(cache) = cache else { return };
         let (at, key) = entry(cache, name, inputs);
-        if let Ok(body) = serde_json::to_vec(value) {
+        if let Ok(body) = batten_facts::json::to_vec(value) {
             crate::cache::write(&at, &key, &body);
         }
     }
@@ -32853,13 +32882,13 @@ fn resolve_backgrounded(overrides: &Overrides, envelope: &hook::Envelope) {
     };
     let transcript = envelope.transcript.as_deref().map(Path::new);
     for (pending, stdout) in background::resolve(&git_dir, transcript, now_unix()) {
-        let result = serde_json::json!({"stdout": stdout, "stderr": ""});
+        let result = batten_facts::json::json!({"stdout": stdout, "stderr": ""});
         // The replayed call decoded as the hook decodes a live one: its command
         // resolved once to the connector call it mediates (CLOUD-2789).
         let mediated = pending
             .input
             .get("command")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .and_then(hook::mediated_mcp_call);
         write_records_for(
             overrides,
@@ -32876,13 +32905,16 @@ fn resolve_backgrounded(overrides: &Overrides, envelope: &hook::Envelope) {
 /// limit to `persistedOutputPath` and handed the hook a preview, the file is the
 /// stream and the preview is not (8 Dec: #1276's 30,531-byte body recorded as
 /// one closing key of 75). A file that cannot be read leaves the result as is.
-fn whole_stdout(mut result: serde_json::Value) -> serde_json::Value {
+fn whole_stdout(mut result: batten_facts::json::Value) -> batten_facts::json::Value {
     let whole = result
         .get("persistedOutputPath")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .and_then(|path| crate::fsio::read_to_string(path).ok());
     if let (Some(whole), Some(object)) = (whole, result.as_object_mut()) {
-        object.insert(String::from("stdout"), serde_json::Value::String(whole));
+        object.insert(
+            String::from("stdout"),
+            batten_facts::json::Value::String(whole),
+        );
         object.remove("persistedOutputPath");
     }
     result
@@ -32893,9 +32925,9 @@ fn whole_stdout(mut result: serde_json::Value) -> serde_json::Value {
 fn write_records_for(
     overrides: &Overrides,
     raw_tool: &str,
-    input: &serde_json::Value,
-    mediated: Option<&(String, serde_json::Value)>,
-    raw: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    mediated: Option<&(String, batten_facts::json::Value)>,
+    raw: &batten_facts::json::Value,
 ) {
     // A MEDIATED CALL IS THE CALL IT MEDIATES (CLOUD-2789): `batten mcp call
     // <server> <method> <params>` on a shell presents the tool name, the input
@@ -33013,26 +33045,27 @@ fn write_records_for(
     // per invocation is what makes two columns grading the same lease agree with
     // each other.
     let now = i64::try_from(now_unix()).unwrap_or(i64::MAX);
-    let append = |tool: &str, input: &serde_json::Value, result: &serde_json::Value| {
-        let context = crate::recorder::Context {
-            result,
-            input,
-            programs: policy.declared_programs(),
-            patterns: &patterns,
-            grammar: grammar.as_ref(),
-            root,
-            branch: Some(&branch),
-            now,
+    let append =
+        |tool: &str, input: &batten_facts::json::Value, result: &batten_facts::json::Value| {
+            let context = crate::recorder::Context {
+                result,
+                input,
+                programs: policy.declared_programs(),
+                patterns: &patterns,
+                grammar: grammar.as_ref(),
+                root,
+                branch: Some(&branch),
+                now,
+            };
+            crate::recorder::append_all(
+                recorders,
+                &git_dir,
+                &branch,
+                &context,
+                crate::facts::selects_tool_name,
+                tool,
+            );
         };
-        crate::recorder::append_all(
-            recorders,
-            &git_dir,
-            &branch,
-            &context,
-            crate::facts::selects_tool_name,
-            tool,
-        );
-    };
     append(raw_tool, input, &result);
     // THE SHELL CALL STAYS A SHELL CALL TOO: a row over the shell still reads
     // it, and the mediated pass is the connector call's rows reading the same
@@ -33044,12 +33077,12 @@ fn write_records_for(
 
 /// A mediated call's answer: the payload the verb printed on stdout, or an
 /// answer with no members, which a row's `requires` reads as could-not-look.
-fn mediated_answer(result: &serde_json::Value) -> serde_json::Value {
+fn mediated_answer(result: &batten_facts::json::Value) -> batten_facts::json::Value {
     result
         .get("stdout")
-        .and_then(serde_json::Value::as_str)
-        .and_then(|stdout| serde_json::from_str(stdout).ok())
-        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
+        .and_then(batten_facts::json::Value::as_str)
+        .and_then(|stdout| batten_facts::json::from_str(stdout).ok())
+        .unwrap_or_else(|| batten_facts::json::Value::Object(batten_facts::json::Map::new()))
 }
 
 /// Keep a backgrounded call for [`resolve_backgrounded`] when some row selects
@@ -33058,9 +33091,9 @@ fn defer_backgrounded(
     policy: &hook::Policy,
     recorders: &[crate::config_model::RecorderDeclared],
     raw_tool: &str,
-    input: &serde_json::Value,
-    mediated: Option<&(String, serde_json::Value)>,
-    result: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    mediated: Option<&(String, batten_facts::json::Value)>,
+    result: &batten_facts::json::Value,
     id: &str,
 ) {
     let root = hook_authority_root();
@@ -33159,11 +33192,11 @@ fn defer_backgrounded(
 ///
 /// Every failure is silent and returns `None`, matching the mint boundary's own
 /// documented posture: the gate that reads the receipt simply denies again.
-fn recover_spilled(result: &serde_json::Value) -> Option<serde_json::Value> {
+fn recover_spilled(result: &batten_facts::json::Value) -> Option<batten_facts::json::Value> {
     let text = result.as_str()?;
     let path = facts::spilled_path(text)?;
     let bytes = crate::fsio::read_to_string(path).ok()?;
-    facts::payload_in(&serde_json::from_str(&bytes).ok()?)
+    facts::payload_in(&batten_facts::json::from_str(&bytes).ok()?)
 }
 
 /// [`mint_receipts`] reached from the integration tier (CLOUD-1484).
@@ -33187,8 +33220,8 @@ fn recover_spilled(result: &serde_json::Value) -> Option<serde_json::Value> {
 pub fn mint_receipts_for_test(
     declared: &[crate::config_model::MintDeclared],
     tool: &str,
-    input: &serde_json::Value,
-    result: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    result: &batten_facts::json::Value,
     root: &Path,
     grammar: Option<&ready::Grammar>,
 ) {
@@ -33201,8 +33234,8 @@ pub fn mint_receipts_for_test(
 /// pay a git invocation for a question it never asks.
 fn mint_suffix(
     mint: &crate::config_model::MintDeclared,
-    input: &serde_json::Value,
-    result: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    result: &batten_facts::json::Value,
     root: &Path,
 ) -> Option<String> {
     match mint.key {
@@ -33278,8 +33311,8 @@ fn mint_suffix(
 fn mint_receipts(
     declared: &[crate::config_model::MintDeclared],
     tool: &str,
-    input: &serde_json::Value,
-    result: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    result: &batten_facts::json::Value,
     root: &Path,
     grammar: Option<&ready::Grammar>,
 ) {
@@ -33439,7 +33472,7 @@ fn record_asked(envelope: &hook::Envelope, harness: crate::config_model::Harness
 fn record_asked_at(
     harness: crate::config_model::Harness,
     raw_tool: &str,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     root: &Path,
     now: u64,
 ) -> usize {
@@ -33465,7 +33498,7 @@ fn record_asked_at(
 pub fn record_asked_for_test(
     harness: crate::config_model::Harness,
     raw_tool: &str,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     root: &Path,
 ) -> usize {
     record_asked_at(harness, raw_tool, result, root, 0)
@@ -33514,7 +33547,7 @@ fn record_mints(overrides: &Overrides, envelope: &hook::Envelope) {
     // that a row reading none of it is no longer stopped on the way.
     let result = facts::payload_in(&envelope.result)
         .or_else(|| recover_spilled(&envelope.result))
-        .unwrap_or(serde_json::Value::Null);
+        .unwrap_or(batten_facts::json::Value::Null);
     let Ok(policy) = load_policy_tables(overrides) else {
         return;
     };
@@ -33533,8 +33566,8 @@ fn record_mints(overrides: &Overrides, envelope: &hook::Envelope) {
 fn mint_with_policy(
     policy: &hook::Policy,
     raw_tool: &str,
-    input: &serde_json::Value,
-    result: &serde_json::Value,
+    input: &batten_facts::json::Value,
+    result: &batten_facts::json::Value,
 ) {
     let declared = policy.declared_mints();
     // NO ROW NAMES THIS TOOL, NOTHING IS BUILT (CLOUD-2315). `mint_receipts`
@@ -33585,7 +33618,12 @@ fn mint_reads_grammar(declared: &[crate::config_model::MintDeclared], raw_tool: 
 
 /// Keep a backgrounded call for [`replay_mints`] when some declared mint
 /// selects it; nothing is minted at launch either way (CLOUD-2677).
-fn defer_mints(policy: &hook::Policy, raw_tool: &str, input: &serde_json::Value, task: &str) {
+fn defer_mints(
+    policy: &hook::Policy,
+    raw_tool: &str,
+    input: &batten_facts::json::Value,
+    task: &str,
+) {
     if !mint_owed(policy.declared_mints(), raw_tool, input) {
         return;
     }
@@ -33602,7 +33640,7 @@ fn defer_mints(policy: &hook::Policy, raw_tool: &str, input: &serde_json::Value,
 fn mint_owed(
     declared: &[crate::config_model::MintDeclared],
     raw_tool: &str,
-    input: &serde_json::Value,
+    input: &batten_facts::json::Value,
 ) -> bool {
     declared.iter().any(|mint| {
         crate::facts::selects_tool_name(&mint.tool, raw_tool) && crate::mint::selects(mint, input)
@@ -33611,7 +33649,11 @@ fn mint_owed(
 
 /// The one constructor of a deferred call, so a recorder's deferral and a
 /// mint's write the same entry, HEAD included (CLOUD-2677).
-fn pending_for(root: &Path, raw_tool: &str, input: &serde_json::Value) -> background::Pending {
+fn pending_for(
+    root: &Path,
+    raw_tool: &str,
+    input: &batten_facts::json::Value,
+) -> background::Pending {
     background::Pending {
         tool: raw_tool.to_owned(),
         input: input.clone(),
@@ -33623,14 +33665,18 @@ fn pending_for(root: &Path, raw_tool: &str, input: &serde_json::Value) -> backgr
 /// Mint over a deferred call whose task completed, only if HEAD is still the
 /// commit it launched on: a moved HEAD means the task checked other bytes, and
 /// the gate asks again (CLOUD-2677).
-fn replay_mints(overrides: &Overrides, pending: &background::Pending, raw: &serde_json::Value) {
+fn replay_mints(
+    overrides: &Overrides,
+    pending: &background::Pending,
+    raw: &batten_facts::json::Value,
+) {
     let Ok(Some(head)) = git::resolve_ref(hook_authority_root(), "HEAD") else {
         return;
     };
     if pending.head.as_deref() != Some(head.as_str()) {
         return;
     }
-    let result = facts::payload_in(raw).unwrap_or(serde_json::Value::Null);
+    let result = facts::payload_in(raw).unwrap_or(batten_facts::json::Value::Null);
     let Ok(policy) = load_policy_tables(overrides) else {
         return;
     };
@@ -34791,7 +34837,7 @@ struct Rendering<'a> {
     context: Option<&'a str>,
     /// The call's input as a module rewrote it, carried in the grant's own
     /// document (CLOUD-2157). Printed, never branched on.
-    updated_input: Option<serde_json::Value>,
+    updated_input: Option<batten_facts::json::Value>,
 }
 
 /// The one chooser between a finding's two arms (CLOUD-2075): the source's
@@ -36963,7 +37009,7 @@ fn post_release_path(
     if description.chars().count() > 140 {
         description = description.chars().take(139).collect::<String>() + "…";
     }
-    let body = serde_json::json!({
+    let body = batten_facts::json::json!({
         "state": state,
         "context": release_path::CONTEXT,
         "description": description,
@@ -37098,8 +37144,8 @@ fn release_assets_missing(
         ),
     )
     .map_err(|why| why.to_string())?;
-    let report: serde_json::Value =
-        serde_json::from_slice(&json).map_err(|_| format!("`{RULE}` did not answer in JSON"))?;
+    let report: batten_facts::json::Value = batten_facts::json::from_slice(&json)
+        .map_err(|_| format!("`{RULE}` did not answer in JSON"))?;
     // THE REPORT IS POINTER-ONLY: `{"findings": [...]}`, each a rule and a
     // `path`, with no verdict and no subjects. This read once asked for both, so
     // it found nothing and `release verify` never named a missing target
@@ -37111,11 +37157,14 @@ fn release_assets_missing(
     let mut missing = Vec::new();
     for finding in report
         .get("findings")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
     {
-        let Some(path) = finding.get("path").and_then(serde_json::Value::as_str) else {
+        let Some(path) = finding
+            .get("path")
+            .and_then(batten_facts::json::Value::as_str)
+        else {
             continue;
         };
         if path.contains('/') {
@@ -38160,10 +38209,10 @@ fn clean_run_notice(
 /// object is reported the same way for the same reason.
 fn pointer_value(entry: &resolve::Attributed) -> String {
     match &entry.value {
-        serde_json::Value::Array(items) => items.len().to_string(),
-        serde_json::Value::Object(fields) => fields.len().to_string(),
-        serde_json::Value::String(text) => text.clone(),
-        serde_json::Value::Null => "-".to_owned(),
+        batten_facts::json::Value::Array(items) => items.len().to_string(),
+        batten_facts::json::Value::Object(fields) => fields.len().to_string(),
+        batten_facts::json::Value::String(text) => text.clone(),
+        batten_facts::json::Value::Null => "-".to_owned(),
         other => other.to_string(),
     }
 }
@@ -39868,7 +39917,7 @@ pub fn land_ready_owes(
     })?;
     let policy = &built;
     // BARE, so no branch name is ever spliced into a command line to be parsed.
-    let raw = serde_json::json!({
+    let raw = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "gh pr ready"},
@@ -40494,7 +40543,7 @@ mod tests {
         let dir = crate::scratch::scratch("whole-stdout");
         let file = dir.join("out.txt");
         std::fs::write(&file, "Closes CLOUD-1\nCloses CLOUD-3056\n").unwrap();
-        let cut = serde_json::json!({
+        let cut = batten_facts::json::json!({
             "stdout": "Closes CLOUD-1\n…",
             "persistedOutputPath": file.display().to_string(),
         });
@@ -40502,7 +40551,7 @@ mod tests {
             super::whole_stdout(cut),
             serde_json::json!({"stdout": "Closes CLOUD-1\nCloses CLOUD-3056\n"})
         );
-        let plain = serde_json::json!({"stdout": "x"});
+        let plain = batten_facts::json::json!({"stdout": "x"});
         assert_eq!(super::whole_stdout(plain.clone()), plain);
     }
 
@@ -40518,8 +40567,8 @@ mod tests {
             )
             .unwrap()
         };
-        let changed = serde_json::json!({"plan": "q"});
-        let same = serde_json::json!({"plan": "p"});
+        let changed = batten_facts::json::json!({"plan": "q"});
+        let same = batten_facts::json::json!({"plan": "p"});
         assert_eq!(
             super::carried_rewrite(&decode("ExitPlanMode"), Some(changed.clone())),
             None,
@@ -40659,7 +40708,7 @@ mod tests {
             "premise: a lap holds the checkout the call writes in"
         );
         let harness = crate::config_model::Harness::ClaudeCode;
-        let call = serde_json::json!({
+        let call = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "cwd": repo,
             "tool_name": "Write",
@@ -40720,7 +40769,8 @@ mod tests {
                      \tinput.tree[\"git-head\"] == \"a head no repository has\"\n}\n";
         let sources = vec![(String::from("probe.rego"), String::from(probe))];
         let bundle =
-            super::policy::compile("census probe", &sources, &serde_json::json!({})).unwrap();
+            super::policy::compile("census probe", &sources, &batten_facts::json::json!({}))
+                .unwrap();
         let _ = super::policy::deny(&bundle, "{}");
         let interpreted: usize = super::policy::execution_census()
             .into_iter()
@@ -41746,7 +41796,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("batten-projected-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("dir")).unwrap();
-        let raw = serde_json::json!({
+        let raw = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Write",
             "tool_input": { "file_path": "new.txt", "content": "written\n" },
@@ -41775,7 +41825,7 @@ mod tests {
     #[test]
     fn the_grammar_is_built_only_for_a_template_that_reads_it() {
         let mint = |body: &str| -> crate::config_model::MintDeclared {
-            serde_json::from_value(serde_json::json!({
+            batten_facts::json::from_value(batten_facts::json::json!({
                 "name": "issue-read",
                 "tool": "get_issue",
                 "key": "named",
@@ -41807,21 +41857,22 @@ mod tests {
     /// Fails by: `&&` read as `||`, or either half dropped.
     #[test]
     fn a_mint_is_owed_only_when_its_tool_and_selector_both_select() {
-        let mint: crate::config_model::MintDeclared = serde_json::from_value(serde_json::json!({
-            "name": "issue-read",
-            "tool": "get_issue",
-            "key": "named",
-            "key_from": "id",
-            "requires": ["id"],
-            "mode": "replace",
-            "body": "{id}",
-            "selects_at": "state",
-            "selects": "open",
-        }))
-        .expect("a declared mint");
+        let mint: crate::config_model::MintDeclared =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "name": "issue-read",
+                "tool": "get_issue",
+                "key": "named",
+                "key_from": "id",
+                "requires": ["id"],
+                "mode": "replace",
+                "body": "{id}",
+                "selects_at": "state",
+                "selects": "open",
+            }))
+            .expect("a declared mint");
         let rows = std::slice::from_ref(&mint);
-        let open = serde_json::json!({ "state": "open" });
-        let closed = serde_json::json!({ "state": "closed" });
+        let open = batten_facts::json::json!({ "state": "open" });
+        let closed = batten_facts::json::json!({ "state": "closed" });
         assert!(mint_owed(rows, "get_issue", &open), "both halves select");
         assert!(
             !mint_owed(rows, "get_issue", &closed),
@@ -42744,7 +42795,7 @@ mod tests {
             path,
             bytes: text.len() as u64,
         }];
-        let inline = serde_json::json!({"b": "one two"});
+        let inline = batten_facts::json::json!({"b": "one two"});
         let total = o200k::chunked_tokens(text.as_bytes()) + o200k::tokens("one two");
         assert!(spills_within(&inline, &spilled, total));
         assert!(!spills_within(&inline, &spilled, total - 1));
@@ -42774,7 +42825,7 @@ mod tests {
             path,
             bytes: 4,
         }];
-        let inline = serde_json::json!({});
+        let inline = batten_facts::json::json!({});
         let default = capture::DEFAULT_RESULT_MAX_TOKENS;
         assert!(
             spills_admitted(&inline, &spilled, default + 1),
@@ -42932,12 +42983,12 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &["batten.toml".to_owned()], "fixture").unwrap();
         std::env::set_current_dir(&repo).expect("enter the fixture");
         let kept = "k".repeat(crate::stream_input::LEAF_KEEP_BYTES);
-        let result = serde_json::json!({
+        let result = batten_facts::json::json!({
             "stdout": "word ".repeat(200_000),
             "kept": kept,
             "short": "s",
         });
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "session_id": "bound",
             "tool_name": "Bash",
@@ -43209,7 +43260,8 @@ mod row_rulings_tests {
     #[test]
     fn dropping_one_of_two_identical_markers_keeps_one_fewer() {
         let held = recorded(&[(3, "no"), (3, "no")]);
-        let call = serde_json::json!({ "id": "CLOUD-1", "description": body(&[(3, "no")]) });
+        let call =
+            batten_facts::json::json!({ "id": "CLOUD-1", "description": body(&[(3, "no")]) });
         assert_eq!(
             row_rulings(&held, &call),
             Some(serde_json::json!({ "recorded": 2, "kept": 1, "patch": false }))
@@ -43222,7 +43274,7 @@ mod row_rulings_tests {
     fn a_changed_answer_or_at_is_not_kept() {
         let held = recorded(&[(3, "no")]);
         for changed in [body(&[(3, "No")]), body(&[(4, "no")])] {
-            let call = serde_json::json!({ "id": "CLOUD-1", "description": changed });
+            let call = batten_facts::json::json!({ "id": "CLOUD-1", "description": changed });
             assert_eq!(
                 row_rulings(&held, &call),
                 Some(serde_json::json!({ "recorded": 1, "kept": 0, "patch": false }))
@@ -43235,7 +43287,7 @@ mod row_rulings_tests {
     #[test]
     fn no_description_keeps_all_and_a_patch_is_reported() {
         let held = recorded(&[(3, "no")]);
-        let call = serde_json::json!({ "id": "CLOUD-1", "patch": [{ "new_string": "x" }] });
+        let call = batten_facts::json::json!({ "id": "CLOUD-1", "patch": [{ "new_string": "x" }] });
         assert_eq!(
             row_rulings(&held, &call),
             Some(serde_json::json!({ "recorded": 1, "kept": 1, "patch": true }))
@@ -43245,7 +43297,7 @@ mod row_rulings_tests {
     /// Fails by: `none`, `-` or an absent field producing a fact.
     #[test]
     fn no_recorded_marker_is_no_fact() {
-        let call = serde_json::json!({ "id": "CLOUD-1", "description": "" });
+        let call = batten_facts::json::json!({ "id": "CLOUD-1", "description": "" });
         for held in ["none", "-", ""] {
             assert_eq!(row_rulings(held, &call), None, "{held:?}");
         }
@@ -43275,7 +43327,7 @@ mod mcp_log_root_tests {
     /// working directory's own files as the host's connection logs.
     #[test]
     fn the_log_root_is_the_project_keyed_tree_under_home() {
-        let home = batten_base::host::var("HOME")
+        let home = batten_facts::host::var("HOME")
             .map(std::ffi::OsString::from)
             .expect("the suite runs with a HOME");
         let project = std::env::current_dir().expect("a working directory");

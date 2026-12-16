@@ -86,7 +86,7 @@ fn repo(name: &str) -> PathBuf {
 }
 
 fn payload(tool: &str) -> String {
-    let tool = serde_json::to_string(tool).expect("a tool name is encodable");
+    let tool = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!("{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{tool},\"tool_input\":{{}}}}")
 }
 

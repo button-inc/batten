@@ -544,8 +544,7 @@ reason = "dispatch the code-review skill"
         .base_commit()
         .build();
     std::fs::write(dir.join("lib.rs"), "fn a() {}\n").expect("the change");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "change"]);
+    crate::common::commit_all(&dir, "change");
     // nextest runs each case in its own process, so the move is this case's:
     // the receipt store is read from the working directory, as on a lap.
     std::env::set_current_dir(&dir).expect("enter the fixture");
@@ -721,14 +720,15 @@ fn lap_hold_module() -> &'static batten::policy::Bundle {
     static BUNDLE: std::sync::OnceLock<batten::policy::Bundle> = std::sync::OnceLock::new();
     BUNDLE.get_or_init(|| {
         common::scratch_state_root();
-        let row: batten::config_model::Rule = serde_json::from_value(serde_json::json!({
-            "id": HELD,
-            "kind": "policy",
-            "scope": "mediated_call",
-            "module": "policy/lap-tree-held.rego",
-            "severity": "deny",
-        }))
-        .expect("the row the committed config declares");
+        let row: batten::config_model::Rule =
+            batten_facts::json::from_value(batten_facts::json::json!({
+                "id": HELD,
+                "kind": "policy",
+                "scope": "mediated_call",
+                "module": "policy/lap-tree-held.rego",
+                "severity": "deny",
+            }))
+            .expect("the row the committed config declares");
         batten::policy::load(
             &common::at_root("."),
             &[row],
@@ -742,10 +742,10 @@ fn lap_hold_module() -> &'static batten::policy::Bundle {
 }
 
 /// A Claude Code `PreToolUse` of `tool` with `input`, made from `cwd`.
-fn call(cwd: &str, tool: &str, input: &serde_json::Value) -> batten::hook::Envelope {
+fn call(cwd: &str, tool: &str, input: &batten_facts::json::Value) -> batten::hook::Envelope {
     batten::hook::decode_value(
         batten::config_model::Harness::ClaudeCode,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "cwd": cwd,
             "tool_name": tool,
@@ -757,7 +757,11 @@ fn call(cwd: &str, tool: &str, input: &serde_json::Value) -> batten::hook::Envel
 
 /// A Bash call of `command` from `cwd`.
 fn shell(cwd: &str, command: &str) -> batten::hook::Envelope {
-    call(cwd, "Bash", &serde_json::json!({"command": command}))
+    call(
+        cwd,
+        "Bash",
+        &batten_facts::json::json!({"command": command}),
+    )
 }
 
 /// Whether the committed module holds `envelope`, given the live lap's root
@@ -766,7 +770,7 @@ fn shell(cwd: &str, command: &str) -> batten::hook::Envelope {
 fn module_holds(
     envelope: &batten::hook::Envelope,
     live: Option<&str>,
-    held: Option<&[serde_json::Value]>,
+    held: Option<&[batten_facts::json::Value]>,
 ) -> bool {
     let live = live.map(str::to_owned);
     let stop = batten::stop::StopFacts::default();
@@ -792,7 +796,7 @@ fn the_module_holds_only_writes_placed_in_the_live_laps_checkout() {
     let write = call(
         "/w/lap",
         "Write",
-        &serde_json::json!({"file_path": "/w/lap/x", "content": "x"}),
+        &batten_facts::json::json!({"file_path": "/w/lap/x", "content": "x"}),
     );
     assert!(
         module_holds(
@@ -875,23 +879,22 @@ fn an_unplaced_call_is_held_by_its_own_write_targets() {
 /// not a write racing the lap.
 #[test]
 fn no_tracker_or_forge_write_is_held_while_a_lap_runs() {
-    let mediated = |server: &str, method: &str, arguments: &serde_json::Value| {
+    let mediated = |server: &str, method: &str, arguments: &batten_facts::json::Value| {
         format!("batten mcp call {server} {method} '{arguments}'")
     };
-    let file = serde_json::json!({"title": "t", "team": "CLOUD"});
-    let body =
-        serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1, "body": "Closes CLOUD-1"});
-    let read = serde_json::json!({"owner": "o", "repo": "r", "pullNumber": 1});
+    let file = batten_facts::json::json!({"title": "t", "team": "CLOUD"});
+    let body = batten_facts::json::json!({"owner": "o", "repo": "r", "pullNumber": 1, "body": "Closes CLOUD-1"});
+    let read = batten_facts::json::json!({"owner": "o", "repo": "r", "pullNumber": 1});
     for (tool, arguments) in [
         ("mcp__Linear__save_issue", &file),
         ("mcp__github__update_pull_request", &body),
         (
             "mcp__Linear__save_issue",
-            &serde_json::json!({"id": "CLOUD-1", "state": "Done"}),
+            &batten_facts::json::json!({"id": "CLOUD-1", "state": "Done"}),
         ),
         (
             "mcp__Linear__save_comment",
-            &serde_json::json!({"issueId": "CLOUD-1", "body": "x"}),
+            &batten_facts::json::json!({"issueId": "CLOUD-1", "body": "x"}),
         ),
     ] {
         assert!(
@@ -1002,7 +1005,7 @@ fn every_call_is_placed_in_the_directory_it_acts_in() {
         &call(
             "/w/a",
             "Write",
-            &serde_json::json!({"file_path": "/w/b/src/new.rs", "content": "x"}),
+            &batten_facts::json::json!({"file_path": "/w/b/src/new.rs", "content": "x"}),
         ),
         a,
     )
@@ -1074,7 +1077,7 @@ fn write_held(cwd: &std::path::Path, path: &std::path::Path, ours: Option<&str>)
     let envelope = call(
         &cwd.to_string_lossy(),
         "Write",
-        &serde_json::json!({"file_path": path.to_string_lossy(), "content": "x"}),
+        &batten_facts::json::json!({"file_path": path.to_string_lossy(), "content": "x"}),
     );
     let (live, held) = batten::land_live_at(&envelope, cwd, ours);
     module_holds(&envelope, live.as_deref(), held.as_deref())
@@ -1112,7 +1115,7 @@ fn a_lap_in_its_own_tree_holds_that_tree_and_not_the_checkout() {
             let mut after = call(
                 &lap.to_string_lossy(),
                 "Write",
-                &serde_json::json!({"file_path": into_lap.to_string_lossy(), "content": "x"}),
+                &batten_facts::json::json!({"file_path": into_lap.to_string_lossy(), "content": "x"}),
             );
             after.event = batten::config_model::Event::PostTool;
             batten::land_live_at(&after, &lap, None).0.is_some()
@@ -1157,7 +1160,7 @@ fn the_hook_holds_a_write_into_a_live_laps_tree() {
         batten::task::singleton_acquire(&git_dir, "land", &pid, std::time::Duration::ZERO),
         batten::task::Claim::Taken | batten::task::Claim::Reclaimed(_)
     ));
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "cwd": lap.to_string_lossy(),
         "tool_name": "Write",

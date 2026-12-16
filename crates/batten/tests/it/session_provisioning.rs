@@ -219,7 +219,7 @@ impl Bench {
                 .unwrap_or_default()
                 .to_string_lossy()
         );
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "SessionStart",
             "session_id": session,
             "source": "startup",
@@ -287,7 +287,7 @@ fn bench(name: &str, rows: &[(&str, u64)]) -> Bench {
         );
     }
     write(&repo, "batten.toml", &config);
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     // Wired on every host's whole surface, as `init` leaves a consumer: a
     // passing session start owes the doctor's wiring check nothing.
     let wired = common::batten()
@@ -509,8 +509,8 @@ fn a_step_that_passes_says_nothing() {
     // THE DISPATCH NOTICE IS THE DOOR'S ONE LINE (CLOUD-2840, admitted by the
     // owner): setup is owed, so the hook tells the agent what to dispatch, and
     // a passing step adds nothing to it.
-    let document: serde_json::Value =
-        serde_json::from_str(&door.out).expect("the door says one document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&door.out).expect("the door says one document");
     // THE NOTICE IS THE DECLARED CLASS (CLOUD-2633): `setup run missing`,
     // routing to the dispatch command, and nothing beside it.
     let notice = document["hookSpecificOutput"]["additionalContext"]
@@ -1193,7 +1193,8 @@ fn no_by_path_registration_survives_on_the_session_start_surface() {
     // change clears, which is what makes the clearing durable.
     let text = std::fs::read_to_string(at_root(".claude/settings.json"))
         .expect("the wiring file is readable");
-    let settings: serde_json::Value = serde_json::from_str(&text).expect("the wiring file is JSON");
+    let settings: batten_facts::json::Value =
+        batten_facts::json::from_str(&text).expect("the wiring file is JSON");
 
     let commands: Vec<&str> = settings["hooks"]["SessionStart"]
         .as_array()

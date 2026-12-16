@@ -149,7 +149,7 @@ fn fixture_p(name: &str, mise_toml: &str, provision: &str) -> PathBuf {
     fs::write(root.join("mise.toml"), mise_toml).expect("write the fixture mise.toml");
     // No global or system config: a contributor's own git settings must not be
     // able to change a verdict here (CLOUD-282).
-    common::git_in(&root, &["init", "-q", "-b", "main"]);
+    crate::common::init_main(&root);
     root
 }
 

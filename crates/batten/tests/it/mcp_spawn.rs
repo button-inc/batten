@@ -270,15 +270,16 @@ fn a_launch_program_missing_from_path_is_provisioned_then_becomes_the_launch_lin
 // the repoint landed and this case pins it.
 #[test]
 fn the_committed_config_launches_serena_through_the_verb() {
-    let config: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(at_root(".mcp.json")).unwrap()).unwrap();
+    let config: batten_facts::json::Value =
+        batten_facts::json::from_str(&std::fs::read_to_string(at_root(".mcp.json")).unwrap())
+            .unwrap();
     let serena = &config["mcpServers"]["serena"];
     assert_eq!(serena["command"], "batten", "{serena}");
     let args: Vec<&str> = serena["args"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(serde_json::Value::as_str)
+        .filter_map(batten_facts::json::Value::as_str)
         .collect();
     assert_eq!(
         args.get(..4),
@@ -371,8 +372,9 @@ fn the_agent_toolchain_is_installed_before_any_client_launches() {
 /// absent from Serena's `env`, or the agent environment dropped beside it.
 #[test]
 fn the_committed_launch_never_installs_on_demand() {
-    let config: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(at_root(".mcp.json")).unwrap()).unwrap();
+    let config: batten_facts::json::Value =
+        batten_facts::json::from_str(&std::fs::read_to_string(at_root(".mcp.json")).unwrap())
+            .unwrap();
     let env = &config["mcpServers"]["serena"]["env"];
     assert_eq!(env["MISE_EXEC_AUTO_INSTALL"], "false", "{env}");
     assert_eq!(env["MISE_ENV"], "agent", "{env}");

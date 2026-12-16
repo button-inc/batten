@@ -111,33 +111,24 @@ fn record(dir: &Path, input: &str) -> Output {
     crate::common::finished(child).expect("run batten perf record")
 }
 
-/// The note this repository carries for HEAD, or `None`.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays — the ORACLE must be git itself. This asserts that `batten perf \
-              record` wrote a note real git can read on the ref it named, and reading \
-              it back through the same gix code that wrote it would test the backend \
-              against itself. `lease_record.rs` is the precedent; test-only, so no \
-              shipped path spawns here."
-)]
+/// The note `notes_ref` carries for HEAD, or `None`.
+///
+/// THE ORACLE IS GIX'S OBJECT MODEL, read here directly (CLOUD-3135): the
+/// notes tree a reader walks, not `batten`'s writer read back through itself,
+/// and no case spawns git.
+fn note_on(dir: &Path, notes_ref: &str) -> Option<String> {
+    let repo = gix::open(dir).expect("open the fixture");
+    let head = repo.head_id().expect("HEAD").detach().to_string();
+    let mut reference = repo.try_find_reference(notes_ref).expect("read the ref")?;
+    let tree = reference.peel_to_tree().expect("the notes tree");
+    let entry = tree.find_entry(head.as_str())?;
+    let blob = entry.object().expect("the note blob");
+    Some(String::from_utf8_lossy(&blob.data).into_owned())
+}
+
+/// The note this repository carries for HEAD on `refs/notes/perf`.
 fn note(dir: &Path) -> Option<String> {
-    let head = String::from_utf8(
-        std::process::Command::new("git")
-            .current_dir(dir)
-            .args(["rev-parse", "HEAD"])
-            .streamed_output()
-            .expect("rev-parse")
-            .stdout,
-    )
-    .expect("utf8");
-    let out = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(["notes", "--ref=perf", "show", head.trim()])
-        .streamed_output()
-        .expect("git notes show");
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    note_on(dir, "refs/notes/perf")
 }
 
 #[test]
@@ -163,7 +154,7 @@ fn a_measurement_on_trunk_is_recorded_and_the_pointer_names_the_ref() {
 #[test]
 fn a_measurement_off_trunk_is_refused_and_nothing_is_written() {
     let dir = repo("off-trunk");
-    git_in(&dir, &["checkout", "-q", "-b", "feature"]);
+    crate::common::branch_here(&dir, "feature");
     let outcome = record(&dir, RECORDS);
     let cause = stderr(&outcome);
     assert_eq!(outcome.status.code(), Some(2), "{cause}");
@@ -256,23 +247,14 @@ fn the_metric_and_runner_are_stamped_into_the_record() {
 /// The series lives on its OWN ref: the default notes ref is what a contributor
 /// is most likely to have local edits on, and a series is not a comment.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays — the ORACLE must be git itself. This asserts that `batten perf \
-              record` wrote a note real git can read on the ref it named, and reading \
-              it back through the same gix code that wrote it would test the backend \
-              against itself. `lease_record.rs` is the precedent; test-only, so no \
-              shipped path spawns here."
-)]
 fn the_series_is_not_written_to_the_default_notes_ref() {
     let dir = repo("own-ref");
     assert_eq!(record(&dir, RECORDS).status.code(), Some(0));
-    let default = std::process::Command::new("git")
-        .current_dir(&dir)
-        .args(["notes", "show", "HEAD"])
-        .streamed_output()
-        .expect("git notes show");
-    assert!(!default.status.success(), "refs/notes/commits is untouched");
+    assert_eq!(
+        note_on(&dir, "refs/notes/commits"),
+        None,
+        "refs/notes/commits is untouched"
+    );
 }
 
 /// The retired programs are gone and the task names their workflow uses survive.

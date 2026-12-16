@@ -239,9 +239,9 @@ const PAIR: &str = "severity-lowered rule[no-todo].severity";
 ///
 /// Shaped as the host's own `PostToolUse` result — `questions[]` with their
 /// options, and `answers` keyed by question text — measured from a live session.
-fn question(answer: &str) -> serde_json::Value {
+fn question(answer: &str) -> batten_facts::json::Value {
     let asked = format!("This branch lowers a rule's severity: `{PAIR}`. Admit the weakening?");
-    serde_json::json!({
+    batten_facts::json::json!({
         "questions": [{
             "question": asked,
             "header": "Weakening",
@@ -364,9 +364,8 @@ fn an_answer_inherited_from_the_base_admits_nothing() {
         .build();
     // The answer lands on the base commit, then the branch weakens.
     assert_eq!(ask(&dir, "Admit it"), 1);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "base with an answer"]);
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "base with an answer");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     common::write(&dir, "batten.toml", &base.replace("\"deny\"", "\"warn\""));
     common::git_in(&dir, &["commit", "-q", "-am", "the pull request"]);
     let out = lint(&dir, &["--config-from", "origin/main"]);
@@ -383,9 +382,8 @@ fn a_rewritten_ledger_admits_nothing() {
         .git()
         .build();
     assert_eq!(ask(&dir, "Refuse"), 1);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-q", "-m", "base with a refusal"]);
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "base with a refusal");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     let ledger = dir.join(batten::asked::LEDGER);
     let refused = fs::read_to_string(&ledger).unwrap();
     fs::write(
@@ -576,7 +574,7 @@ fn the_claim_armed_run_does_not_charge_the_branch_for_trunk_changes() {
     // then return the branch to where it forked.
     common::write(&dir, "batten.toml", &forked.replace("\"warn\"", "\"deny\""));
     common::git_in(&dir, &["commit", "-q", "-am", "the trunk tightens"]);
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     common::git_in(&dir, &["reset", "-q", "--hard", "HEAD~1"]);
     claim(&dir);
 
@@ -1089,7 +1087,8 @@ fn config_lint_is_declared_read_in_the_spec() {
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
     let config = spec["subcommands"]
         .as_array()
         .expect("subcommands")
@@ -1885,8 +1884,7 @@ fn a_glob_that_only_follows_a_moved_file_is_not_reported() {
     fs::write(unmoved.join("crates/a/src/x.rs"), "pub fn x() {}\n").unwrap();
     fs::create_dir_all(unmoved.join("crates/b/src")).unwrap();
     fs::write(unmoved.join("crates/b/src/y.rs"), "pub fn y() {}\n").unwrap();
-    common::git_in(&unmoved, &["add", "-A"]);
-    common::git_in(&unmoved, &["commit", "-q", "-m", "add y in b"]);
+    crate::common::commit_all(&unmoved, "add y in b");
     let found: Vec<String> = batten::lint::run(&unmoved, Some("origin/main"))
         .unwrap()
         .iter()

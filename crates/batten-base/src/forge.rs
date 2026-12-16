@@ -172,16 +172,22 @@ impl PullState {
     /// `merged_at` reads as merged, then `state` case-insensitively, then
     /// `draft: true` for an open one.
     #[must_use]
-    pub fn of(pull: &serde_json::Value) -> Self {
-        let merged = pull.get("merged").and_then(serde_json::Value::as_bool) == Some(true)
+    pub fn of(pull: &batten_facts::json::Value) -> Self {
+        let merged = pull
+            .get("merged")
+            .and_then(batten_facts::json::Value::as_bool)
+            == Some(true)
             || pull.get("merged_at").is_some_and(|at| !at.is_null());
         if merged {
             return Self::Merged;
         }
-        let draft = pull.get("draft").and_then(serde_json::Value::as_bool) == Some(true);
+        let draft = pull
+            .get("draft")
+            .and_then(batten_facts::json::Value::as_bool)
+            == Some(true);
         let state = pull
             .get("state")
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
             .map(str::to_ascii_lowercase);
         match state.as_deref() {
             Some("merged") => Self::Merged,
@@ -251,8 +257,8 @@ impl RunState {
 
     /// A forge JSON row's `status` and `conclusion`.
     #[must_use]
-    pub fn of_row(row: &serde_json::Value) -> Self {
-        let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
+    pub fn of_row(row: &batten_facts::json::Value) -> Self {
+        let text = |key: &str| row.get(key).and_then(batten_facts::json::Value::as_str);
         Self::of(text("status"), text("conclusion"))
     }
 
@@ -369,7 +375,7 @@ mod tests {
 
     #[test]
     fn a_pull_state_is_merged_then_its_state_then_its_draft_flag() {
-        let of = |raw: &str| PullState::of(&serde_json::from_str(raw).unwrap());
+        let of = |raw: &str| PullState::of(&batten_facts::json::from_str(raw).unwrap());
         assert_eq!(
             of(r#"{"merged": true, "state": "closed"}"#),
             PullState::Merged
@@ -556,7 +562,7 @@ pub enum Shape<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Window {
     /// Every row the collection holds. The walk reached the end.
-    Whole(Vec<serde_json::Value>),
+    Whole(Vec<batten_facts::json::Value>),
     /// The window ended before the collection did.
     ///
     /// **Carries what it could not see, because a truncation that cannot say
@@ -574,7 +580,7 @@ pub enum Window {
     Truncated {
         /// The rows collected before the window ran out — a PREFIX, never the
         /// collection. `rows.len() == read`.
-        rows: Vec<serde_json::Value>,
+        rows: Vec<batten_facts::json::Value>,
         /// Rows collected before the window ran out.
         read: usize,
         /// The collection's own size, where the endpoint reports it.
@@ -634,7 +640,7 @@ pub type Transport<'a> = &'a dyn Fn(&str, Option<&str>) -> Option<crate::rest::A
 /// over it. A predicate the collection's real order does not honour ends the
 /// walk early and reports a prefix as whole — which is why this is an argument
 /// the caller must pass rather than an inference [`window`] makes.
-pub type Stop<'a> = &'a dyn Fn(&serde_json::Value) -> bool;
+pub type Stop<'a> = &'a dyn Fn(&batten_facts::json::Value) -> bool;
 
 /// The validator store's path for one URL.
 ///
@@ -789,7 +795,7 @@ pub fn window_until(
         .find(|(key, _)| *key == "per_page")
         .and_then(|(_, value)| value.parse::<usize>().ok());
 
-    let mut rows: Vec<serde_json::Value> = Vec::new();
+    let mut rows: Vec<batten_facts::json::Value> = Vec::new();
     let mut total: Option<usize> = None;
     let mut pages = 0_u32;
     let mut ended = false;
@@ -810,7 +816,7 @@ pub fn window_until(
                 status: Some(status),
             };
         }
-        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&body) else {
+        let Ok(parsed) = batten_facts::json::from_str::<batten_facts::json::Value>(&body) else {
             // UNPARSEABLE IS COULD-NOT-LOOK. A body that is not JSON is not an
             // empty collection, and `serde_json`'s error carries a fragment of
             // the input, so it is dropped rather than reported (rule 4).
@@ -824,7 +830,7 @@ pub fn window_until(
             Shape::Wrapped(key) => {
                 if let Some(count) = parsed
                     .get("total_count")
-                    .and_then(serde_json::Value::as_u64)
+                    .and_then(batten_facts::json::Value::as_u64)
                 {
                     total = Some(usize::try_from(count).unwrap_or(usize::MAX));
                 }

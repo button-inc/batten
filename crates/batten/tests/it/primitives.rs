@@ -1055,7 +1055,7 @@ fn the_published_schema_takes_the_effect_vocabulary_from_one_place() {
     // `Effect::ALL`, and this asserts the committed schema still shows exactly
     // that list — a consumer validating `batten.toml` against the published
     // schema must accept precisely what the loader accepts, no more and no less.
-    let schema: serde_json::Value = serde_json::from_str(
+    let schema: batten_facts::json::Value = batten_facts::json::from_str(
         &fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schema/batten.schema.json"),
         )
@@ -1825,7 +1825,7 @@ fn a_nested_change_is_recognised_when_it_lands_on_a_moved_base() {
 #[test]
 fn a_copied_repository_is_what_a_fresh_init_would_have_written() {
     let forked = common::scratch("template/forked");
-    common::git_in(&forked, &["init", "-q"]);
+    crate::common::init_main(&forked);
     common::git_in(&forked, &["config", "user.email", "t@example.com"]);
     common::git_in(&forked, &["config", "user.name", "t"]);
 
@@ -1945,7 +1945,7 @@ fn the_pinned_base_ref_reads_back_as_git_resolves_it() {
         .build();
     assert_eq!(
         common::git_in(&dir, &["rev-parse", "refs/remotes/origin/main"]),
-        common::git_in(&dir, &["rev-parse", "HEAD"]),
+        crate::common::head(&dir),
         "the loose-ref write has to be what `update-ref` would have left"
     );
     assert!(

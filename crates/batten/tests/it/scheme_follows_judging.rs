@@ -47,13 +47,12 @@ const ELSEWHERE: &str = "Admit test-expectation-changed crates/batten/tests/it/c
 // real base ref, so `repo` builds history with real git, as fixture_forks.rs.
 fn repo(name: &str, base: &[(&str, String)], head: &[(&str, String)], target: bool) -> PathBuf {
     let root = common::scratch(name);
-    common::git_in(&root, &["init", "--quiet"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     fs::write(root.join("seed.txt"), "seed\n").expect("seed");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     if target {
-        let at = common::git_in(&root, &["rev-parse", "HEAD"]);
+        let at = crate::common::head(&root);
         common::git_in(
             &root,
             &["update-ref", "refs/remotes/origin/main", at.trim()],
@@ -79,7 +78,7 @@ fn write_all(root: &Path, files: &[(&str, String)]) {
 }
 
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "version fix stale",
         "kind": "policy",
         "scope": "tree",

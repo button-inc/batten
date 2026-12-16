@@ -23,7 +23,7 @@ use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde_json::Value;
+use batten_facts::json::Value;
 use struson::reader::{JsonReader, JsonStreamReader, ValueType};
 
 /// The top-level members a host puts a tool's result under — the same alias
@@ -302,7 +302,7 @@ impl<C: FnMut(&str) -> u64> Walk<'_, C> {
             return Self::plain(json);
         }
         json.begin_object()?;
-        let mut map = serde_json::Map::new();
+        let mut map = batten_facts::json::Map::new();
         while json.has_next()? {
             let name = json.next_name_owned()?;
             let value = if RESULT_KEYS.contains(&name.as_str()) {
@@ -321,7 +321,7 @@ impl<C: FnMut(&str) -> u64> Walk<'_, C> {
         Ok(match json.peek()? {
             ValueType::Object => {
                 json.begin_object()?;
-                let mut map = serde_json::Map::new();
+                let mut map = batten_facts::json::Map::new();
                 while json.has_next()? {
                     let name = json.next_name_owned()?;
                     let value = Self::plain(json)?;
@@ -342,7 +342,7 @@ impl<C: FnMut(&str) -> u64> Walk<'_, C> {
             ValueType::String => Value::String(json.next_string()?),
             ValueType::Number => {
                 let number = json.next_number_as_string()?;
-                serde_json::from_str(&number).context("a JSON number")?
+                batten_facts::json::from_str(&number).context("a JSON number")?
             }
             ValueType::Boolean => Value::Bool(json.next_bool()?),
             ValueType::Null => {
@@ -357,7 +357,7 @@ impl<C: FnMut(&str) -> u64> Walk<'_, C> {
         Ok(match json.peek()? {
             ValueType::Object => {
                 json.begin_object()?;
-                let mut map = serde_json::Map::new();
+                let mut map = batten_facts::json::Map::new();
                 while json.has_next()? {
                     let name = json.next_name_owned()?;
                     let escaped = name.replace('~', "~0").replace('/', "~1");
@@ -497,7 +497,7 @@ mod tests {
     }
 
     fn payload(text: &str) -> String {
-        serde_json::json!({
+        batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "tool_name": "Read",
             "tool_input": {"file_path": "x"},
@@ -549,7 +549,7 @@ mod tests {
         // then a leaf whose first 200 units carry the total past 1000.
         let first = "q".repeat(900);
         let second = format!("{}{}", "q".repeat(200), "x".repeat(50_000));
-        let sent = serde_json::json!({
+        let sent = batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "tool_name": "Read",
             "tool_input": {"file_path": "x"},
@@ -640,7 +640,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("leaf.txt");
         std::fs::write(&path, "restored").expect("leaf");
-        let value = serde_json::json!({"a": [marker("/p"), "kept"]});
+        let value = batten_facts::json::json!({"a": [marker("/p"), "kept"]});
         let spilled = [Spilled {
             pointer: "/p".to_owned(),
             path,
@@ -658,7 +658,7 @@ mod tests {
     fn a_leaf_inside_a_result_array_spills_under_its_index() {
         let dir = scratch("array");
         let big = "q".repeat(40_000);
-        let sent = serde_json::json!({"tool_response": ["small", big]}).to_string();
+        let sent = batten_facts::json::json!({"tool_response": ["small", big]}).to_string();
         let read = super::read(sent.as_bytes(), &dir, 1000, q_count).expect("reads");
         assert_eq!(read.spilled.len(), 1, "{:?}", read.spilled);
         assert_eq!(read.spilled[0].pointer, "/1");

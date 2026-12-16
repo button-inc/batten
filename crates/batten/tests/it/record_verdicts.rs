@@ -110,7 +110,7 @@ fn fetch(dir: &Path, forge: &Path, fanin: Option<&str>) -> Output {
 
 /// The forge record for HEAD, or `None` where nothing was written.
 fn recorded(dir: &Path) -> Option<String> {
-    let sha = git_in(dir, &["rev-parse", "HEAD"]);
+    let sha = crate::common::head(dir);
     std::fs::read_to_string(batten::forge::record_path(&dir.join(".git"), sha.trim())).ok()
 }
 

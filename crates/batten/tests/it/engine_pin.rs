@@ -265,7 +265,7 @@ fn run_on_path(
     path: &[&Path],
     guard: Option<&Path>,
 ) -> Output {
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let joined = std::env::join_paths(
         path.iter()
             .map(|dir| dir.to_path_buf())
@@ -558,7 +558,7 @@ fn every_invocation_shape_is_answered_by_the_pinned_engine() {
         "batten.toml",
         &format!("version = 1\nengine = {{ release = \"{WANTED}\" }}\n"),
     );
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "session_id": "cloud-2840-every-shape",
         "transcript_path": "/dev/null",
         "cwd": dir.display().to_string(),
@@ -695,7 +695,7 @@ fn the_setup_task_writes_the_pin_and_the_hook_does_not() {
     let dir = common::scratch_repo("engine-pin-key-session");
     let (_host, served) = release_host(&dir, &release, &release);
     common::write(&dir, "batten.toml", "version = 1\n");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "session_id": "cloud-2595-start",
         "transcript_path": "/dev/null",
         "cwd": dir.display().to_string(),
@@ -738,7 +738,7 @@ fn a_session_under_config_in_never_writes_the_pin() {
     common::write(&dir, "batten.toml", "version = 1\n");
     let elsewhere = dir.join("elsewhere");
     common::write(&elsewhere, "batten.toml", "version = 1\n");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "session_id": "cloud-2595-config-in",
         "transcript_path": "/dev/null",
         "cwd": dir.display().to_string(),
@@ -888,7 +888,7 @@ fn a_followed_pin_names_itself_once() {
         "batten.toml",
         &format!("version = 1\nengine = {{ release = \"{WANTED}\" }}\n"),
     );
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "session_id": "cloud-2595-named",
         "transcript_path": "/dev/null",
         "cwd": dir.display().to_string(),
@@ -1023,8 +1023,8 @@ fn the_version_is_the_identity_of_the_tree_it_was_built_from() {
         marker: None,
         line: Some(
             identity::line(
-                batten_base::host::var(identity::BUILD_PR).as_deref(),
-                batten_base::host::var("GITHUB_REF").as_deref(),
+                batten_facts::host::var(identity::BUILD_PR).as_deref(),
+                batten_facts::host::var("GITHUB_REF").as_deref(),
                 branch.as_deref(),
             )
             .unwrap(),

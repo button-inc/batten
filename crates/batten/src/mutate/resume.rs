@@ -1222,7 +1222,7 @@ pub fn held_census(
     resources: &std::collections::BTreeMap<String, String>,
     env: &str,
 ) -> Result<(HeldCases, Census)> {
-    let dump = batten_base::host::var(CENSUS_DUMP).map(std::ffi::OsString::from);
+    let dump = batten_facts::host::var(CENSUS_DUMP).map(std::ffi::OsString::from);
     // THE COMPILER IS ASKED ONLY WHERE A RECORD IS SEALED: an empty store
     // decides nothing a build could key.
     let judged = held_census_with(root, resources, env, || {
@@ -2561,7 +2561,7 @@ pub enum Seeded {
 /// `git_dir`: [`seeds_inline`] over `BATTEN_LAND_LAP` and that holder.
 pub(crate) fn lap_stage_here(git_dir: &Path) -> bool {
     seeds_inline(
-        batten_base::host::var(batten_facts::unit_store::LAP_PID_ENV).as_deref(),
+        batten_facts::host::var(batten_facts::unit_store::LAP_PID_ENV).as_deref(),
         batten_base::task::singleton_holder(git_dir, LAND_TASK).as_deref(),
     )
 }
@@ -2588,7 +2588,7 @@ fn seeds_inline(lap: Option<&str>, holder: Option<&str>) -> bool {
 #[must_use]
 pub fn seed(root: &Path) -> Seeded {
     seed_with(root, |name| {
-        batten_base::host::var(name).map(std::ffi::OsString::from)
+        batten_facts::host::var(name).map(std::ffi::OsString::from)
     })
 }
 
@@ -2740,7 +2740,7 @@ pub fn lap_ended(root: &Path) -> Option<Seeded> {
         .join("test-run");
     std::fs::remove_file(state.join(SEED_PENDING)).ok()?;
     if ci_named(
-        batten_base::host::var("CI")
+        batten_facts::host::var("CI")
             .map(std::ffi::OsString::from)
             .as_deref(),
     ) {
@@ -2954,7 +2954,7 @@ fn owned_report(root: &Path) -> String {
 
 /// The nextest profile a journaled run uses: `NEXTEST_PROFILE`, or `default`.
 fn journal_profile() -> String {
-    profile_or_default(batten_base::host::var("NEXTEST_PROFILE"))
+    profile_or_default(batten_facts::host::var("NEXTEST_PROFILE"))
 }
 
 /// `named`, or `default` where it is unset or empty: [`journal_profile`]'s
@@ -2996,7 +2996,7 @@ pub(crate) fn report_path(root: &Path) -> Option<PathBuf> {
             || {
                 default_store(
                     root,
-                    batten_base::host::var("CARGO_TARGET_DIR").map(std::ffi::OsString::from),
+                    batten_facts::host::var("CARGO_TARGET_DIR").map(std::ffi::OsString::from),
                 )
             },
             |dir| root.join(dir),
@@ -4650,7 +4650,7 @@ mod tests {
     /// under another profile (the `mutants` one) can tell the two apart.
     #[test]
     fn the_journal_profile_is_the_running_profile() {
-        let running = batten_base::host::var("NEXTEST_PROFILE").unwrap_or_default();
+        let running = batten_facts::host::var("NEXTEST_PROFILE").unwrap_or_default();
         let want = if running.is_empty() {
             "default"
         } else {

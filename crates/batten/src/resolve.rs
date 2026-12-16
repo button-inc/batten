@@ -850,7 +850,7 @@ pub struct Resolved {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Attributed {
     /// The effective value, exactly as the key serializes.
-    pub value: serde_json::Value,
+    pub value: batten_facts::json::Value,
     /// The layer token that set it — never a filesystem path or a raw env
     /// value, both of which would break byte-stability across machines and leak
     /// a home directory.
@@ -899,8 +899,8 @@ impl Resolved {
     ///
     /// Propagates a serialization failure.
     pub fn attributed(&self) -> anyhow::Result<BTreeMap<String, Attributed>> {
-        let document = serde_json::to_value(self)?;
-        let serde_json::Value::Object(fields) = document else {
+        let document = batten_facts::json::to_value(self)?;
+        let batten_facts::json::Value::Object(fields) = document else {
             anyhow::bail!("the resolved configuration did not serialize as an object");
         };
         fields
@@ -1168,7 +1168,7 @@ fn parse_strictness(raw: &str, origin: &str) -> Result<Strictness> {
 /// missing or invalid, when the local file is invalid, or when any override
 /// would weaken a policy-bearing key.
 pub fn resolve(dir: &Path, overrides: &Overrides) -> Result<Resolved> {
-    resolve_with_env(dir, overrides, &|name| batten_base::host::var(name))
+    resolve_with_env(dir, overrides, &|name| batten_facts::host::var(name))
 }
 
 /// Load the committed authority — layer 1 of the §8 chain.
@@ -2338,8 +2338,8 @@ mod tests {
             .attributed()
             .expect("every emitted key is attributed");
 
-        let serialized = serde_json::to_value(&resolved).unwrap();
-        let serde_json::Value::Object(fields) = serialized else {
+        let serialized = batten_facts::json::to_value(&resolved).unwrap();
+        let batten_facts::json::Value::Object(fields) = serialized else {
             panic!("the resolved configuration serializes as an object");
         };
         assert_eq!(

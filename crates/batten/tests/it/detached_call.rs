@@ -31,7 +31,7 @@ fn repo(name: &str, rows: &str) -> PathBuf {
 }
 
 fn payload(command: &str) -> String {
-    let encoded = serde_json::to_string(command).expect("a command is encodable");
+    let encoded = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"{session}\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{encoded}}}}}",
@@ -145,7 +145,7 @@ fn a_record_row_keeps_its_finding_in_the_store() {
     let listed = || {
         let out = run_with_stdin(&dir, &["state", "list", "-J"], "");
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-        serde_json::from_str::<Vec<serde_json::Value>>(&stdout(&out)).unwrap()
+        batten_facts::json::from_str::<Vec<batten_facts::json::Value>>(&stdout(&out)).unwrap()
     };
     let before = listed().len();
     let out = judged(&dir, "claude-code", "true &");

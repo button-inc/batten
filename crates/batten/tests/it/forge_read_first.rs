@@ -59,7 +59,7 @@ fn bash(command: &str) -> String {
 
 /// A Bash call in `session` (CLOUD-2075: the lifecycle is per context).
 fn bash_in(session: &str, command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": session,
         "tool_name": "Bash",
@@ -69,7 +69,7 @@ fn bash_in(session: &str, command: &str) -> String {
 }
 
 fn tool(name: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("s1"),
         "tool_name": name,

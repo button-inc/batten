@@ -43,9 +43,9 @@ fn bench(name: &str) -> PathBuf {
 fn record(dir: &Path, parent: bool) {
     let git_dir = batten::git::git_dir(dir).expect("the bench has a git dir");
     let payload = if parent {
-        serde_json::json!({"ccr": {"id": SESSION, "parent_session_id": "p"}})
+        batten_facts::json::json!({"ccr": {"id": SESSION, "parent_session_id": "p"}})
     } else {
-        serde_json::json!({"ccr": {"id": SESSION}})
+        batten_facts::json::json!({"ccr": {"id": SESSION}})
     };
     assert!(batten::session_setup::record_parent(
         &git_dir, SESSION, &payload
@@ -54,8 +54,8 @@ fn record(dir: &Path, parent: bool) {
 
 /// A `PreToolUse` call to `tool` with `input` from this session: what the door
 /// said.
-fn tool_call(dir: &Path, tool: &str, input: &serde_json::Value) -> String {
-    let payload = serde_json::json!({
+fn tool_call(dir: &Path, tool: &str, input: &batten_facts::json::Value) -> String {
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": SESSION,
         "cwd": dir,
@@ -73,7 +73,11 @@ fn tool_call(dir: &Path, tool: &str, input: &serde_json::Value) -> String {
 }
 
 fn bash(dir: &Path, command: &str) -> String {
-    tool_call(dir, "Bash", &serde_json::json!({"command": command}))
+    tool_call(
+        dir,
+        "Bash",
+        &batten_facts::json::json!({"command": command}),
+    )
 }
 
 fn config_path(dir: &Path) -> String {
@@ -141,7 +145,7 @@ fn a_dispatched_session_still_reads_the_pin_and_edits_elsewhere() {
             tool_call(
                 &dir,
                 "Edit",
-                &serde_json::json!({
+                &batten_facts::json::json!({
                     "file_path": config_path(&dir),
                     "old_string": "version = 1",
                     "new_string": "version = 1 ",
@@ -153,7 +157,7 @@ fn a_dispatched_session_still_reads_the_pin_and_edits_elsewhere() {
             tool_call(
                 &dir,
                 "Edit",
-                &serde_json::json!({
+                &batten_facts::json::json!({
                     "file_path": elsewhere,
                     "old_string": "engine = { release = \"v0.0.1\" }",
                     "new_string": "engine = { release = \"v0.0.2\" }",

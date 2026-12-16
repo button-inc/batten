@@ -25,7 +25,7 @@ const ENGINES: &str = "ENGINES=";
 
 /// A mediated row registering the fixture's one module.
 fn row(id: &str) -> batten::config_model::Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "mediated_call",
@@ -103,7 +103,7 @@ fn a_second_process_deciding_the_module_compiles_nothing() {
 #[ignore = "a child process of a_second_process_deciding_the_module_compiles_nothing"]
 fn child_loads_the_module() {
     let root = std::path::PathBuf::from(
-        batten_base::host::var(ROOT)
+        batten_facts::host::var(ROOT)
             .map(std::ffi::OsString::from)
             .expect("the parent names the fixture root"),
     );

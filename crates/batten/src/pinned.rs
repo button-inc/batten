@@ -360,7 +360,7 @@ pub fn cached(root: &Path) -> PinnedFacts {
     let Ok(text) = crate::fsio::read_to_string(path) else {
         return Look::CouldNotLook;
     };
-    let Ok(record) = serde_json::from_str::<Record>(&text) else {
+    let Ok(record) = batten_facts::json::from_str::<Record>(&text) else {
         return Look::CouldNotLook;
     };
     // Recomputed from the RECORDED configs rather than by asking the pin again,
@@ -611,7 +611,7 @@ pub fn record(root: &Path, configs: &[PathBuf], programs: &BTreeSet<String>) -> 
         programs: programs.clone(),
         stamps,
     };
-    let Ok(body) = serde_json::to_string(&record) else {
+    let Ok(body) = batten_facts::json::to_string(&record) else {
         return false;
     };
     if let Some(parent) = path.parent()
@@ -685,7 +685,7 @@ pub fn outside(root: &Path) -> bool {
     }
     let answer = outside_of(
         toolchain_pin(root).as_deref(),
-        batten_base::host::var("RUSTUP_TOOLCHAIN").as_deref(),
+        batten_facts::host::var("RUSTUP_TOOLCHAIN").as_deref(),
     );
     if let Ok(mut seen) = SEEN.lock() {
         seen.insert(root.to_path_buf(), answer);
@@ -765,7 +765,7 @@ pub fn installed_program(name: &str) -> Option<PathBuf> {
 /// The pin's install store, for a pointer naming where a pinned program lives.
 #[must_use]
 pub fn install_store() -> PathBuf {
-    let var = |name: &str| batten_base::host::var(name).filter(|value| !value.is_empty());
+    let var = |name: &str| batten_facts::host::var(name).filter(|value| !value.is_empty());
     var("MISE_DATA_DIR")
         .map(PathBuf::from)
         .or_else(|| var("XDG_DATA_HOME").map(|data| PathBuf::from(data).join(MEDIATOR)))

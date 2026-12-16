@@ -47,7 +47,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use serde_json::Value;
+use batten_facts::json::Value;
 
 use crate::error::UsageError;
 use crate::exec::{self, Diagnostics};
@@ -436,7 +436,7 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let from_env = batten_base::host::var(BUILD_TOOL_ENV);
+    let from_env = batten_facts::host::var(BUILD_TOOL_ENV);
     let by_dist =
         !stem && named_build_tool(build_tool, from_env.as_deref()).as_deref() == Some(CARGO_DIST);
     // `None` here IS the stem request (or cargo-dist's, which is no `BuildTool`).
@@ -508,7 +508,7 @@ fn read_package(err: &mut dyn Write) -> Result<Option<Package>> {
         )?;
         return Ok(None);
     };
-    let Ok(metadata) = serde_json::from_str::<Value>(&document) else {
+    let Ok(metadata) = batten_facts::json::from_str::<Value>(&document) else {
         writeln!(
             err,
             "dist: cargo metadata answered something that is not JSON"
@@ -556,7 +556,7 @@ fn stage(
     let argv = archiver_argv(
         target,
         cfg!(windows),
-        batten_base::host::var("SystemRoot").map(std::ffi::OsString::from),
+        batten_facts::host::var("SystemRoot").map(std::ffi::OsString::from),
         archive.to_string_lossy().into_owned(),
         &built_dir,
         file,
@@ -716,7 +716,7 @@ fn run_cargo_dist(
         writeln!(err, "dist: `dist` exited {code}")?;
         return Ok(ExitCode::Internal);
     }
-    if serde_json::from_str::<Value>(&fragment).is_err() {
+    if batten_facts::json::from_str::<Value>(&fragment).is_err() {
         writeln!(err, "dist: `dist build` printed no manifest")?;
         return Ok(ExitCode::Internal);
     }
@@ -1046,7 +1046,7 @@ mod tests {
             .iter()
             .map(|package| package["id"].clone())
             .collect();
-        serde_json::json!({
+        batten_facts::json::json!({
             "packages": packages,
             "workspace_members": members,
             "workspace_root": "/w",
@@ -1057,10 +1057,10 @@ mod tests {
     fn crate_with(name: &str, version: &str, bins: &[&str]) -> Value {
         let mut targets: Vec<Value> = bins
             .iter()
-            .map(|bin| serde_json::json!({"kind": ["bin"], "name": bin}))
+            .map(|bin| batten_facts::json::json!({"kind": ["bin"], "name": bin}))
             .collect();
-        targets.push(serde_json::json!({"kind": ["lib"], "name": name}));
-        serde_json::json!({
+        targets.push(batten_facts::json::json!({"kind": ["lib"], "name": name}));
+        batten_facts::json::json!({
             "id": format!("{name} {version} (path+file:///w/{name})"),
             "name": name,
             "version": version,
@@ -1306,7 +1306,7 @@ mod tests {
 
     #[test]
     fn the_package_version_and_binary_come_from_the_workspace() {
-        let found = package(&metadata(&serde_json::json!([crate_with(
+        let found = package(&metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "1.2.3",
             &["widget"]
@@ -1321,7 +1321,7 @@ mod tests {
 
     #[test]
     fn a_package_with_no_version_is_refused_rather_than_named_empty() {
-        let refused = package(&metadata(&serde_json::json!([crate_with(
+        let refused = package(&metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "",
             &["widget"]
@@ -1332,7 +1332,7 @@ mod tests {
 
     #[test]
     fn a_workspace_with_two_binaries_is_refused_rather_than_guessed() {
-        let refused = package(&metadata(&serde_json::json!([crate_with(
+        let refused = package(&metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "1.2.3",
             &["widget", "helper"]
@@ -1343,7 +1343,7 @@ mod tests {
 
     #[test]
     fn a_workspace_with_no_binary_is_refused() {
-        let refused = package(&metadata(&serde_json::json!([crate_with(
+        let refused = package(&metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "1.2.3",
             &[]
@@ -1354,7 +1354,7 @@ mod tests {
 
     #[test]
     fn a_dependency_s_binary_is_not_the_workspace_s() {
-        let mut document = metadata(&serde_json::json!([crate_with(
+        let mut document = metadata(&batten_facts::json::json!([crate_with(
             "widget",
             "1.2.3",
             &["widget"]

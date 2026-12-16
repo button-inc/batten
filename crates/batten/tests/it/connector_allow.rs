@@ -150,7 +150,7 @@ impl Fixture {
 }
 
 fn payload(tool: &str) -> String {
-    serde_json::json!({ "tool_name": tool }).to_string()
+    batten_facts::json::json!({ "tool_name": tool }).to_string()
 }
 
 #[test]

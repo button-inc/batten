@@ -39,7 +39,7 @@ use batten::rules;
 /// the same column census a consumer's config goes through and a row the loader
 /// would refuse cannot be smuggled in by hand.
 fn row(line_sources: &[&str], documents: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "remedy own other",
         "kind": "policy",
         "scope": "tree",

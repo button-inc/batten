@@ -137,7 +137,7 @@ fn file_receipt(dir: &Path, subject: &str) {
 }
 
 fn call(dir: &Path, command: &str) -> Output {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
@@ -232,18 +232,17 @@ fn a_rebase_that_changes_no_content_still_answers() {
     // Advance the base and replay onto it. The tree the branch produces is
     // unchanged, so the merge-base diff — and therefore the identity — is too,
     // while every commit SHA on the branch is new.
-    let before = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    let before = crate::common::head(&dir);
     git_in(
         &dir,
         &["checkout", "-q", "-b", "trunk", "refs/remotes/origin/main"],
     );
     write(&dir, "UNRELATED.md", "moved\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "trunk moves"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&dir, "trunk moves");
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     git_in(&dir, &["checkout", "-q", "main"]);
     git_in(&dir, &["rebase", "-q", "refs/remotes/origin/main"]);
-    let after = common::git_in(&dir, &["rev-parse", "HEAD"]);
+    let after = crate::common::head(&dir);
 
     assert_ne!(
         before.trim(),
@@ -316,7 +315,7 @@ fn the_identity_is_resolved_from_the_repo_root_and_not_the_cwd() {
 
     let nested = dir.join("crates/batten/src");
     assert!(nested.is_dir(), "the change created the nested path");
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "gh pr ready 999"},
@@ -366,8 +365,8 @@ fn complete(dir: &Path) {
     common::post_tool(
         dir,
         "ReportFindings",
-        &serde_json::json!({"findings": [], "level": "high"}),
-        &serde_json::json!("Reported 0 findings"),
+        &batten_facts::json::json!({"findings": [], "level": "high"}),
+        &batten_facts::json::json!("Reported 0 findings"),
     );
 }
 

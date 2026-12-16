@@ -1113,7 +1113,7 @@ fn replay(
         &tree,
         &target,
         &crate::lap_tree::build_root(root),
-        batten_base::host::var(MISE_TRUST).as_deref(),
+        batten_facts::host::var(MISE_TRUST).as_deref(),
     );
     // THE TOOL IS PROBED BEFORE ANY ANSWER IS READ. `cargo` exits 101 both for a
     // build that failed and for a subcommand it cannot find, so without this a
@@ -2324,7 +2324,7 @@ mod tests {
 
         let mut json = Vec::new();
         write_rows(&findings[..2], &admissions[..2], true, &mut json).unwrap();
-        let rows: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        let rows: batten_facts::json::Value = batten_facts::json::from_slice(&json).unwrap();
         assert_eq!(rows[0]["admission"], "refused");
         assert_eq!(rows[0]["cause"], "not-asked");
         assert_eq!(rows[1]["admission"], "asked");
@@ -3882,7 +3882,7 @@ mod dependency_key_tests {
         std::fs::create_dir_all(&record).unwrap();
         std::fs::write(
             base.join(format!("format-{}.json", format.key())),
-            serde_json::to_string(&format).unwrap(),
+            batten_facts::json::to_string(&format).unwrap(),
         )
         .unwrap();
         let index = schema::dependency_index(&schema::Sources::new(&root), &format).unwrap();

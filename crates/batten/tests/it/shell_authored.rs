@@ -39,8 +39,8 @@ fn repo(name: &str, files: &[(&str, &str)]) -> PathBuf {
         .build()
 }
 
-fn payload(tool: &str, input: &serde_json::Value) -> String {
-    serde_json::json!({
+fn payload(tool: &str, input: &batten_facts::json::Value) -> String {
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": input,
@@ -51,7 +51,7 @@ fn payload(tool: &str, input: &serde_json::Value) -> String {
 fn write(path: &str, content: &str) -> String {
     payload(
         "Write",
-        &serde_json::json!({"file_path": path, "content": content}),
+        &batten_facts::json::json!({"file_path": path, "content": content}),
     )
 }
 
@@ -62,7 +62,8 @@ fn denied(dir: &Path, payload: &str) -> Option<String> {
     if raw.trim().is_empty() {
         return None;
     }
-    let document: serde_json::Value = serde_json::from_str(&raw).expect("stdout is one document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&raw).expect("stdout is one document");
     let inner = &document["hookSpecificOutput"];
     (inner["permissionDecision"] == "deny").then(|| {
         inner["permissionDecisionReason"]
@@ -139,7 +140,7 @@ fn a_write_reported_after_it_ran_is_never_looked_at() {
         looked.contains("## /facts/shell-introduced/look\nis\n"),
         "{looked}"
     );
-    let after = serde_json::json!({
+    let after = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "tool_name": "Write",
         "tool_input": {"file_path": "x.sh", "content": "echo hi\n"},
@@ -212,7 +213,7 @@ fn an_edit_and_a_batch_putting_a_shebang_on_line_one_are_refused() {
     let dir = repo("shell-authored-edit", &[("notes.txt", "plain\nbody\n")]);
     let edit = payload(
         "Edit",
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "file_path": "notes.txt",
             "old_string": "plain",
             "new_string": "#!/bin/bash\nplain",
@@ -227,7 +228,7 @@ fn an_edit_and_a_batch_putting_a_shebang_on_line_one_are_refused() {
     // The shebang lands in the SECOND span, against the first's result.
     let batch = payload(
         "MultiEdit",
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "file_path": "notes.txt",
             "edits": [
                 {"old_string": "body", "new_string": "more"},
@@ -244,7 +245,7 @@ fn an_edit_and_a_batch_putting_a_shebang_on_line_one_are_refused() {
     // An edit below line 1 introduces nothing.
     let below = payload(
         "Edit",
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "file_path": "notes.txt",
             "old_string": "body",
             "new_string": "#!/bin/bash",
@@ -264,7 +265,7 @@ fn a_file_over_the_bound_and_a_notebook_could_not_look_and_are_not_refused() {
 
     let notebook = payload(
         "NotebookEdit",
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "notebook_path": "n.ipynb",
             "cell_id": "one",
             "new_source": "#!/bin/bash\necho hi\n",
@@ -284,7 +285,7 @@ fn a_bash_call_is_never_refused_by_this_module() {
     let dir = repo("shell-authored-bash", &[]);
     let bash = payload(
         "Bash",
-        &serde_json::json!({"command": "sh -c 'printf \"#!/bin/sh\" > y.sh'"}),
+        &batten_facts::json::json!({"command": "sh -c 'printf \"#!/bin/sh\" > y.sh'"}),
     );
     assert_eq!(fact(&dir, &bash), Look::CouldNotLook);
     assert!(!refused(&dir, &bash));
@@ -323,12 +324,12 @@ fn the_transcript_corpus_writes_fire_nothing() {
     for file in files {
         let text = std::fs::read_to_string(&file).expect("a fixture reads");
         for line in text.lines() {
-            let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            let Ok(record) = batten_facts::json::from_str::<batten_facts::json::Value>(line) else {
                 continue;
             };
             let Some(content) = record
                 .pointer("/message/content")
-                .and_then(serde_json::Value::as_array)
+                .and_then(batten_facts::json::Value::as_array)
             else {
                 continue;
             };
@@ -343,8 +344,9 @@ fn the_transcript_corpus_writes_fire_nothing() {
                 let mut input = block["input"].clone();
                 for key in ["file_path", "notebook_path"] {
                     if let Some(path) = input[key].as_str() {
-                        input[key] =
-                            serde_json::Value::from(path.strip_prefix("/w/").unwrap_or(path));
+                        input[key] = batten_facts::json::Value::from(
+                            path.strip_prefix("/w/").unwrap_or(path),
+                        );
                     }
                 }
                 examined += 1;

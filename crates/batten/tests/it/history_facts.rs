@@ -193,7 +193,7 @@ fn fixture(name: &str, config: &str) -> PathBuf {
     write(&dir, "batten.toml", config);
     write(&dir, "probe.rego", PROBE);
     write(&dir, "gone.txt", "here for now\n");
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
     git_in(&dir, &["add", "-A"]);
@@ -370,7 +370,7 @@ fn minted(name: &str, tag: &str) -> std::process::Output {
     let module = std::fs::read_to_string(common::at_root("policy/release-tag-shape.rego"))
         .expect("the committed module");
     write(&dir, "policy/release-tag-shape.rego", &module);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
     crate::common::commit_all(&dir, "chore: base");

@@ -138,8 +138,8 @@ target = "probe.rego"
 "#;
 
 /// An assistant turn carrying only text — a monologue step, no action.
-fn thinking(index: usize) -> serde_json::Value {
-    serde_json::json!({
+fn thinking(index: usize) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant",
         "sessionId": "s-1",
         "message": {"role": "assistant", "content": [
@@ -149,8 +149,8 @@ fn thinking(index: usize) -> serde_json::Value {
 }
 
 /// An assistant turn that calls a tool — an action, which breaks any run.
-fn acting(index: usize) -> serde_json::Value {
-    serde_json::json!({
+fn acting(index: usize) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant",
         "sessionId": "s-1",
         "message": {"role": "assistant", "content": [
@@ -160,10 +160,10 @@ fn acting(index: usize) -> serde_json::Value {
     })
 }
 
-fn jsonl(records: &[serde_json::Value]) -> String {
+fn jsonl(records: &[batten_facts::json::Value]) -> String {
     records
         .iter()
-        .map(serde_json::Value::to_string)
+        .map(batten_facts::json::Value::to_string)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -185,14 +185,14 @@ fn fixture(name: &str, module_body: &str, transcript: &str) -> (PathBuf, PathBuf
     } else {
         write(&dir, module_name, module_body);
     }
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     write(&dir, "session.jsonl", transcript);
     let path = dir.join("session.jsonl");
     (dir, home, path)
 }
 
 fn channels(dir: &Path, home: &Path, transcript: Option<&Path>) -> (String, String) {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "probe-command"},

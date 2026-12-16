@@ -28,7 +28,7 @@ fn vocabulary(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn units_row(globs: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "units-row",
         "kind": "policy",
         "scope": "tree",
@@ -124,7 +124,7 @@ fn a_file_its_backend_refuses_is_could_not_look() {
 
 /// A row declaring `base` with `unit_sources`.
 fn based_units_row(globs: &[&str], base: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "units-row",
         "kind": "policy",
         "scope": "tree",
@@ -168,9 +168,8 @@ fn a_module_compares_a_functions_counts_against_its_base() {
         "pub fn f(x: Option<u8>) -> u8 { x.unwrap_or(0) }\n",
     )
     .expect("source");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let base = common::git_in(&root, &["rev-parse", "HEAD"]);
+    crate::common::commit_all(&root, "base");
+    let base = crate::common::head(&root);
     let base = base.trim();
 
     fs::write(
@@ -219,7 +218,7 @@ base_reaches(path, to) if {
 "#;
 
 fn based_uses_row(globs: &[&str], base: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "uses-row",
         "kind": "policy",
         "scope": "tree",
@@ -242,9 +241,8 @@ fn a_module_compares_module_edges_against_its_base() {
     fs::write(root.join("b.rs"), "pub fn g() {}\n").expect("b");
     fs::write(root.join("c.rs"), "pub fn h() {}\n").expect("c");
     fs::write(root.join("a.rs"), "pub fn f() { crate::c::h() }\n").expect("a");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let base = common::git_in(&root, &["rev-parse", "HEAD"]);
+    crate::common::commit_all(&root, "base");
+    let base = crate::common::head(&root);
     let base = base.trim();
 
     // A new edge, written as a qualified path: refused.
@@ -293,9 +291,8 @@ fn a_module_refuses_a_lowered_mscore() {
     fs::write(root.join("src/a.rs"), "pub fn f() {}\n").expect("a");
     fs::write(root.join("src/b.rs"), "pub fn g() {}\n").expect("b");
     fs::write(root.join("src/c.rs"), "pub fn h() {}\n").expect("c");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let base = common::git_in(&root, &["rev-parse", "HEAD"]);
+    crate::common::commit_all(&root, "base");
+    let base = crate::common::head(&root);
     let base = base.trim();
 
     // `c` now depends on `a`: `a` gains a dependent from the three files below
@@ -319,7 +316,7 @@ fn a_module_refuses_a_lowered_mscore() {
 /// The vendored `rust-quality` preset enabled over `src/*.rs`, judged against
 /// `base`. The preset's own module, not a copy, so its `#MUTANT` rows reach it.
 fn rust_quality_row(base: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "module graph worse",
         "kind": "policy",
         "scope": "tree",
@@ -339,11 +336,8 @@ fn three_module_base(name: &str) -> (PathBuf, String) {
     fs::write(root.join("src/a.rs"), "pub fn f() {}\n").expect("a");
     fs::write(root.join("src/b.rs"), "pub fn g() {}\n").expect("b");
     fs::write(root.join("src/c.rs"), "pub fn h() {}\n").expect("c");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
-    let base = common::git_in(&root, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    crate::common::commit_all(&root, "base");
+    let base = crate::common::head(&root).trim().to_owned();
     (root, base)
 }
 
@@ -424,7 +418,7 @@ violation contains {"rule": "partial binding probe", "verdict": "partial binding
 /// The vendored `rego-hygiene` preset enabled over `subject/*.rego`. The
 /// preset's own module, not a copy, so its `#MUTANT` row reaches it.
 fn rego_hygiene_row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "module bind partial",
         "kind": "policy",
         "scope": "tree",

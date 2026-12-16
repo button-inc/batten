@@ -169,9 +169,13 @@ fn ready(root: &Path, row: &crate::facts::ReviewQuery) -> bool {
     if code != 0 {
         return false;
     }
-    serde_json::from_str::<serde_json::Value>(&stdout)
+    batten_facts::json::from_str::<batten_facts::json::Value>(&stdout)
         .ok()
-        .and_then(|value| value.get("ready").and_then(serde_json::Value::as_bool))
+        .and_then(|value| {
+            value
+                .get("ready")
+                .and_then(batten_facts::json::Value::as_bool)
+        })
         .unwrap_or(false)
 }
 

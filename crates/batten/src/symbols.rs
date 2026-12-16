@@ -362,11 +362,15 @@ pub fn sites_in(stream: &str, root: &Path) -> Look<Vec<Site>> {
         if emitted.is_empty() {
             continue;
         }
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(emitted) else {
+        let Ok(record) = batten_facts::json::from_str::<batten_facts::json::Value>(emitted) else {
             // Not JSON: cargo's own chatter, not a diagnostic.
             continue;
         };
-        if record.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-message") {
+        if record
+            .get("reason")
+            .and_then(batten_facts::json::Value::as_str)
+            != Some("compiler-message")
+        {
             continue;
         }
         let Some(message) = record.get("message") else {
@@ -375,22 +379,31 @@ pub fn sites_in(stream: &str, root: &Path) -> Look<Vec<Site>> {
         let Some(lint) = message
             .get("code")
             .and_then(|code| code.get("code"))
-            .and_then(serde_json::Value::as_str)
+            .and_then(batten_facts::json::Value::as_str)
         else {
             // A compiler message with no lint code is a plain error or warning
             // and names no census.
             continue;
         };
-        let Some(spans) = message.get("spans").and_then(serde_json::Value::as_array) else {
+        let Some(spans) = message
+            .get("spans")
+            .and_then(batten_facts::json::Value::as_array)
+        else {
             return Look::CouldNotLook;
         };
         for span in spans {
-            if span.get("is_primary").and_then(serde_json::Value::as_bool) != Some(true) {
+            if span
+                .get("is_primary")
+                .and_then(batten_facts::json::Value::as_bool)
+                != Some(true)
+            {
                 continue;
             }
             let (Some(file), Some(line_start)) = (
-                span.get("file_name").and_then(serde_json::Value::as_str),
-                span.get("line_start").and_then(serde_json::Value::as_u64),
+                span.get("file_name")
+                    .and_then(batten_facts::json::Value::as_str),
+                span.get("line_start")
+                    .and_then(batten_facts::json::Value::as_u64),
             ) else {
                 return Look::CouldNotLook;
             };

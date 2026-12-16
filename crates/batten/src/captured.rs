@@ -122,7 +122,7 @@ const RESPONSES: &str = "response";
 pub fn reduce(
     root: &Path,
     declared: &[CaptureQuery],
-) -> Option<BTreeMap<String, serde_json::Value>> {
+) -> Option<BTreeMap<String, batten_facts::json::Value>> {
     // ABSOLUTE, because `state::derive_repo_name` refuses a relative root and
     // `check` does not promise one. A failure here is a store that could not be
     // addressed, which is could-not-look and never an empty answer.

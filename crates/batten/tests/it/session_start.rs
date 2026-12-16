@@ -24,12 +24,16 @@ use common::{stderr, stdout, write};
 const SETTLE: Duration = Duration::from_secs(120);
 
 /// One hook call through the door: `event`, with `extra` merged into the payload.
-pub(crate) fn door(repo: &Path, event: &str, extra: &serde_json::Value) -> (String, String) {
+pub(crate) fn door(
+    repo: &Path,
+    event: &str,
+    extra: &batten_facts::json::Value,
+) -> (String, String) {
     use std::io::Write as _;
     // THE REPOSITORY'S OWN SESSION (CLOUD-2840): a session's home is recorded
     // in the suite's shared state root by its id, so one fixed id judged every
     // fixture's call in the first fixture's repository under `cargo test`.
-    let mut payload = serde_json::json!({
+    let mut payload = batten_facts::json::json!({
         "hook_event_name": event,
         "session_id": format!("session-start-fixture@{}", repo.display()),
         "source": "startup",
@@ -62,7 +66,7 @@ pub(crate) fn pre_tool(repo: &Path) -> String {
     let (out, err) = door(
         repo,
         "PreToolUse",
-        &serde_json::json!({"tool_name": "Read", "tool_input": {"file_path": "batten.toml"}}),
+        &batten_facts::json::json!({"tool_name": "Read", "tool_input": {"file_path": "batten.toml"}}),
     );
     format!("{out}{err}")
 }
@@ -220,15 +224,7 @@ fn read_by_anyone(gate: &Path) -> bool {
 /// A FIFO at `repo/gate` the fixture's handler blocks on.
 fn fifo(repo: &Path) -> PathBuf {
     let gate = repo.join("gate");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, test-only: a FIFO is made by `mkfifo`, and no door in `common` makes one"
-    )]
-    let made = std::process::Command::new("mkfifo")
-        .arg(&gate)
-        .streamed_output()
-        .expect("mkfifo runs");
-    assert!(made.status.success(), "{}", stderr(&made));
+    crate::common::fifo(&gate);
     gate
 }
 
@@ -255,10 +251,11 @@ fn blocking_bench(name: &str) -> (PathBuf, PathBuf) {
 #[test]
 fn a_session_start_spawns_nothing_and_names_the_dispatch() {
     let (repo, gate) = blocking_bench("session-start-spawns-nothing");
-    let (out, _) = door(&repo, "SessionStart", &serde_json::json!({}));
+    let (out, _) = door(&repo, "SessionStart", &batten_facts::json::json!({}));
     // ON THE ADVISORY CHANNEL every hook's advice uses: Claude Code's
     // `additionalContext`, the document the model reads at session start.
-    let document: serde_json::Value = serde_json::from_str(&out).expect("one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&out).expect("one JSON document");
     let advised = document["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap_or_default();
@@ -288,7 +285,7 @@ fn a_session_start_spawns_nothing_and_names_the_dispatch() {
 #[test]
 fn a_blocking_handler_holds_nothing_and_is_said_once() {
     let (repo, gate) = blocking_bench("session-start-dispatched");
-    let (out, _) = door(&repo, "SessionStart", &serde_json::json!({}));
+    let (out, _) = door(&repo, "SessionStart", &batten_facts::json::json!({}));
     assert!(!out.contains("step finished"), "{out}");
 
     let mut child = dispatch(&repo, common::batten())
@@ -353,7 +350,7 @@ fn the_dispatch_is_owed_once_per_session() {
         let (out, _) = door(
             &repo,
             "SessionStart",
-            &serde_json::json!({"session_id": session, "source": source}),
+            &batten_facts::json::json!({"session_id": session, "source": source}),
         );
         out.contains("batten startup --repair")
     };
@@ -438,7 +435,7 @@ fn no_compile_runs_without_a_source_pin() {
     )
     .expect("a joinable PATH");
 
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "session_id": "session-start-no-compile",
         "source": "startup",
@@ -509,7 +506,7 @@ fn the_preset_install_runs_before_any_handler() {
         std::iter::once(bin).chain(std::env::split_paths(&common::ambient_path())),
     )
     .expect("a joinable PATH");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "session_id": "session-start-install-first",
         "source": "startup",

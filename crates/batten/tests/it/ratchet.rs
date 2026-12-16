@@ -312,7 +312,7 @@ fn an_unresolvable_base_is_a_usage_error_naming_the_rev() {
 /// the fixtures above do.
 fn diverged(name: &str, config: &str) -> PathBuf {
     let dir = ratchet_repo(name, config);
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&dir, "work");
     dir
 }
 
@@ -1490,8 +1490,7 @@ fn admits_with_on_the_opposite_direction_is_refused_at_load() {
         ])
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     // The decrease this row refuses, which the mispaired column would have
     // admitted in silence.
     std::fs::remove_file(dir.join("programs/beta")).expect("remove a counted file");

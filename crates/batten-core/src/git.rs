@@ -1142,7 +1142,7 @@ fn open(dir: &Path) -> Result<gix::Repository> {
 /// the state root: the pin record of a checkout the sweep never read (#1276). A
 /// repository inside the root (a lap's worktree) is still found below it.
 fn ceiling_dirs() -> Vec<PathBuf> {
-    let mut ceilings: Vec<PathBuf> = batten_base::host::var("GIT_CEILING_DIRECTORIES")
+    let mut ceilings: Vec<PathBuf> = batten_facts::host::var("GIT_CEILING_DIRECTORIES")
         .map(std::ffi::OsString::from)
         .map_or_default(|raw| std::env::split_paths(&raw).collect());
     if let Ok(root) = crate::state::state_root() {
@@ -1805,7 +1805,7 @@ fn settled_identity(path: &Path, started: std::time::Duration) -> Option<String>
 fn walk_memo_read(root: &Path) -> Option<Vec<String>> {
     let (entry, key) = walk_memo_entry(root)?;
     let body = batten_facts::cache::read(&entry, &key)?;
-    let memo: WalkMemo = serde_json::from_slice(&body).ok()?;
+    let memo: WalkMemo = batten_facts::json::from_slice(&body).ok()?;
     let stands = |(rel, identity): &(String, String)| {
         settled_identity(&root.join(rel), memo.started).as_deref() == Some(identity.as_str())
     };
@@ -1848,7 +1848,7 @@ fn walk_memo_write(
         files: files.to_vec(),
         started,
     };
-    if let Ok(body) = serde_json::to_vec(&memo) {
+    if let Ok(body) = batten_facts::json::to_vec(&memo) {
         batten_facts::cache::write(&entry, &key, &body);
     }
 }
@@ -2002,7 +2002,7 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
     // the process, which an in-process caller cannot set, so the user files are
     // declined and the scope's own read in their place — what a spawn with that
     // `HOME` reads. Unscoped, gix reads the environment as it always has.
-    let Some(home) = batten_base::host::scoped("HOME") else {
+    let Some(home) = batten_facts::host::scoped("HOME") else {
         return counted(gix::open(isolated.git_dir())).map_err(|_| refused());
     };
     let mut permissions = gix::open::Permissions::default();
@@ -2012,7 +2012,7 @@ fn open_configured(dir: &Path) -> Result<gix::Repository> {
         gix::open::Options::default().permissions(permissions),
     ))
     .map_err(|_| refused())?;
-    let user: Vec<std::path::PathBuf> = match batten_base::host::var("GIT_CONFIG_GLOBAL") {
+    let user: Vec<std::path::PathBuf> = match batten_facts::host::var("GIT_CONFIG_GLOBAL") {
         Some(global) => vec![global.into()],
         None => home.map_or_else(Vec::new, |home| {
             let home = std::path::PathBuf::from(home);
@@ -2327,7 +2327,7 @@ pub fn unstaged(dir: &Path) -> Result<usize> {
 ///
 /// An index file that will not read.
 pub fn current_index(repo: &gix::Repository) -> anyhow::Result<gix::index::File> {
-    if let Some(named) = batten_base::host::var("GIT_INDEX_FILE")
+    if let Some(named) = batten_facts::host::var("GIT_INDEX_FILE")
         .map(std::ffi::OsString::from)
         .filter(|value| !value.is_empty())
     {
@@ -7983,7 +7983,7 @@ pub fn metadata_facts(
             // commit. A held entry answers; only a new commit is diffed.
             let key = batten_facts::cache::key(COMMIT_META_FORMAT, &[subject.commit.as_bytes()]);
             let cached = cache.as_ref().and_then(|path| {
-                serde_json::from_slice::<CommitMeta>(
+                batten_facts::json::from_slice::<CommitMeta>(
                     &batten_facts::cache::read(path, &key)?.into_vec(),
                 )
                 .ok()
@@ -7994,7 +7994,8 @@ pub fn metadata_facts(
             // authored by nobody.
             let meta = cached.or_else(|| {
                 let meta = commit_meta(&repo, &subject.commit)?;
-                if let (Some(path), Ok(body)) = (cache.as_ref(), serde_json::to_vec(&meta)) {
+                if let (Some(path), Ok(body)) = (cache.as_ref(), batten_facts::json::to_vec(&meta))
+                {
                     batten_facts::cache::write(path, &key, &body);
                 }
                 Some(meta)
@@ -9270,23 +9271,8 @@ mod tests {
     /// through the common dir.
     #[test]
     fn a_linked_worktrees_own_directory_answers_its_directory_rule() {
-        let dir = crate::scratch::scratch("git-ignore-linked-dir");
-        crate::gitwrite::init_on_main(&dir).expect("init");
-        fs::write(dir.join(".gitignore"), "/made/here/\n").expect("gitignore");
-        git(&dir, &["add", ".gitignore"]);
-        git(&dir, &["commit", "-q", "-m", "root"]);
-        let linked = dir.join("linked");
-        git(
-            &dir,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                linked.to_str().expect("utf-8"),
-                "-b",
-                "side",
-            ],
-        );
+        let kept = in_place("linked_side_ignore.sh");
+        let linked = kept.path().join("linked");
         fs::create_dir_all(linked.join("made/here")).expect("the generated dir");
         fs::write(linked.join("made/here/main.wxs"), "x").expect("its file");
         assert!(check_ignore(&linked, "made/here").expect("check"));
@@ -9499,21 +9485,9 @@ mod tests {
     /// the open reports must agree, or the memo would silently never fill.
     #[test]
     fn a_linked_worktree_is_remembered() {
-        let dir = crate::scratch::scratch("git-memo-linked");
-        crate::gitwrite::init_on_main(&dir).expect("init");
-        git(&dir, &["commit", "-q", "--allow-empty", "-m", "root"]);
+        let kept = in_place("linked_side.sh");
+        let dir = kept.path();
         let linked = dir.join("linked");
-        git(
-            &dir,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                linked.to_str().expect("utf-8"),
-                "-b",
-                "side",
-            ],
-        );
         let _scope = open_scope();
         open_upwards(&linked, Vec::new()).expect("read");
         assert_eq!(
@@ -10778,7 +10752,7 @@ mod tests {
         // so a runner that exports them (perf.yml does) is expected to win.
         let spelled = |name: &str, email: &str, role: &str| {
             let var = |field: &str, default: &str| {
-                batten_base::host::var(&format!("GIT_{role}_{field}"))
+                batten_facts::host::var(&format!("GIT_{role}_{field}"))
                     .unwrap_or_else(|| default.to_owned())
             };
             format!("{} <{}>", var("NAME", name), var("EMAIL", email))
@@ -11264,25 +11238,7 @@ mod tests {
     /// fetched, which discards the commit it does hold.
     #[test]
     fn a_shallow_boundary_ends_the_first_parent_walk() {
-        let source = scratch("shallow-walk-source");
-        git(&source, &["init", "-q"]);
-        for message in ["one", "two"] {
-            git(&source, &["commit", "-q", "--allow-empty", "-m", message]);
-        }
-        let shallow = scratch("shallow-walk-clone");
-        let _ = fs::remove_dir(&shallow);
-        let url = format!("file://{}", source.display());
-        git(
-            source.parent().unwrap(),
-            &[
-                "clone",
-                "-q",
-                "--depth",
-                "1",
-                &url,
-                &shallow.to_string_lossy(),
-            ],
-        );
+        let shallow = fixture("shallow_clone.sh").join("shallow");
         let walked = first_parents(&shallow, "HEAD", 10).unwrap();
         assert_eq!(walked.len(), 1, "{walked:?}");
     }
@@ -11292,12 +11248,7 @@ mod tests {
     /// (`release`, `vnext`) is never the answer.
     #[test]
     fn the_newest_version_tag_is_compared_numerically() {
-        let dir = scratch("newest-version-tag");
-        git(&dir, &["init", "-q"]);
-        git(&dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        for tag in ["v1.9.0", "v1.10.0", "v0.99", "release", "vnext"] {
-            git(&dir, &["tag", tag]);
-        }
+        let dir = fixture("version_tags.sh");
         assert_eq!(
             newest_version_tag(&dir).unwrap().as_deref(),
             Some("v1.10.0")
@@ -11308,17 +11259,7 @@ mod tests {
     /// batten's own `v` grammar answered as the newest release (CLOUD-2906).
     #[test]
     fn the_newest_release_tag_skips_pre_releases_partials_and_tags_outside_v() {
-        let dir = scratch("newest-release-tag");
-        git(&dir, &["init", "-q"]);
-        git(&dir, &["commit", "-q", "--allow-empty", "-m", "first"]);
-        for tag in [
-            "v0.0.220",
-            "v0.0.221-dev.pr1.20261124T050057Z+3f9c2a1b7d04",
-            "v0.99",
-            "0.0.300",
-        ] {
-            git(&dir, &["tag", tag]);
-        }
+        let dir = fixture("release_tags.sh");
         assert_eq!(
             newest_version_tag(&dir).unwrap().as_deref(),
             Some("v0.0.220")
@@ -11329,18 +11270,9 @@ mod tests {
     /// pre-release under the glob, or a dev build's tag outside it.
     #[test]
     fn the_previous_release_tag_skips_a_nearer_dev_or_pre_release_tag() {
-        let dir = scratch("previous-release-tag");
-        git(&dir, &["init", "-q"]);
-        git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        git(&dir, &["tag", "v1.0.0"]);
-        git(&dir, &["commit", "-q", "--allow-empty", "-m", "two"]);
-        git(&dir, &["tag", "v1.1.0-rc.1"]);
-        git(
-            &dir,
-            &["tag", "0.0.221-dev.pr1.20261124T050057Z+3f9c2a1b7d04"],
-        );
-        git(&dir, &["commit", "-q", "--allow-empty", "-m", "three"]);
-        git(&dir, &["tag", "v1.1.0"]);
+        // A SCRIPTED FIXTURE (CLOUD-3135): real git builds it once, cached by
+        // gix-testtools, and no case spawns git.
+        let dir = fixture("previous_release_tags.sh");
         assert_eq!(
             previous_tag(&dir, "v1.1.0", "v[0-9]*").unwrap().as_deref(),
             Some("v1.0.0")
@@ -11373,40 +11305,29 @@ mod tests {
         assert_eq!(here, scratch("collision-probe"));
     }
 
-    /// Run git in `dir`, hermetically: no global or system config (a dev
-    /// machine's `commit.gpgsign` or `core.hooksPath` must not break a
-    /// fixture) and the same discovery scrub the resolver applies.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: fixtures are built by the reference implementation on purpose — building them with gix would test this module's backend against itself"
-    )]
-    fn git(dir: &Path, args: &[&str]) {
-        let mut command = std::process::Command::new("git");
-        command
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_SYSTEM", "/dev/null");
-        // The discovery scrub, inlined now that the module carries no constants
-        // for it: `open`'s isolated handle declines the environment structurally,
-        // so the only place a NAMED list is still needed is here, where a real
-        // `git` process is deliberately being built.
-        for var in [
-            "GIT_DIR",
-            "GIT_COMMON_DIR",
-            "GIT_WORK_TREE",
-            "GIT_CEILING_DIRECTORIES",
-            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-        ] {
-            command.env_remove(var);
-        }
-        // STATUS, NOT A CAPTURE: git's own stderr reaches the test's, which
-        // the runner shows on failure, and `git` keeps no edge onto `exec`
-        // (module_closure's plumbing ceiling).
-        let status = command.status().expect("run git");
-        assert!(status.success(), "git {args:?} failed in {}", dir.display());
+    /// A repository a script beside this crate's tests built once with real
+    /// git, cached by gix-testtools: no case spawns git (CLOUD-3135).
+    fn fixture(script: &str) -> PathBuf {
+        gix_testtools::scripted_fixture_read_only(script).expect("the fixture builds")
+    }
+
+    /// A fixture whose script runs in its own fresh directory, for a case that
+    /// writes: a linked worktree's recorded paths stay true there, where a
+    /// copy of a cached one would point back at the cache.
+    fn in_place(script: &str) -> gix_testtools::tempfile::TempDir {
+        gix_testtools::scripted_fixture_writable_with_args(
+            script,
+            None::<String>,
+            gix_testtools::Creation::Execute,
+        )
+        .expect("the fixture builds")
+    }
+
+    /// The id a fixture's tag names, read in process.
+    fn rev(dir: &Path, name: &str) -> String {
+        resolve_ref(dir, &format!("refs/tags/{name}"))
+            .unwrap()
+            .expect("the fixture tags it")
     }
 
     /// Compare directories after canonicalizing both sides: the system temp
@@ -11425,13 +11346,13 @@ mod tests {
         // before CLOUD-740 moved it in process. `attribution identity` is its
         // caller, so a write that silently fails to REPLACE leaves a denied
         // committer in place while reporting success.
-        let repo = scratch("config-write");
-        git(&repo, &["init", "-q"]);
-        git(&repo, &["config", "--local", "user.name", "Vendorbot"]);
+        let kept = gix_testtools::scripted_fixture_writable("local_name_set.sh")
+            .expect("the fixture builds");
+        let repo = kept.path();
 
-        set_config_local(&repo, "user.name", "Accountable Human").expect("write the local value");
+        set_config_local(repo, "user.name", "Accountable Human").expect("write the local value");
         assert_eq!(
-            config_value(&repo, "user.name")
+            config_value(repo, "user.name")
                 .expect("read it back")
                 .as_deref(),
             Some("Accountable Human"),
@@ -11439,10 +11360,10 @@ mod tests {
         );
 
         // And a subsectioned key, which is the other shape callers use.
-        set_config_local(&repo, "remote.origin.url", "https://example.test/x")
+        set_config_local(repo, "remote.origin.url", "https://example.test/x")
             .expect("write a subsectioned value");
         assert_eq!(
-            config_value(&repo, "remote.origin.url")
+            config_value(repo, "remote.origin.url")
                 .expect("read it back")
                 .as_deref(),
             Some("https://example.test/x")
@@ -11457,47 +11378,8 @@ mod tests {
     /// created ref as the all-zero id and drops the moved ref's prior tip.
     #[test]
     fn a_ref_moved_after_the_instant_counts_at_its_prior_tip_and_a_created_one_at_none() {
-        let repo = scratch("tips-before");
-        git(&repo, &["init", "-q"]);
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "chore: a"]);
-        let first = head_commit(&repo).unwrap();
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "chore: b"]);
-        let second = head_commit(&repo).unwrap();
-        // Set without a reflog, then moved with one: the only entry's previous
-        // value is `first`, not null.
-        git(
-            &repo,
-            &[
-                "-c",
-                "core.logAllRefUpdates=false",
-                "update-ref",
-                "refs/remotes/origin/moved",
-                &first,
-            ],
-        );
-        git(
-            &repo,
-            &[
-                "update-ref",
-                "--create-reflog",
-                "-m",
-                "move",
-                "refs/remotes/origin/moved",
-                &second,
-            ],
-        );
-        // Created with a reflog: its only entry's previous value is null.
-        git(
-            &repo,
-            &[
-                "update-ref",
-                "--create-reflog",
-                "-m",
-                "create",
-                "refs/remotes/origin/created",
-                &second,
-            ],
-        );
+        let repo = fixture("remote_tips_reflog.sh");
+        let first = rev(&repo, "first");
         assert_eq!(remote_tips_before(&repo, 0), vec![first]);
     }
 
@@ -11508,23 +11390,9 @@ mod tests {
     /// Fails by: matching every reflog line, or none.
     #[test]
     fn a_rebased_away_head_is_one_the_branch_once_held() {
-        let repo = scratch("once-held");
-        git(&repo, &["init", "-q", "-b", "topic"]);
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "chore: a"]);
-        let base = head_commit(&repo).unwrap();
-        git(&repo, &["commit", "-q", "--allow-empty", "-m", "chore: b"]);
-        let replaced = head_commit(&repo).unwrap();
-        git(&repo, &["reset", "-q", "--hard", &base]);
-        git(
-            &repo,
-            &["commit", "-q", "--allow-empty", "-m", "chore: b again"],
-        );
-        git(&repo, &["checkout", "-q", "--detach", &base]);
-        git(
-            &repo,
-            &["commit", "-q", "--allow-empty", "-m", "chore: elsewhere"],
-        );
-        let foreign = head_commit(&repo).unwrap();
+        let repo = fixture("rebased_topic.sh");
+        let replaced = rev(&repo, "replaced");
+        let foreign = rev(&repo, "foreign");
         assert!(branch_once_held(&repo, "topic", &replaced));
         assert!(!branch_once_held(&repo, "topic", &foreign));
         assert!(!branch_once_held(&repo, "other", &replaced));
@@ -11532,10 +11400,8 @@ mod tests {
 
     #[test]
     fn resolves_the_root_from_a_nested_subdirectory() {
-        let repo = scratch("nested");
-        git(&repo, &["init", "-q"]);
+        let repo = fixture("nested_dirs.sh");
         let sub = repo.join("sub").join("dir");
-        fs::create_dir_all(&sub).unwrap();
         let root = repo_root(&sub).expect("resolve from a nested subdirectory");
         assert!(root.is_absolute(), "the root must come back absolute");
         assert_same_dir(&root, &repo);
@@ -11545,28 +11411,8 @@ mod tests {
 
     #[test]
     fn a_linked_worktree_resolves_to_the_main_repository_root() {
-        let repo = scratch("worktree");
-        git(&repo, &["init", "-q"]);
-        git(
-            &repo,
-            &["commit", "-q", "--allow-empty", "-m", "chore: init"],
-        );
-        // The worktree lives *inside* the main working tree, mirroring the
-        // `.claude/worktrees/` layout this primitive exists to get right.
-        let worktree = repo.join("wt").join("agent");
-        git(
-            &repo,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--detach",
-                worktree.to_str().unwrap(),
-                "HEAD",
-            ],
-        );
-        let nested = worktree.join("nested");
-        fs::create_dir_all(&nested).unwrap();
+        let repo = fixture("linked_worktree.sh");
+        let nested = repo.join("wt").join("agent").join("nested");
         let root = repo_root(&nested).expect("resolve from inside a linked worktree");
         // The main root, via the shared common dir — never the worktree's own
         // toplevel, so state and config stay stable across worktrees.
@@ -11620,8 +11466,7 @@ mod tests {
 
     #[test]
     fn a_bare_repository_is_a_usage_error() {
-        let dir = scratch("bare");
-        git(&dir, &["init", "-q", "--bare"]);
+        let dir = fixture("bare.sh");
         let err = repo_root(&dir).unwrap_err();
         assert!(
             err.downcast_ref::<UsageError>().is_some(),
@@ -11631,18 +11476,7 @@ mod tests {
 
     #[test]
     fn a_separate_git_dir_layout_is_refused_not_mis_rooted() {
-        let base = scratch("separate");
-        let tree = base.join("tree");
-        fs::create_dir_all(&tree).unwrap();
-        git(
-            &tree,
-            &[
-                "init",
-                "-q",
-                "--separate-git-dir",
-                base.join("gitdir").to_str().unwrap(),
-            ],
-        );
+        let tree = fixture("separate_git_dir.sh").join("tree");
         let err = repo_root(&tree).unwrap_err();
         assert!(
             err.downcast_ref::<UsageError>().is_some(),
@@ -11838,11 +11672,12 @@ mod tests {
 
     /// A repository carrying one committed file, for the `show` cases below.
     fn show_fixture(name: &str, path: &str, contents: &[u8]) -> PathBuf {
+        // Written in process by `gitwrite`, the writer, so this reader is not
+        // judged by itself and no case spawns git (CLOUD-3135).
         let repo = scratch(name);
-        git(&repo, &["init", "-q"]);
+        crate::gitwrite::init_on_main(&repo).expect("init");
         fs::write(repo.join(path), contents).unwrap();
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-q", "-m", "fixture"]);
+        crate::gitwrite::commit_paths(&repo, &[path.to_owned()], "fixture").expect("commit");
         repo
     }
 
@@ -11978,8 +11813,8 @@ mod tests {
         let repo = show_fixture("show-tree", "batten.toml", b"version = 1\n");
         fs::create_dir_all(repo.join("nested")).unwrap();
         fs::write(repo.join("nested/inner.toml"), "version = 1\n").unwrap();
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-q", "-m", "a directory"]);
+        crate::gitwrite::commit_paths(&repo, &["nested/inner.toml".to_owned()], "a directory")
+            .expect("commit");
 
         let err = show(&repo, "HEAD", "nested").unwrap_err();
         assert!(err.downcast_ref::<UsageError>().is_some());

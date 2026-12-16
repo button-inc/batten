@@ -169,7 +169,7 @@ fn fixture(name: &str, config: &str, wiring: Option<&str>) -> (PathBuf, PathBuf)
     let repo = scratch(&format!("external-facts-{name}"));
     write(&repo, "batten.toml", config);
     write(&repo, "probe.rego", PROBE);
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
 
     // OUTSIDE the repository, which is the whole point: a path under the
     // checkout would be reachable through `documents` and would prove nothing

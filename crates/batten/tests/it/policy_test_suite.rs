@@ -73,7 +73,7 @@ fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn row(id: &str, module: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "mediated_call",
@@ -103,7 +103,7 @@ fn suite_with_scope(source: &str, mediated: bool) -> Suite {
     let bundle = policy::compile(
         "fixture",
         &[("fixture.rego".to_owned(), source.to_owned())],
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
     )
     .expect("the fixture compiles");
     match policy::test(&bundle, "{}", mediated, None).expect("the suite runs") {
@@ -656,8 +656,8 @@ fn every_key_is_present_even_when_the_suite_did_not_run() {
         "documents = [\"absent.json\"]",
     );
     let output = run(&dir, &["policy", "test", "-J"]);
-    let parsed: serde_json::Value =
-        serde_json::from_str(&stdout(&output)).expect("the document parses");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("the document parses");
     let report = parsed.get(0).expect("one report");
     for key in [
         "bundle",

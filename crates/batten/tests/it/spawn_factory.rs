@@ -42,7 +42,7 @@ fn repo(name: &str, path: &str, source: &[&str]) -> PathBuf {
 /// The committed row's shape, including the `line_sources` glob without which
 /// the module reads no lines and refuses nothing.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "spawn bind loose",
         "kind": "policy",
         "scope": "tree",

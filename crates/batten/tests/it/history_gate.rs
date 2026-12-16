@@ -73,7 +73,7 @@ fn committed_fixture(name: &str) -> PathBuf {
 
 /// A `PreToolUse` `Edit` of the authority in `session`, replacing `old` with `new`.
 fn edit(repo: &Path, session: &str, old: &str, new: &str) -> String {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id(session),
         "tool_name": "Edit",
@@ -96,7 +96,7 @@ fn edit_row(repo: &Path, session: &str) -> String {
 
 /// The `PostToolUse` a `--history` read of `ROW` produces, in `session`.
 fn read_history(repo: &Path, session: &str) {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id(session),
         "tool_name": "Bash",
@@ -210,7 +210,7 @@ fn history_census_the_committed_config_gates_an_unread_row_edit() {
 #[test]
 fn a_history_read_with_no_result_does_not_admit() {
     let repo = fixture("history-no-result");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("s1"),
         "tool_name": "Bash",
@@ -262,7 +262,7 @@ fn a_compaction_drops_the_history_receipt() {
     let repo = fixture("history-compaction");
     read_history(&repo, "s1");
     assert!(!refused(&edit_row(&repo, "s1")), "read, so admitted");
-    let start = serde_json::json!({
+    let start = batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "session_id": common::session_id("s1"),
         "source": "compact",
@@ -272,7 +272,7 @@ fn a_compaction_drops_the_history_receipt() {
     assert!(refused(&line), "what was read left the window: {line}");
     // RESUME KEEPS IT: the window carried over.
     read_history(&repo, "s1");
-    let resume = serde_json::json!({
+    let resume = batten_facts::json::json!({
         "hook_event_name": "SessionStart",
         "session_id": common::session_id("s1"),
         "source": "resume",

@@ -129,7 +129,7 @@ impl Bench {
     fn door(&self, tool: &str) -> Door {
         use std::io::Write as _;
 
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": tool,
             "tool_input": {},
@@ -168,7 +168,7 @@ fn bench(name: &str) -> Bench {
     write(&repo, "batten.toml", &verb_config());
     write(&repo, ".claude/settings.json", SETTINGS);
     write(&repo, "mcp-config.json", MCP_CONFIG);
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     Bench { repo }
 }
 
@@ -478,7 +478,7 @@ fn the_committed_guard_judges_a_mediated_call_as_the_direct_one() {
 
     let bench = bench("cad-mediated");
     let shell = |command: &str| {
-        let payload = serde_json::json!({
+        let payload = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Bash",
             "tool_input": {"command": command},

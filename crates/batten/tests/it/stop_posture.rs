@@ -271,7 +271,7 @@ fn install_modules(dir: &Path) {
 
 /// A Claude `Stop` payload, as the host sends one.
 fn stop_payload(message: &str, active: bool) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "Stop",
         "session_id": common::session_id("s-1"),
         "stop_hook_active": active,
@@ -285,7 +285,7 @@ fn stop_payload(message: &str, active: bool) -> String {
 /// The ONE difference from [`stop_payload`] is the host's `permission_mode`, so
 /// a difference in outcome is attributable to the mode and to nothing else.
 fn plan_mode_payload(message: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "Stop",
         "session_id": common::session_id("s-1"),
         "stop_hook_active": false,
@@ -381,11 +381,11 @@ fn completion_fixture(name: &str, diverge: bool) -> (PathBuf, PathBuf) {
     install_modules(&repo);
     common::write(&repo, ".gitignore", "session.jsonl\n");
     common::write(&repo, "src/a.rs", "fn main() {}\n");
-    common::git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     common::git_in(&repo, &["config", "user.name", "Fixture Author"]);
     common::git_in(&repo, &["config", "user.email", "fixture@example.com"]);
     crate::common::commit_all(&repo, "chore: base");
-    common::git_in(&repo, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&repo, "work");
     if diverge {
         // THE WHOLE DIFFERENCE between the two fixtures: a commit on `work`
         // with no equivalent on `main`.
@@ -432,7 +432,7 @@ fn shallow_completion_fixture(name: &str) -> (PathBuf, PathBuf) {
     let repo = root.join("clone");
     common::git_in(&repo, &["config", "user.name", "Fixture Author"]);
     common::git_in(&repo, &["config", "user.email", "fixture@example.com"]);
-    common::git_in(&repo, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&repo, "work");
     common::write(&repo, "src/b.rs", "pub fn added() {}\n");
     common::git_in(&repo, &["add", "src/b.rs"]);
     common::git_in(&repo, &["commit", "-q", "-m", "add b"]);
@@ -509,8 +509,7 @@ fn a_person_landed_pushed_branch_is_not_refused() {
 fn a_person_landed_unpushed_branch_is_refused_naming_the_push() {
     let (repo, home) = person_fixture("stop-person-unpushed", true);
     common::write(&repo, "src/c.rs", "pub fn later() {}\n");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "add c"]);
+    crate::common::commit_all(&repo, "add c");
     let stop = || hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
     let first = stop();
     assert_eq!(
@@ -545,8 +544,7 @@ fn an_opted_in_unpushed_gate_refuses_the_first_stop() {
         config.replacen("unlanded = true\n", "unlanded = true\nunpushed = true\n", 1),
     )
     .expect("write config");
-    common::git_in(&repo, &["add", "-A"]);
-    common::git_in(&repo, &["commit", "-q", "-m", "chore: the unpushed gate"]);
+    crate::common::commit_all(&repo, "chore: the unpushed gate");
     let first = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
     let stderr = String::from_utf8_lossy(&first.stderr).into_owned();
     assert_eq!(
@@ -864,7 +862,7 @@ fn a_repeat_stop_is_bounded_to_one_nudge_per_turn() {
 #[test]
 fn a_tool_call_is_not_judged_by_the_end_of_turn_rule() {
     let dir = repo("stop-posture-pre-tool");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("s-1"),
         "tool_name": "Bash",
@@ -932,7 +930,7 @@ fn stub_as(dir: &Path, id: &str, exit: i32, stdout: &str) {
 fn stop_with_transcript(dir: &Path, message: &str) -> String {
     let transcript = dir.join("session.jsonl");
     fs::write(&transcript, "{}\n").expect("write transcript");
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "Stop",
         "session_id": common::session_id("s-1"),
         "stop_hook_active": false,
@@ -991,7 +989,7 @@ fn a_refusing_stop_row_still_speaks() {
     fs::write(&config, text).expect("declare the stop row");
     let transcript = dir.join("session.jsonl");
     fs::write(&transcript, "{}\n").expect("write transcript");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "Stop",
         "session_id": common::session_id("s-1"),
         "stop_hook_active": false,
@@ -1170,7 +1168,7 @@ fn unlanded_work_at_a_declared_stopping_point_is_pointed_at() {
 
 /// The `commit ship missing` line in one Stop's advisory, if it spoke.
 fn unlanded_line(stdout: &str) -> Option<String> {
-    let document: serde_json::Value = serde_json::from_str(stdout.trim()).ok()?;
+    let document: batten_facts::json::Value = batten_facts::json::from_str(stdout.trim()).ok()?;
     let context = document["hookSpecificOutput"]["additionalContext"].as_str()?;
     context
         .lines()
@@ -1180,7 +1178,7 @@ fn unlanded_line(stdout: &str) -> Option<String> {
 
 /// The operator's prompt, as Claude Code sends it at `UserPromptSubmit`.
 fn prompt_payload(prompt: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "UserPromptSubmit",
         "session_id": common::session_id("s-1"),
         "prompt": prompt,
@@ -1341,7 +1339,7 @@ fn a_running_land_lets_the_stop_pass() {
 fn a_land_just_started_excuses_one_stop() {
     let (repo, home) = unlanded_fixture("stop-unlanded-dispatched");
     let _ = hook_in(&repo, &home, &stop_payload("Landed and pushed.", false));
-    let start = serde_json::json!({
+    let start = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
         "session_id": common::session_id("s-1"),
         "tool_name": "Bash",
@@ -1483,9 +1481,10 @@ fn the_recursion_bound_holds_for_every_rule() {
     stub(&dir, 1, "turn 12");
     // A stop row that WOULD speak — the payload names a transcript — so the
     // silence below is the bound's, not the row abstaining.
-    let mut payload: serde_json::Value =
-        serde_json::from_str(&stop_with_transcript(&dir, "Landed and pushed.")).expect("json");
-    payload["stop_hook_active"] = serde_json::Value::Bool(true);
+    let mut payload: batten_facts::json::Value =
+        batten_facts::json::from_str(&stop_with_transcript(&dir, "Landed and pushed."))
+            .expect("json");
+    payload["stop_hook_active"] = batten_facts::json::Value::Bool(true);
     let stdout = stdout_of(&hook(&dir, &payload.to_string()));
     assert!(
         !stdout.contains("turn 12"),
@@ -1632,7 +1631,8 @@ fn a_stop_that_skipped_the_scan_holds_the_rule_finding_rather_than_resolving_it(
     // bare `!contains("Observed": 0)` would fail on a store that is correct.
     // Only THIS rule's instance on THIS ref discriminates.
     let listing = stdout_of(&verb_in(&repo, &home, &["state", "list", "-J"]));
-    let records: serde_json::Value = serde_json::from_str(&listing).expect("the listing is JSON");
+    let records: batten_facts::json::Value =
+        batten_facts::json::from_str(&listing).expect("the listing is JSON");
     let occurrences = records
         .as_array()
         .expect("a listing is an array")
@@ -1832,8 +1832,7 @@ fn a_filed_row_naming_the_diff_is_pointed_at_under_its_real_row_id() {
         dir.join("policy/filed-here.rego"),
     )
     .expect("install the filed-here module");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::pin_origin_main(&dir);
     common::write(&dir, "src/a.rs", "fn main() {}\n");
     let receipts = dir.join(".git/batten-receipts");
@@ -1870,8 +1869,7 @@ fn a_stop_lists_no_filed_rows_for_a_by_number_answer() {
         dir.join("policy/filed-here.rego"),
     )
     .expect("install the filed-here module");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::pin_origin_main(&dir);
     common::write(&dir, "src/b.rs", "fn main() {}\n");
     let receipts = dir.join(".git/batten-receipts");
@@ -1923,8 +1921,7 @@ fn filed_fixture(name: &str, brief: bool, board: &[String]) -> PathBuf {
         dir.join("policy/filed-here.rego"),
     )
     .expect("install the filed-here module");
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::pin_origin_main(&dir);
     let receipts = dir.join(".git/batten-receipts");
     fs::create_dir_all(&receipts).expect("receipts dir");
@@ -2387,7 +2384,7 @@ fn an_earlier_rungs_refusal_leaves_the_receipts_untouched() {
         repo.join("policy/filed-here.rego"),
     )
     .expect("install the filed-here module");
-    common::git_in(&repo, &["update-ref", "refs/remotes/origin/main", "main"]);
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", "main");
     let git_dir = repo.join(".git");
     let receipts = git_dir.join("batten-receipts");
     fs::create_dir_all(&receipts).expect("receipts dir");

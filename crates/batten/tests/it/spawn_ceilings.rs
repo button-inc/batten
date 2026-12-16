@@ -97,12 +97,12 @@ fn tracked(repo: &Path, paths: &[&str]) {
         std::fs::write(&full, "x\n").expect("write the artifact");
     }
     crate::common::commit_all(repo, "artifacts");
-    common::git_in(repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(repo, "refs/remotes/origin/main", "HEAD");
 }
 
 fn payload(tool: &str, prompt: &str) -> String {
-    let tool = serde_json::to_string(tool).expect("a tool name is encodable");
-    let prompt = serde_json::to_string(prompt).expect("a prompt is encodable");
+    let tool = batten_facts::json::to_string(tool).expect("a tool name is encodable");
+    let prompt = batten_facts::json::to_string(prompt).expect("a prompt is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{tool},\"tool_input\":{{\"subagent_type\":\"Explore\",\"prompt\":{prompt}}}}}"
     )
@@ -217,7 +217,7 @@ fn only_a_spawn_is_judged() {
 /// `spawn place wrong`, end to end over the committed config (CLOUD-1717): one
 /// checkout has one implementer, so a worktree spawn, the host's worktree tool
 /// and an implementing agent type are refused, and a read-only search is not.
-fn spawn(repo: &Path, tool: &str, input: &serde_json::Value) -> (Option<i32>, String) {
+fn spawn(repo: &Path, tool: &str, input: &batten_facts::json::Value) -> (Option<i32>, String) {
     spawn_on(repo, tool, input, true)
 }
 
@@ -226,10 +226,10 @@ fn spawn(repo: &Path, tool: &str, input: &serde_json::Value) -> (Option<i32>, St
 fn spawn_on(
     repo: &Path,
     tool: &str,
-    input: &serde_json::Value,
+    input: &batten_facts::json::Value,
     cloud: bool,
 ) -> (Option<i32>, String) {
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": input,
@@ -260,7 +260,7 @@ fn a_worktree_spawn_is_refused() {
     let (code, text) = spawn(
         &repo,
         "Agent",
-        &serde_json::json!({"subagent_type": "Explore", "isolation": "worktree", "prompt": "x"}),
+        &batten_facts::json::json!({"subagent_type": "Explore", "isolation": "worktree", "prompt": "x"}),
     );
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("spawn place wrong"), "{text}");
@@ -274,7 +274,7 @@ fn an_implementer_spawn_is_allowed() {
     let (code, text) = spawn(
         &repo,
         "Agent",
-        &serde_json::json!({"subagent_type": "general-purpose", "prompt": "port x"}),
+        &batten_facts::json::json!({"subagent_type": "general-purpose", "prompt": "port x"}),
     );
     assert_eq!(code, Some(0), "{text}");
 }
@@ -285,7 +285,7 @@ fn an_implementer_in_a_worktree_is_refused() {
     let (code, text) = spawn(
         &repo,
         "Agent",
-        &serde_json::json!({"subagent_type": "general-purpose", "isolation": "worktree", "prompt": "port x"}),
+        &batten_facts::json::json!({"subagent_type": "general-purpose", "isolation": "worktree", "prompt": "port x"}),
     );
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("spawn place wrong"), "{text}");
@@ -297,7 +297,7 @@ fn a_read_only_search_spawn_is_allowed() {
     let (code, text) = spawn(
         &repo,
         "Agent",
-        &serde_json::json!({"subagent_type": "Explore", "prompt": "find x"}),
+        &batten_facts::json::json!({"subagent_type": "Explore", "prompt": "find x"}),
     );
     assert_eq!(code, Some(0), "{text}");
 }

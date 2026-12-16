@@ -28,7 +28,7 @@ fn repo(name: &str) -> &'static str {
 /// What the hook said about one Bash `command`, stdout and stderr together.
 fn said(repo: &str, command: &str) -> String {
     let _ = repo;
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},

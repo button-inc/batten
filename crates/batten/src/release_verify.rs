@@ -270,11 +270,11 @@ pub fn committed_lock(slug: &str, reference: &str, get: Get<'_>) -> Result<Optio
     if !answer.is_reading() {
         return Err(format!("{path} answered {}", answer.status));
     }
-    let value: serde_json::Value =
-        serde_json::from_str(&answer.body).map_err(|_| format!("{path} is not JSON"))?;
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_str(&answer.body).map_err(|_| format!("{path} is not JSON"))?;
     let content = value
         .get("content")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .ok_or_else(|| format!("{path} carries no content"))?;
     let bytes = base64_decode(content).ok_or_else(|| format!("{path}'s content is not base64"))?;
     String::from_utf8(bytes)
@@ -326,12 +326,14 @@ pub fn read(slug: &str, tag: &str, get: Get<'_>) -> Result<Release, String> {
     let object = object(slug, tag, get)?;
     let draft = object
         .get("draft")
-        .and_then(serde_json::Value::as_bool)
+        .and_then(batten_facts::json::Value::as_bool)
         .ok_or_else(|| format!("the release {tag} carries no `draft` field"))?;
-    let immutable = object.get("immutable").and_then(serde_json::Value::as_bool);
+    let immutable = object
+        .get("immutable")
+        .and_then(batten_facts::json::Value::as_bool);
     let target = object
         .get("target_commitish")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .unwrap_or_default()
         .to_owned();
     Ok(Release {
@@ -344,10 +346,10 @@ pub fn read(slug: &str, tag: &str, get: Get<'_>) -> Result<Release, String> {
 }
 
 /// The release object for `tag`: the tag read, or the list's entry for a draft.
-fn object(slug: &str, tag: &str, get: Get<'_>) -> Result<serde_json::Value, String> {
+fn object(slug: &str, tag: &str, get: Get<'_>) -> Result<batten_facts::json::Value, String> {
     let at = format!("repos/{slug}/releases/tags/{tag}");
     if let Some(answer) = get(&at).filter(crate::rest::Answer::is_reading)
-        && let Ok(value) = serde_json::from_str(&answer.body)
+        && let Ok(value) = batten_facts::json::from_str(&answer.body)
     {
         return Ok(value);
     }
@@ -355,11 +357,16 @@ fn object(slug: &str, tag: &str, get: Get<'_>) -> Result<serde_json::Value, Stri
     let answer = get(&list)
         .filter(crate::rest::Answer::is_reading)
         .ok_or_else(|| format!("neither {at} nor {list} answered"))?;
-    let listed: Vec<serde_json::Value> =
-        serde_json::from_str(&answer.body).map_err(|_| format!("{list} is not a release list"))?;
+    let listed: Vec<batten_facts::json::Value> = batten_facts::json::from_str(&answer.body)
+        .map_err(|_| format!("{list} is not a release list"))?;
     listed
         .into_iter()
-        .find(|entry| entry.get("tag_name").and_then(serde_json::Value::as_str) == Some(tag))
+        .find(|entry| {
+            entry
+                .get("tag_name")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some(tag)
+        })
         .ok_or_else(|| format!("no release is tagged {tag}"))
 }
 
@@ -369,15 +376,19 @@ fn object(slug: &str, tag: &str, get: Get<'_>) -> Result<serde_json::Value, Stri
 pub fn tag_commit(slug: &str, tag: &str, get: Get<'_>) -> Option<String> {
     let answer =
         get(&format!("repos/{slug}/git/ref/tags/{tag}")).filter(crate::rest::Answer::is_reading)?;
-    let value: serde_json::Value = serde_json::from_str(&answer.body).ok()?;
+    let value: batten_facts::json::Value = batten_facts::json::from_str(&answer.body).ok()?;
     let object = value.get("object")?;
     let sha = object.get("sha")?.as_str()?.to_owned();
-    if object.get("type").and_then(serde_json::Value::as_str) != Some("tag") {
+    if object
+        .get("type")
+        .and_then(batten_facts::json::Value::as_str)
+        != Some("tag")
+    {
         return Some(sha);
     }
     let peeled =
         get(&format!("repos/{slug}/git/tags/{sha}")).filter(crate::rest::Answer::is_reading)?;
-    let value: serde_json::Value = serde_json::from_str(&peeled.body).ok()?;
+    let value: batten_facts::json::Value = batten_facts::json::from_str(&peeled.body).ok()?;
     Some(value.get("object")?.get("sha")?.as_str()?.to_owned())
 }
 

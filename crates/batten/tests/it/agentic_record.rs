@@ -399,15 +399,16 @@ fn replayed_findings(
     dir: &std::path::Path,
     verdicts: &[batten::config_model::DeclaredVerdict],
 ) -> String {
-    let row: batten::config_model::Rule = serde_json::from_value(serde_json::json!({
-        "id": "fact file missing",
-        "kind": "policy",
-        "scope": "tree",
-        "documents": [TRIALS, METHOD],
-        "module": "policy/agentic-experiment-record.rego",
-        "severity": "deny",
-    }))
-    .expect("the loader accepts the committed row's shape");
+    let row: batten::config_model::Rule =
+        batten_facts::json::from_value(batten_facts::json::json!({
+            "id": "fact file missing",
+            "kind": "policy",
+            "scope": "tree",
+            "documents": [TRIALS, METHOD],
+            "module": "policy/agentic-experiment-record.rego",
+            "severity": "deny",
+        }))
+        .expect("the loader accepts the committed row's shape");
 
     batten::rules::run_static(
         &[row],

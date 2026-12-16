@@ -18,7 +18,7 @@ use batten::policy;
 
 /// A mediated row registering `module`.
 fn row(id: &str, module: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "mediated_call",
@@ -531,18 +531,18 @@ fn mediated_row_answers_alike(slot: usize) {
     );
     let calls = [
         "{}".to_owned(),
-        serde_json::json!({"call": {
+        batten_facts::json::json!({"call": {
             "tool": "Bash", "event": "PreToolUse", "operation": "exec",
             "command": "git push --force origin main",
             "programs": ["git"], "segments": [["git", "push", "--force", "origin", "main"]],
         }})
         .to_string(),
-        serde_json::json!({"call": {
+        batten_facts::json::json!({"call": {
             "tool": "Edit", "event": "PreToolUse", "operation": "write",
             "writes": ["batten.toml"], "arguments": {"file_path": "batten.toml"},
         }})
         .to_string(),
-        serde_json::json!({"call": {
+        batten_facts::json::json!({"call": {
             "tool": "Agent", "event": "PreToolUse", "operation": "spawn",
             "arguments": {"prompt": "x", "subagent_type": "Explore"},
         }})

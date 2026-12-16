@@ -1133,7 +1133,7 @@ fn hooked(name: &str, band: bool) -> PathBuf {
 /// One hook event through `batten adjudicate`, with `env` set.
 fn hook(dir: &Path, event: &str, env: &[(&str, &str)]) -> std::process::Output {
     use std::io::Write as _;
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": event,
         "session_id": common::session_id("disk"),
         "source": "startup",
@@ -1322,11 +1322,7 @@ fn step_released_at(case: &str, dir: &Path, event: &str) -> (Option<i32>, String
     // beside this one remade it with the FIFO in it.
     let temp = common::scratch(&format!("{case}-tmp"));
     let fifo = temp.join("release");
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .expect("mkfifo runs");
-    assert!(made.success(), "mkfifo {}", fifo.display());
+    crate::common::fifo(&fifo);
     let mut step = common::batten();
     step.current_dir(dir)
         .env("TMPDIR", &temp)
@@ -1406,9 +1402,7 @@ fn a_running_lap_s_own_target_is_collected_first() {
     common::git_in(&dir, &["add", "f.txt"]);
     common::git_in(&dir, &["commit", "-q", "-m", "base"]);
     std::fs::create_dir_all(dir.join("target/debug")).expect("checkout target");
-    let tip = common::git_in(&dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let tip = crate::common::head(&dir).trim().to_owned();
     let (tree, _) = batten::lap_tree::provision(&dir, &tip).expect("provision");
     let abandon = batten::lap_tree::Abandon::new(tree);
     let lap = batten::lap_tree::lap_target(&dir);
@@ -1734,7 +1728,7 @@ fn cargo_build(dir: &Path) -> Vec<String> {
     // setting hides: an artifact that is not `fresh` was compiled.
     let mut compiled: Vec<String> = common::stdout(&built)
         .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<batten_facts::json::Value>(line).ok())
         .filter(|message| message["reason"] == "compiler-artifact" && message["fresh"] == false)
         .filter_map(|message| message["target"]["name"].as_str().map(str::to_owned))
         .collect();
@@ -2245,7 +2239,7 @@ fn a_workspace_wrapper_between_is_run_with_the_compiler() {
     // A BARE NAME, as `RUSTC_WORKSPACE_WRAPPER=sccache` reaches it: no path
     // separator, so only the environment naming it marks it a wrapper.
     std::fs::remove_file(bin.join("wrapped")).unwrap();
-    let inherited = std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+    let inherited = std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
     let path =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited)))
             .expect("a PATH entry carries no separator");

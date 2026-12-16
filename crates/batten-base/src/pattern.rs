@@ -194,15 +194,15 @@ pub fn validate_full(patterns: &[NamedPattern]) -> anyhow::Result<()> {
 /// `{"batten": {"patterns": {"<id>": "<regex>"}}}` — a flat map, because a
 /// module's whole use of it is one lookup by name.
 #[must_use]
-pub fn data_document(patterns: &[NamedPattern]) -> serde_json::Value {
-    let mut map = serde_json::Map::new();
+pub fn data_document(patterns: &[NamedPattern]) -> batten_facts::json::Value {
+    let mut map = batten_facts::json::Map::new();
     for pattern in patterns {
         map.insert(
             pattern.id.clone(),
-            serde_json::Value::from(pattern.regex.as_str()),
+            batten_facts::json::Value::from(pattern.regex.as_str()),
         );
     }
-    serde_json::json!({ "batten": { "patterns": serde_json::Value::Object(map) } })
+    batten_facts::json::json!({ "batten": { "patterns": serde_json::Value::Object(map) } })
 }
 
 #[cfg(test)]

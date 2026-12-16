@@ -703,7 +703,7 @@ mod tests {
     /// rather than failing).
     #[test]
     fn a_finished_collection_is_reaped_and_a_running_one_kept() {
-        let config: crate::config_model::Prune = match serde_json::from_str("{}") {
+        let config: crate::config_model::Prune = match batten_facts::json::from_str("{}") {
             Ok(config) => config,
             Err(why) => panic!("an empty table: {why}"),
         };
@@ -733,7 +733,7 @@ mod tests {
     /// stopped pass's `disk-stopped` line never reaches the record (CLOUD-2789).
     #[test]
     fn settling_stops_the_running_pass_and_records_its_answer() {
-        let config: crate::config_model::Prune = match serde_json::from_str("{}") {
+        let config: crate::config_model::Prune = match batten_facts::json::from_str("{}") {
             Ok(config) => config,
             Err(why) => panic!("an empty table: {why}"),
         };
@@ -840,7 +840,7 @@ mod tests {
     /// reader rather than naming it.
     #[test]
     fn a_watcher_debugs_its_repository_and_names_its_reader() {
-        let config: crate::config_model::Prune = match serde_json::from_str("{}") {
+        let config: crate::config_model::Prune = match batten_facts::json::from_str("{}") {
             Ok(config) => config,
             Err(why) => panic!("an empty table: {why}"),
         };

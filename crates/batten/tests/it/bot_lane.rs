@@ -175,39 +175,48 @@ fn lane(name: &str, forge: &Forge) -> (PathBuf, PathBuf) {
 /// own reading of that JSON is what is under test rather than a pre-filtered
 /// string. The first matching needle answers, so the writes come first.
 fn write_forge(dir: &Path, forge: &Forge) {
-    let answer = |status: u16, body: &serde_json::Value| format!("HTTP/2.0 {status}\n\n{body}\n");
-    let files: Vec<serde_json::Value> = forge
+    let answer =
+        |status: u16, body: &batten_facts::json::Value| format!("HTTP/2.0 {status}\n\n{body}\n");
+    let files: Vec<batten_facts::json::Value> = forge
         .files
         .lines()
-        .map(|name| serde_json::json!({ "filename": name }))
+        .map(|name| batten_facts::json::json!({ "filename": name }))
         .collect();
     let mirror = if forge.mirror {
-        serde_json::json!([{ "number": 41, "pull_request": null, "body": "row <!-- bot-lane pr=7 -->" }])
+        batten_facts::json::json!([{ "number": 41, "pull_request": null, "body": "row <!-- bot-lane pr=7 -->" }])
     } else {
-        serde_json::json!([])
+        batten_facts::json::json!([])
     };
     let comments = if forge.linkback {
-        serde_json::json!([{ "body": "<!-- linear-linkback --> see https://example.test/CLOUD-700/x" }])
+        batten_facts::json::json!([{ "body": "<!-- linear-linkback --> see https://example.test/CLOUD-700/x" }])
     } else {
-        serde_json::json!([])
+        batten_facts::json::json!([])
     };
     let created = if forge.create_ok {
-        answer(201, &serde_json::json!({ "number": 41 }))
+        answer(201, &batten_facts::json::json!({ "number": 41 }))
     } else {
-        answer(422, &serde_json::json!({ "message": "refused" }))
+        answer(422, &batten_facts::json::json!({ "message": "refused" }))
     };
     let responses = [
         ("issue-create", "POST ", created),
-        ("pr-patch", "PATCH ", answer(200, &serde_json::json!({}))),
+        (
+            "pr-patch",
+            "PATCH ",
+            answer(200, &batten_facts::json::json!({})),
+        ),
         ("comments", "/comments", answer(200, &comments)),
         ("mirror", "issues?state=all", answer(200, &mirror)),
-        ("files", "/files", answer(200, &serde_json::json!(files))),
+        (
+            "files",
+            "/files",
+            answer(200, &batten_facts::json::json!(files)),
+        ),
         (
             "open",
             "pulls?state=open",
             answer(
                 200,
-                &serde_json::json!([{ "number": 7, "head": { "ref": "renovate/cargo", "sha": "0" }, "title": forge.title, "body": forge.body }]),
+                &batten_facts::json::json!([{ "number": 7, "head": { "ref": "renovate/cargo", "sha": "0" }, "title": forge.title, "body": forge.body }]),
             ),
         ),
         (
@@ -215,7 +224,7 @@ fn write_forge(dir: &Path, forge: &Forge) {
             "repos/demo/repo/pulls/",
             answer(
                 200,
-                &serde_json::json!({
+                &batten_facts::json::json!({
                     "title": forge.title,
                     "body": forge.body,
                     "user": { "login": forge.login },
@@ -251,7 +260,7 @@ fn lane_run(repo: &Path, args: &[&str]) -> (Option<i32>, String, String) {
 fn sent_body(recorded: &Path, route: &str) -> String {
     std::fs::read_to_string(recorded.join(format!("{route}.request")))
         .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|raw| batten_facts::json::from_str::<batten_facts::json::Value>(&raw).ok())
         .and_then(|sent| sent["body"].as_str().map(str::to_owned))
         .unwrap_or_default()
 }
@@ -449,7 +458,8 @@ fn derive_writes_nothing_it_is_the_half_a_gate_can_read() {
     assert!(patched_body(&recorded).is_empty(), "patched no body");
     // The payload's shape is the tracker's own, so the refinement gate reads it
     // unchanged — which is what keeps "derived" from meaning "exempt".
-    let payload: serde_json::Value = serde_json::from_str(report.trim()).expect("a payload");
+    let payload: batten_facts::json::Value =
+        batten_facts::json::from_str(report.trim()).expect("a payload");
     assert_eq!(payload["status"], "Todo");
     assert!(payload["description"].as_str().unwrap().contains("Ready"));
 }
@@ -597,7 +607,7 @@ fn a_bot_branch_whose_facts_hold_earns_the_receipt() {
         ..Forge::default()
     };
     let (repo, _) = lane("lane-receipt", &forge);
-    crate::common::git_in(&repo, &["checkout", "-q", "-b", "renovate/cargo"]);
+    crate::common::branch_here(&repo, "renovate/cargo");
     let (code, _, err) = lane_run(&repo, &["claim", "bot"]);
     assert_eq!(code, Some(0), "{err}");
     let recorded = std::fs::read_to_string(
@@ -618,7 +628,7 @@ fn a_branch_outside_the_lanes_prefix_is_sent_to_the_agent_claim() {
     // The two receipts attest different things, and widening the agent one to
     // cover bots would make it mean less everywhere (CLOUD-431).
     let (repo, _) = lane("lane-not-bot-branch", &Forge::default());
-    crate::common::git_in(&repo, &["checkout", "-q", "-b", "claude/some-work"]);
+    crate::common::branch_here(&repo, "claude/some-work");
     let (code, _, err) = lane_run(&repo, &["claim", "bot"]);
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("claim check"), "names the other route: {err}");
@@ -628,7 +638,7 @@ fn a_branch_outside_the_lanes_prefix_is_sent_to_the_agent_claim() {
 #[test]
 fn a_bot_branch_whose_pr_names_no_row_yet_earns_nothing() {
     let (repo, _) = lane("lane-unnamed", &Forge::default());
-    crate::common::git_in(&repo, &["checkout", "-q", "-b", "renovate/cargo"]);
+    crate::common::branch_here(&repo, "renovate/cargo");
     let (code, _, err) = lane_run(&repo, &["claim", "bot"]);
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("pr ensure"), "names the remedy: {err}");

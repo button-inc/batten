@@ -20,8 +20,7 @@ fn pushed(name: &str) -> PathBuf {
     let root = common::scratch(name);
     common::init_repo(&root);
     fs::write(root.join("a.txt"), "a\n").expect("seed a file");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     common::pin_origin_main(&root);
     root
 }
@@ -68,7 +67,6 @@ fn an_iterated_draft_is_not_advised() {
 
     let ahead = pushed("placement-ahead");
     fs::write(ahead.join("b.txt"), "b\n").expect("a second file");
-    common::git_in(&ahead, &["add", "-A"]);
-    common::git_in(&ahead, &["commit", "--quiet", "-m", "ahead"]);
+    crate::common::commit_all(&ahead, "ahead");
     assert!(!advised(&placed(&ahead, false)), "unpushed");
 }

@@ -175,8 +175,8 @@ impl Issue {
     /// # Errors
     ///
     /// [`UsageError`] when `id` or `status` is missing — the entry contract.
-    pub fn parse(value: &serde_json::Value) -> Result<Self> {
-        let field = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
+    pub fn parse(value: &batten_facts::json::Value) -> Result<Self> {
+        let field = |key: &str| value.get(key).and_then(batten_facts::json::Value::as_str);
         let id = field("id")
             .ok_or_else(|| {
                 UsageError::raise(
@@ -194,7 +194,7 @@ impl Issue {
             .and_then(|s| {
                 s.as_str().map(str::to_owned).or_else(|| {
                     s.get("name")
-                        .and_then(serde_json::Value::as_str)
+                        .and_then(batten_facts::json::Value::as_str)
                         .map(str::to_owned)
                 })
             })
@@ -210,11 +210,11 @@ impl Issue {
             live_prs: live_pull_requests(value),
             description: value
                 .get("description")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(str::to_owned),
             created_at: value
                 .get("createdAt")
-                .and_then(serde_json::Value::as_str)
+                .and_then(batten_facts::json::Value::as_str)
                 .map(str::to_owned),
         })
     }
@@ -236,17 +236,19 @@ impl Issue {
 /// the old behaviour — this narrowing can only ever turn a false refusal into a
 /// pull, never a real competitor into a silent pass. Malformed refuses too: a
 /// parse failure must not become a pass.
-fn live_pull_requests(value: &serde_json::Value) -> Vec<String> {
+fn live_pull_requests(value: &batten_facts::json::Value) -> Vec<String> {
     let Some(attachments) = value
         .get("attachments")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
     else {
         return Vec::new();
     };
     attachments
         .iter()
         .filter_map(|attachment| {
-            let url = attachment.get("url").and_then(serde_json::Value::as_str)?;
+            let url = attachment
+                .get("url")
+                .and_then(batten_facts::json::Value::as_str)?;
             if !is_pull_request_url(url) {
                 return None;
             }
@@ -1163,7 +1165,8 @@ pub(crate) mod tests {
     fn readiness_is_the_ready_lints_own_answer() {
         let grammar = crate::ready::Grammar::committed();
         let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-        let issue = Issue::parse(&serde_json::json!({"id": "A-1", "status": "Todo"})).unwrap();
+        let issue =
+            Issue::parse(&batten_facts::json::json!({"id": "A-1", "status": "Todo"})).unwrap();
         let refined = "**Refinement — Ready (a summary)**\n\
                        * **Source of truth (§1).** One artifact.\n\
                        * **Commit / bump (§6).** `ci` → **no bump**.\n";
@@ -1282,9 +1285,9 @@ pub(crate) mod tests {
     /// A payload as `Issue::parse` reads one, so the field under test comes
     /// through the real parser rather than being set by hand.
     fn parsed(id: &str, created_at: Option<&str>) -> Issue {
-        let mut value = serde_json::json!({"id": id, "status": "Todo"});
+        let mut value = batten_facts::json::json!({"id": id, "status": "Todo"});
         if let Some(stamp) = created_at {
-            value["createdAt"] = serde_json::Value::String(stamp.to_owned());
+            value["createdAt"] = batten_facts::json::Value::String(stamp.to_owned());
         }
         Issue::parse(&value).expect("the entry contract is id and status")
     }
@@ -1443,7 +1446,7 @@ pub(crate) mod tests {
         // before. A merged PR is evidence the work finished, not that it is in
         // flight, and refusing on it makes a released issue permanently
         // unpullable.
-        let merged = serde_json::json!({
+        let merged = batten_facts::json::json!({
             "id": "CLOUD-1", "status": "Todo",
             "attachments": [{ "url": "https://github.com/o/r/pull/376", "state": "merged" }]
         });
@@ -1458,11 +1461,11 @@ pub(crate) mod tests {
         // The narrowing must only ever turn a false refusal into a pull, never a
         // real competitor into a silent pass — so absent refuses.
         for attachment in [
-            serde_json::json!({ "url": "https://github.com/o/r/pull/9", "state": "open" }),
-            serde_json::json!({ "url": "https://github.com/o/r/pull/9" }),
-            serde_json::json!({ "url": "https://github.com/o/r/pull/9", "state": "nonsense" }),
+            batten_facts::json::json!({ "url": "https://github.com/o/r/pull/9", "state": "open" }),
+            batten_facts::json::json!({ "url": "https://github.com/o/r/pull/9" }),
+            batten_facts::json::json!({ "url": "https://github.com/o/r/pull/9", "state": "nonsense" }),
         ] {
-            let value = serde_json::json!({
+            let value = batten_facts::json::json!({
                 "id": "CLOUD-1", "status": "Todo", "attachments": [attachment]
             });
             let Ok(parsed) = Issue::parse(&value) else {
@@ -1657,7 +1660,7 @@ pub(crate) mod tests {
     /// rule; or a rival's PR left out of the refusals.
     #[test]
     fn a_rivals_live_pr_beside_this_branchs_own_keeps_the_row_a_competitor() {
-        let parsed = Issue::parse(&serde_json::json!({
+        let parsed = Issue::parse(&batten_facts::json::json!({
             "id": "CLOUD-1", "status": "In Progress",
             "attachments": [
                 { "url": "https://github.com/o/r/pull/1276", "state": "open" },
@@ -1718,8 +1721,8 @@ pub(crate) mod tests {
 
     #[test]
     fn only_a_non_null_assignee_is_an_assignment() {
-        let read = |assignee: serde_json::Value| {
-            Issue::parse(&serde_json::json!({
+        let read = |assignee: batten_facts::json::Value| {
+            Issue::parse(&batten_facts::json::json!({
                 "id": "CLOUD-1", "status": "Todo", "assignee": assignee
             }))
             .unwrap()

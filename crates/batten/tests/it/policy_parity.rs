@@ -95,7 +95,7 @@ fn fixture(name: &str) -> (PathBuf, PathBuf) {
 
 /// Whether the live hook refused `command` with the probe's verdict.
 fn refused_live(dir: &Path, home: &Path, command: &str) -> bool {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("parity"),
         "tool_name": "Bash",
@@ -181,7 +181,7 @@ fn a_module_outside_the_batten_namespace_is_refused_where_it_is_tested() {
 #[test]
 fn the_policy_input_is_stored_and_pointed_at() {
     let (dir, home) = fixture("policy-parity-input");
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "session_id": common::session_id("parity"),
         "tool_name": "Bash",

@@ -125,7 +125,7 @@ fn repo(name: &str, severity: &str) -> PathBuf {
 /// A compound command, because that is what a real call looks like and what the
 /// module is anchored to read.
 fn command_payload(event: &str, command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": event,
         "session_id": common::session_id("s-1"),
         "tool_name": "Bash",

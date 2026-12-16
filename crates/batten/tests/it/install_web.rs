@@ -855,7 +855,7 @@ fn dist_installer(dir: &std::path::Path, target: &str, archive: &[u8]) -> std::p
     let staged = batten::dist::cargo_dist_staging(&ws);
     std::fs::create_dir_all(&staged).unwrap();
     let checksum = batten::dist::cargo_dist_checksum(&name);
-    let fragment = serde_json::json!({
+    let fragment = batten_facts::json::json!({
         "dist_version": dist_version.as_str(),
         "announcement_tag": format!("v{version}"),
         "releases": [{

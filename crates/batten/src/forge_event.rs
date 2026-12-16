@@ -17,8 +17,8 @@
 //! the payload itself stays out of [`Envelope::input`].
 
 use crate::hook::EventExt as _;
+use batten_facts::json::Value;
 use serde::Serialize;
-use serde_json::Value;
 
 use crate::config_model::Event;
 use crate::hook::{Envelope, Operation};
@@ -582,7 +582,7 @@ const WAKE_OPEN: &str = "<event source=\"github\"";
 /// `action`, supplies it.
 #[must_use]
 pub fn wake_event(stdin: &str) -> Option<(String, Value)> {
-    let prompt = serde_json::from_str::<Value>(stdin)
+    let prompt = batten_facts::json::from_str::<Value>(stdin)
         .ok()
         .and_then(|document| {
             document
@@ -599,7 +599,7 @@ fn wake_element(text: &str) -> Option<(String, Value)> {
     let kind = attribute(tag, "kind")?;
     let element = &element[..element.find("</event>").unwrap_or(element.len())];
     let body = &element[element.find('{')?..=element.rfind('}')?];
-    let mut body: Value = serde_json::from_str(body).ok()?;
+    let mut body: Value = batten_facts::json::from_str(body).ok()?;
     let (name, action) = match kind.split_once('.') {
         Some((name, action)) => (name.to_owned(), Some(action.to_owned())),
         None => (kind, None),
@@ -680,7 +680,7 @@ pub fn cursor_path(common_dir: &std::path::Path, source: &str) -> std::path::Pat
 
 fn read_cursor(path: &std::path::Path) -> std::io::Result<Option<Cursor>> {
     match crate::fsio::read_to_string(path) {
-        Ok(text) => Ok(serde_json::from_str(&text).ok()),
+        Ok(text) => Ok(batten_facts::json::from_str(&text).ok()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -696,7 +696,10 @@ pub fn write_cursor(path: &std::path::Path, cursor: &Cursor) -> std::io::Result<
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    crate::durable::replace(path, serde_json::to_string(cursor).unwrap_or_default())
+    crate::durable::replace(
+        path,
+        batten_facts::json::to_string(cursor).unwrap_or_default(),
+    )
 }
 
 /// The repository a round reads, as `(owner, repo)`.
@@ -826,7 +829,7 @@ fn read_document(source: &crate::rest::Source, input: &RoundInput<'_>) -> Option
             if code != 0 {
                 return None;
             }
-            serde_json::from_str(&stdout).ok()
+            batten_facts::json::from_str(&stdout).ok()
         }
     }
 }
@@ -913,13 +916,13 @@ fn snapshot_event(
         map.entry("id")
             .or_insert_with(|| Value::String(key.to_owned()));
     }
-    let mut body = serde_json::Map::new();
+    let mut body = batten_facts::json::Map::new();
     body.insert("action".to_owned(), Value::String(action.to_owned()));
     body.insert(source.event.clone(), object);
     if let Some((owner, repo)) = slug {
         body.insert(
             "repository".to_owned(),
-            serde_json::json!({"full_name": format!("{owner}/{repo}")}),
+            batten_facts::json::json!({"full_name": format!("{owner}/{repo}")}),
         );
     }
     normalize_webhook(&source.event, &Value::Object(body))
@@ -930,7 +933,7 @@ fn snapshot_event(
 mod tests {
     use super::*;
     #[cfg(test)]
-    use serde_json::json;
+    use batten_facts::json::json;
 
     fn key_of(envelope: &Envelope) -> String {
         envelope
@@ -1014,7 +1017,7 @@ mod tests {
                 .iter()
                 .map(|call| {
                     let request: Value =
-                        serde_json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
+                        batten_facts::json::from_slice(call.body.unwrap_or_default()).unwrap_or_default();
                     let (status, body) = match request.get("method").and_then(Value::as_str) {
                         Some("initialize") => (200, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
                         Some("notifications/initialized") => (202, ""),

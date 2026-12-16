@@ -20,13 +20,13 @@ fn templated(command: &str, dep: &str, old: &str, new: &str) -> String {
 }
 
 /// The single `postUpgradeTasks` block on the rule for `manager`.
-fn post_upgrade_task(manager: &str) -> serde_json::Value {
+fn post_upgrade_task(manager: &str) -> batten_facts::json::Value {
     let text = std::fs::read_to_string(at_root("renovate.json5")).expect("read renovate.json5");
-    let config: serde_json::Value = json5::from_str(&text).expect("renovate.json5 parses");
+    let config: batten_facts::json::Value = json5::from_str(&text).expect("renovate.json5 parses");
     let rules = config["packageRules"].as_array().expect("packageRules");
-    let tasks: Vec<&serde_json::Value> = rules
+    let tasks: Vec<&batten_facts::json::Value> = rules
         .iter()
-        .filter(|rule| rule["matchManagers"] == serde_json::json!([manager]))
+        .filter(|rule| rule["matchManagers"] == batten_facts::json::json!([manager]))
         .filter_map(|rule| rule.get("postUpgradeTasks"))
         .collect();
     assert_eq!(
@@ -82,7 +82,7 @@ fn allowed() -> Vec<regex::Regex> {
     let raw = step["env"]["RENOVATE_ALLOWED_COMMANDS"]
         .as_str()
         .expect("RENOVATE_ALLOWED_COMMANDS is set");
-    let patterns: Vec<String> = serde_json::from_str(raw).expect("a JSON list of patterns");
+    let patterns: Vec<String> = batten_facts::json::from_str(raw).expect("a JSON list of patterns");
     patterns
         .iter()
         .map(|pattern| {

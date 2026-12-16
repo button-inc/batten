@@ -195,7 +195,7 @@ fn fixture(name: &str, config: &str) -> PathBuf {
     let dir = scratch(&format!("commit-meta-{name}"));
     write(&dir, "batten.toml", config);
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     // An identity on the repository rather than the ambient one, so the fixture
     // does not depend on whatever this machine configured.
     git_in(&dir, &["config", "user.name", "Fixture Author"]);

@@ -26,13 +26,17 @@ fn repo(name: &str, config: &str) -> PathBuf {
         .git()
         .base_commit()
         .build();
-    git_in(&dir, &["checkout", "-q", "-b", "work"]);
+    crate::common::branch_here(&dir, "work");
     dir
 }
 
 /// The direct connector call, as the host sends it.
-fn direct(event: &str, method: &str, input: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
+fn direct(
+    event: &str,
+    method: &str,
+    input: &batten_facts::json::Value,
+) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "hook_event_name": event,
         "tool_name": format!("mcp__github__{method}"),
         "tool_input": input,
@@ -40,8 +44,12 @@ fn direct(event: &str, method: &str, input: &serde_json::Value) -> serde_json::V
 }
 
 /// The same call MEDIATED: a shell running `batten mcp call`.
-fn mediated(event: &str, method: &str, input: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
+fn mediated(
+    event: &str,
+    method: &str,
+    input: &batten_facts::json::Value,
+) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "hook_event_name": event,
         "tool_name": "Bash",
         "tool_input": {"command": format!("batten mcp call github {method} '{input}'")},
@@ -49,7 +57,7 @@ fn mediated(event: &str, method: &str, input: &serde_json::Value) -> serde_json:
 }
 
 /// The exit code and the refusing row the call earns.
-fn verdict(dir: &Path, payload: &serde_json::Value) -> (Option<i32>, Option<String>) {
+fn verdict(dir: &Path, payload: &batten_facts::json::Value) -> (Option<i32>, Option<String>) {
     let out = run_with_stdin(
         dir,
         &["adjudicate", "--harness", "exit-code"],
@@ -59,7 +67,7 @@ fn verdict(dir: &Path, payload: &serde_json::Value) -> (Option<i32>, Option<Stri
 }
 
 /// Both routes of one call earn one verdict, and it is `expected`.
-fn alike(dir: &Path, method: &str, input: &serde_json::Value, expected: Option<&str>) {
+fn alike(dir: &Path, method: &str, input: &batten_facts::json::Value, expected: Option<&str>) {
     let direct = verdict(dir, &direct("PreToolUse", method, input));
     let mediated = verdict(dir, &mediated("PreToolUse", method, input));
     assert_eq!(
@@ -102,13 +110,13 @@ fn a_tool_keyed_rule_refuses_the_mediated_call_as_the_direct_one() {
     alike(
         &dir,
         "send_later",
-        &serde_json::json!({}),
+        &batten_facts::json::json!({}),
         Some("timer refused"),
     );
     alike(
         &dir,
         "update_pull_request",
-        &serde_json::json!({"pullNumber": 1, "state": "closed"}),
+        &batten_facts::json::json!({"pullNumber": 1, "state": "closed"}),
         Some("close refused"),
     );
     // NEGATIVE CONTROLS: the modifier excludes a call the selector selects,
@@ -116,10 +124,10 @@ fn a_tool_keyed_rule_refuses_the_mediated_call_as_the_direct_one() {
     alike(
         &dir,
         "update_pull_request",
-        &serde_json::json!({"pullNumber": 1, "state": "open"}),
+        &batten_facts::json::json!({"pullNumber": 1, "state": "open"}),
         None,
     );
-    alike(&dir, "list_triggers", &serde_json::json!({}), None);
+    alike(&dir, "list_triggers", &batten_facts::json::json!({}), None);
 }
 
 const ON_ROW: &str = r#"version = 1
@@ -146,26 +154,26 @@ fn the_mediated_call_raises_the_direct_calls_event() {
     alike(
         &dir,
         "update_pull_request",
-        &serde_json::json!({"pullNumber": 1, "draft": false}),
+        &batten_facts::json::json!({"pullNumber": 1, "draft": false}),
         Some("ready-receipt"),
     );
     alike(
         &dir,
         "create_pull_request",
-        &serde_json::json!({"title": "t"}),
+        &batten_facts::json::json!({"title": "t"}),
         Some("ready-receipt"),
     );
     // NEGATIVE CONTROLS: a draft create and a body edit raise nothing.
     alike(
         &dir,
         "create_pull_request",
-        &serde_json::json!({"title": "t", "draft": true}),
+        &batten_facts::json::json!({"title": "t", "draft": true}),
         None,
     );
     alike(
         &dir,
         "update_pull_request",
-        &serde_json::json!({"pullNumber": 1, "body": "x"}),
+        &batten_facts::json::json!({"pullNumber": 1, "body": "x"}),
         None,
     );
 }
@@ -224,8 +232,8 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 /// row selects nothing.
 #[test]
 fn a_selecting_mint_mints_for_the_mediated_call_as_for_the_direct_one() {
-    let answer = serde_json::json!({"url": "https://github.com/o/r/pull/7"});
-    let closing = serde_json::json!({"pullNumber": 7, "state": "closed"});
+    let answer = batten_facts::json::json!({"url": "https://github.com/o/r/pull/7"});
+    let closing = batten_facts::json::json!({"pullNumber": 7, "state": "closed"});
 
     let by_hook = repo("mediated-mint-direct", MINT_ROW);
     let mut post = direct("PostToolUse", "update_pull_request", &closing);
@@ -248,7 +256,7 @@ fn a_selecting_mint_mints_for_the_mediated_call_as_for_the_direct_one() {
     batten::mint_dispatched_for_test(
         &unselected,
         "update_pull_request",
-        &serde_json::json!({"pullNumber": 7, "state": "open"}),
+        &batten_facts::json::json!({"pullNumber": 7, "state": "open"}),
         &answer,
     )
     .expect("the fixture config resolves");
@@ -263,8 +271,8 @@ fn a_selecting_mint_mints_for_the_mediated_call_as_for_the_direct_one() {
 /// is the main checkout, so the worktree's gate denied over a call that minted.
 #[test]
 fn a_mediated_mint_from_a_linked_worktree_lands_in_that_worktree() {
-    let answer = serde_json::json!({"url": "https://github.com/o/r/pull/7"});
-    let closing = serde_json::json!({"pullNumber": 7, "state": "closed"});
+    let answer = batten_facts::json::json!({"url": "https://github.com/o/r/pull/7"});
+    let closing = batten_facts::json::json!({"pullNumber": 7, "state": "closed"});
     let main = repo("mediated-mint-worktree", MINT_ROW);
     let linked = common::scratch("mediated-mint-worktree-linked");
     let _ = std::fs::remove_dir_all(&linked);

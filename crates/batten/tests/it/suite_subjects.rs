@@ -33,7 +33,7 @@ use batten::rules;
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "suite retire unclear",
         "kind": "policy",
         "scope": "tree",

@@ -177,7 +177,7 @@ pub fn declared_with_env(env: &dyn Fn(&str) -> Option<String>) -> Option<Declare
 /// The declared session, read from the process environment.
 #[must_use]
 pub fn declared() -> Option<Declared> {
-    declared_with_env(&|name| batten_base::host::var(name))
+    declared_with_env(&|name| batten_facts::host::var(name))
 }
 
 /// One session's durable record: its ancestry and where its readers have got to.
@@ -265,7 +265,7 @@ impl SessionRecord {
 /// half-read cursor would skip findings.
 fn read_record(path: &Path) -> Option<SessionRecord> {
     let text = crate::fsio::read_to_string(path).ok()?;
-    let record: SessionRecord = serde_json::from_str(&text).ok()?;
+    let record: SessionRecord = batten_facts::json::from_str(&text).ok()?;
     (record.schema == SESSION_SCHEMA).then_some(record)
 }
 
@@ -275,7 +275,7 @@ fn write_record(store_dir: &Path, record: &SessionRecord) -> Result<()> {
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create the sessions directory {}", dir.display()))?;
     let path = record_path(store_dir, &record.session);
-    let json = serde_json::to_string_pretty(record)?;
+    let json = batten_facts::json::to_string_pretty(record)?;
     let temp = dir.join(format!(
         "{}.{}.tmp",
         path.file_stem()
@@ -758,7 +758,7 @@ mod tests {
         // cannot see is one it would drop on the next write.
         std::fs::write(
             record_path(&dir, "beta"),
-            serde_json::json!({
+            batten_facts::json::json!({
                 "schema": SESSION_SCHEMA + 1,
                 "session": "beta",
                 "parent": "alpha",
@@ -853,7 +853,7 @@ mod tests {
     fn declared_reads_this_processes_own_environment() {
         assert_eq!(
             declared(),
-            declared_with_env(&|name| batten_base::host::var(name))
+            declared_with_env(&|name| batten_facts::host::var(name))
         );
     }
 

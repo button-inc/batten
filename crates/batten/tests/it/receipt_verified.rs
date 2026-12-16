@@ -72,7 +72,7 @@ fn repo(name: &str) -> std::path::PathBuf {
         .git()
         .base_commit()
         .build();
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     dir
 }
 
@@ -167,7 +167,7 @@ fn repo_with_worktree(name: &str, main_set: &str, worktree_set: &str) -> std::pa
         .git()
         .base_commit()
         .build();
-    git_in(&main, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&main, "refs/remotes/origin/main", "HEAD");
     // Branched before this branch's own set lands, so the worktree carries its
     // own authority rather than inheriting one.
     git_in(&main, &["branch", "sibling"]);
@@ -283,7 +283,7 @@ fn a_moved_trunk_expires_the_receipt_taken_against_the_old_one() {
     fs::write(dir.join("other.rs"), "fn other() {}\n").expect("seed a second file");
     git_in(&dir, &["add", "other.rs"]);
     git_in(&dir, &["commit", "-q", "-m", "chore: trunk moves"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", "HEAD");
     git_in(&dir, &["reset", "-q", "--hard", &head]);
 
     let (code, text) = verified(&dir);
@@ -337,7 +337,7 @@ fn a_won_speculation_is_answered_from_the_receipt_its_gate_minted() {
     let (code, text) = verified(&dir);
     assert_eq!(code, 0, "the bet is pending and the trunk stood: {text}");
 
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", &holder]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", &holder);
     let (code, text) = verified(&dir);
     assert_eq!(code, 0, "the holder landed on the judged base: {text}");
 
@@ -345,7 +345,7 @@ fn a_won_speculation_is_answered_from_the_receipt_its_gate_minted() {
     git_in(&dir, &["checkout", "-q", "-b", "other", &elsewhere]);
     let moved = commit(&dir, "other.rs");
     git_in(&dir, &["checkout", "-q", "-"]);
-    git_in(&dir, &["update-ref", "refs/remotes/origin/main", &moved]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", &moved);
     let (code, text) = verified(&dir);
     assert_eq!(code, 2, "a trunk that took something else is stale: {text}");
 }
@@ -400,7 +400,7 @@ fn a_checkout_that_cannot_be_judged_is_not_reported_as_an_unverified_head() {
     // processes within a lane apart; both are needed, since a lane is reused.
     // Found in review.
     let lane =
-        batten_base::host::var("BATTEN_TEST_SCRATCH_LANE").unwrap_or_else(|| String::from("0"));
+        batten_facts::host::var("BATTEN_TEST_SCRATCH_LANE").unwrap_or_else(|| String::from("0"));
     let dir = crate::common::outside_tmp().join(format!(
         "batten-receipt-verified-not-a-repo-{lane}-{}",
         std::process::id()

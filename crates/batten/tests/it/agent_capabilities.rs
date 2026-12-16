@@ -44,8 +44,8 @@ fn the_verb_reports_this_repositorys_gates_as_pointers() {
         .streamed_output()
         .expect("run show agent");
     assert!(output.status.success(), "show agent exits 0");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one JSON document");
 
     assert_eq!(document["configured"], serde_json::json!(true));
     let gates = document["gates"].as_array().expect("gates is an array");
@@ -82,8 +82,8 @@ fn an_unconfigured_repository_answers_rather_than_failing() {
         "an unconfigured repository is a state, not a usage error; got {:?}",
         output.status.code()
     );
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one JSON document even here");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one JSON document even here");
     assert_eq!(document["configured"], serde_json::json!(false));
 
     // AND THE GATE LIST IS NOT EMPTY, which is the whole point of this case.
@@ -185,8 +185,8 @@ fn the_leaf_is_on_the_derived_read_only_allowlist() {
         .current_dir(fixture.path())
         .streamed_output()
         .expect("run spec");
-    let document: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("one JSON document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("one JSON document");
     let allowlist = document["read_only_allowlist"]
         .as_array()
         .expect("the allowlist is emitted");
@@ -252,7 +252,8 @@ fn a_config_that_will_not_load_is_an_error_and_never_a_zero_gate_document() {
     // still printing `gates: []` on stdout would leave an agent reading the
     // channel it was told to read exactly the false reassurance this case
     // exists to remove.
-    let document: Result<serde_json::Value, _> = serde_json::from_slice(&output.stdout);
+    let document: Result<batten_facts::json::Value, _> =
+        batten_facts::json::from_slice(&output.stdout);
     assert!(
         document.is_err(),
         "the verb emitted a capabilities document over a config it could not read: {}",

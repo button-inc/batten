@@ -69,7 +69,7 @@ fn root() -> PathBuf {
 
 /// A Claude Code `PreToolUse` envelope carrying a shell command.
 fn bash_payload(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped}}}}}"
@@ -492,7 +492,7 @@ fn no_byte_of_the_mediated_command_reaches_either_stream() {
 
 /// A Claude Code `PreToolUse` envelope carrying a write tool and its target.
 fn write_payload(tool: &str, path: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": {"file_path": path, "content": "x\n"},
@@ -906,8 +906,9 @@ fn a_line_bash_runs_before_a_syntax_error_is_judged() {
 /// The whole defect is that this field existed and nothing read it, so a case
 /// that omitted it could not discriminate.
 fn bash_payload_in(cwd: &std::path::Path, command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
-    let dir = serde_json::to_string(&cwd.display().to_string()).expect("a path is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
+    let dir =
+        batten_facts::json::to_string(&cwd.display().to_string()).expect("a path is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"cwd\":{dir},\
          \"tool_input\":{{\"command\":{escaped}}}}}"
@@ -1047,7 +1048,7 @@ fn a_backslash_continuation_is_one_command_and_is_still_refused() {
 
 /// A `Read` tool call naming a path, as a host sends it.
 fn read_payload(path: &str) -> String {
-    let escaped = serde_json::to_string(path).expect("a path is encodable");
+    let escaped = batten_facts::json::to_string(path).expect("a path is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Read\",\
          \"tool_input\":{{\"file_path\":{escaped}}}}}"

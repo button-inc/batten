@@ -190,7 +190,7 @@ fn a_head_the_checkout_is_not_standing_on_is_refused_rather_than_answered() {
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "path list loose",
         "kind": "policy",
         "scope": "tree",

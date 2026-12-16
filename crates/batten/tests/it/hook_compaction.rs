@@ -16,7 +16,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 /// What the hook said about one host event, stdout and stderr together.
-fn said(repo: &Path, event: &serde_json::Value) -> String {
+fn said(repo: &Path, event: &batten_facts::json::Value) -> String {
     let output = run_with_stdin(
         repo,
         &["adjudicate", "--harness", "claude-code"],
@@ -32,7 +32,7 @@ fn said(repo: &Path, event: &serde_json::Value) -> String {
 fn prompt(repo: &Path, text: &str) {
     let _ = said(
         repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "UserPromptSubmit",
             "session_id": common::session_id("s1"),
             "prompt": text,
@@ -43,7 +43,7 @@ fn prompt(repo: &Path, text: &str) {
 fn start(repo: &Path, source: &str) -> String {
     said(
         repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "SessionStart",
             "session_id": common::session_id("s1"),
             "source": source,
@@ -118,7 +118,7 @@ fn only_the_operator_is_journaled() {
     let repo = fixture("directives-operator-only");
     let _ = said(
         &repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "Stop",
             "session_id": common::session_id("s1"),
             "last_assistant_message": "done",

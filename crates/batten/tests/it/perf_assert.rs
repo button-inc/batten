@@ -263,7 +263,7 @@ pub(crate) fn repo(name: &str, readme: Option<&str>) -> PathBuf {
     let module = common::at_root("policy/perf-assert.rego");
     std::fs::create_dir_all(dir.join("policy")).expect("scratch policy dir");
     std::fs::copy(module, dir.join("policy/perf-assert.rego")).expect("install committed module");
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     dir
 }
 

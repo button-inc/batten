@@ -329,13 +329,12 @@ fn a_ref_with_no_config_is_a_usage_error() {
     let repo = scratch("trust-ref-no-config");
     let _ = fs::remove_dir_all(&repo);
     fs::create_dir_all(&repo).expect("create fixture");
-    git_in(&repo, &["init", "-q"]);
+    crate::common::init_main(&repo);
     git_in(&repo, &["config", "user.email", "t@example.com"]);
     git_in(&repo, &["config", "user.name", "t"]);
     fs::write(repo.join("README"), "no config here\n").expect("write file");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "before batten"]);
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&repo, "before batten");
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", "HEAD");
     fs::write(repo.join("batten.toml"), "version = 1\n").expect("write config");
 
     let output = run(&repo, &["check", "--config-from", "origin/main"]);
@@ -458,8 +457,8 @@ fn json_carries_the_delta_and_is_byte_stable() {
     );
     let output = run(&repo, &["check", "--config-from", "origin/main", "--json"]);
     assert_eq!(output.status.code(), Some(0));
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert_eq!(report["config_delta"][0]["key"], "protected[a]");
     assert_eq!(report["config_delta"][0]["base"], "present");
     assert_eq!(report["config_delta"][0]["working"], "absent");
@@ -477,8 +476,8 @@ fn json_omits_the_delta_when_no_base_ref_was_named() {
     // not render as an empty list — that would read as "nothing was weakened".
     let repo = pr_fixture("trust-json-no-ref", "version = 1\n", "version = 1\n", &[]);
     let output = run(&repo, &["check", "--json"]);
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert!(report.get("config_delta").is_none(), "got: {report}");
 }
 
@@ -629,7 +628,7 @@ fn protected_policy() -> String {
 /// mutating `[[verb]]` and a `protected` path — so a shell command is what
 /// exercises it, which is also the shape `tests/mediated_verbs.rs` uses.
 fn bash_payload(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped}}}}}"
@@ -1056,9 +1055,8 @@ fn a_ref_that_resolves_with_no_config_never_degrades() {
 
     // Move `origin/main` onto a commit that carries no config at all.
     fs::remove_file(repo.join("batten.toml")).expect("remove the config");
-    git_in(&repo, &["add", "-A"]);
-    git_in(&repo, &["commit", "-q", "-m", "before batten"]);
-    git_in(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    crate::common::commit_all(&repo, "before batten");
+    crate::common::set_ref(&repo, "refs/remotes/origin/main", "HEAD");
     fs::write(repo.join("batten.toml"), trusting(true)).expect("restore the working config");
 
     let output = run_stateful(&repo, &state, &["check", "--config-from", "origin/main"]);

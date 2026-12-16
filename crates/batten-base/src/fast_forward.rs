@@ -127,14 +127,18 @@ fn merged_of(answer: Option<crate::rest::Answer>) -> Merged {
     if !answer.is_reading() {
         return Merged::Unreadable(answer.status);
     }
-    let Ok(document) = serde_json::from_str::<serde_json::Value>(&answer.body) else {
+    let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body)
+    else {
         return Merged::Unreadable(answer.status);
     };
     // `merged` is the forge's own boolean and is the only field that answers
     // this. `state == "closed"` does NOT: a pull request closed without merging
     // is closed, and treating that as landed is the predecessor's own `die`
     // case.
-    match document.get("merged").and_then(serde_json::Value::as_bool) {
+    match document
+        .get("merged")
+        .and_then(batten_facts::json::Value::as_bool)
+    {
         Some(true) => Merged::Yes,
         Some(false) => Merged::No,
         None => Merged::Unreadable(answer.status),
@@ -231,7 +235,8 @@ fn look_up_of(answer: Option<crate::rest::Answer>) -> Lookup {
     // branch has no open pull request. A body that will not parse as the array
     // this endpoint documents is the forge disagreeing with itself, which is a
     // could-not-look rather than an empty result.
-    let Ok(document) = serde_json::from_str::<serde_json::Value>(&answer.body) else {
+    let Ok(document) = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body)
+    else {
         return Lookup::Unreadable(answer.status);
     };
     let Some(entries) = document.as_array() else {
@@ -271,7 +276,7 @@ pub fn look_up_pull_request_with_body(repo: &str, branch: &str) -> (Lookup, Opti
 /// `None` for no answer, a non-`200`, no entry, or a null body.
 fn body_of(answer: Option<&crate::rest::Answer>) -> Option<String> {
     let answer = answer.filter(|answer| answer.is_reading())?;
-    let document = serde_json::from_str::<serde_json::Value>(&answer.body).ok()?;
+    let document = batten_facts::json::from_str::<batten_facts::json::Value>(&answer.body).ok()?;
     document
         .as_array()?
         .first()?
@@ -371,7 +376,7 @@ pub fn ask(ask: &Ask) -> Result<Asked> {
     // carries the status the transport read, so there is no header block to
     // parse and no second request to ask for one.
     let endpoint = format!("repos/{}/issues/{}/comments", ask.repo, ask.pr);
-    let body = serde_json::json!({ "body": directive(&ask.sha) });
+    let body = batten_facts::json::json!({ "body": directive(&ask.sha) });
     let Some(answer) = crate::rest::post_json(&endpoint, &body) else {
         return Ok(Asked::Refused(0));
     };
@@ -387,7 +392,7 @@ pub fn ask(ask: &Ask) -> Result<Asked> {
 /// perfectly good response and the lap reports a comment it did create as
 /// refused — which is the false-negative direction, and the one that costs a lap.
 fn comment_id(body: &str) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    let value: batten_facts::json::Value = batten_facts::json::from_str(body).ok()?;
     let id = value.get("id")?;
     if let Some(number) = id.as_u64() {
         return Some(number.to_string());
@@ -479,7 +484,7 @@ fn answer_with(
         let Some(raw) = read(&answer_request(ask, since, page)) else {
             return Answer::Unknown(String::from("unreadable"));
         };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        let Ok(value) = batten_facts::json::from_str::<batten_facts::json::Value>(&raw) else {
             return Answer::Unknown(String::from("unreadable"));
         };
         // A body that is not a runs list can never read as an answer. Absent and
@@ -501,15 +506,17 @@ fn answer_with(
 }
 
 /// The conclusion of the first completed run carrying `wanted`, inside the window.
-fn concluded(runs: &[serde_json::Value], since: &str, wanted: &str) -> Option<Conclusion> {
+fn concluded(runs: &[batten_facts::json::Value], since: &str, wanted: &str) -> Option<Conclusion> {
     runs.iter().find_map(|run| {
-        let created = run.get("created_at").and_then(serde_json::Value::as_str)?;
+        let created = run
+            .get("created_at")
+            .and_then(batten_facts::json::Value::as_str)?;
         if created < since {
             return None;
         }
         let title = run
             .get("display_title")
-            .and_then(serde_json::Value::as_str)?;
+            .and_then(batten_facts::json::Value::as_str)?;
         if title != wanted {
             return None;
         }
@@ -582,14 +589,18 @@ fn grade(conclusion: &Conclusion) -> Answer {
 pub fn refusal(ask: &Ask) -> Option<String> {
     let path = format!("repos/{}/issues/{}/comments?per_page=100", ask.repo, ask.pr);
     let raw = run(&path)?;
-    let value = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let value = batten_facts::json::from_str::<batten_facts::json::Value>(&raw).ok()?;
     let comments = value.as_array()?;
     // THE LAST ONE, because a pull request that has lapped carries the refusals
     // of earlier laps too and the newest is this lap's. The endpoint returns
     // oldest first.
     comments
         .iter()
-        .filter_map(|comment| comment.get("body").and_then(serde_json::Value::as_str))
+        .filter_map(|comment| {
+            comment
+                .get("body")
+                .and_then(batten_facts::json::Value::as_str)
+        })
         .filter_map(refusal_line)
         .next_back()
 }
@@ -929,9 +940,9 @@ mod tests {
     /// One page of `count` stranger runs, plus this lap's run when `mine` names
     /// its conclusion.
     fn page(count: usize, mine: Option<&str>) -> String {
-        let mut runs: Vec<serde_json::Value> = (0..count)
+        let mut runs: Vec<batten_facts::json::Value> = (0..count)
             .map(|at| {
-                serde_json::json!({
+                batten_facts::json::json!({
                     "created_at": "2026-09-04T02:00:00Z",
                     "display_title": format!("fast-forward #9 @{at}"),
                     "status": "completed",
@@ -940,14 +951,14 @@ mod tests {
             })
             .collect();
         if let Some(conclusion) = mine {
-            runs.push(serde_json::json!({
+            runs.push(batten_facts::json::json!({
                 "created_at": "2026-09-04T02:00:00Z",
                 "display_title": "fast-forward #42 @1001",
                 "status": "completed",
                 "conclusion": conclusion,
             }));
         }
-        serde_json::json!({ "workflow_runs": runs }).to_string()
+        batten_facts::json::json!({ "workflow_runs": runs }).to_string()
     }
 
     const SINCE: &str = "2026-09-04T01:00:00Z";

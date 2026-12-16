@@ -32,7 +32,7 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use batten_facts::json::Value;
 
 /// Where the transcript is, from what a `Stop` handler is handed on stdin.
 ///
@@ -43,7 +43,7 @@ use serde_json::Value;
 pub fn transcript_of(stdin: &str) -> Option<PathBuf> {
     let trimmed = stdin.trim();
     let named = if trimmed.starts_with('{') {
-        let payload: Value = serde_json::from_str(trimmed).ok()?;
+        let payload: Value = batten_facts::json::from_str(trimmed).ok()?;
         payload.get("transcript_path")?.as_str()?.to_owned()
     } else {
         trimmed.to_owned()
@@ -223,7 +223,7 @@ pub fn read(body: &str, vocabulary: &Vocabulary<'_>) -> Reading {
         if raw.trim().is_empty() {
             continue;
         }
-        let Ok(line) = serde_json::from_str::<Value>(raw) else {
+        let Ok(line) = batten_facts::json::from_str::<Value>(raw) else {
             return Reading::Unreadable;
         };
         lines.push(line);

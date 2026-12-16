@@ -678,7 +678,7 @@ fn record_path(store_dir: &Path, fingerprint: Fingerprint) -> PathBuf {
 /// field this binary cannot see is a field it would silently drop on write.
 fn read_record(path: &Path) -> Option<FindingRecord> {
     let text = crate::fsio::read_to_string(path).ok()?;
-    let record: FindingRecord = serde_json::from_str(&text).ok()?;
+    let record: FindingRecord = batten_facts::json::from_str(&text).ok()?;
     (FINDINGS_SCHEMA_MIN..=FINDINGS_SCHEMA)
         .contains(&record.schema)
         .then_some(record)
@@ -689,7 +689,7 @@ fn write_record(store_dir: &Path, record: &FindingRecord) -> Result<()> {
     let dir = findings_dir(store_dir);
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("create the findings directory {}", dir.display()))?;
-    let json = serde_json::to_string_pretty(record)?;
+    let json = batten_facts::json::to_string_pretty(record)?;
     let temp = dir.join(format!(
         "{}.{}.tmp",
         record.identity.fingerprint.to_hex(),
@@ -1661,14 +1661,14 @@ mod tests {
         // The identity is serialized from the real type rather than hand-written,
         // so this fixture cannot drift from what the store actually writes; the
         // point of the test is the three fields schema 1 does NOT carry.
-        let legacy = serde_json::json!({
+        let legacy = batten_facts::json::json!({
             "schema": FINDINGS_SCHEMA_MIN,
             "identity": serde_json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
             "rule": "r",
             "severity": "deny",
             "instances": [],
         });
-        let record: FindingRecord = serde_json::from_value(legacy).unwrap();
+        let record: FindingRecord = batten_facts::json::from_value(legacy).unwrap();
         assert_eq!(record.schema, FINDINGS_SCHEMA_MIN);
         assert_eq!(record.disposition, None, "unsettled, not invented");
         assert_eq!(
@@ -1958,7 +1958,7 @@ mod tests {
         // reads as exactly what it is — checkless. Defaulting a check here would
         // invent a verdict during a read, so absence stays absence and the drain
         // (CLOUD-79/82) refuses on this predicate rather than re-typing it.
-        let legacy = serde_json::json!({
+        let legacy = batten_facts::json::json!({
             "schema": 2,
             "identity": serde_json::to_value(identity_for("r", "src/a.rs", "TODO")).unwrap(),
             "rule": "r",
@@ -1967,7 +1967,7 @@ mod tests {
             "presentation": "shown",
             "instances": [],
         });
-        let record: FindingRecord = serde_json::from_value(legacy).unwrap();
+        let record: FindingRecord = batten_facts::json::from_value(legacy).unwrap();
         assert_eq!(record.check, None);
         assert_eq!(record.remediation, None);
         assert!(!record.is_emittable(), "checkless is not emittable");

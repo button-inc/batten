@@ -43,7 +43,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use batten_facts::json::Value;
 
 /// A resolved `cargo metadata` document, walked along ACTIVATED edges only.
 #[derive(Debug, Default)]
@@ -402,7 +402,7 @@ fn dev_only(dep: &Value) -> bool {
 mod tests {
     use super::{Graph, activated_keys};
 
-    use serde_json::{Value, json};
+    use batten_facts::json::{Value, json};
 
     /// A three-package resolve: `root` -> `middle` -> `leaf`.
     ///

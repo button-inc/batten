@@ -232,8 +232,7 @@ fn a_worktree_declaring_nothing_is_not_handed_the_main_checkouts_classifier() {
         ],
     );
     common::write(&linked, "batten.toml", "version = 1\n");
-    common::git_in(&linked, &["add", "-A"]);
-    common::git_in(&linked, &["commit", "-q", "-m", "retire the classifier"]);
+    crate::common::commit_all(&linked, "retire the classifier");
 
     let gate = failing_gate(
         &linked,
@@ -340,9 +339,7 @@ fn a_consumer_declaring_no_rows_classifies_nothing_as_the_environment() {
 /// the tree is NOT built on is stale rather than stranded, and the two must not
 /// be confused. So the fixture commits twice and records the first.
 fn leave_a_bet(dir: &std::path::Path) -> String {
-    let base = common::git_in(dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    let base = crate::common::head(dir).trim().to_owned();
     std::fs::write(dir.join("more.txt"), "more\n").expect("write a second file");
     crate::common::commit_all(dir, "second");
     // `speculation::BASE_REF` spelled through the constant, so a rename moves

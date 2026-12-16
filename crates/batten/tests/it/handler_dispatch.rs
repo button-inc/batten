@@ -69,7 +69,7 @@ struct Door {
 impl Bench {
     /// Hand one mediated call to the engine on the post side.
     fn door(&self, tool: &str, command: &str) -> Door {
-        self.send(&serde_json::json!({
+        self.send(&batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
             "tool_name": tool,
             "tool_input": { "command": command },
@@ -78,7 +78,7 @@ impl Bench {
 
     /// Hand one pre-tool `Write` of `file_path` to the engine (CLOUD-2390).
     fn write(&self, file_path: &str) -> Door {
-        self.send(&serde_json::json!({
+        self.send(&batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Write",
             "tool_input": { "file_path": file_path, "content": "x" },
@@ -86,7 +86,7 @@ impl Bench {
     }
 
     /// Hand `payload` to the engine's door.
-    fn send(&self, payload: &serde_json::Value) -> Door {
+    fn send(&self, payload: &batten_facts::json::Value) -> Door {
         use std::io::Write as _;
 
         let payload = payload.to_string();
@@ -457,7 +457,7 @@ fn a_config_write_with_rules_loaded_still_runs_the_handler() {
     let bench = bench_with("handler-loaded-repair", TREE_CONFIG, "");
     let target = bench.repo.join("batten.toml");
     // A loadable text, so the unloadable-write gate does not answer first.
-    let door = bench.send(&serde_json::json!({
+    let door = bench.send(&batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Write",
         "tool_input": { "file_path": target.to_str().unwrap(), "content": TREE_CONFIG },
@@ -482,7 +482,7 @@ fn a_config_write_with_rules_loaded_still_runs_the_handler() {
 fn a_config_write_that_would_not_load_is_refused() {
     let bench = bench_with("config-write-unloadable", "version = 1\n", "");
     let target = bench.repo.join("batten.toml");
-    let door = bench.send(&serde_json::json!({
+    let door = bench.send(&batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Write",
         "tool_input": {
@@ -517,7 +517,7 @@ fn a_config_write_that_would_not_load_is_refused() {
 fn a_config_write_that_still_loads_is_admitted() {
     let bench = bench_with("config-write-loads", "version = 1\n", "");
     let target = bench.repo.join("batten.toml");
-    let door = bench.send(&serde_json::json!({
+    let door = bench.send(&batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Write",
         "tool_input": {
@@ -617,7 +617,7 @@ owner = "CLOUD-2695"
 "#,
     );
     common::init_repo(&repo);
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "BeforeAgent",
         "session_id": "s",
         "cwd": repo,
@@ -651,14 +651,14 @@ owner = "CLOUD-2789"
 /// alone, which is `Bash` on the mediated route.
 #[test]
 fn a_handler_runs_for_a_mediated_call_as_for_the_direct_one() {
-    let input = serde_json::json!({"id": "CLOUD-1", "title": "t"});
-    let ran = |name: &str, payload: serde_json::Value| {
+    let input = batten_facts::json::json!({"id": "CLOUD-1", "title": "t"});
+    let ran = |name: &str, payload: batten_facts::json::Value| {
         let bench = bench_with(name, SAVE_ISSUE_ROW, "");
         let _ = bench.send(&payload);
         bench.spawned()
     };
     let mediated = |method: &str| {
-        serde_json::json!({
+        batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Bash",
             "tool_input": {"command": format!("batten mcp call Linear {method} '{input}'")},

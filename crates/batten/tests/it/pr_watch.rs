@@ -242,11 +242,8 @@ fn a_ref_is_resolved_to_the_commit_it_names_before_the_request() {
     let fixture = Fixture::new("ci-wait-ref", &[response("W/\"a\"", &all_green(""))]);
     // A COMMIT, because this case resolves `HEAD`; the slug comes from the
     // `GH_REPO` every case sets, as a slug-less loop would 404 forever.
-    common::git_in(&fixture.dir, &["add", "-A"]);
-    common::git_in(&fixture.dir, &["commit", "--quiet", "-m", "base"]);
-    let head = common::git_in(&fixture.dir, &["rev-parse", "HEAD"])
-        .trim()
-        .to_owned();
+    crate::common::commit_all(&fixture.dir, "base");
+    let head = crate::common::head(&fixture.dir).trim().to_owned();
     let (code, _, stderr) = fixture.watch_with(&[
         "--sha",
         "HEAD",

@@ -65,8 +65,7 @@ fn repo(name: &str, subject: &str, emits: &str, code: i32) -> PathBuf {
     common::git_in(&root, &["config", "user.email", "t@example.com"]);
     common::git_in(&root, &["config", "user.name", "t"]);
     fs::write(root.join(SUBJECT), subject).expect("the subject");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     // `origin/main` at the EMPTY tree, so the subject reads as added — the delta
     // the row's narrowing asks about. A local ref rather than a fetch: the
     // question is entirely local and a network round trip would make every case
@@ -132,7 +131,7 @@ fn install_module(root: &Path) {
 /// the projection writes `null` rather than a map.
 fn row(root: &Path, declared: bool) -> Rule {
     let reviews = if declared {
-        serde_json::json!([{
+        batten_facts::json::json!([{
             "id": REVIEW,
             "prompt": REVIEW,
             "runner": root.join("runner.sh").display().to_string(),
@@ -141,9 +140,9 @@ fn row(root: &Path, declared: bool) -> Rule {
             "path": SUBJECT,
         }])
     } else {
-        serde_json::json!([])
+        batten_facts::json::json!([])
     };
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": RULE,
         "kind": "policy",
         "scope": "tree",
@@ -322,7 +321,7 @@ fn a_branch_that_did_not_touch_the_subject_owes_no_review() {
     // quiet is that the subject is outside the delta.
     let root = repo("review-dispatched-untouched", "body\n", "", 1);
     // Move `origin/main` up to HEAD, so the subject is no longer in the delta.
-    let head = common::git_in(&root, &["rev-parse", "HEAD"]);
+    let head = crate::common::head(&root);
     common::git_in(
         &root,
         &["update-ref", "refs/remotes/origin/main", head.trim()],
@@ -459,8 +458,8 @@ fn last_call(root: &Path) -> String {
     fs::read_to_string(root.join("calls")).unwrap_or_default()
 }
 
-fn row_with(root: &Path, extra: &serde_json::Value) -> Rule {
-    let mut review = serde_json::json!({
+fn row_with(root: &Path, extra: &batten_facts::json::Value) -> Rule {
+    let mut review = batten_facts::json::json!({
         "id": REVIEW,
         "prompt": REVIEW,
         "runner": root.join("runner.sh").display().to_string(),
@@ -474,7 +473,7 @@ fn row_with(root: &Path, extra: &serde_json::Value) -> Rule {
     for (key, value) in more {
         base.insert(key.clone(), value.clone());
     }
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": RULE,
         "kind": "policy",
         "scope": "tree",
@@ -487,7 +486,7 @@ fn row_with(root: &Path, extra: &serde_json::Value) -> Rule {
     .expect("the loader accepts the row")
 }
 
-fn verdicts_with(root: &Path, extra: &serde_json::Value) -> Vec<String> {
+fn verdicts_with(root: &Path, extra: &batten_facts::json::Value) -> Vec<String> {
     let verdicts = common::verdicts_in(root);
     rules::run_static(
         &[row_with(root, extra)],

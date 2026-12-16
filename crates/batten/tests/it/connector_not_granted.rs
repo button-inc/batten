@@ -83,7 +83,7 @@ fn fixture(name: &str, allow: Option<&str>) -> PathBuf {
             &format!("{{\n  \"permissions\": {{\n    \"allow\": {entries}\n  }}\n}}\n"),
         );
     }
-    git_in(&repo, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&repo);
     // Tracked, because a consumer's settings file is committed and a suite that
     // only ever judged an untracked one would not be asking this repository's
     // question.

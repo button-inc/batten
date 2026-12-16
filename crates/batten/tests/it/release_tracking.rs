@@ -263,7 +263,7 @@ fn insert(body: &str, at: impl Fn(&str) -> bool, lines: &[&str], before: bool) -
 // --- the engine ---------------------------------------------------------------
 
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "release wire other",
         "kind": "policy",
         "scope": "tree",

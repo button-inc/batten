@@ -135,7 +135,7 @@ impl Published {
     fn new(name: &str) -> Self {
         let root = scratch(name);
         fs::create_dir_all(root.join("schema")).expect("create the schema directory");
-        git_in(&root, &["init", "-q"]);
+        crate::common::init_main(&root);
         let fixture = Self { root };
         fixture.write_schema(&derived_schema());
         fixture.publish("seed", "v0.0.1");
@@ -156,18 +156,18 @@ impl Published {
     /// key exists ONLY at the tag, which is exactly "it was released and then
     /// removed".
     fn publish_then_remove(&self, key: &str, description: &str, tag: &str) {
-        let mut schema: serde_json::Value =
-            serde_json::from_slice(&derived_schema()).expect("the schema is JSON");
+        let mut schema: batten_facts::json::Value =
+            batten_facts::json::from_slice(&derived_schema()).expect("the schema is JSON");
         schema
             .get_mut("properties")
-            .and_then(serde_json::Value::as_object_mut)
+            .and_then(batten_facts::json::Value::as_object_mut)
             .expect("the schema has properties")
             .insert(
                 key.to_owned(),
-                serde_json::json!({ "type": "string", "description": description }),
+                batten_facts::json::json!({ "type": "string", "description": description }),
             );
         self.write_schema(
-            serde_json::to_string_pretty(&schema)
+            batten_facts::json::to_string_pretty(&schema)
                 .expect("the doctored schema serialises")
                 .as_bytes(),
         );
@@ -182,16 +182,16 @@ impl Published {
     /// because the two questions a release answers about its schema are one
     /// comparison read in opposite directions.
     fn publish_without(&self, key: &str, tag: &str) {
-        let mut schema: serde_json::Value =
-            serde_json::from_slice(&derived_schema()).expect("the schema is JSON");
+        let mut schema: batten_facts::json::Value =
+            batten_facts::json::from_slice(&derived_schema()).expect("the schema is JSON");
         schema
             .get_mut("properties")
-            .and_then(serde_json::Value::as_object_mut)
+            .and_then(batten_facts::json::Value::as_object_mut)
             .expect("the schema has properties")
             .remove(key)
             .expect("the key this build accepts is in its own derived schema");
         self.write_schema(
-            serde_json::to_string_pretty(&schema)
+            batten_facts::json::to_string_pretty(&schema)
                 .expect("the doctored schema serialises")
                 .as_bytes(),
         );

@@ -107,7 +107,7 @@ fn now() -> u64 {
 /// Append the owner's answer to `question` as the host's question hook does.
 fn owner_answered(dir: &Path, question: &str, answer: &str, at: u64) {
     use std::io::Write as _;
-    let entry = serde_json::json!({
+    let entry = batten_facts::json::json!({
         "question": question,
         "options": [
             {"label": "Admit the edit", "description": "Override and make the edit."},

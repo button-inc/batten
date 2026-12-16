@@ -182,7 +182,7 @@ fn tally(sources: &[(String, String)], rows: &[Row]) -> (usize, Vec<String>) {
 
 /// A `forbid` row as the loader reads one: `pattern` or `regex`, by `field`.
 fn rule(id: &str, field: &str, value: &str) -> batten::config_model::Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "forbid",
         "glob": "mise-tasks/**",

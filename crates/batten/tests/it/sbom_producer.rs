@@ -69,7 +69,7 @@ use std::process::{Output, Stdio};
 
 use batten::config_model::Rule;
 use batten::rules;
-use serde_json::Value;
+use batten_facts::json::Value;
 
 const PIN: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
 const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
@@ -262,7 +262,7 @@ impl Fixture {
     /// `cargo metadata`'s packages, and an unpacked cache dir for each sourced one.
     fn metadata(&self, packages: &str) {
         self.metadata_uncached(packages);
-        let parsed: Value = serde_json::from_str(packages).expect("packages parse");
+        let parsed: Value = batten_facts::json::from_str(packages).expect("packages parse");
         for package in parsed.as_array().expect("an array") {
             if package["source"].is_null() {
                 continue;
@@ -314,7 +314,7 @@ impl Fixture {
     /// The compiled binary, in the fixture repository, with the stubs first.
     fn batten(&self, args: &[&str]) -> Output {
         let inherited =
-            std::ffi::OsString::from(batten_base::host::var("PATH").unwrap_or_default());
+            std::ffi::OsString::from(batten_facts::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.dir.join("bin")).chain(std::env::split_paths(&inherited)),
         )
@@ -351,7 +351,7 @@ impl Fixture {
 
     fn read(&self, name: &str) -> Value {
         let text = fs::read_to_string(self.repo().join("out").join(name)).expect("a document");
-        serde_json::from_str(&text).expect("the document parses")
+        batten_facts::json::from_str(&text).expect("the document parses")
     }
 }
 
@@ -1045,7 +1045,7 @@ fn record_takes_no_other_flag() {
 const TABLE: &str = "mise-tasks/sbom-actions.tsv";
 
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "pin parse other",
         "kind": "policy",
         "scope": "tree",

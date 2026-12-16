@@ -43,7 +43,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
     // every case here claims the entry gate stops the lap before it looks at the
     // base at all, so a fixture that supplied one would let a case pass over a
     // gate asked too late.
-    common::git_in(&dir, &["checkout", "-q", "-b", "topic"]);
+    crate::common::branch_here(&dir, "topic");
     std::fs::write(dir.join("resp.last"), one_pull_request()).expect("write the canned answer");
     dir
 }

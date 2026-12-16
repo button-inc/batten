@@ -267,7 +267,7 @@ fn the_refusing_arm_emits_a_json_document_and_not_an_internal_failure() {
         )
     };
     assert_eq!(code, 1, "still the usage answer: {said}");
-    let parsed: serde_json::Value = serde_json::from_str(&said)
+    let parsed: batten_facts::json::Value = batten_facts::json::from_str(&said)
         .unwrap_or_else(|error| panic!("`-J` is parseable: {error}: {said}"));
     assert_eq!(parsed["state"], "unprovisioned", "the tag survives: {said}");
     assert_eq!(
@@ -456,14 +456,12 @@ fn an_unspeculated_lap_still_falls_back_to_trunk() {
         common::write(&dir, name, name);
         common::git_in(&dir, &["add", name]);
         common::git_in(&dir, &["commit", "-qm", name]);
-        common::git_in(&dir, &["rev-parse", "HEAD"])
-            .trim()
-            .to_owned()
+        crate::common::head(&dir).trim().to_owned()
     };
     let trunk = commit("trunk.txt");
     let origin = dir.to_string_lossy().into_owned();
     common::git_in(&dir, &["remote", "add", "origin", &origin]);
-    common::git_in(&dir, &["update-ref", "refs/remotes/origin/main", &trunk]);
+    crate::common::set_ref(&dir, "refs/remotes/origin/main", &trunk);
     common::git_in(
         &dir,
         &[

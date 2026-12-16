@@ -35,7 +35,7 @@ fn fixture(name: &str, rows: &str) -> std::path::PathBuf {
     let dir = scratch(name);
     write(&dir, "batten.toml", &format!("version = 1\n\n{rows}"));
     write(&dir, "a.txt", "x\n");
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     registered(&dir);
     dir
 }
@@ -112,7 +112,7 @@ fn repair_fixes_and_says_so_while_the_bare_verb_changes_nothing() {
         Some(&format!("[\"touch\", {}]", json(&path))),
     );
     write(&dir, "batten.toml", &format!("version = 1\n\n{rows}"));
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
 
     let bare = startup(&dir, &[]);
     assert_eq!(out_code(&bare), 1);
@@ -467,7 +467,8 @@ fn the_data_channel_carries_every_row_with_its_verdict() {
         &(row("good", "[\"true\"]", None) + &row("bad", "[\"false\"]", None)),
     );
     let out = startup(&dir, &["-J"]);
-    let rows: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("one JSON document");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&out)).expect("one JSON document");
     let rows = rows.as_array().expect("an array of outcomes");
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0]["id"], "harness-registration");
@@ -513,7 +514,7 @@ fn two_rows_may_not_share_an_id() {
 }
 
 fn json(value: &str) -> String {
-    serde_json::to_string(value).expect("a path is encodable")
+    batten_facts::json::to_string(value).expect("a path is encodable")
 }
 
 fn out_code(output: &Output) -> i32 {

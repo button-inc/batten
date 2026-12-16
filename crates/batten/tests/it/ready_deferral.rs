@@ -62,7 +62,7 @@ fn body(prose: &str) -> String {
 
 /// A payload whose relations carry `related` as `relatedTo` edges.
 fn issue(prose: &str, related: &[&str]) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "id": "CLOUD-1",
         "status": "Todo",
         "relations": {
@@ -233,7 +233,7 @@ fn defer_body() -> String {
 #[test]
 fn a_payload_with_no_relations_key_is_a_gap_not_a_parse_failure_and_not_a_verdict() {
     let dir = repo("gap");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "id": "CLOUD-1",
         "status": "Todo",
         "description": defer_body(),
@@ -255,7 +255,7 @@ fn the_same_body_with_the_key_present_and_empty_is_still_held_to_the_board() {
     // "No edges" is an answer, so the hand-off is one this board does not know
     // about. Only the key differs from the case above.
     let dir = repo("present");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "id": "CLOUD-1",
         "status": "Todo",
         "relations": { "blockedBy": [], "relatedTo": [] },

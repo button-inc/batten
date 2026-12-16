@@ -1888,10 +1888,10 @@ fn fact_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
             found.push(Weakening {
                 kind: WeakeningKind::FactCommandChanged,
                 key: format!("fact[{}].answered-by", base_fact.name),
-                base: column_token(&serde_json::Value::String(
+                base: column_token(&batten_facts::json::Value::String(
                     base_fact.answered_by().to_owned(),
                 )),
-                working: column_token(&serde_json::Value::String(
+                working: column_token(&batten_facts::json::Value::String(
                     working_fact.answered_by().to_owned(),
                 )),
             });
@@ -1979,8 +1979,8 @@ fn fact_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
 /// rather than a tool's output, this module's whole discipline is that a weakening
 /// report carries a digest and never the two texts. So the pair is serialised into
 /// one value and handed to `column_token` like every other comparison here.
-fn counting_shape(fact: &crate::facts::Declared) -> serde_json::Value {
-    serde_json::json!({
+fn counting_shape(fact: &crate::facts::Declared) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "counts": fact.counts,
         "where": fact.matching,
         "blocking": fact.blocking,
@@ -2087,10 +2087,12 @@ fn mint_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
                 kind: WeakeningKind::MintChanged,
                 key: key(base_mint),
                 base: column_token(
-                    &serde_json::to_value(base_mint).unwrap_or(serde_json::Value::Null),
+                    &batten_facts::json::to_value(base_mint)
+                        .unwrap_or(batten_facts::json::Value::Null),
                 ),
                 working: column_token(
-                    &serde_json::to_value(working_mint).unwrap_or(serde_json::Value::Null),
+                    &batten_facts::json::to_value(working_mint)
+                        .unwrap_or(batten_facts::json::Value::Null),
                 ),
             });
         }
@@ -3888,9 +3890,10 @@ const RULE_NARROWING_ON_ARRIVAL: &[(&str, &str)] = &[
 /// a config's patterns are the consumer's, and a pointer names *which* column
 /// moved without carrying what it now says (non-negotiable rule 4).
 fn rule_predicate_weakenings(base: &Rule, working: &Rule) -> Vec<Weakening> {
-    let (Ok(serde_json::Value::Object(from)), Ok(serde_json::Value::Object(to))) =
-        (serde_json::to_value(base), serde_json::to_value(working))
-    else {
+    let (Ok(batten_facts::json::Value::Object(from)), Ok(batten_facts::json::Value::Object(to))) = (
+        batten_facts::json::to_value(base),
+        batten_facts::json::to_value(working),
+    ) else {
         return Vec::new();
     };
     let mut columns: Vec<&String> = from.keys().chain(to.keys()).collect();
@@ -3905,8 +3908,8 @@ fn rule_predicate_weakenings(base: &Rule, working: &Rule) -> Vec<Weakening> {
         })
         .filter_map(|column| {
             let (was, now) = (
-                from.get(column).unwrap_or(&serde_json::Value::Null),
-                to.get(column).unwrap_or(&serde_json::Value::Null),
+                from.get(column).unwrap_or(&batten_facts::json::Value::Null),
+                to.get(column).unwrap_or(&batten_facts::json::Value::Null),
             );
             (was != now && !arrival_is_narrowing(column, was, now)).then(|| {
                 Weakening::new(
@@ -3925,7 +3928,11 @@ fn rule_predicate_weakenings(base: &Rule, working: &Rule) -> Vec<Weakening> {
 /// Split from [`rule_predicate_weakenings`] rather than inlined so the ranking
 /// has a name a test can reach, and so the comparison above stays one
 /// expression.
-fn arrival_is_narrowing(column: &str, was: &serde_json::Value, now: &serde_json::Value) -> bool {
+fn arrival_is_narrowing(
+    column: &str,
+    was: &batten_facts::json::Value,
+    now: &batten_facts::json::Value,
+) -> bool {
     if was.is_null() {
         // The whole column arrived, so the key that arrived is the column.
         return !now.is_null() && declared_narrowing(column);
@@ -3954,8 +3961,11 @@ fn declared_narrowing(key: &str) -> bool {
 /// [`crate::facts::CaptureQuery`] carries none and serializes the same field as
 /// `null`. A ranking that saw only one of those spellings would rank the rule
 /// and not the row inside it.
-fn arrivals_only(base: &serde_json::Value, head: &serde_json::Value) -> Option<Vec<String>> {
-    use serde_json::Value;
+fn arrivals_only(
+    base: &batten_facts::json::Value,
+    head: &batten_facts::json::Value,
+) -> Option<Vec<String>> {
+    use batten_facts::json::Value;
     if base == head {
         return Some(Vec::new());
     }
@@ -4000,7 +4010,7 @@ fn arrivals_only(base: &serde_json::Value, head: &serde_json::Value) -> Option<V
 /// byte-stability is satisfied by a hash of them exactly as it is by a name —
 /// two runs over the same pair of files produce the same token, and neither run
 /// prints what the pattern says.
-fn column_token(value: &serde_json::Value) -> String {
+fn column_token(value: &batten_facts::json::Value) -> String {
     if value.is_null() {
         return "absent".to_owned();
     }
@@ -4044,10 +4054,12 @@ fn recorder_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
                 kind: WeakeningKind::RecorderChanged,
                 key: format!("recorder[{}]", base_recorder.name),
                 base: column_token(
-                    &serde_json::to_value(base_recorder).unwrap_or(serde_json::Value::Null),
+                    &batten_facts::json::to_value(base_recorder)
+                        .unwrap_or(batten_facts::json::Value::Null),
                 ),
                 working: column_token(
-                    &serde_json::to_value(working_recorder).unwrap_or(serde_json::Value::Null),
+                    &batten_facts::json::to_value(working_recorder)
+                        .unwrap_or(batten_facts::json::Value::Null),
                 ),
             });
         }
@@ -4066,12 +4078,14 @@ fn recorder_weakenings(base: &Config, working: &Config) -> Vec<Weakening> {
                     || String::from("-"),
                     |program| {
                         column_token(
-                            &serde_json::to_value(program).unwrap_or(serde_json::Value::Null),
+                            &batten_facts::json::to_value(program)
+                                .unwrap_or(batten_facts::json::Value::Null),
                         )
                     },
                 ),
                 working: column_token(
-                    &serde_json::to_value(working_program).unwrap_or(serde_json::Value::Null),
+                    &batten_facts::json::to_value(working_program)
+                        .unwrap_or(batten_facts::json::Value::Null),
                 ),
             });
         }
@@ -5656,8 +5670,8 @@ mod tests {
         // what arrives is a field on one of them. A nested row carries no
         // `skip_serializing_if`, so the base spells the same absence `null`
         // rather than by omission, and both readings have to rank.
-        let json = |text: &str| -> serde_json::Value {
-            serde_json::from_str(text).expect("a test literal parses")
+        let json = |text: &str| -> batten_facts::json::Value {
+            batten_facts::json::from_str(text).expect("a test literal parses")
         };
         assert_eq!(
             arrivals_only(

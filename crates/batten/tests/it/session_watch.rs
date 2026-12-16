@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use batten::session_watch::{
     Cache, Ending, Inventory, Page, Row, Source, State, UNSTARTED_POLLS, Watch, refresh, state,
 };
-use serde_json::Value;
+use batten_facts::json::Value;
 
 /// A recorded transcript's events, oldest first.
 fn events(name: &str) -> Vec<Value> {
@@ -22,7 +22,7 @@ fn events(name: &str) -> Vec<Value> {
         "crates/batten/tests/fixtures/session-watch/{name}"
     )))
     .expect("the fixture");
-    let document: Value = serde_json::from_str(&text).expect("the fixture parses");
+    let document: Value = batten_facts::json::from_str(&text).expect("the fixture parses");
     match document.pointer("/ccr/data") {
         Some(Value::Array(items)) => items.clone(),
         _ => vec![document],
@@ -31,7 +31,7 @@ fn events(name: &str) -> Vec<Value> {
 
 fn row(id: &str, status: &str, connection: Option<&str>) -> Value {
     let mut row =
-        serde_json::json!({"id": id, "session_status": format!("SESSION_STATUS_{status}")});
+        batten_facts::json::json!({"id": id, "session_status": format!("SESSION_STATUS_{status}")});
     if let Some(connection) = connection {
         row["connection_status"] = Value::from(connection);
     }
@@ -390,7 +390,7 @@ fn wrapped(document: &Value) -> Value {
     let text = format!(
         "<other-session nonce=\"9f\" untrusted=\"true\">\nAnother Claude session's record (JSON):\n    {document}\n</other-session nonce=\"9f\">"
     );
-    serde_json::json!({"content": [{"type": "text", "text": text}]})
+    batten_facts::json::json!({"content": [{"type": "text", "text": text}]})
 }
 
 /// Fails by: a page read wrong off the toolbox's answer, an enveloped record
@@ -399,7 +399,7 @@ fn wrapped(document: &Value) -> Value {
 fn a_recorded_answer_decodes_to_its_page_and_a_failed_one_to_could_not_look() {
     use batten::session_watch::{document, page_of_result};
 
-    let recorded: Value = serde_json::from_str(
+    let recorded: Value = batten_facts::json::from_str(
         &std::fs::read_to_string(common::at_root(
             "crates/batten/tests/fixtures/session-watch/worker-events.json",
         ))
@@ -415,11 +415,10 @@ fn a_recorded_answer_decodes_to_its_page_and_a_failed_one_to_could_not_look() {
         assert_eq!(page.last_id.as_deref(), Some("w5"));
         assert!(!page.has_more);
     }
-    let more = serde_json::json!({"ccr": {"data": [], "has_more": true}});
+    let more = batten_facts::json::json!({"ccr": {"data": [], "has_more": true}});
     assert!(Page::of(&more).unwrap().has_more);
 
-    let failed =
-        serde_json::json!({"isError": true, "content": [{"type": "text", "text": "denied"}]});
+    let failed = batten_facts::json::json!({"isError": true, "content": [{"type": "text", "text": "denied"}]});
     assert_eq!(page_of_result(&failed), None);
     // A `ccr` body naming no `data` is a page answered with no rows, which is
     // what the toolbox sends for one (measured 2026-11-27, a children listing of

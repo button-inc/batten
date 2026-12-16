@@ -326,10 +326,13 @@ fn guard(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(stdin) else {
+    let Ok(payload) = batten_facts::json::from_str::<batten_facts::json::Value>(stdin) else {
         return Ok(ExitCode::Success);
     };
-    let Some(tool) = payload.get("tool_name").and_then(serde_json::Value::as_str) else {
+    let Some(tool) = payload
+        .get("tool_name")
+        .and_then(batten_facts::json::Value::as_str)
+    else {
         return Ok(ExitCode::Success);
     };
     let answer = resolve(inputs, tool);

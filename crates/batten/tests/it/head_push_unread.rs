@@ -33,7 +33,7 @@ fn red_repo(name: &str) -> PathBuf {
         .config(CONFIG)
         .base_commit()
         .build();
-    common::git_in(&dir, &["checkout", "-q", "-b", "work/red"]);
+    crate::common::branch_here(&dir, "work/red");
     let store = dir.join(".git/batten-receipts");
     std::fs::create_dir_all(&store).expect("the receipt store is creatable");
     std::fs::write(
@@ -65,7 +65,7 @@ fn a_sibling_branchs_red_head_is_not_this_branchs() {
 
 /// A Claude Code `PreToolUse` envelope carrying a shell command.
 fn bash_payload(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped}}}}}"

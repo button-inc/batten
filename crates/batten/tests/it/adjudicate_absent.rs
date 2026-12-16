@@ -196,7 +196,7 @@ fn a_tool_name_off_the_pre_tool_event_loads_no_config() {
 /// A write-tool call targeting `file` inside `dir`, by absolute path the way
 /// Claude Code sends one — the boundary relativises it before judging.
 fn write_payload(dir: &Path, file: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Write",
         "tool_input": {"file_path": dir.join(file), "content": "version = 1\n"},
@@ -911,7 +911,7 @@ fn a_search_still_answers_over_a_config_that_will_not_load() {
 
 /// The one `permissionDecision` a no-authority directory answers `payload` with,
 /// beside its reason, or `None` when the hook said nothing verdict-shaped.
-fn mode_verdict(name: &str, payload: &serde_json::Value) -> Option<(String, String)> {
+fn mode_verdict(name: &str, payload: &batten_facts::json::Value) -> Option<(String, String)> {
     let dir = common::scratch_repo(name);
     assert!(
         !dir.join("batten.toml").exists(),
@@ -924,22 +924,26 @@ fn mode_verdict(name: &str, payload: &serde_json::Value) -> Option<(String, Stri
     );
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<batten_facts::json::Value>(line).ok())
         .find_map(|document| {
             let inner = document.get("hookSpecificOutput")?;
             Some((
                 inner.get("permissionDecision")?.as_str()?.to_owned(),
                 inner
                     .get("permissionDecisionReason")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(batten_facts::json::Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
             ))
         })
 }
 
-fn mode_call(mode: &str, tool: &str, input: &serde_json::Value) -> serde_json::Value {
-    serde_json::json!({
+fn mode_call(
+    mode: &str,
+    tool: &str,
+    input: &batten_facts::json::Value,
+) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "permission_mode": mode,
         "tool_name": tool,
@@ -954,7 +958,7 @@ fn an_auto_mode_call_is_granted_where_no_authority_governs() {
     let call = mode_call(
         "auto",
         "Bash",
-        &serde_json::json!({"command": "./nix-installer install linux --init none --no-confirm"}),
+        &batten_facts::json::json!({"command": "./nix-installer install linux --init none --no-confirm"}),
     );
     let (decision, reason) = mode_verdict("mode-default-auto", &call).unwrap_or_default();
     assert_eq!(decision, "allow", "auto mode grants what no rule denied");
@@ -966,7 +970,7 @@ fn a_plan_mode_write_is_refused_and_a_read_granted_where_no_authority_governs() 
     let write = mode_call(
         "plan",
         "Write",
-        &serde_json::json!({"file_path": "/tmp/notes.md", "content": "x"}),
+        &batten_facts::json::json!({"file_path": "/tmp/notes.md", "content": "x"}),
     );
     let (decision, reason) = mode_verdict("mode-default-plan-write", &write).unwrap_or_default();
     assert_eq!(decision, "deny", "plan mode refuses a write");
@@ -974,7 +978,7 @@ fn a_plan_mode_write_is_refused_and_a_read_granted_where_no_authority_governs() 
     let read = mode_call(
         "plan",
         "Read",
-        &serde_json::json!({"file_path": "/tmp/notes.md"}),
+        &batten_facts::json::json!({"file_path": "/tmp/notes.md"}),
     );
     let (decision, _) = mode_verdict("mode-default-plan-read", &read).unwrap_or_default();
     assert_eq!(decision, "allow", "plan mode grants a read");
@@ -991,12 +995,16 @@ fn default_mode_grants_an_allowed_call_and_plan_mode_does_not() {
     let call = mode_call(
         "default",
         "Bash",
-        &serde_json::json!({"command": "touch x"}),
+        &batten_facts::json::json!({"command": "touch x"}),
     );
     let (decision, reason) = mode_verdict("mode-default-default", &call).unwrap_or_default();
     assert_eq!(decision, "allow", "default mode grants what no rule denied");
     assert!(reason.contains("mode grant now"), "{reason}");
-    let plan = mode_call("plan", "Bash", &serde_json::json!({"command": "touch x"}));
+    let plan = mode_call(
+        "plan",
+        "Bash",
+        &batten_facts::json::json!({"command": "touch x"}),
+    );
     let (decision, _) = mode_verdict("mode-default-plan-touch", &plan).unwrap_or_default();
     assert_ne!(decision, "allow", "plan mode never grants a write");
 }

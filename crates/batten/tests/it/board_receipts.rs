@@ -300,7 +300,7 @@ fn current_branch(repo: &Path) -> String {
 }
 
 fn payload(tool: &str, input: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!("{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":{encoded},\"tool_input\":{input}}}")
 }
 
@@ -505,7 +505,7 @@ fn the_measured_duplicate_is_refused_and_then_allowed() {
 fn the_refusal_carries_no_byte_of_the_filing() {
     let repo = repo("row1-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     let output = common::adjudicate_output(
         &repo,
         &["--harness", "exit-code"],
@@ -1006,7 +1006,7 @@ fn row_two_selects_by_suffix_and_nothing_wider() {
 fn row_twos_refusal_carries_no_byte_of_the_edit() {
     let repo = repo("row2-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     let output = common::adjudicate_output(
         &repo,
         &["--harness", "exit-code"],
@@ -1089,8 +1089,8 @@ fn mint_move_receipt(repo: &Path, key: &str, age: u64) {
 
 /// A move to In Review, as the tracker's `state` parameter spells it.
 fn move_to(key: &str, state: &str) -> String {
-    let key = serde_json::to_string(key).expect("encodable");
-    let state = serde_json::to_string(state).expect("encodable");
+    let key = batten_facts::json::to_string(key).expect("encodable");
+    let state = batten_facts::json::to_string(state).expect("encodable");
     format!("{{\"id\":{key},\"state\":{state}}}")
 }
 
@@ -1375,7 +1375,7 @@ fn row_threes_selectors_are_the_guards() {
 fn row_threes_refusal_carries_no_byte_of_the_move() {
     let repo = repo("row3-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     mint_read_receipt(&repo, "CLOUD-1", 5);
     let output = common::adjudicate_output(
         &repo,
@@ -1416,7 +1416,7 @@ fn row_threes_refusal_carries_no_byte_of_the_move() {
 
 /// A post-tool envelope: the event the mint reads, with the host's own result key.
 fn post_tool(tool: &str, response: &str) -> String {
-    let encoded = serde_json::to_string(tool).expect("a tool name is encodable");
+    let encoded = batten_facts::json::to_string(tool).expect("a tool name is encodable");
     format!(
         "{{\"hook_event_name\":\"PostToolUse\",\"tool_name\":{encoded},\
          \"tool_input\":{{}},\"tool_response\":{response}}}"
@@ -1621,7 +1621,7 @@ fn a_subject_that_is_not_a_safe_component_mints_nothing() {
     let repo = repo("mint-read-refuses-a-subject");
     let store = repo.join(".git/batten-receipts");
     for subject in ["../escape", "a/b", "", "."] {
-        let encoded = serde_json::to_string(subject).expect("encodable");
+        let encoded = batten_facts::json::to_string(subject).expect("encodable");
         completed(
             &repo,
             "mcp__Linear__get_issue",
@@ -1698,7 +1698,8 @@ fn a_content_block_envelope_mints_exactly_as_a_bare_payload_does() {
     let expected = receipt(&bare, "issue-read.CLOUD-1").expect("the bare payload mints");
 
     let wrapped = repo("mint-envelope-wrapped");
-    let inner = serde_json::to_string(READ_RESULT).expect("the payload is encodable as text");
+    let inner =
+        batten_facts::json::to_string(READ_RESULT).expect("the payload is encodable as text");
     completed(
         &wrapped,
         "mcp__Linear__get_issue",
@@ -1775,7 +1776,7 @@ fn the_receipt_carries_no_title_and_no_body() {
     // harmless.
     let repo = repo("mint-read-pointer-only");
     let secret = "hunter2-do-not-echo-me";
-    let encoded = serde_json::to_string(secret).expect("encodable");
+    let encoded = batten_facts::json::to_string(secret).expect("encodable");
     completed(
         &repo,
         "mcp__Linear__get_issue",
@@ -1936,7 +1937,7 @@ fn a_zero_hit_search_still_mints_and_a_read_payload_never_does() {
 /// The host's notice, in the shape it actually arrives: a sentence naming the
 /// file, then the guidance lines that follow it.
 fn interception_notice(path: &Path) -> String {
-    serde_json::to_string(&format!(
+    batten_facts::json::to_string(&format!(
         "Error: result (71,501 characters across 1 line) exceeds maximum allowed \
          tokens. Output has been saved to {}.\nFormat: Plain text\nUse offset and \
          limit parameters to read specific portions of the file.",

@@ -346,7 +346,7 @@ fn a_row_past_the_window_ends_the_walk_and_the_window_is_whole() {
     // truncated.
     let store = scratch("stop-whole");
     let canned = forty();
-    let stop = |row: &serde_json::Value| row["id"].as_u64().is_some_and(|id| id < 40);
+    let stop = |row: &batten_facts::json::Value| row["id"].as_u64().is_some_and(|id| id < 40);
     let answer = stopping(&store, &canned, 5, Some(&stop));
     match answer {
         Window::Whole(rows) => {
@@ -384,7 +384,7 @@ fn a_stop_no_row_satisfies_changes_nothing() {
     // count puts it: the stop ends a walk, it never widens one into `Whole`.
     let store = scratch("stop-never");
     let canned = forty();
-    let never = |_: &serde_json::Value| false;
+    let never = |_: &batten_facts::json::Value| false;
     let answer = stopping(&store, &canned, 2, Some(&never));
     assert!(
         matches!(answer, Window::Truncated { read: 4, .. }),

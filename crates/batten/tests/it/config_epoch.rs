@@ -22,7 +22,7 @@ use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 use common::{Fixture, StateHome, batten};
 
@@ -221,25 +221,12 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
     // surface is what the epoch must cover — both the tracked list and the
     // bytes (CLOUD-31).
     let dir = repo("epoch-config-from", "version = 1\n", &[]);
-    for args in [
-        &["init", "-q"][..],
-        &["config", "user.email", "t@example.com"],
-        &["config", "user.name", "t"],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "base"],
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    ] {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays, and test-only: the fixture repository is built by the reference implementation, so `git.rs`'s own backend is never asserted against itself"
-        )]
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(&dir)
-            .streamed_output()
-            .expect("run git");
-        assert!(output.status.success(), "git {args:?} failed");
-    }
+    // In process (CLOUD-3135): the worktree committed and the remote ref set
+    // by `gitwrite`, the writer, so the reader is not judged by itself and no
+    // case spawns git.
+    common::commit_all(&dir, "base");
+    let head = batten::git::head_commit(&dir).expect("the base commit");
+    batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).expect("the remote ref");
     let base = value(&epoch(&dir));
 
     // Change the working tree only. The ref still holds the base bytes.
@@ -273,7 +260,8 @@ fn config_epoch_is_declared_read_in_the_spec() {
         .arg("spec")
         .streamed_output()
         .expect("run batten spec");
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
     let config = spec["subcommands"]
         .as_array()
         .expect("subcommands")
@@ -301,8 +289,8 @@ fn doctor_json_carries_the_same_epoch_the_verb_prints() {
         .current_dir(&dir)
         .streamed_output()
         .expect("run batten doctor");
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert_eq!(report["config_epoch"], printed);
 }
 
@@ -323,8 +311,8 @@ fn doctor_omits_the_epoch_when_the_surface_cannot_be_read() {
         .streamed_output()
         .expect("run batten doctor");
     assert_eq!(output.status.code(), Some(1));
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert!(report.get("config_epoch").is_none(), "got: {report}");
 }
 
@@ -627,25 +615,12 @@ fn config_from_neither_reads_nor_writes_the_cache() {
     // must also leave no record a later worktree run could hit.
     let dir = repo("cache-config-from", "version = 1\n", &[]);
     let home = cache_home("cache-config-from");
-    for args in [
-        &["init", "-q"][..],
-        &["config", "user.email", "t@example.com"],
-        &["config", "user.name", "t"],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "base"],
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    ] {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays, and test-only: the fixture repository is built by the reference implementation, so `git.rs`'s own backend is never asserted against itself"
-        )]
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(&dir)
-            .streamed_output()
-            .expect("run git");
-        assert!(output.status.success(), "git {args:?} failed");
-    }
+    // In process (CLOUD-3135): the worktree committed and the remote ref set
+    // by `gitwrite`, the writer, so the reader is not judged by itself and no
+    // case spawns git.
+    common::commit_all(&dir, "base");
+    let head = batten::git::head_commit(&dir).expect("the base commit");
+    batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).expect("the remote ref");
 
     // Diverge the working tree from the ref, so a cache confusion between them
     // is observable rather than hidden behind two equal answers.

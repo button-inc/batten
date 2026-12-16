@@ -49,12 +49,12 @@ fn manifest_name() -> String {
 /// and each asset's bytes by id. Ids start at 10 so no route's needle is a
 /// prefix of another's.
 fn serve(forge: &Path, tag: &str, assets: &[(String, String)]) {
-    let listing: Vec<serde_json::Value> = assets
+    let listing: Vec<batten_facts::json::Value> = assets
         .iter()
         .enumerate()
-        .map(|(index, (name, _))| serde_json::json!({"id": 10 + index, "name": name}))
+        .map(|(index, (name, _))| batten_facts::json::json!({"id": 10 + index, "name": name}))
         .collect();
-    let body = serde_json::json!({"tag_name": tag, "assets": listing}).to_string();
+    let body = batten_facts::json::json!({"tag_name": tag, "assets": listing}).to_string();
     write(
         forge,
         "release",
@@ -252,12 +252,12 @@ fn no_tag_or_an_empty_tag_falls_back_to_the_latest_release() {
 #[test]
 fn a_draft_release_is_read_from_the_release_list() {
     let (dir, forge) = bench("draft", RELEASE);
-    let listing: Vec<serde_json::Value> = RELEASE
+    let listing: Vec<batten_facts::json::Value> = RELEASE
         .iter()
         .enumerate()
-        .map(|(index, name)| serde_json::json!({"id": 10 + index, "name": name}))
+        .map(|(index, name)| batten_facts::json::json!({"id": 10 + index, "name": name}))
         .collect();
-    let list = serde_json::json!([
+    let list = batten_facts::json::json!([
         {"tag_name": "v9.9.8", "draft": false, "assets": []},
         {"tag_name": "v9.9.9", "draft": true, "assets": listing},
     ]);
