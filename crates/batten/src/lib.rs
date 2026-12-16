@@ -63,6 +63,7 @@ pub mod claim;
 pub mod cli;
 pub use batten_base::clock;
 pub use batten_base::codemod;
+pub mod codemod_recipe;
 pub use batten_base::crate_cut;
 pub use batten_fsio as fsio;
 pub use batten_stream as stream;
