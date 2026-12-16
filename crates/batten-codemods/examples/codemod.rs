@@ -29,6 +29,14 @@ fn main() -> std::io::Result<()> {
     // `levels [src]` and `suggest [src] [n]`: the module graph's structure,
     // as counts and module names (Lakos levels, propagation cost, and the
     // edges whose cut shrinks the largest cycle).
+    // `file <recipe> [root]`: a recipe FILE (any data language its
+    // extension names), schema- and version-checked, over every `.rs` under
+    // `root`. Pointers only: files rewritten, files refused.
+    if asked == "file" {
+        let recipe_path = std::path::PathBuf::from(args.next().unwrap_or_default());
+        let root = args.next().unwrap_or_else(|| String::from("crates"));
+        return run_file(&mut out, &recipe_path, std::path::Path::new(&root));
+    }
     if asked == "levels" || asked == "suggest" {
         return run_graph(&mut out, &asked, &mut args);
     }
@@ -364,4 +372,59 @@ fn walk_matching(
         }
     }
     found
+}
+
+/// A recipe FILE over every `.rs` under `root`: parsed by its extension,
+/// checked against the schema and its declared version, then applied.
+fn run_file(
+    out: &mut impl std::io::Write,
+    recipe_path: &std::path::Path,
+    root: &std::path::Path,
+) -> std::io::Result<()> {
+    let spelled = recipe_path.to_string_lossy();
+    let text = batten::fsio::read_to_string(recipe_path)?;
+    let chosen = match batten::codemod_recipe::parse(&spelled, &text) {
+        Ok(chosen) => chosen,
+        Err(refusal) => {
+            writeln!(out, "{spelled}: not a recipe ({refusal:?})")?;
+            return Ok(());
+        }
+    };
+    // A recipe whose own decoys do not rewrite to their `after` edits nothing.
+    for fixture in &chosen.fixtures {
+        if batten::codemod_recipe::apply(&chosen, &fixture.before)
+            .ok()
+            .as_deref()
+            != Some(fixture.after.as_str())
+        {
+            writeln!(out, "{spelled}: fixture refused")?;
+            return Ok(());
+        }
+    }
+    let (mut read, mut rewritten, mut refused) = (0_usize, 0_usize, 0_usize);
+    for path in walk(root) {
+        if batten::codemod_recipe::skips(&chosen, &path.to_string_lossy()) {
+            continue;
+        }
+        let Ok(source) = batten::fsio::read_to_string(&path) else {
+            refused += 1;
+            continue;
+        };
+        read += 1;
+        match batten::codemod_recipe::apply(&chosen, &source) {
+            Ok(edited) if edited != source => {
+                if batten::durable::replace(&path, edited).is_ok() {
+                    rewritten += 1;
+                } else {
+                    refused += 1;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => refused += 1,
+        }
+    }
+    writeln!(
+        out,
+        "{spelled}: files read {read}, rewritten {rewritten}, refused {refused}"
+    )
 }

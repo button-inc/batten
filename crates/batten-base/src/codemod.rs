@@ -711,6 +711,64 @@ pub fn redirect_spawns(
     Ok(edited)
 }
 
+/// Respell each one-argument `…Command::new(ARG)` whose `ARG`, whitespace
+/// removed, equals a rule's spelling into that rule's template, `$ARG`
+/// replaced by the argument as written. An argument no rule names is left
+/// alone: there is no catch-all, so an unclassified program stays visible to
+/// the lint that bans the constructor.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn respell_constructors(
+    source: &str,
+    edition: Edition,
+    rules: &[(String, String)],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let squeeze = |text: String| -> String { text.split_whitespace().collect() };
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .filter_map(|new| {
+            let callee = squeeze(new.expr()?.syntax().text().to_string());
+            if !(callee == "Command::new" || callee.ends_with("::Command::new")) {
+                return None;
+            }
+            let mut args = new.arg_list()?.args();
+            let only = args.next()?;
+            if args.next().is_some() {
+                return None;
+            }
+            let written = only.syntax().text().to_string();
+            let key = squeeze(written.clone());
+            let (_, template) = rules.iter().find(|(spelling, _)| *spelling == key)?;
+            let range = new.syntax().text_range();
+            Some((
+                usize::from(range.start())..usize::from(range.end()),
+                template.replace("$ARG", &written),
+            ))
+        })
+        .collect();
+    if edits.is_empty() {
+        return Ok(source.to_owned());
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in edits {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
 /// Remove EVERY `#[expect(<lint>, …)]` and `#[cfg_attr(…, expect(<lint>, …))]`,
 /// whatever its owner spells: for a lint raised to `forbid`, where any waiver
 /// is itself the error (E0453) and the compiler then names each site the

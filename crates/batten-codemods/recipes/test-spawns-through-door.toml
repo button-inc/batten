@@ -1,0 +1,39 @@
+requires = "^1.1"
+summary = "Integration-test spawns of the engine and the pinned tools go through the ambient door; fixture programs become declared argv."
+edition = "2024"
+skip = []
+
+[[steps]]
+primitive = "respell-constructors"
+rules = [
+  { arg = 'std::env::current_exe().expect("thistestbinary")', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Engine())' },
+  { arg = 'std::env::current_exe().expect("thisbinary")', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Engine())' },
+  { arg = 'binary', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Engine(std::path::PathBuf::from()))' },
+  { arg = '&binary', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Engine(std::path::PathBuf::from()))' },
+  { arg = '"cargo"', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Cargo)' },
+  { arg = 'env!("CARGO")', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Cargo)' },
+  { arg = 'cargo', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Cargo)' },
+  { arg = '"mise"', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Mise)' },
+  { arg = 'hk', to = 'batten_ambient::process::command(&batten_ambient::process::Program::Hk)' },
+  { arg = 'host_mise()', to = 'batten_ambient::process::declared()' },
+  { arg = 'program', to = 'batten_ambient::process::declared()' },
+  { arg = 'require_tool("pkl")', to = 'batten_ambient::process::declared()' },
+  { arg = '&path', to = 'batten_ambient::process::declared()' },
+  { arg = '&link', to = 'batten_ambient::process::declared()' },
+  { arg = '&rustfmt', to = 'batten_ambient::process::declared()' },
+  { arg = 'common::require_bin("cargo-dist","dist")', to = 'batten_ambient::process::declared()' },
+  { arg = 'opa', to = 'batten_ambient::process::declared()' },
+  { arg = 'env.entry().join("tree/bin/tool")', to = 'batten_ambient::process::declared()' },
+  { arg = 'dest.join("demo")', to = 'batten_ambient::process::declared()' },
+  { arg = 'dest.join(exe("demo"))', to = 'batten_ambient::process::declared()' },
+  { arg = '&linked', to = 'batten_ambient::process::declared()' },
+  { arg = '&shim', to = 'batten_ambient::process::declared()' },
+  { arg = '&suite', to = 'batten_ambient::process::declared()' },
+  { arg = '"rustc"', to = 'batten_ambient::process::declared()' },
+  { arg = 'crate::common::require_tool("node")', to = 'batten_ambient::process::declared()' },
+  { arg = 'bench.script("stop.sh")', to = 'batten_ambient::process::declared()' },
+]
+
+[[fixtures]]
+before = 'fn f() { let c = std::process::Command::new("cargo"); let d = Command::new("sh"); }'
+after = 'fn f() { let c = batten_ambient::process::command(&batten_ambient::process::Program::Cargo); let d = Command::new("sh"); }'

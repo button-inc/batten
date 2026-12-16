@@ -13,7 +13,7 @@ use crate::facts::{Format, Look};
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 0, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 1, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -84,6 +84,12 @@ pub enum Step {
         /// The function the head becomes.
         to: String,
     },
+    /// Each one-argument `Command::new(ARG)` whose argument a rule spells,
+    /// respelled to that rule's template (`$ARG` the argument as written).
+    RespellConstructors {
+        /// The rules, first match wins; an argument none names is kept.
+        rules: Vec<ConstructorRule>,
+    },
     /// Every `#[expect(<lint>)]`, wherever it sits.
     DropExpects {
         /// The lint (`clippy::disallowed_types`).
@@ -96,6 +102,17 @@ pub enum Step {
         /// The spelling that keeps a waiver alive.
         needle: String,
     },
+}
+
+/// One constructor argument, as spelled with whitespace removed, and its
+/// replacement.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConstructorRule {
+    /// The argument's spelling, whitespace removed.
+    pub arg: String,
+    /// The whole call's replacement; `$ARG` is the argument as written.
+    pub to: String,
 }
 
 /// A decoy fixture: `before` rewrites to exactly `after`.
@@ -166,6 +183,13 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
                 method,
                 to,
             } => crate::codemod::redirect_spawns(&text, edition, (program, method), to)?,
+            Step::RespellConstructors { rules } => {
+                let rules: Vec<(String, String)> = rules
+                    .iter()
+                    .map(|rule| (rule.arg.clone(), rule.to.clone()))
+                    .collect();
+                crate::codemod::respell_constructors(&text, edition, &rules)?
+            }
             Step::DropExpects { lint } => crate::codemod::drop_expects(&text, edition, lint)?,
             Step::DropExpectsWithout { lint, needle } => {
                 crate::codemod::drop_expects_without(&text, edition, lint, needle)?
