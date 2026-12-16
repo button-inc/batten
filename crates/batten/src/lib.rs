@@ -20773,10 +20773,6 @@ fn run_lease_hold(
         // the lease ceasing to be this clone's — or `misses` reaching three, which
         // is the point past which the remaining TTL runs out anyway. Not a timer:
         // there is nothing here a wall clock is standing in for.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the heartbeat's interval is the lease's own `beat`; the loop exits when the lease stops being this clone's, or when `misses` reaches three"
-        )]
         std::thread::sleep(std::time::Duration::from_secs(
             u64::try_from(terms.beat).unwrap_or(30),
         ));

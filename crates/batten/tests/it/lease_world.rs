@@ -215,10 +215,6 @@ fn stop_terminates_the_holder_it_names() {
     if cfg!(not(unix)) {
         return;
     }
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the subject is a signal to ANOTHER process, so a real child is the only holder that can receive one"
-    )]
     let mut holder = std::process::Command::new("cat")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())

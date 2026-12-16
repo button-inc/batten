@@ -1326,10 +1326,6 @@ impl Record<'_> {
 /// ONE FUNCTION ON EVERY PLATFORM (#1276): it only decides, and [`lead_group`]
 /// is the no-op where there are no groups, so a second cfg arm was a second
 /// escape in the spawn census for a body that did nothing.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
-)]
 fn group_at_spawn(builder: &mut compio::process::Command, decision: GroupDecision) {
     if decision.groups() {
         lead_group(builder);
@@ -1348,10 +1344,6 @@ fn group_at_spawn(builder: &mut compio::process::Command, decision: GroupDecisio
 /// ONE FUNCTION, THE PLATFORM SPLIT INSIDE IT (#1276): where there are no process
 /// groups it leaves the builder alone, and a cfg twin carried a second escape in
 /// the spawn census for that empty body.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
-)]
 pub(crate) fn lead_group(builder: &mut compio::process::Command) {
     #[cfg(unix)]
     {
@@ -1383,11 +1375,6 @@ pub fn spawn_lock_helper(
 /// # Errors
 ///
 /// When the helper cannot start.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the lock-wait helper (CLOUD-2789): batten re-entered to block on a lock its waiter \
-              can end by closing stdin; `lock_wait`'s `Helper` reaps it on every path"
-)]
 pub fn spawn_lock_helper_as(
     program: &Path,
     path: &Path,
@@ -1862,10 +1849,6 @@ pub(crate) fn on_terminate(work: impl FnOnce() + Send + 'static) {
 /// the default action. A registration that fails is retried by the next arm
 /// rather than remembered as installed.
 #[cfg(unix)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the owner (CLOUD-3135): the process's one signal listener outside a forwarded child"
-)]
 pub(crate) fn unwind_on_terminating_signals() {
     static WATCHING: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
     let Ok(mut installed) = WATCHING.lock() else {
@@ -1963,10 +1946,6 @@ impl Forwarding {
     /// internal error rather than a silent downgrade to unmanaged: a caller that
     /// asked Batten to own the tree and got an unowned one would find out by
     /// leaking processes, which is exactly the state this issue exists to end.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the owner (CLOUD-3135): the forwarder's signal worker, live while a child runs"
-    )]
     pub(crate) fn arm(decision: GroupDecision, grace: Duration) -> Result<Self> {
         use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -2517,10 +2496,6 @@ pub fn env_matches(name: &str, pattern: &str) -> bool {
 }
 
 /// [`keep_env_only`]'s filter on one child's builder; nothing where unset.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
-)]
 fn keep_only_declared(builder: &mut compio::process::Command) {
     let Some(patterns) = ENV_ONLY.get() else {
         return;
@@ -2804,10 +2779,6 @@ impl Coalesced {
     }
 
     /// Start `work` unless a run is still going; a finished one is joined.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the owner (CLOUD-3135): `Coalesced`, one background pass beside a synchronous caller"
-    )]
     pub(crate) fn wake(&self, work: fn()) {
         let Ok(mut running) = self.running.lock() else {
             return;
@@ -2859,10 +2830,6 @@ pub(crate) mod lifeline {
     static WAKE: std::sync::OnceLock<Option<OwnedFd>> = std::sync::OnceLock::new();
 
     /// Run `then` once the process `pidfd` names has exited.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the owner (CLOUD-3135): `lifeline`, the one listener over every watched pidfd"
-    )]
     pub(crate) fn when_gone(pidfd: OwnedFd, then: Then) {
         if let Ok(mut pending) = PENDING.lock() {
             pending.push((pidfd, then));
@@ -3485,10 +3452,6 @@ fn piped_through(
 /// [`piped_through`] with the child's whole exit status, so a caller can tell a
 /// child a signal ended from one that never spawned (CLOUD-3038): `None` here is
 /// only a spawn or wait that failed.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
-)]
 fn piped_through_status(
     root: &Path,
     resolve_root: Option<&Path>,
@@ -3581,10 +3544,6 @@ pub(crate) fn detached(program: &Path, args: &[String], env: &[(&str, &str)]) {
     let _ = spawn_detached(program, args, env, None);
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the detached child IS the point (CLOUD-1480). `piped` above is the waiting path and is exactly what this must not be; both spawns are the placed adapter's"
-)]
 fn spawn_detached(
     program: &Path,
     args: &[String],
@@ -3646,10 +3605,6 @@ fn spawn_detached(
 /// Only when the replacement fails — a program that is not on `PATH`, or not
 /// executable. Success does not return.
 #[cfg(unix)]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: becoming the named program IS the verb, on `provision::become_process`'s reading — there is no in-process form of somebody else's binary (CLOUD-320)"
-)]
 pub fn become_argv<S: AsRef<std::ffi::OsStr>>(argv: &[S]) -> Result<std::convert::Infallible> {
     use std::os::unix::process::CommandExt as _;
     // An empty argv is unreachable — the surface declares the trailing list
@@ -4182,10 +4137,6 @@ fn launched<C: Launched>(
     Ok((forwarding, child, reaper))
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: `exec` IS the spawn adapter, and this is its std row carried onto compio (CLOUD-3135); the program is the caller's declared argv, the conversion owed is the `Runner` seam"
-)]
 fn spawn_child(
     tools_root: &Path,
     program: &str,
@@ -4611,11 +4562,6 @@ use crate::config_model::{ExecConfig, ExecProgress as Progress, OutputFormat, Ou
 // live in `capture` so a caller names them without an edge onto `exec`, and the
 // impl for `Command` is here, where the spawn-placement table already allows
 // it, rather than widening that table to `capture` (#1276).
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: this impl IS the census's one capture route — every spawn site that \
-              reads its child's output reaches its streams through here, not its own loop (#1276)"
-)]
 impl Streamed for std::process::Command {
     /// The command run on a completion runtime in this thread: its program,
     /// arguments, environment and directory as this command holds them, both
@@ -6240,10 +6186,6 @@ mod tests {
     /// Fails by: a published group not reaching the waiter, or a later
     /// abandonment overwriting it (`settle` changing a settled slot).
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is the forwarder's cross-thread handoff: a waiter on another thread"
-    )]
     fn an_adoption_publishes_its_group_once() {
         let adoption = std::sync::Arc::new(super::Adoption::default());
         let waiter = {
@@ -6260,10 +6202,6 @@ mod tests {
     /// for one — the guard's drop is the event that wakes it, where a grace
     /// clock used to be (CLOUD-2789).
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is the forwarder's cross-thread handoff: a waiter on another thread"
-    )]
     fn a_forwarder_that_ends_unadopted_wakes_its_waiter() {
         let adoption = std::sync::Arc::new(super::Adoption::default());
         let guard = super::AdoptionGuard(std::sync::Arc::clone(&adoption));
@@ -6485,10 +6423,6 @@ mod tests {
     /// Fails by: a command Batten was signalled over reporting anything but
     /// `128 + the signal Batten was sent`.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is a signal arriving while the run is in flight, raised from a second thread"
-    )]
     fn a_signalled_run_reports_128_plus_the_signal_batten_was_sent() {
         if !cfg!(unix) {
             return;

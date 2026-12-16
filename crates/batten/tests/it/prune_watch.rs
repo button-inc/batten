@@ -381,10 +381,6 @@ fn a_unit_a_running_program_executes_is_never_collected() {
         std::env::consts::EXE_SUFFIX
     ));
     std::fs::copy(common::batten_exe(), &binary).unwrap();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the case needs a process executing the unit's own binary, which `common::batten` cannot be"
-    )]
     let mut command = std::process::Command::new(&binary);
     // THE RUNNER RUNS AS ITSELF (`BATTEN_ENGINE=local`): since a checkout's
     // build follows the pin (9 Dec), the copy spawned the pinned engine and sat
@@ -1696,10 +1692,6 @@ fn cargo_workspace(dir: &Path) {
 
 /// `cargo build --offline` in `dir`, into `dir/target`, with nothing
 /// redirecting it; the packages it compiled, sorted.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the case is what a real cargo rebuilds after a collection, so it runs cargo"
-)]
 fn cargo_build(dir: &Path) -> Vec<String> {
     use batten::capture::Streamed as _;
     let built = std::process::Command::new(env!("CARGO"))
@@ -1929,10 +1921,6 @@ fn a_traced_watch_writes_its_samples_to_stderr() {
 /// Fails by: a kept executable excluded from the fixture window, so the live
 /// fixture goes with the stale one.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the running suite is a real process under the tree's `deps/`, which the collector reads from the host's process table"
-)]
 fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
     use std::io::Write as _;
     if !cfg!(target_os = "linux") {

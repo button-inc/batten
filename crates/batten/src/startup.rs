@@ -268,10 +268,6 @@ fn ran_clean(root: &Path, argv: &[String], decided_by: Decided) -> Option<bool> 
     let (program, operands) = argv.split_first()?;
     let rest: Vec<&str> = operands.iter().map(String::as_str).collect();
     crate::rules::spawn_resolving(Some(root), program, |program, extra| {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays: a `[[startup]]` row IS a program the operator declared in the committed authority, so there is no in-process form of it to prefer (CLOUD-320)"
-        )]
         let mut command = std::process::Command::new(program);
         command
             .args(extra)
@@ -293,9 +289,7 @@ fn ran_clean(root: &Path, argv: &[String], decided_by: Decided) -> Option<bool> 
                     stdout: false,
                     stderr: true,
                 })
-                .map(|out| {
-                out.status.success() && out.stdout.iter().all(u8::is_ascii_whitespace)
-            }),
+                .map(|out| out.status.success() && out.stdout.iter().all(u8::is_ascii_whitespace)),
         }
     })
     .ok()

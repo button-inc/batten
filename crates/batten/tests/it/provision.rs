@@ -693,10 +693,6 @@ fn a_subtree_entry_runs_its_binary_beside_its_files() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the fixture IS a spawn of the cached binary, and only a real run shows it reads the files beside its own path (CLOUD-2682)"
-    )]
     let ran = std::process::Command::new(env.entry().join("tree/bin/tool"))
         .streamed_output()
         .unwrap();
@@ -823,10 +819,6 @@ fn a_subtree_entry_links_a_launcher_onto_path() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the fixture IS a spawn of the linked launcher, and only a real run shows it reaches the tree through the kernel's `#!` handling (CLOUD-2682)"
-    )]
     let ran = std::process::Command::new(dest.join("demo"))
         .streamed_output()
         .unwrap();
@@ -975,10 +967,6 @@ fn a_repository_that_provisions_nothing_is_not_an_error() {
 /// The listener is moved into a detached thread that accepts and holds. It never
 /// writes, and it dies with the process.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn a_server_that_accepts_and_never_answers_times_out_rather_than_hanging() {
     use std::net::TcpListener;
 
@@ -1057,10 +1045,6 @@ fn apply_within_its_bound(env: &Env, millis: &str) -> Output {
 /// to read the cause off the wall clock — a floor on elapsed time — and the
 /// record is the same discrimination with no clock in it (CLOUD-2059).
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn the_timeout_is_what_ends_it_rather_than_an_instant_failure() {
     use std::net::TcpListener;
 
@@ -1133,10 +1117,6 @@ fn the_timeout_is_what_ends_it_rather_than_an_instant_failure() {
 /// is a VALUE and a status can therefore be chosen. Do not re-add it here.
 #[cfg(target_os = "linux")]
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn host_ca_configuration_reaches_the_fetch() {
     use std::net::TcpListener;
     use std::process::{Command, Stdio};
@@ -1156,10 +1136,6 @@ fn host_ca_configuration_reaches_the_fetch() {
         .local_addr()
         .unwrap()
         .port();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: a loopback TLS listener the case starts and stops, so nothing leaves the machine"
-    )]
     let mut server = Command::new("openssl")
         .args([
             "s_server",
@@ -1349,10 +1325,6 @@ fn a_launcher_hands_the_tool_an_environment_a_manifest_could_not() {
 
     // Run what is on `PATH`, exactly as a shell, a git hook or a session handler
     // would — no batten in the argv, because none of those know about one.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the fixture IS a spawn of the linked launcher, and asserting on anything else would not exercise the kernel's `#!` handling (CLOUD-320)"
-    )]
     let ran = std::process::Command::new(&linked)
         .env("NO_PROXY", "localhost,pypi.example.invalid")
         .env("DEMO_FALLBACK", "from-the-fallback")
@@ -1410,10 +1382,6 @@ fn a_launcher_reached_through_a_symlink_hands_the_tool_that_name() {
 
     let shim = dest.join("named-shim");
     std::os::unix::fs::symlink(dest.join(exe("demo")), &shim).expect("link a shim to the launcher");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: as above, the launcher must be spawned to be exercised (CLOUD-320)"
-    )]
     let mut child = std::process::Command::new(&shim)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1449,10 +1417,6 @@ fn the_prepend_adds_nothing_it_already_carries() {
     env.config(&linking_manifest(&url, &sha, &dest, ENV_ROWS));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: as above, the launcher must be spawned to be exercised (CLOUD-320)"
-    )]
     let ran = std::process::Command::new(dest.join(exe("demo")))
         .env("NO_PROXY", "api.example.invalid,localhost")
         .streamed_output()
@@ -1479,10 +1443,6 @@ fn a_credential_no_source_carries_is_left_unset() {
     env.config(&linking_manifest(&url, &sha, &dest, ENV_ROWS));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: as above, the launcher must be spawned to be exercised (CLOUD-320)"
-    )]
     let ran = std::process::Command::new(dest.join(exe("demo")))
         .env_remove("DEMO_PRIMARY")
         .env_remove("DEMO_FALLBACK")
@@ -1651,10 +1611,6 @@ fn a_conditioned_row_applies_only_where_the_trust_bundle_names_that_authority() 
         let (url, sha) = env.artifact("demo.bin", &bytes);
         env.config(&linking_manifest(&url, &sha, dest, &conditioned_rows(org)));
         assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays: the launcher must be spawned for the condition to be exercised (CLOUD-320)"
-        )]
         let ran = std::process::Command::new(dest.join(exe("demo")))
             .env("SSL_CERT_FILE", &bundle)
             .env_remove("CURL_CA_BUNDLE")
@@ -1700,10 +1656,6 @@ fn an_unreadable_trust_bundle_does_not_apply_the_bypass() {
     ));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: as above, the launcher must be spawned (CLOUD-320)"
-    )]
     let ran = std::process::Command::new(dest.join(exe("demo")))
         .env(
             "SSL_CERT_FILE",
@@ -1883,10 +1835,6 @@ fn launch(env: &Env, dest: &Path, rows: &str, vars: &[(&str, &str)]) -> Output {
     );
     env.config(&linking_manifest(&url, &sha, dest, &rows));
     assert_eq!(env.run(&["provision", "apply"]).status.code(), Some(0));
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the launcher must be spawned for its credential verdict to be read (CLOUD-320)"
-    )]
     let mut command = std::process::Command::new(dest.join("demo"));
     command.current_dir(&env.repo);
     for (name, value) in vars {

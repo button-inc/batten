@@ -931,10 +931,6 @@ fn the_legend_is_within_its_ceiling() {
 /// the mark is an exclusive create, so the existence test and the write are a
 /// single operation and exactly one firing reads "first".
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn parallel_denials_deliver_one_full_copy() {
     let repo = fixture("parallel-denials");
     let command = "head -40 batten.toml";

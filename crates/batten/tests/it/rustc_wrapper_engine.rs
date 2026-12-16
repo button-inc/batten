@@ -24,10 +24,6 @@ use batten::capture::Streamed as _;
 /// `RUSTC_WRAPPER` as `mise env` resolves it at the repository root with
 /// `BATTEN_BIN` set to `engine`.
 fn resolved(engine: &std::path::Path) -> String {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — the subject IS mise's own template resolution, so the gate has to run the resolver; `release_token_precedence` resolves its template the same way"
-    )]
     let mut command = std::process::Command::new("mise");
     command
         .args(["env", "--json"])

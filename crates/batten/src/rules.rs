@@ -8643,10 +8643,6 @@ pub fn record_progress(program: &str, args: &[String]) {
 ///
 /// ONE ESCAPE FOR BOTH (CLOUD-2789): the recorder's own copy, moved here from
 /// the crate root, was a second census row for the same spawn.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: a `command` rule IS a consumer's checker program, and the progress recorder a program its caller names, which is why the kind carries ambient authority and `RuleKind::scopes` keeps it off the mediated call entirely (CLOUD-763, CLOUD-320)"
-)]
 fn quiet_status(
     root: &Path,
     program: &str,

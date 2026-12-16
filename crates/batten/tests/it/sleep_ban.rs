@@ -728,10 +728,6 @@ fn toy(name: &str, body: &str) -> PathBuf {
 /// Drive clippy over the toy crate, deliberately **without** `-D warnings`: the
 /// level under test is the manifest's, and adding the flag would answer a
 /// question nobody is asking.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the second tier IS a clippy run over a throwaway crate, and there is no way to observe what clippy decides about a delay without running it"
-)]
 fn toy_clippy(dir: &Path) -> (bool, String) {
     let cargo =
         batten_ambient::host::var("CARGO").expect("cargo names itself to the test harness it runs");

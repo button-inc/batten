@@ -300,10 +300,6 @@ fn the_record_is_in_declaration_order_whatever_order_they_finish_in() {
 // --- the live capture ----------------------------------------------------------
 
 /// Whether `flock(1)` is installed, so a shell can be a real reader.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: probing for `flock(1)` is asking the host a question about itself, which has no in-process form"
-)]
 fn has_flock() -> bool {
     Command::new("sh")
         .args(["-c", "command -v flock >/dev/null"])
@@ -344,10 +340,6 @@ fn spool_paths(home: &Path, stream: &str, pid: u32, index: usize) -> (PathBuf, P
 /// is asserted: the second process is the whole point, since an in-process
 /// reader would say nothing about a lock the kernel releases when its holder
 /// dies.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the point of the case is a REAL second process contending for the same OS advisory lock — an in-process reader would assert nothing about kernel-released locks"
-)]
 fn read_spool(lock: &Path, watermark: &Path, data: &Path, from: u64) -> String {
     let out = Command::new("flock")
         .args([
@@ -575,10 +567,6 @@ fn a_killed_writer_leaves_a_reader_a_defined_answer_rather_than_a_hang() {
 
     // The lock is takeable — immediately, and without `-w`, which is what makes
     // this an assertion about auto-release rather than about patience.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: taking the lock from outside the process is what makes this an assertion about auto-release rather than about patience"
-    )]
     let taken = Command::new("flock")
         .args([
             "-n",

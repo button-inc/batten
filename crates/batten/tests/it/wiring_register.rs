@@ -287,10 +287,6 @@ fn a_developer_machine_repair_writes_only_the_repository_and_warns_of_user_level
 // --- part 3: `wiring register` writes nothing above the repository ------------
 
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: a live session is a PROCESS whose cwd `/proc/<pid>/cwd` reads, which has no in-process form"
-)]
 fn register_writes_no_project_file_above_the_repository() {
     let (home, repo) = layout("register-above");
     let parent = repo.parent().expect("the clone has a parent").to_path_buf();
@@ -369,10 +365,6 @@ fn merged_registration(findings: &[batten_facts::json::Value]) -> bool {
 }
 
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: a live session is a PROCESS whose cwd `/proc/<pid>/cwd` reads, which has no in-process form"
-)]
 fn doctor_accepts_an_identical_user_registration_and_refuses_a_differing_one() {
     let (home, repo) = layout("doctor-user-registration");
     let all = run(&home, &repo, &["wiring", "register", "--all"], &[]);

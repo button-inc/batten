@@ -66,10 +66,6 @@ fn speculating(name: &str) -> (PathBuf, String, String) {
 
 /// Run the armed child over `dir`, run `meanwhile` once it is armed, then SIGTERM
 /// it and return the signal it died of.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject is a process dying of a signal, so the child is spawned and signalled as the process it is"
-)]
 fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -> Option<i32> {
     let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"));
     child

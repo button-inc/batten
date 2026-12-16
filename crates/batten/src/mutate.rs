@@ -2447,10 +2447,6 @@ fn spawn_command(
 ) -> Result<Ran> {
     SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let program = program.name();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: staging a tree and re-running a suite against it IS this module's effect (CLOUD-1267), and `Program` is the closed set it may run — cargo documents on its variant why no in-process route exists, and a suite or command is the consumer's declared runner (CLOUD-1924, CLOUD-2255)"
-    )]
     let mut command = std::process::Command::new(program);
     command.args(args).current_dir(dir);
     for key in plan.removed {
@@ -10272,10 +10268,6 @@ mod tests {
     /// run reported as `names-no-case`, or as a
     /// verdict, rather than as the could-not-look `suite-timed-out`.
     #[test]
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the case leads the suite's group and joins its member by pid before the bound arms, which only commands built here can do; both run `sleep`, nothing a consumer declares"
-    )]
     fn a_bound_ends_the_suites_whole_group_and_names_the_clock() {
         if !cfg!(unix) {
             return;
@@ -10371,10 +10363,6 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "conversion owed (CLOUD-3135): the fifo read becomes a task on the case's runtime"
-    )]
     fn a_suite_that_exits_is_answered_with_its_status_and_its_group_is_ended() {
         // Only unix has the group to end; elsewhere the wait is waited out.
         if !cfg!(unix) {
@@ -10465,10 +10453,6 @@ mod tests {
     /// Driven directly, because the interleaving that leaves a member behind is
     /// Darwin's alone (CLOUD-2514): on Linux the first kill never misses one.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "conversion owed (CLOUD-3135): the fifo read and the suite become tasks on the case's runtime"
-    )]
     fn a_sweep_ends_what_is_left_in_a_group() {
         // Only unix has the group to sweep.
         if !cfg!(unix) {

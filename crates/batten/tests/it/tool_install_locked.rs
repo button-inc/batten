@@ -1060,10 +1060,6 @@ fn host_mise() -> PathBuf {
 
 /// `mise <args>` in `project`, against the cold `home`, with every ambient
 /// `MISE_*` dropped: exit status and stdout.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject is how the real `mise` resolves a toolchain, so nothing in process can stand in for it"
-)]
 fn cold_mise(project: &Path, home: &Path, args: &[&str]) -> (bool, String) {
     use batten::capture::Streamed as _;
     let mut command = std::process::Command::new(host_mise());

@@ -155,10 +155,6 @@ fn the_allowlist_admits_nothing_beside_the_carry() {
     }
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the carry scripts are Node, run by Renovate rather than by this engine, so their suites are spawned as the program they are"
-)]
 #[test]
 fn the_carry_script_passes_its_own_suite() {
     let output = std::process::Command::new(crate::common::require_tool("node"))

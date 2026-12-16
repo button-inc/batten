@@ -677,10 +677,6 @@ impl Payload {
 /// says "exceeded …ms and was killed" — so the cases that prove it read that
 /// record rather than a wall clock (CLOUD-2059). Each row below takes the bound
 /// away in one way, and its case reads `Pass` where the record should have been.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: a handler IS a program the committed config names, its std row carried onto compio (CLOUD-3135)"
-)]
 fn run_one(root: &Path, handler: &Handler, payload: &Payload) -> Outcome {
     let Some((program, args)) = handler.run.split_first() else {
         return Outcome::Broke(Violation::NotSpawnable);

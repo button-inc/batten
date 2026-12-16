@@ -1533,10 +1533,6 @@ fn a_lap_over_a_clone_with_no_remote_stops_rather_than_lapping_toward_nothing() 
 /// Fails by: the retired dirty-tree refusal back in front of the lap, or a lap
 /// that writes over the checkout's uncommitted edit.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
     let repo = repo("land-lap-dirty");
     // A REMOTE TO RESOLVE, since the lap names its base before it opens.
@@ -1613,10 +1609,6 @@ fn a_lap_over_a_dirty_checkout_runs_and_keeps_the_edit() {
 /// and the gate sits on [`land_ends_when_its_parent_is_killed`], the subject the compiler refuses
 /// elsewhere (`cfg!`, CLOUD-1148).
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the parent shell IS the case: it is killed by its real pid"
-)]
 fn a_lapping_land_ends_when_its_parent_is_killed() {
     if !cfg!(target_os = "linux") {
         return;
@@ -1657,10 +1649,6 @@ fn a_lapping_land_ends_when_its_parent_is_killed() {
 /// on the shell's land child, the parent killed, and land seen gone with
 /// nothing here signalling it.
 #[cfg(target_os = "linux")]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn land_ends_when_its_parent_is_killed(
     parent: &mut std::process::Child,
     lines: impl Iterator<Item = std::io::Result<String>> + Send + 'static,

@@ -1030,10 +1030,6 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
 /// container's publish lands between A's fetch and A's swap — a real publish
 /// through the same transport — and both containers' verdicts are on the ref.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn two_concurrent_mutate_publishers_lose_nothing() {
     let case = "receipt-carry-concurrent";
     let bare = state_repo(case);
@@ -2016,10 +2012,6 @@ pub(crate) struct Wave {
 /// each at once, from threads of their own, to a store that has no slot yet
 /// or, when `existing`, one a first writer already made. The store is the
 /// boundary; each publish is a library call.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool) -> Wave {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let bare = state_repo(case);

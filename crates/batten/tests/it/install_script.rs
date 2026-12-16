@@ -65,10 +65,6 @@ use batten::capture::Streamed as _;
 /// whose two files disagree, so the case judges the shipped text. Unix only,
 /// decided by `cfg!`: the lines are POSIX shell.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the action's own shell lines are what is under test, and `sh` is the program that runs them"
-)]
 fn the_action_installs_its_refs_pin() {
     if cfg!(not(unix)) {
         return;

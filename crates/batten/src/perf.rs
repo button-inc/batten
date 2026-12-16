@@ -547,10 +547,6 @@ fn run(
         Tool::Hyperfine => "hyperfine",
         Tool::Valgrind => "valgrind",
     };
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the two release builds, the benchmark runner and the instruction counter ARE this module's effect (CLOUD-875, CLOUD-2975), and `Tool` closes the set to the release build, the benchmark runner and the instruction counter. `perf-pair` cannot measure a binary without building it, and Surface::VerifyOnly is the boundary that keeps that off the mediated call"
-    )]
     let mut command = std::process::Command::new(program);
     command.args(args).current_dir(dir);
     for (key, value) in env {
@@ -1215,10 +1211,6 @@ fn surface_row<'a>(
 /// rather than restated — the fourth unlinked literal for this spelling is what
 /// CLOUD-1191 removed three of.
 fn mediation_verb(bin: &Path) -> Result<String> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: asking a binary what it declares is this module's effect, exactly as the two release builds beside it are (CLOUD-875). A pair spans two builds, so the answer cannot come from the compiled-in surface"
-    )]
     let mut command = std::process::Command::new(bin);
     let output = command
         .args(["spec", "--format", "json"])

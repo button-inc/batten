@@ -171,10 +171,6 @@ fn runs(dir: &Path) -> usize {
 /// of the environment-scrub list, which is the half that silently rots when a
 /// new variable is added to one and not the other. Not done here because it
 /// edits a suite this change does not otherwise touch — CLOUD-2431.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: these cases run a private COPY of the compiled binary, which `common::batten` cannot target"
-)]
 fn run_from(
     binary: &Path,
     dir: &Path,

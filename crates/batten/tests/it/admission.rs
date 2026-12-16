@@ -445,10 +445,6 @@ fn an_unknown_admission_is_refused_rather_than_minted_on_presentation() {
 }
 
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn two_concurrent_consumes_resolve_to_exactly_one_winner() {
     // The compare-and-set, under the lock this row introduced — `receipt.rs`
     // carried none. Threads rather than a fabricated interleaving, because the

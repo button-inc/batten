@@ -1280,10 +1280,6 @@ pub fn exec_launcher(
         ))
     })?;
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this call IS the tool the operator asked for, and becoming it is the whole verb — there is no in-process form of somebody else's binary (CLOUD-320)"
-    )]
     let mut command = std::process::Command::new(&launch.exec);
     // THE NAME IT WAS CALLED BY, NOT THE CACHED FILE'S (CLOUD-2093). The kernel
     // hands this process the path the launcher was invoked by, and a multicall
@@ -2006,10 +2002,6 @@ fn prepended(current: &str, additions: &[String]) -> String {
 
 /// Replace this process with `command`, or say why it could not be.
 #[cfg(unix)]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the parameter IS the tool the operator asked for, already built by the caller — becoming it is the whole verb, and there is no in-process form of somebody else's binary (CLOUD-320)"
-)]
 fn become_process(
     mut command: std::process::Command,
     exec: &Path,
@@ -2030,10 +2022,6 @@ fn become_process(
 /// Nothing in this repository links on such a host today; the arm exists so the
 /// cross-target build is honest about it.
 #[cfg(not(unix))]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: no exec off unix, so the child must run as a second process"
-)]
 fn become_process(
     mut command: std::process::Command,
     exec: &Path,

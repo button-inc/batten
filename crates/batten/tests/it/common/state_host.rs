@@ -8,10 +8,6 @@ use std::path::{Path, PathBuf};
 use crate::common::scratch;
 
 /// Run git in `dir` with `input` on stdin, returning stdout.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the stand-in IS git's own server half over a local bare repository, which is what makes the CAS under test git's rather than a mock's"
-)]
 pub(crate) fn git_with(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
@@ -65,10 +61,6 @@ pub(crate) fn answer(bare: &Path, url: &str, input: &[u8]) -> Vec<u8> {
 /// exit, so a refusal (`ERR upload-pack: not our ref …`, written before it
 /// exits non-zero) reaches the client as the client would read it from a
 /// real host, rather than as a dropped connection.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the stand-in IS git's own server half over a local bare repository, which is what makes the CAS under test git's rather than a mock's"
-)]
 fn served(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
@@ -336,10 +328,6 @@ pub(crate) fn read_request(stream: &mut impl std::io::BufRead) -> Option<(String
 }
 
 /// Serve `repos` (URL path to bare repository) over loopback HTTPS.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
     use rustls_pki_types::pem::PemObject as _;
     use std::io::Write as _;

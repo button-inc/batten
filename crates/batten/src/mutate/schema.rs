@@ -21022,10 +21022,6 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("src/lib.rs"), prelude_allowing(2, &forbidden)).unwrap();
         // PROCESS-BOUNDARY: the subject is the lint level cargo hands rustc.
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays: the verdict is E0453 from cargo's build of the rendered prelude, which only cargo can give"
-        )]
         let built = {
             use crate::capture::Streamed as _;
             std::process::Command::new(

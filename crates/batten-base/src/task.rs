@@ -1123,10 +1123,6 @@ pub fn singleton_acquire_at(
     // caller declares. The thread's own sleep is handed over by name rather than
     // wrapped, since a wrapper's one-call body has a mutant no case can tell from
     // the real pause.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the module's one declared pause: it separates the two sightings a reclaim requires AND the two asks a queue makes, bounded by `attempts` rather than by a clock, so it is neither a poll nor a timer standing in for an exit condition"
-    )]
     let pause = std::thread::sleep;
     acquire_pausing(lock, pid, recheck, attempts, pause)
 }

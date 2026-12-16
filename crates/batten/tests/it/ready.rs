@@ -2128,10 +2128,6 @@ fn an_issue_key_reaches_the_same_verdict_as_the_piped_payload_with_stdin_closed(
 /// A census row (CLOUD-320): this drives the verb under test as a consumer
 /// invokes it, which is the whole point of the compiled-binary tier — `common`'s
 /// helpers cannot both pipe stdin and carry a per-case state home.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, because the compiled-binary tier is a spawn by definition"
-)]
 fn run_piped(command: &mut std::process::Command, input: &str) -> Output {
     use std::io::Write as _;
     use std::process::Stdio;

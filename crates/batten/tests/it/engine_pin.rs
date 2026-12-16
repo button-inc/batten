@@ -33,10 +33,6 @@ fn run(binary: &Path, dir: &Path, args: &[&str]) -> Output {
     run_engine(binary, dir, args, false)
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the source-pin cases run a private COPY of the compiled binary so its stamp is its own, which `common::batten` cannot target because it names the shared binary"
-)]
 fn run_engine(binary: &Path, dir: &Path, args: &[&str], local: bool) -> Output {
     let mut command = std::process::Command::new(binary);
     command
@@ -254,10 +250,6 @@ fn pinned_checkout(name: &str) -> (PathBuf, PathBuf, PathBuf) {
 
 /// `binary <args>` in `dir`, the follow armed, `path` first on PATH, `guard`
 /// as `BATTEN_ENGINE_UPDATED` when given.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the case runs private COPIES of the binary, which `common::batten` cannot target"
-)]
 fn run_on_path(
     binary: &Path,
     dir: &Path,
@@ -1101,10 +1093,6 @@ fn engine_path_prints_the_cached_pinned_release() {
         path.ends_with(format!("engine/{WANTED}/batten")),
         "{printed}"
     );
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, test-only: runs the cached fixture release to show it is the pin"
-    )]
     let ran = std::process::Command::new(&path)
         .streamed_output()
         .expect("run the cached pin");

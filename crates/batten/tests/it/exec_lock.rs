@@ -43,10 +43,6 @@ fn lock_dir(repo: &Path, key: &str) -> std::path::PathBuf {
 /// Reaped rather than invented: a number picked out of the air can collide with
 /// a live process and turn a reclaim case green for the wrong reason.
 fn dead_pid() -> u32 {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: reaping a real process is the only way to name a pid that is certainly dead, and the reclaim case turns on that — a number picked out of the air can collide with a live process and go green for the wrong reason"
-    )]
     let child = std::process::Command::new("true")
         .spawn()
         .expect("spawn a process that exits immediately");

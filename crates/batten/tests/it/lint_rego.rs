@@ -97,10 +97,6 @@ fn opa_binary() -> PathBuf {
 
 /// `opa fmt -l` over git's index at the repository root: its status and listing.
 fn list_unformatted(opa: &Path) -> (bool, String) {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — CLOUD-843: the subject is the formatter's verdict over the tracked corpus, which only opa can give; the retired suite made the same spawn through `mise run lint:rego`"
-    )]
     let output = std::process::Command::new(opa)
         .args(["fmt", "-l"])
         .args(tracked_modules())

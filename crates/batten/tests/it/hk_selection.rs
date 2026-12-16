@@ -87,10 +87,6 @@ fn hk_binary() -> PathBuf {
 /// working directory is what pins which config is under test: hk has no `--cd`
 /// and resolves `hk.pkl` from where it stands.
 fn plan(hk: &Path, args: &[&str]) -> batten_facts::json::Value {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — CLOUD-843: the subject IS hk's selection over `hk.pkl`, so reading it means asking hk for its plan, as the retired suite did"
-    )]
     let mut command = std::process::Command::new(hk);
     command
         .args(["check", "--plan", "--json"])

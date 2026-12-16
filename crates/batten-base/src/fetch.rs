@@ -70,10 +70,6 @@ mod bound {
 
     /// Await `work`, or its expiry at `within`: the connect and the whole
     /// exchange alike, on the call's compio runtime (CLOUD-3135).
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the fetch's one timed wait: a host that never answers has no event to wait on"
-    )]
     pub(super) async fn total<F: std::future::Future>(
         within: Duration,
         work: F,
@@ -1193,10 +1189,6 @@ mod tests {
 
     /// Run [`tunnel`] against a loopback proxy that reads the CONNECT and
     /// answers `reply`, then hangs up.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is the CONNECT tunnel over a real socket: the loopback proxy answers on a thread of its own"
-    )]
     fn through_proxy(reply: Vec<u8>) -> std::result::Result<(), String> {
         use std::io::{Read as _, Write as _};
         let listener =

@@ -42,10 +42,6 @@ use std::process::Output;
 /// A pid that is certainly not live: the process that owned it has exited and
 /// been reaped.
 fn dead_pid() -> String {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — CLOUD-843: a pid known to be dead is minted by letting a process exit, which is the retired suite's `bash -c 'echo $$'` without the shell"
-    )]
     let mut child = std::process::Command::new("true")
         .spawn()
         .expect("spawn a short-lived process");
@@ -110,10 +106,6 @@ impl Dispatch {
         let link = links.join(hook);
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(common::batten_exe(), &link).unwrap();
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays — CLOUD-2339: git runs a hook as a program named for it, so the dispatch is only observable through a spawn of the link"
-        )]
         let mut command = std::process::Command::new(&link);
         command
             .args(args)

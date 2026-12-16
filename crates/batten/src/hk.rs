@@ -574,10 +574,6 @@ fn compare_surface(committed: &Surface, current: &Surface) -> Vec<Drift> {
 /// carries no version at all — and inferring one from its shape would be
 /// exactly the unrecorded dependency [`Contract::agrees_with`] guards against.
 fn version(root: &Path) -> Look<String> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the contract IS the pinned binary's own answer, so acquiring it runs that binary — the classification, not an accident of it (CLOUD-947)"
-    )]
     let spawned = std::process::Command::new(TOOL)
         .arg("--version")
         .current_dir(root)
@@ -623,10 +619,6 @@ fn profile_words(profiles: &[String]) -> Vec<String> {
 /// drifts the contract, and that is decided here, not by the runner.
 #[doc(hidden)]
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the contract IS the pinned binary's own answer, so acquiring it runs that binary — the classification, not an accident of it (CLOUD-947)"
-)]
 pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::process::Command {
     let mut command = std::process::Command::new(TOOL);
     command

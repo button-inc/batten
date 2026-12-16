@@ -1232,10 +1232,6 @@ fn sweep_killed_on(
 
 /// [`sweep_killed_on`], killed on the first line `kill` answers true for,
 /// each line handed to it in the order said.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn sweep_killed_when(
     repo: &std::path::Path,
     file: &str,
@@ -1617,10 +1613,6 @@ fn reach_record_prints_a_line_per_phase() {
 /// the hand-off's floor ignored, `handed` not called after a seal, the stop
 /// flag never set (the join hangs), or the default floor read as 0 or 1.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn an_in_flight_seal_is_made_and_handed_off_during_the_suite() {
     let _ = common::require_bin("nextest", "cargo-nextest");
     let run = |name: &str, floor: Option<&str>| {
@@ -1813,18 +1805,10 @@ fn an_orphaned_recorder_never_signals_its_new_parent_on_linux() {
     rustix::process::set_child_subreaper(Some(rustix::process::getpid())).expect("subreaper");
     let reach = common::scratch(&format!("orphaned-recorder-{}", std::process::id())).join("reach");
     std::fs::create_dir_all(&reach).unwrap();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the owner is a process this case ends, which `common::batten` cannot be"
-    )]
     let mut owner = std::process::Command::new("cat")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .expect("start the owner");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the recorder's starting parent must exit first, so it is a shell's background job"
-    )]
     let mut starter = std::process::Command::new("sh");
     starter
         .args([

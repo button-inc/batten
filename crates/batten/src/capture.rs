@@ -2616,10 +2616,6 @@ pub fn spawned<C>(
 /// arguments, environment and directory as it holds them. Its stdio and group
 /// are the caller's to set on the result.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "the owning module's one adapter: a `std` command built elsewhere becomes a child this module's runtime drives (CLOUD-2692, CLOUD-3135)"
-)]
 pub fn on_runtime(command: &std::process::Command) -> compio::process::Command {
     let mut built = compio::process::Command::new(command.get_program());
     built.args(command.get_args());
@@ -3285,14 +3281,6 @@ fn take_call_lock(dir: &Path) -> Result<Option<std::fs::File>> {
         match fs4::FileExt::try_lock(&lock) {
             Ok(()) => return Ok(Some(lock)),
             Err(fs4::TryLockError::WouldBlock) => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "the backoff between `try_lock` attempts, bounded by \
-                              `CALL_LOCK_ATTEMPTS`: the loop exits on the lock being taken or on \
-                              that count being exhausted, which is the `None` this returns — an \
-                              unbounded wait here would let a stuck holder block a mediated call \
-                              (CLOUD-1177)"
-                )]
                 std::thread::sleep(CALL_LOCK_BACKOFF);
             }
             Err(fs4::TryLockError::Error(err)) => {

@@ -406,10 +406,6 @@ const REAPED_LOCK: &str = "BATTEN_REAPED_LOCK";
 /// Fails by: `hold_linked` treating the helper's failure as final, so the
 /// child panics instead of reopening and holding the fresh lock.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, test-only: the waiter must be another process, whose helper inherits the stop point from its environment, and a FIFO is made by `mkfifo`, which no door in `common` makes"
-)]
 fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
     use batten_facts::lock_wait::{Mode, try_acquire};
     use batten_facts::stop::{GO, REPORT, STOP};
@@ -611,10 +607,6 @@ fn a_cases_teardown_touches_only_its_own_scratch() {
 /// armed on whichever thread asked first, which removed `x6b`'s and `x1`'s tls
 /// dir and git `current_dir` mid-case.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn a_helper_threads_end_leaves_the_live_cases_scratch() {
     let made = std::thread::spawn(|| crate::common::scratch("helper-asked-first"))
         .join()

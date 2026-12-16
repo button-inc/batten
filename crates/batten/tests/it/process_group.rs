@@ -628,10 +628,6 @@ fn a_session_leader_declines_even_with_the_opt_in_on() {
     if !cfg!(target_os = "linux") {
         return;
     }
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: probing for `setsid` is asking the host a question about itself"
-    )]
     let installed = Command::new("sh")
         .args(["-c", "command -v setsid >/dev/null"])
         .status()
@@ -650,10 +646,6 @@ fn a_session_leader_declines_even_with_the_opt_in_on() {
     // Built by hand rather than through `common::batten()`, because the program
     // being run is `setsid` and Batten is its argument. `--wait` keeps the status
     // meaningful: without it `setsid` returns the moment it has forked.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: `setsid` is what makes Batten a session leader, which is mise's second decline rule and cannot be observed without it"
-    )]
     let mut command = Command::new("setsid");
     command
         .arg("--wait")
@@ -853,10 +845,6 @@ fn a_surviving_grandchild_cannot_hang_exec() {
 /// IN PROCESS (CLOUD-2904): the clean path's teardown is the library's, and
 /// the drain's notices come back as data rather than off the binary's stderr.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn an_owned_tree_ends_with_its_child_on_a_clean_exit() {
     // LEAN (CLOUD-2904): in process, ownership forced, so only a root.
     let dir = Fixture::lean("pgroup-clean-exit").build();
@@ -912,10 +900,6 @@ fn an_owned_tree_ends_with_its_child_on_a_clean_exit() {
 /// Fails by: the live process table never consulted, so no orphan is ever
 /// proven and nothing is reaped; or every group read as one.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: an orphaned group is a property of processes this one is not, so only a real spawn can leave one"
-)]
 fn a_group_its_leader_and_registrant_left_is_an_orphan() {
     use std::os::unix::process::CommandExt as _;
 
@@ -960,10 +944,6 @@ fn a_group_its_leader_and_registrant_left_is_an_orphan() {
 ///
 /// Fails by: the seed left running, its lock left held, or nothing owed.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: ending a seed's group is a property of a process this one is not, so only a real spawn can stand in for it"
-)]
 fn a_lap_taking_the_land_singleton_ends_a_running_reach_seed() {
     use std::os::unix::process::CommandExt as _;
 
@@ -1046,10 +1026,6 @@ fn build_tree(dir: &Path, life: &Path, leash: &Note, sync: &Note, ready: &Note) 
 /// waits before escalating is `GROUP_GRACE`, which `exec`'s own unit case
 /// holds at five seconds or more; waiting it out here proved nothing more and
 /// cost each case five seconds.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn the_tree_dies_whole_on(name: &str, nested: bool) {
     let case = format!(
         "pgroup-tree-{name}-{}",

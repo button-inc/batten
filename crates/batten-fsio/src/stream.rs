@@ -380,10 +380,6 @@ pub fn fan_out_arriving<T: Sync, R: Send>(
     let next = std::sync::atomic::AtomicUsize::new(0);
     let stopped = std::sync::atomic::AtomicBool::new(false);
     let (sent, arrivals) = std::sync::mpsc::channel::<(usize, R)>();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the owner: the workspace's one compute fan-out (CLOUD-3135)"
-    )]
     std::thread::scope(|scope| {
         for _ in 0..workers {
             let sent = sent.clone();

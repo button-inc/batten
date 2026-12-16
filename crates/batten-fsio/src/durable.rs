@@ -722,10 +722,6 @@ mod tests {
     /// A mutant that overwrites on create reddens here: of many threads racing
     /// to create one name, exactly one is told it created it, and its contents
     /// are what the file holds.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is threads racing one file: exclusivity and whole records under concurrent writers"
-    )]
     #[test]
     fn exactly_one_of_many_concurrent_creators_wins() {
         let dir = scratch("exclusive");
@@ -765,10 +761,6 @@ mod tests {
     /// THE UNSYNCED TIER KEEPS EVERY PROPERTY BUT THE WAIT (CLOUD-2315): one
     /// winner among racing creators, the winner's bytes whole, no temp left, and
     /// an append that lands as one line. Only the disk sync is dropped.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is threads racing one file: exclusivity and whole records under concurrent writers"
-    )]
     #[test]
     fn the_atomic_tier_keeps_exclusivity_and_whole_records() {
         let dir = scratch("atomic-tier");
@@ -889,10 +881,6 @@ mod tests {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is threads racing one file: exclusivity and whole records under concurrent writers"
-    )]
     #[test]
     fn concurrent_appends_never_interleave_inside_a_line() {
         // THE DISCRIMINATING CASE. Long lines, many writers: a `writeln!` split

@@ -193,10 +193,6 @@ pub(crate) fn release_host(
     main_pin: &str,
     served: &str,
 ) -> (common::TlsWww, Vec<(String, String)>) {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: `engine install` untars what it fetches, so the fixture release has to be a real gzipped tar and `tar` is what writes one"
-    )]
     use std::process::Command;
 
     let root = home.join("www");
@@ -230,10 +226,6 @@ pub(crate) fn release_host(
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let archive = home.join("release.tar.gz");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the spawn the import above names"
-    )]
     let packed = Command::new("tar")
         .arg("-czf")
         .arg(&archive)
@@ -1592,10 +1584,6 @@ mod repair {
 
     /// [`run_from`], with `served` set after the case's own environment: a
     /// fixture release host's address and trust, which the case otherwise strips.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the update replaces the binary it runs, so each case runs a private COPY of the compiled binary, which `common::batten` cannot target"
-    )]
     fn run_with(
         binary: &Path,
         dir: &Path,
@@ -2203,10 +2191,6 @@ mod repair {
 
     /// A loopback HTTP host answering every request with `body`, on a thread
     /// that ends with the test process. The lock's one reachable URL.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-    )]
     fn serve(body: Vec<u8>) -> u16 {
         use std::io::{Read as _, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -2295,10 +2279,6 @@ mod repair {
     /// a mise whose data, cache and state are `cold`'s and empty. Every ambient
     /// `MISE_*` is dropped, so the auto-install defaults are a cold
     /// container's and not the suite's.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the subject is the shell line the floor admits, run whole by `sh -c`, under a real mise"
-    )]
     fn run_repair(dir: &Path, cold: &Path, repair: &str) -> Output {
         let path = std::env::join_paths([
             dir.join("bin"),

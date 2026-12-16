@@ -235,10 +235,6 @@ pub struct Resolved {
 /// because the stream carries no version at all — and inferring one from the
 /// diagnostics would be exactly the unrecorded dependency this guards against.
 fn version(root: &Path, launcher: &Launcher) -> Look<String> {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this fact IS Cost::Effect — resolving it runs a program, which is the classification, not an accident of it. The version is provenance and a fact without it is not canonical (CLOUD-760)"
-    )]
     let spawned = std::process::Command::new(&launcher.program)
         .args(launcher.argv(&["clippy", "--version"]))
         .envs(launcher.env.iter().map(|(key, value)| (key, value)))
@@ -290,10 +286,6 @@ pub fn resolve(root: &Path, launcher: &Launcher) -> Look<Resolved> {
         return Look::CouldNotLook;
     };
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: this fact IS Cost::Effect — resolving it runs the delegated analyser, which is the classification. Adopting clippy rather than computing name resolution is CLOUD-756's decision"
-    )]
     let spawned = std::process::Command::new(&launcher.program)
         .args(launcher.argv(ANALYSER_FLAGS))
         .envs(launcher.env.iter().map(|(key, value)| (key, value)))

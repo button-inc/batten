@@ -312,13 +312,6 @@ fn an_admission_in_the_store_disarms_the_committed_protected_gate() {
     );
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject of `the_hatch_is_load_bearing` is what \
-              the CHILD's environment carries, so the fixture has to be a real process \
-              and the helper has to name the type `common::batten()` hands it. There is \
-              no in-process form of \"the engine ran without the hatch\"."
-)]
 fn run(command: &mut std::process::Command, payload: &str) -> Option<i32> {
     let mut child = command
         .args(["adjudicate", "--harness", "exit-code"])

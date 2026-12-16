@@ -208,10 +208,6 @@ impl Compared {
 
 /// Run the comparison against a git rev — the tool's own path.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: this module IS the cargo-semver-checks adapter, which is what `policy/spawn-adapters.rego` places it for. The delegated tool is the whole mechanism (CLOUD-1050)"
-)]
 pub fn against_rev(
     root: &Path,
     toolchain: &str,
@@ -262,10 +258,6 @@ pub fn against_rev(
 
 /// Run the comparison against a rustdoc JSON built from the baseline's own lock.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the adapter's second invocation, for the same reason as the first — the fallback exists because the tool's own baseline generation discards the lock (CLOUD-1050)"
-)]
 pub fn against_rustdoc(
     root: &Path,
     toolchain: &str,
@@ -331,10 +323,6 @@ pub fn against_rustdoc(
 /// belongs to the same delegated analyser as the two below, and `current_dir` is
 /// how the caller's root reaches it, exactly as it does for them.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: asking the active compiler its version is how the pin is READ rather than restated, and it is the same delegated toolchain the two comparisons below invoke (CLOUD-1050)"
-)]
 pub fn toolchain(root: &Path) -> Option<String> {
     if let Some(named) = named_toolchain(batten_ambient::host::var("SEMVER_TOOLCHAIN")) {
         return Some(named);
@@ -428,10 +416,6 @@ pub fn prepare_scratch(at: &Path, package: &str) -> std::io::Result<()> {
 /// one was expected — and each carries ONE line saying which. A caller must not
 /// read any of them as a clean comparison, and a gate that cannot say why it
 /// could not look is the shape this repository refuses to ship.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: building the baseline is this adapter's own work, and the doc build is what the lock route IS (CLOUD-1050)"
-)]
 pub fn baseline_rustdoc(
     root: &Path,
     toolchain: &str,
@@ -558,10 +542,6 @@ pub fn baseline_rustdoc(
 /// # Errors
 ///
 /// Could-not-look, one line saying which — never a clean comparison.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the current half of the lock route, and the same delegated doc build its baseline twin performs (CLOUD-1399)"
-)]
 pub fn current_rustdoc(
     root: &Path,
     toolchain: &str,

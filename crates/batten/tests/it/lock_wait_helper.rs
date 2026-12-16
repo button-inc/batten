@@ -149,11 +149,6 @@ fn a_stop_mid_wait_ends_the_helper_and_returns_stopped() {
 /// Fails by: a holder that DIES (rather than releasing) leaving the waiter
 /// parked. The holder is another process, killed on the helper's park event.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: a holder that dies is a property of another process, so only \
-              a real spawn can be one"
-)]
 fn a_holder_that_dies_hands_the_lock_over() {
     use std::io::BufRead as _;
 
@@ -192,11 +187,6 @@ fn a_holder_that_dies_hands_the_lock_over() {
 /// spawner installed, `acquire` must wait in the kernel through a helper, which
 /// sees every release, rather than on close events.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: a foreign holder is a property of another process, so only a \
-              real spawn can be one"
-)]
 fn a_foreign_holder_released_with_no_close_event_hands_the_lock_over() {
     use std::io::{BufRead as _, Write as _};
 

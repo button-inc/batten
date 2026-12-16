@@ -2181,10 +2181,6 @@ fn nothing_a_killed_lap_held_stops_the_next_one() {
 /// Fails by: a disk wait with no entry line, a waiter that returns while the
 /// collector still holds its tree, or one that keeps the lock it waited for.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn a_disk_wait_records_its_entry_and_waits_on_the_holder() {
     let clone = common::scratch("land-disk-wait");
     quick_checkout(&clone);

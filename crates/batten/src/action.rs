@@ -154,10 +154,6 @@ pub fn fire(actions: &[Action], event: Event, facts: Facts<'_>, err: &mut dyn Wr
         // only trace, on a path that by construction cannot fail the call, so an
         // unresolved action would be the quietest of the lot. `.` is where this
         // spawn resolves a relative name, no `current_dir` being set.
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays: `fire` returns nothing and every stream is discarded, so this spawn cannot change the answer — which is the property that makes it safe, not a debt (CLOUD-91)"
-        )]
         let status =
             crate::rules::spawn_resolving(Some(Path::new(".")), program, |program, extra| {
                 Command::new(program)

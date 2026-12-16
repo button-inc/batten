@@ -225,10 +225,6 @@ const FIX_PASSES: usize = 8;
 /// --benches`) plus the caller's `scope`, as cargo's JSON stream.
 fn check_stream(verb: &[&str], units: &[&str], scope: &[String]) -> std::io::Result<String> {
     use batten::capture::Streamed as _;
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: asking the compiler for its diagnostics is this mode's whole input; the codemods crate is never released"
-    )]
     let mut command = std::process::Command::new("cargo");
     let output = command
         .args(verb)

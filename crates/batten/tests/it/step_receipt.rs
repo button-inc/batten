@@ -1331,10 +1331,6 @@ fn stage_seconds(err: &str, step: &str, how: &str) -> Option<f64> {
 /// and the command cannot exit before the EOF that close sends. So the
 /// command's own wall time is at least the span, whatever the host's speed, and
 /// nothing here waits on a duration.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn held_step(repo: &Repo) -> (Output, u64) {
     // BESIDE the repository, never in it: a read of the tree that opened a
     // FIFO would block on it, and that is no subject of this case.

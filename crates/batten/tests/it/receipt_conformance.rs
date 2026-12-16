@@ -1024,20 +1024,12 @@ fn await_gone(_watched: &Watch) {}
 /// `command`, started in a process group of its own, so the child leaves the
 /// test's group. Off Linux the command is returned as it is.
 #[cfg(target_os = "linux")]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: it spawns nothing, it only sets the process group on a command its caller spawns"
-)]
 fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
     use std::os::unix::process::CommandExt as _;
     command.process_group(0)
 }
 
 #[cfg(not(target_os = "linux"))]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: it spawns nothing, it returns its caller's command unchanged"
-)]
 fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
     command
 }
@@ -1045,10 +1037,6 @@ fn detached(command: &mut std::process::Command) -> &mut std::process::Command {
 /// I1, sound: every unit the lap did not run is re-executed straight from the
 /// fixture, with no receipt, and must give the verdict the lap reported for it.
 /// The harness asks the engine nothing. `Err` names each disagreement.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: re-executing a fixture unit outside the engine is the point, so the harness asks the engine nothing"
-)]
 fn sound(dir: &Path, lap_green: bool, not_run: &[&Unit]) -> Result<(), Vec<String>> {
     let disagree: Vec<String> = not_run
         .iter()
@@ -2245,10 +2233,6 @@ fn case_x12(case: &Case) -> Outcome {
 }
 
 /// E4: ten branches, each one unit different, in ten containers at once.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn ten_branches() -> Outcome {
     let pool = Pool::new("e4");
     let (seed, seed_state) = pool.container();
@@ -2767,10 +2751,6 @@ fn case_f4(case: &Case) -> Outcome {
 // IN PROCESS (CLOUD-2904, the testing trophy), as F4: the store's answer to a
 // change is a library call over a store seeded with every unit's pass, so no
 // 300-test crate is built, laped, traced or run to ask it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn case_f3(case: &Case) -> Outcome {
     use crate::receipt_publish::change_published_over;
     let (big, small) = std::thread::scope(|scope| {
@@ -4300,10 +4280,6 @@ fn kill_group(pid: u32) {
 /// comes first of that report and the lap's exit: a lap that never reached the
 /// hold panics with its `record` rather than leaving the read blocked.
 #[cfg(unix)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn held_or_ended(child: std::process::Child, report: &Path, record: &Path) -> u32 {
     let pid = child.id();
     let (said, heard) = std::sync::mpsc::channel::<Option<String>>();
@@ -4377,10 +4353,6 @@ fn reach_seeded(
     );
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn case_f6(case: &Case) -> Outcome {
     // IN PROCESS (CLOUD-2904, the testing trophy), as F4: a fresh container's
     // lap over a store with one unit left open is a pull and a publish, asked
@@ -6987,10 +6959,6 @@ fn ran_is_read_from_the_units_ledger() {
 ///
 /// Fails by: counting by process group, which a detached child leaves.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the case needs a raw child it can move out of its process group, which no common helper spawns"
-)]
 fn a_process_that_left_the_group_is_counted() {
     // OFF LINUX THERE IS NOTHING TO COUNT IN: `procs_left` reads procfs, so
     // the case observes nothing there and asserts nothing.
@@ -7065,10 +7033,6 @@ fn pushed(pool: &Pool, dir: &Path, refspec: &str) {
 }
 
 /// `git` against the loopback host, trusting its CA, never prompting.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: a git client that must reach the loopback store with the proxy and CA variables cleared, which `common::git_in` keeps"
-)]
 fn git_over(
     host: &crate::common::state_host::Host,
     dir: &Path,
@@ -7260,10 +7224,6 @@ fn compiled(root: &Path, name: &str, source: &str) -> PathBuf {
     let file = root.join(format!("{name}.rs"));
     std::fs::write(&file, source).expect("write the program");
     let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: compiling a fixture program is a raw rustc call, which no common helper makes"
-    )]
     let built = std::process::Command::new("rustc")
         .args(["--edition", "2024", "-o"])
         .arg(&exe)
@@ -7325,10 +7285,6 @@ fn main() {{
 ///
 /// Fails by: a shim that does not append, or one that recurses into itself.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the case runs the rustc shim directly, as cargo would, to read the ledger it writes"
-)]
 fn compiles_is_read_from_the_shim_ledger() {
     let root = common::scratch("receipt-conformance-shim");
     let ledger = root.join("compiles");
@@ -7536,10 +7492,6 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
 /// Fails by: a recovery lap that fails or repeats a finished unit twice over,
 /// a process surviving the kill, or a hold that blocks a lap it should not.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn every_engine_stop_point_killed_recovers_in_the_same_container() {
     if !cfg!(target_os = "linux") {
         return;
@@ -7649,10 +7601,6 @@ fn runs_until_done(case: &Case, n: u64, bound: u64) -> u64 {
 
 /// One X1 cell at `point`: `None` when the unwired lap never reaches it, else
 /// the units the recovery lap ran.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn x1_cell(point: &str) -> Option<Vec<String>> {
     let (dir, ledger) = fixture(&format!("x1-{point}"));
     let root = dir.parent().expect("the fixture's root").to_path_buf();
@@ -7789,10 +7737,6 @@ fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
 /// A cell asserts the recovery is green, leaves no process, and runs no unit
 /// that had already run; a point no lap reaches measures nothing, so the case
 /// fails unless both K3 cells (a store write every cold lap makes) fired.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn case_x1(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
@@ -7991,10 +7935,6 @@ fn case_x4(case: &Case) -> Outcome {
 /// X2: every engine stop point, killed in a wired container that is then
 /// destroyed, and recovered in a fresh one ([`x2_cell`]), all in parallel. The
 /// case fails unless the K3 cell fired.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn case_x2(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
@@ -8081,10 +8021,6 @@ fn x3_cell(point: &str) -> Option<usize> {
 /// during the recovery" is the same point at each depth; the full 14^3
 /// cross-product is 2,744 fixtures and X1 already covers every point once. The
 /// case fails unless the K3 chain reached depth 3.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn case_x3(_case: &Case) -> Outcome {
     if !cfg!(target_os = "linux") {
         return measured(&[]);
@@ -8271,10 +8207,6 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
 /// Fails by: a stop that leaves a half-written record the next run trusts, so
 /// a unit is skipped (`ran` short), or a record written twice at one head.
 #[cfg(target_os = "linux")]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn record_after_a_stop(case: &Case) -> Outcome {
     let mut outcome = measured(&[]);
     let mut per_step: Option<String> = None;
@@ -8750,10 +8682,6 @@ fn torn_store_refetched(case: &Case) -> Outcome {
 /// that exits before it reaches the stop wakes the reader itself, and its
 /// stderr comes back as the error instead of a hang.
 #[cfg(unix)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String> {
     let lap =
         rustix::process::Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid");
@@ -8800,10 +8728,6 @@ fn kill_at_stop(_: std::process::Child, _: &Path) -> Result<(), String> {
 /// 1200 s timeout; a watcher on the lap's pidfd opens the fifo once the lap is
 /// gone, which ends the read empty instead.
 #[cfg(unix)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
     let watched = watch(&lap_pid.to_string());
     let wake = report.to_path_buf();
@@ -8948,10 +8872,6 @@ fn stopped_publish(case: &Case) -> Outcome {
 }
 
 /// X8's race: `one` and a second clone lap at once on branches of their own.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn two_swaps_keep_the_union(
     case: &Case,
     one: &Path,
@@ -9252,10 +9172,6 @@ fn leftovers_cleared(_: &Case, _: &[&str]) -> Outcome {
 /// X10: the first lap held at its first unit; the second started beside it
 /// (at the same head for K20, at a new commit for K20b); then the first
 /// released.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn two_laps_at_once(case: &Case) -> Outcome {
     use std::io::Write as _;
     let mut outcome = measured(&[]);
@@ -9447,10 +9363,6 @@ fn store_refuses_a_row(_: &Case) -> Outcome {
 /// with nothing unpushed; `manual` counts the kinds that needed more. Then
 /// the local kinds, no file handles and disk full, the same way; a local I/O
 /// error is not replayed here.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn operations_fail(case: &Case) -> Outcome {
     use crate::common::state_host::Fault;
     let mut manual = 0;
@@ -10569,10 +10481,6 @@ fn case_b17(case: &Case) -> Outcome {
     // test and the lap dies before the mutation step starts; the next lap's
     // sweep must still judge `add`'s mutants, not read the test's pass as the
     // change already swept.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: B17's test step, the toy crate's own `cargo test` run as the lap's test row would, its output only asserted green"
-    )]
     let tested = std::process::Command::new("cargo")
         .args(["test", "--quiet"])
         .current_dir(&dir)
@@ -10835,10 +10743,6 @@ fn clear_tallies(dir: &Path) {
 /// with no journal: how many cases it ran, by `ledger`.
 fn bare_ran(dir: &Path, ledger: &Path) -> usize {
     let bare = ledger.with_extension("bare");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the bare arm is cargo nextest run with no journal, which no common helper makes"
-    )]
     let status = std::process::Command::new("cargo")
         .current_dir(dir)
         // The outer run's profile names one this fixture does not declare.

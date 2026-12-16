@@ -592,10 +592,6 @@ fn a_step_that_hangs_is_killed_at_its_declared_bound() {
         .expect("a pid");
     // `ps` rather than `/proc`, which the macOS leg does not have. A killed
     // orphan is reaped by init on its own schedule, so a zombie is dead too.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, test-only: asking the OS whether a pid lives is a question for `ps`, and no door in `common` answers it"
-    )]
     let state = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", &grandchild.to_string()])
         .streamed_output()

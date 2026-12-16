@@ -595,10 +595,6 @@ fn staging_fixture(name: &str, stashing: bool) -> PathBuf {
 /// refuse rather than measure.
 fn run_fixture_gate(dir: &Path) {
     let hk = common::require_tool("hk");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — CLOUD-1268: the subject IS a gate definition, so exercising it means running hk. The retired suite made this same spawn; it moved rather than being added, and it goes when `hk.pkl` does"
-    )]
     let status = std::process::Command::new(hk)
         .args(["run", "pre-commit"])
         .current_dir(dir)

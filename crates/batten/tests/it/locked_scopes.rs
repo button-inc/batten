@@ -46,10 +46,6 @@ fn make_executable(path: &Path) {
 
 /// `mise run toolchain-check` in `project`, with `home`'s data dir and global
 /// config, every ambient `MISE_*` dropped: whether it exited 0.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject is how the real `mise` scopes locked mode, so nothing in process can stand in for it"
-)]
 fn toolchain_check(project: &Path, home: &Path) -> (bool, String) {
     use batten::capture::Streamed as _;
     let mut command = std::process::Command::new(host_mise());

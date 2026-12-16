@@ -912,16 +912,6 @@ pub fn pause_until(seconds: f64, stop: &std::sync::atomic::AtomicBool) {
 /// where no runtime can be built, as `batten-fsio`'s reads do. Two faces of one
 /// clock rather than two clocks: `waiver add refused` holds the crate's count of
 /// exemptions where it was, and the reason below names both bounds it serves.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the crate's one clock, serving two bounded waits. The interval between conditional \
-              requests is the SERVER'S: `interval_for` raises it to whatever `X-Poll-Interval` \
-              asked for and never lowers it, and the loop exits on the required set reaching a \
-              verdict (`Verdict::Green`, `Verdict::Red`, `Verdict::DeadEnd`), never on a clock. \
-              The disk watcher's sampling floor is bounded by its band: one period must be \
-              shorter than `min_free_mb` over the volume's peak write rate, and it exits on its \
-              stop flag (CLOUD-1177, CLOUD-497, CLOUD-2782)"
-)]
 pub mod clock {
     // HOW MANY WAITS THIS PROCESS HAS SERVED, for a case to assert the pause
     // went through the clock without reading the clock itself (CLOUD-2789).
@@ -939,10 +929,6 @@ pub mod clock {
     /// wait on an event, so every timed wait in the crate is this clock's
     /// (CLOUD-1177, CLOUD-2692). The event is polled first, so one already
     /// ended is never reported as timed out.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the crate's one clock: every bounded wait on an event is this function, so the timer it races is named once (CLOUD-1177)"
-    )]
     pub async fn within<F: std::future::Future>(
         bound: std::time::Duration,
         event: F,

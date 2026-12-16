@@ -409,10 +409,6 @@ fn the_walk_starts_at_the_workspace_members() {
 }
 
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: resolving the REAL macOS graph is the whole of this case, and it is the only evidence that the fixtures above agree with the tree the release actually links"
-)]
 fn the_repo_as_it_stands_has_no_sdk_requiring_dependency() {
     // The anti-vacuity arm, against the graph as it actually resolves FOR macOS.
     // Every case above drives a fixture; this one is the only evidence that the

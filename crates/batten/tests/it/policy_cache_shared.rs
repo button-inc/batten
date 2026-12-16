@@ -46,10 +46,6 @@ fn module(tag: &str) -> String {
 }
 
 /// Run the child over `root` in a fresh process: how many engines it built.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the subject is what a SECOND PROCESS compiles, so the reader is spawned as the process it is"
-)]
 fn engines_in_a_fresh_process(root: &std::path::Path) -> usize {
     let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
         .args([

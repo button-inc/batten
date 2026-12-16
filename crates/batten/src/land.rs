@@ -1539,10 +1539,6 @@ fn trunk_arm(
 }
 
 /// [`wait_reading`] over the reads and pause `waiting` names.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): the arms become tasks on the step graph's runtime"
-)]
 fn raced(
     (config, roster, trunk): (
         &crate::pr_watch::Config,

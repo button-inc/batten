@@ -502,10 +502,6 @@ fn the_closure_walk_reaches_only_what_the_evaluator_builds() {
 
 /// Restored by name (CLOUD-2904): removed by ae5afa86e, the only case resolving the REAL graph.
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: resolving the REAL graph is the whole of this case, and it is the only evidence that the fixtures above agree with the tree `Cargo.toml`'s pin comment makes its claim about. The spawn is `cargo metadata` — the producer's own effect, which house-style §5 keeps outside the engine — and never a reading this tier re-implements"
-)]
 fn the_repos_real_graph_is_clean_today() {
     // The anti-vacuity arm, against the tree as it actually resolves. Every case
     // above drives a fixture; this one is the only evidence that the pair agrees

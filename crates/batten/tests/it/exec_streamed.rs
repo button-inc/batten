@@ -17,10 +17,6 @@ fn streamed_output_is_output_with_every_stream_pumped() {
     if !cfg!(unix) {
         return;
     }
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the case IS a spawn, because the adapter's contract is about a real child's pipes"
-    )]
     let ran = std::process::Command::new("sh")
         .args([
             "-c",
@@ -46,10 +42,6 @@ fn a_kept_stream_is_left_as_the_caller_set_it() {
     let dir = crate::common::scratch("exec-streamed-keep");
     let input = dir.join("in");
     std::fs::write(&input, "from the file").unwrap();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the case IS a spawn, because the adapter's contract is about a real child's pipes"
-    )]
     let cat = || std::process::Command::new("cat");
     let kept = cat()
         .streamed_output_from(std::fs::File::open(&input).unwrap().into())

@@ -592,10 +592,6 @@ pub fn around<T>(watch: Option<DiskWatch<'_>>, body: impl FnOnce() -> T) -> (T, 
 
 /// [`around`] with the watcher's runtime on `driver`, or the platform's choice
 /// for `None`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): the watcher becomes a future beside the watched body once the step chain is async"
-)]
 fn around_on<T>(
     driver: Option<compio::driver::DriverType>,
     watch: Option<DiskWatch<'_>>,

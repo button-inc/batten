@@ -706,10 +706,6 @@ fn land_said(leak: &Path) -> std::path::PathBuf {
 /// running child, never a `Command`, so the spawn's `#[expect]` is on the one
 /// function that spawns (`policy/spawn-factory.rego`).
 #[cfg(target_os = "linux")]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: the parent shell IS the case: a stop is sent to its real pid"
-)]
 fn spawn_land_lap_shell(dir: &Path, leak: &Path) -> std::process::Child {
     let url = dir.display().to_string();
     common::git_in(dir, &["remote", "add", "origin", &url]);

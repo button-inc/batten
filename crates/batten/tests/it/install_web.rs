@@ -43,10 +43,6 @@ use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the import both spawns below need, annotated at every site the way the other suites in this directory are"
-)]
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -74,10 +70,6 @@ fn tarball(dir: &std::path::Path) -> Vec<u8> {
     // Executable, as the binary in a real release archive is.
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let archive = dir.join("payload.tar.gz");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the bootstrap untars what it downloads, so the fixture payload has to be a real gzipped tar and `tar` is what writes one"
-    )]
     let status = Command::new("tar")
         .args([
             "-czf",
@@ -128,10 +120,6 @@ fn host(build: impl FnOnce(&str) -> Vec<Route>) -> String {
 
 /// [`host`], also returning the path of every request it answered, in order —
 /// so a case can count a retry, or show no request was made at all.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn logged_host(build: impl FnOnce(&str) -> Vec<Route>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
@@ -286,10 +274,6 @@ fn install_in(
         batten::install::render_bootstrap("batten", "https://example.invalid/unused", lock),
     )
     .unwrap();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the subject of this suite IS a shell program, so there is nothing to assert without running it"
-    )]
     let mut command = Command::new("sh");
     command
         .arg(&script)
@@ -900,10 +884,6 @@ fn dist_installer(dir: &std::path::Path, target: &str, archive: &[u8]) -> std::p
 
 /// Run cargo-dist in `ws` and require it to succeed.
 fn run_dist(ws: &std::path::Path, args: &[&str]) {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the subject is cargo-dist's own generator, so the case runs it rather than a restatement of it"
-    )]
     let ran = Command::new(common::require_bin("cargo-dist", "dist"))
         .args(args)
         .current_dir(ws)
@@ -927,10 +907,6 @@ fn dist_tarball(dir: &std::path::Path, target: &str) -> Vec<u8> {
     std::fs::write(&stub, "#!/bin/sh\necho \"ran $*\"\n").unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let archive = dir.join("dist-payload.tar.gz");
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the installer untars what it downloads, so the fixture payload has to be a real gzipped tar"
-    )]
     let status = Command::new("tar")
         .args([
             "-czf",
@@ -962,10 +938,6 @@ fn run_dist_installer(
     .unwrap();
     let into = dir.join("installed");
     std::fs::create_dir_all(&into).unwrap();
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the subject is the generated POSIX installer, which only `sh` runs"
-    )]
     let ran = Command::new("sh")
         .arg(installer)
         .env("BATTEN_DOWNLOAD_URL", format!("file://{}", www.display()))

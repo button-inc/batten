@@ -437,10 +437,6 @@ fn every_declared_row_applies_in_process_and_changes_its_file() {
 /// place `sed` is still run, and only as the oracle; a host without it fails.
 #[cfg(unix)]
 #[test]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: `sed` is the oracle the in-process applier is compared against, never a route the engine takes"
-)]
 fn the_in_process_applier_matches_sed_on_every_declared_row() {
     use std::process::{Command, Stdio};
 
@@ -865,10 +861,6 @@ struct Hung {
 #[cfg(unix)]
 impl Hung {
     /// Make both fifos and start reading them, before the toy can run.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-    )]
     fn watch(note: &Path, alive: &Path) -> Self {
         common::fifo(note);
         common::fifo(alive);
@@ -905,10 +897,6 @@ impl Hung {
     /// exit closes the note empty and the case fails with what the sweep said,
     /// read from `stderr`. BOTH ARE EVENTS, never a clock (`sleep_ban`).
     #[cfg(target_os = "linux")]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-    )]
     fn started_or(&self, sweep: u32, stderr: &Path) -> Vec<u32> {
         use std::os::unix::fs::OpenOptionsExt as _;
         let note = self.note.clone();

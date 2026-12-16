@@ -133,10 +133,6 @@ fn the_committed_table_reproduces() {
 /// running is the asserted-instead-of-measured claim the subject exists to
 /// refuse, so the property is isolation rather than a lock.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn two_checks_at_once_do_not_measure_each_other() {
     // THE PUBLISHED TABLE IS A LINUX MEASUREMENT, so byte-exact reproduction is
     // a property of that platform only. Measured on #928's `windows` leg: the

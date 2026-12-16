@@ -607,12 +607,6 @@ struct HungUp;
 /// waiter closed it on its `Stop`, its return or its death. The lock blocks on
 /// the runtime's pool; the hang-up is stdin reading ready on the runtime.
 fn lock_or_hang_up(file: File, mode: Mode) -> Result<std::io::Result<()>, HungUp> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "blocks by design, on the runtime's pool: this one-purpose helper's whole job \
-                  is the lock call, ended by an event and never by time: the holder's release, \
-                  or its waiter hanging up stdin"
-    )]
     let lock = move || match mode {
         Mode::Exclusive => file.lock(),
         Mode::Shared => file.lock_shared(),
@@ -802,10 +796,6 @@ mod tests {
     /// Fails by: a stop raised by another thread while the waiter is parked
     /// not waking it. The stop is raised on the waiter's own park event.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is a second thread: a stop or a release raised while the waiter is parked"
-    )]
     fn a_stop_raised_during_the_wait_wakes_it() {
         let (path, file) = lock_file("woken");
         assert!(attempt(&file, Mode::Exclusive).unwrap());
@@ -837,10 +827,6 @@ mod tests {
     /// good. The holder is another descriptor, dropped on the waiter's park
     /// event, so the lock is provably taken by the wake and not the first try.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is a second thread: a stop or a release raised while the waiter is parked"
-    )]
     fn a_release_by_the_holder_hands_the_lock_over() {
         let (path, holder) = lock_file("handover");
         assert!(attempt(&holder, Mode::Exclusive).unwrap());
@@ -962,10 +948,6 @@ mod tests {
     /// (admission's two concurrent consumers). The first thread's hold is
     /// dropped on the second's park event.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is a second thread: a stop or a release raised while the waiter is parked"
-    )]
     fn a_second_thread_waits_for_the_first_rather_than_being_refused() {
         let (path, file) = lock_file("second-thread");
         let Taken::Held(first) = acquire(file, &path, Mode::Exclusive, None).unwrap() else {
@@ -1010,10 +992,6 @@ mod tests {
     /// event to come. The holder's guard drops on the waiter's park event while
     /// a twin keeps the description open past the join.
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the subject is a second thread: a stop or a release raised while the waiter is parked"
-    )]
     fn a_waiter_wakes_on_a_release_no_close_follows() {
         let (path, file) = lock_file("twin-wake");
         let Taken::Held(first) = acquire(file, &path, Mode::Exclusive, None).unwrap() else {

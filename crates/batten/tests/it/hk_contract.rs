@@ -590,10 +590,6 @@ fn a_staged_crate_root_is_formatted_without_its_children() {
             .skip(1)
             .map(|word| word.replace("{{files}}", file))
             .collect();
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays, and test-only: the subject is the pinned formatter's own verdict on a scratch file; a read-only `--check`"
-        )]
         let mut process = std::process::Command::new(&rustfmt);
         process.args(&argv).current_dir(&dir);
         code(&process.streamed_output().expect("rustfmt runs"))

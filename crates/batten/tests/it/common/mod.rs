@@ -125,10 +125,6 @@ fn run_name() -> String {
 /// it has exited: about one directory per live worker. CRASH-ONLY: no exit hook
 /// is needed, and a killed case's directory goes at the next start, as
 /// [`collect_leaked_state`] does for leaked state.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn run_scratch() -> &'static Path {
     static RUN: std::sync::OnceLock<(PathBuf, batten_facts::lock_wait::Held)> =
         std::sync::OnceLock::new();
@@ -405,10 +401,6 @@ pub(crate) const SUITE_TMP: &str = "batten-suite";
 
 /// `parent`'s directory for this run, created, held shared for the process's
 /// life, and with every finished sibling run reaped first.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn held_run(parent: &Path) -> (PathBuf, batten_facts::lock_wait::Held) {
     {
         let parent = parent.to_path_buf();
@@ -1378,10 +1370,6 @@ impl Settled {
 
 /// The command [`batten_as`] spawns, configured and not yet run. Private, so
 /// its only callers are that door and [`hook_env`], which reads it.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: builds the one door's command for `batten_as` and lets `hook_env` read its environment without a spawn (CLOUD-2904)"
-)]
 fn hook_command(program: &Path) -> Batten {
     let mut command = Command::new(program);
     for name in declared_env_vars() {
@@ -1474,10 +1462,6 @@ pub(crate) fn place_build(at: &Path) -> PathBuf {
 /// `~/.rustup` and `~/.cargo` its own home holds — exactly as [`mise_dirs`]
 /// resolves mise's, because the `cargo` on `PATH` is a rustup proxy that would
 /// otherwise look for a toolchain under the empty home and find none.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the harness spawn it configures: which home a child resolves is a property of the child's environment"
-)]
 fn pin_home(command: &mut Command) {
     static TOOLCHAIN: std::sync::LazyLock<Vec<(&'static str, PathBuf)>> =
         std::sync::LazyLock::new(|| {
@@ -1516,10 +1500,6 @@ pub(crate) fn scratch_home() -> &'static Path {
 /// SPELLED HERE, NOT READ FROM `batten::testing::home_pins`, for
 /// [`state_roots`]'s reason: this is the oracle the door is checked against.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the harness spawn it reads: the subject is what a child's environment carries"
-)]
 pub(crate) fn homes(command: &Command) -> Vec<(String, PathBuf)> {
     command
         .get_envs()
@@ -1552,16 +1532,8 @@ pub(crate) fn homes(command: &Command) -> Vec<(String, PathBuf)> {
 /// and spawning it — so `Drop`, matklad's drop-bomb shape, asserts the same
 /// thing once the statement ends. That one has already run; it is the backstop
 /// that keeps the exit red, not the guard that keeps the checkout clean.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the door wraps the one spawn of the binary under test"
-)]
 pub(crate) struct Batten(Command, batten::capture::Keep);
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the door hands out the command it wraps"
-)]
 impl std::ops::Deref for Batten {
     type Target = Command;
 
@@ -1570,10 +1542,6 @@ impl std::ops::Deref for Batten {
     }
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the door hands out the command it wraps"
-)]
 impl std::ops::DerefMut for Batten {
     fn deref_mut(&mut self) -> &mut Command {
         &mut self.0
@@ -2058,10 +2026,6 @@ fn mise_dirs() -> &'static [(&'static str, PathBuf)] {
 /// at mise's default here, the same case silently installs for twenty seconds on
 /// a developer's machine and nowhere else. The harness now answers the way CI
 /// does, so a cold mise is a named failure in both places rather than a cost in one.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the harness spawn it configures: which mise a child reaches is a property of the child's environment"
-)]
 fn pin_mise(command: &mut Command) {
     // cargo-mutants never mutates `tests/`, so this loop's guard is a case:
     // `primitives::a_redirected_state_root_leaves_mises_installs_where_they_are`
@@ -2142,10 +2106,6 @@ pub(crate) fn task_env(name: &str) -> String {
 
 /// `bash -c <body>` in `dir`, with `dir/bin` first on `PATH` for the stubs a
 /// tier plants there.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: a mise task body is shell, so running it is a spawn by definition, and this is the one site every task-body tier shares"
-)]
 #[must_use]
 pub(crate) fn task_bash(dir: &Path, body: &str) -> Batten {
     let inherited = ambient_path();
@@ -2227,10 +2187,6 @@ pub(crate) fn mise_task(dir: &Path, task: &str, env: &[(&str, &str)], input: &st
 /// stubs in `dir/bin` and then the engine under test first on `PATH`. It
 /// configures the caller's command rather than returning one, so the spawn stays
 /// with [`task_bash`], the factory that names it (`policy/spawn-factory.rego`).
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays: configures and never spawns; the command is task_bash's, whose own expect names the program"
-)]
 fn scrub(command: &mut std::process::Command, dir: &Path) {
     let template = batten();
     for (name, value) in template.get_envs() {
@@ -2385,10 +2341,6 @@ pub(crate) const TRACED_REQUIRED: &str = "BATTEN_TEST_TRACED_REQUIRED";
 /// When `mise` cannot run, or `bin` does not resolve to a file.
 #[must_use]
 pub(crate) fn require_bin(tool: &str, bin: &str) -> PathBuf {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: resolving a pinned tool is what `mise exec` does in the task, and a fixture repo carries no mise config for `mise exec` to read (CLOUD-843, CLOUD-1268, CLOUD-1991)"
-    )]
     let output = std::process::Command::new("mise")
         .args(["which", bin])
         .current_dir(at_root("."))
@@ -2429,10 +2381,6 @@ pub(crate) fn pkl_ca_selection(
 /// could-not-fetch as its verdict; one helper means no spawn can forget the
 /// flag, and `pkl_ca.rs`'s census holds every other test file to it.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only (CLOUD-2841): the suite's one `pkl` spawn — `pkl eval` evaluates hk's config and the fix-selection predicate, which the engine does not host; a read with no effect"
-)]
 pub(crate) fn pkl_command() -> Command {
     let mut command = Command::new(require_tool("pkl"));
     command.args(pkl_argv(
@@ -2654,10 +2602,6 @@ pub(crate) fn scratch_state_root() -> &'static Path {
 /// subdirectory rather than at the root, so including it would make a caller
 /// compare two different things under one name.
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the harness spawn it reads: the subject is what a child's environment carries, which is a property of the command rather than of anything in-process"
-)]
 pub(crate) fn state_roots(command: &Command) -> Vec<(String, PathBuf)> {
     command
         .get_envs()
@@ -2700,10 +2644,6 @@ pub(crate) fn run(dir: &Path, args: &[&str]) -> Output {
 /// fixture even once the data dir is contained.
 ///
 /// [`state_root`]: ../../src/state.rs
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the harness spawn it configures: scrubbing the ambient state root is a property of the child's environment, not a call this could make in-process"
-)]
 pub(crate) fn state_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     at_home(state_dir(command, &home.join("data")), home)
 }
@@ -2724,10 +2664,6 @@ pub(crate) fn state_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut C
 /// `home_dir()` RESOLVES TO for a verb whose subject is a file under it. A suite
 /// wanting both calls both; `state_home` calls this so no site can have the
 /// data dir contained and the home ambient.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the harness spawn it configures: scrubbing the ambient home is a property of the child's environment, not a call this could make in-process"
-)]
 pub(crate) fn at_home<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     command.envs(batten::testing::home_pins(home))
 }
@@ -2755,10 +2691,6 @@ pub(crate) trait StateHome {
     fn at_home(&mut self, home: &Path) -> &mut Self;
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the harness spawn it extends: the trait exists so a builder chain keeps its isolation in place rather than being hoisted apart (CLOUD-619)"
-)]
 impl StateHome for Command {
     fn state_home(&mut self, home: &Path) -> &mut Self {
         state_home(self, home)
@@ -2785,10 +2717,6 @@ impl StateHome for Command {
 /// where state goes, and a helper that set it would be answering a question its
 /// caller did not ask. [`state_home`] sets it because a home is exactly what it
 /// takes.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays with the harness spawn it configures: [`state_home`]'s sibling for a fixture that names its state root outright"
-)]
 pub(crate) fn state_dir<'a>(command: &'a mut Command, dir: &Path) -> &'a mut Command {
     command
         .envs(batten::testing::state_pins(dir))
@@ -2937,10 +2865,6 @@ pub(crate) fn serena_home() -> PathBuf {
 /// Run `command` in `dir` with `args`, writing `input` to its stdin and closing
 /// it, and capture its output. Refuses a fall-through BEFORE the spawn, since it
 /// runs below `Batten`'s own methods.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: this IS the spawn-and-pipe harness, and taking the command lets the two entry points above share one body rather than drifting apart — the founding reason this module exists"
-)]
 #[must_use]
 pub(crate) fn stdin_run(command: &mut Command, dir: &Path, args: &[&str], input: &str) -> Output {
     use std::io::Write as _;
@@ -2995,10 +2919,6 @@ pub(crate) fn stdin_run(command: &mut Command, dir: &Path, args: &[&str], input:
 /// # Errors
 ///
 /// The child cannot be waited for.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test-only: a fixture's own child, its stdin written before the wait, collected by std"
-)]
 pub(crate) fn finished(child: std::process::Child) -> std::io::Result<Output> {
     child.wait_with_output()
 }
@@ -3397,10 +3317,6 @@ pub(crate) fn git_exe() -> &'static Path {
 }
 
 #[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: fixtures are built by the reference implementation on purpose, so `git.rs`'s own backend is never asserted against itself"
-)]
 pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(git_exe());
     command
@@ -4645,10 +4561,6 @@ pub(crate) fn schema_leaf<'a>(
 /// and the watch would otherwise be missed — and a refused attempt blocks on
 /// that close rather than on a clock (CLOUD-2789). Linux is where `ETXTBSY`
 /// lives; elsewhere a refused attempt is simply asked again.
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: it spawns a private COPY of the binary, which `batten` cannot target"
-)]
 pub(crate) fn spawn_copy(command: &mut std::process::Command) -> std::process::Child {
     loop {
         // The copy as the spawn will resolve it: a relative program is relative
@@ -4688,18 +4600,10 @@ pub(crate) fn spawn_copy(command: &mut std::process::Command) -> std::process::C
 /// end-entity certificate as its own issuer, so the old shape would fail the
 /// trusted arm for a reason that has nothing to do with the property under test.
 pub(crate) fn mint_ca_and_server_certificate(tls: &Path) {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays, and test-only: the import the spawn below needs, annotated at both sites the way every other openssl row in this file is"
-    )]
     use std::process::Command;
 
     let at = |name: &str| tls.join(name).to_str().unwrap().to_owned();
     let openssl = |args: &[&str]| {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays, and test-only: the fixture's key material has to be one nothing public signs, and `openssl` is what generates it"
-        )]
         let run = Command::new("openssl")
             .args(args)
             .current_dir(tls)
@@ -4807,10 +4711,6 @@ pub(crate) fn tls_www(tls: &Path, root: &Path) -> TlsWww {
             .local_addr()
             .unwrap()
             .port();
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays, and test-only: a loopback TLS listener the case starts and stops, so nothing leaves the machine"
-        )]
         let child = Command::new("openssl")
             .args(["s_server", "-accept", &port.to_string(), "-cert"])
             .arg(tls.join("cert.pem"))
@@ -4843,10 +4743,6 @@ const TLS_PORT_TRIES: usize = 8;
 /// Without `-quiet`, because that is what silences it. Once listening, the rest
 /// of stdout is drained on a thread, so a chatty listener never blocks on a
 /// full pipe.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "conversion owed (CLOUD-3135): a test thread standing in for a seam (a fake server, a blocking read, a parallel fixture); see the seam table in `rules/rust.md`"
-)]
 fn tls_listening(mut host: TlsWww) -> Result<TlsWww, std::process::ExitStatus> {
     use std::io::{BufRead as _, Read as _};
     let mut said = std::io::BufReader::new(host.child.stdout.take().expect("piped stdout"));
