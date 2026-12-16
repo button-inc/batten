@@ -49,10 +49,46 @@ fn s<E: std::fmt::Display>(err: E) -> String {
 /// Run `args` as `git -C dir args` would, answering its stdout without the
 /// trailing newlines.
 pub(crate) fn run(dir: &Path, args: &[&str]) -> R<String> {
+    run_with(dir, args, &[])
+}
+
+/// [`run`] under the environment a fixture gave a spawned git. The commit
+/// dates become gix's own date overrides; `GIT_CEILING_DIRECTORIES` and
+/// `GIT_CONFIG_NOSYSTEM` already hold, the config being repo-local alone. Any
+/// other variable has no in-process form.
+pub(crate) fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> R<String> {
     let mut overrides: Vec<(String, String)> = PINNED
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
+    let mut global = None;
+    let mut index_file = None;
+    for (name, value) in env {
+        let key = match *name {
+            "GIT_CONFIG_GLOBAL" => {
+                global = Some(PathBuf::from(value));
+                continue;
+            }
+            "GIT_AUTHOR_DATE" => "gitoxide.commit.authorDate",
+            "GIT_COMMITTER_DATE" => "gitoxide.commit.committerDate",
+            "GIT_AUTHOR_NAME" => "author.name",
+            "GIT_AUTHOR_EMAIL" => "author.email",
+            "GIT_COMMITTER_NAME" => "committer.name",
+            "GIT_COMMITTER_EMAIL" => "committer.email",
+            "GIT_CEILING_DIRECTORIES" | "GIT_CONFIG_NOSYSTEM" => continue,
+            "GIT_INDEX_FILE" => {
+                index_file = Some(PathBuf::from(value));
+                continue;
+            }
+            _ => {
+                return Err(format!(
+                    "git_in: `{name}` has no in-process form: `git {}`",
+                    args.join(" ")
+                ));
+            }
+        };
+        overrides.push((key.to_owned(), (*value).to_owned()));
+    }
     let mut rest = args;
     while let ["-c", pair, tail @ ..] = rest {
         let (key, value) = pair.split_once('=').unwrap_or((pair, "true"));
@@ -66,7 +102,9 @@ pub(crate) fn run(dir: &Path, args: &[&str]) -> R<String> {
         dir: dir.to_path_buf(),
         overrides,
         all: args,
+        global,
     };
+    INDEX_FILE.with(|file| *file.borrow_mut() = index_file);
     let out = match *verb {
         "init" => git.init(tail),
         "clone" => git.clone(tail),
@@ -99,6 +137,8 @@ pub(crate) fn run(dir: &Path, args: &[&str]) -> R<String> {
         "show" => git.show(tail),
         "describe" => git.describe(tail),
         "grep" => git.grep(tail),
+        "check-ignore" => git.check_ignore(tail),
+        "read-tree" => git.read_tree(tail),
         "count-objects" => git.count_objects(tail),
         "merge" => git.merge(tail),
         "cherry-pick" => git.cherry_pick(tail),
@@ -107,8 +147,9 @@ pub(crate) fn run(dir: &Path, args: &[&str]) -> R<String> {
         "fetch" => git.fetch(tail),
         "worktree" => git.worktree(tail),
         _ => Err(no_form(args)),
-    }?;
-    Ok(out.trim_end_matches('\n').to_owned())
+    };
+    INDEX_FILE.with(|file| *file.borrow_mut() = None);
+    Ok(out?.trim_end_matches('\n').to_owned())
 }
 
 /// Split clustered short flags (`-qam` into `-q -a -m`) for verbs whose
@@ -140,6 +181,9 @@ struct Git<'a> {
     dir: PathBuf,
     overrides: Vec<(String, String)>,
     all: &'a [&'a str],
+    /// `GIT_CONFIG_GLOBAL`: the file a read that misses local config falls
+    /// back to, as git's own scope order has it.
+    global: Option<PathBuf>,
 }
 
 /// A flattened tree: every non-tree path with its kind and id.
@@ -235,7 +279,11 @@ impl Git<'_> {
         if let Some((_, v)) = self.overrides.iter().rev().find(|(k, _)| key_eq(k, key)) {
             return Some(v.clone());
         }
-        config_read(&Self::config_file(repo), key)
+        config_read(&Self::config_file(repo), key).or_else(|| {
+            self.global
+                .as_deref()
+                .and_then(|global| config_read(global, key))
+        })
     }
 
     fn config_bool(&self, repo: &Repository, key: &str, default: bool) -> bool {
@@ -248,6 +296,16 @@ impl Git<'_> {
     }
 
     // ------------------------------------------------------------ objects
+
+    /// The author a commit takes: `repo.author()`, so `GIT_AUTHOR_DATE` dates
+    /// it apart from the committer.
+    fn author(repo: &Repository) -> R<gix::actor::Signature> {
+        repo.author()
+            .ok_or_else(|| "no author".to_owned())?
+            .map_err(s)?
+            .to_owned()
+            .map_err(s)
+    }
 
     fn who(repo: &Repository) -> R<gix::actor::Signature> {
         repo.committer()
@@ -340,7 +398,10 @@ impl Git<'_> {
         let commit = gix::objs::Commit {
             tree,
             parents: parents.into_iter().collect(),
-            author: author.unwrap_or_else(|| committer.clone()),
+            author: match author {
+                Some(author) => author,
+                None => Self::author(repo)?,
+            },
             committer,
             encoding: None,
             message: message.into(),
@@ -512,7 +573,7 @@ impl Git<'_> {
         let repo = self.open()?;
         let file = Self::config_file(&repo);
         match tail {
-            ["--unset", key] => {
+            ["--unset" | "--unset-all", key] => {
                 if config_edit(&file, key, None)? {
                     Ok(String::new())
                 } else {
@@ -1447,6 +1508,18 @@ impl Git<'_> {
     }
 
     fn merge_base(&self, tail: &[&str]) -> R<String> {
+        // `--is-ancestor A B`: git's answer is its exit status alone, so a
+        // non-ancestor is the `Err` a caller reads as a failing status.
+        if let ["--is-ancestor", a, b] = tail {
+            let repo = self.open()?;
+            let (a, b) = (Self::commit_of(&repo, a)?, Self::commit_of(&repo, b)?);
+            let base = repo.merge_base(a, b).map_err(s)?;
+            return if base.is_some_and(|base| base.detach() == a) {
+                Ok(String::new())
+            } else {
+                Err(String::from("not an ancestor"))
+            };
+        }
         let [a, b] = tail else {
             return self.unsupported();
         };
@@ -2720,12 +2793,34 @@ fn changes(before: &Flat, after: &Flat) -> Vec<(BString, char)> {
         .collect()
 }
 
+std::thread_local! {
+    /// `GIT_INDEX_FILE` for the call in flight on this thread: [`run_with`]
+    /// sets it around one dispatch, so every index read and write in that
+    /// call goes to the named file, as a spawned git's whole run did.
+    static INDEX_FILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The index file this call reads and writes: `GIT_INDEX_FILE`'s, or the
+/// repository's own.
+fn index_path(repo: &Repository) -> PathBuf {
+    INDEX_FILE
+        .with(|file| file.borrow().clone())
+        .unwrap_or_else(|| repo.index_path())
+}
+
 fn staged(repo: &Repository) -> R<Staged> {
     let mut out = Staged::new();
-    if !repo.index_path().exists() {
+    let path = index_path(repo);
+    if !path.exists() {
         return Ok(out);
     }
-    let index = repo.open_index().map_err(s)?;
+    let index = gix::index::File::at(
+        &path,
+        repo.object_hash(),
+        false,
+        gix::index::decode::Options::default(),
+    )
+    .map_err(s)?;
     for entry in index.entries() {
         out.insert(
             entry.path(&index).to_owned(),
@@ -2747,7 +2842,7 @@ fn write_staged(repo: &Repository, map: &Staged) -> R<()> {
         );
     }
     state.sort_entries();
-    let mut file = gix::index::File::from_state(state, repo.index_path());
+    let mut file = gix::index::File::from_state(state, index_path(repo));
     file.write(
         gix::index::write::Options::default(),
         gix_fs::SharedPermissions::Umask,
@@ -2863,6 +2958,64 @@ fn update_entry(
         }
     }
     Ok(())
+}
+
+impl Git<'_> {
+    /// `read-tree REV`: the index becomes `REV`'s tree, unstatted.
+    fn read_tree(&self, tail: &[&str]) -> R<String> {
+        let [rev] = tail else {
+            return self.unsupported();
+        };
+        let repo = self.open()?;
+        let commit = Self::commit_of(&repo, rev)?;
+        let tree = repo
+            .find_commit(commit)
+            .map_err(s)?
+            .tree_id()
+            .map_err(s)?
+            .detach();
+        let mut index = Staged::new();
+        for (path, (kind, id)) in flatten(&repo, tree)? {
+            index.insert(path, (mode_of(kind), id, Stat::default()));
+        }
+        write_staged(&repo, &index)?;
+        Ok(String::new())
+    }
+
+    /// `check-ignore [-q] PATH`: `Ok` when the excludes ignore `PATH`, the
+    /// `Err` a spawned git's exit 1 was when they do not.
+    fn check_ignore(&self, tail: &[&str]) -> R<String> {
+        let path = match tail {
+            ["-q" | "--quiet", path] | [path] => *path,
+            _ => return self.unsupported(),
+        };
+        let repo = self.open()?;
+        let state = repo.open_index().ok();
+        let empty = gix::index::State::new(repo.object_hash());
+        let state_ref: &gix::index::State = state.as_deref().unwrap_or(&empty);
+        let mut excludes = repo
+            .excludes(
+                state_ref,
+                None,
+                gix::worktree::stack::state::ignore::Source::WorktreeThenIdMappingIfNotSkipped,
+            )
+            .map_err(s)?;
+        let rel = format!("{}{path}", self.prefix(&repo));
+        let mode = if repo.workdir().is_some_and(|top| top.join(&rel).is_dir()) {
+            Mode::DIR
+        } else {
+            Mode::FILE
+        };
+        if excludes.at_path(&rel, Some(mode)).map_err(s)?.is_excluded() {
+            Ok(if matches!(tail, ["-q" | "--quiet", _]) {
+                String::new()
+            } else {
+                path.to_owned()
+            })
+        } else {
+            Err(format!("check-ignore: {path} is not ignored"))
+        }
+    }
 }
 
 /// Every file under `workdir` no `.gitignore` excludes, repo-relative.
@@ -3291,7 +3444,7 @@ fn config_edit(file: &Path, key: &str, value: Option<&str>) -> R<bool> {
         }
         (None, Some(line)) => {
             if let Some(end) = section_end {
-                lines.insert(end, line)
+                lines.insert(end, line);
             } else {
                 lines.push(match &sub {
                     Some(sub) => format!(
@@ -3309,4 +3462,127 @@ fn config_edit(file: &Path, key: &str, value: Option<&str>) -> R<bool> {
     body.push('\n');
     std::fs::write(file, body).map_err(s)?;
     Ok(existed)
+}
+
+/// `git fast-import` over `stream`, in process: the subset the suite's
+/// generators write, `commit <ref>`, `committer <name> <<email>> <secs> <tz>`,
+/// `data <n>` with its bytes, `from <rev>`, and `M <mode> inline <path>` with
+/// its `data`. A commit with no `from` continues its ref's tip, as git's does.
+///
+/// # Errors
+/// A command outside that subset, a short `data`, or a write gix refuses.
+pub(crate) fn fast_import(dir: &Path, stream: &[u8]) -> R<()> {
+    let repo = gix::open_opts(dir, gix::open::Options::isolated()).map_err(s)?;
+    let mut at = 0;
+    let line = |at: &mut usize| -> Option<String> {
+        let rest = stream.get(*at..)?;
+        let end = rest.iter().position(|&byte| byte == b'\n')?;
+        *at += end + 1;
+        Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+    };
+    let data = |at: &mut usize, header: &str| -> R<Vec<u8>> {
+        let len: usize = header
+            .strip_prefix("data ")
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(|| format!("fast-import: expected `data <n>`, got {header:?}"))?;
+        let bytes = stream
+            .get(*at..*at + len)
+            .ok_or_else(|| String::from("fast-import: short data"))?
+            .to_vec();
+        *at += len;
+        Ok(bytes)
+    };
+    while let Some(head) = line(&mut at) {
+        if head.is_empty() {
+            continue;
+        }
+        let Some(name) = head.strip_prefix("commit ") else {
+            return Err(format!("fast-import: no in-process form for {head:?}"));
+        };
+        let ident = line(&mut at).unwrap_or_default();
+        let committer = signature_of(
+            ident
+                .strip_prefix("committer ")
+                .ok_or_else(|| format!("fast-import: expected committer, got {ident:?}"))?,
+        )?;
+        let header = line(&mut at).unwrap_or_default();
+        let message = data(&mut at, &header)?;
+        let mut parent = repo
+            .try_find_reference(name)
+            .map_err(s)?
+            .and_then(|mut found| found.peel_to_id().ok().map(gix::Id::detach));
+        let mut edits: Vec<(String, gix::ObjectId)> = Vec::new();
+        loop {
+            let save = at;
+            let Some(next) = line(&mut at) else { break };
+            if let Some(rev) = next.strip_prefix("from ") {
+                parent = Some(
+                    repo.rev_parse_single(rev)
+                        .map_err(s)?
+                        .object()
+                        .map_err(s)?
+                        .peel_to_commit()
+                        .map_err(s)?
+                        .id,
+                );
+            } else if let Some(rest) = next.strip_prefix("M ") {
+                let path = rest
+                    .splitn(3, ' ')
+                    .nth(2)
+                    .filter(|_| rest.split(' ').nth(1) == Some("inline"))
+                    .ok_or_else(|| format!("fast-import: no in-process form for {next:?}"))?
+                    .to_owned();
+                let header = line(&mut at).unwrap_or_default();
+                let body = data(&mut at, &header)?;
+                edits.push((path, repo.write_blob(body).map_err(s)?.detach()));
+            } else {
+                at = save;
+                break;
+            }
+        }
+        let base = match parent {
+            Some(parent) => repo
+                .find_commit(parent)
+                .map_err(s)?
+                .tree_id()
+                .map_err(s)?
+                .detach(),
+            None => gix::ObjectId::empty_tree(repo.object_hash()),
+        };
+        let mut editor = repo.edit_tree(base).map_err(s)?;
+        for (path, blob) in &edits {
+            editor
+                .upsert(path.as_str(), gix::object::tree::EntryKind::Blob, *blob)
+                .map_err(s)?;
+        }
+        let tree = editor.write().map_err(s)?.detach();
+        let commit = gix::objs::Commit {
+            tree,
+            parents: parent.into_iter().collect(),
+            author: committer.clone(),
+            committer: committer.clone(),
+            encoding: None,
+            message: message.into(),
+            extra_headers: Vec::new(),
+        };
+        let id = repo.write_object(&commit).map_err(s)?.detach();
+        repo.reference(name, id, PreviousValue::Any, "fast-import")
+            .map_err(s)?;
+    }
+    Ok(())
+}
+
+/// `name <email> <seconds> <tz>` as a signature.
+fn signature_of(ident: &str) -> R<gix::actor::Signature> {
+    let (who, when) = ident
+        .rsplit_once("> ")
+        .ok_or_else(|| format!("fast-import: no email in {ident:?}"))?;
+    let (name, email) = who
+        .split_once(" <")
+        .ok_or_else(|| format!("fast-import: no name in {ident:?}"))?;
+    Ok(gix::actor::Signature {
+        name: name.into(),
+        email: email.into(),
+        time: gix::date::parse(when, None).map_err(s)?,
+    })
 }

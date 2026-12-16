@@ -8,7 +8,6 @@
 //! itself spawns no git.
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 
@@ -54,11 +53,7 @@ fn remove(dir: &Path, worktree: &Path) -> std::process::Output {
 
 /// Whether `reference` resolves in `dir`, asked of fixture-side git.
 fn resolves(dir: &Path, reference: &str) -> bool {
-    common::git_command(dir, &["rev-parse", "--verify", "--quiet", reference])
-        .streamed_output()
-        .expect("run git")
-        .status
-        .success()
+    common::git_try(dir, &["rev-parse", "--verify", "--quiet", reference]).is_ok()
 }
 
 #[test]

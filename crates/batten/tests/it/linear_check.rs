@@ -29,7 +29,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -58,11 +57,8 @@ fn the_naive_fetch_exits_0_while_resolving_nothing_in_a_single_branch_clone() {
     let origin = common::feature_origin(&dir);
     let clone = common::feature_clone(&dir, &origin, "naive", false);
     common::git_in(&clone, &["fetch", "-q", "origin", "main"]);
-    let resolved = common::git_command(&clone, &["rev-parse", "origin/main"])
-        .streamed_output()
-        .expect("git rev-parse");
     assert!(
-        !resolved.status.success(),
+        common::git_try(&clone, &["rev-parse", "origin/main"]).is_err(),
         "the naive fetch wrote origin/main"
     );
 }

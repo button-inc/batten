@@ -2936,83 +2936,37 @@ pub(crate) fn finished(mut child: std::process::Child) -> std::io::Result<Output
 }
 
 /// Both pipes read to their ends at once, so neither fills while the other is
-/// waited on: one `poll` over both, each read until it would block.
-#[cfg(unix)]
+/// waited on: [`batten::capture::interleave`], the one reader of a child's two
+/// streams. A pipe the child was not given reads as an empty one.
 fn drain_both(
     stdout: Option<std::process::ChildStdout>,
     stderr: Option<std::process::ChildStderr>,
 ) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
-    use rustix::event::{PollFd, PollFlags, poll};
-    use std::os::fd::OwnedFd;
-    let mut pipes: Vec<(Option<OwnedFd>, Vec<u8>)> = vec![
-        (stdout.map(OwnedFd::from), Vec::new()),
-        (stderr.map(OwnedFd::from), Vec::new()),
-    ];
-    for (fd, _) in &pipes {
-        if let Some(fd) = fd {
-            let flags = rustix::fs::fcntl_getfl(fd)?;
-            rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)?;
-        }
-    }
-    let mut chunk = [0_u8; 8192];
-    while pipes.iter().any(|(fd, _)| fd.is_some()) {
-        let open: Vec<usize> = (0..pipes.len())
-            .filter(|&at| pipes[at].0.is_some())
-            .collect();
-        {
-            let mut fds: Vec<PollFd<'_>> = open
-                .iter()
-                .filter_map(|&at| pipes[at].0.as_ref())
-                .map(|fd| PollFd::new(fd, PollFlags::IN))
-                .collect();
-            match poll(&mut fds, None) {
-                Err(rustix::io::Errno::INTR) => continue,
-                other => {
-                    other?;
-                }
-            }
-        }
-        for at in open {
-            let (fd, bytes) = &mut pipes[at];
-            while let Some(readable) = fd.as_ref() {
-                match rustix::io::read(readable, &mut chunk) {
-                    Ok(0) => {
-                        *fd = None;
-                        break;
-                    }
-                    Ok(read) => bytes.extend_from_slice(&chunk[..read]),
-                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => break,
-                    Err(errno) => return Err(errno.into()),
-                }
-            }
-        }
-    }
-    let err = pipes.pop().map_or_default(|(_, bytes)| bytes);
-    let out = pipes.pop().map_or_default(|(_, bytes)| bytes);
-    Ok((out, err))
+    let log = batten::capture::interleave(piped(stdout)?, piped(stderr)?, |_, _| false)?;
+    Ok((
+        log.of(batten::capture::Stream::Stdout),
+        log.of(batten::capture::Stream::Stderr),
+    ))
 }
 
-/// [`drain_both`] where there is no `poll` over pipes: stderr on the ambient
-/// door's helper thread beside stdout here.
-#[cfg(not(unix))]
-fn drain_both(
-    stdout: Option<std::process::ChildStdout>,
-    stderr: Option<std::process::ChildStderr>,
-) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
-    use std::io::Read as _;
-    let read_all = |pipe: Option<Box<dyn std::io::Read + Send>>| -> std::io::Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            pipe.read_to_end(&mut bytes)?;
-        }
-        Ok(bytes)
-    };
-    let (err, out) = batten_ambient::thread::both(
-        || read_all(stderr.map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>)),
-        || read_all(stdout.map(|pipe| Box::new(pipe) as Box<dyn std::io::Read + Send>)),
-    );
-    Ok((out?, err?))
+/// A child's pipe as a [`std::io::PipeReader`], through its OS handle, or an
+/// already-closed one for a pipe it was not given.
+fn piped<P>(pipe: Option<P>) -> std::io::Result<std::io::PipeReader>
+where
+    Handle: From<P>,
+{
+    match pipe {
+        Some(pipe) => Ok(std::io::PipeReader::from(Handle::from(pipe))),
+        None => std::io::pipe().map(|(read, _closed)| read),
+    }
 }
+
+/// The OS handle a child's pipe and a [`std::io::PipeReader`] share.
+#[cfg(unix)]
+type Handle = std::os::fd::OwnedFd;
+/// The OS handle a child's pipe and a [`std::io::PipeReader`] share.
+#[cfg(windows)]
+type Handle = std::os::windows::io::OwnedHandle;
 
 /// `output.stdout` as a `String`.
 #[must_use]
@@ -3291,6 +3245,12 @@ pub(crate) fn branch_here(dir: &Path, branch: &str) {
 pub(crate) fn git_in(dir: &Path, args: &[&str]) -> String {
     git::run(dir, args)
         .unwrap_or_else(|why| panic!("git {args:?} failed in {}: {why}", dir.display()))
+}
+
+/// [`git_in`] for a call whose failure is the answer: `Err` is git's non-zero
+/// exit, in process, where a case asserted on a spawned git's status.
+pub(crate) fn git_try(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git::run(dir, args)
 }
 
 /// An origin with `main` and a `feature` one commit ahead of it.

@@ -70,7 +70,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -123,12 +122,15 @@ fn batten_in(dir: &Path, global: &Path, args: &[&str]) -> Output {
 
 /// What `git` itself answers under the same scopes — the retired body's reading.
 fn git_scoped(dir: &Path, global: &Path, args: &[&str]) -> String {
-    let output = common::git_command(dir, args)
-        .env("GIT_CONFIG_GLOBAL", global)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .streamed_output()
-        .expect("run git");
-    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    let global = global.to_string_lossy();
+    common::git::run_with(
+        dir,
+        args,
+        &[("GIT_CONFIG_GLOBAL", &global), ("GIT_CONFIG_NOSYSTEM", "1")],
+    )
+    .unwrap_or_default()
+    .trim()
+    .to_owned()
 }
 
 fn said(output: &Output) -> String {
@@ -437,8 +439,7 @@ fn the_retired_conflict_reading_and_the_preset_agree_on_every_scope_pair() {
                 None => std::fs::write(&global, ""),
             }
             .expect("global config");
-            let _ = common::git_command(&dir, &["config", "--unset-all", "commit.gpgsign"])
-                .streamed_output();
+            let _ = common::git_try(&dir, &["config", "--unset-all", "commit.gpgsign"]);
             if let Some(value) = local_value {
                 git_in(&dir, &["config", "commit.gpgsign", value]);
             }

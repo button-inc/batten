@@ -1007,11 +1007,8 @@ fn the_version_is_the_identity_of_the_tree_it_was_built_from() {
     let printed = String::from_utf8(output.stdout).unwrap();
 
     let reading = |args: &[&str]| -> Option<String> {
-        let out = common::git_command(&root, args)
-            .streamed_output()
-            .expect("run git");
-        let said = String::from_utf8(out.stdout).ok()?.trim().to_owned();
-        (out.status.success() && !said.is_empty()).then_some(said)
+        let said = common::git_try(&root, args).ok()?.trim().to_owned();
+        (!said.is_empty()).then_some(said)
     };
     let branch = reading(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
     let facts = identity::Facts {

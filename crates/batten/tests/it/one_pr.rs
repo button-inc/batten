@@ -10,7 +10,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 
@@ -56,17 +55,12 @@ fn repo_with(name: &str, extra: &str) -> PathBuf {
         }
     }
     let dir = staged.git().base_commit().build();
-    common::git_command(&dir, &["checkout", "-q", "-b", BRANCH])
-        .status()
-        .expect("checkout the probe branch");
+    common::git_in(&dir, &["checkout", "-q", "-b", BRANCH]);
     dir
 }
 
 fn marker(dir: &Path) -> PathBuf {
-    let output = common::git_command(dir, &["rev-parse", "--absolute-git-dir"])
-        .streamed_output()
-        .expect("resolve the git dir");
-    PathBuf::from(String::from_utf8(output.stdout).expect("utf-8").trim())
+    PathBuf::from(common::git_in(dir, &["rev-parse", "--absolute-git-dir"]).trim())
         .join("batten-receipts")
         .join(format!("pr-open.{}", BRANCH.replace('/', "-")))
 }

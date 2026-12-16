@@ -229,10 +229,7 @@ fn a_rebased_then_landed_branch_does_not_raise() {
     // work that is already on the trunk — which is the false positive that
     // makes a self-clearing finding fail to clear.
     assert!(
-        !common::git_command(&repo, &["merge-base", "--is-ancestor", "HEAD", "main"])
-            .status()
-            .expect("run git merge-base")
-            .success(),
+        common::git_try(&repo, &["merge-base", "--is-ancestor", "HEAD", "main"]).is_err(),
         "the landed branch must not be an ancestor, or the case proves nothing"
     );
 

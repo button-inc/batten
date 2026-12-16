@@ -3816,17 +3816,7 @@ fn history(dir: &Path, count: usize) {
             body.len(),
         );
     }
-    let path = dir.join(".git").join("history.stream");
-    std::fs::write(&path, stream).expect("write the history stream");
-    {
-        use batten::capture::Streamed as _;
-        let imported = common::git_command(dir, &["fast-import", "--quiet"])
-            .stdin(std::fs::File::open(&path).expect("open the history stream"))
-            .streamed_output()
-            .expect("run git fast-import");
-        assert!(imported.status.success(), "{}", stderr(&imported));
-    }
-    std::fs::remove_file(&path).unwrap_or_default();
+    common::git::fast_import(dir, stream.as_bytes()).expect("import the history");
     common::git_in(dir, &["reset", "-q", "--hard", &branch]);
 }
 
@@ -4409,17 +4399,11 @@ fn seed_remote(state_git: &Path) {
     stream.extend_from_slice(message);
     // ON TOP OF A SLOT A PUBLISH ALREADY WROTE, so its rows stay and the
     // update is a fast-forward fast-import accepts.
-    {
-        use batten::capture::Streamed as _;
-        let tip = common::git_command(
-            state_git,
-            &["rev-parse", "--verify", "-q", "refs/heads/batten/store/0f"],
-        )
-        .streamed_output()
-        .expect("run git rev-parse");
-        if tip.status.success() {
-            let _ = writeln!(stream, "from {}", stdout(&tip).trim());
-        }
+    if let Ok(tip) = common::git_try(
+        state_git,
+        &["rev-parse", "--verify", "-q", "refs/heads/batten/store/0f"],
+    ) {
+        let _ = writeln!(stream, "from {}", tip.trim());
     }
     for index in 0..SEED_REMOTE {
         let mut key = vec![0xfe_u8; 8];
@@ -4447,17 +4431,7 @@ fn seed_remote(state_git: &Path) {
         stream.extend_from_slice(&body);
         stream.push(b'\n');
     }
-    let path = state_git.join("seed.stream");
-    std::fs::write(&path, stream).expect("write the seed stream");
-    {
-        use batten::capture::Streamed as _;
-        let imported = common::git_command(state_git, &["fast-import", "--quiet"])
-            .stdin(std::fs::File::open(&path).expect("open the seed stream"))
-            .streamed_output()
-            .expect("run git fast-import");
-        assert!(imported.status.success(), "{}", stderr(&imported));
-    }
-    std::fs::remove_file(&path).unwrap_or_default();
+    common::git::fast_import(state_git, &stream).expect("import the seed");
 }
 
 /// Whether every counter each of `like`'s expectations states holds in
@@ -6024,12 +5998,12 @@ fn pruned_to_cur_at(
 fn commit_dated(dir: &Path, path: &str, text: &str, date: &str) {
     common::write(dir, path, text);
     common::git_in(dir, &["add", "-A"]);
-    let out = common::git_command(dir, &["commit", "-qm", path])
-        .env("GIT_AUTHOR_DATE", date)
-        .env("GIT_COMMITTER_DATE", date)
-        .streamed_output()
-        .expect("run git commit");
-    assert!(out.status.success(), "commit {path} dated {date}");
+    common::git::run_with(
+        dir,
+        &["commit", "-qm", path],
+        &[("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)],
+    )
+    .unwrap_or_else(|why| panic!("commit {path} dated {date}: {why}"));
 }
 
 /// Set every file under `root` to access and modify time `0`, the epoch.
@@ -6140,16 +6114,15 @@ fn aged_a_year(case: &Case) -> Outcome {
         &format!("{config}\n[records]\nbudget = 1099511627776\n"),
     );
     let dated = |args: &[&str]| {
-        let out = common::git_command(&dir, args)
-            .env("GIT_AUTHOR_DATE", YEAR_AGO)
-            .env("GIT_COMMITTER_DATE", YEAR_AGO)
-            .streamed_output()
-            .expect("run git");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        common::git::run_with(
+            &dir,
+            args,
+            &[
+                ("GIT_AUTHOR_DATE", YEAR_AGO),
+                ("GIT_COMMITTER_DATE", YEAR_AGO),
+            ],
+        )
+        .unwrap_or_else(|why| panic!("git {args:?}: {why}"));
     };
     dated(&["add", "-A"]);
     dated(&["commit", "-qm", "a budget, a year back"]);

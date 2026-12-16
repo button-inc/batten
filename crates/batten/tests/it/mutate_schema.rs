@@ -1237,42 +1237,39 @@ fn sweep_killed_when(
     file: &str,
     mut kill: impl FnMut(&str) -> bool,
 ) -> (bool, String) {
-    use std::io::BufRead as _;
-    // ONE PIPE FOR BOTH STREAMS: stdout and stderr share its writing end, so
-    // the kernel interleaves them in the order written and this thread reads
-    // the one stream live. No pump per stream.
-    let (merged, writer) = std::io::pipe().expect("a pipe for the sweep's output");
+    // TWO PIPES, ONE ORDERED RECORD: stdout and stderr stay separate streams,
+    // and `capture::interleave` keeps the order they arrived in across both,
+    // so the lines below are the terminal's order with each line's stream
+    // known.
+    let (out, out_writer) = std::io::pipe().expect("a pipe for the sweep's stdout");
+    let (err, err_writer) = std::io::pipe().expect("a pipe for the sweep's stderr");
     let mut command = common::batten();
     command
         .args(["__mutate-schema", file, "2"])
         .current_dir(repo)
         .env_remove("CI")
-        .stdout(writer.try_clone().expect("a second writing end"))
-        .stderr(writer);
+        .stdout(out_writer)
+        .stderr(err_writer);
     let mut child = command.spawn().expect("spawn the sweep");
     // The command holds the writing ends; dropping it leaves the child's
     // copies as the only ones, so the read ends at the child's exit.
     drop(command);
     let pid = i32::try_from(child.id()).expect("a pid");
-    let lines = std::io::BufReader::new(merged)
-        .lines()
-        .map_while(Result::ok);
     let (mut said, mut killed) = (String::new(), false);
-    for line in lines {
+    let _ = batten::capture::interleave(out, err, |_, line| {
         // NEXTEST COLOURS ITS CASE LINES: matched on the text, escapes off.
-        let line = uncoloured(&line);
+        let line = uncoloured(line);
         said.push_str(&line);
         said.push('\n');
         if !killed && kill(&line) {
             // EVERY PROCESS BELOW IT, STOPPED FIRST: a run that sets its own
             // group is no less killed by a restart.
-            #[cfg(unix)]
             let _ = common::kill_tree(pid);
-            #[cfg(not(unix))]
-            let _ = pid;
             killed = true;
         }
-    }
+        false
+    })
+    .expect("read the sweep's two streams");
     let _ = child.wait();
     (killed, said)
 }

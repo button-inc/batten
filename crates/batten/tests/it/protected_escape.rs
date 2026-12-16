@@ -16,7 +16,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 
@@ -482,10 +481,13 @@ fn publish_ref(dir: &Path, name: &str, target: &str, when: Published<'_>) {
         }
         Published::InTheCall(call) => snapshot_at(dir, call),
     };
-    let mut update = common::git_command(dir, &["update-ref", name, target]);
-    update.env("GIT_COMMITTER_DATE", format!("@{stamp} +0000"));
-    let output = update.streamed_output().expect("run git update-ref");
-    assert!(output.status.success(), "{output:?}");
+    let date = format!("@{stamp} +0000");
+    common::git::run_with(
+        dir,
+        &["update-ref", name, target],
+        &[("GIT_COMMITTER_DATE", &date)],
+    )
+    .expect("update the ref");
     assert!(
         dir.join(".git/logs").join(name).exists(),
         "premise: {name} has a reflog entry for this publish"

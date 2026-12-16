@@ -16,12 +16,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{batten, git_command, git_in, scratch, stderr, stdout, write};
+use common::{batten, git_in, scratch, stderr, stdout, write};
 
 /// A policy whose literals name nobody real.
 const POLICY: &str = r"version = 1
@@ -52,12 +51,12 @@ fn fixture(name: &str) -> PathBuf {
 /// case. Each field gets its own case precisely because a repair can reach one
 /// and miss the other.
 fn commit_authored_by(dir: &Path, name: &str, email: &str, message: &str) -> String {
-    let output = git_command(dir, &["commit", "-q", "--allow-empty", "-m", message])
-        .env("GIT_AUTHOR_NAME", name)
-        .env("GIT_AUTHOR_EMAIL", email)
-        .streamed_output()
-        .expect("run git");
-    assert!(output.status.success(), "{}", stderr(&output));
+    crate::common::git::run_with(
+        dir,
+        &["commit", "-q", "--allow-empty", "-m", message],
+        &[("GIT_AUTHOR_NAME", name), ("GIT_AUTHOR_EMAIL", email)],
+    )
+    .expect("commit as the author");
     crate::common::head(dir)
 }
 
@@ -132,15 +131,15 @@ fn a_denied_committer_is_refused_too() {
     // only `author` would leave behind — invisible locally, fully public.
     let dir = fixture("attribution-committer");
     let base = base_of(&dir);
-    let output = git_command(
+    crate::common::git::run_with(
         &dir,
         &["commit", "-q", "--allow-empty", "-m", "fix(x): a change"],
+        &[
+            ("GIT_COMMITTER_NAME", "Vendorbot"),
+            ("GIT_COMMITTER_EMAIL", "bot@no-reply.example"),
+        ],
     )
-    .env("GIT_COMMITTER_NAME", "Vendorbot")
-    .env("GIT_COMMITTER_EMAIL", "bot@no-reply.example")
-    .streamed_output()
-    .expect("run git");
-    assert!(output.status.success(), "{}", stderr(&output));
+    .expect("commit as the committer");
     let head = crate::common::head(&dir);
     let out = check_range(&dir, &base, &head);
     assert_eq!(out.status.code(), Some(2));
@@ -537,13 +536,7 @@ fn identity(dir: &Path) -> Output {
 /// Not `git_in`: that asserts success, and `--get` on a missing key exits 1,
 /// which is a legitimate answer here rather than a fixture failure.
 fn local(dir: &Path, key: &str) -> String {
-    let output = git_command(dir, &["config", "--local", "--get", key])
-        .streamed_output()
-        .expect("run git");
-    String::from_utf8(output.stdout)
-        .expect("git stdout is UTF-8")
-        .trim_end()
-        .to_owned()
+    crate::common::git_try(dir, &["config", "--local", "--get", key]).unwrap_or_default()
 }
 
 const OWNER: (&str, &str) = ("CLAUDE_CODE_USER_EMAIL", "owner@example.test");

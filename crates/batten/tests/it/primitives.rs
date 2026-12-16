@@ -15,13 +15,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::cell::Cell;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use batten::error::UsageError;
 use batten::git::{self, Evidence, Verdict, Window};
@@ -57,36 +55,26 @@ impl Repo {
     /// fails loudly instead of quietly answering about the real batten
     /// checkout — which lives above this directory.
     fn git(&self, args: &[&str]) -> String {
-        let output = self.raw(args).streamed_output().expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?} failed in {}: {}",
-            self.dir.display(),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout)
-            .expect("git stdout is UTF-8")
-            .trim_end()
-            .to_owned()
+        self.run(args)
+            .unwrap_or_else(|why| panic!("git {args:?} failed in {}: {why}", self.dir.display()))
     }
 
     /// Run git for its exit status alone — the reachability oracle the keystone
     /// fixture needs, which by design has no caller in `src/`.
     fn try_git(&self, args: &[&str]) -> bool {
-        self.raw(args).status().expect("run git").success()
+        self.run(args).is_ok()
     }
 
-    fn raw(&self, args: &[&str]) -> Command {
-        // Identity, blanked global/system config and the `GIT_CEILING_DIRECTORIES`
-        // fence all come from the one materializer (CLOUD-63). Only the
-        // monotonic commit clock is this suite's own: fixtures here assert on
-        // commit ordering, which needs stamps nothing else does.
+    /// `args` in process, on this suite's own monotonic commit clock:
+    /// fixtures here assert on commit ordering, which needs stamps nothing
+    /// else does.
+    fn run(&self, args: &[&str]) -> Result<String, String> {
         let stamp = format!("2020-01-01T00:00:{:02}Z", self.clock.get());
-        let mut command = common::git_command(&self.dir, args);
-        command
-            .env("GIT_AUTHOR_DATE", &stamp)
-            .env("GIT_COMMITTER_DATE", &stamp);
-        command
+        common::git::run_with(
+            &self.dir,
+            args,
+            &[("GIT_AUTHOR_DATE", &stamp), ("GIT_COMMITTER_DATE", &stamp)],
+        )
     }
 
     fn write(&self, path: &str, body: &str) {

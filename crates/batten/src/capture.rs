@@ -77,6 +77,10 @@ pub enum Stream {
     /// names a handle returning exactly them. Appended, and sealed-only for
     /// [`Stream::Response`]'s reason — it is written whole.
     Advisory,
+    /// What was written to a child's standard input: the third of a run's
+    /// three byte streams, recorded beside the two it answered in
+    /// [`Interleaved`]. Appended, and sealed-only: batten writes it whole.
+    Stdin,
 }
 
 impl Stream {
@@ -87,6 +91,7 @@ impl Stream {
         Stream::Stderr,
         Stream::Response,
         Stream::Advisory,
+        Stream::Stdin,
     ];
 
     /// The stable token used in the store key and in the hashed preimage.
@@ -97,6 +102,7 @@ impl Stream {
             Stream::Stderr => "stderr",
             Stream::Response => "response",
             Stream::Advisory => "advisory",
+            Stream::Stdin => "stdin",
         }
     }
 }
@@ -131,7 +137,7 @@ impl LiveStream {
     pub const fn new(stream: Stream) -> Option<LiveStream> {
         match stream {
             Stream::Stdout | Stream::Stderr => Some(LiveStream(stream)),
-            Stream::Response | Stream::Advisory => None,
+            Stream::Response | Stream::Advisory | Stream::Stdin => None,
         }
     }
 
@@ -2851,8 +2857,182 @@ pub(crate) async fn collect(
     }
 }
 
+/// One run's three byte streams, each kept in the order its bytes arrived
+/// and all three in the order they arrived relative to each other: stdin as
+/// batten wrote it, stdout and stderr as the child did.
+///
+/// SEPARATE OR MERGED, PER CONSUMER: one sharing a pipe between stdout and
+/// stderr loses which stream a byte came from, and one capturing each apart
+/// loses their order. A record of chunks keeps both, so [`Interleaved::of`]
+/// gives a stream alone and [`Interleaved::merged`] the terminal's view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Interleaved {
+    records: Vec<(Stream, Vec<u8>)>,
+}
+
+impl Interleaved {
+    /// Append `bytes` from `stream`; a chunk continuing the last record's
+    /// stream extends it.
+    pub fn push(&mut self, stream: Stream, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        match self.records.last_mut() {
+            Some((last, kept)) if *last == stream => kept.extend_from_slice(bytes),
+            _ => self.records.push((stream, bytes.to_vec())),
+        }
+    }
+
+    /// Every record, in arrival order.
+    #[must_use]
+    pub fn records(&self) -> &[(Stream, Vec<u8>)] {
+        &self.records
+    }
+
+    /// `stream`'s bytes alone, in order.
+    #[must_use]
+    pub fn of(&self, stream: Stream) -> Vec<u8> {
+        self.records
+            .iter()
+            .filter(|(at, _)| *at == stream)
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect()
+    }
+
+    /// stdout and stderr together, in arrival order: what a terminal showed.
+    #[must_use]
+    pub fn merged(&self) -> Vec<u8> {
+        self.records
+            .iter()
+            .filter(|(at, _)| matches!(at, Stream::Stdout | Stream::Stderr))
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect()
+    }
+}
+
+/// Read a child's stdout and stderr to their ends as one [`Interleaved`],
+/// handing each complete line to `line` with its stream as it arrives;
+/// `line` answering `true` is told nothing more but the read goes on to the
+/// end, so the child's pipes never fill.
+///
+/// ONE `poll` OVER BOTH, NO THREAD PER STREAM: whichever is readable is read,
+/// so the record's order is the order the bytes became readable.
+///
+/// # Errors
+/// A read or poll that fails other than by interruption.
+#[cfg(unix)]
+pub fn interleave(
+    stdout: std::io::PipeReader,
+    stderr: std::io::PipeReader,
+    mut line: impl FnMut(Stream, &str) -> bool,
+) -> std::io::Result<Interleaved> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut open = [
+        (
+            Stream::Stdout,
+            Some(std::os::fd::OwnedFd::from(stdout)),
+            Vec::new(),
+        ),
+        (
+            Stream::Stderr,
+            Some(std::os::fd::OwnedFd::from(stderr)),
+            Vec::new(),
+        ),
+    ];
+    let mut log = Interleaved::default();
+    let mut done = false;
+    let mut chunk = vec![0_u8; 64 * 1024];
+    while open.iter().any(|(_, fd, _)| fd.is_some()) {
+        let mut fds: Vec<PollFd<'_>> = open
+            .iter()
+            .filter_map(|(_, fd, _)| fd.as_ref().map(|fd| PollFd::new(fd, PollFlags::IN)))
+            .collect();
+        match poll(&mut fds, None) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(errno) => return Err(errno.into()),
+        }
+        drop(fds);
+        for (stream, fd, pending) in &mut open {
+            let Some(readable) = fd.as_ref() else {
+                continue;
+            };
+            match rustix::io::read(readable, &mut chunk) {
+                Ok(0) => {
+                    *fd = None;
+                    if !pending.is_empty() && !done {
+                        done = line(*stream, &String::from_utf8_lossy(pending));
+                    }
+                    pending.clear();
+                }
+                Ok(read) => {
+                    let bytes = &chunk[..read];
+                    log.push(*stream, bytes);
+                    pending.extend_from_slice(bytes);
+                    while let Some(end) = pending.iter().position(|&byte| byte == b'\n') {
+                        let said: Vec<u8> = pending.drain(..=end).collect();
+                        if !done {
+                            done = line(*stream, &String::from_utf8_lossy(&said[..end]));
+                        }
+                    }
+                }
+                Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
+                Err(errno) => return Err(errno.into()),
+            }
+        }
+    }
+    Ok(log)
+}
+
+/// [`interleave`] where there is no `poll` over pipes: stderr is read on the
+/// ambient door's helper thread beside stdout here, so each stream keeps its
+/// own order and the record holds stdout before stderr.
+///
+/// # Errors
+/// A read that fails.
+#[cfg(not(unix))]
+pub fn interleave(
+    stdout: std::io::PipeReader,
+    stderr: std::io::PipeReader,
+    mut line: impl FnMut(Stream, &str) -> bool,
+) -> std::io::Result<Interleaved> {
+    use std::io::Read as _;
+    let read = |mut pipe: std::io::PipeReader| {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    let (err, out) = batten_ambient::thread::both(move || read(stderr), || read(stdout));
+    let mut log = Interleaved::default();
+    let mut done = false;
+    for (stream, bytes) in [(Stream::Stdout, out?), (Stream::Stderr, err?)] {
+        log.push(stream, &bytes);
+        for said in String::from_utf8_lossy(&bytes).lines() {
+            if !done {
+                done = line(stream, said);
+            }
+        }
+    }
+    Ok(log)
+}
+
 #[cfg(test)]
 mod exceeds_tests {
+    /// Fails by: a stream's bytes merged into another's view, or the
+    /// interleaving reordered, or adjacent chunks of one stream split.
+    #[test]
+    fn three_streams_keep_their_own_order_and_their_interleaving() {
+        let mut log = super::Interleaved::default();
+        log.push(super::Stream::Stdin, b"go\n");
+        log.push(super::Stream::Stdout, b"a");
+        log.push(super::Stream::Stdout, b"b\n");
+        log.push(super::Stream::Stderr, b"e\n");
+        log.push(super::Stream::Stdout, b"c\n");
+        assert_eq!(log.of(super::Stream::Stdout), b"ab\nc\n");
+        assert_eq!(log.of(super::Stream::Stderr), b"e\n");
+        assert_eq!(log.of(super::Stream::Stdin), b"go\n");
+        assert_eq!(log.merged(), b"ab\ne\nc\n");
+        assert_eq!(log.records().len(), 4);
+    }
+
     #[cfg(test)]
     #[test]
     fn counting_stops_once_the_bound_is_passed() {

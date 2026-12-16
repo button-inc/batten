@@ -50,7 +50,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -369,15 +368,13 @@ fn this_repos_own_history_satisfies_its_committed_convention() {
     // range to judge, so HEAD's own message is judged instead — it used to return,
     // passing over nothing, on every shallow clone (CLOUD-2059).
     let root = root();
-    let parent = common::git_command(&root, &["rev-parse", "HEAD~1"])
-        .streamed_output()
-        .expect("run git");
+    let parent = common::git_try(&root, &["rev-parse", "HEAD~1"]);
     let parents = common::git_in(&root, &["cat-file", "-p", "HEAD"])
         .lines()
         .filter(|line| line.starts_with("parent "))
         .count();
-    let output = if parent.status.success() {
-        let base = String::from_utf8_lossy(&parent.stdout).trim().to_owned();
+    let output = if let Ok(base) = parent {
+        let base = base.trim().to_owned();
         let head = crate::common::head(&root);
         Some(common::run(
             &root,

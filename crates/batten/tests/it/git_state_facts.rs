@@ -32,11 +32,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 
-use common::{Fixture, batten, git_command, git_in, run, scratch, stderr, stdout, write};
+use common::{Fixture, batten, git_in, run, scratch, stderr, stdout, write};
 
 /// A tree-scoped `policy` row declaring `declares`, with a warn-severity probe.
 ///
@@ -118,21 +117,8 @@ fn decided(dir: &Path, output: &std::process::Output) -> bool {
 
 /// `git` with extra environment — pinned dates, a controlled global config.
 fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
-    let mut command = git_command(dir, args);
-    for (name, value) in env {
-        command.env(name, value);
-    }
-    let output = command.streamed_output().expect("run git");
-    assert!(
-        output.status.success(),
-        "git {args:?} failed in {}: {}",
-        dir.display(),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .expect("git stdout is UTF-8")
-        .trim_end()
-        .to_owned()
+    common::git::run_with(dir, args, env)
+        .unwrap_or_else(|why| panic!("git {args:?} failed in {}: {why}", dir.display()))
 }
 
 /// 2020-01-02T03:04:05Z, as git reads an instant.
@@ -442,15 +428,7 @@ fn git_config(dir: &Path, env: &[(String, String)], args: &[&str]) -> String {
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    let mut command = git_command(dir, args);
-    for (name, value) in pairs {
-        command.env(name, value);
-    }
-    let output = command.streamed_output().expect("run git config");
-    String::from_utf8(output.stdout)
-        .expect("git stdout is UTF-8")
-        .trim_end()
-        .to_owned()
+    common::git::run_with(dir, args, &pairs).unwrap_or_default()
 }
 
 #[test]

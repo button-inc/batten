@@ -710,11 +710,9 @@ fn a_staged_run_reads_the_index_git_names() {
     common::write(&graph.dir, "a.txt", "changed\n");
     let other = graph.dir.join(".git").join("other-index");
     let with_other = |args: &[&str]| {
-        let status = common::git_command(&graph.dir, args)
-            .env("GIT_INDEX_FILE", &other)
-            .status()
-            .expect("git");
-        assert!(status.success(), "{args:?}");
+        let other = other.to_string_lossy();
+        common::git::run_with(&graph.dir, args, &[("GIT_INDEX_FILE", &other)])
+            .unwrap_or_else(|why| panic!("{args:?}: {why}"));
     };
     with_other(&["read-tree", "HEAD"]);
     with_other(&["add", "a.txt"]);

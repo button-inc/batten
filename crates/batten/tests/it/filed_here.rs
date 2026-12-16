@@ -101,7 +101,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
-use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -158,11 +157,12 @@ const BEFORE: &str = "2026-01-01T00:00:00Z";
 /// the environment variable is the half that matters here; both are set so the
 /// fixture carries one timestamp rather than two.
 fn commit(root: &Path, message: &str, date: &str) {
-    let output = common::git_command(root, &["commit", "--quiet", "-m", message, "--date", date])
-        .env("GIT_COMMITTER_DATE", date)
-        .streamed_output()
-        .expect("run git");
-    assert!(output.status.success(), "commit the fixture base");
+    common::git::run_with(
+        root,
+        &["commit", "--quiet", "-m", message],
+        &[("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)],
+    )
+    .expect("commit the fixture base");
 }
 
 fn write_record(root: &Path, branch: &str, record: &str, lines: &[&str]) {
