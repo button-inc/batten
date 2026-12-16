@@ -89,7 +89,7 @@ fn an_in_place_edit_under_an_unread_script_is_refused() {
     assert!(file.contains("path edit unsafe"), "{file}");
 }
 
-/// A script that writes Rust source is refused; one that only reads it, and
+/// A script that writes Rust source is advised against; one that only reads it, and
 /// one that writes a non-Rust file, pass. Fails by: the write test dropped (a
 /// read-only census refused), or the Rust test dropped (any write refused).
 #[test]
@@ -106,7 +106,7 @@ fn a_script_writing_rust_source_is_refused() {
     assert!(!other.contains("path edit loose"), "{other}");
 }
 
-/// `sed -i` and `perl -pi` over a `.rs` file are refused; over a `.md` file
+/// `sed -i` and `perl -pi` over a `.rs` file are advised against; over a `.md` file
 /// they are not. Fails by: the extension test dropped.
 #[test]
 fn an_in_place_stream_edit_of_rust_source_is_refused() {

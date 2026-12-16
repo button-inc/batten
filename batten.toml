@@ -643,15 +643,17 @@ module = "policy/sed-line-address.rego"
 severity = "deny"
 
 # CLOUD-3135. Rust source rewritten by a script: a regex sees text, not
-# syntax, and rewrote two fixture strings on #1276 without a sound. The route
-# is a codemod recipe (parsed, counted) or the Edit tool (exact, per site).
+# syntax, and rewrote two fixture strings on #1276 without a sound. ADVICE,
+# NOT A REFUSAL, by the owner's ruling: the call runs, and the agent is
+# reminded of the repository's preference for the robust route, a codemod
+# recipe (parsed, counted) or the Edit tool (exact, per site).
 [[rule]]
 id = "path edit loose"
 no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's remedy text is the route"
 kind = "policy"
 scope = "mediated_call"
 module = "policy/rust-scripted-rewrite.rego"
-severity = "deny"
+severity = "warn"
 
 # One container is one checkout on one branch, so it has one implementer: the
 # session. CLOUD-1717 measured the alternative (worktree implementers, disk full
