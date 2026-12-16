@@ -2502,6 +2502,35 @@ fn the_chain_decision_names_its_four_inputs() {
     }
 }
 
+/// Fails by: the cap reaching a dependency's compile (its units are shared and
+/// already `--cap-lints allow`), or a member's compile without it, or a cap
+/// with no level declared.
+#[test]
+fn the_lint_cap_reaches_workspace_members_alone() {
+    let home = Path::new("/home/u/.cargo");
+    let dep = Path::new("/home/u/.cargo/registry/src/i/dep-1.0.0");
+    let ours = Path::new("/home/u/repo/crates/dep");
+    let args: Vec<std::ffi::OsString> = ["batten", "rustc", "--crate-name", "x"]
+        .iter()
+        .map(std::ffi::OsString::from)
+        .collect();
+    let capped = batten::capped_args(&args, Some(ours), Some(home), Some("warn")).unwrap();
+    assert_eq!(&capped[..args.len()], &args[..]);
+    assert_eq!(&capped[args.len()..], ["--cap-lints", "warn"]);
+    for (manifest, level) in [
+        (Some(dep), Some("warn")),
+        (Some(ours), None),
+        (Some(ours), Some("")),
+        (None, Some("warn")),
+    ] {
+        assert_eq!(
+            batten::capped_args(&args, manifest, Some(home), level),
+            None,
+            "{manifest:?} {level:?}"
+        );
+    }
+}
+
 /// The probe `mise.toml` sets `RUSTC_WRAPPER` from: this binary answers with
 /// its own path; one without the wrapper answers nothing, leaving it unset.
 #[test]

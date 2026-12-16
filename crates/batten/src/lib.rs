@@ -17685,6 +17685,13 @@ pub fn rustc_wrapped(
         .and_then(std::ffi::OsStr::to_str)
         .unwrap_or_default();
     let manifest_dir = host::var("CARGO_MANIFEST_DIR").map(std::ffi::OsString::from);
+    let capped = capped_args(
+        &args,
+        manifest_dir.as_deref().map(Path::new),
+        cargo_home().as_deref(),
+        host::var(CAP_LINTS).as_deref(),
+    );
+    let args = capped.as_ref().unwrap_or(&args);
     let next = host::var(RUSTC_NEXT).map(std::ffi::OsString::from);
     if let Some(next) = chained_wrapper(
         stem,
@@ -17770,6 +17777,38 @@ pub fn chained_wrapper<'a>(
     }
     let (manifest_dir, cargo_home) = (manifest_dir?, cargo_home?);
     (cargo_home.is_absolute() && manifest_dir.starts_with(cargo_home)).then_some(next)
+}
+
+/// The environment variable naming a `--cap-lints` level for WORKSPACE
+/// members' compiles alone (CLOUD-2907).
+///
+/// `RUSTFLAGS` reaches every unit and cargo hashes it into each one, so
+/// `test-replay`'s `RUSTFLAGS=--cap-lints=warn` forked the whole dependency
+/// graph in the shared build root (measured 16 Dec: 146 fresh units recompiled
+/// for `batten-fsio`'s closure alone). Dependencies already compile under
+/// `--cap-lints allow`; a member's units carry its source path in their
+/// identity, so a replay tree's are its own and the cap reaches nothing the
+/// lap reads.
+pub const CAP_LINTS: &str = "BATTEN_CAP_LINTS";
+
+/// `args` with `--cap-lints <level>` appended when `level` is set and the unit
+/// is a workspace member (its manifest outside cargo's home), else `None`.
+#[must_use]
+pub fn capped_args(
+    args: &[std::ffi::OsString],
+    manifest_dir: Option<&Path>,
+    cargo_home: Option<&Path>,
+    level: Option<&str>,
+) -> Option<Vec<std::ffi::OsString>> {
+    let level = level.filter(|level| !level.is_empty())?;
+    let (manifest_dir, cargo_home) = (manifest_dir?, cargo_home?);
+    if !cargo_home.is_absolute() || manifest_dir.starts_with(cargo_home) {
+        return None;
+    }
+    let mut capped = args.to_vec();
+    capped.push(std::ffi::OsString::from("--cap-lints"));
+    capped.push(std::ffi::OsString::from(level));
+    Some(capped)
 }
 
 /// Cargo's home as cargo resolves it: `CARGO_HOME`, else `~/.cargo`.
