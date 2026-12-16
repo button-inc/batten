@@ -692,7 +692,7 @@ fn run_one(root: &Path, handler: &Handler, payload: &Payload) -> Outcome {
     // row does.
     let spawned = crate::capture::spawned(|| {
         crate::rules::spawn_resolving(Some(root), program, |program, extra| {
-            let mut builder = compio::process::Command::new(program);
+            let mut builder = batten_ambient::process::compio_declared(program);
             builder.args(extra).args(args).current_dir(root);
             let _ = builder.stdin(Stdio::piped());
             let _ = builder.stdout(Stdio::piped());

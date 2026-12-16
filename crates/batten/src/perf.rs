@@ -547,7 +547,7 @@ fn run(
         Tool::Hyperfine => "hyperfine",
         Tool::Valgrind => "valgrind",
     };
-    let mut command = std::process::Command::new(program);
+    let mut command = batten_ambient::process::declared(program);
     command.args(args).current_dir(dir);
     for (key, value) in env {
         command.env(key, value);
@@ -1211,7 +1211,9 @@ fn surface_row<'a>(
 /// rather than restated — the fourth unlinked literal for this spelling is what
 /// CLOUD-1191 removed three of.
 fn mediation_verb(bin: &Path) -> Result<String> {
-    let mut command = std::process::Command::new(bin);
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
+        std::path::PathBuf::from(bin),
+    ));
     let output = command
         .args(["spec", "--format", "json"])
         .streamed_output()

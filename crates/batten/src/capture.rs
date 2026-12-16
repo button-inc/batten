@@ -2617,7 +2617,7 @@ pub fn spawned<C>(
 /// are the caller's to set on the result.
 #[must_use]
 pub fn on_runtime(command: &std::process::Command) -> compio::process::Command {
-    let mut built = compio::process::Command::new(command.get_program());
+    let mut built = batten_ambient::process::compio_declared(command.get_program());
     built.args(command.get_args());
     // THE CALLER'S STATED HOST FIRST (CLOUD-2904), the command's own names
     // over it: a scope answers only this process's reads, so a suite an

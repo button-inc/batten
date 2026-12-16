@@ -1380,7 +1380,7 @@ pub fn spawn_lock_helper_as(
     path: &Path,
     mode: batten_facts::lock_wait::Mode,
 ) -> std::io::Result<std::process::Child> {
-    Command::new(program)
+    batten_ambient::process::declared(program)
         .args(batten_facts::lock_wait::helper_args(mode))
         .arg(path)
         .stdin(std::process::Stdio::piped())
@@ -3463,7 +3463,7 @@ fn piped_through_status(
 ) -> Option<(std::process::ExitStatus, String)> {
     let (runtime, child) = crate::capture::spawned(|| {
         crate::rules::spawn_resolving(resolve_root, program, |resolved, extra| {
-            let mut command = compio::process::Command::new(OsString::from(resolved));
+            let mut command = batten_ambient::process::compio_declared(OsString::from(resolved));
             command
                 .args(extra.iter().map(OsString::from))
                 .args(args)
@@ -3550,7 +3550,7 @@ fn spawn_detached(
     env: &[(&str, &str)],
     dir: Option<&Path>,
 ) -> Option<u32> {
-    let mut builder = Command::new(program.as_os_str());
+    let mut builder = batten_ambient::process::declared(program.as_os_str());
     if let Some(dir) = dir {
         builder.current_dir(dir);
     }
@@ -3616,7 +3616,7 @@ pub fn become_argv<S: AsRef<std::ffi::OsStr>>(argv: &[S]) -> Result<std::convert
         ));
     };
     let program = program.as_ref();
-    let mut command = Command::new(program);
+    let mut command = batten_ambient::process::declared(program);
     command.args(rest);
     // `exec` returns only on failure, so reaching the next line IS the error.
     let failed = command.exec();
@@ -4146,7 +4146,7 @@ fn spawn_child(
     decision: GroupDecision,
 ) -> Result<compio::process::Child> {
     let spawned = crate::rules::spawn_resolving(Some(tools_root), program, |program, extra| {
-        let mut builder = compio::process::Command::new(OsString::from(program));
+        let mut builder = batten_ambient::process::compio_declared(OsString::from(program));
         builder
             .args(extra.iter().map(OsString::from))
             .args(args.iter().map(OsString::from));

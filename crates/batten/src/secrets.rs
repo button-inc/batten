@@ -1165,7 +1165,7 @@ fn run_once(rule: &Rule, binary: &Path, root: &Path, batch: &[&str]) -> Result<V
     // failed to read, and echoing a child's stream would put output Batten
     // never shaped onto Batten's own (§6).
     let spawn = |program: &str, leading: &[&str]| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(leading)
             .args(SCANNER_FLAGS)
             .args(batch)
@@ -1195,7 +1195,7 @@ fn run_once(rule: &Rule, binary: &Path, root: &Path, batch: &[&str]) -> Result<V
         // the `OsStr` it is and forgo a resolution whose two rungs both need a
         // `str`. Unreachable in practice — `provision` builds this path from the
         // config's own text — and a silent skip would be the worse failure.
-        None => std::process::Command::new(binary)
+        None => batten_ambient::process::declared(binary)
             .args(SCANNER_FLAGS)
             .args(batch)
             .current_dir(root)

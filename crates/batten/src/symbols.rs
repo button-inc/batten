@@ -235,7 +235,7 @@ pub struct Resolved {
 /// because the stream carries no version at all — and inferring one from the
 /// diagnostics would be exactly the unrecorded dependency this guards against.
 fn version(root: &Path, launcher: &Launcher) -> Look<String> {
-    let spawned = std::process::Command::new(&launcher.program)
+    let spawned = batten_ambient::process::declared(&launcher.program)
         .args(launcher.argv(&["clippy", "--version"]))
         .envs(launcher.env.iter().map(|(key, value)| (key, value)))
         .current_dir(root)
@@ -286,7 +286,7 @@ pub fn resolve(root: &Path, launcher: &Launcher) -> Look<Resolved> {
         return Look::CouldNotLook;
     };
 
-    let spawned = std::process::Command::new(&launcher.program)
+    let spawned = batten_ambient::process::declared(&launcher.program)
         .args(launcher.argv(ANALYSER_FLAGS))
         .envs(launcher.env.iter().map(|(key, value)| (key, value)))
         .current_dir(root)

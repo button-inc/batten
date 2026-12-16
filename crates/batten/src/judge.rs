@@ -239,7 +239,7 @@ pub fn invoke(rule: &str, argv: &[String], payload: &[u8]) -> anyhow::Result<Ver
     // where rung 3 must read one from.
     let mut child =
         crate::rules::spawn_resolving(Some(Path::new(".")), program, |program, extra| {
-            Command::new(program)
+            batten_ambient::process::declared(program)
                 .args(extra)
                 .args(arguments)
                 .stdin(std::process::Stdio::piped())

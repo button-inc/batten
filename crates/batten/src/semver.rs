@@ -227,7 +227,7 @@ pub fn against_rev(
     // program becomes an interpreter and `extra` carries the script, so
     // `+{toolchain}` remains the first argument cargo itself sees.
     let output = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
             .args(["semver-checks", "check-release"])
@@ -268,7 +268,7 @@ pub fn against_rustdoc(
 ) -> Option<Compared> {
     // Through the ladder, for `against_rev`'s reason (CLOUD-1494).
     let output = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
-        let mut command = std::process::Command::new(program);
+        let mut command = batten_ambient::process::declared(program);
         // `+toolchain` FIRST, always: cargo reads it as argv[1] and nowhere else, so
         // an option pushed ahead of it silently runs the default toolchain — the
         // failure that has no symptom until a version-dependent build breaks.
@@ -333,7 +333,7 @@ pub fn toolchain(root: &Path) -> Option<String> {
     // DIFFERENT compiler from the one the project pins — so the "authority" was
     // whichever toolchain the ambient environment happened to expose.
     let output = crate::rules::spawn_resolving(Some(root), "rustc", |program, extra| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(extra)
             .arg("--version")
             .current_dir(root)
@@ -454,7 +454,7 @@ pub fn baseline_rustdoc(
     // own — asking it would resolve nothing and fall through to bare `PATH`,
     // which is the bypass this change closes.
     let built = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
             .args([
@@ -557,7 +557,7 @@ pub fn current_rustdoc(
         .join("target");
     // Through the ladder, for `against_rev`'s reason (CLOUD-1494).
     let built = crate::rules::spawn_resolving(Some(root), ANALYSER, |program, extra| {
-        std::process::Command::new(program)
+        batten_ambient::process::declared(program)
             .args(extra)
             .arg(format!("+{toolchain}"))
             .args([

@@ -35,11 +35,29 @@ impl Program {
         match self {
             Program::Declared(program) => program.clone(),
             Program::Engine(path) => path.clone().into_os_string(),
-            Program::Cargo => OsString::from("cargo"),
+            // THE RUNNING TOOLCHAIN'S CARGO where cargo itself set `$CARGO` (a
+            // test or a build script), else the one on `PATH`.
+            Program::Cargo => {
+                OsString::from(crate::host::var("CARGO").unwrap_or_else(|| "cargo".to_owned()))
+            }
             Program::Hk => OsString::from("hk"),
             Program::Mise => OsString::from("mise"),
         }
     }
+}
+
+/// A blocking child builder for an argv the consumer declared: their
+/// program, not this binary's choice. `program` is anything spelling an
+/// `OsStr`, as each declared argv arrives.
+#[must_use]
+pub fn declared(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    command(&Program::Declared(program.as_ref().to_os_string()))
+}
+
+/// [`declared`], on compio's runtime.
+#[must_use]
+pub fn compio_declared(program: impl AsRef<std::ffi::OsStr>) -> compio::process::Command {
+    compio_command(&Program::Declared(program.as_ref().to_os_string()))
 }
 
 /// A blocking child builder for `program`.

@@ -156,7 +156,7 @@ pub fn fire(actions: &[Action], event: Event, facts: Facts<'_>, err: &mut dyn Wr
         // spawn resolves a relative name, no `current_dir` being set.
         let status =
             crate::rules::spawn_resolving(Some(Path::new(".")), program, |program, extra| {
-                Command::new(program)
+                batten_ambient::process::declared(program)
                     .args(extra)
                     .args(args)
                     .stdin(Stdio::null())

@@ -268,7 +268,7 @@ fn ran_clean(root: &Path, argv: &[String], decided_by: Decided) -> Option<bool> 
     let (program, operands) = argv.split_first()?;
     let rest: Vec<&str> = operands.iter().map(String::as_str).collect();
     crate::rules::spawn_resolving(Some(root), program, |program, extra| {
-        let mut command = std::process::Command::new(program);
+        let mut command = batten_ambient::process::declared(program);
         command
             .args(extra)
             .args(&rest)

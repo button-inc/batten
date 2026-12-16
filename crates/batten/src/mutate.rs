@@ -2447,7 +2447,7 @@ fn spawn_command(
 ) -> Result<Ran> {
     SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let program = program.name();
-    let mut command = std::process::Command::new(program);
+    let mut command = batten_ambient::process::declared(program);
     command.args(args).current_dir(dir);
     for key in plan.removed {
         command.env_remove(key);
@@ -10267,6 +10267,14 @@ mod tests {
     /// that kills the direct child alone (the member lives on), or a timed-out
     /// run reported as `names-no-case`, or as a
     /// verdict, rather than as the could-not-look `suite-timed-out`.
+    /// The idle child `a_bound_ends_the_suites_whole_group_and_names_the_clock`
+    /// spawns: it reads stdin until the parent closes it or a kill ends it.
+    #[test]
+    #[ignore = "a helper child, run only as a re-executed process"]
+    fn an_idle_child_reads_stdin_to_its_end() {
+        let _ = std::io::read_to_string(std::io::stdin());
+    }
+
     #[test]
     fn a_bound_ends_the_suites_whole_group_and_names_the_clock() {
         if !cfg!(unix) {
@@ -10276,15 +10284,30 @@ mod tests {
         // itself, as `spawn_command` does, and joins its member before the
         // bound starts: `spawn` returns only after `exec`, so the group exists,
         // and the member is in it before `wait_bounded` arms its clock.
-        // HELD ON AN EVENT, NOT A TIMER: `cat` blocks on a stdin this test
-        // keeps open, so only the kill can end it.
+        // HELD ON AN EVENT, NOT A TIMER: each child is this test binary in
+        // `an_idle_child_reads_stdin_to_its_end`, blocked on a stdin this test
+        // keeps open, so only the kill can end it. No helper program is named
+        // (CLOUD-3135): the door builds it from `Program::Engine`.
         let (leader_reads, _leader_in) = std::io::pipe().expect("a pipe the case holds");
-        let mut leader = compio::process::Command::new("cat");
+        let exe = std::env::current_exe().expect("this test binary");
+        let idle = [
+            "mutate::tests::an_idle_child_reads_stdin_to_its_end",
+            "--exact",
+            "--ignored",
+            "--quiet",
+        ];
+        let mut leader = batten_ambient::process::compio_command(
+            &batten_ambient::process::Program::Engine(exe.clone()),
+        );
+        let _ = leader.args(idle);
         crate::exec::lead_group(&mut leader);
         let _ = leader.stdin(std::process::Stdio::from(leader_reads));
         let _ = leader.stdout(std::process::Stdio::null());
-        let (runtime, leader) = crate::capture::spawned(|| leader.spawn()).expect("cat runs");
-        let mut member = std::process::Command::new("cat");
+        let (runtime, leader) =
+            crate::capture::spawned(|| leader.spawn()).expect("the idle child runs");
+        let mut member =
+            batten_ambient::process::command(&batten_ambient::process::Program::Engine(exe));
+        member.args(idle);
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(
             &mut member,

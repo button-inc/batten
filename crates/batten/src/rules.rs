@@ -8649,7 +8649,7 @@ fn quiet_status(
     extra: &[&str],
     args: &[impl AsRef<std::ffi::OsStr>],
 ) -> std::io::Result<std::process::ExitStatus> {
-    std::process::Command::new(program)
+    batten_ambient::process::declared(program)
         .args(extra)
         .args(args)
         .current_dir(root)

@@ -21024,16 +21024,14 @@ mod tests {
         // PROCESS-BOUNDARY: the subject is the lint level cargo hands rustc.
         let built = {
             use crate::capture::Streamed as _;
-            std::process::Command::new(
-                batten_ambient::host::var("CARGO").unwrap_or_else(|| "cargo".to_owned()),
-            )
-            .args(["build", "--quiet", "--offline", "--manifest-path"])
-            .arg(dir.join("Cargo.toml"))
-            .arg("--target-dir")
-            .arg(dir.join("target"))
-            .env_remove("RUSTC_WRAPPER")
-            .streamed_output()
-            .unwrap()
+            batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
+                .args(["build", "--quiet", "--offline", "--manifest-path"])
+                .arg(dir.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(dir.join("target"))
+                .env_remove("RUSTC_WRAPPER")
+                .streamed_output()
+                .unwrap()
         };
         assert!(
             built.status.success(),

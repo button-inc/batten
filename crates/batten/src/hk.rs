@@ -574,7 +574,7 @@ fn compare_surface(committed: &Surface, current: &Surface) -> Vec<Drift> {
 /// carries no version at all — and inferring one from its shape would be
 /// exactly the unrecorded dependency [`Contract::agrees_with`] guards against.
 fn version(root: &Path) -> Look<String> {
-    let spawned = std::process::Command::new(TOOL)
+    let spawned = batten_ambient::process::command(&batten_ambient::process::Program::Hk)
         .arg("--version")
         .current_dir(root)
         .stdout(std::process::Stdio::piped())
@@ -620,7 +620,7 @@ fn profile_words(profiles: &[String]) -> Vec<String> {
 #[doc(hidden)]
 #[must_use]
 pub fn plan_command(root: &Path, surface: &[&str], extra: &[String]) -> std::process::Command {
-    let mut command = std::process::Command::new(TOOL);
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Hk);
     command
         .args(surface)
         .args(extra)
