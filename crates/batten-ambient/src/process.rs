@@ -26,6 +26,11 @@ pub enum Program {
     Hk,
     /// The pinned `mise`.
     Mise,
+    /// Windows' `taskkill`, which ends a child's whole tree. Not the `kill(1)`
+    /// case above: Unix ends a group through `rustix` in process, while the
+    /// Windows syscall route (`TerminateJobObject`) needs `unsafe`, which this
+    /// codebase forbids, so the system program is the only safe way.
+    TaskKill,
 }
 
 impl Program {
@@ -42,6 +47,7 @@ impl Program {
             }
             Program::Hk => OsString::from("hk"),
             Program::Mise => OsString::from("mise"),
+            Program::TaskKill => OsString::from("taskkill"),
         }
     }
 }

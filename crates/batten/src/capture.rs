@@ -2803,7 +2803,7 @@ fn signal_group(id: u32, ending: Ending) {
         // NO GENTLE ASK OFF UNIX: `taskkill /T` without `/F` sends a close a
         // console program never receives, so both endings force the tree.
         let _ = ending;
-        let _ = std::process::Command::new("taskkill")
+        let _ = batten_ambient::process::command(&batten_ambient::process::Program::TaskKill)
             .args(["/F", "/T", "/PID", &id.to_string()])
             .status();
     }

@@ -17735,7 +17735,8 @@ fn leased<T>(run: impl FnOnce() -> T) -> T {
     ran
 }
 
-/// The `--out-dir` a rustc call names, if any.
+/// The `--out-dir` a rustc call names, if any. Unix only, as its one caller is.
+#[cfg(unix)]
 fn out_dir(args: &[std::ffi::OsString]) -> Option<PathBuf> {
     args.iter()
         .position(|arg| arg == "--out-dir")
