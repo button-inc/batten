@@ -10673,11 +10673,12 @@ max_free_mb = 16384
 # was never run, and leaving them commented made the checkout's collector free
 # nothing). A pin that cannot read them is repinned to one that can; the rows
 # stay live.
-[[prune.class]]
-reader = "cargo-graph"
-
-[[prune.class]]
-reader = "cargo-mutants-copy"
+# ENGINE FIRST, THEN PIN, THEN CONFIG: live again in the commit that repins.
+# [[prune.class]]
+# reader = "cargo-graph"
+#
+# [[prune.class]]
+# reader = "cargo-mutants-copy"
 
 # THE 2026-09-12 WARM RESCALE (CLOUD-1622's bundle). The rule-1 seam bundle added
 # `assertion_gates.rs` and took the live count to 255, eleven past a basis of 244
