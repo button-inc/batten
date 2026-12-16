@@ -506,7 +506,7 @@ fn the_repos_real_graph_is_clean_today() {
     // The anti-vacuity arm, against the tree as it actually resolves. Every case
     // above drives a fixture; this one is the only evidence that the pair agrees
     // with reality, which is the claim `Cargo.toml`'s pin comment rests on.
-    let metadata = std::process::Command::new("cargo")
+    let metadata = batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
         .args(["metadata", "--locked", "--format-version", "1"])
         .current_dir("../..")
         .streamed_output()

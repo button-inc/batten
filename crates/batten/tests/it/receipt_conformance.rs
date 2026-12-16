@@ -7224,7 +7224,7 @@ fn compiled(root: &Path, name: &str, source: &str) -> PathBuf {
     let file = root.join(format!("{name}.rs"));
     std::fs::write(&file, source).expect("write the program");
     let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    let built = std::process::Command::new("rustc")
+    let built = batten_ambient::process::declared()
         .args(["--edition", "2024", "-o"])
         .arg(&exe)
         .arg(&file)
@@ -7293,7 +7293,7 @@ fn compiles_is_read_from_the_shim_ledger() {
     let path = std::env::join_paths(std::iter::once(shim).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
     for _ in 0..2 {
-        let out = std::process::Command::new("rustc")
+        let out = batten_ambient::process::declared()
             .arg("--version")
             .env("PATH", &path)
             .streamed_output()
@@ -10481,7 +10481,7 @@ fn case_b17(case: &Case) -> Outcome {
     // test and the lap dies before the mutation step starts; the next lap's
     // sweep must still judge `add`'s mutants, not read the test's pass as the
     // change already swept.
-    let tested = std::process::Command::new("cargo")
+    let tested = batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
         .args(["test", "--quiet"])
         .current_dir(&dir)
         .env("CARGO_TARGET_DIR", dir.join("target"))
@@ -10743,7 +10743,7 @@ fn clear_tallies(dir: &Path) {
 /// with no journal: how many cases it ran, by `ledger`.
 fn bare_ran(dir: &Path, ledger: &Path) -> usize {
     let bare = ledger.with_extension("bare");
-    let status = std::process::Command::new("cargo")
+    let status = batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
         .current_dir(dir)
         // The outer run's profile names one this fixture does not declare.
         .env_remove("NEXTEST_PROFILE")

@@ -67,7 +67,7 @@ fn speculating(name: &str) -> (PathBuf, String, String) {
 /// Run the armed child over `dir`, run `meanwhile` once it is armed, then SIGTERM
 /// it and return the signal it died of.
 fn terminated(dir: &Path, undo: &str, settled: bool, meanwhile: impl FnOnce()) -> Option<i32> {
-    let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    let mut child = batten_ambient::process::command(&batten_ambient::process::Program::Engine());
     child
         .args([
             "land_signal::armed_child",

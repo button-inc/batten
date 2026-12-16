@@ -48,7 +48,7 @@ fn make_executable(path: &Path) {
 /// config, every ambient `MISE_*` dropped: whether it exited 0.
 fn toolchain_check(project: &Path, home: &Path) -> (bool, String) {
     use batten::capture::Streamed as _;
-    let mut command = std::process::Command::new(host_mise());
+    let mut command = batten_ambient::process::declared();
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("MISE_") {
             command.env_remove(name);

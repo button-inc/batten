@@ -34,7 +34,9 @@ fn run(binary: &Path, dir: &Path, args: &[&str]) -> Output {
 }
 
 fn run_engine(binary: &Path, dir: &Path, args: &[&str], local: bool) -> Output {
-    let mut command = std::process::Command::new(binary);
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
+        std::path::PathBuf::from(),
+    ));
     command
         .args(args)
         .current_dir(dir)
@@ -264,7 +266,9 @@ fn run_on_path(
             .chain(std::env::split_paths(&inherited)),
     )
     .unwrap();
-    let mut command = std::process::Command::new(binary);
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
+        std::path::PathBuf::from(),
+    ));
     command
         .args(args)
         .current_dir(dir)
@@ -1093,7 +1097,7 @@ fn engine_path_prints_the_cached_pinned_release() {
         path.ends_with(format!("engine/{WANTED}/batten")),
         "{printed}"
     );
-    let ran = std::process::Command::new(&path)
+    let ran = batten_ambient::process::declared()
         .streamed_output()
         .expect("run the cached pin");
     assert!(String::from_utf8_lossy(&ran.stdout).contains(FIXTURE_SAYS));

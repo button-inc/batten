@@ -233,7 +233,7 @@ const FIX_PASSES: usize = 8;
 /// --benches`) plus the caller's `scope`, as cargo's JSON stream.
 fn check_stream(verb: &[&str], units: &[&str], scope: &[String]) -> std::io::Result<String> {
     use batten::capture::Streamed as _;
-    let mut command = std::process::Command::new("cargo");
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Cargo);
     let output = command
         .args(verb)
         .args(["--message-format", "json"])

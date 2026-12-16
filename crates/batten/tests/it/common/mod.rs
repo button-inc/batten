@@ -1371,7 +1371,7 @@ impl Settled {
 /// The command [`batten_as`] spawns, configured and not yet run. Private, so
 /// its only callers are that door and [`hook_env`], which reads it.
 fn hook_command(program: &Path) -> Batten {
-    let mut command = Command::new(program);
+    let mut command = batten_ambient::process::declared();
     for name in declared_env_vars() {
         command.env_remove(name);
     }
@@ -2341,7 +2341,7 @@ pub(crate) const TRACED_REQUIRED: &str = "BATTEN_TEST_TRACED_REQUIRED";
 /// When `mise` cannot run, or `bin` does not resolve to a file.
 #[must_use]
 pub(crate) fn require_bin(tool: &str, bin: &str) -> PathBuf {
-    let output = std::process::Command::new("mise")
+    let output = batten_ambient::process::command(&batten_ambient::process::Program::Mise)
         .args(["which", bin])
         .current_dir(at_root("."))
         .streamed_output()
@@ -2382,7 +2382,7 @@ pub(crate) fn pkl_ca_selection(
 /// flag, and `pkl_ca.rs`'s census holds every other test file to it.
 #[must_use]
 pub(crate) fn pkl_command() -> Command {
-    let mut command = Command::new(require_tool("pkl"));
+    let mut command = batten_ambient::process::declared();
     command.args(pkl_argv(
         batten_ambient::host::var("BATTEN_CA_BUNDLE").map(std::ffi::OsString::from),
         batten_ambient::host::var("SSL_CERT_FILE").map(std::ffi::OsString::from),

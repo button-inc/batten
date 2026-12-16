@@ -50,7 +50,7 @@ use batten::capture::Streamed as _;
 /// input and cannot pass from a value the host happened to export — the failure
 /// mode that let the CI arm go unmeasured in the first place.
 fn resolved(pairs: &[(&str, &str)]) -> Option<String> {
-    let mut command = std::process::Command::new("mise");
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Mise);
     command
         .args(["env", "--json"])
         .current_dir(common::at_root("."));

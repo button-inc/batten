@@ -595,7 +595,7 @@ fn staging_fixture(name: &str, stashing: bool) -> PathBuf {
 /// refuse rather than measure.
 fn run_fixture_gate(dir: &Path) {
     let hk = common::require_tool("hk");
-    let status = std::process::Command::new(hk)
+    let status = batten_ambient::process::command(&batten_ambient::process::Program::Hk)
         .args(["run", "pre-commit"])
         .current_dir(dir)
         .env_remove("BATTEN_GATE_PID")

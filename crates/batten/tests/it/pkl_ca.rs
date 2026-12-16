@@ -161,7 +161,7 @@ fn pkl_command_reads_the_environment_in_order() {
 /// Run [`pkl_command_child`] with exactly `set` of [`CA_VARIABLES`] (the rest
 /// removed) and assert it held `pkl_command()` to `expected`'s file.
 fn child_selects(set: &[(&str, &Path)], expected: &Path) {
-    let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    let mut child = batten_ambient::process::command(&batten_ambient::process::Program::Engine());
     child.args([
         "pkl_ca::pkl_command_child",
         "--exact",

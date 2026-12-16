@@ -381,7 +381,9 @@ fn a_unit_a_running_program_executes_is_never_collected() {
         std::env::consts::EXE_SUFFIX
     ));
     std::fs::copy(common::batten_exe(), &binary).unwrap();
-    let mut command = std::process::Command::new(&binary);
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Engine(
+        std::path::PathBuf::from(),
+    ));
     // THE RUNNER RUNS AS ITSELF (`BATTEN_ENGINE=local`): since a checkout's
     // build follows the pin (9 Dec), the copy spawned the pinned engine and sat
     // in `do_wait` while that child read the pipe, so the wait below never
@@ -1694,7 +1696,7 @@ fn cargo_workspace(dir: &Path) {
 /// redirecting it; the packages it compiled, sorted.
 fn cargo_build(dir: &Path) -> Vec<String> {
     use batten::capture::Streamed as _;
-    let built = std::process::Command::new(env!("CARGO"))
+    let built = batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
         .current_dir(dir)
         .args(["build", "--offline", "--message-format=json"])
         .env_remove("CARGO_TARGET_DIR")
@@ -1933,7 +1935,7 @@ fn a_running_suites_fixture_outlives_a_pass_that_keeps_every_running_program() {
     std::fs::create_dir_all(&deps).unwrap();
     let suite = deps.join("suite");
     std::fs::copy("/bin/sh", &suite).expect("stand a suite binary under deps/");
-    let mut running = std::process::Command::new(&suite)
+    let mut running = batten_ambient::process::declared()
         .args(["-c", "read _"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())

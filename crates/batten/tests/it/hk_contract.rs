@@ -590,7 +590,7 @@ fn a_staged_crate_root_is_formatted_without_its_children() {
             .skip(1)
             .map(|word| word.replace("{{files}}", file))
             .collect();
-        let mut process = std::process::Command::new(&rustfmt);
+        let mut process = batten_ambient::process::declared();
         process.args(&argv).current_dir(&dir);
         code(&process.streamed_output().expect("rustfmt runs"))
     };

@@ -24,7 +24,7 @@ use batten::capture::Streamed as _;
 /// `RUSTC_WRAPPER` as `mise env` resolves it at the repository root with
 /// `BATTEN_BIN` set to `engine`.
 fn resolved(engine: &std::path::Path) -> String {
-    let mut command = std::process::Command::new("mise");
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Mise);
     command
         .args(["env", "--json"])
         .current_dir(common::at_root("."))

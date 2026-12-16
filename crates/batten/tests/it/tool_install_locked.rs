@@ -1062,7 +1062,7 @@ fn host_mise() -> PathBuf {
 /// `MISE_*` dropped: exit status and stdout.
 fn cold_mise(project: &Path, home: &Path, args: &[&str]) -> (bool, String) {
     use batten::capture::Streamed as _;
-    let mut command = std::process::Command::new(host_mise());
+    let mut command = batten_ambient::process::declared();
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("MISE_") {
             command.env_remove(name);

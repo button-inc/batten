@@ -106,7 +106,7 @@ impl Dispatch {
         let link = links.join(hook);
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(common::batten_exe(), &link).unwrap();
-        let mut command = std::process::Command::new(&link);
+        let mut command = batten_ambient::process::declared();
         command
             .args(args)
             .current_dir(&self.dir)

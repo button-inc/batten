@@ -47,7 +47,7 @@ fn module(tag: &str) -> String {
 
 /// Run the child over `root` in a fresh process: how many engines it built.
 fn engines_in_a_fresh_process(root: &std::path::Path) -> usize {
-    let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+    let output = batten_ambient::process::command(&batten_ambient::process::Program::Engine())
         .args([
             "policy_cache_shared::child_loads_the_module",
             "--exact",

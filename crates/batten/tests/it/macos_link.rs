@@ -413,7 +413,7 @@ fn the_repo_as_it_stands_has_no_sdk_requiring_dependency() {
     // The anti-vacuity arm, against the graph as it actually resolves FOR macOS.
     // Every case above drives a fixture; this one is the only evidence that the
     // pair agrees with the tree `darwin-link` links.
-    let metadata = std::process::Command::new("cargo")
+    let metadata = batten_ambient::process::command(&batten_ambient::process::Program::Cargo)
         .args([
             "metadata",
             "--format-version",

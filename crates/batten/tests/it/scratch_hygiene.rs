@@ -432,7 +432,7 @@ fn a_wait_whose_lock_is_reaped_under_its_helper_reopens_and_holds() {
     let reaper = try_acquire(file, Mode::Exclusive)
         .expect("take the lock")
         .expect("no one else holds it");
-    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"))
+    let mut child = batten_ambient::process::command(&batten_ambient::process::Program::Engine())
         .args([
             "scratch_hygiene::a_reaped_wait_holds",
             "--exact",

@@ -87,7 +87,7 @@ fn hk_binary() -> PathBuf {
 /// working directory is what pins which config is under test: hk has no `--cd`
 /// and resolves `hk.pkl` from where it stands.
 fn plan(hk: &Path, args: &[&str]) -> batten_facts::json::Value {
-    let mut command = std::process::Command::new(hk);
+    let mut command = batten_ambient::process::command(&batten_ambient::process::Program::Hk);
     command
         .args(["check", "--plan", "--json"])
         .args(args)

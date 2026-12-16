@@ -1604,7 +1604,9 @@ mod repair {
             PathBuf::from("/bin"),
         ])
         .unwrap();
-        let mut command = std::process::Command::new(binary);
+        let mut command = batten_ambient::process::command(
+            &batten_ambient::process::Program::Engine(std::path::PathBuf::from()),
+        );
         common::state_dir(&mut command, &dir.join("state"));
         command
             .args(args)
