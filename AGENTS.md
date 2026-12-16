@@ -98,13 +98,12 @@ is another row's — move it BACK to Backlog with a comment, never a note inside
 ## Workflow contract: verify locally, then land
 
 **Three costs, only one free.** Local execution — bash, a build, the whole
-test suite — costs nothing, which is what makes verifying exhaustively before CI
-discipline and not indulgence. A CI run costs real minutes, and **a token-consuming
-model call is metered in the same category, a subagent spawn above all**: bound and
-checkpoint a fan-out before you spend it (`mem:workflow/agent-fanout`). CI confirms
-what you proved, never where you discover a free-to-catch failure; it runs the same
-`mise` tasks you do, so one it runs that you can't is a bug. (The toolchain runs
-in the web sandbox: `mem:github-access`.)
+suite — costs nothing, so verifying exhaustively before CI is discipline. A CI run
+costs real minutes, and **a token-consuming model call is metered in the same
+category, a subagent spawn above all**: bound and checkpoint a fan-out before you
+spend it (`mem:workflow/agent-fanout`). CI confirms what you proved, never
+discovers a free-to-catch failure; it runs the same `mise` tasks you do, so one
+it runs that you can't is a bug (`mem:github-access`).
 
 1. **PRs start as drafts** (`gh pr create --draft`); CI does not run on one, so
    iteration is free. **PUSH THE IMPERFECT DRAFT, don't sit on a green tree** — a
@@ -115,7 +114,7 @@ in the web sandbox: `mem:github-access`.)
    `origin/main`), so neither is a prior step (CLOUD-2240). `land` readies after
    its push — a ready by hand buys only draft-era skips (CLOUD-247). No wall clock, only counts, never the PR webhook;
    it stops on a conflict, a failed `verify` or red CI, never on a lap count. **When
-   a stop says run it again, run it again.** A push restarts a running lap.
+   a stop says run it again, run it again.**
 3. **Never re-run CI on an already-tested SHA.** Fast-forward means `main` takes
    the PR's exact, already-passed commits. Don't add push-to-`main` triggers.
 
