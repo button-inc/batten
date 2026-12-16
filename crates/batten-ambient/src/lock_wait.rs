@@ -606,6 +606,10 @@ struct HungUp;
 /// `file` locked in `mode`, or [`HungUp`] once stdin reads EOF first: the
 /// waiter closed it on its `Stop`, its return or its death. The lock blocks on
 /// the runtime's pool; the hang-up is stdin reading ready on the runtime.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one blocking lock, and always raced against the waiter's hang-up: every other crate forbids it"
+)]
 fn lock_or_hang_up(file: File, mode: Mode) -> Result<std::io::Result<()>, HungUp> {
     let lock = move || match mode {
         Mode::Exclusive => file.lock(),
