@@ -3393,6 +3393,9 @@ pub fn verify_raced(
     // reap the next gate this process runs. A crash ends the pid it is keyed
     // by, so only a race that returns can leave one, and this clears it.
     crate::exec::clear_cancel(&owner);
+    // A STOP RAISED IN THE GATE ENDS THE LAP HERE, as a kill there ended the
+    // process: the gate answered the race only so this wait could end.
+    batten_ambient::stop::reraise();
 
     settle_race(
         &Settle {
@@ -3438,10 +3441,15 @@ fn gate_on_pool(
                 environment: &environment,
             };
             let run = || verify_in_scope(lap, (&root, &branch), gate, &boundary, ceiling.as_ref());
-            let answer = match host {
+            // A GATE THAT UNWINDS STILL ANSWERS THE RACE (17 Dec): it sent
+            // nothing, and the race waited on its channel for ever, a real lap
+            // on any panic and an in-process one on an armed stop (X6b's K5).
+            // The stop itself is re-raised by the race's caller.
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match host {
                 Some(env) => batten_ambient::host::with_env(env, run),
                 None => run(),
-            };
+            }))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("land: the gate stopped before it answered")));
             // CLAIMED BY THE SAME SWAP AS AN ARM'S `win`, so a gate that
             // finished as an arm fired answers only if it got there first.
             let already = stop.swap(true, std::sync::atomic::Ordering::Relaxed);
