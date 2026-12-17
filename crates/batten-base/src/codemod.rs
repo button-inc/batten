@@ -419,6 +419,16 @@ fn macro_calls(
                 .count()
                 == 2;
             let passed = if in_test_code(args) { test_arg } else { arg };
+            // IDEMPOTENT, as a parsed call is: already passed first, skipped.
+            let inside = spelled(&args.text().to_string());
+            let inside = inside
+                .strip_prefix('(')
+                .and_then(|rest| rest.strip_suffix(')'))
+                .unwrap_or(&inside);
+            let wanted = spelled(passed);
+            if inside == wanted || inside.starts_with(&format!("{wanted},")) {
+                continue;
+            }
             let text = if empty {
                 passed.to_owned()
             } else {

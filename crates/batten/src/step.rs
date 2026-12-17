@@ -6498,12 +6498,18 @@ fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, 
         return None;
     };
     let mut said = Vec::new();
-    let done = answer_before_running(&row.id, &[], &command, None, &mut said);
-    // SAID ON A MISS TOO (17 Dec, B2, E2): the ask prints the step's base line
-    // once for the lap, and a miss returned before writing it, so the run that
-    // followed found the line already reported and the lap counted no key.
+    let Some(done) = answer_before_running(&row.id, &[], &command, None, &mut said) else {
+        // A MISS LEAVES THE BASE LINE TO THE RUN (17 Dec, B2, E2): the ask
+        // marked the step's base reported and its lines go unsaid, so the
+        // run that follows found it reported and the lap counted no key.
+        // Saying the ask's lines instead counted its keyed miss twice (B16,
+        // P2): the run says them all.
+        if let Ok(mut reported) = BASE_REPORTED.lock() {
+            reported.remove(&row.id);
+        }
+        return None;
+    };
     let _ = crate::exec::stderr().write_all(&said);
-    let done = done?;
     let code = match done {
         Ok(code) => code.code(),
         Err(error) => error
