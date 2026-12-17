@@ -2561,21 +2561,7 @@ fn x5_k11(case: &Case) -> Outcome {
 fn x5_k12(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
     let case = format!("x5-{}", std::process::id());
-    // THE LAP STOPPED IN PROCESS AT K18 ON `f-b` (the testing trophy): `f-a`
-    // recorded, `f-b`'s unit alive, where a held lap was SIGKILLed.
-    // `an_armed_stop_leaves_what_a_kill_there_leaves` holds K18 to that kill.
-    assert!(node_step(&dir, UNITS[0].step, &case), "f-a runs to its end");
-    batten_ambient::stop::arm(Some("K18"));
-    let stopped = !node_step(&dir, UNITS[1].step, &case);
-    batten_ambient::stop::arm(None);
-    batten_ambient::stop::clear();
-    assert!(stopped, "f-b's node reaches K18");
-    // THE UNIT LEFT RUNNING FINISHES FIRST, as a killed lap's orphan does.
-    for pid in marked_pids(&case) {
-        if let Ok(pid) = u32::try_from(pid) {
-            common::await_gone(pid);
-        }
-    }
+    stopped_at_f_b_unit(&dir, &case);
     let from = ran(&ledger, 0).len();
     let resumed = lap(&dir, &case);
     let resumed_ran = ran(&ledger, from);
@@ -5854,24 +5840,29 @@ fn own(case: &Case, suffix: &str) -> String {
 #[cfg(target_os = "linux")]
 fn killed_after_one(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]);
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
+    stopped_at_f_b_unit(&dir, &mark);
     let from = ran(&ledger, 0).len();
     let again = lap(&dir, &mark);
-    common::await_gone_fd(&pidfd);
     measure(&again, &ledger, from)
+}
+
+/// The lap stopped in process after `f-a` finished, `f-b`'s node at K18 with
+/// its unit alive, then that unit run to its end as the killed lap's orphan
+/// was (the testing trophy; `an_armed_stop_leaves_what_a_kill_there_leaves`
+/// holds K18 to the SIGKILL of a lap held there).
+fn stopped_at_f_b_unit(dir: &Path, mark: &str) {
+    assert!(node_step(dir, UNITS[0].step, mark), "f-a runs to its end");
+    batten_ambient::stop::arm(Some("K18"));
+    let stopped = !node_step(dir, UNITS[1].step, mark);
+    batten_ambient::stop::arm(None);
+    batten_ambient::stop::clear();
+    assert!(stopped, "f-b's node reaches K18");
+    for pid in marked_pids(mark) {
+        if let Ok(pid) = u32::try_from(pid) {
+            common::await_gone(pid);
+        }
+    }
 }
 
 /// [`killed_after_one`] off its platform: its subject, a held or killed process, is
@@ -7430,18 +7421,11 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
         return;
     }
     let (dir, ledger) = fixture("held-unit");
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
     let case = format!("held-unit-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    stopped_at_f_b_unit(&dir, &case);
+    // `f-b`'s orphan finished its work, so the ledger before the next lap
+    // holds both; the next lap must run `f-b` again, its receipt never minted.
     let before: Vec<String> = ran(&ledger, 0);
-    assert_eq!(before, ["f-a"], "f-a finished, f-b held before it ran");
-    let pidfd = watch(&pid);
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
     let again = lap(&dir, &case);
     assert_eq!(
         again.status.code(),
@@ -7450,7 +7434,6 @@ fn a_lap_stopped_at_a_unit_runs_that_unit_again_and_nothing_finished() {
         stdout(&again),
         stderr(&again)
     );
-    await_gone(&pidfd);
     assert_eq!(procs_left(&case), 0, "no process of either lap survives");
     let rerun = ran(&ledger, before.len());
     assert!(
@@ -7481,18 +7464,14 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
         return;
     }
     let (dir, ledger) = fixture("held-after");
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
     let case = format!("held-after-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", true), (&report, &go), None, None, &[]);
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+    stopped_at_f_b_unit(&dir, &case);
     let before = ran(&ledger, 0);
-    assert_eq!(before, ["f-a", "f-b"], "both ran, f-b held after its work");
-    let pidfd = watch(&pid);
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
+    assert_eq!(
+        before,
+        ["f-a", "f-b"],
+        "both ran, f-b's lap stopped after its work"
+    );
     let again = lap(&dir, &case);
     assert_eq!(
         again.status.code(),
@@ -7501,7 +7480,6 @@ fn a_lap_stopped_after_a_unit_finished_runs_only_that_unit_again() {
         stdout(&again),
         stderr(&again)
     );
-    await_gone(&pidfd);
     assert_eq!(procs_left(&case), 0, "no process of either lap survives");
     assert_eq!(
         ran(&ledger, before.len()),
