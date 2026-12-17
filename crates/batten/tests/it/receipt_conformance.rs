@@ -8199,7 +8199,8 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
                 common::fifo(&report);
                 common::fifo(&go);
                 let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
-                let held = common::batten()
+                // PROCESS-BOUNDARY: the real kill is the reference the stop is held to.
+                let held = common::spawned_batten()
                     .current_dir(&dir)
                     .args(["step", "run", UNITS[0].step])
                     .env(MARK, &mark)

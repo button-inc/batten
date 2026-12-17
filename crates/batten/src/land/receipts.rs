@@ -1720,6 +1720,9 @@ pub(crate) struct State {
     dirty: std::sync::atomic::AtomicBool,
     /// The one drainer, while it runs.
     worker: crate::exec::Coalesced,
+    /// Answering runs open in this run ([`Run::<AnswersOnly>`]): while any
+    /// is, nothing arms; an armed drain keeps pushing, as the lap's did.
+    answering: std::sync::atomic::AtomicUsize,
     /// Set while the run pushes in its own call ([`pushing_alone`]): a wake
     /// marks the store dirty and starts no drainer, so one push is in flight.
     deferred: std::sync::atomic::AtomicBool,
@@ -1756,6 +1759,7 @@ impl State {
             drain: std::sync::Mutex::new(None),
             dirty: std::sync::atomic::AtomicBool::new(false),
             worker: crate::exec::Coalesced::new(),
+            answering: std::sync::atomic::AtomicUsize::new(0),
             deferred: std::sync::atomic::AtomicBool::new(false),
             exports: std::sync::atomic::AtomicBool::new(false),
             wrote: std::sync::atomic::AtomicBool::new(false),
@@ -1821,8 +1825,21 @@ pub struct Run<K: Kind> {
 }
 
 impl<K: Kind> Run<K> {
-    /// Open a run of kind `K` with fresh state.
+    /// Open a run of kind `K`. A publishing run puts fresh state in scope. An
+    /// answering run keeps the run in scope and holds its arming off until it
+    /// ends (SCOPED TO THE RUN, 17 Dec): swapping in an answering state made a
+    /// lap's export on another thread arm nothing (conformance X6b's K5 never
+    /// pushed), and a thread-scoped flag is ambient state (`input bind ahead`).
     pub fn begin() -> Self {
+        if !K::PUBLISHES {
+            let run = state();
+            run.answering
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Self {
+                replaced: Some(run),
+                kind: std::marker::PhantomData,
+            };
+        }
         let fresh = std::sync::Arc::new(State::new(K::PUBLISHES));
         let replaced = CURRENT
             .lock()
@@ -1845,6 +1862,13 @@ impl<K: Kind> std::fmt::Debug for Run<K> {
 
 impl<K: Kind> Drop for Run<K> {
     fn drop(&mut self) {
+        if !K::PUBLISHES {
+            if let Some(run) = self.replaced.take() {
+                run.answering
+                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            return;
+        }
         CURRENT.clear_poison();
         if let Ok(mut current) = CURRENT.lock() {
             *current = self.replaced.take();
@@ -1880,8 +1904,11 @@ pub fn answer_only() -> Run<AnswersOnly> {
 /// repository is unset or unusable, so an unset `BATTEN_STATE_REPO` makes no
 /// network call.
 pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>) {
-    if !state().publishes {
-        return;
+    {
+        let run = state();
+        if !run.publishes || run.answering.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            return;
+        }
     }
     // A RUNNING LAP OF THIS CHECKOUT EXPORTS FOR IT (8 Dec): a hook or hand
     // call outside the lap writes the local store only, as a step inside it
