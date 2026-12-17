@@ -163,7 +163,9 @@ fn receipt_read(step: &str, key: &str) -> Option<String> {
         // answers as flaky-suspect, so the unit runs, and the step is held not
         // green whatever that run returns ([`CONFLICTED`]).
         (Some(_), Some(fail)) => {
-            CONFLICTED.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Ok(mut steps) = CONFLICTED.lock() {
+                steps.insert(step.to_owned());
+            }
             Some(flagged_flaky(&fail))
         }
         (Some(one), None) | (None, Some(one)) => Some(one),
@@ -172,8 +174,16 @@ fn receipt_read(step: &str, key: &str) -> Option<String> {
     }
 }
 
-/// Set when a receipt read found a pass and a failure at one key (A7).
-static CONFLICTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The steps whose receipt read found a pass and a failure at one key (A7),
+/// BY STEP, TAKEN BY ITS OWN RUN: one process-wide flag, never cleared, held
+/// every later step of an in-process lap not green after one flaky key.
+static CONFLICTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether `step`'s reads found a flaky key since its last run took the mark.
+fn conflicted(step: &str) -> bool {
+    CONFLICTED.lock().is_ok_and(|mut steps| steps.remove(step))
+}
 
 /// `body`, a failure receipt, with ` flaky` on its first line if absent.
 fn flagged_flaky(body: &str) -> String {
@@ -3039,7 +3049,7 @@ pub fn run_step(
     };
     // A UNIT WITH A PASS AND A FAILURE AT ONE KEY IS FLAKY (conformance A7):
     // it ran, it is said flaky, and the step is not green whatever it returned.
-    if CONFLICTED.load(std::sync::atomic::Ordering::Relaxed) && code == ExitCode::Success {
+    if conflicted(step) && code == ExitCode::Success {
         let _ = writeln!(
             err,
             "step run {step}: flaky — a pass and a failure are recorded for this key"
@@ -3101,10 +3111,6 @@ async fn run_step_once(
     // receipt as a hit. A lock that cannot be taken runs unlocked: it is an
     // economy, and the step's verdict is its command's alone.
     let held = step_lock(step);
-    // ONLY DECLARED VARIABLES REACH THE UNIT (C6, C6b): a read of any other is
-    // a read the key never held, so it sees the variable unset and fails
-    // rather than minting a receipt blind to it.
-    crate::exec::keep_env_only(env_kept(declared(step).as_ref()));
     // TEED, NOT ONLY CAPTURED (CLOUD-2091). `exec::run`'s default stores the
     // child's bytes and prints none of them, which is right for `batten exec` and
     // wrong here: a step is a gate whose reader is a log, and on a CI runner the
@@ -3405,6 +3411,12 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
     let shard = shards.map_or_else(|| "-".to_owned(), |shard| shard.to_string());
     published.push((crate::lap_counts::STEP.to_owned(), step.to_owned()));
     published.push((crate::lap_counts::SHARD.to_owned(), shard));
+    // ONLY DECLARED VARIABLES REACH THE UNIT (C6, C6b), as this step's value:
+    // a process-wide set-once list gave every later step of an in-process
+    // lap the first step's declared variables (CLOUD-3135).
+    published.push(crate::exec::keep_env_entry(&env_kept(
+        declared(step).as_ref(),
+    )));
     // THE CONFIG PARTS THE COMMAND READS (CLOUD-2784), recorded by every
     // batten process it runs. Emptied first, so the file names this run only.
     if let Some(path) = config_reads_path(step) {
@@ -7038,6 +7050,25 @@ pub fn tree_inputs_digest(root: &Path) -> Result<String> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// Fails by: the flaky mark held process-wide, so a step in the same
+    /// in-process lap as one that read a flaky key is held not green too; or
+    /// a mark not taken by its read, so the step's next run is held as well.
+    #[test]
+    fn a_flaky_mark_is_its_own_steps_and_taken_once() {
+        super::CONFLICTED
+            .lock()
+            .unwrap()
+            .insert("flaky-step".to_owned());
+        assert_eq!(
+            (
+                super::conflicted("other-step"),
+                super::conflicted("flaky-step"),
+                super::conflicted("flaky-step"),
+            ),
+            (false, true, false)
+        );
+    }
+
     /// Fails by: a key taken by another digest than BLAKE3, which scheme 6
     /// names (CLOUD-2904): a SHA-256 key would read every receipt of this
     /// scheme as another key's.

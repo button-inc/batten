@@ -2585,17 +2585,17 @@ pub(crate) fn kill_group(pgid: u32) {
     let _ = pgid;
 }
 
-/// The variable patterns a step's child keeps (C6b, CLOUD-3044): set once by
-/// the step path in its own process, so every other verb spawns with the
-/// whole environment as before.
-static ENV_ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+/// The published variable carrying a step's kept patterns (C6b, CLOUD-3044),
+/// one per line: a run that publishes none spawns with the whole environment.
+const KEEP_ENV_VAR: &str = "BATTEN_STEP_KEEP_ENV";
 
-/// Spawn this process's children with only the variables `patterns` name
-/// (`NAME` or `PREFIX*`), plus what the call publishes. A unit then cannot
-/// read a variable its row never declared, so a receipt is never minted over a
-/// read its key did not hold (conformance C6, C6b).
-pub(crate) fn keep_env_only(patterns: Vec<String>) {
-    let _ = ENV_ONLY.set(patterns);
+/// The published entry that spawns a run's children with only the variables
+/// `patterns` name (`NAME` or `PREFIX*`), plus what the run publishes. A unit
+/// then cannot read a variable its row never declared, so a receipt is never
+/// minted over a read its key did not hold (conformance C6, C6b). A VALUE OF
+/// THE RUN, NEVER OF THE PROCESS (CLOUD-3135).
+pub(crate) fn keep_env_entry(patterns: &[String]) -> (String, String) {
+    (KEEP_ENV_VAR.to_owned(), patterns.join("\n"))
 }
 
 /// Whether `name` is `pattern`, or begins with what precedes its `*`.
@@ -2611,16 +2611,17 @@ pub fn env_matches(name: &str, pattern: &str) -> bool {
         .map_or(name == pattern, |prefix| name.starts_with(prefix))
 }
 
-/// [`keep_env_only`]'s filter on one child's builder; nothing where unset.
-fn keep_only_declared(builder: &mut compio::process::Command) {
-    let Some(patterns) = ENV_ONLY.get() else {
+/// [`keep_env_entry`]'s filter on one child's builder; nothing where the run
+/// published none.
+fn keep_only_declared(builder: &mut compio::process::Command, published: &[(String, String)]) {
+    let Some((_, patterns)) = published.iter().find(|(name, _)| name == KEEP_ENV_VAR) else {
         return;
     };
     builder.env_clear();
     for (name, value) in std::env::vars_os() {
         if name
             .to_str()
-            .is_some_and(|name| patterns.iter().any(|pattern| env_matches(name, pattern)))
+            .is_some_and(|name| patterns.lines().any(|pattern| env_matches(name, pattern)))
         {
             builder.env(name, value);
         }
@@ -4295,7 +4296,7 @@ fn spawn_child(
             .args(args.iter().map(OsString::from));
         let _ = builder.stdout(Stdio::piped());
         let _ = builder.stderr(Stdio::piped());
-        keep_only_declared(&mut builder);
+        keep_only_declared(&mut builder, published);
         // THE CALLER'S STATED HOST REACHES THE CHILD (CLOUD-2904): a scope
         // answers only this process's reads, so a gate spawned under an
         // in-process lap read the real host's state home and saw no reach.
