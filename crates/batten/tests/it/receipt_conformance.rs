@@ -3130,9 +3130,14 @@ fn lap_stopped_by(
     let counters = engine_counters(&next);
     (
         Some(format!(
-            "keys={:?} records={:?}",
+            "keys={:?} records={:?} PROBE[{}]",
             counters.get("keys"),
-            counters.get("records")
+            counters.get("records"),
+            stderr(&next)
+                .lines()
+                .filter(|line| line.contains("counters") || line.starts_with("stage "))
+                .collect::<Vec<_>>()
+                .join(" | ")
         )),
         ran(&ledger, from),
         next.status.success(),
