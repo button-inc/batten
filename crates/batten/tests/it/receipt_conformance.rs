@@ -3066,7 +3066,6 @@ fn case_a0b(case: &Case) -> Outcome {
 /// changed — lapped and stopped there, armed in process or killed, then the
 /// next lap's keys, what it ran, and the records it found open.
 #[cfg(target_os = "linux")]
-#[allow(clippy::too_many_lines, reason = "PROBE, temporary (CLOUD-2904)")]
 fn lap_stopped_by(
     (point, nth): (&str, Option<u64>),
     setup: fn(&Path, &str),
@@ -3128,59 +3127,17 @@ fn lap_stopped_by(
     if let Ok(path) = batten::record::units_path(&dir) {
         batten_facts::unit_store::forget_shared(&path);
     }
-    // PROBE (temporary, CLOUD-2904): the f-a step records, by key.
-    let listed = |dir: &Path| {
-        batten::record::units_path(dir)
-            .ok()
-            .and_then(|path| batten_facts::unit_store::open(&path).ok())
-            .and_then(|units| units.scan(batten_facts::unit_store::STEP_AT_COMMIT).ok())
-            .map_or_else(String::new, |rows| {
-                rows.iter()
-                    .filter(|row| row.key.starts_with(b"f-"))
-                    .map(|row| {
-                        let value = String::from_utf8_lossy(&row.value);
-                        let owed = value.lines().find(|line| line.starts_with("owed"));
-                        format!(
-                            "{} {}",
-                            String::from_utf8_lossy(&row.key).replace('\0', "/"),
-                            owed.unwrap_or("-")
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" , ")
-            })
-    };
-    let before = {
-        let path = batten::record::units_path(&dir).expect("the store's path");
-        let len = std::fs::metadata(&path).map(|meta| meta.len()).ok();
-        let side = std::fs::read_to_string(batten_facts::unit_store::length_sidecar(&path)).ok();
-        let opened = batten_facts::unit_store::open(&path)
-            .err()
-            .map(|why| format!("{why:?}"));
-        format!(
-            "len={len:?} sidecar={side:?} open_err={opened:?} {}",
-            listed(&dir)
-        )
-    };
     let from = ran(&ledger, 0).len();
     let next = lap(&dir, &mark);
-    if let Ok(path) = batten::record::units_path(&dir) {
-        batten_facts::unit_store::forget_shared(&path);
-    }
-    let left = format!("before {before} ; after {}", listed(&dir));
-    // RECORDS TOO (17 Dec): A6 counts the next lap's records, and a stop that
-    // left a finished unit's record open read 2 where the spec says 1.
+    // RECORDS TOO (17 Dec): A6 counts the next lap's records, and both a
+    // stop's unreported count and a store wrongly set aside as torn moved
+    // them while keys and units agreed.
     let counters = engine_counters(&next);
     (
         Some(format!(
-            "keys={:?} records={:?} LEFT[{left}] PROBE[{}]",
+            "keys={:?} records={:?}",
             counters.get("keys"),
-            counters.get("records"),
-            stderr(&next)
-                .lines()
-                .filter(|line| line.contains("counters"))
-                .collect::<Vec<_>>()
-                .join(" | ")
+            counters.get("records")
         )),
         ran(&ledger, from),
         next.status.success(),
@@ -3214,24 +3171,11 @@ fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
             journaled_into(dir, &ledger, 1);
         }),
     ];
-    // PROBE (temporary, CLOUD-2904): the listing of what a stop left is
-    // reported, never compared; a killed side's store may not open.
-    let compared = |(said, ran, green): (Option<String>, Vec<String>, bool)| {
-        let said = said.map(|said| {
-            said.split_once(" LEFT[")
-                .map_or_else(|| said.clone(), |(head, _)| head.to_owned())
-        });
-        (said, ran, green)
-    };
     for (point, setup) in points {
-        let (armed, killed) = (
+        assert_eq!(
             lap_stopped_by(point, setup, StopBy::Armed),
             lap_stopped_by(point, setup, StopBy::Killed),
-        );
-        assert_eq!(
-            compared(armed.clone()),
-            compared(killed.clone()),
-            "{point:?}: the armed lap stop leaves what a lap kill there leaves\narmed: {armed:?}\nkilled: {killed:?}"
+            "{point:?}: the armed lap stop leaves what a lap kill there leaves"
         );
     }
 }
@@ -6064,17 +6008,7 @@ fn killed_after_one(case: &Case) -> Outcome {
     stopped_at_f_b_unit(&dir, &mark);
     let from = ran(&ledger, 0).len();
     let again = lap(&dir, &mark);
-    let mut outcome = measure(&again, &ledger, from);
-    // PROBE (temporary, CLOUD-2904): the next lap's counter lines.
-    outcome.counters.insert(
-        String::from("probe_lines"),
-        stderr(&again)
-            .lines()
-            .filter(|line| line.contains("counters records") || line.starts_with("stage "))
-            .collect::<Vec<_>>()
-            .join(" | "),
-    );
-    outcome
+    measure(&again, &ledger, from)
 }
 
 /// The WHOLE LAP stopped in process at its second unit's K18 (`f-a`
@@ -7981,20 +7915,11 @@ fn case_x1(_case: &Case) -> Outcome {
     let cells: Vec<(String, bool)> = every(
         &pairs,
         &|&(point, wired)| {
-            // PROBE (temporary, CLOUD-2904): which X1 cell never ends.
-            #[allow(clippy::print_stderr, reason = "PROBE, temporary (CLOUD-2904)")]
-            {
-                eprintln!("PROBE x1 start {point} wired={wired}");
-            }
             let reached = if wired {
                 x1_wired_cell(point)
             } else {
                 x1_cell(point)
             };
-            #[allow(clippy::print_stderr, reason = "PROBE, temporary (CLOUD-2904)")]
-            {
-                eprintln!("PROBE x1 end {point} wired={wired}");
-            }
             (
                 format!("{point}{}", if wired { "w" } else { "" }),
                 reached.is_some(),
