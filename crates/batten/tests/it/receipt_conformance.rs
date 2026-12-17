@@ -3444,7 +3444,7 @@ fn laps_at_once(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let (one, one_state) = pool.container();
-    let (held_ran, (two, two_state, out)) = batten_ambient::thread::both(
+    let (held_ran, out) = batten_ambient::thread::both(
         || {
             lap_held_out(
                 &one,
@@ -3467,7 +3467,7 @@ fn laps_at_once(case: &Case) -> Outcome {
                     .expect("open the FIFO")
             )
             .expect("release the held unit");
-            (two, two_state, out)
+            out
         },
     );
     let finished = held_ran.status;
@@ -4664,7 +4664,7 @@ fn disk_fills(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let (child_ran, (pid, stat, parent)) = batten_ambient::thread::both(
+    let (child_ran, ()) = batten_ambient::thread::both(
         || lap_held_out(&dir, &mark, ("f-a", false), (&report, &go), None, None, &[]),
         || {
             let pid = std::fs::read_to_string(&report).expect("the held unit reports");
@@ -4685,7 +4685,6 @@ fn disk_fills(case: &Case) -> Outcome {
             )
             .expect("limit the step's file size");
             std::fs::write(&go, "go\n").expect("release the held unit");
-            (pid, stat, parent)
         },
     );
     let full = child_ran.status;
@@ -4762,7 +4761,7 @@ fn lock_held(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let (first_ran, (mut second, named)) = batten_ambient::thread::both(
+    let (first_ran, named) = batten_ambient::thread::both(
         || lap_held_out(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]),
         || {
             std::fs::read_to_string(&report).expect("the held unit reports");
@@ -4771,7 +4770,7 @@ fn lock_held(case: &Case) -> Outcome {
             second.kill().expect("SIGKILL the waiting runner");
             second.wait().expect("reap the waiting runner");
             std::fs::write(&go, "go\n").expect("release the held unit");
-            (second, named)
+            named
         },
     );
     let held = first_ran.status;
@@ -5550,7 +5549,7 @@ fn scenario_p7(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("p7-{}", std::process::id());
-    let (child_ran, (pid, pidfd, config, swept, groups)) = batten_ambient::thread::both(
+    let (child_ran, (pidfd, swept, groups)) = batten_ambient::thread::both(
         || {
             lap_held_out(
                 &held_dir,
@@ -5583,7 +5582,7 @@ fn scenario_p7(case: &Case) -> Outcome {
                 .groups()
                 .expect("its groups");
             std::fs::write(&go, "go\n").expect("release the held unit");
-            (pid, pidfd, config, swept, groups)
+            (pidfd, swept, groups)
         },
     );
     let resumed = child_ran.status;

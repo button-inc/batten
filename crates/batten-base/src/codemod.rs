@@ -1857,15 +1857,35 @@ pub fn fold_held_wait(
                 continue;
             }
             let between = &statements[at + 1..wait_at];
-            let (outer, names) = bound_names(between);
+            // ONLY WHAT THE REST OF THE BLOCK READS leaves the observer: a
+            // binding used only inside it stays there, never an unused name.
+            let read_after: std::collections::BTreeSet<String> = statements[wait_at + 1..]
+                .iter()
+                .map(|each| each.syntax().clone())
+                .chain(list.tail_expr().map(|tail| tail.syntax().clone()))
+                .flat_map(|node| {
+                    node.descendants_with_tokens()
+                        .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                        .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                        .map(|token| token.text().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let (outer, names) = bound_names(between, &read_after);
             let body = between.iter().fold(String::new(), |mut body, each| {
                 use std::fmt::Write as _;
                 let _ = writeln!(body, "{}", each.syntax().text());
                 body
             });
+            // NOTHING RETURNED, NOTHING WRITTEN: a bare `()` tail is a lint.
+            let names = if names == "()" {
+                String::new()
+            } else {
+                format!("{names}\n")
+            };
             let ran = format!("{child}_ran");
             let folded = format!(
-                "let ({ran}, {outer}) = {both}(\n|| {to}({args}),\n|| {{\n{body}{names}\n}},\n);\nlet {result} = {ran}.status;"
+                "let ({ran}, {outer}) = {both}(\n|| {to}({args}),\n|| {{\n{body}{names}}},\n);\nlet {result} = {ran}.status;"
             );
             let start = whole_lines(source, statement.syntax()).start;
             let end = whole_lines(source, statements[wait_at].syntax()).end;
@@ -1917,7 +1937,10 @@ fn waited_into(statement: &ast::Stmt, child: &str) -> Option<String> {
 
 /// The names the `let`s among `statements` bind: as an outer pattern, each
 /// keeping its `mut`, and as the tuple the observer returns.
-fn bound_names(statements: &[ast::Stmt]) -> (String, String) {
+fn bound_names(
+    statements: &[ast::Stmt],
+    read_after: &std::collections::BTreeSet<String>,
+) -> (String, String) {
     let pats: Vec<ast::IdentPat> = statements
         .iter()
         .filter_map(|each| match each {
@@ -1930,7 +1953,11 @@ fn bound_names(statements: &[ast::Stmt]) -> (String, String) {
                 .filter_map(ast::IdentPat::cast)
                 .collect::<Vec<_>>()
         })
-        .filter(|pat| pat.name().is_some_and(|name| name.text() != "_"))
+        .filter(|pat| {
+            pat.name().is_some_and(|name| {
+                name.text() != "_" && read_after.contains(&name.text().to_string())
+            })
+        })
         .collect();
     let outer: Vec<String> = pats
         .iter()
