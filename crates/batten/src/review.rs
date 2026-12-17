@@ -287,13 +287,13 @@ pub fn resolve(
         let Some(subject_path) = row.path.as_deref() else {
             continue;
         };
-        let Ok(bytes) = crate::fsio::read(root.join(subject_path)) else {
+        let Ok(digested) = crate::tools::digest_file(root.join(subject_path)) else {
             // COULD NOT READ THE SUBJECT is could-not-look, and it must not
             // dispatch: a review keyed to bytes nobody could read would be a
             // record about a subject that does not exist.
             continue;
         };
-        let subject = digest(&bytes);
+        let subject = digested;
         let path = record_path(&git_dir, &row.id, &prompt_digest, &subject);
         // SPAWN ON MISS, READ ON HIT. The dispatch is the engine's rather than a
         // call somebody has to remember, which is the whole difference from a

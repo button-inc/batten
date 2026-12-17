@@ -278,14 +278,14 @@ pub(crate) fn store_tool(root: &Path, id: &str, text: &str, overrides: &Override
     // over bytes this producer never read would be a verdict about a file nobody
     // can identify, which is the one thing the digest in the key exists to make
     // impossible.
-    let Ok(bytes) = crate::fsio::read(&subject) else {
+    let Ok(digested) = crate::tools::digest_file(&subject) else {
         return Err(UsageError::raise(format!(
             "cannot read `{}`, the input row `{id}` names, so no verdict can be keyed to it",
             row.input
         )));
     };
 
-    let key = tools::record_key(&row, &tools::digest(&bytes));
+    let key = tools::record_key(&row, &digested);
     let git_dir = crate::git::store_git_dir(Path::new("."))?;
     store(
         Path::new("."),
@@ -338,13 +338,13 @@ pub fn run_validate(
         )));
     }
     let root = git::repo_root(root)?;
-    let Ok(bytes) = crate::fsio::read(root.join(&row.input)) else {
+    let Ok(digested) = crate::tools::digest_file(root.join(&row.input)) else {
         return Err(UsageError::raise(format!(
             "cannot read `{}`, the input row `{id}` names, so no verdict can be keyed to it",
             row.input
         )));
     };
-    let key = tools::record_key(&row, &tools::digest(&bytes));
+    let key = tools::record_key(&row, &digested);
     let git_dir = crate::git::store_git_dir(Path::new("."))?;
     let record = tools::record_path(&git_dir, &key);
     let receipt = git_dir.join(RECEIPTS).join(&key);

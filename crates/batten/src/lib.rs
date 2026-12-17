@@ -32466,11 +32466,10 @@ fn filed_records_digest(root: &Path, config: &resolve::Resolved) -> blake3::Hash
         let claim = claim::claimed_token(&git_dir.join("batten-receipts"), &branch);
         for name in [BOARD_RECORD, "pr-closes", "closing-key"] {
             let at = recorder::record_path(&git_dir, name, &branch, claim.as_deref());
-            hasher.update(
-                crate::fsio::read_to_string(at)
-                    .unwrap_or_default()
-                    .as_bytes(),
-            );
+            // An unreadable record contributes nothing, as before.
+            let _unread = crate::fsio::stream::each_chunk(at, |chunk| {
+                hasher.update(chunk);
+            });
             hasher.update(b"\0");
         }
     }

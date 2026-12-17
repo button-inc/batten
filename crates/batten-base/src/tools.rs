@@ -137,11 +137,11 @@ pub fn verdicts(
 ) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut found = BTreeMap::new();
     for row in declared {
-        let Ok(bytes) = crate::fsio::read(root.join(&row.input)) else {
+        let Ok(digested) = crate::tools::digest_file(root.join(&row.input)) else {
             // COULD NOT LOOK at the subject, so no key can be composed for it.
             continue;
         };
-        let key = record_key(row, &digest(&bytes));
+        let key = record_key(row, &digested);
         let Ok(text) = crate::fsio::read_to_string(record_path(git_dir, &key)) else {
             // ABSENT, not empty. This is the arm the whole family turns on: a
             // record under a DIFFERENT key — another version, another revision of
