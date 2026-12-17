@@ -3066,7 +3066,6 @@ fn case_a0b(case: &Case) -> Outcome {
 /// changed — lapped and stopped there, armed in process or killed, then the
 /// next lap's keys, what it ran, and the records it found open.
 #[cfg(target_os = "linux")]
-#[allow(clippy::print_stderr, reason = "PROBE, temporary (CLOUD-2904)")]
 fn lap_stopped_by(
     (point, nth): (&str, Option<u64>),
     setup: fn(&Path, &str),
@@ -3116,14 +3115,6 @@ fn lap_stopped_by(
                 .unwrap_or_else(|out| panic!("{point}: the lap reached its point: {out}"));
         }
     }
-    // PROBE (temporary, CLOUD-2904): what survived the stop, by command line.
-    for pid in marked_pids(&mark) {
-        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        eprintln!(
-            "PROBE {tag} {point} survivor {pid}: {}",
-            String::from_utf8_lossy(&cmdline).replace('\0', " ")
-        );
-    }
     for pid in marked_pids(&mark) {
         if let Ok(pid) = u32::try_from(pid) {
             common::await_gone(pid);
@@ -3131,20 +3122,9 @@ fn lap_stopped_by(
     }
     if let Ok(path) = batten::record::units_path(&dir) {
         batten_facts::unit_store::forget_shared(&path);
-        // PROBE (temporary, CLOUD-2904): what the stop left in the store.
-        let rows = batten_facts::unit_store::open(&path)
-            .ok()
-            .and_then(|units| units.scan(batten_facts::unit_store::STEP).ok())
-            .map(|rows| {
-                rows.iter()
-                    .map(|row| format!("{row:?}"))
-                    .collect::<Vec<_>>()
-            });
-        eprintln!("PROBE {tag} {point}: {rows:#?}");
     }
     let from = ran(&ledger, 0).len();
     let next = lap(&dir, &mark);
-    eprintln!("PROBE {tag} next: {}", stderr(&next));
     (
         engine_counters(&next).get("keys").cloned(),
         ran(&ledger, from),
