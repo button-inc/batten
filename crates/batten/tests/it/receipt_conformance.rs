@@ -7496,68 +7496,19 @@ fn runs_until_done(case: &Case, n: u64, bound: u64) -> u64 {
 /// the units the recovery lap ran.
 fn x1_cell(point: &str) -> Option<Vec<String>> {
     let (dir, ledger) = fixture(&format!("x1-{point}"));
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
-    let (unit_report, unit_go) = (root.join("unit-report"), root.join("unit-go"));
-    let case = format!("x1-{point}-{}", std::process::id());
-    let (report_s, go_s) = (
-        report.to_str().expect("utf-8").to_owned(),
-        go.to_str().expect("utf-8").to_owned(),
-    );
-    let mut child = lap_held(
-        &dir,
-        &case,
-        ("no-such-unit", false),
-        (&unit_report, &unit_go),
-        None,
-        None,
-        &[
-            (batten_ambient::stop::STOP, point),
-            (batten_ambient::stop::REPORT, &report_s),
-            (batten_ambient::stop::GO, &go_s),
-        ],
-    );
-    // A POINT NEVER REACHED must not hang the reader: once the lap exits, a
-    // writer opens and closes the fifo, and the empty read says so.
-    // The closer ends in every path: the lap exits on its own when it never
-    // holds, and is killed by the reading side when it does.
-    let (status, held) = batten_ambient::thread::both(
-        || {
-            let status = child.wait().expect("reap the lap");
-            drop(std::fs::OpenOptions::new().write(true).open(&report));
-            status
-        },
-        || {
-            let pid = std::fs::read_to_string(&report).expect("read the report fifo");
-            if pid.trim().is_empty() {
-                return None;
-            }
-            let before = ran(&ledger, 0);
-            let held = watch(&pid);
-            kill_marked(&case);
-            // THE CLOSER'S WRITE-OPEN NEEDS A READER: the pid is already
-            // read, so a second read is its partner, ending when the closer
-            // closes.
-            let _ = std::fs::read_to_string(&report);
-            Some((before, held))
-        },
-    );
-    let Some((before, held)) = held else {
-        assert!(status.success(), "{point}: an unheld lap is green");
+    // THE KILL IN PROCESS (CLOUD-2904, the testing trophy): the point armed
+    // and the lap run as library calls, where a spawned lap was held there
+    // and SIGKILLed. `an_armed_stop_leaves_what_a_kill_there_leaves` holds
+    // the armed stop to a kill at every K point this cell stops at.
+    batten_ambient::stop::arm(Some(point));
+    let stopped = !in_process_lap(&dir);
+    batten_ambient::stop::arm(None);
+    batten_ambient::stop::clear();
+    if !stopped {
         return None;
-    };
-    await_gone(&held);
-    let again = lap(&dir, &case);
-    assert_eq!(
-        again.status.code(),
-        Some(0),
-        "{point}: {}{}",
-        stdout(&again),
-        stderr(&again)
-    );
-    assert_eq!(procs_left(&case), 0, "{point}: no process survives");
+    }
+    let before = ran(&ledger, 0);
+    assert!(in_process_lap(&dir), "{point}: the recovery lap is green");
     let rerun = ran(&ledger, before.len());
     for unit in &rerun {
         assert!(
@@ -8361,7 +8312,13 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
     // where a run's own state and store handles outlive an unwind.
     // K18 (17 Dec): the step's unit alive, where the held-lap cases killed
     // the lap; the in-process form of each stops here.
-    for point in ["K2", "K3", "K6", "K18"] {
+    // EVERY K POINT THE ENGINE DECLARES (17 Dec): X1 stops at each, so the
+    // fake is held to a kill at each before X1 stops in process.
+    let points = batten_ambient::stop::POINTS
+        .iter()
+        .map(|(point, _)| *point)
+        .filter(|point| point.starts_with('K'));
+    for point in points {
         assert_eq!(
             shape(stopped_by(&case, point, StopBy::Armed)),
             shape(stopped_by(&case, point, StopBy::Killed)),
