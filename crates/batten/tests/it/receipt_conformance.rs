@@ -1186,6 +1186,11 @@ fn judge_run(id: &str, run: impl Fn(&Case) -> Outcome) {
                 .downcast_ref::<String>()
                 .cloned()
                 .or_else(|| panic.downcast_ref::<&str>().map(|said| (*said).to_owned()))
+                .or_else(|| {
+                    panic
+                        .downcast_ref::<batten_ambient::stop::Stopped>()
+                        .map(|stopped| format!("stopped at {}", stopped.0))
+                })
                 .unwrap_or_else(|| String::from("a panic with no message"));
             Outcome {
                 counters: [(String::from("panic"), said)].into(),
