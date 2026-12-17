@@ -3736,6 +3736,29 @@ fn laps_at_once(case: &Case) -> Outcome {
     }
     if !finished.success() || !out.status.success() {
         outcome.broken.insert(String::from("behaviour"));
+        // WHICH LAP AND ITS OWN LAST WORDS RIDE THE VERDICT: a bare flag named
+        // no cause.
+        let tail = |said: &str| {
+            said.lines()
+                .filter(|line| {
+                    line.contains("red lap")
+                        || line.contains("failed")
+                        || line.contains("::error::")
+                })
+                .take(6)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        outcome.counters.insert(
+            String::from("red"),
+            format!(
+                "held {:?}: {} || second {:?}: {}",
+                finished.code(),
+                tail(&stderr(&held_ran)),
+                out.status.code(),
+                tail(&stderr(&out))
+            ),
+        );
     }
     outcome
 }
@@ -7518,9 +7541,23 @@ fn lap_held_out(
     wired: Option<(&crate::common::state_host::Host, &Path)>,
     envs: &[(&str, &str)],
 ) -> std::process::Output {
-    lap_held_command(dir, case, held, fifos, record, wired, envs)
+    let out = lap_held_command(dir, case, held, fifos, record, wired, envs)
         .streamed_output()
-        .expect("run the lap")
+        .expect("run the lap");
+    // A LAP THAT ENDED WITHOUT HOLDING SAYS SO ON THE REPORT (17 Dec, P7): a
+    // case waiting there for the hold blocked for good. Never blocks: with no
+    // reader waiting, nothing is written.
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(fifos.0)
+            .and_then(|mut fifo| fifo.write_all(b"ended\n"));
+    }
+    out
 }
 
 /// [`lap_held_out`]'s command, not yet run, so a case can replace a stream.
