@@ -6909,7 +6909,7 @@ fn record_into(
     match (traced, tree, why_untraced) {
         (Some(_), Some(tree), _) => {
             record_trace(&dir, trace::await_trace(&trace).as_deref(), &tree)?;
-            trace::reap_tracers();
+            trace::reap_tracers(&trace);
             let _ = std::fs::remove_file(&trace);
         }
         (_, _, reason) => crate::durable::replace(

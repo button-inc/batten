@@ -5930,7 +5930,7 @@ async fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
         .ok()
         .map(|dir| crate::git::canonical(&dir));
     let read = crate::mutate::trace::await_trace_on(file).await;
-    crate::mutate::trace::reap_tracers();
+    crate::mutate::trace::reap_tracers(file);
     let Some(accessed) = read
         .as_deref()
         .and_then(|text| crate::mutate::trace::accesses(text, cwd.as_deref()))

@@ -771,8 +771,8 @@ pub(crate) fn adopt_tracer() {}
 /// descendant is, so a case that left a process running holds its tracer;
 /// that one climbs on when this process exits, as every tracer did before.
 #[cfg(target_os = "linux")]
-pub(crate) fn reap_tracers() {
-    for pid in adopted_tracers() {
+pub(crate) fn reap_tracers(trace: &Path) {
+    for pid in adopted_tracers(trace) {
         if let Ok(exit) = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) {
             let timeout = rustix::event::Timespec {
                 tv_sec: 0,
@@ -790,17 +790,25 @@ pub(crate) fn reap_tracers() {
 
 /// No tracer runs off Linux, so there is nothing to reap.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn reap_tracers() {}
+pub(crate) fn reap_tracers(_trace: &Path) {}
 
 /// The longest [`reap_tracers`] waits for one tracer to exit after its trace
 /// is whole: it writes the case's exit line, then exits.
 #[cfg(target_os = "linux")]
 const TRACER_REAP: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// This process's children whose command is the tracer's: only adopted ones,
-/// since a tracer is never a direct child (`-DD`).
+/// This process's children whose command is the tracer writing `trace`.
+///
+/// ONE RUN'S TRACER, NEVER ANY (F5, 17 Dec): a run in process shares this
+/// process with every other node of its graph, and another node's DIRECT
+/// child is also named `strace` until it execs its command (`-DD` leaves the
+/// tracee as the spawned process). Matched by name alone, that child was
+/// reaped here, and its own waiter read `No child processes`. The trace file
+/// is the run's own, so only its tracer carries it in its argv; the run's own
+/// tracee is already waited when this is called.
 #[cfg(target_os = "linux")]
-fn adopted_tracers() -> Vec<rustix::process::Pid> {
+fn adopted_tracers(trace: &Path) -> Vec<rustix::process::Pid> {
+    let file = trace.to_string_lossy().into_owned();
     let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
         return Vec::new();
     };
@@ -818,6 +826,8 @@ fn adopted_tracers() -> Vec<rustix::process::Pid> {
         .filter(|pid| {
             crate::fsio::stream::bounded_text(format!("/proc/{pid}/comm"), 64)
                 .is_ok_and(|comm| comm.trim_end() == "strace")
+                && crate::fsio::stream::bounded_text(format!("/proc/{pid}/cmdline"), 1 << 16)
+                    .is_ok_and(|argv| argv.split('\0').any(|arg| arg == file))
         })
         .filter_map(rustix::process::Pid::from_raw)
         .collect()
@@ -1237,9 +1247,9 @@ mod tests {
         .expect("start the traced case");
         assert!(status.success());
         assert!(super::await_trace(&trace).is_some_and(|text| super::trace_whole(&text)));
-        super::reap_tracers();
+        super::reap_tracers(&trace);
         assert!(
-            super::adopted_tracers().is_empty(),
+            super::adopted_tracers(&trace).is_empty(),
             "a tracer was left unreaped"
         );
     }
