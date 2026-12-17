@@ -8067,26 +8067,27 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
         &git_dir,
     );
     let moved = if publish {
-        // ONE PUSH IN FLIGHT: the drainer, woken at start to export leftovers,
-        // otherwise races this verb's push, and a failed push landed on either
-        // (exit 0 or 3 for the same inputs; the store contract case).
-        land::receipts::join();
+        // ONE PUSH IN FLIGHT, IN ONE ORDER: the drainer, woken at start and by
+        // this verb's own writes, otherwise raced its pushes, and a failed
+        // push landed on either (exit 0 or 3; the store contract case).
         let producer =
             attribution::producer(here, &carry_attribution(overrides)?)?.unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let local =
             land::receipts::produced_by(&land::receipts::local_set(&stores, &branch), &producer)?;
-        vec![
-            land::receipts::publish(&remote, &git_dir, &name, &branch, &local, seconds)?,
-            land::receipts::publish_mutate(
-                &remote,
-                &git_dir,
-                mutate_name,
-                &stores.mutate,
-                &producer,
-                seconds,
-            )?,
-        ]
+        land::receipts::pushing_alone(|| {
+            Ok(vec![
+                land::receipts::publish(&remote, &git_dir, &name, &branch, &local, seconds)?,
+                land::receipts::publish_mutate(
+                    &remote,
+                    &git_dir,
+                    mutate_name,
+                    &stores.mutate,
+                    &producer,
+                    seconds,
+                )?,
+            ])
+        })?
     } else {
         let head = git::head_commit(here)?;
         let mut moved = vec![

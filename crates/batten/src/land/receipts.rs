@@ -1720,6 +1720,9 @@ pub(crate) struct State {
     dirty: std::sync::atomic::AtomicBool,
     /// The one drainer, while it runs.
     worker: crate::exec::Coalesced,
+    /// Set while the run pushes in its own call ([`pushing_alone`]): a wake
+    /// marks the store dirty and starts no drainer, so one push is in flight.
+    deferred: std::sync::atomic::AtomicBool,
     /// Set in the one process of a lap that exports: the step graph, between
     /// its groups ([`export_now`]).
     exports: std::sync::atomic::AtomicBool,
@@ -1753,6 +1756,7 @@ impl State {
             drain: std::sync::Mutex::new(None),
             dirty: std::sync::atomic::AtomicBool::new(false),
             worker: crate::exec::Coalesced::new(),
+            deferred: std::sync::atomic::AtomicBool::new(false),
             exports: std::sync::atomic::AtomicBool::new(false),
             wrote: std::sync::atomic::AtomicBool::new(false),
             queue: std::sync::Mutex::new(std::collections::VecDeque::new()),
@@ -2040,6 +2044,9 @@ pub fn wake_leftovers() {
 pub fn wake() {
     let run = state();
     run.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+    if run.deferred.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     // THE DRAINER HOLDS THE RUN IT WAS WOKEN FROM (CLOUD-2904): it runs on the
     // reactor after this returns, and the run in scope by then may be another.
     let held = std::sync::Arc::clone(&run);
@@ -2164,6 +2171,28 @@ pub fn pull_at_start(root: &Path) -> Option<usize> {
 
 /// On a normal exit: wait for the drainer, then drain once more here, so a
 /// wake that raced the thread's last check is never lost.
+/// Run `push`, the caller's own push, with no drainer beside it, then drain
+/// what it woke (#1276): ONE PUSH IN FLIGHT, IN ONE ORDER. The drainer and a
+/// verb's own push raced, so the order of the store's requests, and which
+/// push a failure landed on, followed timing (exit 0 or 3 for one input).
+///
+/// # Errors
+///
+/// As `push`.
+pub fn pushing_alone<T>(push: impl FnOnce() -> Result<T>) -> Result<T> {
+    join();
+    let run = state();
+    run.deferred
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let pushed = push();
+    run.deferred
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    if pushed.is_ok() {
+        join();
+    }
+    pushed
+}
+
 pub fn join() {
     let run = state();
     run.worker.join();
