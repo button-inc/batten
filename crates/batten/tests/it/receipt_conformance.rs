@@ -928,8 +928,16 @@ pub(crate) fn wired_in_process(
             || format!("{} step graph run lap", common::batten_exe()),
             |(_, value)| (*value).to_owned(),
         );
+    // NO ENTRY GATES BUT THE CASE'S (N3, N4): this repository's own
+    // `LAND_ENTRY_GATES` reached an in-process lap through the host and asked
+    // a forge the fixture has none of.
+    let entry_gates = envs
+        .iter()
+        .find(|(name, _)| *name == "LAND_ENTRY_GATES")
+        .map_or_else(String::new, |(_, value)| (*value).to_owned());
     let lap = batten::lap_env::LapEnv {
         verify: Some(verify),
+        entry_gates: Some(entry_gates),
         published,
         ..batten::lap_env::LapEnv::default()
     };
