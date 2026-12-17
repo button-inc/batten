@@ -9360,6 +9360,7 @@ fn leftover_kinds(dir: &Path) -> String {
 /// run did not exit green or left something behind.
 #[cfg(unix)]
 fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
+    use batten_ambient::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
     let mut manual = 0;
     for &kind in kinds {
@@ -9390,7 +9391,6 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
                 // owner process is gone (`exec::enter_lap_cgroup`). An
                 // in-process stop leaves the owner, this test, alive, so the
                 // lap is spawned, held at its unit's K18 and SIGKILLed.
-                use batten_ambient::stop::{GO, REPORT, STOP};
                 let (stop_report, stop_go) = (root.join("stop-report"), root.join("stop-go"));
                 common::fifo(&stop_report);
                 common::fifo(&stop_go);
