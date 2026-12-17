@@ -2582,10 +2582,23 @@ pub fn drained_within(
     feed: Option<Feed>,
     timing: Timing,
 ) -> std::io::Result<Drained> {
+    runtime.block_on(drained_within_on(child, feed, timing))
+}
+
+/// [`drained_within`] on the runtime the caller is already driving
+/// (CLOUD-3135), over [`drive_on`].
+///
+/// # Errors
+///
+/// As [`drive`].
+pub async fn drained_within_on(
+    child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+) -> std::io::Result<Drained> {
     let out = crate::stream::Shared::new(Vec::new());
     let err = crate::stream::Shared::new(Vec::new());
-    let (status, timed_out) = drive(
-        runtime,
+    let (status, timed_out) = drive_on(
         child,
         feed,
         timing,
@@ -2593,7 +2606,8 @@ pub fn drained_within(
             (vec![Box::new(out.clone())], vec![Box::new(err.clone())]),
             None,
         ),
-    )?;
+    )
+    .await?;
     Ok(Drained {
         output: std::process::Output {
             status,
