@@ -9385,20 +9385,30 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
                 // where its parent was SIGKILLed, held to that kill by
                 // `an_armed_stop_leaves_what_a_kill_there_leaves`.
                 let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
-                batten_ambient::stop::arm(Some("K18"));
-                let stopped = !node_step_env(
-                    &dir,
-                    UNITS[0].step,
-                    &mark,
-                    &[
-                        ("CONFORMANCE_HOLD", UNITS[0].step),
-                        ("CONFORMANCE_REPORT", &report_at),
-                        ("CONFORMANCE_GO", &go_at),
-                    ],
-                );
-                batten_ambient::stop::arm(None);
-                batten_ambient::stop::clear();
-                assert!(stopped, "the unit's node reaches K18");
+                // PROCESS-BOUNDARY (17 Dec): the subject is a DEAD lap's
+                // unit, and a recovery lap reaps a lap cgroup only when its
+                // owner process is gone (`exec::enter_lap_cgroup`). An
+                // in-process stop leaves the owner, this test, alive, so the
+                // lap is spawned, held at its unit's K18 and SIGKILLed.
+                use batten_ambient::stop::{GO, REPORT, STOP};
+                let (stop_report, stop_go) = (root.join("stop-report"), root.join("stop-go"));
+                common::fifo(&stop_report);
+                common::fifo(&stop_go);
+                let (stop_report_at, stop_go_at) =
+                    (stop_report.to_string_lossy(), stop_go.to_string_lossy());
+                let envs = [
+                    ("CONFORMANCE_HOLD", UNITS[0].step),
+                    ("CONFORMANCE_REPORT", report_at.as_ref()),
+                    ("CONFORMANCE_GO", go_at.as_ref()),
+                    (STOP, "K18"),
+                    (REPORT, stop_report_at.as_ref()),
+                    (GO, stop_go_at.as_ref()),
+                ];
+                let held = lap_command(common::spawned_batten(), &dir, &mark, None, &envs)
+                    .spawn()
+                    .expect("start the lap");
+                kill_at_stop(held, &stop_report)
+                    .unwrap_or_else(|out| panic!("the lap reaches the unit's K18: {out}"));
                 let pid = std::fs::read_to_string(&report).expect("the held unit reports");
                 held_pid = pid.trim().parse::<i32>().ok();
             }
