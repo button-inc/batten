@@ -648,6 +648,17 @@ mod own_surface_tests {
     }
 }
 
+/// What a process says after its verb, whoever ran it (#1276): the binary's
+/// `main` and the in-process door both call this, so a counter the binary
+/// prints is never missing in process. Measured 17 Dec: the door skipped the
+/// drainer's `step counters unpushed=…` line, so every in-process lap read
+/// `unpushed` as absent (conformance X7's K3).
+pub fn finish_run(err: &mut dyn Write) {
+    if let Some(line) = land::receipts::pushed_line() {
+        step::counters(err, &line);
+    }
+}
+
 /// Execute a parsed [`Cli`], writing any data output to `out`, and return the
 /// [`ExitCode`] to hand back to the OS.
 ///
