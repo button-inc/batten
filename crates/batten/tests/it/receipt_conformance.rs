@@ -2488,12 +2488,20 @@ fn case_x11(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("x11-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL)
-        .expect("SIGKILL the running unit");
-    let killed = child.wait().expect("the lap ends on its own");
+    // THE LAP IN PROCESS, THE UNIT A REAL CHILD (the testing trophy): the
+    // unit the kernel kills is this case's subject, so it stays a process;
+    // the lap that outlives it runs through the in-process door beside it.
+    let (killed, ()) = batten_ambient::thread::both(
+        || lap_held_out(&dir, &case, ("f-b", false), (&report, &go)),
+        || {
+            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+            let pid =
+                rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
+            rustix::process::kill_process(pid, rustix::process::Signal::KILL)
+                .expect("SIGKILL the running unit");
+        },
+    );
+    let killed = killed.status;
     let from = ran(&ledger, 0).len();
     let again = lap(&dir, &case);
     let mut outcome = measure(&again, &ledger, from);
@@ -7220,6 +7228,19 @@ fn lap_held(
     lap_held_command(dir, case, held, fifos, record, wired, envs)
         .spawn()
         .expect("start the lap")
+}
+
+/// [`lap_held`] through the in-process door, run to its end on the calling
+/// thread: a case runs it beside the side that holds or kills its unit.
+fn lap_held_out(
+    dir: &Path,
+    case: &str,
+    held: (&str, bool),
+    fifos: (&Path, &Path),
+) -> std::process::Output {
+    lap_held_command(dir, case, held, fifos, None, None, &[])
+        .streamed_output()
+        .expect("run the lap")
 }
 
 /// [`lap_held`]'s command, not yet spawned, so a case can replace a stream.
