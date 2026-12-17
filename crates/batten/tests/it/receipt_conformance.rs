@@ -4802,26 +4802,24 @@ fn lock_held(_: &Case) -> Outcome {
 /// cases. The lap record's last line is `wait fold fixture-unit`; killed there, the
 /// same command again proceeds.
 #[cfg(target_os = "linux")]
-fn fold_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
-    use batten_ambient::stop::{GO, REPORT, STOP};
+fn fold_held(case: &Case, _: (&Path, &Path)) -> bool {
     let (dir, ledger) = fixture(&own(case, "-fold"));
     // THE UNITS CRATE BUILDS INSIDE ITS OWN INPUTS: ignored, so a killed
     // lap's build output is never a moved input to the lap after it.
     commit_file(&dir, ".gitignore", "units/target/\n");
     journaled_into(&dir, &ledger, 1);
     let mark = format!("{}-fold-{}", case.id, std::process::id());
-    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
-    let envs = [
-        (STOP, "F1"),
-        (REPORT, report_path.as_ref()),
-        (GO, go_path.as_ref()),
-    ];
-    let mut held = lap_held(&dir, &mark, ("", false), (report, go), None, None, &envs);
-    let named = await_record_last(&dir, "wait fold fixture-unit", &mut held);
-    held.kill().expect("SIGKILL the held lap");
-    held.wait().expect("reap the held lap");
+    // THE LAP STOPPED IN PROCESS AT `F1` (the testing trophy), where a held
+    // lap was SIGKILLed: the awaited node's unwind is the graph's, and the
+    // door's. `an_armed_stop_leaves_what_a_kill_there_leaves` holds F1.
+    batten_ambient::stop::arm(Some("F1"));
+    let stopped =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(&dir, &mark))).is_err();
+    batten_ambient::stop::arm(None);
+    batten_ambient::stop::clear();
+    let named = lap_record_last(&dir).as_deref() == Some("wait fold fixture-unit");
     let again = lap(&dir, &mark);
-    named && again.status.success()
+    stopped && named && again.status.success()
 }
 
 /// T9, a worktree command: `land lap --hold` in a wired container, held at
