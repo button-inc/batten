@@ -6698,69 +6698,8 @@ fn an_in_process_call_answers_as_the_spawn_it_replaces() {
         stderr(&in_process)
     );
     assert_eq!(stdout(&in_process), stdout(&spawned));
-    door_prints_what_main_prints_after_its_verb();
-}
-
-/// The contract's third scenario: MAIN'S TAIL (17 Dec). A verb that arms the
-/// drainer prints `step counters` after it, both ways; the door skipped it,
-/// so every in-process lap read `unpushed` as absent (conformance X7's K3).
-fn door_prints_what_main_prints_after_its_verb() {
-    use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
-    let counters = |output: &Output| -> Vec<String> {
-        stderr(output)
-            .lines()
-            .filter(|line| line.starts_with("step counters"))
-            .map(str::to_owned)
-            .collect()
-    };
-    let publish = |real: bool| {
-        let case = if real {
-            "door-tail-spawned"
-        } else {
-            "door-tail-in-process"
-        };
-        let repos = vec![
-            (ORIGIN_PATH, state_repo(&format!("{case}-origin"))),
-            (STATE_PATH, state_repo(case)),
-        ];
-        // PROCESS-BOUNDARY: a real host on both sides, so only the door differs.
-        let host = state_host::https_host(case, repos);
-        let one = wired_clone(case, &host);
-        let state = scratch(&format!("{case}-state")).join("state");
-        let env = [
-            (
-                batten::session::STATE_REPO_ENV,
-                std::ffi::OsString::from(STATE_PATH),
-            ),
-            ("SSL_CERT_FILE", host.ca.clone().into_os_string()),
-            ("NO_PROXY", "127.0.0.1".into()),
-            ("no_proxy", "127.0.0.1".into()),
-        ];
-        if real {
-            let mut spawned = spawned_batten();
-            spawned
-                .args(["receipt", "publish"])
-                .current_dir(&one)
-                .envs(env)
-                .state_dir(&state);
-            spawned.streamed_output().expect("publish, spawned")
-        } else {
-            in_process()
-                .args(["receipt", "publish"])
-                .current_dir(&one)
-                .envs(env)
-                .state_dir(&state)
-                .streamed_output()
-                .expect("publish, in process")
-        }
-    };
-    let (spawned, in_process) = (publish(true), publish(false));
-    assert!(
-        !counters(&spawned).is_empty(),
-        "the binary prints its counters\n{}",
-        stderr(&spawned)
-    );
-    assert_eq!(counters(&in_process), counters(&spawned));
+    // MAIN'S TAIL, for a verb that arms the drainer, is held in
+    // `receipt_publish::the_door_prints_what_main_prints_after_its_verb`.
 }
 
 /// An [`std::process::ExitStatus`] that exited `code`.

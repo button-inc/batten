@@ -1462,7 +1462,12 @@ fn case_p6(case: &Case) -> Outcome {
     let swapping = crate::common::state_host::held(|| {
         lap_wired(&one, &mark, (&host, &states.0), &["receipt", "publish"])
     });
-    assert!(swapping.is_err(), "the writer stopped on its held swap");
+    assert!(
+        swapping.is_err(),
+        "the writer stopped on its held swap; the host saw {:?}\n{}",
+        &host.requests()[before..],
+        swapping.as_ref().map_or_else(|_| String::new(), stderr)
+    );
     host.await_request_count("/git-receive-pack", before + 1);
     let pulled = lap_wired(&two, &mark, (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
