@@ -3133,13 +3133,19 @@ fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
     // cases stop a lap at.
     // AND RETENTION'S: R1 (T9's hold, a budget committed) and K14 (X8, between
     // the groups a one-byte budget removes).
-    let points: [((&str, Option<u64>), fn(&Path, &str)); 4] = [
+    let points: [((&str, Option<u64>), fn(&Path, &str)); 5] = [
         (("receipt-close", None), green_then_edit),
         (("K18", Some(2)), |_, _| {}),
         (("R1", None), |dir, _| {
             budget_committed(dir, 1_099_511_627_776)
         }),
         (("K14", None), three_branches_then_one_byte),
+        // T9's fold: a one-unit journaled nextest step, stopped as it folds.
+        (("F1", None), |dir, _| {
+            commit_file(dir, ".gitignore", "units/target/\n");
+            let ledger = dir.parent().expect("the fixture's root").join("ledger");
+            journaled_into(dir, &ledger, 1);
+        }),
     ];
     for (point, setup) in points {
         assert_eq!(
