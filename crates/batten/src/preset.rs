@@ -1361,8 +1361,8 @@ mod tests {
                     .strip_prefix(crate_dir)
                     .map_or_default(|rest| rest.to_string_lossy().replace('\\', "/"));
                 let catalog = relative == "src/preset_catalog.rs";
-                let text = crate::fsio::read_to_string(&path).unwrap_or_default();
-                for (index, line) in text.lines().enumerate() {
+                let text = crate::fsio::stream::lines(&path).into_iter().flatten();
+                for (index, line) in text.map_while(Result::ok).enumerate() {
                     let raw_read = line.contains(&raw)
                         && !catalog
                         && !(relative == "src/preset.rs" && line.trim() == fallback);

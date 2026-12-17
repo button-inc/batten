@@ -1504,8 +1504,8 @@ mod tests {
     fn the_key_bytes_reach_no_rendering() {
         let path = scratch("redaction");
         let key = load_or_mint_at(&path, date()).unwrap();
-        let hex = crate::fsio::read_to_string(&path).unwrap();
-        let hex = hex.lines().nth(1).unwrap().to_owned();
+        let hex = crate::fsio::stream::lines(&path).unwrap();
+        let hex = hex.map(Result::unwrap).nth(1).unwrap();
 
         let rendered = format!("{key:?}");
         assert!(!rendered.contains(&hex), "no key material in a Debug");

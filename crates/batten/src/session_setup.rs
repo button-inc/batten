@@ -664,10 +664,11 @@ pub fn surface(git_dir: &Path) -> Vec<Finding> {
     if std::fs::rename(&outcome, &surfaced).is_err() {
         return Vec::new();
     }
-    crate::fsio::read_to_string(&surfaced)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| batten_facts::json::from_str::<Finding>(line).ok())
+    crate::fsio::stream::lines(&surfaced)
+        .into_iter()
+        .flatten()
+        .map_while(Result::ok)
+        .filter_map(|line| batten_facts::json::from_str::<Finding>(&line).ok())
         .collect()
 }
 

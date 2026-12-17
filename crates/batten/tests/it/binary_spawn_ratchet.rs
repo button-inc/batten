@@ -299,8 +299,8 @@ fn every_fake_has_its_contract_case() {
                     .file_name()
                     .is_some_and(|name| name != "binary_spawn_ratchet.rs")
             {
-                let text = batten::fsio::read_to_string(&path).expect("read a case file");
-                for line in text.lines() {
+                let text = batten::fsio::stream::lines(&path).expect("read a case file");
+                for line in text.map(Result::unwrap) {
                     if let Some(rest) = line.trim().strip_prefix("// CONTRACT: ") {
                         marked.insert(rest.trim().to_owned());
                     }

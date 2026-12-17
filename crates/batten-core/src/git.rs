@@ -12349,13 +12349,13 @@ mod tests {
         // appear alongside the issue that owns its price. It cannot check that
         // the reason given is true; it can check that a reason with an owner is
         // present, which is the failure that actually happened.
-        let doc: String = crate::fsio::read_to_string(
+        let doc: String = crate::fsio::stream::lines(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("src")
                 .join("git.rs"),
         )
         .unwrap()
-        .lines()
+        .map(Result::unwrap)
         .take_while(|line| line.starts_with("//!"))
         .collect::<Vec<_>>()
         .join("\n");

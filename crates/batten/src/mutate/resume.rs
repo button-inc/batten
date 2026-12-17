@@ -1840,8 +1840,10 @@ pub fn build_digest_with(
         }
         if file == "build.rs" {
             let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-            let script = crate::fsio::read_to_string(root.join(path)).unwrap_or_default();
-            for line in script.lines() {
+            let script = crate::fsio::stream::lines(root.join(path))
+                .into_iter()
+                .flatten();
+            for line in script.map_while(Result::ok) {
                 if let Some(rest) = line.trim().strip_prefix("#[path = \"")
                     && let Some((included, _)) = rest.split_once('"')
                 {
@@ -1971,8 +1973,10 @@ fn package_manifest_digest(
     let script = format!("{prefix}build.rs");
     if let Some(id) = resources.get(&script) {
         hasher.update(format!("\x1d{script}\x1f{id}").as_bytes());
-        let text = crate::fsio::read_to_string(root.join(&script)).unwrap_or_default();
-        for line in text.lines() {
+        let text = crate::fsio::stream::lines(root.join(&script))
+            .into_iter()
+            .flatten();
+        for line in text.map_while(Result::ok) {
             if let Some(rest) = line.trim().strip_prefix("#[path = \"")
                 && let Some((included, _)) = rest.split_once('"')
             {

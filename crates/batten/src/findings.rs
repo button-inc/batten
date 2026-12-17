@@ -1371,11 +1371,10 @@ mod tests {
     /// observations. A `PartialEq` over a deserialized enum cannot see a write
     /// path that re-serialized the field differently.
     fn stored_tier_bytes(dir: &Path, fingerprint: Fingerprint) -> String {
-        let text = crate::fsio::read_to_string(record_path(dir, fingerprint)).unwrap();
-        text.lines()
+        let text = crate::fsio::stream::lines(record_path(dir, fingerprint)).unwrap();
+        text.map(Result::unwrap)
             .find(|line| line.trim_start().starts_with("\"tier\""))
             .expect("the record persists a tier")
-            .to_owned()
     }
 
     fn record_of(instances: Vec<Instance>) -> FindingRecord {

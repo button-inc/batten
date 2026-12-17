@@ -875,8 +875,8 @@ fn has_extension(path: &str, extension: &str) -> bool {
 
 /// Every line of `path` under `root`, or `None` where it will not read.
 fn lines_of(root: &Path, path: &str) -> Option<Vec<String>> {
-    let text = crate::fsio::read_to_string(root.join(path)).ok()?;
-    Some(text.lines().map(str::to_owned).collect())
+    let text = crate::fsio::stream::lines(root.join(path)).ok()?;
+    Some(text.map_while(Result::ok).collect())
 }
 
 /// The value after a marker on the first line that carries it.

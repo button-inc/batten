@@ -229,6 +229,17 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 fn a_lines_only_read_moves_onto_the_line_stream() {
     const READ: &str = "crate::fsio::read_to_string";
     const TO: &str = "crate::fsio::stream::lines";
+    const ADAPTED: &str = "fn b(p: &Path) -> Option<u8> {\n\
+        let n = crate::fsio::read_to_string(p).unwrap().lines().count();\n\
+        for line in crate::fsio::read_to_string(p).unwrap_or_default().lines() {}\n\
+        let hit = crate::fsio::read_to_string(p).ok()?.lines().any(|l| l == \"x\");\n\
+        let kept = crate::fsio::read_to_string(p)?.lines().count();\n\
+        let mapped = crate::fsio::read_to_string(p).map_err(wrap)?.lines().count();\n\
+        let shown = crate::fsio::read_to_string(p).unwrap();\n\
+        let first = shown.lines().next();\n\
+        assert!(first.is_some(), \"{shown}\");\n\
+        None\n\
+        }\n";
     const SOURCE: &str = "fn a(p: &Path) -> Option<u8> {\n\
         let Ok(text) = crate::fsio::read_to_string(p) else { return None; };\n\
         for line in text.lines() {}\n\
@@ -251,8 +262,8 @@ fn a_lines_only_read_moves_onto_the_line_stream() {
         for line in text.map_while(Result::ok) {}\n\
         let Ok(kept) = crate::fsio::read_to_string(p) else { return None; };\n\
         let n = kept.lines().count() + kept.len();\n\
-        let plain = crate::fsio::read_to_string(p).ok()?;\n\
-        for line in plain.lines() {}\n\
+        let plain = crate::fsio::stream::lines(p).ok()?;\n\
+        for line in plain.map_while(Result::ok) {}\n\
         other.lines();\n\
         let Ok(back) = crate::fsio::read_to_string(p) else { return None; };\n\
         for line in back.lines().rev() {}\n\
@@ -263,6 +274,22 @@ fn a_lines_only_read_moves_onto_the_line_stream() {
     );
     let twice = codemod::stream_lines(&once, Edition::E2024, (READ, TO)).expect("parses");
     assert_eq!(twice, once, "a second run rewrites nothing");
+    // Each adapter keeps the error handling it had, per line.
+    assert_eq!(
+        codemod::stream_lines(ADAPTED, Edition::E2024, (READ, TO)).expect("parses"),
+        "fn b(p: &Path) -> Option<u8> {\n\
+        let n = crate::fsio::stream::lines(p).unwrap().map(Result::unwrap).count();\n\
+        for line in crate::fsio::stream::lines(p).into_iter().flatten().map_while(Result::ok) {}\n\
+        let hit = crate::fsio::stream::lines(p).ok()?.map_while(Result::ok).any(|l| l == \"x\");\n\
+        let kept = crate::fsio::read_to_string(p)?.lines().count();\n\
+        let mapped = crate::fsio::read_to_string(p).map_err(wrap)?.lines().count();\n\
+        let shown = crate::fsio::read_to_string(p).unwrap();\n\
+        let first = shown.lines().next();\n\
+        assert!(first.is_some(), \"{shown}\");\n\
+        None\n\
+        }\n",
+        "a bare `?`, a `map_err` and a binding a macro names again are left"
+    );
 }
 
 /// Each whole-file read is classed by what its first consumer does with the

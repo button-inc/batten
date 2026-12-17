@@ -19801,9 +19801,9 @@ mod tests {
         )
         .unwrap();
         let untimed = |base: &std::path::Path| {
-            crate::fsio::read_to_string(base.join("one").join(DEPENDS))
+            crate::fsio::stream::lines(base.join("one").join(DEPENDS))
                 .unwrap()
-                .lines()
+                .map(Result::unwrap)
                 .filter(|line| !line.starts_with('T') && !line.starts_with('P'))
                 .collect::<Vec<_>>()
                 .join("\n")

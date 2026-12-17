@@ -2609,15 +2609,22 @@ pub fn here_to_param(
     }
 }
 
-/// Move a `let`-else whole read consumed only by `.lines()` onto a streamed
-/// line iterator (S1): in `let Ok(text) = <read>(p) else { .. };` whose
-/// binding's one use is `text.lines()`, the callee becomes `to`
-/// (`fsio::stream::lines`) and the use `text.map_while(Result::ok)`.
+/// Move a whole read consumed only by `.lines()` onto a streamed line
+/// iterator (S1). The callee becomes `to` (`fsio::stream::lines`), and the
+/// `.lines()` becomes the per-line adapter the read's own error handling
+/// asks for, so no site loses an error it kept:
 ///
-/// The `else` branch already discards the error, so an open that fails is
-/// handled as before; a read that fails part way now ends the lines there
-/// instead of taking the branch. A binding used any other way, or another
-/// pattern, is left for review.
+/// | read's adapter          | the stream's             | per line                 |
+/// |-------------------------|--------------------------|--------------------------|
+/// | `let Ok(x) = .. else`   | as is                    | `.map_while(Result::ok)` |
+/// | `.unwrap()`/`.expect()` | as is                    | `.map(Result::unwrap)`   |
+/// | `.unwrap_or_default()`  | `.into_iter().flatten()` | `.map_while(Result::ok)` |
+/// | `.ok()?`                | as is                    | `.map_while(Result::ok)` |
+///
+/// The `.lines()` may be on the read itself or on a binding whose one use
+/// it is. Left for review: a bare `?` or a `map_err` (no lossless chain
+/// form), a binding used any other way, and lines walked in reverse or
+/// gathered whole, which need the whole text.
 ///
 /// # Errors
 ///
@@ -2635,86 +2642,57 @@ pub fn stream_lines(
         });
     }
     let want = spelled(read);
+    let range = |node: &ra_ap_syntax::SyntaxNode| {
+        usize::from(node.text_range().start())..usize::from(node.text_range().end())
+    };
     let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    for stmt in parse
+    for call in parse
         .syntax_node()
         .descendants()
-        .filter_map(ast::LetStmt::cast)
+        .filter_map(ast::CallExpr::cast)
     {
-        let (Some(pat), Some(init), Some(_), Some(body)) = (
-            stmt.pat(),
-            stmt.initializer(),
-            stmt.let_else(),
-            stmt.syntax().ancestors().find_map(ast::Fn::cast),
-        ) else {
-            continue;
-        };
-        let Some(ast::Expr::CallExpr(call)) = Some(init) else {
-            continue;
-        };
         let Some(callee) = call.expr() else {
             continue;
         };
         if spelled(&callee.syntax().to_string()) != want {
             continue;
         }
-        let Some(name) = pat
-            .syntax()
-            .descendants()
-            .find_map(ast::IdentPat::cast)
-            .and_then(|bound| bound.name())
-            .map(|name| name.text().to_string())
-        else {
+        let text = text_of(&call);
+        let Some(adapters) = read_adapters(&call, &text) else {
             continue;
         };
-        let after = stmt.syntax().text_range().end();
-        let uses: Vec<ast::NameRef> = body
-            .syntax()
-            .descendants()
-            .filter_map(ast::NameRef::cast)
-            .filter(|used| {
-                used.text() == name.as_str() && used.syntax().text_range().start() >= after
-            })
-            .collect();
-        // Exactly one use, and it is `name.lines()`.
-        let [only] = uses.as_slice() else {
+        let let_else = text
+            .parent()
+            .and_then(ast::LetStmt::cast)
+            .is_some_and(|stmt| stmt.let_else().is_some());
+        let names: Vec<&str> = adapters.iter().map(|(name, _)| name.as_str()).collect();
+        let per_line = match names.as_slice() {
+            [] if let_else => "map_while(Result::ok)",
+            ["unwrap" | "expect"] => "map(Result::unwrap)",
+            ["unwrap_or_default"] | ["ok", "?"] => "map_while(Result::ok)",
+            _ => continue,
+        };
+        let Some(lines) = lines_use(&text) else {
             continue;
         };
-        let Some(lines) = only
-            .syntax()
-            .ancestors()
-            .find_map(ast::PathExpr::cast)
-            .and_then(|path| path.syntax().parent())
-            .and_then(ast::MethodCallExpr::cast)
-            .filter(|method| {
-                method.name_ref().is_some_and(|got| got.text() == "lines")
-                    && method
-                        .arg_list()
-                        .is_some_and(|args| args.args().next().is_none())
-            })
-            // `.rev()` walks from the end and `.collect()` keeps every line
-            // borrowed: both need the whole text, never a stream.
-            .filter(|method| {
-                !method
-                    .syntax()
-                    .parent()
-                    .and_then(ast::MethodCallExpr::cast)
-                    .and_then(|next| next.name_ref())
-                    .is_some_and(|next| {
-                        matches!(next.text().to_string().as_str(), "rev" | "collect")
-                    })
-            })
-        else {
+        let Some(receiver) = lines.receiver() else {
             continue;
-        };
-        let range = |node: &ra_ap_syntax::SyntaxNode| {
-            usize::from(node.text_range().start())..usize::from(node.text_range().end())
         };
         spans.push((range(callee.syntax()), to.to_owned()));
-        spans.push((
-            range(lines.syntax()),
-            format!("{name}.map_while(Result::ok)"),
-        ));
+        for (name, method) in &adapters {
+            if name == "unwrap_or_default"
+                && let Some(method) = method
+                && let (Some(start), Some(end)) = (method.name_ref(), method.arg_list())
+            {
+                let at = usize::from(start.syntax().text_range().start());
+                spans.push((
+                    at..range(end.syntax()).end,
+                    String::from("into_iter().flatten()"),
+                ));
+            }
+        }
+        let suffix = usize::from(receiver.syntax().text_range().end())..range(lines.syntax()).end;
+        spans.push((suffix, format!(".{per_line}")));
     }
     spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut edited = source.to_owned();
@@ -2722,6 +2700,104 @@ pub fn stream_lines(
         edited.replace_range(range, &text);
     }
     Ok(edited)
+}
+
+/// The adapters between a read `call` and its `text`, innermost first: each a
+/// method's name with the method, or `?` with none. `None` where the climb
+/// went through anything else (an `or_else` alternative).
+fn read_adapters(
+    call: &ast::CallExpr,
+    text: &ra_ap_syntax::SyntaxNode,
+) -> Option<Vec<(String, Option<ast::MethodCallExpr>)>> {
+    let mut found = Vec::new();
+    let mut at = call.syntax().clone();
+    while &at != text {
+        let up = at.parent()?;
+        if let Some(method) = ast::MethodCallExpr::cast(up.clone()) {
+            found.push((method.name_ref()?.text().to_string(), Some(method)));
+        } else if ast::TryExpr::can_cast(up.kind()) {
+            found.push((String::from("?"), None));
+        } else {
+            return None;
+        }
+        at = up;
+    }
+    Some(found)
+}
+
+/// The `.lines()` call `text`'s lines are taken by: on `text` itself, or on a
+/// binding whose one use it is. Not one walked in reverse or gathered whole,
+/// which need the whole text.
+fn lines_use(text: &ra_ap_syntax::SyntaxNode) -> Option<ast::MethodCallExpr> {
+    let is_lines = |method: &ast::MethodCallExpr| {
+        method.name_ref().is_some_and(|got| got.text() == "lines")
+            && method
+                .arg_list()
+                .is_some_and(|args| args.args().next().is_none())
+            && !method
+                .syntax()
+                .parent()
+                .and_then(ast::MethodCallExpr::cast)
+                .and_then(|next| next.name_ref())
+                .is_some_and(|next| matches!(next.text().to_string().as_str(), "rev" | "collect"))
+    };
+    let parent = text.parent()?;
+    if let Some(method) = ast::MethodCallExpr::cast(parent.clone())
+        && method
+            .receiver()
+            .is_some_and(|receiver| receiver.syntax() == text)
+    {
+        return is_lines(&method).then_some(method);
+    }
+    let stmt = ast::LetStmt::cast(parent)?;
+    let name = stmt
+        .pat()?
+        .syntax()
+        .descendants()
+        .find_map(ast::IdentPat::cast)?
+        .name()?
+        .text()
+        .to_string();
+    let body = stmt.syntax().ancestors().find_map(ast::Fn::cast)?;
+    let after = stmt.syntax().text_range().end();
+    let uses: Vec<ast::NameRef> = body
+        .syntax()
+        .descendants()
+        .filter_map(ast::NameRef::cast)
+        .filter(|used| used.text() == name.as_str() && used.syntax().text_range().start() >= after)
+        .collect();
+    let [only] = uses.as_slice() else {
+        return None;
+    };
+    // A MACRO'S ARGUMENTS ARE A TOKEN TREE, never parsed as uses: a binding
+    // named inside `format!("{text}")` or `assert!(.., "{text}")` is used
+    // again, so it is not single-use.
+    let in_macro = body
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|mac| mac.syntax().text_range().start() >= after)
+        .filter_map(|mac| mac.token_tree())
+        .flat_map(|tree| {
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                .collect::<Vec<_>>()
+        })
+        .any(|token| {
+            token.text() == name.as_str()
+                || (token.kind() == ra_ap_syntax::SyntaxKind::STRING
+                    && token.text().contains(&format!("{{{name}")))
+        });
+    if in_macro {
+        return None;
+    }
+    only.syntax()
+        .ancestors()
+        .find_map(ast::PathExpr::cast)
+        .and_then(|path| path.syntax().parent())
+        .and_then(ast::MethodCallExpr::cast)
+        .filter(is_lines)
 }
 
 /// Fold the parameters `first` and `second` of the free function `function`

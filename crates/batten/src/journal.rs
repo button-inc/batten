@@ -2011,8 +2011,8 @@ mod tests {
             Merge::Merged { applied: 2, .. }
         ));
         let shard = shards_dir(&dir).join("shard.jsonl");
-        let text = crate::fsio::read_to_string(&shard).unwrap();
-        let first = text.lines().next().unwrap();
+        let text = crate::fsio::stream::lines(&shard).unwrap();
+        let first = text.map(Result::unwrap).next().unwrap();
         std::fs::write(&shard, format!("{first}\n")).unwrap();
         assert!(
             matches!(merge(&dir).unwrap(), Merge::Merged { applied: 1, .. }),
