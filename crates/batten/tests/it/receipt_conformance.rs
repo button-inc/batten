@@ -3097,11 +3097,15 @@ fn lap_stopped_by(
         }
         StopBy::Killed => {
             use batten_ambient::stop::{COUNT, GO, NTH, REPORT, STOP};
-            let (report, go) = (dir.join("stop-report"), dir.join("stop-go"));
+            // OUTSIDE THE CHECKOUT (17 Dec): files the stop makes inside it
+            // are untracked, so the tree read dirty and no step record closed
+            // on this side (A6 counted 0 where the armed side counted 2).
+            let beside = dir.parent().expect("the fixture's root");
+            let (report, go) = (beside.join("stop-report"), beside.join("stop-go"));
             common::fifo(&report);
             common::fifo(&go);
             let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
-            let count_at = dir.join("stop-count").to_string_lossy().into_owned();
+            let count_at = beside.join("stop-count").to_string_lossy().into_owned();
             let target = nth.map_or_else(String::new, |target| target.to_string());
             let mut envs = vec![(STOP, point), (REPORT, &report_at), (GO, &go_at)];
             if nth.is_some() {
@@ -3256,7 +3260,9 @@ fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String
         }
         StopBy::Killed => {
             use batten_ambient::stop::{GO, REPORT, STOP};
-            let (report, go) = (dir.join("stop-report"), dir.join("stop-go"));
+            // OUTSIDE THE CHECKOUT: see `lap_stopped_by`.
+            let beside = dir.parent().expect("the fixture's root");
+            let (report, go) = (beside.join("stop-report"), beside.join("stop-go"));
             common::fifo(&report);
             common::fifo(&go);
             let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
@@ -8522,7 +8528,9 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> Option<(Outcome, Outcome
             // PROCESS-BOUNDARY: the real kill the armed stop stands for.
             StopBy::Killed => {
                 use batten_ambient::stop::{GO, REPORT, STOP};
-                let (report, go) = (dir.join("stop-report"), dir.join("stop-go"));
+                // OUTSIDE THE CHECKOUT: see `lap_stopped_by`.
+                let beside = dir.parent().expect("the fixture's root");
+                let (report, go) = (beside.join("stop-report"), beside.join("stop-go"));
                 common::fifo(&report);
                 common::fifo(&go);
                 let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
