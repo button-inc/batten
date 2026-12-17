@@ -3133,13 +3133,12 @@ fn lap_stopped_by(point: &str, how: StopBy) -> (Option<String>, Vec<String>, boo
 #[cfg(target_os = "linux")]
 #[test]
 fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
-    for point in ["receipt-close"] {
-        assert_eq!(
-            lap_stopped_by(point, StopBy::Armed),
-            lap_stopped_by(point, StopBy::Killed),
-            "{point}: the armed lap stop leaves what a lap kill there leaves"
-        );
-    }
+    let point = "receipt-close";
+    assert_eq!(
+        lap_stopped_by(point, StopBy::Armed),
+        lap_stopped_by(point, StopBy::Killed),
+        "{point}: the armed lap stop leaves what a lap kill there leaves"
+    );
 }
 
 /// A0b: a green lap at H, then a change to `b.txt` at H2, lapped and stopped at
