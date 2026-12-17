@@ -3122,9 +3122,20 @@ fn lap_stopped_by(
     }
     if let Ok(path) = batten::record::units_path(&dir) {
         batten_facts::unit_store::forget_shared(&path);
+        // PROBE (temporary, CLOUD-2904): what the stop left in the store.
+        let rows = batten_facts::unit_store::open(&path)
+            .ok()
+            .and_then(|units| units.scan(batten_facts::unit_store::STEP).ok())
+            .map(|rows| {
+                rows.iter()
+                    .map(|row| format!("{row:?}"))
+                    .collect::<Vec<_>>()
+            });
+        eprintln!("PROBE {tag} {point}: {rows:#?}");
     }
     let from = ran(&ledger, 0).len();
     let next = lap(&dir, &mark);
+    eprintln!("PROBE {tag} next: {}", stderr(&next));
     (
         engine_counters(&next).get("keys").cloned(),
         ran(&ledger, from),
