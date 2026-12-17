@@ -567,6 +567,12 @@ pub enum ReadUse {
     /// Changed in place and written back (`push_str`, `replace_range`): a
     /// read-modify-write.
     Edit,
+    /// An argument to a function of the crate's own (`nth_field(&text, ..)`):
+    /// that function is the consumer, and takes the stream instead.
+    Passed,
+    /// Kept whole: pushed into a collection, put in a tuple or a struct, or
+    /// collected. Read and judged.
+    Stored,
     /// Anything else: read and judged.
     Whole,
 }
@@ -594,10 +600,41 @@ pub fn read_uses(source: &str, edition: Edition, calls: &[&str]) -> Vec<(usize, 
         {
             continue;
         }
-        // Climb the adapters (`?`, `.unwrap()`, `.ok()`, `.context(..)`) to the
-        // expression that is the text itself.
-        let mut text = call.syntax().clone();
+        let text = text_of(&call);
+        let at = usize::from(call.syntax().text_range().start());
+        found.push((at, read_use_of(&text)));
+    }
+    found.extend(macro_reads(&root, calls));
+    found.sort_by_key(|(at, _)| *at);
+    found
+}
+
+/// The expression that is the read's text: `call` climbed through its
+/// adapters (`?`, `.unwrap()`, `.ok()`, `.context(..)`, an `or_else`
+/// alternative).
+fn text_of(call: &ast::CallExpr) -> ra_ap_syntax::SyntaxNode {
+    let mut text = call.syntax().clone();
+    {
         while let Some(up) = text.parent() {
+            // The body of an `or_else(|_| ..)` alternative is the chain's own
+            // text: carry on from the method call it is the argument of.
+            if let Some(closure) = ast::ClosureExpr::cast(up.clone())
+                && closure.body().is_some_and(|body| body.syntax() == &text)
+                && let Some(chain) = closure
+                    .syntax()
+                    .parent()
+                    .and_then(|args| args.parent())
+                    .and_then(ast::MethodCallExpr::cast)
+                && chain.name_ref().is_some_and(|name| {
+                    matches!(
+                        name.text().to_string().as_str(),
+                        "or_else" | "unwrap_or_else"
+                    )
+                })
+            {
+                text = chain.syntax().clone();
+                continue;
+            }
             let adapts = ast::TryExpr::can_cast(up.kind())
                 || ast::MethodCallExpr::cast(up.clone()).is_some_and(|method| {
                     method
@@ -615,6 +652,8 @@ pub fn read_uses(source: &str, edition: Edition, calls: &[&str]) -> Vec<(usize, 
                                     | "map_err"
                                     | "unwrap_or_else"
                                     | "unwrap_or"
+                                    | "or_else"
+                                    | "or"
                             )
                         })
                 });
@@ -623,12 +662,16 @@ pub fn read_uses(source: &str, edition: Edition, calls: &[&str]) -> Vec<(usize, 
             }
             text = up;
         }
-        let at = usize::from(call.syntax().text_range().start());
-        found.push((at, read_use_of(&text)));
     }
-    // A MACRO'S ARGUMENTS ARE A TOKEN TREE, never parsed as calls: a read inside
-    // `assert_eq!(..)` is found token by token, so it is not missed. A string
-    // token is one token, so a spelling inside a literal never matches.
+    text
+}
+
+/// The reads inside macro arguments. A MACRO'S ARGUMENTS ARE A TOKEN TREE,
+/// never parsed as calls: a read inside `assert_eq!(..)` is found token by
+/// token, so it is not missed. A string token is one token, so a spelling
+/// inside a literal never matches.
+fn macro_reads(root: &ra_ap_syntax::SyntaxNode, calls: &[&str]) -> Vec<(usize, ReadUse)> {
+    let mut found = Vec::new();
     for mac in root.descendants().filter_map(ast::MacroCall::cast) {
         let Some(tree) = mac.token_tree() else {
             continue;
@@ -672,7 +715,6 @@ pub fn read_uses(source: &str, edition: Edition, calls: &[&str]) -> Vec<(usize, 
             }
         }
     }
-    found.sort_by_key(|(at, _)| *at);
     found
 }
 
@@ -847,8 +889,18 @@ fn consumer_of(node: &ra_ap_syntax::SyntaxNode) -> ReadUse {
             "contains" | "find" | "matches" | "match_indices" | "is_match" => ReadUse::Match,
             "parse" => ReadUse::Parse,
             "eq" | "ne" => ReadUse::Compare,
+            "replace" | "replacen" => ReadUse::Edit,
+            "push" | "insert" | "extend" | "collect" => ReadUse::Stored,
             _ => ReadUse::Whole,
         };
+    }
+    // Kept whole: `(path, text)`, `Some((name, text))`, `Struct { text }`,
+    // `vec.push(text)`.
+    if ast::TupleExpr::can_cast(up.kind())
+        || ast::RecordExprField::can_cast(up.kind())
+        || ast::ArrayExpr::can_cast(up.kind())
+    {
+        return ReadUse::Stored;
     }
     // An argument to a method: `hasher.update(&bytes)`.
     if let Some(method) = up
@@ -879,6 +931,12 @@ fn consumer_of(node: &ra_ap_syntax::SyntaxNode) -> ReadUse {
             ReadUse::Whole
         };
     }
+    call_use(&up)
+}
+
+/// The [`ReadUse`] where the text is an argument: to a parser, a digest, a
+/// matcher, an assertion, or a function of the crate's own.
+fn call_use(up: &ra_ap_syntax::SyntaxNode) -> ReadUse {
     let call = up
         .ancestors()
         .take(2)
@@ -913,6 +971,11 @@ fn consumer_of(node: &ra_ap_syntax::SyntaxNode) -> ReadUse {
         })
     {
         return ReadUse::Compare;
+    }
+    // An argument to a function of the crate's own: that function consumes
+    // it. A standard-library callee (`std::fs::write`) is not one.
+    if !call.is_empty() && !call.starts_with("std::") && ast::ArgList::can_cast(up.kind()) {
+        return ReadUse::Passed;
     }
     ReadUse::Whole
 }

@@ -227,7 +227,18 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// `let` missed.
 #[test]
 fn a_whole_file_read_is_classed_by_its_consumer() {
-    use codemod::ReadUse::{Compare, Digest, Edit, Lines, Match, Parse, Prefix, Returned, Whole};
+    use codemod::ReadUse::{
+        Compare, Digest, Edit, Lines, Match, Parse, Passed, Prefix, Returned, Stored, Whole,
+    };
+    const KEPT: &str = "fn k(p: &Path, q: &Path) -> Option<(String, String)> {\n\
+        let raw = fsio::read_to_string(p).or_else(|_| fsio::read_to_string(q)).ok()?;\n\
+        for line in raw.lines() {}\n\
+        let field = fsio::read_to_string(p).ok().and_then(|text| nth_field(&text, 2));\n\
+        sources.push((p.clone(), fsio::read_to_string(p).unwrap()));\n\
+        let newest = fsio::read_to_string(p).ok()?;\n\
+        let edited = fsio::read_to_string(p).unwrap().replacen(\"a\", \"b\", 1);\n\
+        Some((name, newest))\n\
+        }\n";
     const BOUND: &str = "fn b(p: &Path) -> Option<u64> {\n\
         let Ok(attrs) = fsio::read_to_string(p) else { return None; };\n\
         for line in attrs.lines() {}\n\
@@ -268,6 +279,13 @@ fn a_whole_file_read_is_classed_by_its_consumer() {
     .map(|(_, class)| class)
     .collect();
     assert_eq!(bound, [Lines, Match, Parse, Parse, Digest, Edit, Returned]);
+    let kept: Vec<codemod::ReadUse> =
+        codemod::read_uses(KEPT, Edition::E2024, &["fsio::read_to_string"])
+            .into_iter()
+            .map(|(_, class)| class)
+            .collect();
+    // Two reads in the `or_else` chain, both classed by the chain's consumer.
+    assert_eq!(kept, [Lines, Lines, Passed, Stored, Stored, Edit]);
 }
 
 /// Two parameters fold into one tuple, the definition and every bare call
