@@ -259,6 +259,9 @@ fn run_census(
         }
     }
     let list = std::path::Path::new("target/census/reads.txt");
+    if let Some(parent) = list.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     batten::durable::replace(list, pointers)?;
     for (class, count) in &counts {
         writeln!(out, "{class} {count}")?;

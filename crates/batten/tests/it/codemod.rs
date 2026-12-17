@@ -227,7 +227,19 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// `let` missed.
 #[test]
 fn a_whole_file_read_is_classed_by_its_consumer() {
-    use codemod::ReadUse::{Compare, Lines, Match, Parse, Prefix, Whole};
+    use codemod::ReadUse::{Compare, Digest, Edit, Lines, Match, Parse, Prefix, Returned, Whole};
+    const BOUND: &str = "fn b(p: &Path) -> Option<u64> {\n\
+        let Ok(attrs) = fsio::read_to_string(p) else { return None; };\n\
+        for line in attrs.lines() {}\n\
+        if let Ok(found) = fsio::read_to_string(p) { found.contains(\"x\"); }\n\
+        let n = fsio::read_to_string(p).ok().and_then(|text| text.trim().parse::<u64>().ok());\n\
+        let doc = json::from_slice(&fsio::read(p).ok()?).ok()?;\n\
+        hasher.update(&fsio::read(p)?);\n\
+        let mut torn = fsio::read_to_string(p).unwrap();\n\
+        torn.push_str(\"x\");\n\
+        n\n\
+        }\n\
+        fn c(p: &Path) -> Result<Vec<u8>> { fsio::read(p) }\n";
     const SOURCE: &str = "fn a(p: &Path) -> R {\n\
         let text = fsio::read_to_string(p)?;\n\
         for line in text.lines() {}\n\
@@ -247,6 +259,15 @@ fn a_whole_file_read_is_classed_by_its_consumer() {
             .map(|(_, class)| class)
             .collect();
     assert_eq!(classes, [Lines, Parse, Prefix, Match, Compare, Whole]);
+    let bound: Vec<codemod::ReadUse> = codemod::read_uses(
+        BOUND,
+        Edition::E2024,
+        &["fsio::read_to_string", "fsio::read"],
+    )
+    .into_iter()
+    .map(|(_, class)| class)
+    .collect();
+    assert_eq!(bound, [Lines, Match, Parse, Parse, Digest, Edit, Returned]);
 }
 
 /// Two parameters fold into one tuple, the definition and every bare call

@@ -559,6 +559,14 @@ pub enum ReadUse {
     /// Compared whole (`==`, `!=`, `assert_eq!`): `fsio::stream::holds` or
     /// `same_contents`.
     Compare,
+    /// Fed to a digest (`hasher.update(&bytes)`): streamed into the hasher
+    /// chunk by chunk.
+    Digest,
+    /// The function's own result: the stream moves up to its callers.
+    Returned,
+    /// Changed in place and written back (`push_str`, `replace_range`): a
+    /// read-modify-write.
+    Edit,
     /// Anything else: read and judged.
     Whole,
 }
@@ -669,38 +677,140 @@ pub fn read_uses(source: &str, edition: Edition, calls: &[&str]) -> Vec<(usize, 
 }
 
 /// The [`ReadUse`] of the expression `text`: its own consumer, or, where it
-/// is bound by a `let`, the binding's first use.
+/// is bound (a `let`, an `if let`, a closure parameter), the binding's first
+/// use in the binding's scope.
 fn read_use_of(text: &ra_ap_syntax::SyntaxNode) -> ReadUse {
     let Some(parent) = text.parent() else {
         return ReadUse::Whole;
     };
+    // `let <pat> = text;` or `let <pat> = text else { .. };`
     if let Some(stmt) = ast::LetStmt::cast(parent.clone()) {
-        let Some(ast::Pat::IdentPat(bound)) = stmt.pat() else {
-            return ReadUse::Whole;
-        };
-        let Some(name) = bound.name().map(|name| name.text().to_string()) else {
+        let (Some(pat), Some(body)) = (
+            stmt.pat(),
+            stmt.syntax().ancestors().find_map(ast::Fn::cast),
+        ) else {
             return ReadUse::Whole;
         };
         let after = stmt.syntax().text_range().end();
-        let Some(body) = stmt.syntax().ancestors().find_map(ast::Fn::cast) else {
+        return first_use(&pat, body.syntax(), after);
+    }
+    // `if let <pat> = text { .. }` / `while let`: the branch it binds.
+    if let Some(bound) = ast::LetExpr::cast(parent.clone()) {
+        let (Some(pat), Some(branch)) =
+            (
+                bound.pat(),
+                bound.syntax().ancestors().skip(1).find(|up| {
+                    ast::IfExpr::can_cast(up.kind()) || ast::WhileExpr::can_cast(up.kind())
+                }),
+            )
+        else {
             return ReadUse::Whole;
         };
-        return body
-            .syntax()
-            .descendants()
-            .filter_map(ast::NameRef::cast)
-            .filter(|used| {
-                used.text() == name.as_str() && used.syntax().text_range().start() >= after
-            })
-            .find_map(|used| {
-                used.syntax()
-                    .ancestors()
-                    .find_map(ast::PathExpr::cast)
-                    .map(|path| consumer_of(path.syntax()))
-            })
-            .unwrap_or(ReadUse::Whole);
+        return first_use(&pat, &branch, bound.syntax().text_range().end());
+    }
+    // `text.and_then(|bound| ..)`: the closure's parameter, in its body.
+    if let Some(method) = ast::MethodCallExpr::cast(parent.clone())
+        && method
+            .receiver()
+            .is_some_and(|receiver| receiver.syntax() == text)
+        && method.name_ref().is_some_and(|name| {
+            matches!(
+                name.text().to_string().as_str(),
+                "and_then"
+                    | "map"
+                    | "map_or"
+                    | "map_or_else"
+                    | "is_some_and"
+                    | "is_ok_and"
+                    | "filter"
+                    | "inspect"
+                    | "then"
+            )
+        })
+    {
+        let closure = method.arg_list().and_then(|args| {
+            args.args()
+                .find_map(|arg| ast::ClosureExpr::cast(arg.syntax().clone()))
+        });
+        if let Some(closure) = closure
+            && let Some(pat) = closure
+                .param_list()
+                .and_then(|params| params.params().next())
+                .and_then(|param| param.pat())
+            && let Some(body) = closure.body()
+        {
+            return first_use(&pat, body.syntax(), body.syntax().text_range().start());
+        }
+        return consumer_of(text);
+    }
+    if returned(text) {
+        return ReadUse::Returned;
     }
     consumer_of(text)
+}
+
+/// The use the first name `pat` binds gets in `scope`, from `after` on.
+fn first_use(
+    pat: &ast::Pat,
+    scope: &ra_ap_syntax::SyntaxNode,
+    after: ra_ap_syntax::TextSize,
+) -> ReadUse {
+    let Some(bound) = pat.syntax().descendants().find_map(ast::IdentPat::cast) else {
+        return ReadUse::Whole;
+    };
+    let Some(name) = bound.name().map(|name| name.text().to_string()) else {
+        return ReadUse::Whole;
+    };
+    let edited = bound.mut_token().is_some();
+    scope
+        .descendants()
+        .filter_map(ast::NameRef::cast)
+        .filter(|used| used.text() == name.as_str() && used.syntax().text_range().start() >= after)
+        .find_map(|used| {
+            used.syntax()
+                .ancestors()
+                .find_map(ast::PathExpr::cast)
+                .map(|path| {
+                    let class = consumer_of(path.syntax());
+                    if edited && class == ReadUse::Whole && edits(path.syntax()) {
+                        ReadUse::Edit
+                    } else {
+                        class
+                    }
+                })
+        })
+        .unwrap_or(ReadUse::Whole)
+}
+
+/// Whether `node` is changed in place: `node.push_str(..)` and the like.
+fn edits(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    node.parent()
+        .and_then(ast::MethodCallExpr::cast)
+        .and_then(|method| method.name_ref())
+        .is_some_and(|name| {
+            matches!(
+                name.text().to_string().as_str(),
+                "push_str" | "push" | "replace_range" | "insert_str" | "truncate" | "extend"
+            )
+        })
+}
+
+/// Whether `node` is its function's result: the body's tail or a `return`.
+fn returned(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    let Some(up) = node.parent() else {
+        return false;
+    };
+    if ast::ReturnExpr::can_cast(up.kind()) {
+        return true;
+    }
+    ast::StmtList::cast(up.clone()).is_some_and(|list| {
+        list.tail_expr().is_some_and(|tail| tail.syntax() == node)
+            && list
+                .syntax()
+                .parent()
+                .and_then(|block| block.parent())
+                .is_some_and(|owner| ast::Fn::can_cast(owner.kind()))
+    })
 }
 
 /// What the immediate consumer of `node` does with it.
@@ -740,6 +850,25 @@ fn consumer_of(node: &ra_ap_syntax::SyntaxNode) -> ReadUse {
             _ => ReadUse::Whole,
         };
     }
+    // An argument to a method: `hasher.update(&bytes)`.
+    if let Some(method) = up
+        .ancestors()
+        .take(2)
+        .find_map(ast::MethodCallExpr::cast)
+        .filter(|method| {
+            method
+                .receiver()
+                .is_none_or(|receiver| receiver.syntax() != &at)
+        })
+        && method.name_ref().is_some_and(|name| {
+            matches!(
+                name.text().to_string().as_str(),
+                "update" | "digest" | "chain_update"
+            )
+        })
+    {
+        return ReadUse::Digest;
+    }
     if let Some(bin) = ast::BinExpr::cast(up.clone()) {
         return if matches!(
             bin.op_kind(),
@@ -762,8 +891,12 @@ fn consumer_of(node: &ra_ap_syntax::SyntaxNode) -> ReadUse {
         "yaml",
         "Document",
         "from_str",
+        "from_slice",
         "parse",
     ];
+    if call.contains("digest") || call.contains("hash") {
+        return ReadUse::Digest;
+    }
     if parsers.iter().any(|parser| call.contains(parser)) {
         return ReadUse::Parse;
     }
