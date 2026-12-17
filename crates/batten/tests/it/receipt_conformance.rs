@@ -3135,7 +3135,7 @@ fn lap_stopped_by(
             counters.get("records"),
             stderr(&next)
                 .lines()
-                .filter(|line| line.contains("counters") || line.starts_with("stage "))
+                .filter(|line| line.contains("counters"))
                 .collect::<Vec<_>>()
                 .join(" | ")
         )),
@@ -7923,11 +7923,20 @@ fn case_x1(_case: &Case) -> Outcome {
     let cells: Vec<(String, bool)> = every(
         &pairs,
         &|&(point, wired)| {
+            // PROBE (temporary, CLOUD-2904): which X1 cell never ends.
+            #[allow(clippy::print_stderr, reason = "PROBE, temporary (CLOUD-2904)")]
+            {
+                eprintln!("PROBE x1 start {point} wired={wired}");
+            }
             let reached = if wired {
                 x1_wired_cell(point)
             } else {
                 x1_cell(point)
             };
+            #[allow(clippy::print_stderr, reason = "PROBE, temporary (CLOUD-2904)")]
+            {
+                eprintln!("PROBE x1 end {point} wired={wired}");
+            }
             (
                 format!("{point}{}", if wired { "w" } else { "" }),
                 reached.is_some(),
