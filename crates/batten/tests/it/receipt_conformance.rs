@@ -8251,41 +8251,50 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
         let from = ran(&ledger, 0).len();
         let next_out = lap(&dir, &mark);
         let mut next = measure(&next_out, &ledger, from);
-        // WHICH LINE COUNTED WHICH RECORD (CLOUD-2904): both records closed
-        // after a K6 next run that said `records=1`.
-        next.counters.insert(
-            String::from("record_lines"),
-            stderr(&next_out)
-                .lines()
-                .filter(|line| {
-                    line.contains("records=") || line.contains("f-a") || line.contains("f-b")
-                })
-                .collect::<Vec<_>>()
-                .join(" | "),
-        );
-        next.counters
-            .insert(String::from("at_kill"), at_head.join(" "));
-        next.counters
-            .insert(String::from("after_next"), records_at_head().join(" "));
-        // EVERY UNIT THAT RAN, IN ORDER, FROM THE FIXTURE'S START (17 Dec):
-        // a unit left running at K18 finishes as an orphan, so where its own
-        // line lands against `from` says whether `ran` counts it.
-        next.counters
-            .insert(String::from("ledger"), ran(&ledger, 0).join(" "));
-        // THE NEXT LAP'S OWN ACCOUNT (17 Dec): at K18 its `ran` read 3 after a
-        // kill and 2 after the stop over one ledger, so the lines that count
-        // a run are compared whole.
-        next.counters.insert(
-            String::from("next_lines"),
-            stderr(&next_out)
-                .lines()
-                .filter(|line| line.starts_with("step graph:") || line.starts_with("step counters"))
-                .collect::<Vec<_>>()
-                .join(" | "),
+        next_account(
+            &mut next,
+            &stderr(&next_out),
+            (&at_head, &records_at_head()),
+            &ran(&ledger, 0),
         );
         let from = ran(&ledger, 0).len();
         let after = measure(&lap(&dir, &mark), &ledger, from);
         (next, after, left_open)
+    }
+}
+
+/// What [`stopped_by`]'s next run said and left, beside its measure.
+#[cfg(unix)]
+fn next_account(
+    next: &mut Outcome,
+    said: &str,
+    (at_kill, after_next): (&[String], &[String]),
+    ledger: &[String],
+) {
+    let lines = |keep: &dyn Fn(&str) -> bool| {
+        said.lines()
+            .filter(|line| keep(line))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    // WHICH LINE COUNTED WHICH RECORD (CLOUD-2904): both records closed
+    // after a K6 next run that said `records=1`.
+    let record_lines =
+        lines(&|line| line.contains("records=") || line.contains("f-a") || line.contains("f-b"));
+    // THE NEXT LAP'S OWN ACCOUNT (17 Dec): at K18 its `ran` read 3 after a
+    // kill and 2 after the stop over one ledger, so the lines that count a
+    // run are compared whole.
+    let next_lines =
+        lines(&|line| line.starts_with("step graph:") || line.starts_with("step counters"));
+    for (key, value) in [
+        ("record_lines", record_lines),
+        ("at_kill", at_kill.join(" ")),
+        ("after_next", after_next.join(" ")),
+        // EVERY UNIT THAT RAN, IN ORDER, FROM THE FIXTURE'S START (17 Dec).
+        ("ledger", ledger.join(" ")),
+        ("next_lines", next_lines),
+    ] {
+        next.counters.insert(String::from(key), value);
     }
 }
 
