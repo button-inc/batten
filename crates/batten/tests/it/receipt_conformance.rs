@@ -8321,8 +8321,11 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
     let shape = |(next, after, open): (Outcome, Outcome, usize)| {
         let keep = |o: &Outcome| {
             [
+                // NOT `ran` (17 Dec): it counts ledger lines past a mark, and
+                // an orphan left running at K18 wrote its own line before or
+                // after that mark. The whole ledger and the next lap's own
+                // step lines say what ran, and are compared instead.
                 "records",
-                "ran",
                 "at_kill",
                 "after_next",
                 "ledger",
