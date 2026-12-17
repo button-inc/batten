@@ -4430,6 +4430,23 @@ fn answered_outcome(
 /// One command of a dispatch, on the dispatch's completion runtime: spawned in
 /// it, so its pipes attach to it, its two tees tasks of it beside the wait,
 /// never a thread per pipe or per command (CLOUD-2692).
+/// K18's stop, at a spawned child whose exit is not yet read.
+///
+/// ONLY A STEP'S UNIT COUNTS (17 Dec, the lap contract): a spawned lap
+/// passes here twice a unit, once spawning its node and once the node
+/// spawning the unit, where an in-process lap passes once, so a count over
+/// every spawn named another moment on each side. A unit's spawn carries
+/// its step (`lap_counts::STEP`).
+fn stopped_at_k18(published: &[(String, String)]) {
+    if published
+        .iter()
+        .any(|(name, _)| name == crate::lap_counts::STEP)
+    {
+        batten_ambient::stop::nth("K18");
+    }
+    batten_ambient::stop::at("K18");
+}
+
 async fn run_one(
     repo_root: &Path,
     run: u64,
@@ -4499,10 +4516,7 @@ async fn run_one(
     // lets go of the child and its reaper, never reaping it on the unwind.
     // COUNTED TOO (17 Dec): a lap's second unit is stopped here by its count
     // (`arm_nth`), where `at` alone stopped the first unit to reach it.
-    if let Err(stopped) = std::panic::catch_unwind(|| {
-        batten_ambient::stop::nth("K18");
-        batten_ambient::stop::at("K18");
-    }) {
+    if let Err(stopped) = std::panic::catch_unwind(|| stopped_at_k18(published)) {
         std::mem::forget((child, reaper, forwarding));
         std::panic::resume_unwind(stopped);
     }
