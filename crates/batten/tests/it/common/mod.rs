@@ -6746,13 +6746,24 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
     refuse_in_checkout(dir);
     // ENTERED AND LEFT, AS A SPAWN LEAVES ITS CALLER'S DIRECTORY (#1276): the
     // case's own relative paths after the run resolve where they did before.
-    let caller = std::env::current_dir().ok();
+    // LEFT ON AN UNWIND TOO (X2, 17 Dec): see [`Leave`].
+    let _leave = Leave(std::env::current_dir().ok());
     std::env::set_current_dir(dir).expect("enter the fixture");
-    let ran = run_entered(&command_line, cli, entry);
-    if let Some(caller) = caller {
-        let _ = std::env::set_current_dir(caller);
+    run_entered(&command_line, cli, entry)
+}
+
+/// The caller's directory, entered again when dropped, unwinding included: an
+/// armed stop unwinds through an in-process verb, and a case that then
+/// removed the fixture left the process in a deleted directory, where the
+/// next in-process git open failed (X2, 17 Dec).
+struct Leave(Option<std::path::PathBuf>);
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        if let Some(caller) = self.0.take() {
+            let _ = std::env::set_current_dir(caller);
+        }
     }
-    ran
 }
 
 /// What a killed engine leaves its next run that the run's own scope does

@@ -2969,8 +2969,20 @@ fn graph_in_process(
     groups: &[String],
     published: &[(String, String)],
 ) -> Result<(i32, Vec<u8>)> {
+    /// Puts the working directory and the published variables back when
+    /// dropped, unwinding included: an armed stop unwinds through the graph,
+    /// and a process left in the lap's checkout read every later relative
+    /// path there, a deleted one included (X2, 17 Dec).
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+            crate::exec::publish(Vec::new());
+        }
+    }
     let here = std::env::current_dir().context("land: no working directory")?;
     crate::exec::publish(published.to_vec());
+    let restore = Restore(here);
     std::env::set_current_dir(root)
         .with_context(|| format!("land: {} will not enter", root.display()))?;
     let mut lines = Vec::new();
@@ -2980,9 +2992,7 @@ fn graph_in_process(
     let (ran, children) =
         crate::exec::collect_child_output(|| crate::step::run_graph(groups, None, &mut lines));
     let lines = [children.merged, lines].concat();
-    std::env::set_current_dir(&here)
-        .with_context(|| format!("land: {} will not re-enter", here.display()))?;
-    crate::exec::publish(Vec::new());
+    drop(restore);
     // ITS PROGRESS LINES ONLY, as a spawned gate's capture echoed them
     // (`ChildSink`'s discard with echo): the gate's own words are in the log,
     // never streamed.

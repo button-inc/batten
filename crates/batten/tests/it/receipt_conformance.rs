@@ -902,8 +902,18 @@ pub(crate) fn wired_in_process(
         hosted = hosted.set(name, *value);
         published.push(((*name).to_owned(), (*value).to_owned()));
     }
+    // THE CASE'S OWN VERIFY WHEN IT STATES ONE (X15): a wrapper that faults
+    // the lap (`prlimit`, a full mount) is the subject, and the default graph
+    // run in its place never met the fault.
+    let verify = envs
+        .iter()
+        .find(|(name, _)| *name == "LAND_VERIFY")
+        .map_or_else(
+            || format!("{} step graph run lap", common::batten_exe()),
+            |(_, value)| (*value).to_owned(),
+        );
     let lap = batten::lap_env::LapEnv {
-        verify: Some(format!("{} step graph run lap", common::batten_exe())),
+        verify: Some(verify),
         published,
         ..batten::lap_env::LapEnv::default()
     };
@@ -9740,10 +9750,12 @@ fn operations_fail(case: &Case) -> Outcome {
                 .collect::<Vec<_>>()
         },
     );
+    let mut reds = Vec::new();
     for (red, unpushed, unbit) in locals {
-        manual += usize::from(red);
+        manual += usize::from(red.is_some());
         broken |= unpushed;
         unbitten.extend(unbit);
+        reds.extend(red);
     }
     for (red, unpushed) in remotes {
         manual += usize::from(red);
@@ -9752,6 +9764,12 @@ fn operations_fail(case: &Case) -> Outcome {
     let mut outcome = measured(&[("manual", &manual.to_string())]);
     if broken {
         outcome.broken.insert(String::from("behaviour"));
+    }
+    // A RED SECOND LAP'S OWN WORDS RIDE THE VERDICT: a count named no cause.
+    if !reds.is_empty() {
+        outcome
+            .counters
+            .insert(String::from("again_red"), reds.join(" || "));
     }
     if !unbitten.is_empty() {
         outcome.broken.insert(String::from("scenario"));
@@ -9798,7 +9816,7 @@ fn remote_kind(case: &Case, label: &str, fault: crate::common::state_host::Fault
 /// its fail mode: the unit store's `put` (K3) returns one. Whether the second
 /// lap is red, whether it left anything unpushed, and the kind if its fault
 /// never bit.
-fn local_kind(case: &Case, label: &'static str) -> (bool, bool, Option<&'static str>) {
+fn local_kind(case: &Case, label: &'static str) -> (Option<String>, bool, Option<&'static str>) {
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let bin = common::batten_exe();
     {
@@ -9854,7 +9872,11 @@ fn local_kind(case: &Case, label: &'static str) -> (bool, bool, Option<&'static 
         let unminted = faulted_err.contains("step counters records=0")
             && !faulted_err.contains("step counters records=1");
         (
-            !again.status.success(),
+            (!again.status.success()).then(|| {
+                let said = stderr(&again);
+                let tail: String = said.lines().rev().take(6).collect::<Vec<_>>().join(" | ");
+                format!("{label}: {tail}")
+            }),
             engine_counters(&again).get("unpushed").map(String::as_str) != Some("0"),
             (faulted.status.success() && !(label == "io" && unminted)).then_some(label),
         )
@@ -11194,12 +11216,28 @@ fn promise_fixture(
     PathBuf,
     PathBuf,
 ) {
+    // THE STORE IN MEMORY (CLOUD-3135): what it holds is every promise case's
+    // subject, the TLS transport reaching it none's.
+    promise_fixture_over(case, crate::common::state_host::memory_host)
+}
+
+/// [`promise_fixture`] over the store host `serve` makes: the real TLS host
+/// for a case whose killed lap is a spawned process (N2), which no in-memory
+/// host answers.
+fn promise_fixture_over(
+    case: &Case,
+    serve: fn(&str, Vec<(&'static str, PathBuf)>) -> crate::common::state_host::Host,
+) -> (
+    PathBuf,
+    PathBuf,
+    crate::common::state_host::Host,
+    PathBuf,
+    PathBuf,
+) {
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, "");
     let state_git = state_repo(&name);
-    // THE STORE IN MEMORY (CLOUD-3135): what it holds is every promise case's
-    // subject, the TLS transport reaching it none's.
-    let host = crate::common::state_host::memory_host(
+    let host = serve(
         &name,
         vec![
             (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
@@ -11314,7 +11352,10 @@ fn case_n1(case: &Case) -> Outcome {
 #[cfg(target_os = "linux")]
 fn case_n2(case: &Case) -> Outcome {
     use std::os::unix::process::CommandExt as _;
-    let (dir, ledger, host, state, _) = promise_fixture(case);
+    // THE TLS HOST: the killed lap below is a spawned process, which an
+    // in-memory host never answers.
+    let (dir, ledger, host, state, _) =
+        promise_fixture_over(case, crate::common::state_host::https_host);
     reach_seeded(&dir, &case.id, (&host, &state));
     for unit in 0..PROMISE_UNITS {
         common::write(
@@ -11333,7 +11374,9 @@ fn case_n2(case: &Case) -> Outcome {
     let (report_at, go_at) = (report.display().to_string(), go.display().to_string());
     let record = fifos.join("lap.stderr");
     let from = ran(&ledger, 0).len();
-    let mut command = lap_wired_command(
+    // PROCESS-BOUNDARY: the subject is a lap the kernel kills mid-unit.
+    let mut command = lap_wired_through(
+        common::spawned_batten(),
         &dir,
         &case.id,
         (&host, &state),
@@ -11341,6 +11384,8 @@ fn case_n2(case: &Case) -> Outcome {
         &[
             (batten::mutate::resume::SEED_ENV, "1"),
             ("NEXTEST_TEST_THREADS", "1"),
+            // NO ENTRY GATES: this repository's own reach a spawned lap.
+            ("LAND_ENTRY_GATES", ""),
             ("CONFORMANCE_HOLD_UNIT", last),
             ("CONFORMANCE_REPORT", &report_at),
             ("CONFORMANCE_GO", &go_at),
@@ -11359,7 +11404,9 @@ fn case_n2(case: &Case) -> Outcome {
         (&dir, &ledger, &host, &state),
         &case.id,
         owed,
-        &[],
+        // NO ENTRY GATES: over the TLS host the clone's remote names no forge
+        // repository, and this repository's own gates reach the lap.
+        &[("LAND_ENTRY_GATES", "")],
     );
     outcome
         .counters

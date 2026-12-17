@@ -6638,12 +6638,7 @@ fn graph_phase<'a>(
             // which may sit outside the §7 table; anything else is a spawn that
             // never decided, which is internal.
             let ran = run_node(row, narrowed.is_none(), &argv, &settings, &mut report).await;
-            let code = match ran {
-                Ok(code) => code.code(),
-                Err(error) => error
-                    .downcast_ref::<crate::error::Passthrough>()
-                    .map_or(ExitCode::Internal.code(), |carried| carried.0),
-            };
+            let code = node_code(&row.id, ran, &mut report);
             // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
             // nodes included: they take no receipt, and `step cover` reads this.
             if code == 0 {
@@ -6666,6 +6661,26 @@ fn graph_phase<'a>(
         let _ = err.flush();
     };
     schedule(group, rows, bound, done, &run, &mut emit)
+}
+
+/// A node's exit code from its run: a child's own code, carried, or internal
+/// for an error inside the engine, which is said on stderr and in `report`.
+/// AN ERROR NAMES ITS CAUSE (F5, 17 Dec): a node that failed inside the
+/// engine exited 3 with its error dropped, so the red's capture held only
+/// the step's own lines.
+fn node_code(step: &str, ran: Result<ExitCode>, report: &mut Vec<u8>) -> i32 {
+    match ran {
+        Ok(code) => code.code(),
+        Err(error) => {
+            let carried = error.downcast_ref::<crate::error::Passthrough>();
+            if carried.is_none() {
+                let said = format!("step graph: {step} failed: {error:#}\n");
+                let _ = crate::exec::stderr().write_all(said.as_bytes());
+                report.extend_from_slice(said.as_bytes());
+            }
+            carried.map_or(ExitCode::Internal.code(), |carried| carried.0)
+        }
+    }
 }
 
 /// A node's run (CLOUD-2904): in process through the installed [`NodeRunner`]
