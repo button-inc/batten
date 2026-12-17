@@ -6032,6 +6032,8 @@ fn lap_stopped_at(dir: &Path, mark: &str, point: &str) -> bool {
 
 /// The whole lap stopped in process at its second unit's K18: see below.
 fn stopped_at_f_b_unit(dir: &Path, mark: &str) {
+    let ledger = dir.parent().expect("the fixture's root").join("ledger");
+    let held = ran(&ledger, 0).iter().filter(|unit| *unit == "f-b").count();
     batten_ambient::stop::arm_nth(Some(("K18", 2)));
     let stopped =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(dir, mark))).is_err();
@@ -6042,6 +6044,31 @@ fn stopped_at_f_b_unit(dir: &Path, mark: &str) {
         if let Ok(pid) = u32::try_from(pid) {
             common::await_gone(pid);
         }
+    }
+    // THE ORPHAN'S WORK, AWAITED AS AN EVENT (17 Dec): `f-b`'s unit outlives
+    // the stop, as a killed lap's does, and runs only its declared variables,
+    // so no mark finds it; its ledger line is its finish. Read before it
+    // landed, the next lap's count took the orphan's `f-b` as its own.
+    await_ledger_count(&ledger, "f-b", held + 1);
+}
+
+/// Block, on inotify and never a clock, until `ledger` lists `unit` `count`
+/// times. The ledger's directory is watched, so its creation wakes the wait.
+#[cfg(target_os = "linux")]
+fn await_ledger_count(ledger: &Path, unit: &str, count: usize) {
+    use rustix::fs::inotify;
+    let watch = inotify::init(inotify::CreateFlags::CLOEXEC).expect("inotify");
+    inotify::add_watch(
+        &watch,
+        ledger.parent().expect("the ledger's directory"),
+        inotify::WatchFlags::CREATE
+            | inotify::WatchFlags::MODIFY
+            | inotify::WatchFlags::CLOSE_WRITE,
+    )
+    .expect("watch the ledger's directory");
+    let mut events = [0_u8; 4096];
+    while ran(ledger, 0).iter().filter(|seen| *seen == unit).count() < count {
+        let _ = rustix::io::read(&watch, &mut events);
     }
 }
 
