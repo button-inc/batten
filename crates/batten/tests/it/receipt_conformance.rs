@@ -11042,8 +11042,11 @@ fn case_n4(_: &Case) -> Outcome {
 /// order: the cells run side by side as the case reads them. A cell that
 /// panicked fails the case with `what`.
 fn every<T: Sync, R: Send>(items: &[T], each: &(dyn Fn(&T) -> R + Sync), what: &str) -> Vec<R> {
-    batten_ambient::thread::fan_out(items, items.len().max(1), each)
-        .into_iter()
-        .map(|answer| answer.unwrap_or_else(|| panic!("{what}")))
-        .collect()
+    // IN TURN, NEVER FANNED OUT (17 Dec): each item now runs its verbs in this
+    // process, and the armed stop, the host scope and the publishing run are
+    // one per process, so two items at once read each other's (X6b's K5 lap
+    // ran nothing beside K4's). The fan-out paid for spawned engines'
+    // seconds; in process an item takes a fraction of one.
+    let _ = what;
+    items.iter().map(each).collect()
 }
