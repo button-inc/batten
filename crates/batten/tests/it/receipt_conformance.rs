@@ -11315,16 +11315,28 @@ fn promise_fixture_over(
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
     let name = own(case, "");
     let state_git = state_repo(&name);
+    let origin = state_repo(&format!("{name}-origin"));
     let host = serve(
         &name,
         vec![
-            (ORIGIN_PATH, state_repo(&format!("{name}-origin"))),
+            (ORIGIN_PATH, origin.clone()),
             (STATE_PATH, state_git.clone()),
         ],
     );
     let dir = wired_clone(&name, &host);
     let ledger = dir.with_file_name(format!("ledger-{}", case.id));
     journaled_into(&dir, &ledger, PROMISE_UNITS);
+    // THE ORIGIN HOLDS MAIN (N2, N3, N4): a lap fetches it from the host,
+    // which serves the origin repository as built, with no `main` in it.
+    common::git_in(
+        &origin,
+        &[
+            "fetch",
+            "-q",
+            &dir.display().to_string(),
+            "refs/heads/main:refs/heads/main",
+        ],
+    );
     let state = common::scratch(&format!("{name}-state")).join("state");
     (dir, ledger, host, state, state_git)
 }
@@ -11434,18 +11446,6 @@ fn case_n2(case: &Case) -> Outcome {
     // in-memory host never answers.
     let (dir, ledger, host, state, _) =
         promise_fixture_over(case, crate::common::state_host::https_host);
-    // THE ORIGIN HOLDS MAIN: a spawned lap fetches it over the real host,
-    // which serves the origin repository as built, with no `main` in it.
-    let origin = crate::receipt_publish::state_repo(&format!("{}-origin", own(case, "")));
-    common::git_in(
-        &origin,
-        &[
-            "fetch",
-            "-q",
-            &dir.display().to_string(),
-            "refs/heads/main:refs/heads/main",
-        ],
-    );
     reach_seeded(&dir, &case.id, (&host, &state));
     for unit in 0..PROMISE_UNITS {
         common::write(
