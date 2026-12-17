@@ -686,6 +686,16 @@ pub(crate) fn await_trace(path: &Path) -> Option<String> {
     runtime.block_on(whole_after(path, watch))
 }
 
+/// [`await_trace`] on the caller's runtime: a step's lint awaits it rather
+/// than nesting a `block_on` inside the step's own (CLOUD-3135).
+#[cfg(target_os = "linux")]
+pub(crate) async fn await_trace_on(path: &Path) -> Option<String> {
+    match watched(path) {
+        Watched::Answered(text) => text,
+        Watched::Waiting(watch, _) => whole_after(path, watch).await,
+    }
+}
+
 /// The trace as it stands; unreadable is no trace.
 fn read_trace(path: &Path) -> Option<String> {
     crate::fsio::read_to_string(path).ok()
@@ -843,7 +853,7 @@ async fn wait_whole(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) use off_linux::await_trace;
+pub(crate) use off_linux::{await_trace, await_trace_on};
 
 /// The off-Linux arm, in a module of its own so its compiled-out mutants are
 /// named apart from the Linux arm's (`.cargo/mutants.toml`, CLOUD-2902), as
@@ -856,6 +866,12 @@ mod off_linux {
     /// trace is whatever a read finds.
     pub(crate) fn await_trace(path: &Path) -> Option<String> {
         super::read_trace(path)
+    }
+
+    /// [`await_trace`], for the async caller: the one read.
+    #[expect(clippy::unused_async, reason = "the Linux arm awaits the watch")]
+    pub(crate) async fn await_trace_on(path: &Path) -> Option<String> {
+        await_trace(path)
     }
 }
 

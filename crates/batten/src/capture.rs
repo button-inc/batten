@@ -2556,8 +2556,19 @@ pub fn drained(
     child: compio::process::Child,
     body: Option<Vec<u8>>,
 ) -> std::io::Result<std::process::Output> {
-    drained_within(
-        runtime,
+    runtime.block_on(drained_on(child, body))
+}
+
+/// [`drained`] on the runtime the caller is already driving (CLOUD-3135).
+///
+/// # Errors
+///
+/// As [`drive`].
+pub async fn drained_on(
+    child: compio::process::Child,
+    body: Option<Vec<u8>>,
+) -> std::io::Result<std::process::Output> {
+    drained_within_on(
         child,
         body.map(Feed::Bytes),
         Timing {
@@ -2567,6 +2578,7 @@ pub fn drained(
             end_group: false,
         },
     )
+    .await
     .map(|drained| drained.output)
 }
 

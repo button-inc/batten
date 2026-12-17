@@ -1178,10 +1178,19 @@ fn judge_run(id: &str, run: impl Fn(&Case) -> Outcome) {
         .iter()
         .find(|case| case.id == id)
         .unwrap_or_else(|| panic!("{id} is a case in cases.toml"));
+    // THE PANIC'S OWN WORDS ARE MEASURED (17 Dec): T3 failed once on
+    // `panicked` with nothing else said, so its cause could not be named.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(case)))
-        .unwrap_or_else(|_| Outcome {
-            counters: BTreeMap::new(),
-            broken: [String::from("panicked")].into(),
+        .unwrap_or_else(|panic| {
+            let said = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|said| (*said).to_owned()))
+                .unwrap_or_else(|| String::from("a panic with no message"));
+            Outcome {
+                counters: [(String::from("panic"), said)].into(),
+                broken: [String::from("panicked")].into(),
+            }
         });
     let verdict = judge(case, &outcome);
     if UNBUILT.contains(&id) {
@@ -8272,10 +8281,16 @@ fn next_account(
     ledger: &[String],
 ) {
     // WITHOUT THEIR TIMINGS: a stage's seconds differ run to run, so a token
-    // with a decimal point is not compared (17 Dec).
+    // with a decimal point is not compared (17 Dec). A CAPTURE HANDLE IS
+    // COMPARED AS PRESENT, never by digest: it addresses what the node said,
+    // whose bytes name a process, a time and a scratch path on each side.
     let untimed = |line: &str| {
         line.split_whitespace()
             .filter(|token| !(token.contains('.') && token.parse::<f64>().is_ok()))
+            .map(|token| match token.split_once(':') {
+                Some((stream @ ("stdout" | "stderr"), _)) => format!("{stream}:<handle>"),
+                _ => token.to_owned(),
+            })
             .collect::<Vec<_>>()
             .join(" ")
     };

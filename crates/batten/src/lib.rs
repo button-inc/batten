@@ -13999,17 +13999,22 @@ pub fn land_verify_in(
 
 /// `step run <step>` with no arguments, in this process: the node an
 /// in-process graph runs (CLOUD-2904), as the `step run` verb runs it.
-fn run_node_in_process(step: &str, err: &mut dyn Write) -> Result<ExitCode> {
-    let command = match crate::step::resolve_command(step, &[])? {
-        crate::step::Resolved::Run(command) => command,
-        crate::step::Resolved::NoFiles => return Ok(crate::step::answer_no_files(step, err)),
-    };
-    if let Some(answered) = crate::step::answer_before_running(step, &[], &command, None, err) {
-        return answered;
-    }
-    let ran = run_step_watched(step, (&[], None), &command, err);
-    land::receipts::join_if_written();
-    ran
+fn run_node_in_process<'run>(
+    step: &'run str,
+    err: &'run mut Vec<u8>,
+) -> crate::step::NodeRun<'run> {
+    Box::pin(async move {
+        let command = match crate::step::resolve_command(step, &[])? {
+            crate::step::Resolved::Run(command) => command,
+            crate::step::Resolved::NoFiles => return Ok(crate::step::answer_no_files(step, err)),
+        };
+        if let Some(answered) = crate::step::answer_before_running(step, &[], &command, None, err) {
+            return answered;
+        }
+        let ran = run_step_watched_on(step, (&[], None), &command, err).await;
+        land::receipts::join_if_written();
+        ran
+    })
 }
 
 /// The process-wide hooks the binary installs before it runs a verb: the
@@ -17679,6 +17684,43 @@ fn run_step_watched(
     for line in &lines {
         let _ = writeln!(err, "step run {step}: {line}");
     }
+    ran
+}
+
+/// [`run_step_watched`] awaited by an in-process node (CLOUD-3135). A STEP
+/// AN OUTER STEP ALREADY WATCHES arms no watcher of its own, so its body is
+/// awaited on the graph's runtime; one that arms its own watcher runs the
+/// watched body on a blocking thread with its own runtime, never a `block_on`
+/// nested inside the graph's.
+async fn run_step_watched_on(
+    step: &str,
+    args: (&[String], Option<u32>),
+    command: &[String],
+    err: &mut Vec<u8>,
+) -> Result<ExitCode> {
+    let covered = git::worktree_root(Path::new("."))
+        .ok()
+        .filter(|root| crate::step::watched_by_an_outer_step(root));
+    if let Some(root) = covered {
+        crate::exec::end_with_starter();
+        exec::on_child_write(wake_on_pass);
+        return crate::step::run_step_on(step, args, command, Some(&root), err).await;
+    }
+    let (step, shards) = (step.to_owned(), args.1);
+    let (owned_args, command) = (args.0.to_vec(), command.to_vec());
+    let (ran, said) = compio::runtime::spawn_blocking(move || {
+        let mut said = Vec::new();
+        let ran = run_step_watched(&step, (&owned_args, shards), &command, &mut said);
+        (ran, said)
+    })
+    .await
+    .unwrap_or_else(|joined| match joined {
+        compio::runtime::JoinError::Panicked(panic) => std::panic::resume_unwind(panic),
+        cancelled @ compio::runtime::JoinError::Cancelled => {
+            (Err(anyhow::anyhow!("step run: {cancelled}")), Vec::new())
+        }
+    });
+    err.extend_from_slice(&said);
     ran
 }
 

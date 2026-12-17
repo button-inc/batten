@@ -3024,6 +3024,16 @@ pub fn run_step(
         .and_then(|runtime| {
             runtime.block_on(run_step_once(step, (args, shards), command, watched, err))
         });
+    settled(step, wall, code, err)
+}
+
+/// A step's run timed into the ledger and its code folded to the one table.
+fn settled(
+    step: &str,
+    wall: std::time::Instant,
+    code: Result<ExitCode>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     crate::lap_counts::to_supervisor(
         Some(step),
         crate::lap_counts::Field::Millis,
@@ -3207,7 +3217,7 @@ async fn run_step_once(
     }
     // A HAZARD OR AN UNREAD TRACE ENDS THE STEP UNRECORDED: a failure is the
     // hazard's own code, an unread trace leaves the step's verdict standing.
-    let (gravest, observed) = lint_traces(step, &trace_files, passed, err);
+    let (gravest, observed) = lint_traces(step, &trace_files, passed, err).await;
     match gravest {
         LintStop::Fail => return Ok(ExitCode::Violation),
         LintStop::Unrecorded => return ran,
@@ -4496,7 +4506,8 @@ async fn run_sharded(
     .map(str::to_owned)
     .to_vec();
     let Some(listed) =
-        crate::exec::piped_argv(root, &list, "", crate::exec::Diagnostics::Drop, &[])
+        crate::exec::piped_argv_on(root, &list, "", crate::exec::Diagnostics::Drop, &[])
+            .await
             .filter(|(code, _)| *code == 0)
             .and_then(|(_, said)| listed_cases(&said))
     else {
@@ -4849,13 +4860,13 @@ enum LintStop {
 /// REMOVED, pass or fail (lap 16): a whole test run traces to gigabytes, so one
 /// kept per step filled the disk. The listing beside it is what a reader
 /// needs, and it stays.
-fn lint_traces(
+async fn lint_traces(
     step: &str,
     trace_files: &[std::path::PathBuf],
     passed: bool,
     err: &mut dyn Write,
 ) -> (LintStop, Option<Accessed>) {
-    let (stops, observed) = lint_all(step, trace_files, passed, err);
+    let (stops, observed) = lint_all(step, trace_files, passed, err).await;
     for file in trace_files {
         let _ = std::fs::remove_file(file);
     }
@@ -5620,7 +5631,7 @@ pub const OBSERVED_PATHS: &str = "step-observed-paths";
 
 /// Each trace of a run linted, the gravest stop standing, and the paths every
 /// trace saw where every one was read whole and passed its lint.
-fn lint_all(
+async fn lint_all(
     step: &str,
     files: &[std::path::PathBuf],
     passed: bool,
@@ -5629,7 +5640,7 @@ fn lint_all(
     let mut stops = Vec::new();
     let mut observed = (passed && !files.is_empty()).then(Vec::new);
     for file in files.iter().filter(|_| passed) {
-        let (linted, accessed) = lint_trace(step, file);
+        let (linted, accessed) = lint_trace(step, file).await;
         let linted_stop = lint_stop(step, linted, err);
         match (&mut observed, accessed, &linted_stop) {
             (Some(all), Some(accessed), LintStop::Go) => all.extend(accessed),
@@ -5847,7 +5858,7 @@ fn observed_paths(root: &Path, key: &str) -> Option<Vec<String>> {
 
 /// Read `file`'s trace against `step`'s declared inputs, writing the
 /// undeclared paths, one per line, beside it.
-fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
+async fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
     // THE TREE THE STEP RAN IN (task #31): a read is undeclared or not
     // against the worktree's own paths, and in a lap `repo_root` is the
     // operator's checkout, so every lap read looked like one outside the tree.
@@ -5859,7 +5870,7 @@ fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
     let cwd = std::env::current_dir()
         .ok()
         .map(|dir| crate::git::canonical(&dir));
-    let read = crate::mutate::trace::await_trace(file);
+    let read = crate::mutate::trace::await_trace_on(file).await;
     crate::mutate::trace::reap_tracers();
     let Some(accessed) = read
         .as_deref()
@@ -6612,21 +6623,17 @@ async fn run_node(
     let Some(runner) = runner else {
         return spawn_node(argv, settings, report).await;
     };
-    // AN IN-PROCESS NODE COMPUTES: it runs on the runtime's blocking pool so
-    // the graph's other rows keep their turns on this runtime (CLOUD-3135).
-    let id = row.id.clone();
-    let (ran, lines) = compio::runtime::spawn_blocking(move || {
-        let mut lines = Vec::new();
-        let ran = runner(&id, &mut lines);
-        (ran, lines)
-    })
-    .await
-    .map_err(|joined| {
-        if let compio::runtime::JoinError::Panicked(panic) = &joined {
+    // AN IN-PROCESS NODE IS AWAITED ON THE GRAPH'S RUNTIME (CLOUD-3135): the
+    // step's body is one future, so the graph's other rows take their turns at
+    // its awaits, never on a blocking thread around a nested `block_on`. AN
+    // UNWIND STAYS THE NODE'S: an armed stop's is recorded, as a worker's was.
+    let mut lines = Vec::new();
+    let ran = Unwinding(runner(&row.id, &mut lines))
+        .await
+        .map_err(|panic| {
             stopped_on_worker(panic.as_ref());
-        }
-        anyhow::anyhow!("step graph: the in-process node panicked")
-    })?;
+            anyhow::anyhow!("step graph: the in-process node panicked")
+        })?;
     let _ = crate::exec::stderr().write_all(&lines);
     // AN IN-PROCESS NODE'S LINES ARE STORED AS A SPAWNED NODE'S ARE (A7): its
     // graph line points at them, where the lap's reader finds the step's own
@@ -6643,6 +6650,28 @@ async fn run_node(
         );
     }
     ran
+}
+
+/// A future whose unwind is its output's `Err`, as a joined thread's is: an
+/// awaited node that panics ends the node, never the graph's runtime.
+struct Unwinding<F>(F);
+
+impl<F: std::future::Future + Unpin> std::future::Future for Unwinding<F> {
+    type Output = std::thread::Result<F::Output>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let inner = &mut self.0;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            std::pin::Pin::new(inner).poll(cx)
+        })) {
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Ok(std::task::Poll::Ready(output)) => std::task::Poll::Ready(Ok(output)),
+            Err(panic) => std::task::Poll::Ready(Err(panic)),
+        }
+    }
 }
 
 /// An armed stop point reached on a graph's worker (CLOUD-2904, the
@@ -6696,8 +6725,30 @@ fn reraise_stop() {
 
 /// The library's `step run <id>`, for a node a graph run in process runs in
 /// process (CLOUD-2904): installed by the library, so this module never names
-/// the verb's caller.
-pub type NodeRunner = fn(&str, &mut dyn Write) -> Result<ExitCode>;
+/// the verb's caller. A FUTURE, awaited on the graph's runtime (CLOUD-3135).
+pub type NodeRunner = for<'run> fn(&'run str, &'run mut Vec<u8>) -> NodeRun<'run>;
+
+/// One in-process node's run, as [`NodeRunner`] starts it.
+pub type NodeRun<'run> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExitCode>> + 'run>>;
+
+/// [`run_step`] on the runtime the caller is already driving: the body an
+/// in-process node awaits (CLOUD-3135).
+///
+/// # Errors
+///
+/// As [`run_step`].
+pub async fn run_step_on(
+    step: &str,
+    (args, shards): (&[String], Option<u32>),
+    command: &[String],
+    watched: Option<&Path>,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let wall = std::time::Instant::now();
+    let code = run_step_once(step, (args, shards), command, watched, err).await;
+    settled(step, wall, code, err)
+}
 
 /// The installed [`NodeRunner`], if any.
 static NODE_RUNNER: std::sync::OnceLock<NodeRunner> = std::sync::OnceLock::new();

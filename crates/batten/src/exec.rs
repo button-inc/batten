@@ -3606,6 +3606,81 @@ fn piped_through_status(
     published: &[(String, Option<String>)],
 ) -> Option<(std::process::ExitStatus, String)> {
     let (runtime, child) = crate::capture::spawned(|| {
+        piped_child(root, resolve_root, (program, args), diagnostics, published)
+    })
+    .ok()?;
+    // TAKEN AND DROPPED EVEN WHEN EMPTY, because a gate that reads stdin blocks
+    // until it closes. THE BODY IS A TASK OF THE SAME RUNTIME (CLOUD-2692), never
+    // a thread: the write and both reads make progress together, so a gate that
+    // fills stderr before reading all of stdin cannot deadlock it (review of
+    // #848), and one that ignores stdin leaves the write pending, dropped with
+    // the runtime once the child has exited, which closes the pipe. A write the
+    // gate refused (`EPIPE`) decides nothing: the gate's exit does.
+    let finished =
+        crate::capture::drained(&runtime, child, Some(stdin.as_bytes().to_vec())).ok()?;
+    Some(piped_answer(&finished, diagnostics))
+}
+
+/// [`piped_argv`] on the runtime the caller is already driving (CLOUD-3135):
+/// a step's own reads await their child, never nest a `block_on`.
+pub(crate) async fn piped_argv_on(
+    root: &Path,
+    argv: &[String],
+    stdin: &str,
+    diagnostics: Diagnostics,
+    published: &[(String, Option<String>)],
+) -> Option<(i32, String)> {
+    let (program, operands) = argv.split_first()?;
+    let child = piped_child(
+        root,
+        Some(root),
+        (program, operands),
+        diagnostics,
+        published,
+    )
+    .ok()?;
+    let finished = crate::capture::drained_on(child, Some(stdin.as_bytes().to_vec()))
+        .await
+        .ok()?;
+    let (status, output) = piped_answer(&finished, diagnostics);
+    Some((status.code()?, output))
+}
+
+/// A piped child's exit and its answer: stdout, then, where `diagnostics`
+/// keeps it, what it said on stderr.
+fn piped_answer(
+    finished: &std::process::Output,
+    diagnostics: Diagnostics,
+) -> (std::process::ExitStatus, String) {
+    let mut output = String::from_utf8_lossy(&finished.stdout).into_owned();
+    // A PASSED STDERR THAT WAS PIPED (a collection was open): what the child
+    // said goes where an inheriting child's would have, through `Console`.
+    if diagnostics == Diagnostics::Pass && !finished.stderr.is_empty() {
+        let _ = std::io::Write::write_all(&mut stderr(), &finished.stderr);
+    }
+    if diagnostics == Diagnostics::Keep {
+        // STDOUT FIRST, because that is where a verdict is written and a caller
+        // parsing one must not skip a diagnostic to find it.
+        let reason = String::from_utf8_lossy(&finished.stderr);
+        if !reason.trim().is_empty() {
+            if !output.is_empty() && !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str(reason.trim_end());
+        }
+    }
+    (finished.status, output)
+}
+
+/// A piped child of `program` started on the current runtime.
+fn piped_child(
+    root: &Path,
+    resolve_root: Option<&Path>,
+    (program, args): (&str, &[String]),
+    diagnostics: Diagnostics,
+    published: &[(String, Option<String>)],
+) -> std::io::Result<compio::process::Child> {
+    {
         crate::rules::spawn_resolving(resolve_root, program, |resolved, extra| {
             let mut command = batten_ambient::process::compio_declared(OsString::from(resolved));
             command
@@ -3637,35 +3712,7 @@ fn piped_through_status(
             }
             command.spawn()
         })
-    })
-    .ok()?;
-    // TAKEN AND DROPPED EVEN WHEN EMPTY, because a gate that reads stdin blocks
-    // until it closes. THE BODY IS A TASK OF THE SAME RUNTIME (CLOUD-2692), never
-    // a thread: the write and both reads make progress together, so a gate that
-    // fills stderr before reading all of stdin cannot deadlock it (review of
-    // #848), and one that ignores stdin leaves the write pending, dropped with
-    // the runtime once the child has exited, which closes the pipe. A write the
-    // gate refused (`EPIPE`) decides nothing: the gate's exit does.
-    let finished =
-        crate::capture::drained(&runtime, child, Some(stdin.as_bytes().to_vec())).ok()?;
-    let mut output = String::from_utf8_lossy(&finished.stdout).into_owned();
-    // A PASSED STDERR THAT WAS PIPED (a collection was open): what the child
-    // said goes where an inheriting child's would have, through `Console`.
-    if diagnostics == Diagnostics::Pass && !finished.stderr.is_empty() {
-        let _ = std::io::Write::write_all(&mut stderr(), &finished.stderr);
     }
-    if diagnostics == Diagnostics::Keep {
-        // STDOUT FIRST, because that is where a verdict is written and a caller
-        // parsing one must not skip a diagnostic to find it.
-        let reason = String::from_utf8_lossy(&finished.stderr);
-        if !reason.trim().is_empty() {
-            if !output.is_empty() && !output.ends_with('\n') {
-                output.push('\n');
-            }
-            output.push_str(reason.trim_end());
-        }
-    }
-    Some((finished.status, output))
 }
 
 /// Start `program` with `args` and **do not wait** (CLOUD-1480).
