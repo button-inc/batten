@@ -2492,7 +2492,7 @@ fn case_x11(case: &Case) -> Outcome {
     // unit the kernel kills is this case's subject, so it stays a process;
     // the lap that outlives it runs through the in-process door beside it.
     let (killed, ()) = batten_ambient::thread::both(
-        || lap_held_out(&dir, &case, ("f-b", false), (&report, &go)),
+        || lap_held_out(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]),
         || {
             let pid = std::fs::read_to_string(&report).expect("the held unit reports");
             let pid =
@@ -7237,8 +7237,11 @@ fn lap_held_out(
     case: &str,
     held: (&str, bool),
     fifos: (&Path, &Path),
+    record: Option<&Path>,
+    wired: Option<(&crate::common::state_host::Host, &Path)>,
+    envs: &[(&str, &str)],
 ) -> std::process::Output {
-    lap_held_command(dir, case, held, fifos, None, None, &[])
+    lap_held_command(dir, case, held, fifos, record, wired, envs)
         .streamed_output()
         .expect("run the lap")
 }

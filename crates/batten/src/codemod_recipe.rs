@@ -364,6 +364,17 @@ pub enum Step {
         /// The method the command's run becomes.
         to: String,
     },
+    /// A held child only waited on — bound by `<held>(args)`, waited into a
+    /// `let`, and named nowhere else — folded into `<both>(|| <to>(args),
+    /// || { the statements between })`, their bindings returned (schema 1.4).
+    FoldHeldWait {
+        /// The function that spawns the held child, by its last path segment.
+        held: String,
+        /// The function that runs the same child to its end in process.
+        to: String,
+        /// The two-sided join both halves run in, as written.
+        both: String,
+    },
     /// `// <mark>` above every statement calling `call`, unless already marked
     /// `PROCESS-BOUNDARY` (schema 1.4).
     MarkCalls {
@@ -473,6 +484,9 @@ fn door_step(
         Step::FoldStdinPipe { root, finish, to } => {
             crate::codemod::fold_stdin_pipe(text, edition, (root, finish), to)
         }
+        Step::FoldHeldWait { held, to, both } => {
+            crate::codemod::fold_held_wait(text, edition, (held, to), both)
+        }
         Step::RedirectSpawnedRoot { root, to, mark } => {
             crate::codemod::redirect_spawned_root(text, edition, (root, to), mark)
         }
@@ -570,6 +584,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             }
             door @ (Step::RedirectChainRoot { .. }
             | Step::FoldStdinPipe { .. }
+            | Step::FoldHeldWait { .. }
             | Step::RedirectSpawnedRoot { .. }
             | Step::MarkCalls { .. }) => door_step(door, &text, edition)?,
         };
@@ -647,6 +662,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
                 vec![format!("{root}()")]
             }
             Step::FoldStdinPipe { finish, .. } => vec![format!("{finish}(")],
+            Step::FoldHeldWait { held, .. } => vec![format!("{held}(")],
             Step::MarkCalls { call, .. } => vec![format!("{call}(")],
         })
         .filter(|literal| !literal.is_empty())
@@ -755,6 +771,7 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
             | Step::AddLeadingArgument { .. }
             | Step::DropLintWaivers { .. }
             | Step::FoldStdinPipe { .. }
+            | Step::FoldHeldWait { .. }
             | Step::RedirectSpawnedRoot { .. }
             | Step::MarkCalls { .. }) => other.clone(),
             Step::RespellMacro { from, to } => Step::RespellMacro {

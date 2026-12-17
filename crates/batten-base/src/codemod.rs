@@ -1786,6 +1786,169 @@ pub fn fold_stdin_pipe(
     Ok(edited)
 }
 
+/// Fold a held child that is only waited on into a run beside its observer
+/// (CLOUD-2904, the testing trophy).
+///
+/// `let mut <v> = <held>(<args>);`, statements `S`, then
+/// `let <r> = <v>.wait()…;` with `<v>` named nowhere else in the block,
+/// becomes
+///
+/// ```text
+/// let (<v>_ran, (<bindings>)) = <both>(|| <to>(<args>), || { S (<names>) });
+/// let <r> = <v>_ran.status;
+/// ```
+///
+/// `<to>` runs what `<held>` spawned to its end on its own thread, so the
+/// statements that read the held child's reports run beside it; every name a
+/// `let` in `S` binds is returned out of the observer, keeping its `mut`. A
+/// child killed, read by id or named again is its process's subject, and is
+/// left whole, as is a statement marked `PROCESS-BOUNDARY`.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn fold_held_wait(
+    source: &str,
+    edition: Edition,
+    (held, to): (&str, &str),
+    both: &str,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for list in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::StmtList::cast)
+    {
+        let statements: Vec<ast::Stmt> = list.statements().collect();
+        for (at, statement) in statements.iter().enumerate() {
+            let Some((child, args)) = held_binding(statement, held) else {
+                continue;
+            };
+            if marked_boundary(statement.syntax()) {
+                continue;
+            }
+            let Some((wait_at, result)) = statements
+                .iter()
+                .enumerate()
+                .skip(at + 1)
+                .find_map(|(index, later)| waited_into(later, &child).map(|r| (index, r)))
+            else {
+                continue;
+            };
+            // NAMED NOWHERE ELSE: the binding and the wait are its only two
+            // mentions, or the child itself is the case's subject.
+            let mentions = list
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                .filter(|token| {
+                    token.kind() == ra_ap_syntax::SyntaxKind::IDENT && token.text() == child
+                })
+                .count();
+            if mentions != 2 {
+                continue;
+            }
+            let between = &statements[at + 1..wait_at];
+            let (outer, names) = bound_names(between);
+            let body: String = between
+                .iter()
+                .map(|each| format!("{}\n", each.syntax().text()))
+                .collect();
+            let ran = format!("{child}_ran");
+            let folded = format!(
+                "let ({ran}, {outer}) = {both}(\n|| {to}({args}),\n|| {{\n{body}{names}\n}},\n);\nlet {result} = {ran}.status;"
+            );
+            let start = whole_lines(source, statement.syntax()).start;
+            let end = whole_lines(source, statements[wait_at].syntax()).end;
+            let indent = &source[start..usize::from(statement.syntax().text_range().start())];
+            edits.push((start..end, format!("{indent}{folded}\n")));
+        }
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in edits {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
+/// `let mut <name> = <held>(<args>);`: the name and the argument text.
+fn held_binding(statement: &ast::Stmt, held: &str) -> Option<(String, String)> {
+    let ast::Stmt::LetStmt(binding) = statement else {
+        return None;
+    };
+    let ast::Pat::IdentPat(name) = binding.pat()? else {
+        return None;
+    };
+    let ast::Expr::CallExpr(call) = binding.initializer()? else {
+        return None;
+    };
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    if callee.path()?.segment()?.name_ref()?.text() != held {
+        return None;
+    }
+    let args = call.arg_list()?;
+    let text = args.syntax().text().to_string();
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?.trim().to_owned();
+    Some((name.name()?.text().to_string(), inner))
+}
+
+/// `let <pat> = <child>.wait()…;`: the pattern's text.
+fn waited_into(statement: &ast::Stmt, child: &str) -> Option<String> {
+    let ast::Stmt::LetStmt(binding) = statement else {
+        return None;
+    };
+    let init = binding.initializer()?.syntax().text().to_string();
+    init.starts_with(&format!("{child}.wait()"))
+        .then(|| binding.pat().map(|pat| pat.syntax().text().to_string()))
+        .flatten()
+}
+
+/// The names the `let`s among `statements` bind: as an outer pattern, each
+/// keeping its `mut`, and as the tuple the observer returns.
+fn bound_names(statements: &[ast::Stmt]) -> (String, String) {
+    let pats: Vec<ast::IdentPat> = statements
+        .iter()
+        .filter_map(|each| match each {
+            ast::Stmt::LetStmt(binding) => binding.pat(),
+            _ => None,
+        })
+        .flat_map(|pat| {
+            pat.syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .collect::<Vec<_>>()
+        })
+        .filter(|pat| pat.name().is_some_and(|name| name.text() != "_"))
+        .collect();
+    let outer: Vec<String> = pats
+        .iter()
+        .map(|pat| pat.syntax().text().to_string())
+        .collect();
+    let names: Vec<String> = pats
+        .iter()
+        .filter_map(|pat| pat.name().map(|name| name.text().to_string()))
+        .collect();
+    match (outer.as_slice(), names.as_slice()) {
+        ([], []) => (String::from("()"), String::from("()")),
+        ([one], [name]) => (one.clone(), name.clone()),
+        _ => (
+            format!("({})", outer.join(", ")),
+            format!("({})", names.join(", ")),
+        ),
+    }
+}
+
 /// Respell the root of a binding whose value is later spawned (CLOUD-2904).
 ///
 /// `let mut <name> = <root>();` becomes `let mut <name> = <to>();` with `mark`
