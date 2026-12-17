@@ -8240,6 +8240,14 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
         };
         let at_head = records_at_head();
         let left_open = at_head.len();
+        // A UNIT LEFT RUNNING FINISHES FIRST (17 Dec, K18): its own line landed
+        // before or after `from` by timing, so `ran` read 2 or 3 for the same
+        // ledger. The kill and the stop are counted from one settled state.
+        for pid in marked_pids(&mark) {
+            if let Ok(pid) = u32::try_from(pid) {
+                common::await_gone(pid);
+            }
+        }
         let from = ran(&ledger, 0).len();
         let next_out = lap(&dir, &mark);
         let mut next = measure(&next_out, &ledger, from);
