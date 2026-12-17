@@ -3638,35 +3638,32 @@ fn reads_turn(case: &Case) -> Outcome {
     common::fifo(&go);
     let (one, one_state) = pool.container();
     let sentinel = pool.ledger.with_file_name(TURN_SENTINEL);
-    // THE HELD LAP IN PROCESS beside the second container's lap: it is only
-    // held and released, never killed, so no process boundary is its subject.
-    let (held, ()) = batten_ambient::thread::both(
-        || {
-            lap_held_out(
-                &one,
-                &mark,
-                (TURNER.step, true),
-                (&report, &go),
-                None,
-                Some((&pool.host, &one_state)),
-                &[],
-            )
-        },
-        || {
-            std::fs::read_to_string(&report).expect("the held unit reports");
-            std::fs::write(&sentinel, "").expect("turn the unit");
-            let (two, two_state) = pool.container();
-            let second = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
-            assert!(second.status.success(), "{}", stderr(&second));
-            writeln!(
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&go)
-                    .expect("open the FIFO")
-            )
-            .expect("release the held unit");
-        },
-    );
+    // PROCESS-BOUNDARY: two containers lapping at once are two processes; one
+    // process holds one lap's process-wide scope, so the held lap is spawned
+    // and the second container's lap runs through the in-process door.
+    let held = lap_held_through(
+        common::spawned_batten(),
+        &one,
+        &mark,
+        (TURNER.step, true),
+        (&report, &go),
+        (None, Some((&pool.host, &one_state)), &[]),
+    )
+    .spawn()
+    .expect("start the held lap");
+    std::fs::read_to_string(&report).expect("the held unit reports");
+    std::fs::write(&sentinel, "").expect("turn the unit");
+    let (two, two_state) = pool.container();
+    let second = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
+    assert!(second.status.success(), "{}", stderr(&second));
+    writeln!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&go)
+            .expect("open the FIFO")
+    )
+    .expect("release the held unit");
+    let held = crate::common::finished(held).expect("reap the held lap");
     assert!(held.status.success(), "the held lap is green");
     std::fs::remove_file(&sentinel).expect("turn the unit back");
     let (three, three_state) = pool.container();
@@ -7290,23 +7287,8 @@ fn compiles_is_read_from_the_shim_ledger() {
     assert_eq!(ran(&ledger, 0).len(), 2, "two invocations, two lines");
 }
 
-/// A lap of `dir` started, not awaited, holding `unit` at its start: the unit
-/// writes its pid to `report` and blocks reading `go`.
-fn lap_held(
-    dir: &Path,
-    case: &str,
-    held: (&str, bool),
-    fifos: (&Path, &Path),
-    record: Option<&Path>,
-    wired: Option<(&crate::common::state_host::Host, &Path)>,
-    envs: &[(&str, &str)],
-) -> std::process::Child {
-    lap_held_command(dir, case, held, fifos, record, wired, envs)
-        .spawn()
-        .expect("start the lap")
-}
-
-/// [`lap_held`] through the in-process door, run to its end on the calling
+/// A lap of `dir` holding `unit` at its start (the unit writes its pid to
+/// `report` and blocks reading `go`), through the in-process door, run to its end on the calling
 /// thread: a case runs it beside the side that holds or kills its unit.
 fn lap_held_out(
     dir: &Path,
@@ -7322,15 +7304,39 @@ fn lap_held_out(
         .expect("run the lap")
 }
 
-/// [`lap_held`]'s command, not yet spawned, so a case can replace a stream.
+/// [`lap_held_out`]'s command, not yet run, so a case can replace a stream.
 fn lap_held_command(
+    dir: &Path,
+    case: &str,
+    held: (&str, bool),
+    fifos: (&Path, &Path),
+    record: Option<&Path>,
+    wired: Option<(&crate::common::state_host::Host, &Path)>,
+    envs: &[(&str, &str)],
+) -> common::Batten {
+    lap_held_through(
+        common::batten(),
+        dir,
+        case,
+        held,
+        fifos,
+        (record, wired, envs),
+    )
+}
+
+/// [`lap_held_command`] through `door`: the in-process one, or the spawned
+/// one where a second lap must run beside it as its own process (X10).
+fn lap_held_through(
+    mut command: common::Batten,
     dir: &Path,
     case: &str,
     (unit, after): (&str, bool),
     (report, go): (&Path, &Path),
-    record: Option<&Path>,
-    wired: Option<(&crate::common::state_host::Host, &Path)>,
-    envs: &[(&str, &str)],
+    (record, wired, envs): (
+        Option<&Path>,
+        Option<(&crate::common::state_host::Host, &Path)>,
+        &[(&str, &str)],
+    ),
 ) -> common::Batten {
     use crate::common::StateHome as _;
     let bin = Path::new(common::batten_exe())
@@ -7340,7 +7346,6 @@ fn lap_held_command(
     let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
-    let mut command = common::batten();
     command
         .args(["land", "verify"])
         .envs(envs.iter().copied())
@@ -8826,7 +8831,7 @@ fn kill_at_stop(_: std::process::Child, _: &Path) -> Result<(), String> {
 }
 
 /// A lap stopped at the point its `envs` name, IN THIS PROCESS (CLOUD-2904,
-/// the testing trophy): [`lap_held`]'s twin through the `kill_point` fake,
+/// the testing trophy): [`lap_held_out`]'s twin through the `kill_point` fake,
 /// whose contract case is [`an_armed_stop_leaves_what_a_kill_there_leaves`].
 /// The point is armed, the lap runs as a library call and unwinds there, and
 /// the stores it opened are released as a killed process releases them.
@@ -9298,15 +9303,19 @@ fn two_laps_at_once(case: &Case) -> Outcome {
         let (report, go) = (root.join("report"), root.join("go"));
         common::fifo(&report);
         common::fifo(&go);
-        let first = lap_held(
+        // PROCESS-BOUNDARY: two laps at once are two processes; one process
+        // holds one lap's process-wide scope, so the first lap is spawned and
+        // the second runs through the in-process door beside it.
+        let first = lap_held_through(
+            common::spawned_batten(),
             &dir,
             &mark,
             (UNITS[0].step, false),
             (&report, &go),
-            None,
-            None,
-            &[],
-        );
+            (None, None, &[]),
+        )
+        .spawn()
+        .expect("start the first lap");
         let _ = std::fs::read_to_string(&report).expect("the first lap holds");
         if kind == "k20b" {
             commit_file(&dir, UNITS[1].file, "a new commit, the old lap alive\n");
