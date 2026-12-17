@@ -3125,8 +3125,15 @@ fn lap_stopped_by(
     }
     let from = ran(&ledger, 0).len();
     let next = lap(&dir, &mark);
+    // RECORDS TOO (17 Dec): A6 counts the next lap's records, and a stop that
+    // left a finished unit's record open read 2 where the spec says 1.
+    let counters = engine_counters(&next);
     (
-        engine_counters(&next).get("keys").cloned(),
+        Some(format!(
+            "keys={:?} records={:?}",
+            counters.get("keys"),
+            counters.get("records")
+        )),
         ran(&ledger, from),
         next.status.success(),
     )
@@ -9375,7 +9382,6 @@ fn leftover_kinds(dir: &Path) -> String {
 /// run did not exit green or left something behind.
 #[cfg(unix)]
 fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
-    use batten_ambient::stop::{COUNT, GO, NTH, REPORT, STOP};
     let mut outcome = measured(&[]);
     let mut manual = 0;
     for &kind in kinds {
@@ -9405,32 +9411,28 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
                 // unit, and a recovery lap reaps a lap cgroup only when its
                 // owner process is gone (`exec::enter_lap_cgroup`). An
                 // in-process stop leaves the owner, this test, alive, so the
-                // lap is spawned, held at its unit's K18 and SIGKILLed.
-                let (stop_report, stop_go) = (root.join("stop-report"), root.join("stop-go"));
-                common::fifo(&stop_report);
-                common::fifo(&stop_go);
-                let (stop_report_at, stop_go_at) =
-                    (stop_report.to_string_lossy(), stop_go.to_string_lossy());
-                // COUNTED, so the hold is the unit's own spawn: uncounted,
-                // `STOP=K18` held the lap at its node's spawn, before any unit.
-                let count_at = root.join("stop-count").to_string_lossy().into_owned();
+                // lap is spawned, its unit held (its child alive, its exit
+                // unread: K18's moment), and every batten process of the lap
+                // SIGKILLed, the held unit left running.
                 let envs = [
                     ("CONFORMANCE_HOLD", UNITS[0].step),
                     ("CONFORMANCE_REPORT", report_at.as_ref()),
                     ("CONFORMANCE_GO", go_at.as_ref()),
-                    (STOP, "K18"),
-                    (REPORT, stop_report_at.as_ref()),
-                    (GO, stop_go_at.as_ref()),
-                    (COUNT, count_at.as_str()),
-                    (NTH, "1"),
                 ];
-                let held = lap_command(common::spawned_batten(), &dir, &mark, None, &envs)
+                let mut held = lap_command(common::spawned_batten(), &dir, &mark, None, &envs)
                     .spawn()
                     .expect("start the lap");
-                kill_at_stop(held, &stop_report)
-                    .unwrap_or_else(|out| panic!("the lap reaches the unit's K18: {out}"));
                 let pid = std::fs::read_to_string(&report).expect("the held unit reports");
                 held_pid = pid.trim().parse::<i32>().ok();
+                for pid in marked_pids(&mark) {
+                    if Some(pid) != held_pid
+                        && let Some(pid) = rustix::process::Pid::from_raw(pid)
+                    {
+                        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                    }
+                }
+                let _ = held.kill();
+                let _ = held.wait();
             }
         } else {
             {
