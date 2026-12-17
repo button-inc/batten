@@ -8277,10 +8277,17 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
         };
         (keep(&next), keep(&after), open)
     };
-    assert_eq!(
-        shape(stopped_by(&case, "K2", StopBy::Armed)),
-        shape(stopped_by(&case, "K2", StopBy::Killed)),
-    );
+    // EVERY POINT THE CONVERTED CASES STOP AT (17 Dec): K2 alone held the fake
+    // to a kill where no publisher state was left; K3 (a unit-store put
+    // mid-transaction) and K6 (a start record written, its unit not run) are
+    // where a run's own state and store handles outlive an unwind.
+    for point in ["K2", "K3", "K6"] {
+        assert_eq!(
+            shape(stopped_by(&case, point, StopBy::Armed)),
+            shape(stopped_by(&case, point, StopBy::Killed)),
+            "{point}: the armed stop leaves what a kill there leaves"
+        );
+    }
 }
 
 /// X6b at K4 (the record written locally, never pushed: the first lap runs
