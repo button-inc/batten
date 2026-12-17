@@ -1068,11 +1068,16 @@ pub fn run(
                 // `step graph run <step>`, so it freezes the tree, takes the
                 // singleton, carries and writes receipts exactly as a lap does
                 // and can never drift from one.
+                // A CLONE NO LAP CAN RUN IN RUNS THE STEP ITSELF (17 Dec,
+                // conformance X5 at K11): with no landing remote `land lap`
+                // refuses for want of a base, so the filtered lap could only
+                // refuse too, where the step alone answers.
                 if select.is_none()
                     && shards.is_none()
                     && args.is_empty()
                     && command.is_empty()
                     && !in_a_lap()
+                    && has_land_remote(Path::new("."))
                 {
                     return step_run_as_lap(&step, out, err);
                 }
@@ -17138,6 +17143,14 @@ fn short(sha: &str) -> &str {
 /// the caller turns that into the same `Internal` every other unreadable clone
 /// produces. Returning the url by value rather than borrowing the remote list
 /// keeps the arms above from having to hold it alive across the call.
+/// Whether `root` has the remote [`land_remote`] lands against: a lap can run
+/// in it at all.
+fn has_land_remote(root: &Path) -> bool {
+    let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
+    git::remotes(root)
+        .is_ok_and(|remotes| remotes.iter().any(|(configured, _)| *configured == name))
+}
+
 fn land_remote(root: &Path, err: &mut dyn Write) -> Result<Option<String>> {
     let name = host::var("LAND_LOCK_REMOTE").unwrap_or_else(|| String::from("origin"));
     let Ok(remotes) = git::remotes(root) else {
