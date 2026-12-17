@@ -8064,25 +8064,20 @@ fn the_stop_matrix_covers_every_point_scenario_and_kind() {
 fn record_after_a_stop(case: &Case) -> Outcome {
     let mut outcome = measured(&[]);
     let mut per_step: Option<String> = None;
-    // THE LOCAL POINTS IN TURN, THE PUBLISHED ONES BESIDE THEM (CLOUD-2904): a
-    // local point is armed in this process ([`batten_ambient::stop::arm`]), so two
-    // at once would each stop the other's step; reached in process, each is
-    // cheap. K4 and K5 hold their own laps and arm nothing.
-    let (published, local) = batten_ambient::thread::both(
-        || {
-            every(
-                &["K4", "K5"],
-                &|&point| record_published_after_a_stopped_push(case, point),
-                "a stop point",
-            )
-        },
-        || {
-            ["K2", "K3", "K6"]
-                .into_iter()
-                .map(|point| (point, stopped_at(case, point)))
-                .collect::<Vec<_>>()
-        },
+    // EVERY POINT IN TURN (CLOUD-2904, 17 Dec): the armed stop, the host
+    // scope and the publishing run are each one per process, so the published
+    // points' laps beside the local points' steps read the other's scope (K5's
+    // lap ran as a graph node under K2's `BATTEN_GRAPH_NODE` and pushed
+    // nothing). Reached in process, each is cheap; in turn costs no time.
+    let published = every(
+        &["K4", "K5"],
+        &|&point| record_published_after_a_stopped_push(case, point),
+        "a stop point",
     );
+    let local = ["K2", "K3", "K6"]
+        .into_iter()
+        .map(|point| (point, stopped_at(case, point)))
+        .collect::<Vec<_>>();
     for (point, (next, after, left_open)) in local {
         // ONE RECORD PER STEP AT HEAD, NONE COUNTED TWICE (the case author's
         // 6 Dec ruling, measured): before K6 nothing was written, so the next
