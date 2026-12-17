@@ -318,6 +318,12 @@ pub fn add_leading_argument(
             continue;
         }
         if let Some(params) = definition.param_list() {
+            // A METHOD OF THE SAME NAME IS ANOTHER FUNCTION: its calls are
+            // method calls, never threaded, and a leading parameter before
+            // `self` does not parse.
+            if params.self_param().is_some() {
+                continue;
+            }
             // IDEMPOTENT (17 Dec): a definition that already takes `param`
             // first is left as it is, so a second run rewrites nothing.
             // Taken first, or bound anywhere in the list: a later step may

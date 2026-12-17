@@ -249,6 +249,18 @@ fn two_parameters_fold_into_one_pair() {
         threaded, once,
         "a pair that binds the name is already threaded"
     );
+    let method = "impl S { fn v(&self) -> u8 { 1 } }\nfn w(s: &S) -> u8 { s.v() }\n";
+    assert_eq!(
+        codemod::add_leading_argument(
+            method,
+            Edition::E2024,
+            "v",
+            ("root: &Path", "Path::new(\".\")", "Path::new(\".\")"),
+        )
+        .expect("parses"),
+        method,
+        "a method of the same name is another function"
+    );
 }
 
 /// The lap's root, passed as a value (task 58): in a function taking `root`,
