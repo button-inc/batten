@@ -3149,7 +3149,18 @@ fn lap_stopped_by(
                     .join(" , ")
             })
     };
-    let before = listed(&dir);
+    let before = {
+        let path = batten::record::units_path(&dir).expect("the store's path");
+        let len = std::fs::metadata(&path).map(|meta| meta.len()).ok();
+        let side = std::fs::read_to_string(batten_facts::unit_store::length_sidecar(&path)).ok();
+        let opened = batten_facts::unit_store::open(&path)
+            .err()
+            .map(|why| format!("{why:?}"));
+        format!(
+            "len={len:?} sidecar={side:?} open_err={opened:?} {}",
+            listed(&dir)
+        )
+    };
     let from = ran(&ledger, 0).len();
     let next = lap(&dir, &mark);
     if let Ok(path) = batten::record::units_path(&dir) {
