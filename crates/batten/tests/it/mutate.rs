@@ -644,6 +644,7 @@ fn an_own_case_row_is_judged_when_only_the_checkout_answers_the_pin() {
     ));
     fs::create_dir_all(binary.parent().expect("a parent")).expect("the binary's directory");
     fs::copy(common::batten_exe(), &binary).expect("copy the binary into the checkout");
+    // PROCESS-BOUNDARY: another engine binary is the subject
     let in_tree = |args: &[&str]| {
         common::batten_as(&binary)
             .args(args)

@@ -654,6 +654,7 @@ fn the_door_prints_what_main_prints_after_its_verb() {
             ("no_proxy", "127.0.0.1".into()),
         ];
         if real {
+            // PROCESS-BOUNDARY: a held or killed lap, or the real host's spawned side, is the subject
             let mut spawned = spawned_batten();
             spawned
                 .args(["receipt", "publish"])

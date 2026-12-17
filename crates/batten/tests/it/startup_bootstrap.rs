@@ -345,6 +345,7 @@ fn status_from_a_checkout_build_still_judges_the_link() {
     let engine = in_tree_engine(&dir);
     // `batten_as`, not a bare `Command`: the same pinned state store, or the
     // copy reads an empty cache and reports `missing` for that reason instead.
+    // PROCESS-BOUNDARY: another engine binary is the subject
     let status = || {
         common::batten_as(&engine)
             .current_dir(&dir)
@@ -389,6 +390,7 @@ fn apply_from_a_checkout_build_never_writes_the_host_link() {
         b"#!/bin/sh\nexit 0\n",
     );
     let engine = in_tree_engine(&dir);
+    // PROCESS-BOUNDARY: another engine binary is the subject
     let out = common::batten_as(&engine)
         .current_dir(&dir)
         .args(["provision", "apply"])

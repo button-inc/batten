@@ -1221,6 +1221,7 @@ fn declared_env_vars() -> Vec<&'static str> {
 /// takes [`spawned_batten`] under a `PROCESS-BOUNDARY` mark instead.
 #[must_use]
 pub(crate) fn batten() -> Batten {
+    // PROCESS-BOUNDARY: the door that builds the binary's command
     let mut door = batten_as(Path::new(batten_exe()));
     door.2 = true;
     door
@@ -6668,6 +6669,7 @@ fn an_in_process_call_answers_as_the_spawn_it_replaces() {
         .config("version = 1\n")
         .git()
         .build();
+    // PROCESS-BOUNDARY: the in_process contract case's real side
     let spawned = spawned_batten()
         .args(["config", "show"])
         .current_dir(&dir)
@@ -6688,6 +6690,7 @@ fn an_in_process_call_answers_as_the_spawn_it_replaces() {
     let payload =
         r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
     let args = ["adjudicate", "--harness", "claude-code"];
+    // PROCESS-BOUNDARY: the in_process contract case's real side
     let spawned = stdin_run(&mut spawned_batten(), &dir, &args, payload);
     let in_process = run_with_stdin(&dir, &args, payload);
     assert_eq!(

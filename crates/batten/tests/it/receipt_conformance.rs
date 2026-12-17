@@ -9538,6 +9538,7 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
                     ("CONFORMANCE_REPORT", report_at.as_ref()),
                     ("CONFORMANCE_GO", go_at.as_ref()),
                 ];
+                // PROCESS-BOUNDARY: a held or killed lap, or the real host's spawned side, is the subject
                 let mut held = lap_command(common::spawned_batten(), &dir, &mark, None, &envs)
                     .spawn()
                     .expect("start the lap");

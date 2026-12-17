@@ -76,7 +76,12 @@ fn census_of(call: &regex::Regex, source: &str) -> (usize, usize) {
             // rustfmt puts `common::spawned_batten(),` under `let held =
             // lap_held_through(`, so the line directly above is the call's
             // opener, and the mark sits over that.
-            if code.is_empty() && above.ends_with('(') {
+            // The call opens its line once its own path (`common::`,
+            // `crate::common::`) is set aside.
+            let opens_line = code
+                .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
+                .is_empty();
+            if opens_line && above.ends_with('(') {
                 above_start = source[..line_start.saturating_sub(1)]
                     .rfind('\n')
                     .map_or(0, |n| n + 1);
