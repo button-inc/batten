@@ -322,7 +322,7 @@ pub(crate) fn held<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
         ran
     }));
     if ran.is_err() {
-        crate::common::as_killed();
+        crate::common::fresh_process();
     }
     ran
 }
