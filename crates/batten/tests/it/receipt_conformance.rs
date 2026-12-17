@@ -3063,8 +3063,11 @@ fn record_left_open(case: &Case) -> Outcome {
     // STOPPED IN PROCESS AT `receipt-close` inside `f-b`, the one unit that
     // runs (the testing trophy), where the held step was SIGKILLed;
     // `an_armed_stop_leaves_what_a_kill_there_leaves` holds the point to that kill.
+    // THE WHOLE LAP, not its nodes alone: the record left open is the
+    // lap's, which a bare node run never writes.
     batten_ambient::stop::arm(Some("receipt-close"));
-    let stopped = !node_lap(&dir);
+    let stopped =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(&dir, &case.id))).is_err();
     batten_ambient::stop::arm(None);
     batten_ambient::stop::clear();
     assert!(stopped, "f-b's node reaches receipt-close");
