@@ -22679,3 +22679,21 @@ kind = "policy"
 scope = "mediated_call"
 module = "policy/directive-read-whole.rego"
 severity = "deny"
+
+# A PROCESS-BOUNDARY MARK IS REFUSED AT THE WRITE (17 Dec, CLOUD-2904). The
+# binary-spawn ratchet counted only unmarked spawns, so a comment exempted a
+# spawn the trophy says moves in process, and 14 spawns were marked that day
+# instead of moved. A test's ratchet runs after the write and its baseline is a
+# number anyone can raise; this row refuses the mark itself, every write, with
+# no baseline. A spawn whose subject truly is the process is an Admit, asked
+# once with every other subject (plan Q1), never a comment.
+[[rule]]
+id = "spawn guard loose"
+kind = "forbid"
+glob = "crates/batten/tests/**/*.rs"
+regex = '^\s*//\s*PROCESS-BOUNDARY:'
+# The ratchet's own cases spell the marker inside string literals, as data.
+exclude = '"[^"]*PROCESS-BOUNDARY'
+severity = "deny"
+scope = "tree"
+no_fix_reason = "class 3 (a design change): move the spawn in process (the library's interface over a fixture, its boundaries faked); a process that is truly the subject is admitted, never marked (AGENTS.md rule 2, rules/rust.md seam table)"
