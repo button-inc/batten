@@ -674,45 +674,70 @@ pub(crate) const TRACE_GRACE: std::time::Duration = std::time::Duration::from_se
 /// trace keys the case on every file, slower and never unsound.
 #[cfg(target_os = "linux")]
 pub(crate) fn await_trace(path: &Path) -> Option<String> {
+    // NOTHING IS STARTED FOR A TRACE ALREADY WHOLE (CLOUD-2936): the runtime
+    // starts only for a first read that found the trace unfinished.
+    let (watch, first) = match watched(path) {
+        Watched::Answered(text) => return text,
+        Watched::Waiting(watch, first) => (watch, first),
+    };
+    let Ok(runtime) = batten_ambient::runtime::shared() else {
+        return first;
+    };
+    runtime.block_on(whole_after(path, watch))
+}
+
+/// The trace as it stands; unreadable is no trace.
+fn read_trace(path: &Path) -> Option<String> {
+    crate::fsio::read_to_string(path).ok()
+}
+
+/// The watch placed, then the first read: a whole or unwatchable trace is
+/// the answer, any other read waits on the watch.
+#[cfg(target_os = "linux")]
+enum Watched {
+    Answered(Option<String>),
+    Waiting(std::os::fd::OwnedFd, Option<String>),
+}
+
+/// WATCH BEFORE THE FIRST READ: a close after that read is an event, and one
+/// before it left a whole trace to read.
+#[cfg(target_os = "linux")]
+fn watched(path: &Path) -> Watched {
     use rustix::fs::inotify;
-    let read = || crate::fsio::read_to_string(path).ok();
     let Ok(watch) = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
     else {
-        return read();
+        return Watched::Answered(read_trace(path));
     };
     if inotify::add_watch(&watch, path, inotify::WatchFlags::CLOSE_WRITE).is_err() {
-        return read();
+        return Watched::Answered(read_trace(path));
     }
-    // NOTHING IS STARTED FOR A TRACE ALREADY WHOLE (CLOUD-2936): the runtime
-    // and the grace's clock start on the first wait, which a whole first read
-    // never asks for.
-    let mut waiting: Option<(
-        compio::runtime::Runtime,
-        compio::runtime::fd::PollFd<_>,
-        std::time::Instant,
-    )> = None;
-    let mut watch = Some(watch);
-    wait_whole(read, || {
-        if let Some(watch) = watch.take() {
-            let Ok(runtime) = batten_ambient::runtime::shared() else {
-                return false;
-            };
-            let Ok(ready) = runtime.enter(|| compio::runtime::fd::PollFd::new(watch)) else {
-                return false;
-            };
-            waiting = Some((runtime, ready, std::time::Instant::now() + TRACE_GRACE));
-        }
-        let Some((runtime, ready, until)) = &waiting else {
-            return false;
-        };
-        // ONE WAKE IS THE WATCH READING READY WITHIN WHAT IS LEFT OF THE GRACE
-        // (CLOUD-2789), never a thread forwarding closes onto a channel.
-        let left = until.saturating_duration_since(std::time::Instant::now());
-        let woke = runtime.block_on(batten_ambient::clock::within(left, ready.read_ready()));
-        let mut events = [0_u8; 1024];
-        while rustix::io::read(ready, &mut events).is_ok_and(|read| read > 0) {}
-        woke_by_a_close(woke.as_ref())
-    })
+    let text = read_trace(path);
+    if text.as_deref().is_some_and(trace_whole) {
+        return Watched::Answered(text);
+    }
+    Watched::Waiting(watch, text)
+}
+
+/// The wait after an unfinished first read: each pass awaits the watch
+/// reading ready within what is left of the grace (CLOUD-2789), never a
+/// thread forwarding closes onto a channel, then reads again.
+#[cfg(target_os = "linux")]
+async fn whole_after(path: &Path, watch: std::os::fd::OwnedFd) -> Option<String> {
+    let Ok(ready) = compio::runtime::fd::PollFd::new(watch) else {
+        return read_trace(path);
+    };
+    let until = std::time::Instant::now() + TRACE_GRACE;
+    wait_whole(
+        || read_trace(path),
+        async || {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            let woke = batten_ambient::clock::within(left, ready.read_ready()).await;
+            let mut events = [0_u8; 1024];
+            while rustix::io::read(&ready, &mut events).is_ok_and(|read| read > 0) {}
+            woke_by_a_close(woke.as_ref())
+        },
+    )
+    .await
 }
 
 /// Make this process the subreaper of the tracer it is about to start.
@@ -801,16 +826,17 @@ fn woke_by_a_close(wake: Option<&std::io::Result<()>>) -> bool {
 /// grace or nothing more will close, answer one final read. `woken` blocks for
 /// the next event and says whether it was a close. Platform-free, so a case
 /// drives it with a fake reader on every target.
-fn wait_whole(
+#[cfg(any(target_os = "linux", test))]
+async fn wait_whole(
     mut read: impl FnMut() -> Option<String>,
-    mut woken: impl FnMut() -> bool,
+    mut woken: impl AsyncFnMut() -> bool,
 ) -> Option<String> {
     loop {
         let text = read();
         if text.as_deref().is_some_and(trace_whole) {
             return text;
         }
-        if !woken() {
+        if !woken().await {
             return read();
         }
     }
@@ -829,7 +855,7 @@ mod off_linux {
     /// No tracer off Linux, so nothing wakes the wait: no grace, and the
     /// trace is whatever a read finds.
     pub(crate) fn await_trace(path: &Path) -> Option<String> {
-        super::wait_whole(|| crate::fsio::read_to_string(path).ok(), || false)
+        super::read_trace(path)
     }
 }
 
@@ -1262,6 +1288,13 @@ mod tests {
         move || texts.next()
     }
 
+    /// [`super::wait_whole`] driven to its answer, every wake answering `close`.
+    fn waited(read: impl FnMut() -> Option<String>, close: bool) -> Option<String> {
+        batten_ambient::runtime::shared()
+            .expect("the shared runtime starts")
+            .block_on(super::wait_whole(read, async || close))
+    }
+
     const PARTIAL: &str = "7     execve(\"/bin/sh\", [\"sh\"], 0x0 /* 0 vars */) = 0\n";
 
     // Fails by: a close read as no close (`!` dropped), so the wait answers the
@@ -1270,7 +1303,7 @@ mod tests {
     fn a_trace_finished_after_a_partial_read_is_waited_for() {
         let text = whole(&[]);
         let read = reads(&[PARTIAL, PARTIAL, &text]);
-        let answer = super::wait_whole(read, || true);
+        let answer = waited(read, true);
         assert_eq!(answer, Some(text));
     }
 
@@ -1282,7 +1315,7 @@ mod tests {
         let text = whole(&[]);
         let second = format!("{PARTIAL}{PARTIAL}");
         let read = reads(&[PARTIAL, &second, &text]);
-        assert_eq!(super::wait_whole(read, || false), Some(second));
+        assert_eq!(waited(read, false), Some(second));
     }
 
     // Fails by: a whole first read not answered at once, so the wait reads
@@ -1291,7 +1324,7 @@ mod tests {
     fn a_whole_first_read_is_the_answer() {
         let text = whole(&[]);
         let read = reads(&[&text, PARTIAL]);
-        let answer = super::wait_whole(read, || true);
+        let answer = waited(read, true);
         assert_eq!(answer, Some(text));
     }
 

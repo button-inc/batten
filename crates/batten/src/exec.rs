@@ -2522,31 +2522,15 @@ pub fn run_owned_received(
     Ok((bundle_code(&outcomes), received, notices))
 }
 
-pub(crate) fn run_owned_in_with_env(
-    repo_root: &Path,
-    (command, beside): (&[String], Option<Beside>),
-    settings: &ExecConfig,
-    published: &[(String, String)],
-    report: &mut dyn Write,
-) -> Result<ExitCode> {
-    let runtime = batten_ambient::runtime::shared().context("exec: build the runtime")?;
-    runtime.block_on(run_owned_on(
-        repo_root,
-        (command, beside),
-        settings,
-        published,
-        report,
-    ))
-}
-
-/// [`run_owned_in_with_env`] on the runtime the caller is already driving
-/// (CLOUD-3135): a step graph's in-process node awaits its child's streams
-/// here, one future from its receipt check to the child's exit, never a
-/// blocking thread around a nested `block_on`.
+/// One owned command run at `repo_root` with `published` set, its report
+/// written, on the runtime the caller is already driving (CLOUD-3135): a step
+/// graph's in-process node awaits its child's streams here, one future from
+/// its receipt check to the child's exit, never a blocking thread around a
+/// nested `block_on`.
 ///
 /// # Errors
 ///
-/// As [`run_owned_in_with_env`].
+/// A bundle that does not split, a dispatch that fails, or a report unwritten.
 pub(crate) async fn run_owned_on(
     repo_root: &Path,
     (command, beside): (&[String], Option<Beside>),
