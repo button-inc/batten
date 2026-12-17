@@ -123,6 +123,20 @@ fn line_above(source: &str, line_start: usize) -> &str {
         .trim()
 }
 
+/// The committed ceiling on MARKED spawn sites (17 Dec): a new
+/// `PROCESS-BOUNDARY` mark is a rise like an unmarked spawn, so a spawn can
+/// leave the count only by moving in process, never by being marked.
+const BOUNDARIES: &str = "bench/suites/BOUNDARIES";
+
+/// The marked call sites in `source`: those [`census`] exempts, counted as the
+/// bare sites the same source has with every mark neutralised, less the bare
+/// and reasonless sites it has as written.
+fn marked(source: &str) -> (usize, usize) {
+    let (bare, reasonless) = census(source);
+    let (stripped, _) = census(&source.replace(MARKER, "// UNMARKED:"));
+    (stripped - bare - reasonless, 0)
+}
+
 fn tree_census(dir: &Path) -> (usize, usize) {
     tree_census_with(dir, &census)
 }
@@ -190,6 +204,36 @@ fn an_unannotated_binary_spawn_is_counted_and_a_boundary_one_is_not() {
     assert_eq!(
         bare, 0,
         "a call opening a closure's body is marked above the closure"
+    );
+    let (count, _) = marked(
+        "// PROCESS-BOUNDARY: a kill\nlet a = spawned_batten();\nlet b = spawned_batten();\n// PROCESS-BOUNDARY:\nlet c = spawned_batten();\n",
+    );
+    assert_eq!(
+        count, 1,
+        "a reasoned mark counts as marked; bare and reasonless do not"
+    );
+}
+
+/// MARKING IS NO WAY OUT OF THE COUNT (17 Dec): a spawn marked
+/// `PROCESS-BOUNDARY` rises this count, so the only way to lower the
+/// unmarked count without raising this one is to move the spawn in process.
+#[test]
+fn boundary_marks_only_ratchet_down() {
+    let committed: usize = fs::read_to_string(at_root(BOUNDARIES))
+        .expect("the boundary baseline is committed")
+        .trim()
+        .parse()
+        .expect("the boundary baseline is one number");
+    let (count, _) = tree_census_with(&at_root("crates/batten/tests"), &marked);
+    assert!(
+        count <= committed,
+        "{count} PROCESS-BOUNDARY spawns, {committed} allowed ({BOUNDARIES}): a mark does not \
+         move a spawn; move it in process, or admit the new boundary"
+    );
+    assert!(
+        count >= committed,
+        "{count} PROCESS-BOUNDARY spawns, below the committed {committed}: lower {BOUNDARIES} \
+         to {count} so the ratchet holds the gain"
     );
 }
 
