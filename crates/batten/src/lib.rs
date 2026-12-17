@@ -32121,10 +32121,11 @@ fn turn_wake_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Re
     // unscoped, the gate refused every Stop of every consumer that never ran
     // `batten task wake` (seven `answer_operator` cases' fixture sessions). A
     // session's first backgrounded wake writes its record and arms the gate.
-    let Ok(text) = crate::fsio::read_to_string(&path) else {
+    let Ok(text) = crate::fsio::stream::lines(&path) else {
         return None;
     };
-    let lines: Vec<&str> = text.lines().collect();
+    let owned: Vec<String> = text.map_while(Result::ok).collect();
+    let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
     let verdict = wake_verdict(&lines);
     let native = match verdict {
         WakeVerdict::Ready => {

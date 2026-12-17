@@ -2609,6 +2609,121 @@ pub fn here_to_param(
     }
 }
 
+/// Move a `let`-else whole read consumed only by `.lines()` onto a streamed
+/// line iterator (S1): in `let Ok(text) = <read>(p) else { .. };` whose
+/// binding's one use is `text.lines()`, the callee becomes `to`
+/// (`fsio::stream::lines`) and the use `text.map_while(Result::ok)`.
+///
+/// The `else` branch already discards the error, so an open that fails is
+/// handled as before; a read that fails part way now ends the lines there
+/// instead of taking the branch. A binding used any other way, or another
+/// pattern, is left for review.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn stream_lines(
+    source: &str,
+    edition: Edition,
+    (read, to): (&str, &str),
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let want = spelled(read);
+    let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for stmt in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+    {
+        let (Some(pat), Some(init), Some(_), Some(body)) = (
+            stmt.pat(),
+            stmt.initializer(),
+            stmt.let_else(),
+            stmt.syntax().ancestors().find_map(ast::Fn::cast),
+        ) else {
+            continue;
+        };
+        let Some(ast::Expr::CallExpr(call)) = Some(init) else {
+            continue;
+        };
+        let Some(callee) = call.expr() else {
+            continue;
+        };
+        if spelled(&callee.syntax().to_string()) != want {
+            continue;
+        }
+        let Some(name) = pat
+            .syntax()
+            .descendants()
+            .find_map(ast::IdentPat::cast)
+            .and_then(|bound| bound.name())
+            .map(|name| name.text().to_string())
+        else {
+            continue;
+        };
+        let after = stmt.syntax().text_range().end();
+        let uses: Vec<ast::NameRef> = body
+            .syntax()
+            .descendants()
+            .filter_map(ast::NameRef::cast)
+            .filter(|used| {
+                used.text() == name.as_str() && used.syntax().text_range().start() >= after
+            })
+            .collect();
+        // Exactly one use, and it is `name.lines()`.
+        let [only] = uses.as_slice() else {
+            continue;
+        };
+        let Some(lines) = only
+            .syntax()
+            .ancestors()
+            .find_map(ast::PathExpr::cast)
+            .and_then(|path| path.syntax().parent())
+            .and_then(ast::MethodCallExpr::cast)
+            .filter(|method| {
+                method.name_ref().is_some_and(|got| got.text() == "lines")
+                    && method
+                        .arg_list()
+                        .is_some_and(|args| args.args().next().is_none())
+            })
+            // `.rev()` walks from the end and `.collect()` keeps every line
+            // borrowed: both need the whole text, never a stream.
+            .filter(|method| {
+                !method
+                    .syntax()
+                    .parent()
+                    .and_then(ast::MethodCallExpr::cast)
+                    .and_then(|next| next.name_ref())
+                    .is_some_and(|next| {
+                        matches!(next.text().to_string().as_str(), "rev" | "collect")
+                    })
+            })
+        else {
+            continue;
+        };
+        let range = |node: &ra_ap_syntax::SyntaxNode| {
+            usize::from(node.text_range().start())..usize::from(node.text_range().end())
+        };
+        spans.push((range(callee.syntax()), to.to_owned()));
+        spans.push((
+            range(lines.syntax()),
+            format!("{name}.map_while(Result::ok)"),
+        ));
+    }
+    spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in spans {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
 /// Fold the parameters `first` and `second` of the free function `function`
 /// into one tuple parameter, `(first, second): (A, B)` in `first`'s place, and
 /// wrap the matching arguments at every bare call in `source` the same way:

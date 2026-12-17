@@ -182,11 +182,11 @@ fn affirms_override(label: &str) -> bool {
 /// answered some other request.
 #[must_use]
 pub fn owner_admits(root: &Path, rule: &str, verdict: &str, path: &str, since: u64) -> bool {
-    let Ok(text) = crate::fsio::read_to_string(root.join(LEDGER)) else {
+    let Ok(text) = crate::fsio::stream::lines(root.join(LEDGER)) else {
         return false;
     };
-    text.lines()
-        .filter_map(|line| batten_facts::json::from_str::<Entry>(line).ok())
+    text.map_while(Result::ok)
+        .filter_map(|line| batten_facts::json::from_str::<Entry>(&line).ok())
         .any(|entry| {
             entry.at >= since
                 && entry.names(rule)

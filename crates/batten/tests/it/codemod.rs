@@ -219,6 +219,52 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// A LEADING ARGUMENT THREADED THROUGH ONE FUNCTION: its definition takes the
 /// parameter first, every call passes the argument first, an empty list takes
 /// it alone, and a method or another function of the same last name is kept.
+/// A `let`-else read used only by `.lines()` moves onto the streamed line
+/// iterator; a binding used any other way is left (S1).
+///
+/// Fails by: a binding with a second use rewritten (it would no longer be a
+/// `String`), a non-`let`-else read rewritten, a method named `lines` on
+/// something else touched, or a second run changing anything.
+#[test]
+fn a_lines_only_read_moves_onto_the_line_stream() {
+    const READ: &str = "crate::fsio::read_to_string";
+    const TO: &str = "crate::fsio::stream::lines";
+    const SOURCE: &str = "fn a(p: &Path) -> Option<u8> {\n\
+        let Ok(text) = crate::fsio::read_to_string(p) else { return None; };\n\
+        for line in text.lines() {}\n\
+        let Ok(kept) = crate::fsio::read_to_string(p) else { return None; };\n\
+        let n = kept.lines().count() + kept.len();\n\
+        let plain = crate::fsio::read_to_string(p).ok()?;\n\
+        for line in plain.lines() {}\n\
+        other.lines();\n\
+        let Ok(back) = crate::fsio::read_to_string(p) else { return None; };\n\
+        for line in back.lines().rev() {}\n\
+        let Ok(all) = crate::fsio::read_to_string(p) else { return None; };\n\
+        let v: Vec<&str> = all.lines().collect();\n\
+        None\n\
+        }\n";
+    let once = codemod::stream_lines(SOURCE, Edition::E2024, (READ, TO)).expect("parses");
+    assert_eq!(
+        once,
+        "fn a(p: &Path) -> Option<u8> {\n\
+        let Ok(text) = crate::fsio::stream::lines(p) else { return None; };\n\
+        for line in text.map_while(Result::ok) {}\n\
+        let Ok(kept) = crate::fsio::read_to_string(p) else { return None; };\n\
+        let n = kept.lines().count() + kept.len();\n\
+        let plain = crate::fsio::read_to_string(p).ok()?;\n\
+        for line in plain.lines() {}\n\
+        other.lines();\n\
+        let Ok(back) = crate::fsio::read_to_string(p) else { return None; };\n\
+        for line in back.lines().rev() {}\n\
+        let Ok(all) = crate::fsio::read_to_string(p) else { return None; };\n\
+        let v: Vec<&str> = all.lines().collect();\n\
+        None\n\
+        }\n"
+    );
+    let twice = codemod::stream_lines(&once, Edition::E2024, (READ, TO)).expect("parses");
+    assert_eq!(twice, once, "a second run rewrites nothing");
+}
+
 /// Each whole-file read is classed by what its first consumer does with the
 /// text (S1): the streamed form it moves to.
 ///

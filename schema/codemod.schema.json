@@ -668,6 +668,30 @@
           ]
         },
         {
+          "description": "A `let`-else whole read of `read` consumed only by `.lines()` moves onto\nthe streamed line iterator `to` (schema 1.7).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "stream-lines"
+            },
+            "read": {
+              "description": "The eager read, as spelled.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The streamed line iterator, as spelled.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "read",
+            "to"
+          ]
+        },
+        {
           "description": "The two parameters `pair` of each of `functions` fold into one tuple\nparameter, and every bare call's matching arguments with them\n(schema 1.6).",
           "type": "object",
           "properties": {

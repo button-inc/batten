@@ -1532,10 +1532,10 @@ pub fn generated_paths(dir: &Path) -> std::collections::BTreeSet<String> {
 /// The literal paths `.gitattributes` gives `attribute`; a glob is skipped.
 fn attributed_paths(dir: &Path, attribute: &str) -> std::collections::BTreeSet<String> {
     // stream: the repository's own attributes file, a handful of lines.
-    let Ok(text) = crate::fsio::read_to_string(dir.join(".gitattributes")) else {
+    let Ok(text) = crate::fsio::stream::lines(dir.join(".gitattributes")) else {
         return std::collections::BTreeSet::new();
     };
-    text.lines()
+    text.map_while(Result::ok)
         .filter(|line| !line.trim_start().starts_with('#'))
         .filter_map(|line| {
             let mut words = line.split_whitespace();

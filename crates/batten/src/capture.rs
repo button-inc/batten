@@ -3650,17 +3650,16 @@ fn trim_calls(dir: &Path, ordered: &[CallRow], max_records: u64) -> Result<()> {
 /// A session with no rows yet walks the log once and answers zero; the bound on
 /// THAT is the log trimming in [`evict_to_budget_in`].
 fn next_order(path: &Path, session: &str) -> u64 {
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = crate::fsio::stream::lines(path) else {
         return 0;
     };
-    for line in text.lines().rev() {
-        if let Ok(row) = batten_facts::json::from_str::<CallRow>(line)
-            && row.session == session
-        {
-            return row.order.saturating_add(1);
-        }
-    }
-    0
+    // STREAMED FORWARD, THE LAST MATCH KEPT (S1): the same answer as the
+    // reverse scan, in one chunk of memory instead of the whole log.
+    text.map_while(Result::ok)
+        .filter_map(|line| batten_facts::json::from_str::<CallRow>(&line).ok())
+        .filter(|row| row.session == session)
+        .last()
+        .map_or(0, |row| row.order.saturating_add(1))
 }
 
 /// Read the log, skipping any line that does not parse.
@@ -3669,11 +3668,11 @@ fn next_order(path: &Path, session: &str) -> u64 {
 /// reason: a row nothing wrote is not evidence about a call, and inventing one
 /// from it would be a fabricated provenance record.
 fn read_calls(path: &Path) -> Vec<CallRow> {
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = crate::fsio::stream::lines(path) else {
         return Vec::new();
     };
-    text.lines()
-        .filter_map(|line| batten_facts::json::from_str::<CallRow>(line).ok())
+    text.map_while(Result::ok)
+        .filter_map(|line| batten_facts::json::from_str::<CallRow>(&line).ok())
         .collect()
 }
 

@@ -1957,12 +1957,14 @@ pub fn census(root: &std::path::Path, exclude: Option<&str>) -> usize {
             if path.extension().is_none_or(|ext| ext != "jsonl") {
                 continue;
             }
-            let Ok(body) = crate::fsio::read_to_string(&path) else {
+            let Ok(body) = crate::fsio::stream::lines(&path) else {
                 continue;
             };
             // THE FIRST AUTHORED ID IN THE FILE IDENTIFIES IT; a file with none
             // at all is a subagent stream or a transcript nobody was in.
-            if let Some(found) = body.lines().find_map(authored_session_id)
+            if let Some(found) = body
+                .map_while(Result::ok)
+                .find_map(|line| authored_session_id(&line))
                 && Some(found.as_str()) != exclude
             {
                 seen.insert(found);

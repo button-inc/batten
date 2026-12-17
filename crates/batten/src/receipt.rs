@@ -2434,10 +2434,10 @@ pub fn run_verified(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
 /// answer; a `mode = "replace"` receipt has exactly one line, which is the family
 /// this column is for.
 fn field_refutes(path: &Path, bound: &crate::config_model::FieldBound) -> bool {
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = crate::fsio::stream::lines(path) else {
         return false;
     };
-    let Some(line) = text.lines().next() else {
+    let Some(line) = text.map_while(Result::ok).next() else {
         return false;
     };
     // `at` is 1-indexed, as every prose reader of these receipts already counts.

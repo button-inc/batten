@@ -1513,15 +1513,14 @@ fn spawn_record(
 /// backwards on resume, and a negative age counted as a sibling would inflate
 /// exactly the field the hypothesis reads.
 fn siblings_within(ledger: &Path, now: u64) -> usize {
-    let Ok(text) = crate::fsio::read_to_string(ledger) else {
+    let Ok(text) = crate::fsio::stream::lines(ledger) else {
         return 0;
     };
-    text.lines()
+    text.map_while(Result::ok)
         // A failure record (CLOUD-2327) is the same launch said twice, never
         // a sibling of its own.
         .filter(|line| !is_exec_failure(line))
-        .filter_map(|line| line.split('\t').next())
-        .filter_map(|stamp| stamp.parse::<u64>().ok())
+        .filter_map(|line| line.split('\t').next()?.parse::<u64>().ok())
         .filter(|stamp| *stamp <= now && now - *stamp <= SPAWN_WINDOW)
         .count()
 }

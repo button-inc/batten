@@ -82,10 +82,10 @@ pub(crate) fn recorder_blocked(
 ) -> std::collections::BTreeMap<String, String> {
     let claim = crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch);
     let path = crate::recorder::blocked_path(git_dir, branch, claim.as_deref());
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = crate::fsio::stream::lines(path) else {
         return std::collections::BTreeMap::new();
     };
-    text.lines()
+    text.map_while(Result::ok)
         .filter_map(|line| {
             let (recorder, reason) = line.split_once(' ')?;
             (!recorder.is_empty() && !reason.is_empty())
@@ -164,10 +164,10 @@ pub(crate) fn recorder_records(
         // surface rests on: an unreadable store leaves the key out of the map so
         // a module sees *does not hold*, where an empty file is a key whose value
         // is the empty list — "nothing was recorded" rather than "nothing looked".
-        let Ok(text) = crate::fsio::read_to_string(&path) else {
+        let Ok(text) = crate::fsio::stream::lines(&path) else {
             continue;
         };
-        found.insert(name.to_owned(), text.lines().map(str::to_owned).collect());
+        found.insert(name.to_owned(), text.map_while(Result::ok).collect());
     }
     found
 }

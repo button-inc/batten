@@ -1102,13 +1102,16 @@ pub fn adopt(
     // bypass wearing a better name — the same reason the takeover names the
     // refusals it overrode. `branch` is rewritten so the receipt keeps describing
     // where it lives, and `adopted-from` keeps where it came from.
-    let Ok(text) = crate::fsio::read_to_string(&orphan.path) else {
+    let Ok(text) = crate::fsio::stream::lines(&orphan.path) else {
         return Err(UsageError::raise(
             "claim: the orphaned receipt could not be re-read to adopt it".to_owned(),
         ));
     };
     let mut body = String::new();
-    for line in text.lines().filter(|line| !line.starts_with("branch ")) {
+    for line in text
+        .map_while(Result::ok)
+        .filter(|line| !line.starts_with("branch "))
+    {
         writeln!(body, "{line}")?;
     }
     writeln!(body, "branch {branch}")?;

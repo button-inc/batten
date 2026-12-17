@@ -250,11 +250,11 @@ fn snapshot_path(git_dir: &Path, session: Option<&str>) -> PathBuf {
 /// has already read the new files and must not be nudged about them.
 #[must_use]
 pub fn previous(git_dir: &Path, session: Option<&str>) -> Look<Manifest> {
-    let Ok(text) = crate::fsio::read_to_string(snapshot_path(git_dir, session)) else {
+    let Ok(text) = crate::fsio::stream::lines(snapshot_path(git_dir, session)) else {
         return Look::CouldNotLook;
     };
     let mut manifest = Manifest::new();
-    for line in text.lines() {
+    for line in text.map_while(Result::ok) {
         if let Some((hash, path)) = line.split_once(' ') {
             manifest.insert(path.to_owned(), hash.to_owned());
         }

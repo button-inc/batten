@@ -228,11 +228,11 @@ pub fn prompt(id: &str) -> Option<(&'static str, String)> {
 /// at nothing.
 #[must_use]
 pub fn read(path: &Path) -> Look<Vec<Finding>> {
-    let Ok(text) = crate::fsio::read_to_string(path) else {
+    let Ok(text) = crate::fsio::stream::lines(path) else {
         return Look::IsNot;
     };
     let mut findings = Vec::new();
-    for line in text.lines() {
+    for line in text.map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
         }
