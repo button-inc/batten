@@ -222,12 +222,18 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// A `let`-else read used only by `.lines()` moves onto the streamed line
 /// iterator; a binding used any other way is left (S1).
 ///
-/// Fails by: a read with another use of its bytes rewritten, a non-`let`-else
-/// read, another hash or a longer path touched, or a second run changing
-/// anything.
+/// Fails by: a read with another use of its text rewritten, another consumer
+/// or a longer path touched, an adapter dropped, a defaulted read folded
+/// without the consumer's say-so, or a second run changing anything.
 #[test]
-fn a_digest_only_read_moves_onto_the_streamed_digest() {
-    const STEP: (&str, &str, &str) = ("crate::fsio::read", "tools::digest", "tools::digest_file");
+fn a_read_whose_one_use_is_a_consumer_folds_into_its_streamed_read() {
+    const DIGEST: codemod::Fold<'static> = codemod::Fold {
+        read: "crate::fsio::read",
+        consumer: "tools::digest",
+        to: "tools::digest_file",
+        bind: "digested",
+        empty_is_default: false,
+    };
     const SOURCE: &str = "fn a(p: &Path) -> Option<String> {\n\
         let Ok(bytes) = crate::fsio::read(p.join(\"x\")) else { return None; };\n\
         let key = record_key(&tools::digest(&bytes));\n\
@@ -236,15 +242,15 @@ fn a_digest_only_read_moves_onto_the_streamed_digest() {
         let Ok(shown) = crate::fsio::read(p) else { return None; };\n\
         let d = tools::digest(&shown);\n\
         println!(\"{shown:?}\");\n\
-        let eager = crate::fsio::read(p).ok()?;\n\
-        let e = tools::digest(&eager);\n\
+        let empty = crate::fsio::read(p).unwrap_or_default();\n\
+        let e = tools::digest(&empty);\n\
         let Ok(other) = x::fsio::read(p) else { return None; };\n\
         let o = tools::digest(&other);\n\
         let Ok(hashed) = crate::fsio::read(p) else { return None; };\n\
         let h = sha(&hashed);\n\
         Some(key)\n\
         }\n";
-    let once = codemod::stream_digest(SOURCE, Edition::E2024, STEP).expect("parses");
+    let once = codemod::fold_read(SOURCE, Edition::E2024, DIGEST).expect("parses");
     assert_eq!(
         once,
         SOURCE
@@ -254,8 +260,47 @@ fn a_digest_only_read_moves_onto_the_streamed_digest() {
             )
             .replace("&tools::digest(&bytes)", "&digested")
     );
-    let twice = codemod::stream_digest(&once, Edition::E2024, STEP).expect("parses");
+    let twice = codemod::fold_read(&once, Edition::E2024, DIGEST).expect("parses");
     assert_eq!(twice, once, "a second run rewrites nothing");
+}
+
+/// Fails by: an adapter dropped, a defaulted read left whole once the
+/// consumer agrees empty text answers its default, or a read with an
+/// `or_else` fallback folded (the fallback is a second read).
+#[test]
+fn a_folded_read_keeps_every_adapter() {
+    const PIN: codemod::Fold<'static> = codemod::Fold {
+        read: "crate::fsio::read_to_string",
+        consumer: "engine::declared",
+        to: "engine::declared_file",
+        bind: "pin",
+        empty_is_default: true,
+    };
+    const PINS: &str = "fn b(p: &Path) -> Result<Option<Pin>> {\n\
+        let ta = crate::fsio::read_to_string(p).ok()?;\n\
+        let a = engine::declared(&ta);\n\
+        let tb = crate::fsio::read_to_string(p)?;\n\
+        let b = engine::declared(&tb);\n\
+        let tc = crate::fsio::read_to_string(p).unwrap_or_default();\n\
+        let c = engine::declared(&tc);\n\
+        let td = crate::fsio::read_to_string(p).or_else(|_| crate::fsio::read_to_string(q)).ok()?;\n\
+        let d = engine::declared(&td);\n\
+        Ok(a)\n\
+        }\n";
+    assert_eq!(
+        codemod::fold_read(PINS, Edition::E2024, PIN).expect("parses"),
+        "fn b(p: &Path) -> Result<Option<Pin>> {\n\
+        let pin = engine::declared_file(p).ok()?;\n\
+        let a = pin;\n\
+        let pin = engine::declared_file(p)?;\n\
+        let b = pin;\n\
+        let pin = engine::declared_file(p).unwrap_or_default();\n\
+        let c = pin;\n\
+        let td = crate::fsio::read_to_string(p).or_else(|_| crate::fsio::read_to_string(q)).ok()?;\n\
+        let d = engine::declared(&td);\n\
+        Ok(a)\n\
+        }\n"
+    );
 }
 
 /// Fails by: a binding with a second use rewritten (it would no longer be a

@@ -147,8 +147,7 @@ pub fn own_build_for_release(in_tree: bool, stamped: impl FnOnce() -> bool) -> b
 /// the crate root, so `doctor` reading it reaches no root item (#1276).
 #[must_use]
 pub fn worktree_pin(root: Option<&Path>) -> Option<crate::config_model::Pin> {
-    let text = crate::fsio::read_to_string(root?.join(crate::config_model::CONFIG_FILE)).ok()?;
-    declared(&text)
+    declared_file(root?.join(crate::config_model::CONFIG_FILE)).ok()?
 }
 
 /// Whether a release pin `tag` is met by a binary whose identity is `running`
@@ -548,15 +547,41 @@ pub fn disagreements(text: &str, tag: &str) -> Vec<(usize, String, &'static str)
 /// table's, not the top level's.
 #[must_use]
 pub fn top_level(text: &str, key: &str) -> Option<toml::Value> {
-    let line = text
-        .lines()
-        .take_while(|line| !line.trim_start().starts_with('['))
+    top_level_of(text.lines(), key)
+}
+
+/// [`top_level`] over the file at `path`, streamed: the read stops at the key
+/// or at the first table header, so a config's pin costs its first lines and
+/// never the whole file (S1, the 1,427 ms whole-config read).
+///
+/// # Errors
+///
+/// The file will not open. A read that fails part way ends the scan there.
+pub fn top_level_file(path: impl AsRef<Path>, key: &str) -> std::io::Result<Option<toml::Value>> {
+    let lines = crate::fsio::stream::lines(path)?;
+    Ok(top_level_of(lines.map_while(Result::ok), key))
+}
+
+/// [`declared`] over the file at `path`, streamed ([`top_level_file`]).
+///
+/// # Errors
+///
+/// The file will not open.
+pub fn declared_file(path: impl AsRef<Path>) -> std::io::Result<Option<Pin>> {
+    Ok(top_level_file(path, "engine")?.and_then(|value| value.try_into().ok()))
+}
+
+/// The one scan behind [`top_level`] and [`top_level_file`].
+fn top_level_of<L: AsRef<str>>(lines: impl Iterator<Item = L>, key: &str) -> Option<toml::Value> {
+    let line = lines
+        .take_while(|line| !line.as_ref().trim_start().starts_with('['))
         .find(|line| {
-            line.trim_start()
+            line.as_ref()
+                .trim_start()
                 .strip_prefix(key)
                 .is_some_and(|rest| rest.trim_start().starts_with('='))
         })?;
-    let mut table: toml::Table = toml::from_str(line).ok()?;
+    let mut table: toml::Table = toml::from_str(line.as_ref()).ok()?;
     table.remove(key)
 }
 
@@ -3136,6 +3161,7 @@ check = "regal lint"
 
 /// Where the engine pin may sit (#1276).
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod pin_order_tests {
     use super::pin_out_of_order;
 
@@ -3146,6 +3172,26 @@ mod pin_order_tests {
         assert_eq!(pin_out_of_order("version = 1\nengine = \"x\"\n"), None);
         assert_eq!(pin_out_of_order("other = 1\nengine = \"x\"\n"), Some(2));
         assert_eq!(pin_out_of_order("= 1\nengine = \"x\"\n"), None);
+    }
+
+    /// Fails by: the streamed pin differing from the text's, the scan reading
+    /// past the first table (the tail here is not UTF-8, so a whole read
+    /// fails), or a missing file read as "no pin".
+    #[test]
+    fn the_streamed_pin_stops_at_the_first_table() {
+        let dir = std::env::temp_dir().join("batten-engine-declared-file");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a dir");
+        let head = "version = 1\nengine = { release = \"v0.0.225\" }\n[step]\n";
+        let mut bytes = head.as_bytes().to_vec();
+        bytes.extend_from_slice(&[0xff, 0xfe, b'\n']);
+        std::fs::write(dir.join("batten.toml"), &bytes).expect("written");
+        assert_eq!(
+            super::declared_file(dir.join("batten.toml")).expect("opens"),
+            super::declared(head)
+        );
+        assert!(super::declared(head).is_some());
+        assert!(super::declared_file(dir.join("absent")).is_err());
     }
 }
 

@@ -692,23 +692,32 @@
           ]
         },
         {
-          "description": "A `let`-else whole read of `read` whose one use is `digest(&bytes)`\nmoves onto the streamed file digest `to` (schema 1.8).",
+          "description": "A whole read of `read` whose one use is `consumer(&text)` folds into\nthe streamed read `to` that answers the same, its binding renamed\n`bind` (schema 1.8).",
           "type": "object",
           "properties": {
-            "digest": {
-              "description": "The digest of bytes, as spelled.",
+            "bind": {
+              "description": "The binding's new name.",
               "type": "string"
+            },
+            "consumer": {
+              "description": "The function the text is passed to, as spelled.",
+              "type": "string"
+            },
+            "empty_is_default": {
+              "description": "Whether `consumer` over empty text equals its answer's default, so\na `.unwrap_or_default()` read folds too.",
+              "type": "boolean",
+              "default": false
             },
             "primitive": {
               "type": "string",
-              "const": "stream-digest"
+              "const": "fold-read"
             },
             "read": {
               "description": "The eager read, as spelled.",
               "type": "string"
             },
             "to": {
-              "description": "The streamed file digest, as spelled.",
+              "description": "The streamed read answering what `consumer` did, as spelled.",
               "type": "string"
             }
           },
@@ -716,8 +725,9 @@
           "required": [
             "primitive",
             "read",
-            "digest",
-            "to"
+            "consumer",
+            "to",
+            "bind"
           ]
         },
         {

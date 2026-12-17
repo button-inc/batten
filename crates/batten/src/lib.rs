@@ -3319,8 +3319,8 @@ fn engine_pin(
 /// own case and passes. A malformed pin is refused as every pin verb refuses it.
 fn engine_pin_source_only(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
     let path = root.join(crate::config_model::CONFIG_FILE);
-    let text = crate::fsio::read_to_string(&path)?;
-    match engine::declared(&text).map(crate::config_model::Pin::kind) {
+    let pin = engine::declared_file(&path)?;
+    match pin.map(crate::config_model::Pin::kind) {
         None | Some(engine::PinKind::Source(_)) => Ok(ExitCode::Success),
         Some(engine::PinKind::Release(tag)) => {
             writeln!(
@@ -26830,10 +26830,10 @@ fn hand_to_checkout_build(handoff: Handoff<'_>, out: &mut dyn Write) -> Result<O
         return Ok(None);
     }
     let root = hook_authority_root();
-    let Ok(text) = crate::fsio::read_to_string(root.join(crate::config_model::CONFIG_FILE)) else {
+    let Ok(pin) = engine::declared_file(root.join(crate::config_model::CONFIG_FILE)) else {
         return Ok(None);
     };
-    let Some(digest) = engine::declared(&text).and_then(|pin| pin.source) else {
+    let Some(digest) = pin.and_then(|pin| pin.source) else {
         return Ok(None);
     };
     // ONLY THE BUILD STAMPED WITH THE PIN (9 Dec, CLOUD-3110): the checkout's

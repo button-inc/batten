@@ -391,15 +391,22 @@ pub enum Step {
         /// The streamed line iterator, as spelled.
         to: String,
     },
-    /// A `let`-else whole read of `read` whose one use is `digest(&bytes)`
-    /// moves onto the streamed file digest `to` (schema 1.8).
-    StreamDigest {
+    /// A whole read of `read` whose one use is `consumer(&text)` folds into
+    /// the streamed read `to` that answers the same, its binding renamed
+    /// `bind` (schema 1.8).
+    FoldRead {
         /// The eager read, as spelled.
         read: String,
-        /// The digest of bytes, as spelled.
-        digest: String,
-        /// The streamed file digest, as spelled.
+        /// The function the text is passed to, as spelled.
+        consumer: String,
+        /// The streamed read answering what `consumer` did, as spelled.
         to: String,
+        /// The binding's new name.
+        bind: String,
+        /// Whether `consumer` over empty text equals its answer's default, so
+        /// a `.unwrap_or_default()` read folds too.
+        #[serde(default)]
+        empty_is_default: bool,
     },
     /// The two parameters `pair` of each of `functions` fold into one tuple
     /// parameter, and every bare call's matching arguments with them
@@ -528,9 +535,23 @@ fn door_step(
         }
         Step::MarkCalls { call, mark } => crate::codemod::mark_calls(text, edition, call, mark),
         Step::StreamLines { read, to } => crate::codemod::stream_lines(text, edition, (read, to)),
-        Step::StreamDigest { read, digest, to } => {
-            crate::codemod::stream_digest(text, edition, (read, digest, to))
-        }
+        Step::FoldRead {
+            read,
+            consumer,
+            to,
+            bind,
+            empty_is_default,
+        } => crate::codemod::fold_read(
+            text,
+            edition,
+            crate::codemod::Fold {
+                read,
+                consumer,
+                to,
+                bind,
+                empty_is_default: *empty_is_default,
+            },
+        ),
         Step::PairArguments { functions, pair } => {
             let mut text = text.to_owned();
             for function in functions {
@@ -645,7 +666,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::MarkCalls { .. }
             | Step::HereToParam { .. }
             | Step::StreamLines { .. }
-            | Step::StreamDigest { .. }
+            | Step::FoldRead { .. }
             | Step::PairArguments { .. }) => door_step(door, &text, edition)?,
         };
     }
@@ -716,7 +737,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             }
             Step::SplitDispatch { chunk_prefix, .. } => vec![chunk_prefix.clone()],
             Step::CollapseChain { terminal, .. } => vec![terminal.clone()],
-            Step::StreamLines { read, .. } | Step::StreamDigest { read, .. } => {
+            Step::StreamLines { read, .. } | Step::FoldRead { read, .. } => {
                 vec![read.rsplit("::").next().unwrap_or(read).to_owned()]
             }
             Step::AddLeadingArgument { functions, .. } | Step::PairArguments { functions, .. } => {
@@ -844,7 +865,7 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
             | Step::MarkCalls { .. }
             | Step::HereToParam { .. }
             | Step::StreamLines { .. }
-            | Step::StreamDigest { .. }
+            | Step::FoldRead { .. }
             | Step::PairArguments { .. }) => other.clone(),
             Step::RespellMacro { from, to } => Step::RespellMacro {
                 from: from.clone(),

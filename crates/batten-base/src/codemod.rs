@@ -2835,20 +2835,42 @@ fn only_use(stmt: &ast::LetStmt) -> Option<ast::NameRef> {
     (!in_macro).then(|| only.clone())
 }
 
-/// Move a whole read whose one use is a digest of its bytes onto a streamed
-/// digest of the file (S1): `let Ok(bytes) = read(p) else { .. };` with its
-/// one use `digest(&bytes)` becomes `let Ok(digested) = to(p) else { .. };`
-/// with that use `digested`. Only the `let .. else` form, whose refusal arm is
-/// kept as it is; any other use of the bytes needs them whole and is left.
+/// How [`fold_read`] folds a read into its one consumer.
+#[derive(Debug, Clone, Copy)]
+pub struct Fold<'a> {
+    /// The eager read, as spelled.
+    pub read: &'a str,
+    /// The function the read's text is passed to by reference, as spelled.
+    pub consumer: &'a str,
+    /// The streamed read that answers what `consumer` did, as spelled: it
+    /// returns `io::Result<T>` where `consumer` returned `T`.
+    pub to: &'a str,
+    /// The binding's new name, which now holds `T`.
+    pub bind: &'a str,
+    /// Whether `consumer` over empty text equals `T`'s default, so a read
+    /// that fell back to an empty text (`.unwrap_or_default()`) folds too.
+    pub empty_is_default: bool,
+}
+
+/// Fold a whole read whose one use is `consumer(&text)` into a streamed
+/// read `to` that answers the same (S1): `let text = read(p)<adapters>;` with
+/// that one use becomes `let <bind> = to(p)<adapters>;` with the use
+/// `<bind>`. The adapters (`?`, `.ok()?`, `let .. else`, `.context(..)`)
+/// are kept, since `to` errs where the read did. `.unwrap_or_default()` folds
+/// only where [`Fold::empty_is_default`] says the consumer agrees. Any other
+/// use of the text needs it whole and is left.
 ///
 /// # Errors
 ///
 /// [`CouldNotLook`] when the parser reports any error over `source`.
-pub fn stream_digest(
-    source: &str,
-    edition: Edition,
-    (read, digest, to): (&str, &str, &str),
-) -> Result<String, CouldNotLook> {
+pub fn fold_read(source: &str, edition: Edition, fold: Fold<'_>) -> Result<String, CouldNotLook> {
+    let Fold {
+        read,
+        consumer,
+        to,
+        bind,
+        empty_is_default,
+    } = fold;
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
     if !errors.is_empty() {
@@ -2856,7 +2878,7 @@ pub fn stream_digest(
             errors: errors.len(),
         });
     }
-    let (want, digest) = (spelled(read), spelled(digest));
+    let (want, consumer) = (spelled(read), spelled(consumer));
     let range = |node: &ra_ap_syntax::SyntaxNode| {
         usize::from(node.text_range().start())..usize::from(node.text_range().end())
     };
@@ -2872,10 +2894,23 @@ pub fn stream_digest(
         if spelled(&callee.syntax().to_string()) != want {
             continue;
         }
-        let Some(stmt) = call.syntax().parent().and_then(ast::LetStmt::cast) else {
+        // THE READ'S TEXT IS A `let`'S WHOLE INITIALIZER, through its adapters.
+        let text = text_of(&call);
+        let Some(stmt) = text.parent().and_then(ast::LetStmt::cast) else {
             continue;
         };
-        if stmt.let_else().is_none() {
+        if stmt.initializer().is_none_or(|init| init.syntax() != &text) {
+            continue;
+        }
+        let Some(adapters) = read_adapters(&call, &text) else {
+            continue;
+        };
+        // A FALLBACK IS A SECOND READ the fold would leave as text, and a
+        // defaulted read folds only where the consumer says empty is default.
+        if adapters.iter().any(|(name, _)| {
+            matches!(name.as_str(), "or_else" | "unwrap_or_else")
+                || (name == "unwrap_or_default" && !empty_is_default)
+        }) {
             continue;
         }
         let Some(name) = stmt
@@ -2888,28 +2923,28 @@ pub fn stream_digest(
         let Some(used) = only_use(&stmt) else {
             continue;
         };
-        // THE USE IS `digest(&bytes)`, exactly: the borrow is the one argument.
-        let Some(hashed) = used
+        // THE USE IS `consumer(&text)`, exactly: the borrow is the one argument.
+        let Some(call_site) = used
             .syntax()
             .ancestors()
             .find_map(ast::RefExpr::cast)
             .and_then(|borrow| borrow.syntax().parent())
             .and_then(|args| args.parent())
             .and_then(ast::CallExpr::cast)
-            .filter(|hashed| {
-                hashed
+            .filter(|call_site| {
+                call_site
                     .arg_list()
                     .is_some_and(|args| args.args().count() == 1)
-                    && hashed
+                    && call_site
                         .expr()
-                        .is_some_and(|callee| spelled(&callee.syntax().to_string()) == digest)
+                        .is_some_and(|callee| spelled(&callee.syntax().to_string()) == consumer)
             })
         else {
             continue;
         };
         spans.push((range(callee.syntax()), to.to_owned()));
-        spans.push((range(name.syntax()), String::from("digested")));
-        spans.push((range(hashed.syntax()), String::from("digested")));
+        spans.push((range(name.syntax()), bind.to_owned()));
+        spans.push((range(call_site.syntax()), bind.to_owned()));
     }
     spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut edited = source.to_owned();
