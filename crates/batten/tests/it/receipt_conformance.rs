@@ -5989,6 +5989,19 @@ fn measure(out: &Output, ledger: &Path, from: usize) -> Outcome {
     // A RUN NODE'S COUNTERS ARE THE LAP'S TOO: they sit in its capture under
     // the state root every unwired lap shares.
     add_ran_captures(&mut outcome, out, common::scratch_state_root());
+    // PROBE (temporary, CLOUD-2904): the lap's own counter and stage lines.
+    outcome.counters.insert(
+        String::from("probe_lines"),
+        stderr(out)
+            .lines()
+            .filter(|line| {
+                line.contains("counters")
+                    || line.starts_with("stage ")
+                    || line.contains("graph: ok")
+            })
+            .collect::<Vec<_>>()
+            .join(" | "),
+    );
     outcome
 }
 
