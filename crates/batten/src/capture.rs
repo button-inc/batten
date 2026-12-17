@@ -2688,6 +2688,23 @@ pub type Sinks = Vec<Box<dyn std::io::Write>>;
 /// a sink write fails.
 pub fn drive(
     runtime: &compio::runtime::Runtime,
+    child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+    sinks: ((Sinks, Sinks), Option<Watching<'_>>),
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    runtime.block_on(drive_on(child, feed, timing, sinks))
+}
+
+/// [`drive`] on the runtime the caller is already driving (CLOUD-3135): a
+/// step graph's in-process node awaits its child here, one future from its
+/// receipt check to the child's exit. The child must have been spawned on
+/// that runtime, as [`drive`]'s must on its own.
+///
+/// # Errors
+///
+/// As [`drive`].
+pub async fn drive_on(
     mut child: compio::process::Child,
     feed: Option<Feed>,
     timing: Timing,
@@ -2747,7 +2764,7 @@ pub fn drive(
         }
         Ok((status, timed_out))
     };
-    runtime.block_on(beside_until(beside, driving))
+    beside_until(beside, driving).await
 }
 
 /// A watcher of a child, borrowed for the child's drive: polled beside it on
