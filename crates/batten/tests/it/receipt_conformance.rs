@@ -3056,6 +3056,7 @@ fn case_a0b(case: &Case) -> Outcome {
 #[cfg(target_os = "linux")]
 fn lap_stopped_by(
     (point, nth): (&str, Option<u64>),
+    setup: fn(&Path, &str),
     how: StopBy,
 ) -> (Option<String>, Vec<String>, bool) {
     let tag = match how {
@@ -3064,12 +3065,9 @@ fn lap_stopped_by(
     };
     let (dir, ledger) = fixture(&format!("lap-stop-{}-{tag}", point.to_lowercase()));
     let mark = format!("lap-stop-{tag}-{}", std::process::id());
-    // A COUNTED POINT STOPS A COLD LAP, where every unit reaches it; an
-    // uncounted one, A0b's lap of `f-b` alone after a green one.
-    if nth.is_none() {
-        assert!(lap(&dir, &mark).status.success(), "{point}: the green lap");
-        commit_file(&dir, UNITS[1].file, "an edit\n");
-    }
+    // THE POINT'S OWN SETUP, the same on both sides: what the converted case
+    // does before the lap it stops.
+    setup(&dir, &mark);
     match how {
         StopBy::Armed => {
             match nth {
@@ -3133,13 +3131,49 @@ fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
     // A0b's `receipt-close`, and the second unit's K18 (`f-b`'s unit alive,
     // `f-a` finished): the moment the held-unit, held-after, A6, X5 and T8
     // cases stop a lap at.
-    for point in [("receipt-close", None), ("K18", Some(2))] {
+    // AND RETENTION'S: R1 (T9's hold, a budget committed) and K14 (X8, between
+    // the groups a one-byte budget removes).
+    let points: [((&str, Option<u64>), fn(&Path, &str)); 4] = [
+        (("receipt-close", None), green_then_edit),
+        (("K18", Some(2)), |_, _| {}),
+        (("R1", None), |dir, _| {
+            budget_committed(dir, 1_099_511_627_776)
+        }),
+        (("K14", None), three_branches_then_one_byte),
+    ];
+    for (point, setup) in points {
         assert_eq!(
-            lap_stopped_by(point, StopBy::Armed),
-            lap_stopped_by(point, StopBy::Killed),
+            lap_stopped_by(point, setup, StopBy::Armed),
+            lap_stopped_by(point, setup, StopBy::Killed),
             "{point:?}: the armed lap stop leaves what a lap kill there leaves"
         );
     }
+}
+
+/// A0b's setup: a green lap, then `f-b`'s input changed.
+fn green_then_edit(dir: &Path, mark: &str) {
+    assert!(lap(dir, mark).status.success(), "the green lap");
+    commit_file(dir, UNITS[1].file, "an edit\n");
+}
+
+/// `[records] budget = bytes` committed, as T9's retention hold commits it.
+fn budget_committed(dir: &Path, bytes: u64) {
+    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+    commit_file(
+        dir,
+        "batten.toml",
+        &format!("{config}\n[records]\nbudget = {bytes}\n"),
+    );
+}
+
+/// X8's K14 setup: three branches lapped, then a budget of one byte.
+fn three_branches_then_one_byte(dir: &Path, mark: &str) {
+    for branch in ["b1", "b2", "b3"] {
+        common::git_in(dir, &["checkout", "-qb", branch]);
+        commit_file(dir, UNITS[0].file, &format!("{branch}\n"));
+        assert!(lap(dir, mark).status.success(), "{branch}: its lap");
+    }
+    budget_committed(dir, 1);
 }
 
 /// A0b: a green lap at H, then a change to `b.txt` at H2, lapped and stopped at
