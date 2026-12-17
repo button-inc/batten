@@ -22505,7 +22505,9 @@ group = "ci"
 depends_on = ["tree-clean"]
 run = ["batten", "config", "lint"]
 # TRACED (8 Dec, step 1): the lint loads every policy module the config names.
-inputs = ["batten.toml", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs", "policy"]
+# TRACED AGAIN (17 Dec): it also reads the ledger it admits by and the config
+# schema, as `config-lint:base` declares; a pass that read them was refused.
+inputs = ["batten.toml", ".batten/asked.jsonl", "crates/batten/src/lint.rs", "crates/batten/src/trust.rs", "policy", "schema/batten.schema.json"]
 tools = [["batten", "step", "config"]]
 
 [[step]]
