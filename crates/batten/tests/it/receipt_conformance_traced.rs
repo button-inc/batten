@@ -445,7 +445,9 @@ pub(crate) const SEED_TASK_PID: &str = "424242";
 /// a held lap's `f-b` holds, and waits there.
 #[cfg(target_os = "linux")]
 pub(crate) fn second_runner(dir: &Path, (var, mark): (&str, &str)) -> std::process::Child {
-    let mut second = crate::common::batten();
+    // PROCESS-BOUNDARY: a second runner contending for the first's step lock
+    // is a second process, and the contention is this case's subject.
+    let mut second = crate::common::spawned_batten();
     second
         .args(["step", "run", "f-b"])
         .env(var, mark)
