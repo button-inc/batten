@@ -8334,7 +8334,15 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
             &host.requests()[before..],
             stopped.as_ref().map_or_else(|_| String::new(), stderr)
         );
-        host.await_request("/git-receive-pack");
+        // THE HELD REPLY RAISES AS THE REQUEST ARRIVES, so it is already
+        // logged; a wait here hung a stop raised anywhere else (17 Dec).
+        assert!(
+            host.requests()[before..]
+                .iter()
+                .any(|target| target.ends_with("/git-receive-pack")),
+            "{point}: the lap stopped on its push, not elsewhere; the host saw {:?}",
+            &host.requests()[before..]
+        );
     }
     let from = ran(&ledger, 0).len();
     let next = lap_wired(&one, &mark, (&host, &state), &["land", "verify"]);
