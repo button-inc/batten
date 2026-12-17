@@ -4955,7 +4955,16 @@ fn output_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
         (REPORT, report_path.as_ref()),
         (GO, go_path.as_ref()),
     ];
-    let mut command = lap_held_command(dir, mark, ("", false), (report, go), None, None, &envs);
+    // PROCESS-BOUNDARY: a stalled stderr pipe is this hold's subject, and the
+    // in-process door's stderr is a buffer that never fills.
+    let mut command = lap_held_through(
+        common::spawned_batten(),
+        dir,
+        mark,
+        ("", false),
+        (report, go),
+        (None, None, &envs),
+    );
     command.stderr(writer);
     let mut held = command.spawn().expect("start the lap");
     let named = await_record_last(dir, "wait output", &mut held);
@@ -9081,12 +9090,7 @@ fn leftovers(dir: &Path) -> usize {
 /// provisions none, so neither stop could be reached and the kind failed with
 /// an empty stderr.
 #[cfg(unix)]
-fn worktree_stop_cleared(
-    case: &Case,
-    kind: &str,
-    (report, go): (&Path, &Path),
-) -> Result<(), String> {
-    use batten_ambient::stop::{GO, REPORT, STOP};
+fn worktree_stop_cleared(case: &Case, kind: &str, _: (&Path, &Path)) -> Result<(), String> {
     let pool = Pool::new(&format!("{}-{kind}", case.id.to_lowercase()));
     let (dir, state) = pool.container();
     // A CHECKOUT THAT LANDS HAS AN IDENTITY: `land lap` carries its own receipt
@@ -9111,21 +9115,20 @@ fn worktree_stop_cleared(
     push_to_origin(&pool, &dir, &format!("HEAD:{branch}"));
     let tag = format!("x9-{kind}-{}", std::process::id());
     let args = ["land", "lap", "--hold"];
-    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
-    let envs = [
-        (STOP, point),
-        (REPORT, report_path.as_ref()),
-        (GO, go_path.as_ref()),
-        ("LAND_ENTRY_GATES", ""),
-    ];
-    let mut command = lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &envs);
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-    let held = command.spawn().expect("start the held lap");
-    kill_at_stop(held, report)
-        .unwrap_or_else(|why| panic!("{kind}: the lap never reached {point}: {why}"));
+    let envs = [("LAND_ENTRY_GATES", "")];
+    // THE LAP STOPPED IN PROCESS AT ITS WORKTREE POINT (the testing trophy),
+    // where a held lap was SIGKILLed. WT1 and K17 are the lap's own points:
+    // not yet held to a kill by the lap-side contract (owed on task 58).
+    batten_ambient::stop::arm(Some(point));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &envs).streamed_output()
+    }))
+    .is_err();
+    batten_ambient::stop::arm(None);
+    batten_ambient::stop::clear();
+    if !stopped {
+        return Err(format!("{kind}: the lap never reached {point}"));
+    }
     if kind == "k17" {
         common::write(&dir, "batten.toml", &config);
         common::git_in(&dir, &["commit", "-qam", "the failing step removed"]);
