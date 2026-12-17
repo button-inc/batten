@@ -5994,7 +5994,17 @@ fn killed_after_one(case: &Case) -> Outcome {
     stopped_at_f_b_unit(&dir, &mark);
     let from = ran(&ledger, 0).len();
     let again = lap(&dir, &mark);
-    measure(&again, &ledger, from)
+    let mut outcome = measure(&again, &ledger, from);
+    // PROBE (temporary, CLOUD-2904): the next lap's counter lines.
+    outcome.counters.insert(
+        String::from("probe_lines"),
+        stderr(&again)
+            .lines()
+            .filter(|line| line.contains("counters records") || line.starts_with("stage "))
+            .collect::<Vec<_>>()
+            .join(" | "),
+    );
+    outcome
 }
 
 /// The WHOLE LAP stopped in process at its second unit's K18 (`f-a`
@@ -7782,10 +7792,19 @@ fn runs_until_done(case: &Case, n: u64, bound: u64) -> u64 {
     }
 }
 
+/// ONE ARMED LAP AT A TIME: the armed point is the process's, so a matrix
+/// whose cells run in parallel (`every`) disarmed one another's point, or one
+/// cell's lap stopped at another's. Held around every in-process armed lap
+/// ([`x1_cell`], [`lap_armed`]); the rest of each cell stays parallel.
+static ARMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// One X1 cell at `point`: `None` when the unwired lap never reaches it, else
 /// the units the recovery lap ran.
 fn x1_cell(point: &str) -> Option<Vec<String>> {
     let (dir, ledger) = fixture(&format!("x1-{point}"));
+    let _armed = ARMING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     // THE KILL IN PROCESS (CLOUD-2904, the testing trophy): the point armed
     // and the lap run as library calls, where a spawned lap was held there
     // and SIGKILLed. `an_armed_stop_leaves_what_a_kill_there_leaves` holds
@@ -9018,10 +9037,6 @@ fn lap_armed(
     envs: &[(&str, &str)],
 ) -> Result<(), String> {
     use batten_ambient::stop::{GO, REPORT, STOP};
-    // ONE ARMED LAP AT A TIME: the armed point is the process's, so a matrix
-    // whose cells run in parallel (`every`) disarmed one another's point and
-    // no cell reached its own. The rest of each cell stays parallel.
-    static ARMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     assert!(unit.is_empty(), "an armed lap holds no unit: {unit}");
     let point = envs
         .iter()
