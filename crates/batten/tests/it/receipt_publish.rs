@@ -561,12 +561,22 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         // them; what the fake is held to is which rows land, not the clock.
         let head = git_in(&one, &["rev-parse", "HEAD"]);
         let head = head.trim();
+        // AND ITS HEX FORM: a slot row's key is the hex of a key ending in the
+        // head, so the two clones' rows differed only by their commit times.
+        let hex_head = head.bytes().fold(String::new(), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
         let refs = git_in(&state_git, &["for-each-ref", "--format=%(refname)"]);
         let stored = refs
             .lines()
             .map(|name| {
                 let paths = git_in(&state_git, &["ls-tree", "-r", "--name-only", name]);
-                let paths = paths.lines().map(|path| path.replace(head, "<head>"));
+                let paths = paths.lines().map(|path| {
+                    path.replace(head, "<head>")
+                        .replace(&hex_head, "<hex head>")
+                });
                 (name.to_owned(), paths.collect())
             })
             .collect();
