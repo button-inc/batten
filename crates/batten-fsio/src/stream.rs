@@ -305,6 +305,62 @@ fn fold<T>(
     }
 }
 
+/// The lines of the file at `path`, each without its line ending (`\n` or
+/// `\r\n`), read in bounded chunks as the iterator is pulled: the streamed
+/// form of a whole read followed by `.lines()` (S1). A caller that stops early
+/// (`find`, `any`, `nth`) reads no further.
+///
+/// Each item is a [`io::Result`]: a read that fails part way is an error the
+/// caller sees, never a silently shorter file.
+///
+/// # Errors
+///
+/// The file cannot be opened.
+pub fn lines(path: impl AsRef<Path>) -> io::Result<LineStream> {
+    Ok(LineStream {
+        reader: io::BufReader::with_capacity(CHUNK, open(path)?),
+        done: false,
+    })
+}
+
+/// The iterator [`lines`] returns.
+#[derive(Debug)]
+pub struct LineStream {
+    reader: io::BufReader<Stream>,
+    done: bool,
+}
+
+impl Iterator for LineStream {
+    type Item = io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        use std::io::BufRead as _;
+        if self.done {
+            return None;
+        }
+        let mut line = String::new();
+        match self.reader.read_line(&mut line) {
+            Ok(0) => {
+                self.done = true;
+                None
+            }
+            Ok(_) => {
+                if line.ends_with('\n') {
+                    line.pop();
+                    if line.ends_with('\r') {
+                        line.pop();
+                    }
+                }
+                Some(Ok(line))
+            }
+            Err(err) => {
+                self.done = true;
+                Some(Err(err))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
@@ -442,5 +498,31 @@ mod tests {
         })
         .expect("fold");
         assert_eq!(first, "one");
+    }
+
+    /// The streamed `.lines()`: the same lines `str::lines` gives the whole
+    /// text, and a caller that stops early reads no further.
+    ///
+    /// Fails by: a line ending kept, a last line with no newline dropped, a
+    /// trailing empty line invented, or the whole file read for the first line.
+    #[test]
+    fn lines_match_str_lines_and_stop_early() {
+        let text = "one\r\ntwo\n\nthree";
+        let path = scratch("line-stream", text.as_bytes());
+        let streamed: Vec<String> = lines(&path)
+            .expect("open")
+            .collect::<io::Result<_>>()
+            .expect("read");
+        assert_eq!(streamed, text.lines().collect::<Vec<_>>());
+        let big = scratch(
+            "line-stream-big",
+            &[b"x\n".repeat(CHUNK), b"tail".to_vec()].concat(),
+        );
+        let mut first = lines(&big).expect("open");
+        assert_eq!(first.next().expect("a line").expect("read"), "x");
+        assert!(
+            position(first.reader.get_ref()) <= CHUNK,
+            "the first line reads at most one chunk"
+        );
     }
 }
