@@ -98,6 +98,31 @@ pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
     std::env::var_os(name)
 }
 
+/// The whole environment as the scope answers it: the host's variables with
+/// every scoped name set or unset over them, so a reader of the full set (a
+/// declared-environment digest) sees what [`var`] sees (CLOUD-2904).
+#[must_use]
+pub fn vars_os() -> std::vec::IntoIter<(std::ffi::OsString, std::ffi::OsString)> {
+    let overrides = overrides();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one read of the host, under the scope (CLOUD-3135)"
+    )]
+    let host = std::env::vars_os();
+    let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = host
+        .filter(|(name, _)| !overrides.iter().any(|(scoped, _)| name == scoped.as_str()))
+        .collect();
+    vars.extend(overrides.into_iter().filter_map(|(name, value)| {
+        value.map(|value| {
+            (
+                std::ffi::OsString::from(name),
+                std::ffi::OsString::from(value),
+            )
+        })
+    }));
+    vars.into_iter()
+}
+
 /// Run `body` with `env` answering on this thread, the previous scope restored
 /// on the way out, unwinding included.
 pub fn with_env<T>(env: HostEnv, body: impl FnOnce() -> T) -> T {

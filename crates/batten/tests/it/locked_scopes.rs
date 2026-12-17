@@ -49,7 +49,7 @@ fn make_executable(path: &Path) {
 fn toolchain_check(project: &Path, home: &Path) -> (bool, String) {
     use batten::capture::Streamed as _;
     let mut command = batten_ambient::process::declared(host_mise());
-    for (name, _) in std::env::vars_os() {
+    for (name, _) in batten_ambient::host::vars_os() {
         if name.to_string_lossy().starts_with("MISE_") {
             command.env_remove(name);
         }

@@ -1570,7 +1570,7 @@ fn dependency_keys(
         return deps;
     }
     let env = crate::mutate::resume::env_digest(
-        std::env::vars_os(),
+        batten_ambient::host::vars_os(),
         &crate::mutate::resume::journal_env(root),
     );
     let Ok(held) = crate::mutate::resume::held_cases(root, resources, &env) else {

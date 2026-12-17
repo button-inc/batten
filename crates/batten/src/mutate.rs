@@ -2387,7 +2387,7 @@ fn spawn_suite_beside(
 fn inherited() -> Vec<String> {
     // AND EVERY NAME A SCOPED ENVIRONMENT SETS (#1276): the door hands those to
     // each child too, so a name set only in scope escaped the scrub.
-    let mut names: Vec<String> = std::env::vars_os()
+    let mut names: Vec<String> = batten_ambient::host::vars_os()
         .filter_map(|(key, _)| key.into_string().ok())
         .collect();
     for (name, value) in batten_ambient::host::overrides() {

@@ -92,7 +92,7 @@ fn plan(hk: &Path, args: &[&str]) -> batten_facts::json::Value {
         .args(["check", "--plan", "--json"])
         .args(args)
         .current_dir(common::at_root("."));
-    for (name, _) in std::env::vars_os() {
+    for (name, _) in batten_ambient::host::vars_os() {
         if name.to_string_lossy().starts_with("HK_") {
             command.env_remove(name);
         }

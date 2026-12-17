@@ -2627,7 +2627,7 @@ fn keep_only_declared(builder: &mut compio::process::Command, published: &[(Stri
         return;
     };
     builder.env_clear();
-    for (name, value) in std::env::vars_os() {
+    for (name, value) in batten_ambient::host::vars_os() {
         if name
             .to_str()
             .is_some_and(|name| patterns.lines().any(|pattern| env_matches(name, pattern)))

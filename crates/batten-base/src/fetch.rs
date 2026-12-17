@@ -643,7 +643,24 @@ static STAND_IN_EVERYWHERE: std::sync::Mutex<Option<SharedStandIn>> = std::sync:
 #[cfg(any(test, debug_assertions))]
 pub fn stand_in_everywhere(remote: SharedStandIn) {
     if let Ok(mut slot) = STAND_IN_EVERYWHERE.lock() {
-        *slot = Some(remote);
+        // A NEW HOST STANDS BESIDE THE ONES BEFORE IT (17 Dec, P1c): a case
+        // with two pools installs two hosts, and the first pool's calls after
+        // the second's install were declined and went to the network. A call
+        // the newest declines is asked of the one it replaced.
+        let earlier = slot.take();
+        *slot = Some(chained(remote, earlier));
+    }
+}
+
+/// `remote`, asking `earlier` whatever `remote` declines ([`stand_in_everywhere`]).
+#[cfg(any(test, debug_assertions))]
+fn chained(remote: SharedStandIn, earlier: Option<SharedStandIn>) -> SharedStandIn {
+    match earlier {
+        None => remote,
+        Some(earlier) => std::sync::Arc::new(move |calls: &[Call<'_>]| match remote(calls) {
+            Err(why) if why.is::<Declined>() => earlier(calls),
+            answered => answered,
+        }),
     }
 }
 
@@ -1206,6 +1223,51 @@ mod tests {
         raw.iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    /// A stand-in answering `host` alone, with `status`.
+    fn host_answering(host: &'static str, status: u16) -> SharedStandIn {
+        std::sync::Arc::new(move |calls: &[Call<'_>]| {
+            calls
+                .iter()
+                .map(|call| {
+                    if call.url.starts_with(host) {
+                        Ok(Response {
+                            status,
+                            body: Vec::new(),
+                            headers: Vec::new(),
+                        })
+                    } else {
+                        Err(anyhow::Error::new(Declined))
+                    }
+                })
+                .collect()
+        })
+    }
+
+    /// A second shared stand-in keeps the first's host answered (P1c): a call
+    /// the newest declines is the earlier one's, and one neither answers is
+    /// still declined, so it goes to the network.
+    #[test]
+    fn a_second_shared_stand_in_keeps_the_first_hosts_answered() {
+        let both = chained(
+            host_answering("https://b.invalid", 202),
+            Some(host_answering("https://a.invalid", 201)),
+        );
+        let ask = |url: &str| {
+            both(&[Call {
+                url,
+                headers: &[],
+                body: None,
+                patch: false,
+                delete: false,
+                direct: false,
+                credentials: &[],
+            }])
+        };
+        assert_eq!(ask("https://a.invalid/x").expect("a")[0].status, 201);
+        assert_eq!(ask("https://b.invalid/x").expect("b")[0].status, 202);
+        assert!(ask("https://c.invalid/x").expect_err("c").is::<Declined>());
     }
 
     /// Every credential stays on its origin: the fixed names `is_credential`

@@ -16046,7 +16046,7 @@ impl Format {
 /// other values ran other code.
 #[must_use]
 pub fn build_flags() -> std::collections::BTreeMap<String, String> {
-    build_flags_in(std::env::vars_os())
+    build_flags_in(batten_ambient::host::vars_os())
 }
 
 /// The `CARGO_BUILD_*` variables that say WHERE a build lands, never what it

@@ -1017,6 +1017,7 @@ pub(crate) fn forget_unreported_records() {
     if let Ok(mut keyed) = BASE_KEYED.lock() {
         keyed.clear();
     }
+    batten_facts::unit_store::forget_uses();
 }
 
 /// `step`'s records written since its last line, which it then forgets.
@@ -2053,7 +2054,7 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
     if let Some(words) = after(tool, &crate::mutate::resume::ENV) {
         return answered(
             crate::mutate::resume::env_ask(words)
-                .and_then(|declared| env_lines(&declared, std::env::vars_os()))
+                .and_then(|declared| env_lines(&declared, batten_ambient::host::vars_os()))
                 .map(|lines| lines.join("\n")),
         );
     }
@@ -2176,7 +2177,7 @@ pub fn run_env(
         )?;
         return Ok(ExitCode::Usage);
     };
-    let Some(lines) = env_lines(&declared, std::env::vars_os()) else {
+    let Some(lines) = env_lines(&declared, batten_ambient::host::vars_os()) else {
         writeln!(err, "step env: a keyed variable's value is not Unicode")?;
         return Ok(ExitCode::Internal);
     };

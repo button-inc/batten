@@ -330,6 +330,17 @@ pub fn open_shared(path: &Path) -> Result<std::sync::Arc<Units>, OpenError> {
     Ok(units)
 }
 
+/// Forget the groups every shared store stamped: a lap run in-process starts
+/// as a fresh process would, so its first read of a group stamps it recent
+/// again (conformance E10, CLOUD-2904).
+pub fn forget_uses() {
+    if let Ok(shared) = SHARED.lock() {
+        for units in shared.values() {
+            units.forget_used();
+        }
+    }
+}
+
 /// The key a store is held under: its absolute path. A caller naming it
 /// relative (`./.git/…`, a sweep run from its root) from two directories in
 /// one process named two stores the same, and the second read the first's
@@ -943,8 +954,7 @@ impl Units {
     /// Forget the groups this handle stamped, as a fresh process holds none:
     /// the per-process half of [`Units::used`], so its once-per-process rule
     /// is judged on one in-memory store (CLOUD-2904).
-    #[cfg(test)]
-    fn forget_used(&self) {
+    pub fn forget_used(&self) {
         if let Ok(mut used) = self.used.lock() {
             used.clear();
         }

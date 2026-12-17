@@ -2236,7 +2236,7 @@ pub(crate) fn task_bash(dir: &Path, body: &str) -> Batten {
         command.env_remove(name);
     }
     for key in batten::mutate::suite_scrubbed(
-        std::env::vars_os().filter_map(|(key, _)| key.into_string().ok()),
+        batten_ambient::host::vars_os().filter_map(|(key, _)| key.into_string().ok()),
         &[],
     ) {
         command.env_remove(key);

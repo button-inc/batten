@@ -1033,7 +1033,7 @@ fn run_variables(root: &Path) -> String {
     format!(
         "{}\x1f{}",
         flags_digest(&schema::build_flags()),
-        env_digest(std::env::vars_os(), &journal_env(root))
+        env_digest(batten_ambient::host::vars_os(), &journal_env(root))
     )
 }
 
@@ -1099,7 +1099,7 @@ fn select(
             ..Census::default()
         });
     }
-    let env = env_digest(std::env::vars_os(), &journal_env(root));
+    let env = env_digest(batten_ambient::host::vars_os(), &journal_env(root));
     // THE RUN'S ENVIRONMENT, for a seed that runs under its own to key the
     // passes this run leaves on ([`seed_passes`]).
     crate::durable::replace(state.join(RUN_ENV), &env)?;
