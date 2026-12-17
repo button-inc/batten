@@ -8329,12 +8329,15 @@ fn record_published_after_a_stopped_push(case: &Case, point: &str) -> bool {
         // in-memory host's held reply is that stop
         // (`the_in_memory_store_holds_what_the_real_one_does` holds the fault).
         host.fault_on("/git-receive-pack", Fault::NeverAnswer);
+        let before = host.requests().len();
         let stopped = crate::common::state_host::held(|| {
             lap_wired(&one, &mark, (&host, &state), &["land", "verify"])
         });
         assert!(
             stopped.is_err(),
-            "{point}: the lap stopped on its held push"
+            "{point}: the lap stopped on its held push; the host saw {:?}\n{}",
+            &host.requests()[before..],
+            stopped.as_ref().map_or_else(|_| String::new(), stderr)
         );
         host.await_request("/git-receive-pack");
     }
