@@ -3444,26 +3444,33 @@ fn laps_at_once(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let (one, one_state) = pool.container();
-    let mut held = lap_held(
-        &one,
-        &mark,
-        ("f-b", false),
-        (&report, &go),
-        None,
-        Some((&pool.host, &one_state)),
-        &[],
+    let (held_ran, (two, two_state, out)) = batten_ambient::thread::both(
+        || {
+            lap_held_out(
+                &one,
+                &mark,
+                ("f-b", false),
+                (&report, &go),
+                None,
+                Some((&pool.host, &one_state)),
+                &[],
+            )
+        },
+        || {
+            std::fs::read_to_string(&report).expect("the held unit reports");
+            let (two, two_state) = pool.container();
+            let out = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
+            writeln!(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&go)
+                    .expect("open the FIFO")
+            )
+            .expect("release the held unit");
+            (two, two_state, out)
+        },
     );
-    std::fs::read_to_string(&report).expect("the held unit reports");
-    let (two, two_state) = pool.container();
-    let out = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
-    writeln!(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&go)
-            .expect("open the FIFO")
-    )
-    .expect("release the held unit");
-    let finished = held.wait().expect("reap the held lap");
+    let finished = held_ran.status;
     let mut outcome = measure(&out, &pool.ledger, 0);
     let total = ran(&pool.ledger, 0).len();
     outcome
@@ -4657,26 +4664,31 @@ fn disk_fills(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let mut child = lap_held(&dir, &mark, ("f-a", false), (&report, &go), None, None, &[]);
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
-        .expect("the held unit's stat");
-    let parent: i32 = stat
-        .rsplit_once(')')
-        .and_then(|(_, rest)| rest.split_whitespace().nth(1))
-        .and_then(|field| field.parse().ok())
-        .expect("the held unit's parent");
-    rustix::process::prlimit(
-        rustix::process::Pid::from_raw(parent),
-        rustix::process::Resource::Fsize,
-        rustix::process::Rlimit {
-            current: Some(1),
-            maximum: None,
+    let (child_ran, (pid, stat, parent)) = batten_ambient::thread::both(
+        || lap_held_out(&dir, &mark, ("f-a", false), (&report, &go), None, None, &[]),
+        || {
+            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim()))
+                .expect("the held unit's stat");
+            let parent: i32 = stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+                .and_then(|field| field.parse().ok())
+                .expect("the held unit's parent");
+            rustix::process::prlimit(
+                rustix::process::Pid::from_raw(parent),
+                rustix::process::Resource::Fsize,
+                rustix::process::Rlimit {
+                    current: Some(1),
+                    maximum: None,
+                },
+            )
+            .expect("limit the step's file size");
+            std::fs::write(&go, "go\n").expect("release the held unit");
+            (pid, stat, parent)
         },
-    )
-    .expect("limit the step's file size");
-    std::fs::write(&go, "go\n").expect("release the held unit");
-    let full = child.wait().expect("the lap ends on its own");
+    );
+    let full = child_ran.status;
     let from = ran(&ledger, 0).len();
     let out = lap(&dir, &case.id);
     let mut outcome = measure(&out, &ledger, from);
@@ -4750,17 +4762,19 @@ fn lock_held(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let mut first = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]);
-    std::fs::read_to_string(&report).expect("the held unit reports");
-    // THE SECOND RUNNER IS A STEP, NOT A LAP: `land verify` is one per clone
-    // and refuses a second outright, so only `step run f-b` reaches the lock
-    // the first lap's `f-b` holds, and waits there.
-    let mut second = crate::receipt_conformance_traced::second_runner(&dir, (MARK, &mark));
-    let named = await_record_last(&dir, "wait step-lock f-b", &mut second);
-    second.kill().expect("SIGKILL the waiting runner");
-    second.wait().expect("reap the waiting runner");
-    std::fs::write(&go, "go\n").expect("release the held unit");
-    let held = first.wait().expect("the first lap ends");
+    let (first_ran, (mut second, named)) = batten_ambient::thread::both(
+        || lap_held_out(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]),
+        || {
+            std::fs::read_to_string(&report).expect("the held unit reports");
+            let mut second = crate::receipt_conformance_traced::second_runner(&dir, (MARK, &mark));
+            let named = await_record_last(&dir, "wait step-lock f-b", &mut second);
+            second.kill().expect("SIGKILL the waiting runner");
+            second.wait().expect("reap the waiting runner");
+            std::fs::write(&go, "go\n").expect("release the held unit");
+            (second, named)
+        },
+    );
+    let held = first_ran.status;
     let from = ran(&ledger, 0).len();
     let out = lap(&dir, &mark);
     let mut outcome = measure(&out, &ledger, from);
@@ -5448,19 +5462,26 @@ fn scenario_p9(this: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let from = ran(&pool.ledger, 0).len();
-    let mut child = lap_held(
-        &dir,
-        &case,
-        ("f-a", false),
-        (&report, &go),
-        None,
-        Some((&pool.host, &state)),
-        &[],
+    let (child_ran, pooled) = batten_ambient::thread::both(
+        || {
+            lap_held_out(
+                &dir,
+                &case,
+                ("f-a", false),
+                (&report, &go),
+                None,
+                Some((&pool.host, &state)),
+                &[],
+            )
+        },
+        || {
+            let _ = std::fs::read_to_string(&report).expect("the held unit reports");
+            let pooled = pool.share((1, 2), true);
+            std::fs::write(&go, "go\n").expect("release the held unit");
+            pooled
+        },
     );
-    let _ = std::fs::read_to_string(&report).expect("the held unit reports");
-    let pooled = pool.share((1, 2), true);
-    std::fs::write(&go, "go\n").expect("release the held unit");
-    let finished = child.wait().expect("reap the lap");
+    let finished = child_ran.status;
     let all = ran(&pool.ledger, from);
     let lap_ran: Vec<&String> = all.iter().filter(|unit| !pooled.contains(unit)).collect();
     let duplicated = all.len() - lap_ran.len() - pooled.len();
@@ -5529,36 +5550,43 @@ fn scenario_p7(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let case = format!("p7-{}", std::process::id());
-    let mut child = lap_held(
-        &held_dir,
-        &case,
-        ("f-b", false),
-        (&report, &go),
-        None,
-        None,
-        &[],
+    let (child_ran, (pid, pidfd, config, swept, groups)) = batten_ambient::thread::both(
+        || {
+            lap_held_out(
+                &held_dir,
+                &case,
+                ("f-b", false),
+                (&report, &go),
+                None,
+                None,
+                &[],
+            )
+        },
+        || {
+            let pid = std::fs::read_to_string(&report).expect("the held unit reports");
+            let pidfd = rustix::process::pidfd_open(
+                rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .expect("a pidfd on the held unit");
+            common::git_in(&dir, &["checkout", "-qb", "cur", "main"]);
+            let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
+            common::write(
+                &dir,
+                "batten.toml",
+                &format!("{config}\n[records]\nbudget = {}\n", size - 1),
+            );
+            commit_file(&dir, "a.txt", "cur\n");
+            let swept = lap(&dir, "P7");
+            let groups = open(&store)
+                .expect("open the lap's store")
+                .groups()
+                .expect("its groups");
+            std::fs::write(&go, "go\n").expect("release the held unit");
+            (pid, pidfd, config, swept, groups)
+        },
     );
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
-    common::git_in(&dir, &["checkout", "-qb", "cur", "main"]);
-    let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
-    common::write(
-        &dir,
-        "batten.toml",
-        &format!("{config}\n[records]\nbudget = {}\n", size - 1),
-    );
-    commit_file(&dir, "a.txt", "cur\n");
-    let swept = lap(&dir, "P7");
-    let groups = open(&store)
-        .expect("open the lap's store")
-        .groups()
-        .expect("its groups");
-    std::fs::write(&go, "go\n").expect("release the held unit");
-    let resumed = child.wait().expect("reap the held lap");
+    let resumed = child_ran.status;
     common::await_gone_fd(&pidfd);
     let branches: BTreeSet<&str> = groups.keys().map(|(_, branch)| branch.as_str()).collect();
     let mut outcome = engine_counters_outcome(&swept, &ledger);
