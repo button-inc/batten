@@ -146,7 +146,7 @@ pub fn nth(point: &str) {
             return;
         }
         if std::fs::metadata(count).is_ok_and(|meta| meta.len() == target) {
-            at(point);
+            held_by_env(point);
         }
     }
     #[cfg(not(debug_assertions))]
@@ -371,6 +371,25 @@ pub fn at(point: &str) {
             std::panic::panic_any(Stopped(point.to_owned()));
         }
         hold_if_armed(point);
+        // A COUNTED STOP OWNS ITS POINT (17 Dec, the lap contract at the
+        // second K18): with [`NTH`] set, only [`nth`]'s count holds, so a site
+        // calling both never holds at the first visit too.
+        if crate::host::var_os(NTH).is_some() {
+            return;
+        }
+        held_by_env(point);
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = point;
+    }
+}
+
+/// Hold at `point` when [`STOP`] names it: report this pid on [`REPORT`],
+/// then wait for a byte on [`GO`].
+#[cfg(debug_assertions)]
+fn held_by_env(point: &str) {
+    {
         if crate::host::var_os(STOP).is_none_or(|named| named != point) {
             return;
         }
@@ -387,10 +406,6 @@ pub fn at(point: &str) {
             let mut released = [0_u8; 1];
             let _ = fifo.read(&mut released);
         }
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        let _ = point;
     }
 }
 

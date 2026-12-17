@@ -615,6 +615,35 @@
           ]
         },
         {
+          "description": "A held child only waited on — bound by `<held>(args)`, waited into a\n`let`, and named nowhere else — folded into `<both>(|| <to>(args),\n|| { the statements between })`, their bindings returned (schema 1.4).",
+          "type": "object",
+          "properties": {
+            "both": {
+              "description": "The two-sided join both halves run in, as written.",
+              "type": "string"
+            },
+            "held": {
+              "description": "The function that spawns the held child, by its last path segment.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "fold-held-wait"
+            },
+            "to": {
+              "description": "The function that runs the same child to its end in process.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "held",
+            "to",
+            "both"
+          ]
+        },
+        {
           "description": "`// <mark>` above every statement calling `call`, unless already marked\n`PROCESS-BOUNDARY` (schema 1.4).",
           "type": "object",
           "properties": {

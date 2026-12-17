@@ -3192,14 +3192,19 @@ fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String
     match how {
         StopBy::Armed => {
             batten_ambient::stop::arm(Some(point));
-            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &[gates])
                     .streamed_output()
-            }))
-            .is_err();
+            }));
             batten_ambient::stop::arm(None);
             batten_ambient::stop::clear();
-            assert!(stopped, "{point}: the armed lap reached its point");
+            if let Ok(unreached) = reached {
+                panic!(
+                    "{point}: the armed lap ended before its point: {:?}\n{}",
+                    unreached.status.code(),
+                    stderr(&unreached)
+                );
+            }
         }
         StopBy::Killed => {
             use batten_ambient::stop::{GO, REPORT, STOP};
