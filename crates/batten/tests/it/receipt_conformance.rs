@@ -3116,6 +3116,14 @@ fn lap_stopped_by(
                 .unwrap_or_else(|out| panic!("{point}: the lap reached its point: {out}"));
         }
     }
+    // PROBE (temporary, CLOUD-2904): what survived the stop, by command line.
+    for pid in marked_pids(&mark) {
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        eprintln!(
+            "PROBE {tag} {point} survivor {pid}: {}",
+            String::from_utf8_lossy(&cmdline).replace('\0', " ")
+        );
+    }
     for pid in marked_pids(&mark) {
         if let Ok(pid) = u32::try_from(pid) {
             common::await_gone(pid);
