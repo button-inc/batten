@@ -3141,7 +3141,7 @@ fn lap_stopped_by(
                         String::from_utf8_lossy(&row.key).replace('\0', "/"),
                         value
                             .chars()
-                            .take(60)
+                            .take(600)
                             .collect::<String>()
                             .replace('\n', ";")
                     )
