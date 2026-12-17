@@ -2226,6 +2226,9 @@ pub fn join() {
     // A STOP ON THE DRAINER ENDS ITS JOINER (CLOUD-2904): a kill there took
     // every thread at once, so the caller never went on to its own push and
     // wrote no record line past the drainer's `wait push receipts` (T2).
+    // Debug builds only, as the stop seam is: `reraise` is not compiled into
+    // a release build.
+    #[cfg(debug_assertions)]
     batten_ambient::stop::reraise();
     drain(&run);
 }
