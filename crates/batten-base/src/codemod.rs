@@ -1858,10 +1858,11 @@ pub fn fold_held_wait(
             }
             let between = &statements[at + 1..wait_at];
             let (outer, names) = bound_names(between);
-            let body: String = between
-                .iter()
-                .map(|each| format!("{}\n", each.syntax().text()))
-                .collect();
+            let body = between.iter().fold(String::new(), |mut body, each| {
+                use std::fmt::Write as _;
+                let _ = writeln!(body, "{}", each.syntax().text());
+                body
+            });
             let ran = format!("{child}_ran");
             let folded = format!(
                 "let ({ran}, {outer}) = {both}(\n|| {to}({args}),\n|| {{\n{body}{names}\n}},\n);\nlet {result} = {ran}.status;"
