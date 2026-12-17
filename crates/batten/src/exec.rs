@@ -4497,7 +4497,12 @@ async fn run_one(
     // with a unit alive. A KILL LEFT THE UNIT RUNNING (17 Dec, the kill_point
     // contract): it finished as an orphan and recorded itself, so a stop here
     // lets go of the child and its reaper, never reaping it on the unwind.
-    if let Err(stopped) = std::panic::catch_unwind(|| batten_ambient::stop::at("K18")) {
+    // COUNTED TOO (17 Dec): a lap's second unit is stopped here by its count
+    // (`arm_nth`), where `at` alone stopped the first unit to reach it.
+    if let Err(stopped) = std::panic::catch_unwind(|| {
+        batten_ambient::stop::nth("K18");
+        batten_ambient::stop::at("K18");
+    }) {
         std::mem::forget((child, reaper, forwarding));
         std::panic::resume_unwind(stopped);
     }

@@ -3054,42 +3054,53 @@ fn case_a0b(case: &Case) -> Outcome {
 /// changed — lapped and stopped there, armed in process or killed, then the
 /// next lap's keys, what it ran, and the records it found open.
 #[cfg(target_os = "linux")]
-fn lap_stopped_by(point: &str, how: StopBy) -> (Option<String>, Vec<String>, bool) {
+fn lap_stopped_by(
+    (point, nth): (&str, Option<u64>),
+    how: StopBy,
+) -> (Option<String>, Vec<String>, bool) {
     let tag = match how {
         StopBy::Armed => "armed",
         StopBy::Killed => "killed",
     };
     let (dir, ledger) = fixture(&format!("lap-stop-{}-{tag}", point.to_lowercase()));
     let mark = format!("lap-stop-{tag}-{}", std::process::id());
-    assert!(lap(&dir, &mark).status.success(), "{point}: the green lap");
-    commit_file(&dir, UNITS[1].file, "an edit\n");
+    // A COUNTED POINT STOPS A COLD LAP, where every unit reaches it; an
+    // uncounted one, A0b's lap of `f-b` alone after a green one.
+    if nth.is_none() {
+        assert!(lap(&dir, &mark).status.success(), "{point}: the green lap");
+        commit_file(&dir, UNITS[1].file, "an edit\n");
+    }
     match how {
         StopBy::Armed => {
-            batten_ambient::stop::arm(Some(point));
+            match nth {
+                Some(target) => batten_ambient::stop::arm_nth(Some((point, target))),
+                None => batten_ambient::stop::arm(Some(point)),
+            }
             let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 lap_command(common::batten(), &dir, &mark, None, &[]).streamed_output()
             }))
             .is_err();
             batten_ambient::stop::arm(None);
+            batten_ambient::stop::arm_nth(None);
             batten_ambient::stop::clear();
             assert!(stopped, "{point}: the armed lap reached its point");
         }
         StopBy::Killed => {
-            use batten_ambient::stop::{GO, REPORT, STOP};
+            use batten_ambient::stop::{COUNT, GO, NTH, REPORT, STOP};
             let (report, go) = (dir.join("stop-report"), dir.join("stop-go"));
             common::fifo(&report);
             common::fifo(&go);
             let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
+            let count_at = dir.join("stop-count").to_string_lossy().into_owned();
+            let target = nth.map(|target| target.to_string()).unwrap_or_default();
+            let mut envs = vec![(STOP, point), (REPORT, &report_at), (GO, &go_at)];
+            if nth.is_some() {
+                envs.extend([(COUNT, count_at.as_str()), (NTH, target.as_str())]);
+            }
             // PROCESS-BOUNDARY: the real kill is the reference the stop is held to.
-            let held = lap_command(
-                common::spawned_batten(),
-                &dir,
-                &mark,
-                None,
-                &[(STOP, point), (REPORT, &report_at), (GO, &go_at)],
-            )
-            .spawn()
-            .expect("start the lap");
+            let held = lap_command(common::spawned_batten(), &dir, &mark, None, &envs)
+                .spawn()
+                .expect("start the lap");
             kill_at_stop(held, &report)
                 .unwrap_or_else(|out| panic!("{point}: the lap reached its point: {out}"));
         }
@@ -3119,12 +3130,16 @@ fn lap_stopped_by(point: &str, how: StopBy) -> (Option<String>, Vec<String>, boo
 #[cfg(target_os = "linux")]
 #[test]
 fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
-    let point = "receipt-close";
-    assert_eq!(
-        lap_stopped_by(point, StopBy::Armed),
-        lap_stopped_by(point, StopBy::Killed),
-        "{point}: the armed lap stop leaves what a lap kill there leaves"
-    );
+    // A0b's `receipt-close`, and the second unit's K18 (`f-b`'s unit alive,
+    // `f-a` finished): the moment the held-unit, held-after, A6, X5 and T8
+    // cases stop a lap at.
+    for point in [("receipt-close", None), ("K18", Some(2))] {
+        assert_eq!(
+            lap_stopped_by(point, StopBy::Armed),
+            lap_stopped_by(point, StopBy::Killed),
+            "{point:?}: the armed lap stop leaves what a lap kill there leaves"
+        );
+    }
 }
 
 /// A0b: a green lap at H, then a change to `b.txt` at H2, lapped and stopped at
@@ -3142,12 +3157,10 @@ fn record_left_open(case: &Case) -> Outcome {
     // `an_armed_stop_leaves_what_a_kill_there_leaves` holds the point to that kill.
     // THE WHOLE LAP, not its nodes alone: the record left open is the
     // lap's, which a bare node run never writes.
-    batten_ambient::stop::arm(Some("receipt-close"));
-    let stopped =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(&dir, &case.id))).is_err();
-    batten_ambient::stop::arm(None);
-    batten_ambient::stop::clear();
-    assert!(stopped, "f-b's node reaches receipt-close");
+    assert!(
+        lap_stopped_at(&dir, &case.id, "receipt-close"),
+        "f-b's node reaches receipt-close"
+    );
     let from = ran(&ledger, 0).len();
     let again = lap(&dir, &case.id);
     let mut outcome = measure(&again, &ledger, from);
@@ -4879,11 +4892,7 @@ fn fold_held(case: &Case, _: (&Path, &Path)) -> bool {
     // THE LAP STOPPED IN PROCESS AT `F1` (the testing trophy), where a held
     // lap was SIGKILLed: the awaited node's unwind is the graph's, and the
     // door's. `an_armed_stop_leaves_what_a_kill_there_leaves` holds F1.
-    batten_ambient::stop::arm(Some("F1"));
-    let stopped =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(&dir, &mark))).is_err();
-    batten_ambient::stop::arm(None);
-    batten_ambient::stop::clear();
+    let stopped = lap_stopped_at(&dir, &mark, "F1");
     let named = lap_record_last(&dir).as_deref() == Some("wait fold fixture-unit");
     let again = lap(&dir, &mark);
     stopped && named && again.status.success()
@@ -4964,24 +4973,15 @@ fn output_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
 /// record's last line is `wait retention`; killed there, the same command
 /// again proceeds.
 #[cfg(target_os = "linux")]
-fn retention_held(dir: &Path, mark: &str, (report, go): (&Path, &Path)) -> bool {
-    use batten_ambient::stop::{GO, REPORT, STOP};
+fn retention_held(dir: &Path, mark: &str, _: (&Path, &Path)) -> bool {
     let config = std::fs::read_to_string(dir.join("batten.toml")).expect("the config");
     commit_file(
         dir,
         "batten.toml",
         &format!("{config}\n[records]\nbudget = 1099511627776\n"),
     );
-    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
-    let envs = [
-        (STOP, "R1"),
-        (REPORT, report_path.as_ref()),
-        (GO, go_path.as_ref()),
-    ];
-    let mut held = lap_held(dir, mark, ("", false), (report, go), None, None, &envs);
-    let named = await_record_last(dir, "wait retention", &mut held);
-    held.kill().expect("SIGKILL the held lap");
-    held.wait().expect("reap the held lap");
+    let stopped = lap_stopped_at(dir, mark, "R1");
+    let named = stopped && lap_record_last(dir).as_deref() == Some("wait retention");
     named && lap(dir, mark).status.success()
 }
 
@@ -5834,17 +5834,33 @@ fn killed_after_one(case: &Case) -> Outcome {
     measure(&again, &ledger, from)
 }
 
-/// The lap stopped in process after `f-a` finished, `f-b`'s node at K18 with
-/// its unit alive, then that unit run to its end as the killed lap's orphan
-/// was (the testing trophy; `an_armed_stop_leaves_what_a_kill_there_leaves`
-/// holds K18 to the SIGKILL of a lap held there).
-fn stopped_at_f_b_unit(dir: &Path, mark: &str) {
-    assert!(node_step(dir, UNITS[0].step, mark), "f-a runs to its end");
-    batten_ambient::stop::arm(Some("K18"));
-    let stopped = !node_step(dir, UNITS[1].step, mark);
+/// The WHOLE LAP stopped in process at its second unit's K18 (`f-a`
+/// finished, `f-b`'s unit alive), then that unit run to its end as the
+/// killed lap's orphan was (the testing trophy). A lap, never a bare node: a
+/// node outside a lap writes no lap record, and the next lap read another
+/// world (17 Dec: A6 counted 2 records). `an_armed_lap_stop_leaves_what_a_lap_kill_leaves`
+/// holds the second K18 to the SIGKILL of a lap held there.
+/// The whole lap of `dir` stopped in process at `point` (the testing trophy),
+/// where a held lap was SIGKILLed: `true` when it reached the point.
+/// `an_armed_lap_stop_leaves_what_a_lap_kill_leaves` holds a whole-lap stop
+/// to the kill.
+fn lap_stopped_at(dir: &Path, mark: &str, point: &str) -> bool {
+    batten_ambient::stop::arm(Some(point));
+    let stopped =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(dir, mark))).is_err();
     batten_ambient::stop::arm(None);
     batten_ambient::stop::clear();
-    assert!(stopped, "f-b's node reaches K18");
+    stopped
+}
+
+/// The whole lap stopped in process at its second unit's K18: see below.
+fn stopped_at_f_b_unit(dir: &Path, mark: &str) {
+    batten_ambient::stop::arm_nth(Some(("K18", 2)));
+    let stopped =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| lap(dir, mark))).is_err();
+    batten_ambient::stop::arm_nth(None);
+    batten_ambient::stop::clear();
+    assert!(stopped, "the lap reaches f-b's K18");
     for pid in marked_pids(mark) {
         if let Ok(pid) = u32::try_from(pid) {
             common::await_gone(pid);
@@ -6480,35 +6496,12 @@ fn objects_in(dir: &Path) -> u64 {
 #[cfg(target_os = "linux")]
 fn scenario_t1(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go, record) = (root.join("report"), root.join("go"), root.join("record"));
-    common::fifo(&report);
-    common::fifo(&go);
     let mark = format!("scenario-t1-{}", std::process::id());
-    let mut child = lap_held(
-        &dir,
-        &mark,
-        ("f-b", false),
-        (&report, &go),
-        Some(&record),
-        None,
-        &[],
-    );
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    // THE LAP RECORD, as T1's text and its siblings T2/T3 read it: the held
-    // unit's own `step run` prints its counters on stderr after the lap wrote
-    // the wait, so stderr's last line is that child's, never the lap's. Ruled
-    // 6 Dec (lander): the stderr conjunct asserted more than the case states.
+    stopped_at_f_b_unit(&dir, &mark);
+    // THE LAP RECORD, as T1's text and its siblings T2/T3 read it: the last
+    // line the stopped lap wrote is its wait on `f-b`.
     let lap_last = lap_record_last(&dir).unwrap_or_default();
     let named = lap_last == "wait step f-b";
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
-    common::await_gone_fd(&pidfd);
     let from = ran(&ledger, 0).len();
     let mut outcome = measure(&lap(&dir, &mark), &ledger, from);
     if !named {
@@ -7545,11 +7538,19 @@ fn node_lap(dir: &Path) -> bool {
 /// none): `true` when it ran to a green end, `false` when it failed or an
 /// armed point stopped it, its store released as a lap's exit releases it.
 fn node_step(dir: &Path, step: &str, mark: &str) -> bool {
+    node_step_env(dir, step, mark, &[])
+}
+
+/// [`node_step`] with `envs` set for the step (a unit's hold, say).
+fn node_step_env(dir: &Path, step: &str, mark: &str, envs: &[(&str, &str)]) -> bool {
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut run = common::in_process()
             .current_dir(dir)
             .args(["step", "run", step])
             .env(batten::step::GRAPH_NODE, "1");
+        for (name, value) in envs {
+            run = run.env(*name, *value);
+        }
         if !mark.is_empty() {
             run = run.env(MARK, mark);
         }
@@ -8908,7 +8909,6 @@ fn stopped_retention_and_publish(case: &Case) -> Outcome {
 /// X8 at K14, judged in a test of its own (CLOUD-2904): three branches of
 /// groups, then a budget of one byte, killed in the retention pass.
 fn stopped_retention(case: &Case) -> Outcome {
-    use batten_ambient::stop::{GO, REPORT, STOP};
     let mut outcome = measured(&[]);
     // K14: three branches of groups, then a budget of one byte.
     let (dir, ledger) = fixture(&own(case, "-k14"));
@@ -8926,21 +8926,10 @@ fn stopped_retention(case: &Case) -> Outcome {
         &format!("{config}\n[records]\nbudget = 1\n"),
     );
     common::git_in(&dir, &["commit", "-qam", "a budget of one byte"]);
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
-    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
-    let envs = [
-        (STOP, "K14"),
-        (REPORT, report_path.as_ref()),
-        (GO, go_path.as_ref()),
-    ];
-    kill_at_stop(
-        lap_held(&dir, &mark, ("", false), (&report, &go), None, None, &envs),
-        &report,
-    )
-    .unwrap_or_else(|why| panic!("the lap never reached its stop: {why}"));
+    assert!(
+        lap_stopped_at(&dir, &mark, "K14"),
+        "the lap never reached its stop"
+    );
     for _ in 0..2 {
         let from = ran(&ledger, 0).len();
         let out = lap(&dir, &mark);
@@ -9231,22 +9220,27 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
         }
         if kind == "k18" {
             {
-                // THE PARENT ONLY: the held unit child stays alive.
-                let mut child = lap_held(
+                // THE PARENT ONLY, STOPPED IN PROCESS AT K18 (the testing
+                // trophy): the held unit child stays alive, a real process,
+                // since its survival is the subject; the lap's side stops
+                // where its parent was SIGKILLed, held to that kill by
+                // `an_armed_stop_leaves_what_a_kill_there_leaves`.
+                let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
+                batten_ambient::stop::arm(Some("K18"));
+                let stopped = !node_step_env(
                     &dir,
+                    UNITS[0].step,
                     &mark,
-                    (UNITS[0].step, false),
-                    (&report, &go),
-                    None,
-                    None,
-                    &[],
+                    &[
+                        ("CONFORMANCE_HOLD", UNITS[0].step),
+                        ("CONFORMANCE_REPORT", &report_at),
+                        ("CONFORMANCE_GO", &go_at),
+                    ],
                 );
-                let pid = report_or_exit(child.id(), &report);
-                child.kill().expect("SIGKILL the lap's parent");
-                let out = crate::common::finished(child).expect("reap the parent");
-                let pid = pid.unwrap_or_else(|| {
-                    panic!("the lap exited before its unit reported: {}", stderr(&out))
-                });
+                batten_ambient::stop::arm(None);
+                batten_ambient::stop::clear();
+                assert!(stopped, "the unit's node reaches K18");
+                let pid = std::fs::read_to_string(&report).expect("the held unit reports");
                 held_pid = pid.trim().parse::<i32>().ok();
             }
         } else {
