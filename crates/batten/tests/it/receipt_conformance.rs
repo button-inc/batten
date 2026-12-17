@@ -3698,7 +3698,6 @@ fn rebased_a_hundred_times(case: &Case) -> Outcome {
 /// the total is `2|U|`.
 #[cfg(target_os = "linux")]
 fn laps_at_once(case: &Case) -> Outcome {
-    use std::io::Write as _;
     let pool = Pool::new("a8");
     let mark = format!("{}-{}", case.id, std::process::id());
     let root = common::scratch(&own(case, "-fifos"));
@@ -3800,7 +3799,6 @@ fn unreceipted_laps(case: &Case) -> Outcome {
 /// `b`, which the last-published run never read, runs the unit.
 #[cfg(target_os = "linux")]
 fn reads_turn(case: &Case) -> Outcome {
-    use std::io::Write as _;
     // A REAL HOST (17 Dec): the held lap is another process, and an in-memory
     // host answers only this one, so the held lap reached no store and went red.
     let pool = Pool::real("a10");
@@ -9532,7 +9530,6 @@ fn leftovers_cleared(_: &Case, _: &[&str]) -> Outcome {
 /// (at the same head for K20, at a new commit for K20b); then the first
 /// released.
 fn two_laps_at_once(case: &Case) -> Outcome {
-    use std::io::Write as _;
     let mut outcome = measured(&[]);
     for kind in ["k20", "k20b"] {
         let (dir, ledger) = fixture(&own(case, &format!("-{kind}")));
