@@ -2529,20 +2529,40 @@ pub(crate) fn run_owned_in_with_env(
     published: &[(String, String)],
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
+    let runtime = batten_ambient::runtime::shared().context("exec: build the runtime")?;
+    runtime.block_on(run_owned_on(
+        repo_root,
+        (command, beside),
+        settings,
+        published,
+        report,
+    ))
+}
+
+/// [`run_owned_in_with_env`] on the runtime the caller is already driving
+/// (CLOUD-3135): a step graph's in-process node awaits its child's streams
+/// here, one future from its receipt check to the child's exit, never a
+/// blocking thread around a nested `block_on`.
+///
+/// # Errors
+///
+/// As [`run_owned_in_with_env`].
+pub(crate) async fn run_owned_on(
+    repo_root: &Path,
+    (command, beside): (&[String], Option<Beside>),
+    settings: &ExecConfig,
+    published: &[(String, String)],
+    report: &mut dyn Write,
+) -> Result<ExitCode> {
     let bundle = split_bundle(command)?;
     let decided = Decided {
         group: GroupDecision::OWNED,
         drain: PIPE_DRAIN_TIMEOUT,
         grace: GROUP_GRACE,
     };
-    let outcomes = dispatch_decided(
-        repo_root,
-        &bundle,
-        settings,
-        published,
-        (next_run(), beside),
-        decided,
-    )?;
+    let _beside = beside.map(|start| compio::runtime::spawn(start()));
+    let outcomes =
+        dispatch_on(repo_root, &bundle, settings, published, next_run(), decided).await?;
     report_bundle(repo_root, &bundle, &outcomes, &[], settings, report)
 }
 

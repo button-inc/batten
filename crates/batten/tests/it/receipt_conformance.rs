@@ -8271,9 +8271,18 @@ fn next_account(
     (at_kill, after_next): (&[String], &[String]),
     ledger: &[String],
 ) {
+    // WITHOUT THEIR TIMINGS: a stage's seconds differ run to run, so a token
+    // with a decimal point is not compared (17 Dec).
+    let untimed = |line: &str| {
+        line.split_whitespace()
+            .filter(|token| !(token.contains('.') && token.parse::<f64>().is_ok()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let lines = |keep: &dyn Fn(&str) -> bool| {
         said.lines()
             .filter(|line| keep(line))
+            .map(untimed)
             .collect::<Vec<_>>()
             .join(" | ")
     };
