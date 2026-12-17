@@ -3386,15 +3386,13 @@ pub fn answer_before_running(
     } else {
         answer
     };
-    // A KEYED ANSWER IS A KEY (CLOUD-3043 P2): with no base to compare, the
-    // key decided this run, and `keys` counts what keys decide. A HIT TOO (17
-    // Dec, A0b): a unit owed at this commit is keyed past every base, and the
-    // receipt its stopped lap minted answers it, so the key decided a hit. A
-    // base that keyed the step already counted it on its own line.
-    if matches!(
-        answer,
-        Answer::Miss(_) | Answer::Suspect(_) | Answer::Hit(_) | Answer::Red(..)
-    ) && !BASE_KEYED.swap(false, std::sync::atomic::Ordering::SeqCst)
+    // A KEYED MISS IS A KEY (CLOUD-3043 P2): with no base to compare, the key
+    // decided this run, and `keys` counts what keys decide. A base that keyed
+    // the step already counted it on its own line. A KEYED HIT IS NOT (17
+    // Dec, measured): counting it moved A1, B1, B16, B22, D3, D4, D12, F1 and
+    // P2, whose specs read a hit as `keys=0`.
+    if matches!(answer, Answer::Miss(_) | Answer::Suspect(_))
+        && !BASE_KEYED.swap(false, std::sync::atomic::Ordering::SeqCst)
     {
         counters(err, "step counters keys=1");
     }
