@@ -56,7 +56,8 @@
 //! in this family for a secret to appear.
 
 use std::collections::BTreeMap;
-use std::io::{Read as _, Write};
+use std::fmt::Write as _;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
@@ -64,20 +65,25 @@ use anyhow::{Context as _, Result};
 use crate::error::UsageError;
 use crate::exit::ExitCode;
 use crate::facts::ToolQuery;
+use crate::loader::resolve;
 use crate::resolve::Overrides;
-use crate::{forge, git, resolve, tools};
+use crate::{forge, git, tools};
+// The section's declaration lives with the model (CLOUD-2789).
+use crate::config_check::record::safe_component;
+#[cfg(test)]
+use crate::config_check::record::validate;
+#[cfg(test)]
+use crate::config_model::RecordDeclared as Declared;
 
 /// Read the verdict lines a producer piped in.
 ///
 /// The whole of stdin, because a record is small by construction — a status token
 /// and a finding name per line — and a producer that streams one is a producer
 /// that has already decided to write a payload here.
-fn verdict_lines() -> Result<String> {
-    let mut raw = String::new();
-    std::io::stdin()
-        .read_to_string(&mut raw)
-        .context("read the verdict from stdin")?;
-    Ok(raw)
+fn verdict_lines(input: &mut crate::input::Input) -> Result<String> {
+    input
+        .read_to_string()
+        .context("read the verdict from stdin")
 }
 
 /// Refuse a line the reader would silently skip.
@@ -142,8 +148,12 @@ fn declared(overrides: &Overrides) -> Result<Vec<ToolQuery>> {
 /// `input` cannot be read — so no key is composable, which is precisely the
 /// could-not-look the reader keeps apart from a clean verdict — or when a piped
 /// line carries no token. An internal error when the store cannot be written.
-pub fn run_tool(id: &str, overrides: &Overrides) -> Result<ExitCode> {
-    let text = verdict_lines()?;
+pub fn run_tool(
+    input: &mut crate::input::Input,
+    id: &str,
+    overrides: &Overrides,
+) -> Result<ExitCode> {
+    let text = verdict_lines(input)?;
     store_tool(id, &text, overrides)?;
     Ok(ExitCode::Success)
 }
@@ -157,19 +167,29 @@ pub fn run_tool(id: &str, overrides: &Overrides) -> Result<ExitCode> {
 /// output shape, reduced by the writer rather than by a pipeline in front of
 /// it. The keys are the caller's, so no producer's field names reach the core.
 ///
+/// **Further token keys follow the first, comma-separated** (CLOUD-2730):
+/// `<name-key>=<first>,<second>` also records `<name>/<second> <token>` for each
+/// line that carries the second field. One record then holds two readings of
+/// the same measurement, and the first key's lines are exactly what they were.
+///
 /// # Errors
 ///
 /// A [`UsageError`] for a `pick` that is not two non-empty keys, and every
 /// refusal [`run_tool`] makes. An internal error (could-not-look, exit `3`) when
 /// no line reduces: an empty record would be a PRESENT record carrying no name,
 /// which a module reads as a finding whose cause is the producer.
-pub fn run_tool_picked(id: &str, pick: &str, overrides: &Overrides) -> Result<ExitCode> {
+pub fn run_tool_picked(
+    input: &mut crate::input::Input,
+    id: &str,
+    pick: &str,
+    overrides: &Overrides,
+) -> Result<ExitCode> {
     let Some((name, token)) = pick_keys(pick) else {
         return Err(UsageError::raise(format!(
             "record tool {id}: `--pick {pick}` is not `<name-key>=<token-key>`"
         )));
     };
-    let text = picked(&verdict_lines()?, name, token);
+    let text = picked(&verdict_lines(input)?, name, token);
     if text.is_empty() {
         return Err(anyhow::anyhow!(
             "record tool {id}: could not look: no line on stdin opens with `{name}=` and carries `{token}=`; nothing recorded"
@@ -192,31 +212,42 @@ fn pick_keys(pick: &str) -> Option<(&str, &str)> {
 /// (`arm=… path=…`) is not taken for an absolute one — and carries a non-empty
 /// value for both keys. A key given twice on one line reads its LAST value, the
 /// reading the retired `awk` program made.
-fn picked(raw: &str, name: &str, token: &str) -> String {
+fn picked(raw: &str, name: &str, tokens: &str) -> String {
     let opener = format!("{name}=");
+    let mut wanted = tokens.split(',').filter(|token| !token.is_empty());
+    let token = wanted.next().unwrap_or_default();
+    let further: Vec<&str> = wanted.collect();
     let mut reduced = String::new();
     for line in raw.lines().filter(|line| line.starts_with(&opener)) {
-        let mut named = None;
-        let mut value = None;
-        for (key, field) in line
+        let fields: Vec<(&str, &str)> = line
             .split_whitespace()
             .filter_map(|field| field.split_once('='))
-        {
-            if key == name {
-                named = Some(field);
+            .collect();
+        // A key given twice on one line reads its LAST value.
+        let last = |key: &str| {
+            fields
+                .iter()
+                .rev()
+                .find(|(held, _)| *held == key)
+                .map(|(_, field)| *field)
+                .filter(|field| !field.is_empty())
+        };
+        let (Some(named), Some(value)) = (last(name), last(token)) else {
+            continue;
+        };
+        reduced.push_str(named);
+        reduced.push(' ');
+        reduced.push_str(value);
+        reduced.push('\n');
+        for key in &further {
+            if let Some(value) = last(key) {
+                reduced.push_str(named);
+                reduced.push('/');
+                reduced.push_str(key);
+                reduced.push(' ');
+                reduced.push_str(value);
+                reduced.push('\n');
             }
-            if key == token {
-                value = Some(field);
-            }
-        }
-        if let (Some(named), Some(value)) = (named, value)
-            && !named.is_empty()
-            && !value.is_empty()
-        {
-            reduced.push_str(named);
-            reduced.push(' ');
-            reduced.push_str(value);
-            reduced.push('\n');
         }
     }
     reduced
@@ -224,9 +255,6 @@ fn picked(raw: &str, name: &str, token: &str) -> String {
 
 // The reduction's mutation rows, each caught by the compiled case it names in
 // the perf tier, which drives the real writer and reads the record back.
-//MUTANT-SUITE crates/batten/tests/it/perf_assert.rs
-//MUTANT pick-any-line|s@^    for line in raw.lines().filter(\x7cline\x7c line.starts_with(&opener)) {$@    for line in raw.lines() {@|a_picked_measurement_skips_a_line_that_does_not_open_with_the_name
-//MUTANT pick-empty-recorded|s@^    if text.is_empty() {$@    if false {@|a_picked_measurement_with_no_record_line_is_could_not_look
 
 /// Record `text` under the declared tool row `id`: [`run_tool`]'s tail, shared with
 /// [`run_tool_picked`] and with an in-process producer, so a verb that reduced a
@@ -250,7 +278,7 @@ pub(crate) fn store_tool(id: &str, text: &str, overrides: &Overrides) -> Result<
     // over bytes this producer never read would be a verdict about a file nobody
     // can identify, which is the one thing the digest in the key exists to make
     // impossible.
-    let Ok(bytes) = std::fs::read(&subject) else {
+    let Ok(bytes) = crate::fsio::read(&subject) else {
         return Err(UsageError::raise(format!(
             "cannot read `{}`, the input row `{id}` names, so no verdict can be keyed to it",
             row.input
@@ -258,7 +286,7 @@ pub(crate) fn store_tool(id: &str, text: &str, overrides: &Overrides) -> Result<
     };
 
     let key = tools::record_key(&row, &tools::digest(&bytes));
-    let git_dir = git::git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     store(&tools::record_path(&git_dir, &key), validated(text)?)
 }
 
@@ -301,14 +329,14 @@ pub fn run_validate(id: &str, overrides: &Overrides, err: &mut dyn Write) -> Res
         )));
     }
     let root = git::repo_root(Path::new("."))?;
-    let Ok(bytes) = std::fs::read(root.join(&row.input)) else {
+    let Ok(bytes) = crate::fsio::read(root.join(&row.input)) else {
         return Err(UsageError::raise(format!(
             "cannot read `{}`, the input row `{id}` names, so no verdict can be keyed to it",
             row.input
         )));
     };
     let key = tools::record_key(&row, &tools::digest(&bytes));
-    let git_dir = git::git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     let record = tools::record_path(&git_dir, &key);
     let receipt = git_dir.join(RECEIPTS).join(&key);
     let asked = tools::digest(row.run.join("\0").as_bytes());
@@ -351,7 +379,7 @@ pub fn run_validate(id: &str, overrides: &Overrides, err: &mut dyn Write) -> Res
 /// Where `record validate` keeps the argv each clean record was answered to,
 /// under the git directory and beside — never inside — the tool store, so the
 /// reader's keyed lookup can never mistake one for a verdict.
-const RECEIPTS: &str = "batten-tools-asked";
+pub(crate) const RECEIPTS: &str = "batten-tools-asked";
 
 /// Whether this exact question — these bytes, this tool at this version, this
 /// argv — was already answered `0` (CLOUD-843, carrying CLOUD-1891's step
@@ -372,11 +400,9 @@ const RECEIPTS: &str = "batten-tools-asked";
 // THE RECEIPT'S DISCRIMINATION, over the compiled binary: skipping the check
 // re-runs a validator whose inputs did not move, and an unkeyed argv replays an
 // answer to a question nobody is asking.
-//MUTANT receipt-never-read|s@^    if already_clean(.record, .receipt, .asked) {$@    if false {@|a_clean_answer_over_the_same_bytes_and_argv_is_not_asked_again
-//MUTANT receipt-ignores-argv|s@^    let same_argv = .*$@    let same_argv = std::fs::metadata(receipt).is_ok();@|a_moved_argv_is_asked_again_over_the_same_bytes
 fn already_clean(record: &Path, receipt: &Path, asked: &str) -> bool {
-    let answered_zero = std::fs::read_to_string(record).is_ok_and(|body| body == "exit 0\n");
-    let same_argv = std::fs::read_to_string(receipt).is_ok_and(|held| held == asked);
+    let answered_zero = crate::fsio::stream::holds(record, b"exit 0\n");
+    let same_argv = crate::fsio::stream::holds(receipt, asked.as_bytes());
     answered_zero && same_argv
 }
 
@@ -403,12 +429,6 @@ fn already_clean(record: &Path, receipt: &Path, asked: &str) -> bool {
 // the fixture forge: an unanswered conclusion recorded as a grading
 // (CLOUD-1965), a run other than `checks green`'s latest winning, a record
 // written before the fan-in answers, and a spaced name mangled into the record.
-//MUTANT-SUITE crates/batten/tests/it/record_verdicts.rs
-//MUTANT unanswered-recorded|s@^    answered.contains(.conclusion)$@    true@|an_unanswered_conclusion_is_not_recorded_as_a_grading
-//MUTANT listing-order-wins|s@^        if let Some(run) = crate::checks_green::winner(.group, .owned) {$@        if let Some(run) = group.last().copied() {@|the_latest_run_per_name_wins_by_completion_then_start
-//MUTANT fanin-ungated|s@^        && !graded.contains_key(fanin)$@        \&\& false@|nothing_is_written_until_the_fan_in_has_answered
-//MUTANT spaced-name-kept|s@^        if name.chars().any(char::is_whitespace) {$@        if false {@|a_name_with_whitespace_is_dropped_and_counted_never_mangled
-//MUTANT unknown-commit-could-not-look|s@^    if crate::rest::declared_nothing_graded(answer.status) {$@    if false {@|a_commit_the_forge_has_never_seen_records_nothing_and_passes
 #[must_use]
 pub fn graded(runs: &[crate::checks_green::Run], answered: &[&str]) -> BTreeMap<String, String> {
     let owned: Vec<String> = answered.iter().map(|word| (*word).to_owned()).collect();
@@ -490,6 +510,7 @@ pub fn forge_body(
 /// written. A forge that could not be read is could-not-look: nothing is
 /// recorded and the answer is [`ExitCode::Internal`].
 pub fn run_forge(
+    input: &mut crate::input::Input,
     reference: &str,
     fetch: Option<&Fetch>,
     _overrides: &Overrides,
@@ -498,7 +519,7 @@ pub fn run_forge(
     if let Some(fetch) = fetch {
         return run_forge_fetch(reference, fetch, err);
     }
-    let text = verdict_lines()?;
+    let text = verdict_lines(input)?;
     // RESOLVED, never taken literally, because the reader keys on a sha and a
     // producer naturally holds a ref. Recording under the ref's own spelling would
     // put the record beside the key every reader composes rather than under it.
@@ -508,7 +529,7 @@ pub fn run_forge(
         )));
     };
 
-    let git_dir = git::git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     store(&forge::record_path(&git_dir, &sha), validated(&text)?)?;
     Ok(ExitCode::Success)
 }
@@ -571,7 +592,7 @@ fn run_forge_fetch(reference: &str, fetch: &Fetch, err: &mut dyn Write) -> Resul
             "`{reference}` resolves to no commit, so there is no sha to key this verdict to"
         )));
     };
-    let Some(repo) = crate::repo_slug(root) else {
+    let Some(repo) = crate::race::repo_slug(root) else {
         writeln!(
             err,
             "batten: record forge: could not look: no forge remote names the repository"
@@ -618,6 +639,20 @@ fn run_forge_fetch(reference: &str, fetch: &Fetch, err: &mut dyn Write) -> Resul
         return Ok(ExitCode::Internal);
     }
     let runs = crate::pr_watch::runs_from_body(&answer.body);
+    // A MANUFACTURED FAN-IN RED IS NO ANSWER (CLOUD-2317 against CLOUD-1831): a
+    // draft's `final` fails because every job it needs skipped, and recording it
+    // as a verdict made `forge check red` refuse every head pushed as a draft,
+    // the push the workflow asks for early and often. Nothing recorded is
+    // could-not-look, which is what a draft's run is about the code.
+    if let Some(fanin) = fetch.fanin.as_deref()
+        && crate::checks_green::fanin_failure_manufactured(&runs, &fetch.answered, fanin)
+    {
+        writeln!(
+            err,
+            "record forge: the fan-in failed only because its siblings did not answer (a draft or cancelled run); nothing recorded"
+        )?;
+        return Ok(ExitCode::Success);
+    }
     let answered: Vec<&str> = fetch.answered.iter().map(String::as_str).collect();
     let conclusions = graded(&runs, &answered);
     let Some((body, dropped)) = forge_body(&conclusions, fetch.fanin.as_deref()) else {
@@ -631,7 +666,7 @@ fn run_forge_fetch(reference: &str, fetch: &Fetch, err: &mut dyn Write) -> Resul
     if let Some(note) = dropped_note(dropped) {
         writeln!(err, "{note}")?;
     }
-    let git_dir = git::git_dir(root)?;
+    let git_dir = crate::git::store_git_dir(root)?;
     store(&forge::record_path(&git_dir, &sha), &body)?;
     Ok(ExitCode::Success)
 }
@@ -680,7 +715,6 @@ fn profile_or_default(named: Option<String>) -> String {
 /// names a suite this tree does not track — see [`crate::suites::derive`], where
 /// all four are could-not-look and none is an empty corpus. An internal error
 /// when the corpus cannot be written.
-//MUTANT retired-bats-report-shadows-nextest|s@^    if tracked.is_empty() {$@    if !root.join(crate::suites::REPORT).is_file() {@|a_retired_bats_report_does_not_shadow_the_nextest_one
 pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     let root = git::repo_root(Path::new("."))?;
     let root = Path::new(&root);
@@ -701,7 +735,7 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
     // reads on the row it is posted to, and `--write`'s committed corpus is the
     // bats lane's contract alone.
     if tracked.is_empty() {
-        let profile = profile_or_default(std::env::var("NEXTEST_PROFILE").ok());
+        let profile = profile_or_default(batten_ambient::host::var("NEXTEST_PROFILE"));
         let (rows, text) = crate::suites::derive_nextest(root, &profile)?;
         write!(out, "{text}")?;
         if write {
@@ -711,7 +745,7 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
                 rows.len()
             )?;
         }
-        return Ok(ExitCode::Success);
+        return flag_ratchet(root, &profile, write, err);
     }
     let (rows, text) = crate::suites::derive(root, &tracked)?;
     if !write {
@@ -732,6 +766,75 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
     Ok(ExitCode::Success)
 }
 
+/// THE RATCHET ON THE FLAG. nextest flags a case slow at its profile's
+/// `slow-timeout` period; the count of flagged cases may fall and never rise.
+///
+/// The committed count is [`crate::suites::FLAGGED`]. A run flagging more is a
+/// violation (`2`), `--write` included, so the tool never raises its own bound; a
+/// run flagging fewer is lowered into the file under `--write`. An absent file is
+/// no ratchet yet, and `--write` establishes it; `policy/nextest-slow.rego`
+/// refuses a tree that drops it once committed.
+fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) -> Result<ExitCode> {
+    const CONFIG: &str = ".config/nextest.toml";
+    let path = root.join(crate::suites::FLAGGED);
+    let committed = crate::fsio::stream::bounded_text(&path, crate::fsio::stream::RECORD_BOUND)
+        .ok()
+        .and_then(|text| text.trim().parse::<usize>().ok());
+    // NO RATCHET AND NOTHING TO ESTABLISH: the table above is the whole answer.
+    if committed.is_none() && !write {
+        return Ok(ExitCode::Success);
+    }
+    let config = crate::fsio::read_to_string(root.join(CONFIG)).unwrap_or_default();
+    let Some(period) = crate::suites::slow_period(&config, profile) else {
+        return Err(UsageError::raise(format!(
+            "record suites: {CONFIG} declares no slow-timeout period for profile `{profile}` \
+             in a unit this reads (ms, s, m), so nothing says which cases are flagged."
+        )));
+    };
+    let relative = format!(
+        "{}/{profile}/{}",
+        crate::suites::NEXTEST_REPORT_DIR,
+        crate::suites::NEXTEST_REPORT_FILE
+    );
+    let report = crate::fsio::read_to_string(root.join(&relative))
+        .with_context(|| format!("record suites: read {relative}"))?;
+    let now = crate::suites::flagged(&report, period);
+    // STDERR, so the printed table stays the bytes its readers compare.
+    writeln!(
+        err,
+        "record suites: {now} case(s) flagged slow (>= {period}s)"
+    )?;
+    match committed {
+        Some(bound) if now > bound => {
+            writeln!(
+                err,
+                "record suites: {now} case(s) flagged slow, above the {bound} committed at {}",
+                crate::suites::FLAGGED
+            )?;
+            Ok(ExitCode::Violation)
+        }
+        Some(bound) if write && now < bound => {
+            store(&path, &format!("{now}\n"))?;
+            writeln!(
+                err,
+                "record suites: flagged {bound} -> {now}, written to {}",
+                crate::suites::FLAGGED
+            )?;
+            Ok(ExitCode::Success)
+        }
+        None if write => {
+            store(&path, &format!("{now}\n"))?;
+            writeln!(
+                err,
+                "record suites: {now} flagged, ratchet established at {}",
+                crate::suites::FLAGGED
+            )?;
+            Ok(ExitCode::Success)
+        }
+        _ => Ok(ExitCode::Success),
+    }
+}
+
 /// Dispatch the `record` verbs.
 ///
 /// # Errors
@@ -742,14 +845,15 @@ pub fn run_suites(write: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resu
 pub fn run(
     command: crate::cli::RecordCommand,
     overrides: &Overrides,
+    input: &mut crate::input::Input,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match command {
         crate::cli::RecordCommand::Suites { write } => run_suites(write, out, err),
-        crate::cli::RecordCommand::Tool { id } => run_tool(&id, overrides),
+        crate::cli::RecordCommand::Tool { id } => run_tool(input, &id, overrides),
         crate::cli::RecordCommand::ToolPicked { id, pick } => {
-            run_tool_picked(&id, &pick, overrides)
+            run_tool_picked(input, &id, &pick, overrides)
         }
         crate::cli::RecordCommand::Validate { id } => run_validate(&id, overrides, err),
         crate::cli::RecordCommand::Forge {
@@ -759,16 +863,16 @@ pub fn run(
             answered,
         } => {
             let fetch = forge_fetch(fetch, fanin, answered.as_deref())?;
-            run_forge(&reference, fetch.as_ref(), overrides, err)
+            run_forge(input, &reference, fetch.as_ref(), overrides, err)
         }
-        crate::cli::RecordCommand::Plan => run_plan(),
-        crate::cli::RecordCommand::Closes => run_closes(overrides),
-        crate::cli::RecordCommand::Named { family } => run_named(&family),
+        crate::cli::RecordCommand::Plan { replace } => run_plan(input, replace, out),
+        crate::cli::RecordCommand::Closes => run_closes(input, overrides),
+        crate::cli::RecordCommand::Named { family } => run_named(input, &family),
         crate::cli::RecordCommand::Derive { family, inputs } => {
-            run_derive(&family, &inputs, overrides, out)
+            run_derive(input, &family, &inputs, overrides, out)
         }
-        crate::cli::RecordCommand::Keyed { family, key } => run_keyed(&family, &key),
-        crate::cli::RecordCommand::Journal { family } => run_journal(&family),
+        crate::cli::RecordCommand::Keyed { family, key } => run_keyed(input, &family, &key),
+        crate::cli::RecordCommand::Journal { family } => run_journal(input, &family),
         crate::cli::RecordCommand::Show { family, key } => run_keyed_show(&family, &key, out),
         crate::cli::RecordCommand::Fold { family } => run_journal_show(&family, out),
         crate::cli::RecordCommand::Query { id, inputs } => {
@@ -778,7 +882,7 @@ pub fn run(
             family,
             inputs,
             command,
-        } => run_probe(&family, &inputs, &command, overrides, out),
+        } => run_probe(input, &family, &inputs, &command, overrides, out),
         // `record decide` writes here and then DECIDES, which needs the check
         // runner and the output mode this dispatcher is not handed; the binary's
         // own dispatch takes the arm before it reaches this one.
@@ -811,15 +915,17 @@ pub fn run(
             out,
             err,
         ),
-        crate::cli::RecordCommand::Census { command } => crate::reclaim::run(command, out, err),
-        crate::cli::RecordCommand::Release { tag, manifest } => {
-            crate::release::run_record(tag.as_deref(), &manifest, err)
+        // DISPATCHED BY THE CRATE ROOT (`crate::run`), never here: reaching
+        // their modules from `record` held them in the largest cycle.
+        crate::cli::RecordCommand::Census { .. }
+        | crate::cli::RecordCommand::Release { .. }
+        | crate::cli::RecordCommand::Attestation { .. } => {
+            writeln!(
+                err,
+                "record: this leaf is dispatched by the crate root, not by `record::run`"
+            )?;
+            Ok(ExitCode::Internal)
         }
-        crate::cli::RecordCommand::Attestation {
-            tag,
-            binary,
-            verifier,
-        } => crate::attestation::run(tag.as_deref(), &binary, verifier.as_deref(), err),
     }
 }
 
@@ -831,8 +937,8 @@ pub fn run(
 /// must not be recorded as "closes nothing" — when the pattern registry declares
 /// no key grammar, or when there is no branch to key on. An internal error when
 /// the store cannot be written.
-pub fn run_closes(overrides: &Overrides) -> Result<ExitCode> {
-    let body = verdict_lines()?;
+pub fn run_closes(input: &mut crate::input::Input, overrides: &Overrides) -> Result<ExitCode> {
+    let body = verdict_lines(input)?;
     if body.trim().is_empty() {
         return Err(UsageError::raise(
             "record closes: the body is empty, and an unread body is not a body that closes nothing"
@@ -859,7 +965,7 @@ pub fn run_closes(overrides: &Overrides) -> Result<ExitCode> {
     };
 
     let root = Path::new(".");
-    let git_dir = git::git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(
             "record closes: not a git repository, so there is nothing to key on".to_owned(),
         )
@@ -899,157 +1005,6 @@ fn claim_of(git_dir: &Path, branch: &str) -> Option<String> {
     crate::claim::claimed_token(&git_dir.join("batten-receipts"), branch)
 }
 
-/// The record names this crate's own VERBS write, as opposed to the ones a
-/// `[[recorder]]` row mints from a tool envelope (CLOUD-472).
-///
-/// # Why a verb writes this at all, which is the whole design decision
-///
-/// A hook mediates a call the agent makes to somebody ELSE's tool, so it is
-/// per-harness by nature: `TaskCreate`/`TaskUpdate` here, `write_todos` on
-/// Gemini CLI, `todowrite` on `OpenCode`, `update_plan` on Codex. Recording from
-/// those envelopes needs a spelling per host, and its failure mode is the one
-/// this whole module exists to name — an unsurveyed harness, a tool a setting
-/// switched off, and an agent that did as it was told all produce NOTHING, so the gate reads
-/// clean. `OpenCode` makes that concrete: `todowrite` is denied to subagents at
-/// session creation regardless of configuration.
-///
-/// A verb inverts the direction. The agent TELLS the engine, so a missing record
-/// refuses on every harness identically — no survey, no per-host spelling, and no
-/// setting that can quietly disarm it. Discovery still has a job (reporting which
-/// native surface exists, so a mirror can be kept for the human's benefit), but
-/// the gate reads this store and only this store.
-/// `claim` is here for a second reason worth stating: `claim check` writes it and
-/// nothing read it from a module before, but it is the honest signal for "this
-/// branch is doing tracked work". A gate that demands a plan from EVERY tree with
-/// a diff refuses every scratch fixture and every consumer checkout — measured,
-/// it reddened four `cli.rs` cases that only wanted to exercise other rules.
-/// Keyed to a claim, it asks the question exactly where the answer is owed.
-/// `lap` joins them for the same reason and with one difference worth stating:
-/// it is the only one of the three that is a HISTORY rather than a current
-/// state. `land::replay` appends a line per lap, and
-/// `replay halt conflict` reads the last one — so a conflict resolved by
-/// a later lap stops refusing, which a store keeping only the newest line could
-/// not express.
-pub const VERB_WRITTEN: &[&str] = &["claim", "plan", crate::land::LAP_RECORD];
-
-/// One family a producer writes through [`run_named`], declared by the consumer
-/// (CLOUD-1810).
-///
-/// # The gap this closes, and why neither existing surface could
-///
-/// [`run_named`] writes a branch-keyed store, and until this existed nothing
-/// could read one. [`crate::rules`]' projection builds the set of families it
-/// hands a module as the declared [`crate::recorder::Declared`] rows unioned with
-/// [`VERB_WRITTEN`], and a caller-named family is in neither:
-///
-/// - [`VERB_WRITTEN`] is a fixed list because the ENGINE owns both halves of
-///   those three stores. A consumer's family cannot join it without this crate
-///   knowing a consumer's name, which non-negotiable rule 1 forbids outright.
-/// - A `[[recorder]]` cannot express one either: [`crate::recorder::Declared`]
-///   requires `tool`, because that table selects on a mediated tool call. A
-///   family a `mise` task writes answers to no tool call at all.
-///
-/// So the store was written, the row was registered, the module read
-/// `input.tree.records["<family>"]` — and the key was absent, every rule beneath
-/// it undefined, and the gate green. Measured over `branch-age`: a record naming
-/// a 36-day branch against a two-day threshold, `batten check` exit `0`. That is
-/// CLOUD-1707's dead gate one surface over.
-///
-/// # Declared rather than swept, which is the whole design
-///
-/// The projection could have read whatever files happen to sit in the store
-/// directory. It must not, for the reason [`crate::rules`] already gives about a
-/// sibling fact: a family set cannot become an ambient sweep of whatever records
-/// happen to be on disk, because then a leftover file from a retired producer
-/// answers as a live measurement and nothing names what SHOULD be there.
-///
-/// A declaration is also what makes could-not-look readable. An absent record
-/// under a DECLARED family is "the producer did not run"; the same absence under
-/// no declaration is not a reading at all, and collapsing the two is the error in
-/// the fact model this whole store exists to avoid.
-///
-/// # Config rather than a column on the rule that reads it
-///
-/// [`crate::rules`] settles this at its own call site: the fact is what THIS
-/// repository's producers accumulated, so a per-rule declaration would be a
-/// second place for the same answer to live. Two rules reading one family is
-/// ordinary; two rules disagreeing about what writes it is not expressible.
-#[derive(
-    Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
-)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Declared {
-    /// The family name, which is also its file name under the store.
-    ///
-    /// Held to [`safe_component`]'s grammar at validation rather than at write
-    /// time alone, so a family that could never be written is refused while its
-    /// author is watching instead of on the first producer run.
-    pub record: String,
-    /// What writes it, as a runnable command.
-    ///
-    /// **Never executed, and that is not a gap.** House style §5 keeps the spawn
-    /// outside `check`, so this is a pointer — the job `[[verdict.route]]`'s
-    /// `target` already does. What it buys is that a declared family always says
-    /// who fills it: a store with no producer is a row that can only ever read
-    /// could-not-look, and the moment to catch that is at config load rather than
-    /// after a green run nobody questions.
-    pub writer: String,
-}
-
-/// Prove every declared family well formed (CLOUD-253's obligation).
-///
-/// # Errors
-///
-/// A [`UsageError`] (→ exit `1`) for a family whose name is not a single path
-/// component, for an empty `writer`, and for two rows naming one family — the
-/// last because a second row is a second answer to "who writes this", which is
-/// the one question the table exists to settle.
-pub fn validate(declared: &[Declared], recorders: &[crate::recorder::Declared]) -> Result<()> {
-    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    for family in declared {
-        // ONE NAME, ONE SOURCE. The projection resolves a `[[recorder]]` row's
-        // record, then a `[[record]]` family, then a verb-written store, and
-        // keeps the first — so a family sharing a name with either was silently
-        // shadowed, its producer writing a store no module reads as its own.
-        if VERB_WRITTEN.contains(&family.record.as_str()) {
-            return Err(UsageError::raise(format!(
-                "record `{}` is a store the engine writes itself; a declared family \
-                 of that name would be a second writer for it",
-                family.record
-            )));
-        }
-        if recorders
-            .iter()
-            .any(|recorder| recorder.record == family.record)
-        {
-            return Err(UsageError::raise(format!(
-                "record `{}` is already a `[[recorder]]` row's record; a declared family \
-                 of that name would be shadowed by it",
-                family.record
-            )));
-        }
-        // The same grammar the writer enforces, checked here so the refusal lands
-        // at load. A name that escapes its store is why `safe_component` exists;
-        // reaching it only from `run_named` would let a config sit green until a
-        // producer ran.
-        safe_component("record", &family.record)?;
-        if family.writer.trim().is_empty() {
-            return Err(UsageError::raise(format!(
-                "record `{}`: `writer` names what fills this store and is empty, so the \
-                 family could only ever read could-not-look",
-                family.record
-            )));
-        }
-        if !seen.insert(family.record.as_str()) {
-            return Err(UsageError::raise(format!(
-                "record `{}` is declared twice; one family has one writer",
-                family.record
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// The statuses a plan entry may carry.
 ///
 /// The vocabulary four harnesses already converged on, which is what makes a
@@ -1060,18 +1015,29 @@ const PLAN_STATUSES: [&str; 4] = ["pending", "in_progress", "completed", "delete
 
 /// Record this branch's plan: one `<id> <status>` line per entry.
 ///
+/// MERGED BY ID, never replaced unless asked (CLOUD-2807): recording ten new
+/// entries used to wipe the 28 already in the store, with exit 0 and no
+/// output, and `plan declare held` reads that store, so a dropped entry was a
+/// declared item silently no longer held. Each input line now sets its id's
+/// status and every id it does not name is kept; `--replace` keeps the
+/// whole-store rewrite for a deliberate one. One count line says what moved.
+///
 /// # Errors
 ///
 /// A [`UsageError`] when a line is not `<id> <status>`, when a status is not one
 /// of [`PLAN_STATUSES`], or when there is no branch to key on — a detached HEAD
 /// has nothing to record against, exactly as the claim receipt has nothing to key
 /// on there. An internal error when the store cannot be written.
-pub fn run_plan() -> Result<ExitCode> {
-    let raw = verdict_lines()?;
+pub fn run_plan(
+    input: &mut crate::input::Input,
+    replace: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let raw = verdict_lines(input)?;
     plan_validated(&raw)?;
 
     let root = Path::new(".");
-    let git_dir = git::git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(
             "record plan: not a git repository, so there is nothing to key on".to_owned(),
         )
@@ -1082,11 +1048,392 @@ pub fn run_plan() -> Result<ExitCode> {
         ));
     };
     let claim = claim_of(&git_dir, &branch);
-    store(
-        &crate::recorder::record_path(&git_dir, "plan", &branch, claim.as_deref()),
-        &raw,
+    let path = crate::recorder::record_path(&git_dir, "plan", &branch, claim.as_deref());
+    let held = if replace {
+        String::new()
+    } else {
+        crate::fsio::read_to_string(&path).unwrap_or_default()
+    };
+    let merged = plan_merged(&held, &raw);
+    store(&path, &merged.body)?;
+    writeln!(
+        out,
+        "record plan: added {}, changed {}, kept {}",
+        merged.added, merged.changed, merged.kept
     )?;
     Ok(ExitCode::Success)
+}
+
+/// A plan store with new lines merged in by id, and what the merge moved.
+#[derive(Debug, PartialEq, Eq)]
+struct PlanMerge {
+    /// The store's new text: one `<id> <status>` line per entry.
+    body: String,
+    /// Ids the store did not hold.
+    added: usize,
+    /// Held ids whose status the input changed.
+    changed: usize,
+    /// Held ids the input left as they were, named or not.
+    kept: usize,
+}
+
+/// `held` with each `incoming` line setting its id's status. Held entries keep
+/// their order; new ids follow in input order; a repeated id takes its last
+/// line. Blank lines are dropped.
+fn plan_merged(held: &str, incoming: &str) -> PlanMerge {
+    let entry = |line: &str| {
+        let mut words = line.split_whitespace();
+        Some((words.next()?.to_owned(), words.next()?.to_owned()))
+    };
+    let mut entries: Vec<(String, String)> = held.lines().filter_map(entry).collect();
+    let mut news: Vec<(String, String)> = Vec::new();
+    for (id, status) in incoming.lines().filter_map(entry) {
+        match news.iter_mut().find(|(seen, _)| *seen == id) {
+            Some(slot) => slot.1 = status,
+            None => news.push((id, status)),
+        }
+    }
+    let (mut added, mut changed) = (0, 0);
+    for (id, status) in news {
+        match entries.iter_mut().find(|(held_id, _)| *held_id == id) {
+            Some(slot) if slot.1 != status => {
+                slot.1 = status;
+                changed += 1;
+            }
+            Some(_) => {}
+            None => {
+                entries.push((id, status));
+                added += 1;
+            }
+        }
+    }
+    let kept = entries.len() - added - changed;
+    let body = entries
+        .iter()
+        .fold(String::new(), |mut text, (id, status)| {
+            let _ = writeln!(text, "{id} {status}");
+            text
+        });
+    PlanMerge {
+        body,
+        added,
+        changed,
+        kept,
+    }
+}
+
+/// Where `record named <family>` keeps `family` for `branch`: the same
+/// claim-partitioned path its writer derives, so a reader cannot point at a
+/// different file than the verb wrote.
+#[must_use]
+pub fn family_path(git_dir: &Path, branch: &str, family: &str) -> PathBuf {
+    let claim = claim_of(git_dir, branch);
+    crate::recorder::record_path(git_dir, family, branch, claim.as_deref())
+}
+
+/// The unit store of the repository checked out at `root` (CLOUD-2979):
+/// `<common git dir>/batten-records/units.redb`. The common git dir, not the
+/// per-worktree one, because every record is keyed by content or commit and
+/// never by checkout, so a lap in a worktree reads the main checkout's records.
+///
+/// # Errors
+///
+/// `root` is not inside a git repository.
+pub fn units_path(root: &Path) -> Result<PathBuf> {
+    // READ OFF GIT'S OWN FILES FIRST (CLOUD-2697), as `claim_text` already
+    // does: a repository open loads git config, ~1.6 M Ir of a mint, to answer
+    // what `.git` and `commondir` state directly. A root they cannot place (a
+    // subdirectory, a bare repository) falls back to the discovery below.
+    if let Some(git_dir) = git_dir_at(root) {
+        let common = match crate::fsio::stream::bounded_text(
+            git_dir.join("commondir"),
+            crate::git::GIT_RECORD_BOUND,
+        ) {
+            Ok(text) => git_dir.join(text.trim_end()),
+            Err(_) => git_dir,
+        };
+        return Ok(common.join("batten-records").join("units.redb"));
+    }
+    let common = git::common_dir(root).context("units: locate the common git dir")?;
+    let common = PathBuf::from(common);
+    let common = if common.is_absolute() {
+        common
+    } else {
+        root.join(common)
+    };
+    Ok(common.join("batten-records").join("units.redb"))
+}
+
+/// What the binary runs on each open of the unit store (CLOUD-1544): the
+/// publisher's arm, set once at start so this module takes no `land` edge.
+pub static ON_OPEN: std::sync::OnceLock<
+    fn(&Path, &std::sync::Arc<batten_facts::unit_store::Units>),
+> = std::sync::OnceLock::new();
+
+/// The unit store of the repository at `root`, or `None` where it is not a
+/// repository or the store will not open: every caller treats that as a miss
+/// and runs the work, so a missing store costs time, never a verdict.
+#[must_use]
+pub fn open_units(root: &Path) -> Option<std::sync::Arc<batten_facts::unit_store::Units>> {
+    try_open_units(root).ok().flatten()
+}
+
+/// The unit store of the repository at `root`, keeping why it would not open
+/// (CLOUD-2997): `Ok(None)` where `root` is no repository, so there is no
+/// store to skip, and `Err` where the store exists to open and will not.
+///
+/// # Errors
+///
+/// The store's own open error, for the caller to name in its pointer line.
+pub fn try_open_units(
+    root: &Path,
+) -> Result<
+    Option<std::sync::Arc<batten_facts::unit_store::Units>>,
+    batten_facts::unit_store::OpenError,
+> {
+    let Ok(path) = units_path(root) else {
+        return Ok(None);
+    };
+    // ONE OPEN PER PROCESS: redb refuses a second open of the same file, and
+    // the drainer (CLOUD-1544) reads the handle every caller writes through.
+    // A TORN STORE IS DISCARDED, NEVER PARTLY READ (conformance X7): set
+    // aside for a reader to inspect, never deleted, and a fresh store opened;
+    // the next pull refetches the shared rows.
+    let units = match batten_facts::unit_store::open_shared(&path) {
+        Err(batten_facts::unit_store::OpenError::Torn) => {
+            let mut aside = path.as_os_str().to_owned();
+            aside.push(".torn");
+            let _ = std::fs::rename(&path, std::path::PathBuf::from(aside));
+            let _ = std::fs::remove_file(batten_facts::unit_store::length_sidecar(&path));
+            batten_facts::unit_store::open_shared(&path)?
+        }
+        opened => opened?,
+    };
+    let (step, branch) = origin(root);
+    units.set_origin(&step, &branch);
+    // EVERY RECEIPT NAMES WHO MINTED IT (CLOUD-1544 V1): the engine build,
+    // its stamp where it carries one and its version where not, and the
+    // judging tool, the step the row is written under.
+    units.set_minter(&minter(&step));
+    if let Some(armed) = ON_OPEN.get() {
+        armed(root, &units);
+    }
+    Ok(Some(units))
+}
+
+/// The minter a row of this process records (CLOUD-1544 V1):
+/// `engine <build> tool <step>`.
+#[must_use]
+pub fn minter(step: &str) -> String {
+    let build =
+        crate::engine::running_stamp().unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
+    format!("engine {build} tool {step}")
+}
+
+/// Bring the store at or under `budget` bytes (CLOUD-2979): while it is over,
+/// the (step, branch) group used least recently goes whole, in one
+/// transaction, never `own_branch`'s. A `step` row a kept group's
+/// `step_at_commit` row points at stays. No count, no clock, no landing: the
+/// only order is the `GROUP` stamps. Best-effort and never a verdict: a
+/// removed row only makes a unit run again. Returns how many groups went.
+///
+/// # Errors
+///
+/// The store's own failure; the caller says so once and carries on.
+pub fn retain_recent(
+    units: &batten_facts::unit_store::Units,
+    budget: u64,
+    own_branch: &str,
+) -> Result<usize, batten_facts::unit_store::StoreError> {
+    use batten_facts::unit_store::{STEP, STEP_AT_COMMIT};
+    let mut removed = 0;
+    while units.stored_bytes()? > budget {
+        let groups = units.groups()?;
+        let Some(((step, branch), _)) = groups
+            .iter()
+            .filter(|((_, branch), _)| branch != own_branch)
+            .min_by_key(|(_, stamp)| **stamp)
+        else {
+            break;
+        };
+        let pointed: std::collections::BTreeSet<Vec<u8>> = units
+            .scan(STEP_AT_COMMIT)?
+            .into_iter()
+            .filter(|row| !(row.step == *step && row.branch == *branch))
+            .map(|row| row.value)
+            .collect();
+        let keep = |table: &str, key: &[u8]| {
+            table == STEP
+                && key
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .is_some_and(|at| pointed.contains(&key[at + 1..]))
+        };
+        units.remove_group(step, branch, &keep)?;
+        removed += 1;
+        // K14, BETWEEN TWO GROUPS OF A RETENTION PASS (conformance X8).
+        batten_ambient::stop::at("K14");
+    }
+    Ok(removed)
+}
+
+/// The variable `run_land_lap` exports its branch in (CLOUD-2979): a lap's
+/// worktree is detached by design, so its steps read the branch from here.
+pub const LAP_BRANCH: &str = "BATTEN_LAP_BRANCH";
+
+/// The (step, branch) this process's rows are stamped with (CLOUD-2979): the
+/// step from [`batten_facts::unit_store::STEP_ENV`], the branch from [`LAP_BRANCH`] or
+/// the checkout's own; [`batten_facts::unit_store::NO_ORIGIN`] for either
+/// that is not there.
+pub(crate) fn origin(root: &Path) -> (String, String) {
+    let none = || batten_facts::unit_store::NO_ORIGIN.to_owned();
+    let named = |name: &str| batten_ambient::host::var(name).filter(|value| !value.is_empty());
+    let step = named(batten_facts::unit_store::STEP_ENV).unwrap_or_else(none);
+    let branch = named(LAP_BRANCH)
+        .or_else(|| match head_branch(root) {
+            Ok(read) => read,
+            Err(()) => git::current_branch(root).ok().flatten(),
+        })
+        .unwrap_or_else(none);
+    (step, branch)
+}
+
+/// The git dir of the checkout whose top is `root`, read off the filesystem:
+/// `<root>/.git` when it is a directory, or the `gitdir:` a linked worktree's
+/// `.git` file names. `None` where neither says, for the caller's discovery.
+fn git_dir_at(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = crate::fsio::stream::bounded_text(&dot, crate::git::GIT_RECORD_BOUND).ok()?;
+    let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    Some(if named.is_absolute() {
+        named
+    } else {
+        root.join(named)
+    })
+}
+
+/// The branch `HEAD` names at `root`, off the file (CLOUD-2697): `Ok(Some)`
+/// for `ref: refs/heads/<name>`, `Ok(None)` for a detached object id, and
+/// `Err` where the file does not settle it, for the repository read.
+fn head_branch(root: &Path) -> std::result::Result<Option<String>, ()> {
+    let head = git_dir_at(root)
+        .and_then(|git_dir| {
+            crate::fsio::stream::bounded_text(git_dir.join("HEAD"), crate::git::GIT_RECORD_BOUND)
+                .ok()
+        })
+        .ok_or(())?;
+    let head = head.trim_end();
+    if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+        return Ok(Some(name.to_owned()));
+    }
+    let detached =
+        matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if detached { Ok(None) } else { Err(()) }
+}
+
+/// Whether a `step` row's key is a checkout's own slot (`<step>\0<family>@<git
+/// dir>`, `step::slot_key`) rather than a content key, which is hex: state
+/// of one checkout that is never published (CLOUD-3044, F5).
+#[must_use]
+pub fn is_checkout_slot(key: &[u8]) -> bool {
+    key.iter()
+        .position(|byte| *byte == 0)
+        .is_some_and(|at| key[at + 1..].contains(&b'@'))
+}
+
+/// A step receipt's row key in the `step` table: `<step id> 0x00 <content
+/// key>` (CLOUD-2979), so every receipt of a step shares one prefix and a
+/// step id can never run into the key that follows it.
+#[must_use]
+pub fn receipt_key(step: &str, key: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(step.len() + 1 + key.len());
+    bytes.extend_from_slice(step.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(key.as_bytes());
+    bytes
+}
+
+/// The row a step receipt is stored at for `key` and `verdict` (`pass` or
+/// `fail`), conformance A7: the address is (key, verdict), so a pass and a
+/// failure for one key are both kept, and an identical pair is stored once.
+#[must_use]
+pub fn receipt_key_verdict(step: &str, key: &str, verdict: &str) -> Vec<u8> {
+    let mut bytes = receipt_key(step, key);
+    bytes.push(0);
+    bytes.extend_from_slice(verdict.as_bytes());
+    bytes
+}
+
+/// The bullets under a row body's "Mechanism (decided)" heading (CLOUD-2810).
+///
+/// The heading is matched by its words at any markdown level or in bold
+/// (`## Mechanism (decided)`, `**Mechanism (decided)**`). A bullet is a line
+/// beginning `* ` or `- ` at column zero; an indented line continues the bullet
+/// above it, never a new one. The section ends at the next heading or bold line.
+#[must_use]
+pub fn mechanism_bullets(body: &str) -> usize {
+    let heading = |line: &str| {
+        line.trim_start_matches('#')
+            .trim()
+            .trim_matches('*')
+            .trim()
+            .eq_ignore_ascii_case("Mechanism (decided)")
+    };
+    let mut lines = body.lines().skip_while(|line| !heading(line));
+    if lines.next().is_none() {
+        return 0;
+    }
+    lines
+        .take_while(|line| !line.starts_with('#') && !line.starts_with("**"))
+        .filter(|line| line.starts_with("* ") || line.starts_with("- "))
+        .count()
+}
+
+/// Record each claimed row's decided-mechanism bullets as `pending` plan
+/// entries keyed `<row>-<n>` (CLOUD-2810), so `plan declare held` holds the lap
+/// until each is built, as it does for any entry.
+///
+/// An id the store already holds KEEPS ITS STATUS: re-claiming re-derives the
+/// entries without reopening a completed one. Returns how many were added.
+///
+/// # Errors
+///
+/// An internal error when the store cannot be written.
+pub fn plan_mechanisms(git_dir: &Path, branch: &str, rows: &[(&str, &str)]) -> Result<usize> {
+    let incoming: String = rows
+        .iter()
+        .flat_map(|(id, body)| {
+            (1..=mechanism_bullets(body)).map(move |n| format!("{id}-{n} pending\n"))
+        })
+        .collect();
+    if incoming.is_empty() {
+        return Ok(0);
+    }
+    let claim = claim_of(git_dir, branch);
+    let path = crate::recorder::record_path(git_dir, "plan", branch, claim.as_deref());
+    let held = crate::fsio::read_to_string(&path).unwrap_or_default();
+    let held_ids: std::collections::BTreeSet<&str> = held
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    let fresh: String = incoming
+        .lines()
+        .filter(|line| {
+            line.split_whitespace()
+                .next()
+                .is_some_and(|id| !held_ids.contains(id))
+        })
+        .fold(String::new(), |mut text, line| {
+            text.push_str(line);
+            text.push('\n');
+            text
+        });
+    let merged = plan_merged(&held, &fresh);
+    store(&path, &merged.body)?;
+    Ok(merged.added)
 }
 
 /// Refuse a plan whose line is not `<id> <status>` or whose status is not one
@@ -1132,39 +1479,16 @@ fn plan_validated(raw: &str) -> Result<()> {
 // (`Effect::Read`) or a fact. Nothing on the read path writes.
 
 /// Where the keyed put/hit family stores its records.
-const KEYED_STORE: &str = "batten-records";
+pub(crate) const KEYED_STORE: &str = "batten-records";
 
 /// Where the append-and-fold family stores its shards.
-const JOURNAL_STORE: &str = "batten-journals";
+pub(crate) const JOURNAL_STORE: &str = "batten-journals";
 
 /// A journal family's store directory under `git_dir` — the one spelling of
 /// where `record journal` / `record fold` keep a family, so an in-process
 /// writer (the reclaim census) lands where `record fold` reads.
 pub(crate) fn journal_store(git_dir: &Path, family: &str) -> PathBuf {
     git_dir.join(JOURNAL_STORE).join(family)
-}
-
-/// A family name that cannot escape its store.
-///
-/// **A path component, checked rather than trusted.** The family and the key both
-/// reach this from a caller's argv, and a `..` or a `/` in either would put a
-/// record outside the store the reader looks in — which is not a security
-/// boundary here so much as a silent miss: the write succeeds, the read finds
-/// nothing, and the gate reads clean.
-pub(crate) fn safe_component(what: &str, value: &str) -> Result<String> {
-    let clean = value.trim();
-    if clean.is_empty()
-        || clean == "."
-        || clean == ".."
-        || clean.contains('/')
-        || clean.contains('\\')
-        || clean.contains('\0')
-    {
-        return Err(UsageError::raise(format!(
-            "the {what} must be one path component and must not be `.`, `..`, or contain a separator"
-        )));
-    }
-    Ok(clean.to_owned())
 }
 
 /// The `--input <key>=<value>` tokens a `record` leaf was handed, as a map.
@@ -1268,9 +1592,13 @@ fn declared_pattern(
 /// nothing when the document will not parse, because an absent record means
 /// "the producer did not run" and must not be spelled the same way as a graph
 /// that resolved and found nothing.
-fn graph_on_stdin(family: &str, document: Option<&str>) -> Result<crate::cargo_graph::Graph> {
-    let raw = document_or_stdin(document)?;
-    let meta: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
+fn graph_on_stdin(
+    input: &mut crate::input::Input,
+    family: &str,
+    document: Option<&str>,
+) -> Result<crate::cargo_graph::Graph> {
+    let raw = document_or_stdin(input, document)?;
+    let meta: batten_facts::json::Value = batten_facts::json::from_str(&raw).map_err(|_| {
         UsageError::raise(format!(
             "record derive {family}: stdin is not a `cargo metadata` document"
         ))
@@ -1300,12 +1628,13 @@ fn graph_on_stdin(family: &str, document: Option<&str>) -> Result<crate::cargo_g
 /// resolution that failed or answered something unparseable writes nothing, so
 /// the module reads an absent record as "the producer did not run".
 fn graph_for(
+    input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
     family: &str,
     document: Option<&str>,
 ) -> Result<crate::cargo_graph::Graph> {
     let Some(platform) = inputs.get("resolve") else {
-        return graph_on_stdin(family, document);
+        return graph_on_stdin(input, family, document);
     };
     if platform.trim().is_empty() {
         return Err(UsageError::raise(format!(
@@ -1331,7 +1660,7 @@ fn graph_for(
             "record derive {family}: could not look: `cargo metadata` did not resolve the graph; nothing recorded"
         ));
     };
-    let meta: serde_json::Value = serde_json::from_str(&raw).map_err(|_| {
+    let meta: batten_facts::json::Value = batten_facts::json::from_str(&raw).map_err(|_| {
         anyhow::anyhow!(
             "record derive {family}: could not look: `cargo metadata` answered no document; nothing recorded"
         )
@@ -1341,9 +1670,6 @@ fn graph_for(
 
 // The resolution's mutation rows. Each is caught by the compiled case it names,
 // which drives a scratch crate through the real `cargo`.
-//MUTANT-SUITE crates/batten/tests/it/evaluator_closure.rs
-//MUTANT resolve-unlocked|s@\["cargo", "metadata", "--locked", "--format-version", "1"\]@["cargo", "metadata", "--format-version", "1"]@|a_resolution_that_would_rewrite_the_lockfile_is_could_not_look
-//MUTANT resolve-ignored|s@^    let Some(platform) = inputs.get("resolve") else {$@    let Some(platform) = inputs.get("no-such-input") else {@|the_engine_resolves_a_locked_crate_itself
 
 /// Derive one family's record from its input and write it.
 ///
@@ -1359,6 +1685,7 @@ fn graph_for(
 /// key on, or a tree that is not a repository; an internal error when the store
 /// cannot be written, or when a requested resolution could not look.
 pub fn run_derive(
+    input: &mut crate::input::Input,
     family: &str,
     inputs: &[String],
     overrides: &Overrides,
@@ -1381,7 +1708,7 @@ pub fn run_derive(
             clear_named("record derive", sibling)?;
         }
     }
-    let derived = derive_reading(family, &inputs, overrides, None)?;
+    let derived = derive_reading(input, family, &inputs, overrides, None)?;
     let family = safe_component("family", family)?;
     store_derived(&family, &derived)?;
     emit_derived(&derived, out)
@@ -1398,10 +1725,10 @@ fn clears_tracker_siblings(family: &str) -> bool {
 /// `record derive` reads its document from stdin because the producer that
 /// wrote it ran in a task. `record probe` runs the producer itself and hands its
 /// output here instead, so the reading is one function over either source.
-fn document_or_stdin(document: Option<&str>) -> Result<String> {
+fn document_or_stdin(input: &mut crate::input::Input, document: Option<&str>) -> Result<String> {
     match document {
         Some(given) => Ok(given.to_owned()),
-        None => verdict_lines(),
+        None => verdict_lines(input),
     }
 }
 
@@ -1424,6 +1751,7 @@ const PROBE_STATUS: &str = "status";
 /// cannot be written. NOTHING is written on any error, so a stale record is
 /// never refreshed by a probe that did not run.
 pub fn run_probe(
+    input: &mut crate::input::Input,
     family: &str,
     inputs: &[String],
     command: &[String],
@@ -1439,7 +1767,7 @@ pub fn run_probe(
     let family = safe_component("family", family)?;
     let ran = crate::probe::run(command)?;
     inputs.insert(PROBE_STATUS.to_owned(), ran.status.to_string());
-    let derived = derive_reading(&family, &inputs, overrides, Some(&ran.log))?;
+    let derived = derive_reading(input, &family, &inputs, overrides, Some(&ran.log))?;
     store_derived(&family, &derived)?;
     emit_derived(&derived, out)
 }
@@ -1478,21 +1806,23 @@ pub enum Decision {
 ///
 /// As [`run_derive`]: a [`UsageError`] for an unknown family, a malformed input
 /// or a tree with no branch to key on; an internal error for an unwritable store.
-//MUTANT-SUITE crates/batten/tests/it/finding_sink.rs
-//MUTANT subdirectory-decides|s@^        && !Path::new(crate::config::CONFIG_FILE).is_file()$@        \&\& false@|a_session_in_a_subdirectory_abstains_rather_than_failing
-//MUTANT subdirectory-keeps-stale|s@^            remove_stale(&path)?;$@            let _ = \&path;@|a_subdirectory_abstention_clears_a_record_left_at_the_root
-pub fn decide_record(family: &str, inputs: &[String], overrides: &Overrides) -> Result<Decision> {
+pub fn decide_record(
+    input: &mut crate::input::Input,
+    family: &str,
+    inputs: &[String],
+    overrides: &Overrides,
+) -> Result<Decision> {
     let inputs = inputs_of("record decide", inputs)?;
     let family = safe_component("family", family)?;
     if family != TURN_FAMILY {
-        let derived = derive_reading(&family, &inputs, overrides, None)?;
+        let derived = derive_reading(input, &family, &inputs, overrides, None)?;
         store_named("record decide", &family, &derived)?;
         return Ok(Decision::Recorded);
     }
     // OUTSIDE A CHECKOUT THERE IS NO STORE TO DECIDE OVER, and a `stop` handler
     // runs wherever the session stands: could-not-look, which the handler door
     // reads as a pass, never a usage error said on every turn.
-    if git::git_dir(Path::new(".")).is_err() {
+    if crate::git::store_git_dir(Path::new(".")).is_err() {
         return Ok(Decision::Abstained(
             "not a git repository, so no record store",
         ));
@@ -1511,7 +1841,7 @@ pub fn decide_record(family: &str, inputs: &[String], overrides: &Overrides) -> 
     // and the abstention stands rather than becoming that key's usage error.
     if overrides.config_from.is_none()
         && overrides.config_in.is_none()
-        && !Path::new(crate::config::CONFIG_FILE).is_file()
+        && !Path::new(crate::config_model::CONFIG_FILE).is_file()
     {
         if let Ok(path) = named_path("record decide", &family) {
             remove_stale(&path)?;
@@ -1520,7 +1850,7 @@ pub fn decide_record(family: &str, inputs: &[String], overrides: &Overrides) -> 
             "no committed authority in this directory",
         ));
     }
-    match turn_reading(&family, &inputs, overrides)? {
+    match turn_reading(input, &family, &inputs, overrides)? {
         None => {
             clear_named("record decide", &family)?;
             Ok(Decision::Abstained("no readable transcript"))
@@ -1549,6 +1879,7 @@ pub fn decide_record(family: &str, inputs: &[String], overrides: &Overrides) -> 
 /// A [`UsageError`] for a missing, unaccepted or malformed input, or an
 /// undeclared pattern row.
 fn turn_reading(
+    input: &mut crate::input::Input,
     family: &str,
     inputs: &BTreeMap<String, String>,
     overrides: &Overrides,
@@ -1584,11 +1915,11 @@ fn turn_reading(
             "record derive {family}: field `{raw}` is not a 1-indexed field number"
         ))
     })?;
-    let stdin = verdict_lines()?;
+    let stdin = verdict_lines(input)?;
     let Some(path) = crate::turn::transcript_of(&stdin) else {
         return Ok(None);
     };
-    let Ok(body) = std::fs::read_to_string(&path) else {
+    let Ok(body) = crate::fsio::read_to_string(&path) else {
         return Ok(None);
     };
     let vocabulary = crate::turn::Vocabulary {
@@ -1599,7 +1930,7 @@ fn turn_reading(
     let crate::turn::Reading::Read(turn) = crate::turn::read(&body, &vocabulary) else {
         return Ok(None);
     };
-    let git_dir = git::git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
     let rendered = crate::turn::render(&turn, &|row: &str| {
         crate::turn::column(git_dir.as_deref(), &receipt, field, row)
     });
@@ -1621,7 +1952,8 @@ fn turn_reading(
 ///
 /// `document` is the input a family reads from stdin when the caller already
 /// holds it — `record probe`'s captured output — and `None` reads stdin.
-fn derive_reading(
+pub fn derive_reading(
+    input: &mut crate::input::Input,
     family: &str,
     inputs: &BTreeMap<String, String>,
     overrides: &Overrides,
@@ -1637,7 +1969,7 @@ fn derive_reading(
                 ))
             })?;
             let test = required_input(inputs, family, "test")?;
-            let log = document_or_stdin(document)?;
+            let log = document_or_stdin(input, document)?;
             format!(
                 "{}\n",
                 crate::probe_verdict::verdict(status, &log, test).token()
@@ -1687,8 +2019,11 @@ fn derive_reading(
             let sessions = crate::transcript::census(root, exclude);
             format!("sessions {sessions}\nthreshold {threshold}\n")
         }
-        "evaluator-closure" => evaluator_closure_reading(inputs, family, overrides, document)?,
-        "macos-link" => macos_link_reading(inputs, family, overrides, document)?,
+        "evaluator-closure" => {
+            evaluator_closure_reading(input, inputs, family, overrides, document)?
+        }
+        "macos-link" => macos_link_reading(input, inputs, family, overrides, document)?,
+        "crate-reach" => crate_reach_reading(input, inputs, family, document)?,
         // The `tracker-hygiene` preset's five readings (CLOUD-843). The module
         // owns the reading; this arm hands it the consumer's pattern table, the
         // checkout it walks, and stdin — nothing here spawns.
@@ -1697,10 +2032,10 @@ fn derive_reading(
         // retired body's `[[ -t 0 ]]`: no payloads, so the tag's refs alone.
         crate::released::FAMILY => {
             let config = resolve::resolve(Path::new("."), overrides)?;
-            let stdin = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-                String::new()
-            } else {
-                verdict_lines()?
+            let stdin = match document {
+                Some(given) => given.to_owned(),
+                None if input.is_terminal() => String::new(),
+                None => verdict_lines(input)?,
             };
             crate::released::reading(
                 inputs,
@@ -1712,7 +2047,7 @@ fn derive_reading(
         }
         tracker if crate::tracker_reading::is_family(tracker) => {
             let config = resolve::resolve(Path::new("."), overrides)?;
-            let stdin = verdict_lines()?;
+            let stdin = document_or_stdin(input, document)?;
             crate::tracker_reading::reading(
                 tracker,
                 inputs,
@@ -1749,6 +2084,7 @@ fn derive_reading(
 /// `[[pattern]]` row, or stdin that is not a `cargo metadata` document; an
 /// internal error when a `resolve` the engine ran could not look.
 fn evaluator_closure_reading(
+    input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
     family: &str,
     overrides: &Overrides,
@@ -1766,7 +2102,7 @@ fn evaluator_closure_reading(
         family,
         required_input(inputs, family, "bears")?,
     )?;
-    let graph = graph_for(inputs, family, document)?;
+    let graph = graph_for(input, inputs, family, document)?;
 
     // THE SCOPE IS THE EVALUATOR'S SUB-CLOSURE, NOT THE WORKSPACE'S, and
     // that was measured before it was written because the obvious
@@ -1784,21 +2120,80 @@ fn evaluator_closure_reading(
     } else {
         let reached = graph.reachable(roots);
         let mut lines = format!("closure {}\n", reached.len());
-        let mut found: Vec<&str> = graph
-            .named_in_order(&reached)
-            .into_iter()
-            .map(|(name, _)| name)
-            .filter(|name| bears_io.is_match(name))
-            .collect();
+        // A CRATE OR A CRATE'S RESOLVED FEATURE (CLOUD-2907). `regorus`'s
+        // `http` is `[]`: it adds no package, so a walk over names alone cannot
+        // see it, while the resolve's own feature list on the node is what the
+        // final build compiles with. `<crate>/<feature>` is matched by the same
+        // pattern, so the shipped build is judged without compiling a variant.
+        let mut found: Vec<String> = Vec::new();
+        for (name, id) in graph.named_in_order(&reached) {
+            if bears_io.is_match(name) {
+                found.push(name.to_owned());
+            }
+            for feature in graph.features_of(id) {
+                let gated = format!("{name}/{feature}");
+                if bears_io.is_match(&gated) {
+                    found.push(gated);
+                }
+            }
+        }
         found.dedup();
         for name in found {
             lines.push_str("crate ");
-            lines.push_str(name);
+            lines.push_str(&name);
             lines.push('\n');
         }
         lines
     };
     Ok(reading)
+}
+
+/// Which workspace packages each workspace package reaches (CLOUD-2798).
+///
+/// One `reach <package> <reached,…>` line per member, both sorted, the reached
+/// list holding only OTHER workspace members in the activated graph
+/// ([`crate::cargo_graph`]'s activation rule). `crate reach unsafe` compares
+/// each line with that package's `crate-allow-<package>` pattern, so a
+/// `Cargo.toml` edge that regrows a cycle across a crate split is refused. No
+/// package name is written here: the members are the graph's own (rule 1).
+///
+/// # Errors
+///
+/// A [`UsageError`] for an unaccepted input or stdin that is not a `cargo
+/// metadata` document; an internal error when a `resolve` the engine ran could
+/// not look.
+fn crate_reach_reading(
+    input: &mut crate::input::Input,
+    inputs: &BTreeMap<String, String>,
+    family: &str,
+    document: Option<&str>,
+) -> Result<String> {
+    only_these_inputs(inputs, family, &["resolve"])?;
+    let graph = graph_for(input, inputs, family, document)?;
+    let members: BTreeMap<String, String> = graph
+        .member_roots()
+        .into_iter()
+        .filter_map(|id| graph.name_of(&id).map(|name| (name.to_owned(), id)))
+        .collect();
+    let member_ids: std::collections::BTreeSet<&str> =
+        members.values().map(String::as_str).collect();
+    let mut lines = String::new();
+    for (name, id) in &members {
+        let reached: std::collections::BTreeSet<&str> = graph
+            .reachable([id.clone()])
+            .iter()
+            .filter(|other| other.as_str() != id && member_ids.contains(other.as_str()))
+            .filter_map(|other| graph.name_of(other))
+            .collect();
+        lines.push_str("reach ");
+        lines.push_str(name);
+        if !reached.is_empty() {
+            lines.push(' ');
+            lines.push_str(&reached.into_iter().collect::<Vec<_>>().join(","));
+        }
+        lines.push('\n');
+    }
+    Ok(lines)
 }
 
 /// What this tree BUILDS, and which of it needs a platform SDK to link.
@@ -1814,6 +2209,7 @@ fn evaluator_closure_reading(
 /// stdin that is not a `cargo metadata` document; an internal error when a
 /// `resolve` the engine ran could not look.
 fn macos_link_reading(
+    input: &mut crate::input::Input,
     inputs: &BTreeMap<String, String>,
     family: &str,
     overrides: &Overrides,
@@ -1831,13 +2227,15 @@ fn macos_link_reading(
         family,
         required_input(inputs, family, "vendored")?,
     )?;
-    let graph = graph_for(inputs, family, document)?;
+    let graph = graph_for(input, inputs, family, document)?;
 
     // THE WALK STARTS AT THE WORKSPACE MEMBERS, because the question is
     // about everything this tree builds — unlike `evaluator-closure`,
     // whose question is about one package's sub-closure. That is the
-    // only difference between the two callers of this graph.
-    let built = graph.reachable(graph.member_roots());
+    // only difference between the two callers of this graph. LINKED, not merely
+    // reachable: a proc-macro or build-only subgraph runs on the host and links
+    // nothing into the macOS artifact.
+    let built = graph.linked(graph.member_roots());
     let mut lines = format!("scanned {}\n", built.len());
     for (name, id) in graph.named_in_order(&built) {
         match graph.links_of(id) {
@@ -1865,6 +2263,35 @@ fn macos_link_reading(
     Ok(lines)
 }
 
+/// The derived reading of `family` stored for this branch, as
+/// [`store_derived`] wrote it; `None` where none is stored or none can be keyed.
+/// What a step row that `replays` the family carries in its receipt (CLOUD-2789).
+#[must_use]
+pub(crate) fn stored_derived(family: &str) -> Option<String> {
+    let root = Path::new(".");
+    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let branch = crate::lap_tree::record_key(root).ok()?;
+    let claim = claim_of(&git_dir, &branch);
+    crate::fsio::read_to_string(crate::recorder::record_path(
+        &git_dir,
+        family,
+        &branch,
+        claim.as_deref(),
+    ))
+    .ok()
+}
+
+/// Store `derived` as `family`'s reading for this branch: a hit replaying the
+/// lines its receipt carries (CLOUD-2789), through the one writer.
+///
+/// # Errors
+///
+/// As [`store_derived`].
+pub(crate) fn restore_derived(family: &str, derived: &str) -> Result<()> {
+    let family = safe_component("family", family)?;
+    store_derived(&family, derived)
+}
+
 /// Write a derived reading into the policy-readable store for this branch.
 ///
 /// # Errors
@@ -1873,12 +2300,12 @@ fn macos_link_reading(
 /// no branch to key on; an internal error when the store cannot be written.
 fn store_derived(family: &str, derived: &str) -> Result<()> {
     let root = Path::new(".");
-    let git_dir = git::git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(
             "record derive: not a git repository, so there is nothing to key on".to_owned(),
         )
     })?;
-    let Ok(branch) = git::record_key(root) else {
+    let Ok(branch) = crate::lap_tree::record_key(root) else {
         return Err(UsageError::raise(
             "record derive: HEAD resolves to no commit, so there is nothing to key the record on"
                 .to_owned(),
@@ -1942,9 +2369,9 @@ fn emit_derived(derived: &str, out: &mut dyn std::io::Write) -> Result<ExitCode>
 /// A [`UsageError`] when the family is not a single path component, when the
 /// repository has no branch to key on, or when this is not a git repository; an
 /// internal error when the store cannot be written.
-pub fn run_named(family: &str) -> Result<ExitCode> {
+pub fn run_named(input: &mut crate::input::Input, family: &str) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let raw = verdict_lines()?;
+    let raw = verdict_lines(input)?;
     store_named("record named", &family, &raw)?;
     Ok(ExitCode::Success)
 }
@@ -1963,12 +2390,12 @@ pub fn run_named(family: &str) -> Result<ExitCode> {
 /// resolves to no commit, so there is nothing to key on.
 fn named_path(verb: &str, family: &str) -> Result<PathBuf> {
     let root = Path::new(".");
-    let git_dir = git::git_dir(root).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise(format!(
             "{verb}: not a git repository, so there is nothing to key on"
         ))
     })?;
-    let Ok(branch) = git::record_key(root) else {
+    let Ok(branch) = crate::lap_tree::record_key(root) else {
         return Err(UsageError::raise(format!(
             "{verb}: HEAD resolves to no commit, so there is nothing to key the record on"
         )));
@@ -2007,7 +2434,7 @@ pub(crate) fn store_named(verb: &str, family: &str, body: &str) -> Result<()> {
 /// read — which is not the same answer as one that is absent.
 pub(crate) fn load_named(verb: &str, family: &str) -> Result<Option<String>> {
     let path = named_path(verb, family)?;
-    match std::fs::read_to_string(&path) {
+    match crate::fsio::read_to_string(&path) {
         Ok(body) => Ok(Some(body)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error).with_context(|| format!("read the record {}", path.display())),
@@ -2055,7 +2482,7 @@ pub(crate) fn clear_kind<'a>(
         // A FAMILY READ OFF THE RAW CONFIG is held to the grammar validation
         // holds it to, so it can never name a path outside the store.
         let path = named_path(verb, &safe_component("record family", family)?)?;
-        if std::fs::read_to_string(&path).is_ok_and(|body| body.starts_with(&line)) {
+        if crate::fsio::stream::begins_with(&path, line.as_bytes()) {
             remove_stale(&path)?;
         }
     }
@@ -2078,42 +2505,64 @@ const DECIDE_LOCK: &str = "batten-record-decide.lock";
 /// whole decide makes the write, the judgement and the clear one step to every
 /// other decide.
 ///
-/// IT BLOCKS, AND SAYS SO FIRST. Losing the race and abstaining would be the same
-/// fail-open by another route, so a contended caller waits. The line it writes
-/// before waiting is a pointer and the only output contention ever produces, and
-/// it is what lets a case observe the wait without timing it.
+/// IT WAITS, AND SAYS SO FIRST. Losing the race and abstaining would be the
+/// same fail-open by another route, so a contended caller waits — on the
+/// holder's release, through [`batten_ambient::lock_wait`], never a blocking `flock`
+/// (CLOUD-2789). The line it writes before waiting is a pointer and the only
+/// output contention ever produces, and it is what lets a case observe the
+/// wait without timing it. A decide this thread already holds is refused
+/// rather than waited on: the holder would be the waiter.
 ///
 /// # Errors
 ///
-/// An internal error when the lock file cannot be opened or a blocking lock fails.
-pub(crate) fn hold_decide(family: &str, err: &mut dyn Write) -> Result<Option<std::fs::File>> {
-    let Ok(git_dir) = git::git_dir(Path::new(".")) else {
+/// An internal error when the lock file cannot be opened, the lock call
+/// fails, or this thread already holds it.
+pub(crate) fn hold_decide(
+    family: &str,
+    err: &mut dyn Write,
+) -> Result<Option<batten_ambient::lock_wait::Held>> {
+    use batten_ambient::lock_wait::{Mode, Taken};
+
+    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
         return Ok(None);
     };
     let path = git_dir.join(DECIDE_LOCK);
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("open the decide lock {}", path.display()))?;
-    // Fully qualified for `capture.rs`'s reason: `std::fs::File::try_lock` shares
-    // the name, and an inherent method would win over the trait silently.
-    match fs4::FileExt::try_lock(&lock) {
-        Ok(()) => return Ok(Some(lock)),
-        Err(fs4::TryLockError::WouldBlock) => {}
-        Err(fs4::TryLockError::Error(error)) => {
-            return Err(anyhow::Error::from(error))
-                .with_context(|| format!("take the decide lock {}", path.display()));
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("open the decide lock {}", path.display()))
+    };
+    // ONCE, however many times the wait parks: a spurious wake parks again.
+    let mut said = None;
+    let mut announce = || {
+        if said.is_none() {
+            said = Some(writeln!(
+                err,
+                "batten: record decide {family}: waiting on a concurrent decide"
+            ));
         }
+    };
+    // THE WAIT'S ENTRY IS RECORDED (CLOUD-2970 part 9).
+    crate::recorder::record_wait_entry(Path::new("."), "decide-lock");
+    let taken = batten_ambient::lock_wait::acquire_announced(
+        open()?,
+        &path,
+        Mode::Exclusive,
+        None,
+        &mut announce,
+    )
+    .with_context(|| format!("take the decide lock {}", path.display()))?;
+    said.transpose()?;
+    match taken {
+        Taken::Held(held) => Ok(Some(held)),
+        Taken::Stopped | Taken::Reentrant => Err(anyhow::anyhow!(
+            "the decide lock {} is already held by this thread",
+            path.display()
+        )),
     }
-    writeln!(
-        err,
-        "batten: record decide {family}: waiting on a concurrent decide"
-    )?;
-    fs4::FileExt::lock(&lock)
-        .with_context(|| format!("take the decide lock {}", path.display()))?;
-    Ok(Some(lock))
 }
 
 /// Remove the record at `path`, where an absent one is already the answer.
@@ -2134,6 +2583,10 @@ fn remove_stale(path: &Path) -> Result<()> {
 /// string and may be any length or hold any byte, and a digest is a filename on
 /// every platform. The key is not recoverable from the path, which is the
 /// pointer-only posture rule 4 asks for anyway.
+/// The most one keyed record may hold (CLOUD-3134): a step's observed input list
+/// is the largest family, a few hundred kilobytes on #1276; past this it is no record.
+const KEYED_BOUND: usize = 4 * 1024 * 1024;
+
 fn keyed_path(git_dir: &Path, family: &str, key: &str) -> PathBuf {
     git_dir
         .join(KEYED_STORE)
@@ -2148,7 +2601,7 @@ fn keyed_path(git_dir: &Path, family: &str, key: &str) -> PathBuf {
 /// path a second time beside [`keyed_path`] would be a second spelling of the key
 /// the two verbs share. `family` must already be a single path component.
 pub(crate) fn keyed_read(git_dir: &Path, family: &str, key: &str) -> Option<String> {
-    std::fs::read_to_string(keyed_path(git_dir, family, key)).ok()
+    crate::fsio::stream::bounded_text(keyed_path(git_dir, family, key), KEYED_BOUND).ok()
 }
 
 /// Write one keyed record's value whole, through the same store as
@@ -2161,16 +2614,93 @@ pub(crate) fn keyed_write(git_dir: &Path, family: &str, key: &str, value: &str) 
     store(&keyed_path(git_dir, family, key), value)
 }
 
+/// Remove one keyed record, where an absent one is already the answer.
+///
+/// # Errors
+///
+/// An internal error when a present record cannot be removed.
+pub(crate) fn keyed_remove(git_dir: &Path, family: &str, key: &str) -> Result<()> {
+    remove_stale(&keyed_path(git_dir, family, key))
+}
+
+/// The directory one group of a grouped family occupies.
+///
+/// A GROUPED FAMILY holds many records per group, one per key (CLOUD-2784): a
+/// step's receipts, one per key it passed under, so a return to a tree it
+/// already judged finds its receipt. Both components are digests, on
+/// [`keyed_path`]'s reason.
+fn keyed_group_dir(git_dir: &Path, family: &str, group: &str) -> PathBuf {
+    git_dir
+        .join(KEYED_STORE)
+        .join(family)
+        .join(crate::tools::digest(group.as_bytes()))
+}
+
+/// The record path for one (family, group, key) triple.
+pub(crate) fn keyed_group_path(git_dir: &Path, family: &str, group: &str, key: &str) -> PathBuf {
+    keyed_group_dir(git_dir, family, group).join(crate::tools::digest(key.as_bytes()))
+}
+
+/// Write one grouped record's value whole.
+///
+/// # Errors
+///
+/// An internal error when the store cannot be written.
+pub(crate) fn keyed_group_write(
+    git_dir: &Path,
+    family: &str,
+    group: &str,
+    key: &str,
+    value: &str,
+) -> Result<()> {
+    store(&keyed_group_path(git_dir, family, group, key), value)
+}
+
+/// Every record of one group, as (file name, value) pairs. An unreadable entry
+/// is left out: it is no receipt, and eviction ranks only what it can read.
+pub(crate) fn keyed_group_entries(
+    git_dir: &Path,
+    family: &str,
+    group: &str,
+) -> Vec<(String, String)> {
+    let Ok(entries) = std::fs::read_dir(keyed_group_dir(git_dir, family, group)) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_owned();
+            let value = crate::fsio::stream::bounded_text(entry.path(), KEYED_BOUND).ok()?;
+            Some((name, value))
+        })
+        .collect()
+}
+
+/// Remove one grouped record by its file name, as [`keyed_group_entries`]
+/// names it. An absent one is already the answer.
+///
+/// # Errors
+///
+/// An internal error when a present record cannot be removed.
+pub(crate) fn keyed_group_remove(
+    git_dir: &Path,
+    family: &str,
+    group: &str,
+    name: &str,
+) -> Result<()> {
+    remove_stale(&keyed_group_dir(git_dir, family, group).join(name))
+}
+
 /// Put one value into the keyed family, read from stdin.
 ///
 /// # Errors
 ///
 /// A [`UsageError`] when the family or key is not a single path component; an
 /// internal error when the store cannot be written.
-pub fn run_keyed(family: &str, key: &str) -> Result<ExitCode> {
+pub fn run_keyed(input: &mut crate::input::Input, family: &str, key: &str) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let value = verdict_lines()?;
-    let git_dir = git::git_dir(Path::new("."))?;
+    let value = verdict_lines(input)?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     store(&keyed_path(&git_dir, &family, key), &value)?;
     Ok(ExitCode::Success)
 }
@@ -2192,9 +2722,9 @@ pub fn run_keyed(family: &str, key: &str) -> Result<ExitCode> {
 /// is blank — an empty append is a caller with nothing to say, and recording it
 /// would put a record in the log that no fold can distinguish from a torn one.
 /// An internal error when the shard cannot be written or synced.
-pub fn run_journal(family: &str) -> Result<ExitCode> {
+pub fn run_journal(input: &mut crate::input::Input, family: &str) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let record = verdict_lines()?;
+    let record = verdict_lines(input)?;
     let record = record.trim();
     if record.is_empty() {
         return Err(UsageError::raise(String::from(
@@ -2206,7 +2736,7 @@ pub fn run_journal(family: &str) -> Result<ExitCode> {
             "a record is one line; a multi-line append would fold back as several records",
         )));
     }
-    let git_dir = git::git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     let store_dir = journal_store(&git_dir, &family);
     let shard = crate::journal::shard_id(Path::new("."));
     crate::journal::append_line(&store_dir, &shard, record)?;
@@ -2227,8 +2757,8 @@ pub fn run_journal(family: &str) -> Result<ExitCode> {
 /// internal error when the git directory cannot be resolved.
 pub fn run_keyed_show(family: &str, key: &str, out: &mut dyn std::io::Write) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let git_dir = git::git_dir(Path::new("."))?;
-    match std::fs::read_to_string(keyed_path(&git_dir, &family, key)) {
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
+    match crate::fsio::stream::bounded_text(keyed_path(&git_dir, &family, key), KEYED_BOUND) {
         Ok(value) => {
             writeln!(out, "hit")?;
             write!(out, "{value}")?;
@@ -2249,7 +2779,7 @@ pub fn run_keyed_show(family: &str, key: &str, out: &mut dyn std::io::Write) -> 
 /// error when the git directory cannot be resolved.
 pub fn run_journal_show(family: &str, out: &mut dyn std::io::Write) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
-    let git_dir = git::git_dir(Path::new("."))?;
+    let git_dir = crate::git::store_git_dir(Path::new("."))?;
     let store_dir = journal_store(&git_dir, &family);
     match crate::journal::fold_lines(&store_dir) {
         crate::journal::Fold::Nothing => writeln!(out, "nothing")?,
@@ -2268,8 +2798,20 @@ pub fn run_journal_show(family: &str, out: &mut dyn std::io::Write) -> Result<Ex
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::*;
+    /// Fails by: a checkout's slot published as a receipt, or a content or
+    /// verdict key withheld as a slot.
+    #[test]
+    fn only_a_checkout_slot_key_is_withheld() {
+        assert!(super::is_checkout_slot(b"f-a\0pending@/tmp/x/.git"));
+        assert!(!super::is_checkout_slot(&super::receipt_key("f-a", "0a1b")));
+        assert!(!super::is_checkout_slot(&super::receipt_key_verdict(
+            "f-a", "0a1b", "pass"
+        )));
+        assert!(!super::is_checkout_slot(b"no-separator@x"));
+    }
 
+    use super::*;
+    #[cfg(test)]
     /// A committed repository carrying `files`, entered as this case's working
     /// directory. nextest runs each case in its own process, so the move is
     /// this case's; its state root is contained for the same reason.
@@ -2287,6 +2829,73 @@ mod tests {
         crate::gitwrite::commit_paths(&repo, &tracked, "fixture").unwrap();
         std::env::set_current_dir(&repo).expect("enter the fixture");
         repo
+    }
+
+    #[test]
+    fn the_unit_store_lives_in_the_common_git_dir() {
+        let repo = enter_repo("units-path", &[("a", "a")]);
+        let path = units_path(&repo).unwrap();
+        assert!(
+            path.ends_with(".git/batten-records/units.redb"),
+            "{}",
+            path.display()
+        );
+        assert!(path.is_absolute(), "{}", path.display());
+    }
+
+    /// CLOUD-2979: retention removes the least recently used group first and
+    /// stops once the store fits, never the lap's own branch, and keeps a
+    /// `step` row a kept group's `step_at_commit` row points at.
+    /// Fails by: size read from the file's length (redb never shrinks it, so
+    /// every group would go), the highest stamp removed first, the own branch
+    /// removed, or a pointed-at row dropped with its group.
+    #[test]
+    fn retention_removes_the_least_recently_used_group_until_the_store_fits() {
+        use batten_facts::unit_store::{STEP, STEP_AT_COMMIT};
+        let repo = enter_repo("retain-recent", &[("a", "a")]);
+        let units = open_units(&repo).unwrap();
+        let fill = |step: &str, branch: &str, n: u8| {
+            units.set_origin(step, branch);
+            for i in 0..n {
+                let key = receipt_key(step, &format!("k{i}"));
+                units.put(STEP, &key, &[i; 4096], "c").unwrap();
+            }
+        };
+        fill("old", "x", 8);
+        fill("mid", "y", 8);
+        fill("own", "lap", 8);
+        // `mid` points at one of `old`'s receipts, which must outlive `old`.
+        units.set_origin("mid", "y");
+        units.put(STEP_AT_COMMIT, b"at", b"k3", "c").unwrap();
+        let held = units.stored_bytes().unwrap();
+        assert_eq!(
+            retain_recent(&units, held, "lap").unwrap(),
+            0,
+            "already fits"
+        );
+        assert_eq!(retain_recent(&units, held - 1, "lap").unwrap(), 1);
+        let groups = units.groups().unwrap();
+        let has = |step: &str| groups.keys().any(|(name, _)| name == step);
+        assert!(!has("old") && has("mid") && has("own"), "{groups:?}");
+        assert!(
+            units
+                .get(STEP, &receipt_key("old", "k3"))
+                .unwrap()
+                .is_some(),
+            "the pointed-at receipt is kept"
+        );
+        assert_eq!(
+            retain_recent(&units, 1, "lap").unwrap(),
+            1,
+            "never the lap's branch"
+        );
+        let left = units.groups().unwrap();
+        assert_eq!(
+            left.keys()
+                .map(|(step, _)| step.as_str())
+                .collect::<Vec<_>>(),
+            ["own"]
+        );
     }
 
     fn inputs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -2353,6 +2962,26 @@ mod tests {
         assert!(plan_validated("a pending\n\nb completed\n").is_ok());
         assert!(plan_validated("a bogus\n").is_err());
         assert!(plan_validated("a\n").is_err());
+    }
+
+    /// Fails by: an id the input does not name dropped, a named one not
+    /// updated, or a count that disagrees with what moved (CLOUD-2807).
+    #[test]
+    fn a_merge_keeps_every_id_the_input_does_not_name() {
+        let merged = plan_merged(
+            "a completed\nb pending\nc pending\n",
+            "b completed\nc pending\nd pending\nd in_progress\n",
+        );
+        assert_eq!(
+            merged,
+            PlanMerge {
+                body: "a completed\nb completed\nc pending\nd in_progress\n".to_owned(),
+                added: 1,
+                changed: 1,
+                kept: 2,
+            }
+        );
+        assert_eq!(plan_merged("", "x pending\n").body, "x pending\n");
     }
 
     /// Fails by: a non-tracker family clearing the tracker records, or a
@@ -2468,6 +3097,7 @@ mod tests {
         enter_repo("record-derive-unknown", &[("batten.toml", "version = [\n")]);
         assert!(
             refusal(derive_reading(
+                &mut crate::input::Input::new(Some(String::new()), None, None),
                 "nope",
                 &inputs(&[]),
                 &Overrides::default(),
@@ -2485,6 +3115,7 @@ mod tests {
         let none = Overrides::default();
         assert!(
             derive_reading(
+                &mut crate::input::Input::new(Some(String::new()), None, None),
                 "evaluator-io-probe",
                 &inputs(&[("status", "0"), ("test", "t")]),
                 &none,
@@ -2492,11 +3123,21 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(derive_reading("signing-posture", &inputs(&[]), &none, None).is_ok());
+        assert!(
+            derive_reading(
+                &mut crate::input::Input::new(Some(String::new()), None, None),
+                "signing-posture",
+                &inputs(&[]),
+                &none,
+                None
+            )
+            .is_ok()
+        );
 
         let transcripts = repo.parent().unwrap().join("transcripts");
         std::fs::create_dir_all(&transcripts).unwrap();
         let corpus = derive_reading(
+            &mut crate::input::Input::new(Some(String::new()), None, None),
             "transcript-corpus",
             &inputs(&[("root", transcripts.to_str().unwrap()), ("threshold", "3")]),
             &none,
@@ -2507,6 +3148,7 @@ mod tests {
         let unwalkable = repo.parent().unwrap().join("no-such-root");
         assert!(
             refusal(derive_reading(
+                &mut crate::input::Input::new(Some(String::new()), None, None),
                 "transcript-corpus",
                 &inputs(&[("root", unwalkable.to_str().unwrap()), ("threshold", "3")]),
                 &none,
@@ -2517,15 +3159,77 @@ mod tests {
 
         for family in [crate::released::FAMILY, "done"] {
             assert!(
-                !refusal(derive_reading(family, &inputs(&[]), &none, None))
-                    .is_some_and(|error| error.contains(UNDECLARED)),
+                !refusal(derive_reading(
+                    &mut crate::input::Input::new(Some(String::new()), None, None),
+                    family,
+                    &inputs(&[]),
+                    &none,
+                    None
+                ))
+                .is_some_and(|error| error.contains(UNDECLARED)),
                 "{family} has a reading"
             );
         }
         assert!(
-            refusal(derive_reading("nope", &inputs(&[]), &none, None))
-                .is_some_and(|error| error.contains(UNDECLARED))
+            refusal(derive_reading(
+                &mut crate::input::Input::new(Some(String::new()), None, None),
+                "nope",
+                &inputs(&[]),
+                &none,
+                None
+            ))
+            .is_some_and(|error| error.contains(UNDECLARED))
         );
+    }
+
+    /// Fails by: a member's own name in its reach, an external package listed,
+    /// a transitive member missed, or the lines out of sorted order (CLOUD-2798).
+    #[test]
+    fn the_crate_reach_reading_lists_each_members_reached_members_sorted() {
+        enter_repo("record-crate-reach", &[("batten.toml", PATTERNS)]);
+        let package = |name: &str, deps: &[&str]| {
+            batten_facts::json::json!({
+                "id": format!("{name} 1.0.0"),
+                "name": name,
+                "dependencies": deps.iter().map(|dep| batten_facts::json::json!({ "name": dep })).collect::<Vec<_>>(),
+            })
+        };
+        let node = |name: &str, deps: &[&str]| {
+            batten_facts::json::json!({
+                "id": format!("{name} 1.0.0"),
+                "features": [],
+                "deps": deps
+                    .iter()
+                    .map(|dep| batten_facts::json::json!({ "pkg": format!("{dep} 1.0.0") }))
+                    .collect::<Vec<_>>(),
+            })
+        };
+        // `top` reaches `mid` directly and `low` through it; `ext` is not a
+        // member and is never listed.
+        let meta = batten_facts::json::json!({
+            "packages": [
+                package("top", &["mid", "ext"]),
+                package("mid", &["low"]),
+                package("low", &[]),
+                package("ext", &[]),
+            ],
+            "resolve": { "nodes": [
+                node("top", &["mid", "ext"]),
+                node("mid", &["low"]),
+                node("low", &[]),
+                node("ext", &[]),
+            ] },
+            "workspace_members": ["top 1.0.0", "mid 1.0.0", "low 1.0.0"],
+        });
+        let reading = derive_reading(
+            &mut crate::input::Input::new(Some(String::new()), None, None),
+            "crate-reach",
+            &inputs(&[]),
+            &Overrides::default(),
+            Some(&meta.to_string()),
+        )
+        .unwrap();
+        assert_eq!(reading, "reach low\nreach mid low\nreach top low,mid\n");
     }
 
     /// Fails by: a vendored `links` crate reported, an unvendored one missed,
@@ -2534,13 +3238,13 @@ mod tests {
     fn the_macos_link_reading_names_exactly_what_needs_an_sdk() {
         enter_repo("record-macos-link", &[("batten.toml", PATTERNS)]);
         let package = |name: &str, links: Option<&str>| {
-            let mut package = serde_json::json!({
+            let mut package = batten_facts::json::json!({
                 "id": format!("{name} 1.0.0"),
                 "name": name,
                 "dependencies": [],
             });
             if let Some(links) = links {
-                package["links"] = serde_json::json!(links);
+                package["links"] = batten_facts::json::json!(links);
             }
             package
         };
@@ -2548,20 +3252,20 @@ mod tests {
         let mut app = package("app", None);
         app["dependencies"] = leaves
             .iter()
-            .map(|name| serde_json::json!({ "name": name }))
+            .map(|name| batten_facts::json::json!({ "name": name }))
             .collect();
-        let mut nodes = vec![serde_json::json!({
+        let mut nodes = vec![batten_facts::json::json!({
             "id": "app 1.0.0",
             "features": [],
             "deps": leaves
                 .iter()
-                .map(|name| serde_json::json!({ "pkg": format!("{name} 1.0.0") }))
+                .map(|name| batten_facts::json::json!({ "pkg": format!("{name} 1.0.0") }))
                 .collect::<Vec<_>>(),
         })];
         nodes.extend(leaves.iter().map(
-            |name| serde_json::json!({ "id": format!("{name} 1.0.0"), "features": [], "deps": [] }),
+            |name| batten_facts::json::json!({ "id": format!("{name} 1.0.0"), "features": [], "deps": [] }),
         ));
-        let meta = serde_json::json!({
+        let meta = batten_facts::json::json!({
             "packages": [
                 app,
                 package("sys", Some("ssl")),
@@ -2573,6 +3277,7 @@ mod tests {
             "workspace_members": ["app 1.0.0"],
         });
         let reading = derive_reading(
+            &mut crate::input::Input::new(Some(String::new()), None, None),
             "macos-link",
             &inputs(&[("framework", "fw"), ("vendored", "vend")]),
             &Overrides::default(),
@@ -2602,12 +3307,22 @@ mod tests {
             ])
         };
         assert!(
-            refusal(turn_reading("turn", &asked("bare", "1"), &none))
-                .is_some_and(|error| error.contains("has no `key` group"))
+            refusal(turn_reading(
+                &mut crate::input::Input::new(Some(String::new()), None, None),
+                "turn",
+                &asked("bare", "1"),
+                &none
+            ))
+            .is_some_and(|error| error.contains("has no `key` group"))
         );
         assert!(
-            refusal(turn_reading("turn", &asked("key", "0"), &none))
-                .is_some_and(|error| error.contains("1-indexed"))
+            refusal(turn_reading(
+                &mut crate::input::Input::new(Some(String::new()), None, None),
+                "turn",
+                &asked("key", "0"),
+                &none
+            ))
+            .is_some_and(|error| error.contains("1-indexed"))
         );
     }
 
@@ -2637,5 +3352,66 @@ mod tests {
         run_suites(true, &mut out, &mut err).unwrap();
         assert!(out.is_empty());
         assert!(corpus.is_file());
+    }
+
+    /// Fails by: a group's records not listed (eviction ranks nothing and
+    /// the store grows a receipt per key), listed under another name than the
+    /// one `keyed_group_remove` takes, or another group's listed with them.
+    #[test]
+    fn a_groups_records_are_listed_by_the_name_that_removes_them() {
+        let git_dir = crate::scratch::scratch("record-keyed-group");
+        keyed_group_write(&git_dir, "fam", "g", "k1", "one").unwrap();
+        keyed_group_write(&git_dir, "fam", "g", "k2", "two").unwrap();
+        keyed_group_write(&git_dir, "fam", "other", "k3", "three").unwrap();
+        let mut listed = keyed_group_entries(&git_dir, "fam", "g");
+        listed.sort();
+        let mut expected = vec![
+            (crate::tools::digest(b"k1"), String::from("one")),
+            (crate::tools::digest(b"k2"), String::from("two")),
+        ];
+        expected.sort();
+        assert_eq!(listed, expected);
+        keyed_group_remove(&git_dir, "fam", "g", &crate::tools::digest(b"k1")).unwrap();
+        assert_eq!(keyed_group_entries(&git_dir, "fam", "g").len(), 1);
+    }
+
+    /// Fails by: a `--config-in` authority ignored because the working
+    /// directory holds no `batten.toml` of its own, so the reading abstains
+    /// where the named authority should be read. With no inputs, reading it
+    /// stops at the first one the family requires.
+    #[test]
+    fn a_named_authority_is_read_where_the_directory_holds_none() {
+        let authority = crate::scratch::scratch("decide-config-in-authority").join("repo");
+        std::fs::create_dir_all(&authority).unwrap();
+        std::fs::write(
+            authority.join(crate::config_model::CONFIG_FILE),
+            "version = 1\n",
+        )
+        .unwrap();
+        crate::gitwrite::commit_paths(
+            &authority,
+            &[crate::config_model::CONFIG_FILE.to_owned()],
+            "authority",
+        )
+        .unwrap();
+        let repo = enter_repo("decide-config-in", &[("README.md", "x\n")]);
+        assert!(
+            !repo.join(crate::config_model::CONFIG_FILE).exists(),
+            "the premise: no authority here"
+        );
+        let overrides = Overrides {
+            config_in: Some(authority.display().to_string()),
+            ..Overrides::default()
+        };
+        let said = decide_record(
+            &mut crate::input::Input::new(Some(String::new()), None, None),
+            TURN_FAMILY,
+            &[],
+            &overrides,
+        )
+        .map(|decision| format!("{decision:?}"))
+        .unwrap_err()
+        .to_string();
+        assert!(said.contains("--input citation="), "{said}");
     }
 }

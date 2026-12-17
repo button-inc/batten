@@ -1,0 +1,16 @@
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH batten-codemod-run 1  batten 
+.SH NAME
+batten\-codemod\-run \- Apply one recipe to this tree: only files holding its literals are parsed and rewritten
+.SH SYNOPSIS
+\fBbatten codemod run\fR [\fB\-h\fR|\fB\-\-help\fR] <\fIname\fR> 
+.SH DESCRIPTION
+Apply one recipe to this tree: only files holding its literals are parsed and rewritten
+.SH OPTIONS
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+<\fIname\fR>
+The recipe: `<preset>/<name>` for a preset\*(Aqs, or a `[[codemod]]` row\*(Aqs name

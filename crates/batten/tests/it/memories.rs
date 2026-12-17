@@ -45,7 +45,7 @@ use crate::common;
 
 use std::path::Path;
 
-use common::{git_in, run, scratch, stdout, write};
+use common::{git_in, run_in, scratch, write};
 
 /// The rule's own id, which is also what `--rule` selects.
 const RULE: &str = "memory point missing";
@@ -156,9 +156,11 @@ target = "policy/memories.rego"
     for (path, body) in files {
         write(&dir, path, body);
     }
-    git_in(&dir, &["init", "--initial-branch=main"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-m", "fixture"]);
+    // IN PROCESS (CLOUD-2904): gix initialises and commits what three `git`
+    // processes did, which were most of a case's time on the release build.
+    let mut paths = Vec::new();
+    common::worktree_files(&dir, &dir, &mut paths);
+    batten::gitwrite::commit_paths(&dir, &paths, "fixture").expect("commit the fixture");
     dir
 }
 
@@ -171,8 +173,10 @@ target = "policy/memories.rego"
 /// while the exit code was already right — a false negative that looked like a
 /// broken predicate.
 fn judge(dir: &Path) -> (Option<i32>, String) {
-    let out = run(dir, &["check", "--rule", RULE]);
-    (out.status.code(), stdout(&out))
+    // IN PROCESS (CLOUD-2904): the same `check --rule` the binary dispatches,
+    // through `common::run_in`, so a case pays no process.
+    let ran = run_in(dir, &["check", "--rule", RULE]);
+    (Some(ran.code), ran.out)
 }
 
 /// A memory tree whose graph is coherent.
@@ -454,8 +458,7 @@ fn an_unreadable_referrer_reaches_the_could_not_look_channel() {
     // express the case at all.
     std::fs::write(dir.join("BROKEN.md"), [0x6d, 0x65, 0x6d, 0x3a, 0xff, 0xfe])
         .expect("write the unreadable referrer");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-m", "an unreadable referrer"]);
+    crate::common::commit_all(&dir, "an unreadable referrer");
 
     let (code, said) = judge(&dir);
     assert_eq!(
@@ -527,11 +530,10 @@ fn a_memory_exactly_at_the_ceiling_passes() {
     // THE BOUNDARY IS `<=`. `memory-ceiling-off-by-one` turns the comparison into
     // `>=`, which refuses this file, so this case is what kills it.
     let dir = ceiling_fixture("memories-ceiling-at", CEILING);
-    let out = run(&dir, &["check"]);
-    let said = stdout(&out);
+    let out = run_in(&dir, &["check"]);
+    let said = out.out.clone();
     assert_eq!(
-        out.status.code(),
-        Some(0),
+        out.code, 0,
         "a memory exactly at the ceiling is readable whole\n{said}"
     );
 }
@@ -541,9 +543,9 @@ fn a_memory_one_byte_over_the_ceiling_is_refused_by_path() {
     // One byte over refuses, and the finding points at the FILE — the thing to
     // split — never at the set, and never at the small sibling that is fine.
     let dir = ceiling_fixture("memories-ceiling-over", CEILING + 1);
-    let out = run(&dir, &["check"]);
-    let said = stdout(&out);
-    assert_eq!(out.status.code(), Some(2), "{said}");
+    let out = run_in(&dir, &["check"]);
+    let said = out.out.clone();
+    assert_eq!(out.code, 2, "{said}");
     assert!(said.contains(".serena/memories/sized.md"), "{said}");
     assert!(!said.contains("small/note.md"), "{said}");
 }

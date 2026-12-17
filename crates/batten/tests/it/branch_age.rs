@@ -152,8 +152,7 @@ fn consumer(name: &str) -> (PathBuf, PathBuf) {
         &std::fs::read_to_string(at_root("policy/branch-age.rego"))
             .expect("the module this tier exists for"),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     (dir, scratch(&format!("branch-age-{name}-forge")))
 }
 
@@ -215,12 +214,12 @@ fn forge_answers(
 }
 
 fn against(dir: &Path, forge: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 

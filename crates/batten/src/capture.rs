@@ -77,6 +77,10 @@ pub enum Stream {
     /// names a handle returning exactly them. Appended, and sealed-only for
     /// [`Stream::Response`]'s reason — it is written whole.
     Advisory,
+    /// What was written to a child's standard input: the third of a run's
+    /// three byte streams, recorded beside the two it answered in
+    /// [`Interleaved`]. Appended, and sealed-only: batten writes it whole.
+    Stdin,
 }
 
 impl Stream {
@@ -87,6 +91,7 @@ impl Stream {
         Stream::Stderr,
         Stream::Response,
         Stream::Advisory,
+        Stream::Stdin,
     ];
 
     /// The stable token used in the store key and in the hashed preimage.
@@ -97,6 +102,7 @@ impl Stream {
             Stream::Stderr => "stderr",
             Stream::Response => "response",
             Stream::Advisory => "advisory",
+            Stream::Stdin => "stdin",
         }
     }
 }
@@ -131,7 +137,7 @@ impl LiveStream {
     pub const fn new(stream: Stream) -> Option<LiveStream> {
         match stream {
             Stream::Stdout | Stream::Stderr => Some(LiveStream(stream)),
-            Stream::Response | Stream::Advisory => None,
+            Stream::Response | Stream::Advisory | Stream::Stdin => None,
         }
     }
 
@@ -413,20 +419,20 @@ pub struct Decoded {
 ///
 /// None today; the signature keeps the could-not-look channel for a host whose
 /// member cannot be serialized at all.
-pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static str> {
+pub fn decode_response(result: &batten_facts::json::Value) -> Result<Decoded, &'static str> {
     match result {
-        serde_json::Value::String(text) => Ok(Decoded {
+        batten_facts::json::Value::String(text) => Ok(Decoded {
             bytes: text.as_bytes().to_vec(),
             blocks: 1,
             fidelity: Fidelity::DecodedContent,
         }),
-        serde_json::Value::Array(items) => {
+        batten_facts::json::Value::Array(items) => {
             let mut bytes = Vec::new();
             let mut blocks = 0;
             for item in items {
                 // A block whose `text` is a string contributes it; anything else
                 // in the array is framing this decoder does not claim to read.
-                if let Some(text) = item.get("text").and_then(serde_json::Value::as_str) {
+                if let Some(text) = item.get("text").and_then(batten_facts::json::Value::as_str) {
                     bytes.extend_from_slice(text.as_bytes());
                     blocks += 1;
                 }
@@ -442,18 +448,9 @@ pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static s
                 fidelity: Fidelity::DecodedContent,
             })
         }
-        serde_json::Value::Object(map) => {
-            // A FIXED ORDER, declared here rather than taken from the map: two
-            // runs over one value must produce one digest (§6), and iteration
-            // order is not a promise a caller can rely on.
-            let mut bytes = Vec::new();
-            let mut blocks = 0;
-            for key in ["stdout", "stderr"] {
-                if let Some(text) = map.get(key).and_then(serde_json::Value::as_str) {
-                    bytes.extend_from_slice(text.as_bytes());
-                    blocks += 1;
-                }
-            }
+        batten_facts::json::Value::Object(map) => {
+            // `stdout` then `stderr`, in the fixed order `shell_streams` declares.
+            let (bytes, blocks) = crate::facts::shell_streams(map);
             // An empty object is zero bytes, for the empty array's reason. An
             // object with members but none we read is a shape, not an absence.
             if blocks == 0 && !map.is_empty() {
@@ -472,10 +469,8 @@ pub fn decode_response(result: &serde_json::Value) -> Result<Decoded, &'static s
 }
 
 /// A response in no text shape, stored as its canonical JSON (CLOUD-2223).
-//MUTANT-SUITE crates/batten/tests/it/result_bound.rs
-//MUTANT structured-result-dropped|s@^    serde_json::to_vec(result)$@    Err::<Vec<u8>, ()>(())@|a_structured_tool_result_is_stored
-fn structured(result: &serde_json::Value) -> Result<Decoded, &'static str> {
-    serde_json::to_vec(result)
+fn structured(result: &batten_facts::json::Value) -> Result<Decoded, &'static str> {
+    batten_facts::json::to_vec(result)
         .map(|bytes| Decoded {
             bytes,
             blocks: 1,
@@ -517,7 +512,7 @@ impl Capture {
 ///
 /// When the state root cannot be resolved.
 pub(crate) fn captures_dir(repo_root: &Path) -> Result<PathBuf> {
-    Ok(state::repo_state_dir(repo_root)?.join("captures"))
+    Ok(state::repo_state_dir(&crate::git::state_checkout(repo_root))?.join("captures"))
 }
 
 /// The capture store's mode: owner only (CLOUD-918).
@@ -727,7 +722,7 @@ impl Index {
     /// When the repository's state directory cannot be resolved.
     pub fn open(repo_root: &Path) -> Result<Index> {
         Ok(Index {
-            at: state::repo_state_dir(repo_root)?.join(INDEX_FILE),
+            at: state::repo_state_dir(&crate::git::state_checkout(repo_root))?.join(INDEX_FILE),
         })
     }
 
@@ -762,7 +757,7 @@ impl Index {
     /// truncation, and a crash mid-write leaves the old index rather than a
     /// partial one.
     ///
-    /// `fs4` for the reason [`Spool`] already gives: an OS advisory lock is
+    /// The std file lock, for the reason [`Spool`] already gives: an OS advisory lock is
     /// released by the kernel when its holder dies, so a process killed mid-record
     /// does not leave a lock nobody can release.
     pub fn record(&self, locator: &Locator, address: &identity::ContentAddress) -> Result<()> {
@@ -778,13 +773,28 @@ impl Index {
             .write(true)
             .open(&lock_at)
             .with_context(|| "the locator index lock could not be opened".to_owned())?;
-        fs4::FileExt::lock(&lock)
-            .with_context(|| "the locator index lock could not be taken".to_owned())?;
+        // WAITED ON THROUGH `lock_wait`, never a blocking `flock` (CLOUD-2789):
+        // the wait wakes on the holder's close, and a lock this process already
+        // holds is refused rather than waited on by itself.
+        let held = match batten_ambient::lock_wait::acquire(
+            lock,
+            &lock_at,
+            batten_ambient::lock_wait::Mode::Exclusive,
+            None,
+        )
+        .with_context(|| "the locator index lock could not be taken".to_owned())?
+        {
+            batten_ambient::lock_wait::Taken::Held(held) => held,
+            batten_ambient::lock_wait::Taken::Stopped
+            | batten_ambient::lock_wait::Taken::Reentrant => {
+                anyhow::bail!("the locator index lock is already held by this thread")
+            }
+        };
 
         let recorded = self.record_locked(locator, address);
-        // Released explicitly so the unlock is ordered before the function
-        // returns, rather than at whatever point the handle happens to drop.
-        let _ = fs4::FileExt::unlock(&lock);
+        // Released explicitly so the release is ordered before the function
+        // returns: the CLOSE is the release, and the event a waiter wakes on.
+        drop(held);
         recorded
     }
 
@@ -860,7 +870,7 @@ impl Index {
     /// repository that has recorded nothing yet has an empty index, and calling
     /// that unreadable would make every first comparison `Unavailable`.
     fn lines(&self) -> Option<Vec<String>> {
-        match std::fs::read_to_string(&self.at) {
+        match crate::fsio::read_to_string(&self.at) {
             Ok(text) => Some(text.lines().map(str::to_owned).collect()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
             Err(_) => None,
@@ -957,6 +967,28 @@ pub fn store_in_as(
     // the fix — the loop is bounded, because a directory that refuses every name
     // is a storage failure rather than a collision. Caught in review; the
     // predecessor used `File::create`, which truncated the stale file instead.
+    //
+    // AN IDENTICAL RECORD IS NOT REWRITTEN (CLOUD-2904): the truncation hazard
+    // above is a record whose bytes DIFFER from its digest's promise, and one
+    // read compares them. Equal bytes are synced in place at the caller's tier
+    // (an unwritten file has no dirty pages, so this costs nothing) — every run
+    // of a quiet command stores the same empty record, and the staging file,
+    // its write and its rename were a fixed cost of each.
+    if let Ok(existing) = std::fs::File::open(&path)
+        && existing
+            .metadata()
+            .is_ok_and(|meta| meta.len() == bytes.len() as u64)
+        && crate::fsio::stream::holds(&path, bytes)
+    {
+        persist
+            .sync(&existing)
+            .with_context(|| format!("sync the capture {}", path.display()))?;
+        return Ok(Capture {
+            stream: stream.as_str(),
+            bytes: bytes.len() as u64,
+            digest,
+        });
+    }
     let (mut file, staging) = open_staging(&dir, &format!("{}-{digest}", stream.as_str()))?;
     file.write_all(bytes)
         .with_context(|| format!("write the capture {}", staging.display()))?;
@@ -1108,14 +1140,14 @@ pub enum LiveRead {
 /// different bytes. A spool with a watermark is the smallest thing that makes
 /// "read what has arrived so far" a well-defined question.
 ///
-/// ## The lock, and why it is `fs4` rather than an in-process primitive
+/// ## The lock, and why it is the std file lock rather than an in-process primitive
 ///
 /// One writer, N readers — adopted as a **shape**, not as a library. The reason
 /// it is a file lock is the property this substrate has to survive: **an OS
 /// advisory lock is released by the kernel when its holder dies.** A supervisor
 /// `SIGKILL`ed mid-write (CLOUD-427) leaves an in-process lock nowhere and a
 /// `flock` released, with the watermark naming exactly how much of the spool is
-/// real. `fs4` is already here for [`crate::journal`], so this costs nothing new.
+/// real. std `File::try_lock` serves [`crate::journal`] too, so this costs nothing new.
 ///
 /// **Rewritten 2026-08-21 (CLOUD-747).** This section used to argue partly that
 /// the crate "links no async runtime and adding one for a lock primitive is a
@@ -1145,7 +1177,14 @@ pub enum LiveRead {
 #[derive(Debug)]
 pub struct Spool {
     /// The append-only data file.
-    data: std::fs::File,
+    /// `None` until the first commit: a command that writes nothing to a stream
+    /// leaves no spool, directory or watermark behind for it (CLOUD-2904).
+    data: Option<std::fs::File>,
+    /// The directory the spool lives in, created at the first commit.
+    dir: PathBuf,
+    /// Whether the first open truncates: a fresh spool does (a reused pid must
+    /// not inherit a dead run's bytes), a [`Spool::reopen`]ed one appends.
+    fresh: bool,
     /// Where the data file lives, for removal at seal.
     data_path: PathBuf,
     /// The readers' lock file, removed at seal; the writer never takes it.
@@ -1178,22 +1217,25 @@ impl Spool {
     ///
     /// Returns an error when the spool cannot be created.
     pub fn open_in(dir: &Path, stream: LiveStream, key: &str) -> Result<Self> {
+        // Lazy (CLOUD-2904), but only past the directory: making it here is
+        // what fails a run whose spool cannot exist before its child does any
+        // work (`a_teed_child_is_reaped_when_its_output_cannot_be_written`),
+        // and once it exists that is one `mkdir` answering EEXIST. The data
+        // file and watermark wait for the first commit, so a reader of a spool
+        // not yet written sees `LiveRead::Absent`.
         let dir = dir.to_path_buf();
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("create the live capture directory {}", dir.display()))?;
         let handle = live_handle(stream, key);
         let data_path = dir.join(&handle);
-        // Truncating on open, not appending: a pid can be reused, and inheriting
-        // a dead run's bytes under a live handle would be worse than losing them.
-        let data = std::fs::File::create(&data_path) // stream: watermark-committed spool
-            .with_context(|| format!("open the spool {}", data_path.display()))?;
         let watermark_path = dir.join(format!("{handle}.watermark"));
-        crate::durable::replace(&watermark_path, "0\n")
-            .with_context(|| format!("open the watermark {}", watermark_path.display()))?;
+        let lock_path = dir.join(format!("{handle}.lock"));
         Ok(Spool {
-            data,
+            data: None,
+            dir,
+            fresh: true,
             data_path,
-            lock_path: dir.join(format!("{handle}.lock")),
+            lock_path,
             watermark_path,
             written: 0,
         })
@@ -1206,19 +1248,60 @@ impl Spool {
     /// Returns an error when the append or the publish fails. A reader holding
     /// the lock delays nothing — see the type's docs.
     pub fn commit(&mut self, bytes: &[u8]) -> Result<()> {
-        self.data
-            .write_all(bytes)
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let data = if let Some(data) = &mut self.data {
+            data
+        } else {
+            std::fs::create_dir_all(&self.dir).with_context(|| {
+                format!("create the live capture directory {}", self.dir.display())
+            })?;
+            // Truncating a fresh spool, not appending: a pid can be reused,
+            // and inheriting a dead run's bytes under a live handle would be
+            // worse than losing them.
+            let data = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(self.fresh)
+                .append(!self.fresh) // stream: watermark-committed spool
+                .open(&self.data_path)
+                .with_context(|| format!("open the spool {}", self.data_path.display()))?;
+            self.data.insert(data)
+        };
+        data.write_all(bytes)
             .with_context(|| format!("append to the spool {}", self.data_path.display()))?;
-        self.data
-            .flush()
+        data.flush()
             .with_context(|| format!("flush the spool {}", self.data_path.display()))?;
         self.written += bytes.len() as u64;
         // Unconditional: the rename is the atomicity, and a skipped publish has
         // no later one to carry it when the command goes quiet (CLOUD-2237).
-        crate::durable::replace(&self.watermark_path, format!("{}\n", self.written))
-            .with_context(|| format!("publish the watermark {}", self.watermark_path.display()))
+        // UNSYNCED (CLOUD-3126): the watermark only says how far a live reader
+        // may read, and the seal removes it; a power loss loses a progress view,
+        // never a record. Synced, it was two fsyncs per chunk of every command.
+        crate::durable::replace_as(
+            &self.watermark_path,
+            format!("{}\n", self.written),
+            crate::durable::Persist::Atomic,
+        )
+        .with_context(|| format!("publish the watermark {}", self.watermark_path.display()))
+    }
+}
+
+/// A spool is a [`crate::stream::pump`] sink: each chunk is one [`Spool::commit`],
+/// appended and published before the pump reads the next.
+impl Write for Spool {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.commit(bytes).map_err(std::io::Error::other)?;
+        Ok(bytes.len())
     }
 
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Spool {
     /// A second handle on the same spool, without truncating it.
     ///
     /// For the one case that needs it: a drain that hit its deadline leaves the
@@ -1233,13 +1316,22 @@ impl Spool {
     pub fn reopen(&self) -> Result<Self> {
         // stream: the spool is a byte stream committed by its watermark, which
         // `durable::replace` publishes; the data handle itself is the stream.
-        let data = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true) // stream:
-            .open(&self.data_path)
-            .with_context(|| format!("reopen the spool {}", self.data_path.display()))?;
+        // A spool never written stays unopened here too; its first commit
+        // appends rather than truncates.
+        let data = match self.data {
+            Some(_) => Some(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true) // stream:
+                    .open(&self.data_path)
+                    .with_context(|| format!("reopen the spool {}", self.data_path.display()))?,
+            ),
+            None => None,
+        };
         Ok(Spool {
             data,
+            dir: self.dir.clone(),
+            fresh: false,
             data_path: self.data_path.clone(),
             lock_path: self.lock_path.clone(),
             watermark_path: self.watermark_path.clone(),
@@ -1317,15 +1409,15 @@ pub fn read_live_in(
         .write(true)
         .open(&lock_path)
         .with_context(|| format!("open the spool lock {}", lock_path.display()))?;
-    match fs4::FileExt::try_lock_shared(&lock) {
+    match lock.try_lock_shared() {
         Ok(()) => {}
-        Err(fs4::TryLockError::WouldBlock) => return Ok(LiveRead::Busy),
-        Err(fs4::TryLockError::Error(err)) => {
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(LiveRead::Busy),
+        Err(std::fs::TryLockError::Error(err)) => {
             return Err(anyhow::Error::from(err))
                 .with_context(|| format!("take the spool lock {}", lock_path.display()));
         }
     }
-    let committed = std::fs::read_to_string(&watermark_path)
+    let committed = crate::fsio::read_to_string(&watermark_path)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0);
@@ -1362,7 +1454,7 @@ pub fn live_watermark(repo_root: &Path, stream: LiveStream, key: &str) -> Result
 #[must_use]
 pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u64> {
     let path = dir.join(format!("{}.watermark", live_handle(stream, key)));
-    std::fs::read_to_string(&path)
+    crate::fsio::read_to_string(&path)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
 }
@@ -1379,7 +1471,7 @@ pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u6
 /// be read.
 pub fn read(repo_root: &Path, capture: &Capture) -> Result<Vec<u8>> {
     let path = captures_dir(repo_root)?.join(format!("{}-{}", capture.stream, capture.digest));
-    std::fs::read(&path).with_context(|| format!("read the capture {}", path.display()))
+    crate::fsio::read(&path).with_context(|| format!("read the capture {}", path.display()))
 }
 
 /// One top-level field of a stored JSON document, located in its view.
@@ -1393,6 +1485,9 @@ pub struct ViewField {
     pub to: usize,
     /// The content's length in bytes.
     pub bytes: usize,
+    /// The content's `o200k_base` tokens, as [`crate::o200k::chunked_tokens`]
+    /// counts them (CLOUD-2284).
+    pub tokens: u64,
 }
 
 /// Write a line-addressable view of a stored JSON object beside the store, and
@@ -1414,14 +1509,13 @@ pub struct ViewField {
 /// # Errors
 ///
 /// When the state root cannot be resolved or the view cannot be written.
-//MUTANT-SUITE crates/batten/tests/it/mcp_dispatch.rs
-//MUTANT view-index-off-by-one|s@^                from: line + 1,$@                from: line,@|a_reduced_read_points_at_a_view_whose_lines_hold_each_field
 pub fn view(
     repo_root: &Path,
     capture: &Capture,
     bytes: &[u8],
 ) -> Result<Option<(PathBuf, Vec<ViewField>)>> {
-    let Ok(serde_json::Value::Object(document)) = serde_json::from_slice(bytes) else {
+    let Ok(batten_facts::json::Value::Object(document)) = batten_facts::json::from_slice(bytes)
+    else {
         return Ok(None);
     };
     let mut text = String::new();
@@ -1429,8 +1523,8 @@ pub fn view(
     let mut line = 0usize;
     for (key, value) in &document {
         let body = match value {
-            serde_json::Value::String(content) => content.clone(),
-            other => serde_json::to_string_pretty(other)?,
+            batten_facts::json::Value::String(content) => content.clone(),
+            other => batten_facts::json::to_string_pretty(other)?,
         };
         // RFC 6901 escaping, so the pointer the index prints is one `--field`
         // resolves even for a key carrying `/` or `~`.
@@ -1446,10 +1540,10 @@ pub fn view(
         // Emptiness is a property of the VALUE, never of its rendering: a string
         // whose text is `null` or `[]` is content.
         let empty = match value {
-            serde_json::Value::Null => true,
-            serde_json::Value::String(content) => content.is_empty(),
-            serde_json::Value::Array(items) => items.is_empty(),
-            serde_json::Value::Object(fields) => fields.is_empty(),
+            batten_facts::json::Value::Null => true,
+            batten_facts::json::Value::String(content) => content.is_empty(),
+            batten_facts::json::Value::Array(items) => items.is_empty(),
+            batten_facts::json::Value::Object(fields) => fields.is_empty(),
             _ => false,
         };
         if !empty {
@@ -1458,6 +1552,7 @@ pub fn view(
                 from: line + 1,
                 to: line + lines,
                 bytes: body.len(),
+                tokens: crate::o200k::chunked_tokens(body.as_bytes()),
             });
         }
         text.push_str(&body);
@@ -1485,14 +1580,147 @@ pub fn view(
 /// # Errors
 ///
 /// When the state root cannot be resolved or the view cannot be written.
-//MUTANT-SUITE crates/batten/tests/it/result_bound.rs
-//MUTANT result-view-unflattened|s@^            serde_json::Value::Object(fields) if !fields.is_empty() => {$@            serde_json::Value::Object(fields) if fields.is_empty() => {@|an_oversized_result_becomes_a_pointer_to_a_view_of_its_text
 pub fn result_view(
     repo_root: &Path,
     capture: &Capture,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
 ) -> Result<(PathBuf, Vec<ViewField>)> {
     result_view_spilled(repo_root, capture, result, &[])
+}
+
+/// THE ONE POINTER TO STORED OUTPUT (CLOUD-2284), and every site that stores
+/// output in place of printing it builds its line here: a bounded or spilled
+/// tool result, an `mcp call` reduction, a gate log, an advisory overflow and a
+/// captured `exec`. One function, so no two of them can drift.
+///
+/// Each subject is a view field with its lines, bytes and tokens, then each
+/// stored capture's handle; the view is the only route, read in one hop with
+/// offset and limit. No command is named: `--field` alone prints a header, and
+/// a spilled leaf is no JSON document, so a command was a route that chained.
+#[must_use]
+pub fn pointer(path: &Path, index: &[ViewField], stored: &[&Capture]) -> crate::refusal::Refusal {
+    let subjects: Vec<crate::verdict::Subject> = coalesced(index)
+        .iter()
+        .map(|field| {
+            crate::verdict::artifact(&format!(
+                "{}:{}-{}({}B {}T)",
+                field.pointer, field.from, field.to, field.bytes, field.tokens
+            ))
+        })
+        .chain(
+            stored
+                .iter()
+                .map(|capture| crate::verdict::artifact(&capture.handle())),
+        )
+        .collect();
+    crate::refusal::Refusal::engine(
+        crate::error::Native::OutputPointNow,
+        &subjects,
+        crate::refusal::Fix::None,
+    )
+    .with_only_document_route(&path.display().to_string())
+    .with_severity(crate::grammar::Severity::Note)
+}
+
+/// The fields a pointer names: each view field under its ADDRESS, the pointer
+/// cut at its first array index and at two keys, with the ranges, bytes and
+/// tokens of everything under it summed. A pointer naming every leaf grows with
+/// the payload it exists to keep out of the window (a sed edit's diff named each
+/// of its hundreds of lines); the view still carries every leaf's own heading.
+///
+/// A LONE LEAF KEEPS ITS OWN POINTER: cutting is for a pointer that would
+/// otherwise name many, and an MCP answer's one `/0/text` cut to `/` named the
+/// whole response instead of the field it spilled.
+fn coalesced(index: &[ViewField]) -> Vec<ViewField> {
+    // Each address with the original pointer of its first leaf and how many it
+    // holds, so a group of one can give its pointer back.
+    let mut fields: Vec<(ViewField, String, usize)> = Vec::new();
+    for field in index {
+        // A LEADING index is part of the address — an MCP answer is a content
+        // array, and `/0/text` is its field — so the cut applies after it.
+        let mut segments = field.pointer.split('/').skip(1).peekable();
+        let lead = segments
+            .next_if(|segment| segment.parse::<usize>().is_ok())
+            .map_or_default(|index| format!("/{index}"));
+        let address: String = segments
+            .take_while(|segment| segment.parse::<usize>().is_err())
+            .take(2)
+            .fold(lead, |address, segment| format!("{address}/{segment}"));
+        let address = if address.is_empty() {
+            String::from("/")
+        } else {
+            address
+        };
+        match fields.last_mut() {
+            Some((last, _, held)) if last.pointer == address => {
+                last.from = last.from.min(field.from);
+                last.to = last.to.max(field.to);
+                last.bytes += field.bytes;
+                last.tokens += field.tokens;
+                *held += 1;
+            }
+            _ => fields.push((
+                ViewField {
+                    pointer: address,
+                    ..field.clone()
+                },
+                field.pointer.clone(),
+                1,
+            )),
+        }
+    }
+    fields
+        .into_iter()
+        .map(|(group, leaf, held)| {
+            if held == 1 {
+                ViewField {
+                    pointer: leaf,
+                    ..group
+                }
+            } else {
+                group
+            }
+        })
+        .collect()
+}
+
+/// [`pointer`], rendered as the one line a channel of lines carries.
+#[must_use]
+pub fn pointer_line(path: &Path, index: &[ViewField], stored: &[&Capture]) -> String {
+    pointer(path, index, stored).render_finding(crate::refusal::Arm::Pointer)
+}
+
+/// Stored text captures as [`pointer`]'s line, over a view with one section
+/// per stream (`/stdout`, `/stderr`, `/advisory`), keyed by the first: the same
+/// view [`result_view`] writes for a bounded result. `None` when a capture will
+/// not read, or every stream was empty.
+#[must_use]
+pub fn streams_pointer(repo_root: &Path, captures: &[Capture]) -> Option<String> {
+    let mut document = batten_facts::json::Map::new();
+    for capture in captures {
+        let bytes = read(repo_root, capture).ok()?;
+        document.insert(
+            capture.stream.to_owned(),
+            batten_facts::json::Value::String(String::from_utf8_lossy(&bytes).into_owned()),
+        );
+    }
+    let key = captures.first()?;
+    let (path, index) =
+        result_view(repo_root, key, &batten_facts::json::Value::Object(document)).ok()?;
+    let stored: Vec<&Capture> = captures.iter().collect();
+    (!index.is_empty()).then(|| pointer_line(&path, &index, &stored))
+}
+
+impl From<Handle> for Capture {
+    /// The capture a parsed handle names. Its byte count is not in the handle,
+    /// and nothing that addresses a capture by handle reads it.
+    fn from(handle: Handle) -> Self {
+        Capture {
+            stream: handle.stream.as_str(),
+            bytes: 0,
+            digest: handle.digest,
+        }
+    }
 }
 
 /// [`result_view`], where some text leaves were spilled to files by the
@@ -1504,12 +1732,10 @@ pub fn result_view(
 ///
 /// When the state root cannot be resolved, a spilled file cannot be read, or
 /// the view cannot be written.
-//MUTANT-SUITE crates/batten/tests/it/result_bound.rs
-//MUTANT spilled-section-unstreamed|s@^            copy_counted(source, \&mut at.out)?$@            (0, 0)@|an_oversized_result_becomes_a_pointer_to_a_view_of_its_text
 pub fn result_view_spilled(
     repo_root: &Path,
     capture: &Capture,
-    result: &serde_json::Value,
+    result: &batten_facts::json::Value,
     spills: &[(String, PathBuf)],
 ) -> Result<(PathBuf, Vec<ViewField>)> {
     struct Walk<'a> {
@@ -1518,20 +1744,29 @@ pub fn result_view_spilled(
         line: usize,
         spills: &'a [(String, PathBuf)],
     }
-    fn walk(pointer: &str, value: &serde_json::Value, at: &mut Walk<'_>) -> Result<()> {
+    fn walk(pointer: &str, value: &batten_facts::json::Value, at: &mut Walk<'_>) -> Result<()> {
         match value {
-            serde_json::Value::Object(fields) if !fields.is_empty() => {
+            batten_facts::json::Value::Object(fields) if !fields.is_empty() => {
                 for (key, child) in fields {
                     let escaped = key.replace('~', "~0").replace('/', "~1");
                     walk(&format!("{pointer}/{escaped}"), child, at)?;
                 }
                 return Ok(());
             }
-            serde_json::Value::Null => return Ok(()),
+            // ARRAYS ARE WALKED TOO (CLOUD-2284): an MCP content array is
+            // `[{"type": "text", "text": …}]`, and written whole it put its
+            // text under `## /` as one escaped line, the spill marker inside.
+            batten_facts::json::Value::Array(items) if !items.is_empty() => {
+                for (index, child) in items.iter().enumerate() {
+                    walk(&format!("{pointer}/{index}"), child, at)?;
+                }
+                return Ok(());
+            }
+            batten_facts::json::Value::Null => return Ok(()),
             _ => {}
         }
         let spilled = match value {
-            serde_json::Value::String(content) => at
+            batten_facts::json::Value::String(content) => at
                 .spills
                 .iter()
                 .find(|(marker, _)| marker == content)
@@ -1542,8 +1777,8 @@ pub fn result_view_spilled(
         // rendered; any other leaf is rendered here, and left out if that is empty.
         let body = match (spilled, value) {
             (Some(_), _) => String::new(),
-            (None, serde_json::Value::String(content)) => content.clone(),
-            (None, other) => serde_json::to_string_pretty(other)?,
+            (None, batten_facts::json::Value::String(content)) => content.clone(),
+            (None, other) => batten_facts::json::to_string_pretty(other)?,
         };
         if spilled.is_none() && body.is_empty() {
             return Ok(());
@@ -1551,17 +1786,22 @@ pub fn result_view_spilled(
         let pointer = if pointer.is_empty() { "/" } else { pointer };
         writeln!(at.out, "## {pointer}")?;
         at.line += 1;
-        let (bytes, lines) = if let Some(source) = spilled {
-            copy_counted(source, &mut at.out)?
+        let (bytes, lines, tokens) = if let Some(source) = spilled {
+            // One-line JSON is pretty-printed under the cap (CLOUD-2284), so a
+            // line range means something; above it the leaf streams as it was.
+            match pretty_json(source)? {
+                Some(pretty) => write_counted(pretty.as_bytes(), &mut at.out)?,
+                None => copy_counted(source, &mut at.out)?,
+            }
         } else {
-            at.out.write_all(body.as_bytes())?;
-            (body.len(), body.matches('\n').count() + 1)
+            write_counted(body.as_bytes(), &mut at.out)?
         };
         at.index.push(ViewField {
             pointer: pointer.to_owned(),
             from: at.line + 1,
             to: at.line + lines,
             bytes,
+            tokens,
         });
         at.out.write_all(b"\n")?;
         at.line += lines;
@@ -1595,12 +1835,65 @@ pub fn result_view_spilled(
     Ok((path, at.index))
 }
 
-/// Copy `source` into `out`, returning its bytes and its line count.
-fn copy_counted(source: &Path, out: &mut impl Write) -> Result<(usize, usize)> {
+/// Record which lines of `view` hold each field, under the capture `digest`,
+/// so `capture show <handle> --field` resolves a field of a capture that is not
+/// itself a JSON document (CLOUD-2284).
+///
+/// A spilled leaf is stored as its raw text, so `--field` refused it as "not a
+/// JSON document" while the pointer beside it named that very field. The index
+/// sits beside the view (`views/<digest>.json`), one per stored leaf, and names
+/// the view and each field's line range in it: the same lines the pointer
+/// printed, so both routes land on one section.
+///
+/// # Errors
+///
+/// When the state root cannot be resolved or the index cannot be written.
+pub fn write_view_index(
+    repo_root: &Path,
+    digest: &str,
+    view: &Path,
+    index: &[ViewField],
+) -> Result<()> {
+    let fields: Vec<batten_facts::json::Value> = index
+        .iter()
+        .map(|field| batten_facts::json::json!({ "pointer": field.pointer, "from": field.from, "to": field.to }))
+        .collect();
+    let document =
+        batten_facts::json::json!({ "view": view.display().to_string(), "fields": fields });
+    let path = captures_dir(repo_root)?
+        .join("views")
+        .join(format!("{digest}.json"));
+    crate::durable::replace(&path, document.to_string().as_bytes())
+        .with_context(|| format!("write the view index {}", path.display()))
+}
+
+/// The text of the field `pointer` of the capture `digest`, read from the
+/// view its index names (CLOUD-2284); `None` where no index names the field.
+#[must_use]
+pub fn view_field(repo_root: &Path, digest: &str, pointer: &str) -> Option<Vec<u8>> {
+    let dir = captures_dir(repo_root).ok()?.join("views");
+    let raw = crate::fsio::stream::open(dir.join(format!("{digest}.json"))).ok()?;
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_reader(std::io::BufReader::new(raw)).ok()?;
+    let field = document["fields"]
+        .as_array()?
+        .iter()
+        .find(|field| field["pointer"] == pointer)?;
+    let from = usize::try_from(field["from"].as_u64()?).ok()?;
+    let to = usize::try_from(field["to"].as_u64()?).ok()?;
+    let view = crate::fsio::read_to_string(Path::new(document["view"].as_str()?)).ok()?;
+    let lines: Vec<&str> = view.split('\n').collect();
+    Some(lines.get(from.checked_sub(1)?..to)?.join("\n").into_bytes())
+}
+
+/// Copy `source` into `out`, returning its bytes, its line count and its
+/// tokens.
+fn copy_counted(source: &Path, out: &mut impl Write) -> Result<(usize, usize, u64)> {
     let mut file = std::fs::File::open(source)
         .with_context(|| format!("read the spilled leaf {}", source.display()))?;
     let mut chunk = vec![0_u8; 64 * 1024];
     let (mut bytes, mut newlines) = (0usize, 0usize);
+    let mut tokens = crate::o200k::Chunked::default();
     loop {
         let read = std::io::Read::read(&mut file, &mut chunk)?;
         if read == 0 {
@@ -1611,9 +1904,47 @@ fn copy_counted(source: &Path, out: &mut impl Write) -> Result<(usize, usize)> {
             .iter()
             .fold(0, |count, byte| count + usize::from(*byte == b'\n'));
         bytes += read;
+        tokens.feed(piece);
         out.write_all(piece)?;
     }
-    Ok((bytes, newlines + 1))
+    Ok((bytes, newlines + 1, tokens.counted()))
+}
+
+/// Write a rendered section, returning what [`copy_counted`] returns.
+fn write_counted(body: &[u8], out: &mut impl Write) -> Result<(usize, usize, u64)> {
+    out.write_all(body)?;
+    let newlines = body
+        .iter()
+        .fold(0, |count, byte| count + usize::from(*byte == b'\n'));
+    Ok((body.len(), newlines + 1, crate::o200k::chunked_tokens(body)))
+}
+
+/// A spilled leaf that is one line of JSON, pretty-printed (CLOUD-2284); `None`
+/// over [`crate::stream_input::RESTORE_MAX_BYTES`], for a leaf already on many
+/// lines, and for anything that is not one JSON object or array.
+fn pretty_json(source: &Path) -> Result<Option<String>> {
+    let bytes = std::fs::metadata(source)
+        .with_context(|| format!("read the spilled leaf {}", source.display()))?
+        .len();
+    if bytes > crate::stream_input::RESTORE_MAX_BYTES {
+        return Ok(None);
+    }
+    let raw = crate::fsio::read(source)
+        .with_context(|| format!("read the spilled leaf {}", source.display()))?;
+    let Ok(text) = std::str::from_utf8(&raw) else {
+        return Ok(None);
+    };
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    if line.contains('\n') {
+        return Ok(None);
+    }
+    let Ok(value) = batten_facts::json::from_str::<batten_facts::json::Value>(line) else {
+        return Ok(None);
+    };
+    if !(value.is_object() || value.is_array()) {
+        return Ok(None);
+    }
+    Ok(Some(batten_facts::json::to_string_pretty(&value)?))
 }
 
 /// Where the view of the capture `digest` lives in the store `dir`.
@@ -1621,18 +1952,30 @@ fn view_path_in(dir: &Path, digest: &str) -> PathBuf {
     dir.join("views").join(format!("{digest}.md"))
 }
 
-/// Whether `path` is a view in `repo_root`'s capture store (CLOUD-2228).
+/// Whether `path` is in `repo_root`'s capture store: a view, a stored capture
+/// (`response-<digest>`, a spilled leaf among them), or the store itself
+/// (CLOUD-2228).
 ///
-/// The bound's pointer names a view as the route back to the text, so a read of
-/// one is the route being followed: bounding it again handed back a second
-/// pointer, and the text was never reachable by the route printed.
+/// The bound's pointer names the store as the route back to the text, so a
+/// read there is the route being followed: bounding it again handed back a
+/// second pointer, and the text was never reachable by the route printed.
+/// **THE WHOLE STORE, NOT ONLY `views/`:** a read of a spilled leaf's own
+/// `response-<digest>` file was bounded into a pointer to a view of itself,
+/// measured on PR #1276's session. A relative `path` is taken against the
+/// process's directory, and both sides are compared canonical where they
+/// exist, so `/tmp` and its resolved spelling are one store.
 #[must_use]
 pub fn is_view(repo_root: &Path, path: &Path) -> bool {
     let Ok(dir) = captures_dir(repo_root) else {
         return false;
     };
-    path.parent() == Some(dir.join("views").as_path())
-        && path.extension().and_then(|ext| ext.to_str()) == Some("md")
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |here| here.join(path))
+    };
+    absolute.starts_with(&dir)
+        || crate::git::canonical(&absolute).starts_with(crate::git::canonical(&dir))
 }
 
 // --- navigation (CLOUD-121) --------------------------------------------------
@@ -1985,11 +2328,11 @@ pub struct CallRow {
     pub session: String,
     /// Which surface the bytes came from — a fixed token, never a path.
     pub source: String,
-    /// The harness, as [`crate::hook::Harness::as_str`] spells it.
+    /// The harness, as [`crate::config_model::Harness::as_str`] spells it.
     pub host: String,
     /// The tool the host named.
     pub tool: String,
-    /// The event, as [`crate::hook::Event::as_str`] spells it.
+    /// The event, as [`crate::config_model::Event::as_str`] spells it.
     pub event: String,
     /// The fidelity, as [`Fidelity::as_str`] spells it.
     pub fidelity: String,
@@ -2020,51 +2363,9 @@ pub struct CallRow {
     pub absent: Option<String>,
 }
 
-/// The bound on response captures (CLOUD-918).
-///
-/// Enforced **at write time**, and the trigger is the write — never a clock,
-/// never a schedule, never a background sweeper. That is
-/// `rules/toolchain.md`'s split between a gate and a schedule, and
-/// [`prune`]'s own doc already refuses a time-based sweeper on the same grounds.
-#[derive(
-    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
-)]
-#[serde(deny_unknown_fields)]
-pub struct CaptureConfig {
-    /// Total response-capture bytes the store may hold. Absent means the default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_bytes: Option<u64>,
-    /// Response-capture records the store may hold. Absent means the default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_records: Option<u64>,
-    /// The payload size at which a rendered response switches from carrying the
-    /// bytes to carrying an address (CLOUD-1367).
-    ///
-    /// **An ECONOMIC threshold and nothing else.** A payload at or under it is
-    /// cheaper to send than an address plus the round trip to resolve one; over
-    /// it, the address wins. Absent means [`DEFAULT_INLINE_MAX_BYTES`].
-    ///
-    /// It is deliberately NOT a privacy or safety cap. Those refuse to emit
-    /// content at all and are their own rows; this one only ever changes the
-    /// REPRESENTATION, and both routes carry the same semantic result. Reusing
-    /// one number for both would mean a measurement about token cost silently
-    /// deciding what may leave the process.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inline_max_bytes: Option<u64>,
-    /// The `o200k` token count over which ANY tool's result reaches the model as
-    /// a pointer to its stored view rather than as its text (CLOUD-2223).
-    /// Absent means [`DEFAULT_RESULT_MAX_TOKENS`].
-    ///
-    /// Tokens, because the window is spent in tokens: a byte or line count is a
-    /// proxy that is 3-4x out on code and worse on dense text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result_max_tokens: Option<u64>,
-}
-
-/// A result leaf at or under this many bytes is the result's SHAPE (a path, a
-/// count, a mode), never its payload, so it stays in place when a result is
-/// bounded (CLOUD-2223, CLOUD-2224).
-pub const LEAF_KEEP_BYTES: usize = 256;
+// Kept in `stream_input`, which bounds a result by it (CLOUD-2789).
+// The section's declaration lives with the model (CLOUD-2789).
+use crate::config_model::CaptureConfig;
 
 /// The default bound on a tool result the model reads whole (CLOUD-2223), in
 /// `o200k` tokens. Measured on PR #1132: one task log read whole was 57,764
@@ -2099,8 +2400,6 @@ pub fn exceeds_o200k(texts: &[&str], bound: u64) -> bool {
 
 /// [`exceeds_o200k`]'s walk over any counter, so the case proving it stops can
 /// count what it was asked to encode.
-//MUTANT-SUITE crates/batten/src/capture.rs
-//MUTANT token-count-never-stops|s@^            if counted > bound {$@            if false {@|counting_stops_once_the_bound_is_passed
 fn exceeds_counting(texts: &[&str], bound: u64, mut count: impl FnMut(&str) -> u64) -> bool {
     const CHUNK: usize = 16 * 1024;
     let mut counted: u64 = 0;
@@ -2127,8 +2426,624 @@ fn exceeds_counting(texts: &[&str], bound: u64, mut count: impl FnMut(&str) -> u
     false
 }
 
+// THE PROCESS ADAPTER over `crate::stream` (#1276): every capture of a child's
+// streams goes through [`Streamed`] or [`drained`]. Here, not in `exec`:
+// `secrets` reached `exec` for it, which pulled `task` along and took `secrets`
+// past the deepest closure `tests/it/module_closure.rs` records, and a new leaf
+// module under `exec` added one to every module spawning through `exec`. This
+// module is already in both closures, so the move grows neither.
+
+/// [`std::process::Command::output`] and [`std::process::Child::wait_with_output`],
+/// with every stream through [`pump`](crate::stream::pump) (#1276).
+///
+/// The same [`std::process::Output`] comes back, so a call site changes only
+/// its method name. What changes underneath: stdin is closed as `output` closes
+/// it, and stdout and stderr are each pumped on their own thread
+/// ([`drive`]) into a [`Shared`](crate::stream::Shared) buffer chunk by chunk while the child
+/// runs, instead of `std`'s private read-to-end. A caller that also wants the
+/// bytes live, or in a spool, pumps the child's pipes itself into those sinks.
+pub trait Streamed {
+    /// The child's status and both streams, pumped as they were written. Every
+    /// stream takes `output`'s default: stdin closed, stdout and stderr piped.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output(&mut self) -> std::io::Result<std::process::Output> {
+        self.streamed_output_keeping(Keep::NONE)
+    }
+
+    /// [`Streamed::streamed_output`] with `stdin` as the child's stdin: a file
+    /// or a pipe the caller hands over, since a command's own stdio cannot be
+    /// read back to carry it onto the runtime that drives the child.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output_from(
+        &mut self,
+        stdin: std::process::Stdio,
+    ) -> std::io::Result<std::process::Output> {
+        self.streamed_output_set(Stdios {
+            stdin: Some(stdin),
+            ..Stdios::default()
+        })
+    }
+
+    /// [`Streamed::streamed_output`] with each stream `stdios` names handed to
+    /// the child as given (a file, a pipe of the caller's), and every other one
+    /// at `output`'s default. A stream handed over is not captured.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output_set(&mut self, stdios: Stdios) -> std::io::Result<std::process::Output>;
+
+    /// [`Streamed::streamed_output`] for a command whose caller already set
+    /// some of its streams: each stream `keep` names is left exactly as set,
+    /// and only the others take `output`'s default. A kept stream that is not a
+    /// pipe captures nothing, as under `output`.
+    ///
+    /// `std` cannot be asked which streams a `Command` already has, and
+    /// `output` alone knows; so the caller says, and the `stream-keep-set`
+    /// recipe (`crates/batten-codemods`) said it at every chain that set one.
+    ///
+    /// # Errors
+    ///
+    /// The child cannot be started or waited for.
+    fn streamed_output_keeping(&mut self, keep: Keep) -> std::io::Result<std::process::Output>;
+}
+
+/// Which of a command's streams its caller set before capturing it.
+/// The streams a caller hands a child itself ([`Streamed::streamed_output_set`]):
+/// a stream left `None` takes `output`'s default.
+#[derive(Debug, Default)]
+pub struct Stdios {
+    /// The child's stdin, where the caller hands one.
+    pub stdin: Option<std::process::Stdio>,
+    /// The child's stdout, where the caller hands one; it is then not captured.
+    pub stdout: Option<std::process::Stdio>,
+    /// The child's stderr, where the caller hands one; it is then not captured.
+    pub stderr: Option<std::process::Stdio>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keep {
+    /// Stdin was set.
+    pub stdin: bool,
+    /// Stdout was set.
+    pub stdout: bool,
+    /// Stderr was set.
+    pub stderr: bool,
+}
+
+impl Keep {
+    /// No stream was set: every one takes `output`'s default.
+    pub const NONE: Self = Self {
+        stdin: false,
+        stdout: false,
+        stderr: false,
+    };
+}
+
+/// What a child is fed on stdin by [`drained_within`]: bytes in hand, or a
+/// spooled file copied a chunk at a time, never read whole.
+#[derive(Debug, Clone)]
+pub enum Feed {
+    /// These bytes.
+    Bytes(Vec<u8>),
+    /// The file at this path, streamed.
+    File(std::path::PathBuf),
+}
+
+/// A child's output, and whether [`drained_within`]'s bound ended it.
+#[derive(Debug)]
+pub struct Drained {
+    /// Its exit and what it said; a killed child's exit is the kill's.
+    pub output: std::process::Output,
+    /// The bound passed first and the child's group was killed.
+    pub timed_out: bool,
+}
+
+/// [`drained_within`] fed `body`, with no bound: the child's exit and what it
+/// said.
+///
+/// # Errors
+///
+/// As [`drained_within`].
+pub fn drained(
+    runtime: &compio::runtime::Runtime,
+    child: compio::process::Child,
+    body: Option<Vec<u8>>,
+) -> std::io::Result<std::process::Output> {
+    drained_within(
+        runtime,
+        child,
+        body.map(Feed::Bytes),
+        Timing {
+            bound: None,
+            term_grace: None,
+            drain: crate::stream::DRAIN_GRACE,
+            end_group: false,
+        },
+    )
+    .map(|drained| drained.output)
+}
+
+/// A compio child's exit and what it said into buffers: [`drive`] with each
+/// output collected whole.
+///
+/// # Errors
+///
+/// As [`drive`].
+pub fn drained_within(
+    runtime: &compio::runtime::Runtime,
+    child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+) -> std::io::Result<Drained> {
+    let out = crate::stream::Shared::new(Vec::new());
+    let err = crate::stream::Shared::new(Vec::new());
+    let (status, timed_out) = drive(
+        runtime,
+        child,
+        feed,
+        timing,
+        (
+            (vec![Box::new(out.clone())], vec![Box::new(err.clone())]),
+            None,
+        ),
+    )?;
+    Ok(Drained {
+        output: std::process::Output {
+            status,
+            stdout: out.bytes(),
+            stderr: err.bytes(),
+        },
+        timed_out,
+    })
+}
+
+/// A completion runtime for one child, and the child spawned in it by `spawn`:
+/// a child's pipes attach to the runtime current at its spawn, so the runtime
+/// that drives it ([`drive`]) must be the one it was spawned in.
+///
+/// # Errors
+///
+/// No runtime can be built, or `spawn`'s.
+pub fn spawned<C>(
+    spawn: impl FnOnce() -> std::io::Result<C>,
+) -> std::io::Result<(compio::runtime::Runtime, C)> {
+    let runtime = batten_ambient::runtime::shared()?;
+    let child = runtime.enter(spawn)?;
+    Ok((runtime, child))
+}
+
+/// `command` as a child a completion runtime drives ([`drive`]): its program,
+/// arguments, environment and directory as it holds them. Its stdio and group
+/// are the caller's to set on the result.
+#[must_use]
+pub fn on_runtime(command: &std::process::Command) -> compio::process::Command {
+    let mut built = batten_ambient::process::compio_declared(command.get_program());
+    built.args(command.get_args());
+    // THE CALLER'S STATED HOST FIRST (CLOUD-2904), the command's own names
+    // over it: a scope answers only this process's reads, so a suite an
+    // in-process seed started recorded its reach under the real state home.
+    for (name, value) in batten_ambient::host::overrides() {
+        match value {
+            Some(value) => built.env(name, value),
+            None => built.env_remove(name),
+        };
+    }
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => built.env(name, value),
+            None => built.env_remove(name),
+        };
+    }
+    if let Some(dir) = command.get_current_dir() {
+        built.current_dir(dir);
+    }
+    built
+}
+
+/// How long [`drive`] lets a child run and drain.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing {
+    /// How long the child may run before its group is ended; `None`, forever.
+    pub bound: Option<std::time::Duration>,
+    /// Past the bound, how long a `TERM` has before the group is killed;
+    /// `None` kills at once.
+    pub term_grace: Option<std::time::Duration>,
+    /// After the child exits, how long its pipes have to close.
+    pub drain: std::time::Duration,
+    /// End the child's whole group once it exits, before the drain: a suite's
+    /// leader answered, so whatever it left behind holding a pipe goes too.
+    pub end_group: bool,
+}
+
+/// The sinks one output of [`drive`] is written to, a chunk at a time, in order.
+pub type Sinks = Vec<Box<dyn std::io::Write>>;
+
+/// Run a compio child to its exit on `runtime`, the completion runtime in this
+/// thread it was spawned in ([`spawned`]),
+/// never a thread per pipe or per wait (CLOUD-2692): `feed` written to its
+/// stdin, or stdin closed, and each piped output written chunk by chunk to its
+/// [`Sinks`] as it arrives. Its exit, and whether `bound` ended it.
+///
+/// THE FEED IS A TASK TOO, written beside the reads so a child that fills
+/// stderr before reading all of stdin cannot deadlock it (review of #848). A
+/// write the child refused decides nothing: its exit does.
+///
+/// A `bound` that passes before the child exits kills its group (the child
+/// leads one: [`crate::exec::lead_group`]); the child is still reaped.
+///
+/// THE DRAIN IS BOUNDED AFTER THE EXIT: a grandchild still holding a write end
+/// means EOF never comes, so once the child is reaped its pipes have `grace`
+/// to close, and every chunk that arrived was already written.
+///
+/// # Errors
+///
+/// No runtime can be built, the child cannot be waited for, or a pipe read or
+/// a sink write fails.
+pub fn drive(
+    runtime: &compio::runtime::Runtime,
+    mut child: compio::process::Child,
+    feed: Option<Feed>,
+    timing: Timing,
+    ((out, err), beside): ((Sinks, Sinks), Option<Watching<'_>>),
+) -> std::io::Result<(std::process::ExitStatus, bool)> {
+    let stdin = child.stdin.take();
+    let id = child.id();
+    let driving = async move {
+        if let (Some(pipe), Some(feed)) = (stdin, feed) {
+            compio::runtime::spawn(write_feed(pipe, feed)).detach();
+        }
+        let reading = [
+            child
+                .stdout
+                .take()
+                .map(|pipe| compio::runtime::spawn(collect(pipe, out))),
+            child
+                .stderr
+                .take()
+                .map(|pipe| compio::runtime::spawn(collect(pipe, err))),
+        ];
+        let mut waiting = Box::pin(compio::runtime::spawn(child.wait()));
+        // THE BOUNDED WAIT KEEPS ITS OWN ANSWER: a wait that ended inside the
+        // bound is never polled again.
+        let bounded = match timing.bound {
+            Some(bound) => batten_ambient::clock::within(bound, &mut waiting).await,
+            None => Some(waiting.as_mut().await),
+        };
+        let (ended, timed_out) = if let Some(ended) = bounded {
+            (ended, false)
+        } else {
+            // TERM FIRST where the caller gives the group time to clean up (a
+            // suite's runner ending its cases), then the kill.
+            let termed = if let Some(grace) = timing.term_grace {
+                signal_group(id, Ending::Term);
+                batten_ambient::clock::within(grace, &mut waiting).await
+            } else {
+                None
+            };
+            if let Some(ended) = termed {
+                (ended, true)
+            } else {
+                signal_group(id, Ending::Kill);
+                // REAPED EITHER WAY: a killed child is still waited for, never
+                // left a zombie.
+                (waiting.await, true)
+            }
+        };
+        let status = ended.map_err(|_| std::io::Error::other("the wait panicked"))??;
+        if timing.end_group {
+            signal_group(id, Ending::Kill);
+        }
+        for task in reading.into_iter().flatten() {
+            if let Some(Ok(Err(why))) = batten_ambient::clock::within(timing.drain, task).await {
+                return Err(why);
+            }
+        }
+        Ok((status, timed_out))
+    };
+    runtime.block_on(beside_until(beside, driving))
+}
+
+/// A watcher of a child, borrowed for the child's drive: polled beside it on
+/// the same runtime and dropped, unfinished or not, once the drive ends.
+pub type Watching<'w> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'w>>;
+
+/// `main`'s answer, with `beside` polled alongside it until either `beside`
+/// finishes or `main` answers (CLOUD-3135): what watches a child is a future
+/// on the child's runtime, never a thread beside it.
+async fn beside_until<T>(
+    beside: Option<Watching<'_>>,
+    main: impl std::future::Future<Output = T>,
+) -> T {
+    let mut beside = beside;
+    let mut main = std::pin::pin!(main);
+    std::future::poll_fn(move |cx| {
+        if let Some(watching) = beside.as_mut()
+            && std::future::Future::poll(watching.as_mut(), cx).is_ready()
+        {
+            beside = None;
+        }
+        std::future::Future::poll(main.as_mut(), cx)
+    })
+    .await
+}
+
+/// How [`signal_group`] ends a group.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    /// Ask it to stop.
+    Term,
+    /// Stop it.
+    Kill,
+}
+
+/// Signal the process group `id` leads: the child and every descendant still
+/// in it, so a grandchild holding a pipe goes with it.
+fn signal_group(id: u32, ending: Ending) {
+    #[cfg(unix)]
+    if let Some(pgid) = i32::try_from(id)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        crate::exec::signal_group(
+            pgid,
+            match ending {
+                Ending::Term => rustix::process::Signal::TERM,
+                Ending::Kill => rustix::process::Signal::KILL,
+            },
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        // NO GENTLE ASK OFF UNIX: `taskkill /T` without `/F` sends a close a
+        // console program never receives, so both endings force the tree.
+        let _ = ending;
+        let _ = batten_ambient::process::command(&batten_ambient::process::Program::TaskKill)
+            .args(["/F", "/T", "/PID", &id.to_string()])
+            .status();
+    }
+}
+
+/// Write `feed` to `pipe`, then close it.
+async fn write_feed(mut pipe: compio::process::ChildStdin, feed: Feed) {
+    use compio::io::AsyncWriteExt as _;
+    match feed {
+        Feed::Bytes(bytes) => {
+            let _ = pipe.write_all(bytes).await;
+        }
+        Feed::File(path) => {
+            use compio::io::AsyncReadAt as _;
+            let Ok(file) = compio::fs::File::open(&path).await else {
+                return;
+            };
+            let mut at = 0_u64;
+            loop {
+                let compio::BufResult(read, chunk) =
+                    file.read_at(Vec::with_capacity(8192), at).await;
+                match read {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => {
+                        at += read as u64;
+                        if pipe.write_all(chunk).await.0.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Read `pipe` to its end, writing each chunk to every sink as it arrives, so
+/// a read [`drive`]'s grace cuts short has already passed on all it read.
+pub(crate) async fn collect(
+    mut pipe: impl compio::io::AsyncRead,
+    mut sinks: Sinks,
+) -> std::io::Result<()> {
+    loop {
+        let compio::BufResult(read, chunk) = pipe.read(Vec::with_capacity(8192)).await;
+        if read? == 0 {
+            return Ok(());
+        }
+        for sink in &mut sinks {
+            sink.write_all(&chunk)?;
+            sink.flush()?;
+        }
+    }
+}
+
+/// One run's three byte streams, each kept in the order its bytes arrived
+/// and all three in the order they arrived relative to each other: stdin as
+/// batten wrote it, stdout and stderr as the child did.
+///
+/// SEPARATE OR MERGED, PER CONSUMER: one sharing a pipe between stdout and
+/// stderr loses which stream a byte came from, and one capturing each apart
+/// loses their order. A record of chunks keeps both, so [`Interleaved::of`]
+/// gives a stream alone and [`Interleaved::merged`] the terminal's view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Interleaved {
+    records: Vec<(Stream, Vec<u8>)>,
+}
+
+impl Interleaved {
+    /// Append `bytes` from `stream`; a chunk continuing the last record's
+    /// stream extends it.
+    pub fn push(&mut self, stream: Stream, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        match self.records.last_mut() {
+            Some((last, kept)) if *last == stream => kept.extend_from_slice(bytes),
+            _ => self.records.push((stream, bytes.to_vec())),
+        }
+    }
+
+    /// Every record, in arrival order.
+    #[must_use]
+    pub fn records(&self) -> &[(Stream, Vec<u8>)] {
+        &self.records
+    }
+
+    /// `stream`'s bytes alone, in order.
+    #[must_use]
+    pub fn of(&self, stream: Stream) -> Vec<u8> {
+        self.records
+            .iter()
+            .filter(|(at, _)| *at == stream)
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect()
+    }
+
+    /// stdout and stderr together, in arrival order: what a terminal showed.
+    #[must_use]
+    pub fn merged(&self) -> Vec<u8> {
+        self.records
+            .iter()
+            .filter(|(at, _)| matches!(at, Stream::Stdout | Stream::Stderr))
+            .flat_map(|(_, bytes)| bytes.iter().copied())
+            .collect()
+    }
+}
+
+/// Read a child's stdout and stderr to their ends as one [`Interleaved`],
+/// handing each complete line to `line` with its stream as it arrives;
+/// `line` answering `true` is told nothing more but the read goes on to the
+/// end, so the child's pipes never fill.
+///
+/// ONE `poll` OVER BOTH, NO THREAD PER STREAM: whichever is readable is read,
+/// so the record's order is the order the bytes became readable.
+///
+/// # Errors
+/// A read or poll that fails other than by interruption.
+#[cfg(unix)]
+pub fn interleave(
+    stdout: std::io::PipeReader,
+    stderr: std::io::PipeReader,
+    mut line: impl FnMut(Stream, &str) -> bool,
+) -> std::io::Result<Interleaved> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut open = [
+        (
+            Stream::Stdout,
+            Some(std::os::fd::OwnedFd::from(stdout)),
+            Vec::new(),
+        ),
+        (
+            Stream::Stderr,
+            Some(std::os::fd::OwnedFd::from(stderr)),
+            Vec::new(),
+        ),
+    ];
+    let mut log = Interleaved::default();
+    let mut done = false;
+    let mut chunk = vec![0_u8; 64 * 1024];
+    while open.iter().any(|(_, fd, _)| fd.is_some()) {
+        let mut fds: Vec<PollFd<'_>> = open
+            .iter()
+            .filter_map(|(_, fd, _)| fd.as_ref().map(|fd| PollFd::new(fd, PollFlags::IN)))
+            .collect();
+        match poll(&mut fds, None) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(errno) => return Err(errno.into()),
+        }
+        // ONLY THE PIPES POLL CALLED READY ARE READ (16 Dec): a blocking read of
+        // a quiet stderr while stdout filled its 64 KiB pipe left the child
+        // blocked writing and this read waiting on it, for good: `generate
+        // schema`'s 530 KB document hung the reader.
+        let mut ready = fds.iter().map(|fd| !fd.revents().is_empty());
+        let ready: Vec<bool> = open
+            .iter()
+            .map(|(_, fd, _)| fd.is_some() && ready.next().unwrap_or(false))
+            .collect();
+        drop(fds);
+        for ((stream, fd, pending), ready) in open.iter_mut().zip(ready) {
+            let Some(readable) = fd.as_ref().filter(|_| ready) else {
+                continue;
+            };
+            match rustix::io::read(readable, &mut chunk) {
+                Ok(0) => {
+                    *fd = None;
+                    if !pending.is_empty() && !done {
+                        done = line(*stream, &String::from_utf8_lossy(pending));
+                    }
+                    pending.clear();
+                }
+                Ok(read) => {
+                    let bytes = &chunk[..read];
+                    log.push(*stream, bytes);
+                    pending.extend_from_slice(bytes);
+                    while let Some(end) = pending.iter().position(|&byte| byte == b'\n') {
+                        let said: Vec<u8> = pending.drain(..=end).collect();
+                        if !done {
+                            done = line(*stream, &String::from_utf8_lossy(&said[..end]));
+                        }
+                    }
+                }
+                Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
+                Err(errno) => return Err(errno.into()),
+            }
+        }
+    }
+    Ok(log)
+}
+
+/// [`interleave`] where there is no `poll` over pipes: stderr is read on the
+/// ambient door's helper thread beside stdout here, so each stream keeps its
+/// own order and the record holds stdout before stderr.
+///
+/// # Errors
+/// A read that fails.
+#[cfg(not(unix))]
+pub fn interleave(
+    stdout: std::io::PipeReader,
+    stderr: std::io::PipeReader,
+    mut line: impl FnMut(Stream, &str) -> bool,
+) -> std::io::Result<Interleaved> {
+    use std::io::Read as _;
+    let read = |mut pipe: std::io::PipeReader| {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    let (err, out) = batten_ambient::thread::both(move || read(stderr), || read(stdout));
+    let mut log = Interleaved::default();
+    let mut done = false;
+    for (stream, bytes) in [(Stream::Stdout, out?), (Stream::Stderr, err?)] {
+        log.push(stream, &bytes);
+        for said in String::from_utf8_lossy(&bytes).lines() {
+            if !done {
+                done = line(stream, said);
+            }
+        }
+    }
+    Ok(log)
+}
+
 #[cfg(test)]
 mod exceeds_tests {
+    /// Fails by: a stream's bytes merged into another's view, or the
+    /// interleaving reordered, or adjacent chunks of one stream split.
+    #[test]
+    fn three_streams_keep_their_own_order_and_their_interleaving() {
+        let mut log = super::Interleaved::default();
+        log.push(super::Stream::Stdin, b"go\n");
+        log.push(super::Stream::Stdout, b"a");
+        log.push(super::Stream::Stdout, b"b\n");
+        log.push(super::Stream::Stderr, b"e\n");
+        log.push(super::Stream::Stdout, b"c\n");
+        assert_eq!(log.of(super::Stream::Stdout), b"ab\nc\n");
+        assert_eq!(log.of(super::Stream::Stderr), b"e\n");
+        assert_eq!(log.of(super::Stream::Stdin), b"go\n");
+        assert_eq!(log.merged(), b"ab\ne\nc\n");
+        assert_eq!(log.records().len(), 4);
+    }
+
+    #[cfg(test)]
     #[test]
     fn counting_stops_once_the_bound_is_passed() {
         // 64 chunks of text, each counted as 100: the bound is passed on the
@@ -2253,10 +3168,6 @@ pub fn evict_to_budget_in(dir: &Path, config: Option<&CaptureConfig>) -> Result<
 /// # Errors
 ///
 /// As [`evict_to_budget`].
-//MUTANT kept-digest-evicted|s@^        if keep == Some(record.digest.as_str()) {$@        if false {@|the_digest_a_call_just_stored_survives_its_own_eviction
-//MUTANT unrecorded-evicted-last|s@^    let candidates = unrecorded.into_iter().chain(recorded).chain(in_flight);$@    let candidates = recorded.into_iter().chain(unrecorded).chain(in_flight);@|an_unrecorded_capture_is_evicted_before_a_tracker_read
-//MUTANT in-flight-evicted-first|s@^    let candidates = unrecorded.into_iter().chain(recorded).chain(in_flight);$@    let candidates = unrecorded.into_iter().chain(in_flight).chain(recorded);@|a_capture_still_being_recorded_is_not_evicted_as_an_orphan
-//MUTANT reread-ranked-by-first-row|s@^            latest.insert(found.digest.as_str(), (at, is_builtin_result(row)));$@            latest.entry(found.digest.as_str()).or_insert((at, is_builtin_result(row)));@|a_response_read_again_is_as_new_as_its_latest_call
 pub(crate) fn evict_to_budget_in_keeping(
     dir: &Path,
     config: Option<&CaptureConfig>,
@@ -2372,8 +3283,6 @@ pub(crate) fn evict_to_budget_in_keeping(
 
 /// Whether `row` records a built-in tool's result taken at `PostToolUse` — the
 /// volume CLOUD-2223 added, and the first a bounded store gives up.
-//MUTANT-SUITE crates/batten/tests/it/result_bound.rs
-//MUTANT builtin-results-not-first|s@^    row.source == POST_TOOL_MEMBER \&\& !row.tool.starts_with("mcp__")$@    false@|a_built_in_result_is_evicted_before_a_tracker_read
 fn is_builtin_result(row: &CallRow) -> bool {
     row.source == POST_TOOL_MEMBER && !row.tool.starts_with("mcp__")
 }
@@ -2442,9 +3351,7 @@ pub fn record_escape(repo_root: &Path, handle: &Handle, selected: usize) -> Resu
         repo_root,
         &CallRow {
             order: 0,
-            session: crate::session::declared()
-                .map(|declared| declared.key)
-                .unwrap_or_default(),
+            session: crate::session::declared().map_or_default(|declared| declared.key),
             source: RAW_ESCAPE.to_owned(),
             host: "batten".to_owned(),
             // The SELECTION is what was spent, and it is a count rather than a
@@ -2526,7 +3433,7 @@ fn record_call_in_as(dir: &Path, row: &CallRow, persist: crate::durable::Persist
     let order = next_order(&path, &row.session);
     let mut minted = row.clone();
     minted.order = order;
-    let line = serde_json::to_string(&minted).context("render a call row")?;
+    let line = batten_facts::json::to_string(&minted).context("render a call row")?;
     let appended = crate::durable::append_with_mode_as(&path, &line, STORE_FILE_MODE, persist);
     drop(lock);
     appended.with_context(|| format!("append to the call log {}", path.display()))?;
@@ -2561,20 +3468,12 @@ fn take_call_lock(dir: &Path) -> Result<Option<std::fs::File>> {
         .open(&lock_path)
         .with_context(|| format!("open the call log lock {}", lock_path.display()))?;
     for _ in 0..CALL_LOCK_ATTEMPTS {
-        match fs4::FileExt::try_lock(&lock) {
+        match lock.try_lock() {
             Ok(()) => return Ok(Some(lock)),
-            Err(fs4::TryLockError::WouldBlock) => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "the backoff between `try_lock` attempts, bounded by \
-                              `CALL_LOCK_ATTEMPTS`: the loop exits on the lock being taken or on \
-                              that count being exhausted, which is the `None` this returns — an \
-                              unbounded wait here would let a stuck holder block a mediated call \
-                              (CLOUD-1177)"
-                )]
-                std::thread::sleep(CALL_LOCK_BACKOFF);
+            Err(std::fs::TryLockError::WouldBlock) => {
+                batten_ambient::clock::hold(CALL_LOCK_BACKOFF, None);
             }
-            Err(fs4::TryLockError::Error(err)) => {
+            Err(std::fs::TryLockError::Error(err)) => {
                 return Err(anyhow::Error::from(err))
                     .with_context(|| format!("take the call log lock {}", lock_path.display()));
             }
@@ -2679,7 +3578,7 @@ fn trim_calls(dir: &Path, ordered: &[CallRow], max_records: u64) -> Result<()> {
         .filter_map(|(row, gone)| (!gone).then_some(row));
     let mut rendered = String::new();
     for row in keep {
-        let line = serde_json::to_string(row).context("render a call row")?;
+        let line = batten_facts::json::to_string(row).context("render a call row")?;
         rendered.push_str(&line);
         rendered.push('\n');
     }
@@ -2708,11 +3607,11 @@ fn trim_calls(dir: &Path, ordered: &[CallRow], max_records: u64) -> Result<()> {
 /// A session with no rows yet walks the log once and answers zero; the bound on
 /// THAT is the log trimming in [`evict_to_budget_in`].
 fn next_order(path: &Path, session: &str) -> u64 {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = crate::fsio::read_to_string(path) else {
         return 0;
     };
     for line in text.lines().rev() {
-        if let Ok(row) = serde_json::from_str::<CallRow>(line)
+        if let Ok(row) = batten_facts::json::from_str::<CallRow>(line)
             && row.session == session
         {
             return row.order.saturating_add(1);
@@ -2727,11 +3626,11 @@ fn next_order(path: &Path, session: &str) -> u64 {
 /// reason: a row nothing wrote is not evidence about a call, and inventing one
 /// from it would be a fabricated provenance record.
 fn read_calls(path: &Path) -> Vec<CallRow> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = crate::fsio::read_to_string(path) else {
         return Vec::new();
     };
     text.lines()
-        .filter_map(|line| serde_json::from_str::<CallRow>(line).ok())
+        .filter_map(|line| batten_facts::json::from_str::<CallRow>(line).ok())
         .collect()
 }
 
@@ -2776,7 +3675,7 @@ pub fn calls_in(dir: &Path) -> Result<Vec<CallRow>> {
 /// What a caller is looking for: a tool's response carrying a key at a path.
 #[derive(Debug, Clone)]
 pub struct Selector<'a> {
-    /// Tool selectors, matched by [`crate::rules::selects_tool_name`] so a row
+    /// Tool selectors, matched by [`crate::facts::selects_tool_name`] so a row
     /// naming `get_issue` matches `mcp__<server>__get_issue` whatever label the
     /// host has rotated the server under (CLOUD-178).
     ///
@@ -2884,7 +3783,7 @@ fn find_in_filtered(dir: &Path, selector: &Selector<'_>, by_tool: bool) -> Optio
             && !selector
                 .tools
                 .iter()
-                .any(|tool| crate::rules::selects_tool_name(tool, &row.tool))
+                .any(|tool| crate::facts::selects_tool_name(tool, &row.tool))
         {
             continue;
         }
@@ -2892,10 +3791,10 @@ fn find_in_filtered(dir: &Path, selector: &Selector<'_>, by_tool: bool) -> Optio
         // log outlives an evicted capture by design, so a missing file is an
         // ordinary state of the store and not a failure to look.
         let path = dir.join(format!("{}-{digest}", Stream::Response.as_str()));
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = crate::fsio::read(&path) else {
             continue;
         };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        let Ok(value) = batten_facts::json::from_slice::<batten_facts::json::Value>(&bytes) else {
             continue;
         };
         if crate::mint::scalar(&value, selector.key_at).as_deref() != Some(selector.key) {
@@ -2943,6 +3842,73 @@ pub fn prune(repo_root: &Path) -> Result<usize> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// A STREAM PAST ITS PIPE'S CAPACITY BESIDE A QUIET ONE drains to the end:
+    /// the writer holds the quiet pipe open until the loud one is written, as
+    /// a child writing a 530 KB document holds its stderr.
+    ///
+    /// Fails by: `interleave` reading a pipe `poll` did not call ready, which
+    /// blocks on the quiet pipe while the writer blocks on the full one.
+    #[cfg(unix)]
+    #[test]
+    fn a_full_pipe_beside_a_quiet_one_drains_to_the_end() {
+        use std::io::Write as _;
+        const LOUD: usize = 256 * 1024;
+        let (out, mut out_writer) = std::io::pipe().expect("a pipe");
+        let (err, err_writer) = std::io::pipe().expect("a pipe");
+        let (wrote, log) = batten_ambient::thread::both(
+            move || {
+                let wrote = out_writer.write_all(&vec![b'x'; LOUD]);
+                drop(out_writer);
+                drop(err_writer);
+                wrote
+            },
+            || interleave(out, err, |_, _| false),
+        );
+        wrote.expect("the loud stream is written");
+        assert_eq!(log.expect("drained").of(Stream::Stdout).len(), LOUD);
+    }
+
+    #[cfg(test)]
+    /// Fails by: a leaf per array element named, a third key kept, or a range,
+    /// byte or token count taken from one leaf instead of summed.
+    #[test]
+    fn a_pointer_names_each_address_once_however_many_leaves_it_holds() {
+        let field = |pointer: &str, from, to| ViewField {
+            pointer: pointer.to_owned(),
+            from,
+            to,
+            bytes: 10,
+            tokens: 2,
+        };
+        let index = [
+            field("/diff/files/0/hunks/0/lines/0", 2, 2),
+            field("/diff/files/0/hunks/0/lines/1", 4, 4),
+            field("/diff/files/1/path", 6, 6),
+            field("/file/content/text", 8, 9),
+            field("/0/stdout", 11, 11),
+            field("/1/stdout", 13, 13),
+        ];
+        let named: Vec<(String, usize, usize, usize, u64)> = coalesced(&index)
+            .into_iter()
+            .map(|f| (f.pointer, f.from, f.to, f.bytes, f.tokens))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                (String::from("/diff/files"), 2, 6, 30, 6),
+                // A lone leaf under its address keeps its own pointer.
+                (String::from("/file/content/text"), 8, 9, 10, 2),
+                // A leading index is part of the address.
+                (String::from("/0/stdout"), 11, 11, 10, 2),
+                (String::from("/1/stdout"), 13, 13, 10, 2),
+            ]
+        );
+        // AND AN MCP ANSWER'S FIELDS are named, never cut to the root.
+        let answer = coalesced(&[field("/0/type", 2, 2), field("/0/text", 3, 2004)]);
+        let pointers: Vec<&str> = answer.iter().map(|f| f.pointer.as_str()).collect();
+        assert_eq!(pointers, ["/0/type", "/0/text"]);
+    }
 
     #[test]
     fn every_stream_round_trips_through_its_token() {
@@ -3072,9 +4038,10 @@ mod tests {
         // CLOUD-251's collapse, refused at the record shape: "the tool returned
         // nothing" and "nobody looked" differ in which KEYS EXIST, not in a
         // count, so no reader can conflate them by comparing numbers.
-        let captured = serde_json::to_string(&row("s", Some("beef"), None)).unwrap();
+        let captured = batten_facts::json::to_string(&row("s", Some("beef"), None)).unwrap();
         let absent =
-            serde_json::to_string(&row("s", None, Some("capture-store-unwritable"))).unwrap();
+            batten_facts::json::to_string(&row("s", None, Some("capture-store-unwritable")))
+                .unwrap();
         assert!(captured.contains("\"digest\""));
         assert!(!captured.contains("\"absent\""));
         assert!(absent.contains("\"absent\""));
@@ -3088,7 +4055,7 @@ mod tests {
         // field that describes where bytes came from cannot name a directory.
         let mut carried = row("s", Some("beef"), None);
         carried.class = Some("host-temp".to_owned());
-        let rendered = serde_json::to_string(&carried).unwrap();
+        let rendered = batten_facts::json::to_string(&carried).unwrap();
         assert!(
             !rendered.contains('/'),
             "a row looks like a path: {rendered}"
@@ -3392,7 +4359,7 @@ mod tests {
             digest: None,
             absent: None,
         };
-        let rendered = serde_json::to_string(&minimal).unwrap();
+        let rendered = batten_facts::json::to_string(&minimal).unwrap();
         assert!(
             rendered.len() as u64 >= MIN_CALL_ROW_BYTES,
             "the minimal row renders in {} bytes, under the {MIN_CALL_ROW_BYTES}-byte floor",
@@ -3493,7 +4460,7 @@ mod tests {
             .unwrap();
         // A second open file description in this same process still conflicts:
         // `flock` locks the description, not the process.
-        fs4::FileExt::try_lock(&held).unwrap();
+        held.try_lock().unwrap();
 
         // A reader that cannot take the shared lock is BUSY, which is an outcome
         // rather than an error — losing a race to an honest writer says nothing
@@ -3565,6 +4532,70 @@ mod tests {
             LiveRead::Absent
         );
         assert_eq!(live_watermark_in(&dir, LiveStream::STDOUT, "never"), None);
+    }
+
+    /// Fails by: an identical record rewritten through staging and rename on
+    /// every store — the fixed per-run cost of a quiet stream (CLOUD-2904).
+    ///
+    /// Every platform: the signal is the record's mtime, set to a fixed past
+    /// instant, which a staging write and rename would replace with now.
+    #[test]
+    fn an_identical_record_is_not_rewritten() {
+        let dir = scratch_live("same-record");
+        let first = store_in(&dir, Stream::Stdout, b"").unwrap();
+        let path = dir.join(format!("stdout-{}", first.digest));
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(past))
+            .unwrap();
+        let again = store_in(&dir, Stream::Stdout, b"").unwrap();
+        assert_eq!(again.digest, first.digest);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            past,
+            "the record was rewritten"
+        );
+        std::fs::write(&path, b"torn").unwrap();
+        store_in(&dir, Stream::Stdout, b"").unwrap();
+        assert_eq!(
+            crate::fsio::read(&path).unwrap(),
+            b"",
+            "a differing record is repaired"
+        );
+    }
+
+    /// Fails by: a spool that touches the disk before anything is written to it
+    /// — the per-run cost every quiet stream paid (CLOUD-2904).
+    #[test]
+    fn a_spool_creates_nothing_until_its_first_write() {
+        let dir = scratch_live("lazy").join("unmade");
+        let mut spool = Spool::open_in(&dir, LiveStream::STDOUT, "quiet").unwrap();
+        spool.commit(b"").unwrap();
+        let again = spool.reopen().unwrap();
+        let made = |suffix: &str| {
+            dir.join(format!(
+                "{}{suffix}",
+                live_handle(LiveStream::STDOUT, "quiet")
+            ))
+            .exists()
+        };
+        assert!(!made(""), "an unwritten spool made its data file");
+        assert!(
+            !made(".watermark"),
+            "an unwritten spool published a watermark"
+        );
+        assert!(matches!(
+            read_live_in(&dir, LiveStream::STDOUT, "quiet", 0, 16).unwrap(),
+            LiveRead::Absent
+        ));
+        drop(again);
+        spool.commit(b"hi").unwrap();
+        assert_eq!(
+            live_watermark_in(&dir, LiveStream::STDOUT, "quiet"),
+            Some(2)
+        );
     }
 
     #[test]
@@ -3647,7 +4678,8 @@ mod tests {
         // makes that a property instead of a habit.
         for bad in [
             "nocolon",
-            "stdin:abc",
+            // `stdin` became a stream of its own (ad648b904): an unknown one.
+            "stdlog:abc",
             "stdout:",
             "stdout:../../etc/passwd",
             "stdout:not hex",
@@ -3845,25 +4877,26 @@ mod tests {
     /// response read as a shape, or a shape read as an empty response.
     #[test]
     fn each_response_shape_decodes_to_exactly_its_text() {
-        let decoded = |value: serde_json::Value| decode_response(&value).unwrap();
-        let canonical = |value: serde_json::Value| serde_json::to_vec(&value).unwrap();
-        let text = decoded(serde_json::json!("abc"));
+        let decoded = |value: batten_facts::json::Value| decode_response(&value).unwrap();
+        let canonical =
+            |value: batten_facts::json::Value| batten_facts::json::to_vec(&value).unwrap();
+        let text = decoded(batten_facts::json::json!("abc"));
         assert_eq!((text.bytes, text.blocks), (b"abc".to_vec(), 1));
-        let blocks = decoded(serde_json::json!([
+        let blocks = decoded(batten_facts::json::json!([
             {"type": "text", "text": "a"},
             {"type": "image"},
             {"type": "text", "text": "b"}
         ]));
         assert_eq!((blocks.bytes, blocks.blocks), (b"ab".to_vec(), 2));
-        let empty = decoded(serde_json::json!([]));
+        let empty = decoded(batten_facts::json::json!([]));
         assert_eq!((empty.bytes, empty.blocks), (Vec::new(), 0));
-        let framing = serde_json::json!([{"type": "image"}]);
+        let framing = batten_facts::json::json!([{"type": "image"}]);
         assert_eq!(decoded(framing.clone()).bytes, canonical(framing));
-        let shell = decoded(serde_json::json!({"stderr": "e", "stdout": "o", "x": 1}));
+        let shell = decoded(batten_facts::json::json!({"stderr": "e", "stdout": "o", "x": 1}));
         assert_eq!((shell.bytes, shell.blocks), (b"oe".to_vec(), 2));
-        let nothing = decoded(serde_json::json!({}));
+        let nothing = decoded(batten_facts::json::json!({}));
         assert_eq!((nothing.bytes, nothing.blocks), (Vec::new(), 0));
-        let other = serde_json::json!({"file": {"content": "x"}});
+        let other = batten_facts::json::json!({"file": {"content": "x"}});
         assert_eq!(decoded(other.clone()).bytes, canonical(other));
     }
 
@@ -3944,7 +4977,7 @@ mod tests {
     #[test]
     fn a_view_indexes_exactly_the_fields_with_content() {
         let repo = contained_repo("capture-view");
-        let document = serde_json::json!({
+        let document = batten_facts::json::json!({
             "a": "", "b": [], "c": {}, "d": "x\ny", "e": null, "f": 1
         });
         let (_, index) = view(&repo, &pointer("v1"), document.to_string().as_bytes())
@@ -3956,8 +4989,8 @@ mod tests {
     }
 
     /// Fails by: any leaf's section placed on the wrong lines, counted at the
-    /// wrong size, taken from the wrong spill, or a null or an empty object
-    /// treated as the other.
+    /// wrong size, taken from the wrong spill, a null or an empty object
+    /// treated as the other, or an empty array walked to nothing.
     #[test]
     fn a_result_view_places_every_leaf_and_streams_its_spill() {
         let repo = contained_repo("capture-result-view");
@@ -3965,8 +4998,8 @@ mod tests {
         std::fs::write(&spill, "x\ny\nz").unwrap();
         let decoy = repo.parent().unwrap().join("decoy");
         std::fs::write(&decoy, "decoy").unwrap();
-        let result = serde_json::json!({
-            "a": {"b": "one\ntwo", "e": {}, "n": null},
+        let result = batten_facts::json::json!({
+            "a": {"b": "one\ntwo", "e": {}, "k": [], "n": null},
             "s": "MARK",
             "t": "plain"
         });
@@ -3981,25 +5014,80 @@ mod tests {
             vec![
                 ("/a/b", 2, 3, 7),
                 ("/a/e", 5, 5, 2),
-                ("/s", 7, 9, 5),
-                ("/t", 11, 11, 5)
+                ("/a/k", 7, 7, 2),
+                ("/s", 9, 11, 5),
+                ("/t", 13, 13, 5)
             ]
         );
         assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "## /a/b\none\ntwo\n## /a/e\n{}\n## /s\nx\ny\nz\n## /t\nplain\n"
+            crate::fsio::read_to_string(path).unwrap(),
+            "## /a/b\none\ntwo\n## /a/e\n{}\n## /a/k\n[]\n## /s\nx\ny\nz\n## /t\nplain\n"
         );
     }
 
-    /// Fails by: a view recognised outside the store's `views`, or a non-view
-    /// file inside it.
+    /// Fails by: a nonempty array written whole as one leaf rather than
+    /// walked member by member (the array arm's `!items.is_empty()` guard
+    /// read as `false`), so a content array's text sits under its parent's
+    /// pointer as one escaped line (CLOUD-2284, CLOUD-2789).
     #[test]
-    fn only_a_markdown_file_in_the_views_directory_is_a_view() {
+    fn a_result_view_walks_each_member_of_a_nonempty_array() {
+        let repo = contained_repo("capture-result-view-array");
+        let result = batten_facts::json::json!({"c": ["one", {"y": "two"}]});
+        let (path, _) = result_view_spilled(&repo, &pointer("r1"), &result, &[]).unwrap();
+        assert_eq!(
+            crate::fsio::read_to_string(path).unwrap(),
+            "## /c/0\none\n## /c/1/y\ntwo\n"
+        );
+    }
+
+    /// Fails by: a leaf of exactly the cap refused as over it.
+    #[test]
+    fn a_json_leaf_exactly_at_the_cap_is_pretty_printed() {
+        let repo = contained_repo("capture-pretty-cap");
+        let leaf = repo.parent().unwrap().join("leaf");
+        let cap = usize::try_from(crate::stream_input::RESTORE_MAX_BYTES).unwrap();
+        let text = format!("[\"{}\"]", "x".repeat(cap - 4));
+        assert_eq!(text.len(), cap);
+        std::fs::write(&leaf, &text).unwrap();
+        let pretty = pretty_json(&leaf).unwrap().expect("at the cap is under it");
+        assert!(pretty.lines().count() > 1);
+    }
+
+    /// Fails by: a stored capture or a view not recognised as the store, or a
+    /// file outside the store recognised as one.
+    #[test]
+    fn every_file_in_the_capture_store_is_a_pointer_target() {
         let repo = contained_repo("capture-is-view");
         let dir = captures_dir(&repo).unwrap();
         assert!(is_view(&repo, &dir.join("views").join("x.md")));
-        assert!(!is_view(&repo, &dir.join("views").join("x.txt")));
-        assert!(!is_view(&repo, &dir.join("other").join("x.md")));
+        assert!(is_view(&repo, &dir.join("response-abc123")));
+        assert!(is_view(&repo, &dir));
+        assert!(!is_view(&repo, &repo.join("x.md")));
+        assert!(!is_view(
+            &repo,
+            &dir.with_file_name("captures-not").join("x.md")
+        ));
+    }
+
+    /// Fails by: a path into the store spelled through a detour
+    /// (`<sibling>/../captures/…`) read as outside it. Spelled that way it does
+    /// not start with the store's own spelling, so only the canonical side of
+    /// the comparison can recognise it.
+    #[test]
+    fn a_store_path_spelled_through_a_detour_is_still_the_store() {
+        let repo = contained_repo("capture-is-view-detour");
+        let dir = captures_dir(&repo).unwrap();
+        std::fs::create_dir_all(dir.join("views")).unwrap();
+        std::fs::write(dir.join("views").join("x.md"), "x").unwrap();
+        let sibling = dir.with_file_name("captures-sibling");
+        std::fs::create_dir_all(&sibling).unwrap();
+        let detour = sibling
+            .join("..")
+            .join(dir.file_name().unwrap())
+            .join("views")
+            .join("x.md");
+        assert!(!detour.starts_with(&dir), "the premise: spelled apart");
+        assert!(is_view(&repo, &detour));
     }
 
     /// Fails by: a listing that misses a stored capture, or a prune that
@@ -4183,6 +5271,4 @@ one that asserts a commit made under a held lock is readable with no later one.
 
 The suite is this file's own unit tier, as `landed.rs` declares for itself.
 
-#MUTANT-SUITE crates/batten/src/capture.rs
-#MUTANT publish-skipped|s@^        // Unconditional: the rename is the atomicity, and a skipped publish has$@        if self.written > 5 { return Ok(()); }@|a_reader_never_sees_past_the_watermark
 */

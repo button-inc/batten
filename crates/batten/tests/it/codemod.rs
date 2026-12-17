@@ -11,14 +11,14 @@
 //! 8-space indentation are all there to be left alone.
 //
 // The obligations CLOUD-1580's Ready block binds. The rows themselves are swept
-// from `crates/batten/src/codemod.rs`, the file they mutate:
-// MUTANT codemod-splices-bytes|see `codemod::rename_method_calls`|a_rename_changes_only_the_edited_token
-// MUTANT codemod-ignores-parse-errors|see `codemod::rename_method_calls`|invalid_rust_is_could_not_look
+// from `crates/batten-base/src/codemod.rs`, the file they mutate:
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use batten::codemod::{self, CouldNotLook, Edition};
+
+use crate::common;
 
 const SRC: &str = "\
 /// Draws a value. The retired API spelled this `gen`.
@@ -53,6 +53,47 @@ fn a_rename_changes_only_the_edited_token() {
     assert!(
         edited.contains("// the one call to migrate"),
         "the trailing comment survives"
+    );
+}
+
+/// Fails by: a chain collapsed that calls a method outside the set (`.env`),
+/// repeats one, misses one, or starts from another root; an argument's text
+/// not carried verbatim; or a chain nested in another's argument edited under
+/// the outer one's replacement.
+#[test]
+fn a_whole_chain_collapses_into_its_template_and_no_other() {
+    // THE ROOT IS NEUTRAL (`spawn`), so this source is never a binary-spawn
+    // call site the spawn ratchet counts.
+    let source = "\
+fn f(d: &Path) {
+    let a = common::spawn().current_dir(d).args([\"check\", &x]).streamed_output();
+    let b = spawn().current_dir(d).env(\"K\", \"v\").args([\"y\"]).streamed_output();
+    let c = spawn().current_dir(d).args([\"y\"]).args([\"z\"]).streamed_output();
+    let e = spawn().args([\"y\"]).streamed_output();
+    let g = other().current_dir(d).args([\"y\"]).streamed_output();
+    let h = spawn().current_dir(spawn().current_dir(d).args([\"i\"]).streamed_output()).args([\"o\"]).streamed_output();
+}
+";
+    let edited = codemod::collapse_chain(
+        source,
+        Edition::E2024,
+        ("spawn", &["current_dir", "args"], "streamed_output"),
+        "common::run_in_output($current_dir, $args)",
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        source
+            .replacen(
+                "common::spawn().current_dir(d).args([\"check\", &x]).streamed_output()",
+                "common::run_in_output(d, [\"check\", &x])",
+                1
+            )
+            .replacen(
+                "spawn().current_dir(spawn().current_dir(d).args([\"i\"]).streamed_output()).args([\"o\"]).streamed_output()",
+                "common::run_in_output(spawn().current_dir(d).args([\"i\"]).streamed_output(), [\"o\"])",
+                1
+            )
     );
 }
 
@@ -96,5 +137,703 @@ fn every_matching_call_is_renamed() {
     assert_eq!(
         edited,
         "fn f(a: &mut R, b: &mut R) { a.random(); b.random(); }\n"
+    );
+}
+
+/// CLOUD-2692: a call through a named path is redirected, arguments and every
+/// other byte kept, while the same name in a `use`, a comment, a string, a
+/// longer path or a method call is left alone.
+#[test]
+fn a_named_call_path_is_redirected_and_nothing_else() {
+    const SOURCE: &str = r#"use std::fs::read_to_string;
+// fs::read_to_string(a) in a comment
+fn f(p: &str) -> String {
+    let _s = "fs::read_to_string(x)";
+    let _l = fs::read_to_string_lossy(p);
+    let _m = reader.read_to_string(&mut buf);
+    let a = fs::read_to_string(p).unwrap();
+    let b = std::fs::read_to_string( p ).unwrap();
+    assert_eq!(std::fs::read_to_string(p).unwrap(), "in a macro");
+    assert!(x::fs::read_to_string(p).is_ok(), "fs::read_to_string(y)");
+    a + &b
+}
+"#;
+    let edited = codemod::redirect_calls(
+        SOURCE,
+        Edition::E2021,
+        &["fs::read_to_string", "std::fs::read_to_string"],
+        "crate::io::read_to_string",
+    )
+    .unwrap();
+    assert!(
+        edited.contains("let a = crate::io::read_to_string(p).unwrap();"),
+        "{edited}"
+    );
+    assert!(
+        edited.contains("let b = crate::io::read_to_string( p ).unwrap();"),
+        "{edited}"
+    );
+    // Inside a macro's arguments too, and only the path's own bytes change.
+    assert!(
+        edited.contains("assert_eq!(crate::io::read_to_string(p).unwrap(), \"in a macro\");"),
+        "{edited}"
+    );
+    for kept in [
+        "x::fs::read_to_string(p)",
+        "\"fs::read_to_string(y)\"",
+        "use std::fs::read_to_string;",
+        "// fs::read_to_string(a) in a comment",
+        "\"fs::read_to_string(x)\"",
+        "fs::read_to_string_lossy(p)",
+        "reader.read_to_string(&mut buf)",
+    ] {
+        assert!(edited.contains(kept), "{kept} kept: {edited}");
+    }
+    // Nothing to redirect is byte-identical.
+    let none = "fn g() {}\n";
+    assert_eq!(
+        codemod::redirect_calls(none, Edition::E2021, &["fs::read"], "crate::io::read").unwrap(),
+        none
+    );
+}
+
+/// A REDIRECT NAMED TO SOME FUNCTIONS moves only the calls inside them, macro
+/// arguments included, and leaves the same call in any other function.
+///
+/// Fails by: `within` ignored (the kept function rewritten), or applied to
+/// the call expressions alone (the macro argument in a named one kept).
+#[test]
+fn a_redirect_within_named_functions_moves_only_theirs() {
+    const SOURCE: &str = "fn moved() { let h = host(a); assert!(host(b).ok()); }\n\
+                          fn kept() { let h = host(c); }\n";
+    let edited =
+        codemod::redirect_calls_within(SOURCE, Edition::E2021, (&["host"], "memory"), &["moved"])
+            .unwrap();
+    assert_eq!(
+        edited,
+        "fn moved() { let h = memory(a); assert!(memory(b).ok()); }\n\
+         fn kept() { let h = host(c); }\n"
+    );
+}
+
+/// A LEADING ARGUMENT THREADED THROUGH ONE FUNCTION: its definition takes the
+/// parameter first, every call passes the argument first, an empty list takes
+/// it alone, and a method or another function of the same last name is kept.
+///
+/// Fails by: the separator missing on a non-empty list, an empty list given a
+/// stray `, `, a method call `.lines()` matched by name, or a call in test code
+/// passed the caller's value it has no binding for.
+#[test]
+fn a_leading_argument_reaches_the_definition_and_every_call() {
+    const THREAD: (&str, &str, &str) = ("input: &mut Input", "input", "&mut Input::default()");
+    const SOURCE: &str = "fn lines() -> String { String::new() }\n\
+                          fn picked(name: &str) -> String { lines() + name }\n\
+                          fn other() { let n = picked(\"a\"); let m = x.lines(); }\n\
+                          fn kept() { let k = step::picked(\"d\"); let s = self::picked(\"e\"); }\n\
+                          #[cfg(test)] mod tests { fn t() { let _ = picked(\"b\"); } }\n\
+                          #[test] fn u() { assert!(picked(\"c\").is_empty() && x.picked(1)); }\n";
+    let edited = codemod::add_leading_argument(SOURCE, Edition::E2021, "lines", THREAD).unwrap();
+    assert_eq!(
+        edited,
+        "fn lines(input: &mut Input) -> String { String::new() }\n\
+         fn picked(name: &str) -> String { lines(input) + name }\n\
+         fn other() { let n = picked(\"a\"); let m = x.lines(); }\n\
+         fn kept() { let k = step::picked(\"d\"); let s = self::picked(\"e\"); }\n\
+         #[cfg(test)] mod tests { fn t() { let _ = picked(\"b\"); } }\n\
+         #[test] fn u() { assert!(picked(\"c\").is_empty() && x.picked(1)); }\n"
+    );
+    let edited = codemod::add_leading_argument(&edited, Edition::E2021, "picked", THREAD).unwrap();
+    assert_eq!(
+        edited,
+        "fn lines(input: &mut Input) -> String { String::new() }\n\
+         fn picked(input: &mut Input, name: &str) -> String { lines(input) + name }\n\
+         fn other() { let n = picked(input, \"a\"); let m = x.lines(); }\n\
+         fn kept() { let k = step::picked(\"d\"); let s = self::picked(input, \"e\"); }\n\
+         #[cfg(test)] mod tests { fn t() { let _ = picked(&mut Input::default(), \"b\"); } }\n\
+         #[test] fn u() { assert!(picked(&mut Input::default(), \"c\").is_empty() && x.picked(1)); }\n"
+    );
+}
+
+/// A file whose only mention of the trait is in a string, a comment, and an
+/// inline module's own `use`: none of them puts it in scope at the top.
+const UNIMPORTED: &str = "\
+//! Runs git.
+#![allow(dead_code)]
+
+use std::process::Command;
+
+// use batten::stream::Streamed as _;
+fn run() {
+    let note = \"use batten::stream::Streamed as _;\";
+    let _ = (note, Command::new(\"git\"));
+}
+
+mod inner {
+    use batten::stream::Streamed as _;
+}
+";
+
+const ITEM: &str = "use batten::stream::Streamed as _;";
+
+/// Fails by: the import added inside a string, a comment or an inline module,
+/// or anywhere but just before the first top-level `use`, or any other byte
+/// changed.
+#[test]
+fn an_import_lands_before_the_first_top_level_use_and_nowhere_else() {
+    let edited = codemod::ensure_use(UNIMPORTED, Edition::E2021, ITEM).unwrap();
+    assert_eq!(
+        edited,
+        UNIMPORTED.replacen(
+            "use std::process::Command;",
+            "use batten::stream::Streamed as _;\nuse std::process::Command;",
+            1
+        )
+    );
+}
+
+/// Fails by: a second copy added to a file that already imports the item, or
+/// an import added to a file with no top-level `use` anywhere but before its
+/// first item.
+#[test]
+fn an_import_is_added_once_and_a_file_without_imports_gets_it_first() {
+    let once = codemod::ensure_use(UNIMPORTED, Edition::E2021, ITEM).unwrap();
+    assert_eq!(
+        codemod::ensure_use(&once, Edition::E2021, ITEM).unwrap(),
+        once
+    );
+    let bare = "//! Docs.\n#![allow(dead_code)]\n\nfn run() {}\n";
+    assert_eq!(
+        codemod::ensure_use(bare, Edition::E2021, ITEM).unwrap(),
+        "//! Docs.\n#![allow(dead_code)]\n\nuse batten::stream::Streamed as _;\nfn run() {}\n"
+    );
+}
+
+/// Fails by: a source the parser rejects rewritten anyway.
+/// A whole-line comparison missed every one of these and inserted a second
+/// import of the same name, which the compiler rejects (E0252).
+#[test]
+fn an_import_already_inside_a_group_is_not_added_again() {
+    const WANTED: &str = "use std::process::Command;";
+    for held in [
+        "use std::process::{Command, Output};\nfn run() {}\n",
+        "use std::{process::{Command}, fs};\nfn run() {}\n",
+        "use std::process::{self, Command};\nfn run() {}\n",
+        "use std::process::*;\nfn run() {}\n",
+    ] {
+        assert_eq!(
+            codemod::ensure_use(held, Edition::E2021, WANTED).unwrap(),
+            held,
+            "{held:?} already imports Command"
+        );
+    }
+    // The alias is part of the leaf: `Write as _` is not `Write`.
+    let renamed = "use std::fmt::Write as W;\nfn run() {}\n";
+    assert_ne!(
+        codemod::ensure_use(renamed, Edition::E2021, "use std::fmt::Write as _;").unwrap(),
+        renamed
+    );
+    // A sibling of the wanted name is not the wanted name.
+    let sibling = "use std::process::{Output};\nfn run() {}\n";
+    assert!(
+        codemod::ensure_use(sibling, Edition::E2021, WANTED)
+            .unwrap()
+            .starts_with(WANTED)
+    );
+}
+
+#[test]
+fn a_call_import_already_inside_a_group_is_not_added_again() {
+    let grouped =
+        "use batten::capture::{Streamed as _, other};\nfn run(c: C) { c.streamed_output(); }\n";
+    assert_eq!(
+        codemod::import_for_calls(
+            grouped,
+            Edition::E2021,
+            "use batten::capture::Streamed as _;",
+            "streamed_output"
+        )
+        .unwrap(),
+        grouped
+    );
+}
+
+#[test]
+fn an_import_into_invalid_rust_is_could_not_look() {
+    assert!(matches!(
+        codemod::ensure_use("fn run( {}\n", Edition::E2021, ITEM),
+        Err(CouldNotLook { .. })
+    ));
+}
+
+/// Calls at the top level, inside a test module that imports its parent, and
+/// inside a module with imports of its own; plus a decoy in a string.
+const SCOPED: &str = "\
+use std::process::Command;
+
+fn run() -> Output {
+    let note = \"x.streamed_output()\";
+    Command::new(\"git\").streamed_output().unwrap()
+}
+
+mod repair {
+    use std::path::Path;
+
+    fn again() {
+        let _ = Command::new(\"git\").streamed_output();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_here() {
+        let _ = Command::new(\"git\").streamed_output();
+    }
+}
+";
+
+/// Fails by: the import put only at the file level (`repair` cannot see it,
+/// and a test-only call leaves it unused in the library build), put at the
+/// wrong indentation, put in a module with no call, added twice, or put in a
+/// `use super::*;` module whose parent holds or receives it.
+#[test]
+fn an_import_lands_in_every_module_that_calls_and_only_there() {
+    let edited =
+        codemod::import_for_calls(SCOPED, Edition::E2021, ITEM, "streamed_output").unwrap();
+    assert_eq!(
+        edited,
+        SCOPED
+            .replacen(
+                "use std::process::Command;",
+                "use batten::stream::Streamed as _;\nuse std::process::Command;",
+                1
+            )
+            .replacen(
+                "    use std::path::Path;",
+                "    use batten::stream::Streamed as _;\n    use std::path::Path;",
+                1
+            ),
+        "a `use super::*;` module takes the file's import, never its own copy"
+    );
+    // A TRAIT THE GLOB ALREADY BRINGS IS NOT IMPORTED AGAIN (#1276): with the
+    // file importing it, `mod tests { use super::*; }` is left alone, where a
+    // second import is unused under `-D warnings` and re-added every run.
+    let held = "use batten::stream::Streamed as _;\nfn f() { c().streamed_output(); }\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() { c().streamed_output(); }\n}\n";
+    assert_eq!(
+        codemod::import_for_calls(held, Edition::E2021, ITEM, "streamed_output").unwrap(),
+        held,
+        "the glob already brings it"
+    );
+    assert_eq!(
+        codemod::import_for_calls(&edited, Edition::E2021, ITEM, "streamed_output").unwrap(),
+        edited,
+        "once per module"
+    );
+    let test_only = "use std::process::Command;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        let _ = Command::new(\"g\").streamed_output();\n    }\n}\n";
+    assert_eq!(
+        codemod::import_for_calls(test_only, Edition::E2021, ITEM, "streamed_output").unwrap(),
+        test_only.replacen(
+            "    #[test]",
+            "    use batten::stream::Streamed as _;\n    #[test]",
+            1
+        ),
+        "a call only in the test module imports only there"
+    );
+}
+
+/// One call whose chain set a stream, one whose chain did not, and decoys: a
+/// string, a comment, a stream set on a DIFFERENT chain, and a `let` that
+/// breaks the chain.
+const CHAINED: &str = "\
+fn run() {
+    let note = \"c.stdout(p).streamed_output()\"; // .stdout(p).streamed_output()
+    let set = Command::new(\"a\").arg(\"x\").stdout(p).streamed_output();
+    let plain = Command::new(\"b\").arg(\"y\").streamed_output();
+    let other = Command::new(\"c\").stdout(p);
+    let broken = other.streamed_output();
+}
+";
+
+/// Fails by: a chain's methods misread (a call rewritten whose chain set no
+/// stream, or one that did left alone), the chain's names handed in the wrong
+/// order, a decoy rewritten, or any byte beyond the call's name and arguments
+/// changed.
+#[test]
+fn a_call_is_rewritten_by_what_its_own_chain_called() {
+    let seen = std::cell::RefCell::new(Vec::new());
+    let rewrite = |chain: &[String]| {
+        seen.borrow_mut().push(chain.to_vec());
+        chain
+            .iter()
+            .any(|called| called == "stdout")
+            .then(|| String::from("kept(Keep::STDOUT)"))
+    };
+    let edited =
+        codemod::rewrite_calls_by_chain(CHAINED, Edition::E2021, "streamed_output", &rewrite)
+            .unwrap();
+    assert_eq!(
+        edited,
+        CHAINED.replacen(
+            ".stdout(p).streamed_output();\n    let plain",
+            ".stdout(p).kept(Keep::STDOUT);\n    let plain",
+            1
+        )
+    );
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            vec![String::from("arg"), String::from("stdout")],
+            vec![String::from("arg")],
+            Vec::<String>::new(),
+        ],
+        "each call's own chain, in call order, and nothing across a `let`"
+    );
+}
+
+/// Fails by: a doc line, a string, or a lint sharing the prefix counted as an
+/// escape; a list naming the lint twice counted twice; an `allow`, an inner
+/// attribute, or an escape among other lints missed; or another attribute
+/// (`cfg`) counted. Built to break a text count: the decoys come first.
+#[test]
+fn lint_escapes_counts_the_attributes_that_name_the_lint_and_nothing_else() {
+    let source = "\
+//! Names clippy::disallowed_types in prose.
+#![allow(clippy::disallowed_types)]
+/// `#[expect(clippy::disallowed_types)]` in a doc line.
+const S: &str = \"#[expect(clippy::disallowed_types)]\";
+#[expect(clippy::disallowed_types_x)]
+fn prefix() {}
+#[expect(
+    clippy::disallowed_types,
+    reason = \"stays: one\"
+)]
+fn one() {}
+#[allow(clippy::pedantic, clippy :: disallowed_types, clippy::disallowed_types)]
+fn two() {}
+#[cfg(clippy::disallowed_types)]
+fn not_an_escape() {}
+";
+    assert_eq!(
+        codemod::lint_escapes(source, Edition::E2024, "clippy::disallowed_types"),
+        3,
+        "the inner allow, `one` and `two`"
+    );
+    assert_eq!(
+        codemod::lint_escapes(source, Edition::E2024, "clippy::disallowed_types_x"),
+        1
+    );
+}
+
+/// Fails by: an attribute's line counted from zero.
+#[test]
+fn a_lint_attribute_names_the_line_it_opens_on() {
+    let source = "fn a() {}\n\n#[expect(clippy::x, reason = \"r\")]\nfn b() {}\n";
+    let lines: Vec<usize> = codemod::lint_attributes(source, Edition::E2024, "clippy::x")
+        .iter()
+        .map(|attribute| attribute.line)
+        .collect();
+    assert_eq!(lines, [3]);
+}
+
+const DISPATCH: &str = "\
+/// The chain's head.
+fn scenario(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        // A0: the first case.
+        \"A0\" => first(case),
+        \"D3\" | \"D4\" => {
+            let inner = match case.id.as_str() {
+                \"D3\" => 3,
+                _ => 4,
+            };
+            measure(inner)
+        }
+        _ => scenario_b(case),
+    }
+}
+
+fn scenario_b(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        \"B1\" => second(case), // a trailing note
+        \"E1\" => fixed(),
+        _ => unbuilt(),
+    }
+}
+
+/// Not a chunk: a guard makes its arms judgements, not ids.
+fn scenario_guarded(case: &Case) -> Outcome {
+    match case.id.as_str() {
+        id if id.starts_with('Z') => zed(),
+        _ => unbuilt(),
+    }
+}
+
+fn helper() -> &'static str {
+    \"\\\"A0\\\" => first(case),\"
+}
+";
+
+/// Fails by: an arm left behind, a nested match split, a guarded chunk
+/// rewritten, or the text inside a string literal taken for an arm.
+#[test]
+fn a_dispatch_match_becomes_one_function_per_case_and_a_table() {
+    let edited =
+        codemod::split_dispatch(DISPATCH, Edition::E2024, "scenario", "case_", "CASES").unwrap();
+    assert!(
+        !edited.contains("fn scenario(case"),
+        "the head chunk is gone"
+    );
+    assert!(!edited.contains("fn scenario_b("), "every chunk is gone");
+    assert!(edited.contains(
+        "// A0: the first case.\nfn case_a0(case: &Case) -> Outcome {\n    first(case)\n}"
+    ));
+    assert!(
+        edited.contains("fn case_d3(case: &Case) -> Outcome {"),
+        "an or-pattern arm takes its first id"
+    );
+    assert!(
+        edited.contains("\"D3\" => 3,"),
+        "the nested match is the arm's body, kept whole"
+    );
+    assert!(edited.contains("fn case_b1(case: &Case) -> Outcome {\n    second(case)\n}"));
+    assert!(
+        edited.contains("fn case_e1(_case: &Case) -> Outcome {\n    fixed()\n}"),
+        "a case that ignores its argument takes it as `_case`"
+    );
+    assert!(
+        edited.contains(
+            "const CASES: &[(&str, fn(&Case) -> Outcome)] = &[\n    (\"A0\", case_a0),\n    (\"D3\", case_d3),\n    (\"D4\", case_d3),\n    (\"B1\", case_b1),\n    (\"E1\", case_e1),\n];"
+        ),
+        "{edited}"
+    );
+    assert!(
+        edited.contains("fn scenario_guarded("),
+        "a guarded match is not a chunk"
+    );
+    assert!(
+        edited.contains("\"\\\"A0\\\" => first(case),\""),
+        "a string is a string"
+    );
+    assert_eq!(
+        codemod::split_dispatch(&edited, Edition::E2024, "scenario", "case_", "CASES").unwrap(),
+        edited,
+        "a second run rewrites nothing"
+    );
+}
+
+/// Fails by: a source that does not parse rewritten anyway.
+#[test]
+fn a_dispatch_split_over_a_broken_source_could_not_look() {
+    assert!(matches!(
+        codemod::split_dispatch(
+            "fn scenario( {",
+            Edition::E2024,
+            "scenario",
+            "case_",
+            "CASES"
+        ),
+        Err(CouldNotLook { .. })
+    ));
+}
+
+/// A crate root's identifier is respelled in a path, a `use` and a macro's
+/// argument, and kept byte-for-byte in a string, a comment and a longer
+/// identifier. Fails by: a text replace (the decoys change), or a path-only
+/// rewrite (the macro argument stays).
+#[test]
+fn an_identifier_token_is_respelled_in_macro_arguments_and_nowhere_else() {
+    let source = concat!(
+        "use serde_json::Value;\n",
+        "// serde_json::from_str in a comment\n",
+        "const S: &str = \"serde_json::to_string\";\n",
+        "fn f(serde_json_ext: u8) -> u8 { serde_json_ext }\n",
+        "fn g() { assert_eq!(serde_json::from_str::<u8>(\"1\").ok(), Some(1)); }\n",
+    );
+    let out = batten::codemod::rewrite_ident_tokens(
+        source,
+        batten::codemod::Edition::E2024,
+        "serde_json",
+        "batten_facts::json",
+    )
+    .expect("parses");
+    assert!(out.contains("use batten_facts::json::Value;"), "{out}");
+    assert!(
+        out.contains("assert_eq!(batten_facts::json::from_str::<u8>"),
+        "{out}"
+    );
+    assert!(
+        out.contains("// serde_json::from_str in a comment"),
+        "{out}"
+    );
+    assert!(out.contains("\"serde_json::to_string\""), "{out}");
+    assert!(
+        out.contains("serde_json_ext: u8) -> u8 { serde_json_ext }"),
+        "{out}"
+    );
+}
+
+/// A `kill` spawn's head is redirected and its chain kept; another program's
+/// spawn, a `kill` in a string and a chain opening with `.arg` are left.
+/// Fails by: a text replace (the string changes), or matching on the method
+/// alone (the `sleep` spawn changes).
+#[test]
+fn a_programs_spawn_head_is_redirected_and_its_chain_kept() {
+    let source = concat!(
+        "fn f(pid: u32) {\n",
+        "    let _ = std::process::Command::new(\"kill\").args([\"-9\", &pid.to_string()]).status();\n",
+        "    let _ = std::process::Command::new(\"sleep\").args([\"1\"]).status();\n",
+        "    let _ = std::process::Command::new(\"kill\").arg(\"-9\").status();\n",
+        "    let s = \"Command::new(\\\"kill\\\").args\";\n",
+        "}\n",
+    );
+    let out = batten::codemod::redirect_spawns(
+        source,
+        batten::codemod::Edition::E2024,
+        ("kill", "args"),
+        "crate::common::kill",
+    )
+    .expect("parses");
+    assert!(
+        out.contains("crate::common::kill([\"-9\", &pid.to_string()]).status()"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Command::new(\"sleep\").args([\"1\"])"),
+        "{out}"
+    );
+    assert!(out.contains("Command::new(\"kill\").arg(\"-9\")"), "{out}");
+    assert!(out.contains("\"Command::new(\\\"kill\\\").args\""), "{out}");
+}
+
+/// A waiver whose owner no longer spells the type goes; one whose owner still
+/// does stays, and a reason naming the type does not keep a waiver alive.
+#[test]
+fn a_waiver_outliving_its_site_is_dropped_and_a_live_one_kept() {
+    let source = concat!(
+        "#[expect(clippy::disallowed_types, reason = \"spawns a Command\")]\n",
+        "fn gone() { let _ = 1; }\n",
+        "#[expect(clippy::disallowed_types, reason = \"spawns\")]\n",
+        "fn kept() { let _ = std::process::Command::new(\"x\"); }\n",
+    );
+    let out = batten::codemod::drop_expects_without(
+        source,
+        batten::codemod::Edition::E2024,
+        "clippy::disallowed_types",
+        "Command",
+    )
+    .expect("parses");
+    assert!(out.starts_with("fn gone()"), "{out}");
+    assert!(out.contains("reason = \"spawns\")]\nfn kept()"), "{out}");
+}
+
+/// A path is respelled where the parser built it and inside a macro's
+/// unparsed arguments; a longer path, a string and a comment are kept.
+/// Fails by: a path-node rewrite (the macro argument stays), or a text
+/// replace (the string and the longer name change).
+#[test]
+fn a_token_path_is_respelled_in_macro_arguments_and_nowhere_else() {
+    let source = concat!(
+        "fn f() {\n",
+        "    let _ = a::host::var(\"X\");\n",
+        "    assert!(a::host::var(\"Y\").is_none());\n",
+        "    let _ = b::a::host::var(\"Z\");\n",
+        "    let _ = a::hostname();\n",
+        "    let _ = \"a::host::var\"; // a::host::var\n",
+        "}\n",
+    );
+    let out = batten::codemod::rewrite_token_paths(
+        source,
+        batten::codemod::Edition::E2024,
+        "a::host",
+        "z::host",
+    )
+    .expect("parses");
+    assert!(out.contains("let _ = z::host::var(\"X\");"), "{out}");
+    assert!(
+        out.contains("assert!(z::host::var(\"Y\").is_none());"),
+        "{out}"
+    );
+    assert!(out.contains("b::a::host::var(\"Z\")"), "{out}");
+    assert!(out.contains("a::hostname()"), "{out}");
+    assert!(out.contains("\"a::host::var\"; // a::host::var"), "{out}");
+}
+
+/// C1 (#1276): a `[[codemod]]` row's recipe is dry-run by `doctor`, which names
+/// it with its pending file count; once applied, the check passes. In process,
+/// over a fixture tree: one file holds the migrated call, one does not, and a
+/// file outside the recipe's `roots` holds it and is never counted.
+#[test]
+fn doctor_names_a_pending_codemod_until_it_is_applied() {
+    let root = common::scratch_repo("doctor-codemod-pending");
+    common::write(
+        &root,
+        "batten.toml",
+        "version = 1\n\n[[codemod]]\nname = \"draw-sample\"\nfile = \"recipes/draw.toml\"\n",
+    );
+    common::write(
+        &root,
+        "recipes/draw.toml",
+        "requires = \"^1.2\"\nsummary = \"`draw` becomes `sample`\"\nedition = \"2024\"\n\
+         roots = [\"crates/\"]\n\
+         steps = [{ primitive = \"rename-method-calls\", from = \"draw\", to = \"sample\" }]\n",
+    );
+    common::write(
+        &root,
+        "crates/a/src/lib.rs",
+        "fn f(r: R) -> u32 { r.draw() }\n",
+    );
+    common::write(
+        &root,
+        "crates/b/src/lib.rs",
+        "fn f(r: R) -> u32 { r.sample() }\n",
+    );
+    common::write(&root, "tools/c.rs", "fn f(r: R) -> u32 { r.draw() }\n");
+    common::git_in(&root, &["add", "-A"]);
+
+    let check = batten::doctor::diagnose_codemods(&root);
+    assert!(!check.ok, "{check:?}");
+    assert_eq!(check.reason, Some("codemod-pending"));
+    assert!(format!("{check:?}").contains("draw-sample:1"), "{check:?}");
+
+    let text = std::fs::read_to_string(root.join("recipes/draw.toml")).unwrap();
+    let recipe = batten::codemod_recipe::parse("recipes/draw.toml", &text).unwrap();
+    let ran = batten::codemod_recipe::run(&recipe, &root, true).unwrap();
+    assert_eq!(ran.rewritten, 1);
+    assert_eq!(
+        std::fs::read_to_string(root.join("tools/c.rs")).unwrap(),
+        "fn f(r: R) -> u32 { r.draw() }\n",
+        "outside `roots`, nothing is rewritten"
+    );
+    assert!(batten::doctor::diagnose_codemods(&root).ok);
+}
+
+/// A ONE-OFF MIGRATION RUNS FROM ITS FILE (#1276): `batten codemod run <path>`
+/// applies a recipe no `[[codemod]]` row registers, so a throwaway never
+/// enters the authority.
+///
+/// Fails by: a recipe file refused for want of a row, or the tree left
+/// unrewritten.
+#[test]
+fn an_unregistered_recipe_file_runs_by_its_path() {
+    let dir = crate::common::Fixture::new("codemod-run-file")
+        .config("version = 1\n")
+        .file(
+            "one-off.toml",
+            "requires = \"^1.2\"\nsummary = \"old becomes new\"\nedition = \"2024\"\n\
+             steps = [{ primitive = \"redirect-calls\", from = [\"old\"], to = \"new\" }]\n\
+             fixtures = [{ before = \"fn f() { old(); }\\n\", after = \"fn f() { new(); }\\n\" }]\n",
+        )
+        .file("src/lib.rs", "fn f() { old(); }\n")
+        .git()
+        .base_commit()
+        .build();
+    let ran = crate::common::run_in(&dir, &["codemod", "run", "one-off.toml"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    assert!(ran.out.contains("one-off.toml rewrote 1"), "{}", ran.out);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("src/lib.rs")).unwrap(),
+        "fn f() { new(); }\n"
     );
 }

@@ -1,0 +1,298 @@
+//! The binary-spawn ratchet (CLOUD-2904).
+//!
+//! The testing trophy here is integration IN-PROCESS: a case calls the
+//! library's public interface over a fixture tree. Spawning the compiled
+//! `batten` is legitimate only where the subject IS the process boundary —
+//! argv parsing, exit codes, signal handling, stdout framing. Every other spawn
+//! is a defect waiting to be moved in-process.
+//!
+//! So every call to a spawning helper (`common::batten`, `common::batten_as`)
+//! is counted. A call whose subject is the boundary carries the marker
+//! [`MARKER`] on the line directly above it, with a reason after it; every
+//! other call counts against [`BASELINE`], a committed number that may only go
+//! DOWN. Adding an unannotated spawn turns this red; moving one in-process and
+//! lowering the number keeps it green; lowering the number without moving one
+//! turns it red too, so the count cannot be wrong in either direction.
+
+// Panicking on setup failure is the idiomatic way for a test to fail loudly.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use crate::common::at_root;
+
+use std::fs;
+use std::path::Path;
+
+/// The committed ceiling on unannotated spawning call sites.
+const BASELINE: &str = "bench/suites/SPAWNS";
+
+/// The annotation a process-boundary spawn carries on the line above it.
+const MARKER: &str = "// PROCESS-BOUNDARY:";
+
+/// The helpers that start the compiled binary. `batten()` is no longer one: it
+/// runs the library in process (CLOUD-2904).
+const SPAWNERS: &[&str] = &["spawned_batten(", "batten_as("];
+
+/// `(unannotated, annotated-without-reason)` call sites in `source`.
+///
+/// ONE PASS PER PATTERN OVER THE WHOLE TEXT (CLOUD-2904's trophy). The suite is
+/// 11.7 MB of source; walking it line by line put this case past 10 ms in the
+/// unoptimized test build. Only a hit pays for finding its own line and the
+/// line above it.
+fn census(source: &str) -> (usize, usize) {
+    // The dependency's search runs at opt-level 2 (`[profile.dev.package."*"]`);
+    // this crate's own code does not, which is where the time went.
+    static CALL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| pattern(SPAWNERS));
+    census_of(&CALL, source)
+}
+
+/// One alternation over `calls`, each matched literally.
+fn pattern(calls: &[&str]) -> regex::Regex {
+    let alternatives: Vec<String> = calls.iter().map(|s| regex::escape(s)).collect();
+    regex::Regex::new(&alternatives.join("|")).expect("the spawner pattern compiles")
+}
+
+/// [`census`] over the call sites `call` matches.
+fn census_of(call: &regex::Regex, source: &str) -> (usize, usize) {
+    let (mut bare, mut reasonless) = (0, 0);
+    {
+        for hit in call.find_iter(source) {
+            let at = hit.start();
+            let line_start = source[..at].rfind('\n').map_or(0, |n| n + 1);
+            let before = &source[line_start..at];
+            let code = before.trim_start();
+            // a comment, a definition, or a longer identifier is not a call
+            if code.starts_with("//")
+                || before.ends_with("fn ")
+                || before
+                    .chars()
+                    .last()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let above = source[..line_start.saturating_sub(1)]
+                .rsplit('\n')
+                .next()
+                .unwrap_or("")
+                .trim();
+            let above = if line_start == 0 { "" } else { above };
+            match above.strip_prefix(MARKER) {
+                Some(reason) if reason.trim().is_empty() => reasonless += 1,
+                Some(_) => {}
+                None => bare += 1,
+            }
+        }
+    }
+    (bare, reasonless)
+}
+
+fn tree_census(dir: &Path) -> (usize, usize) {
+    tree_census_with(dir, &census)
+}
+
+/// [`tree_census`] with `count` judging each file.
+fn tree_census_with(dir: &Path, count: &dyn Fn(&str) -> (usize, usize)) -> (usize, usize) {
+    let mut total = (0, 0);
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let (b, r) = if path.is_dir() {
+            tree_census_with(&path, count)
+        } else if path.extension().is_some_and(|e| e == "rs")
+            // THIS FILE NAMES THE PATTERNS IT COUNTS, as data, never as calls.
+            && path.file_name().is_none_or(|name| name != "binary_spawn_ratchet.rs")
+        {
+            count(&fs::read_to_string(&path).unwrap())
+        } else {
+            continue;
+        };
+        total = (total.0 + b, total.1 + r);
+    }
+    total
+}
+
+#[test]
+fn an_unannotated_binary_spawn_is_counted_and_a_boundary_one_is_not() {
+    let (bare, _) = census("let out = common::spawned_batten().arg(\"x\");\n");
+    assert_eq!(bare, 1, "an unannotated spawn counts");
+    let (bare, _) = census("let out = common::batten().arg(\"x\");\n");
+    assert_eq!(bare, 0, "the in-process door is no spawn");
+    let (bare, reasonless) =
+        census("// PROCESS-BOUNDARY: exit code contract\nlet out = batten_as(p);\n");
+    assert_eq!(
+        (bare, reasonless),
+        (0, 0),
+        "a reasoned boundary spawn is exempt"
+    );
+    let (_, reasonless) = census("// PROCESS-BOUNDARY:\nlet out = spawned_batten();\n");
+    assert_eq!(reasonless, 1, "a marker with no reason exempts nothing");
+    let (bare, _) =
+        census("pub(crate) fn spawned_batten() -> Batten {\n// common::spawned_batten()\n");
+    assert_eq!(bare, 0, "definitions and comments are not call sites");
+}
+
+/// Sentences that once told an author to test behaviour through the binary.
+const LICENSES: &[&str] = &[
+    "Prefer adding here over unit tests",
+    "Prefer end-to-end tests over the",
+    "over the **compiled binary** is the tier",
+    "Assert it in the second tier over the compiled binary",
+    "the subject of an end-to-end test is the compiled binary",
+    "scripted answer per argv",
+];
+
+/// The committed ceiling on unannotated real-tool call sites in the suite
+/// (CLOUD-3135): a fixture crate built or run with cargo/nextest, or a real
+/// TLS host. Each is a seam a case swaps for its in-memory form
+/// (`rules/rust.md`'s seam table: the `Suite` fake, `fetch::stand_in`).
+const TOOL_BASELINE: &str = "bench/suites/TOOL_SPAWNS";
+
+/// The calls that reach a real suite tool or a real TLS host from a case.
+const TOOL_SPAWNERS: &[&str] = &["Program::Cargo", "https_host("];
+
+/// `(unannotated, annotated-without-reason)` real-tool call sites in `source`.
+fn tool_census(source: &str) -> (usize, usize) {
+    static CALL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| pattern(TOOL_SPAWNERS));
+    census_of(&CALL, source)
+}
+
+/// THE TROPHY'S SEAMS AS A RATCHET (CLOUD-3135; operator, 16 Dec: the shape
+/// kept regrowing because only prose named it). A new real cargo/nextest run
+/// or TLS host in a case is red unless the process or transport IS the
+/// subject (`// PROCESS-BOUNDARY: <reason>`); a seam adopted lowers the count.
+/// The fakes the suite's cases lean on, each by the name its contract case is
+/// marked with. A new fake is added here, and with it owes its contract case.
+const FAKES: &[&str] = &[
+    "in_process",
+    "memory_host",
+    "PromiseSuite",
+    "kill_point",
+    "collect_child_output",
+];
+
+/// EVERY FAKE HAS ITS CONTRACT CASE (AGENTS.md rule 2; rules/rust.md): the
+/// trophy's thin e2e tier, one case per fake running the same scenario
+/// through the real boundary and the fake, marked `// CONTRACT: <fake>`.
+///
+/// Fails by: a fake listed in [`FAKES`] with no marked case under `tests/it`,
+/// so cases green on it prove nothing; or a marker naming a fake not listed,
+/// so the table no longer says what the suite fakes.
+#[test]
+fn every_fake_has_its_contract_case() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it");
+    let mut marked = std::collections::BTreeSet::new();
+    let mut stack = vec![dir];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("read tests/it").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && path
+                    .file_name()
+                    .is_some_and(|name| name != "binary_spawn_ratchet.rs")
+            {
+                let text = batten::fsio::read_to_string(&path).expect("read a case file");
+                for line in text.lines() {
+                    if let Some(rest) = line.trim().strip_prefix("// CONTRACT: ") {
+                        marked.insert(rest.trim().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let listed: std::collections::BTreeSet<String> =
+        FAKES.iter().map(|fake| (*fake).to_owned()).collect();
+    assert_eq!(
+        marked, listed,
+        "each fake in FAKES needs exactly one `// CONTRACT: <fake>` case, and each marker a listed fake"
+    );
+}
+
+#[test]
+fn real_tool_count_only_ratchets_down() {
+    let (bare, _) = tool_census("let x = command(&Program::Cargo);\nlet h = https_host(n, v);\n");
+    assert_eq!(bare, 2, "each real-tool call counts");
+    let committed: usize = fs::read_to_string(at_root(TOOL_BASELINE))
+        .expect("the tool baseline is committed")
+        .trim()
+        .parse()
+        .expect("the tool baseline is one number");
+    let (bare, reasonless) = tree_census_with(&at_root("crates/batten/tests"), &tool_census);
+    assert_eq!(
+        reasonless, 0,
+        "{reasonless} real-tool call(s) carry `{MARKER}` with no reason"
+    );
+    assert!(
+        bare <= committed,
+        "{bare} unannotated real-tool calls, {committed} allowed ({TOOL_BASELINE}): swap the \
+         new one for its seam (the `Suite` fake, `fetch::stand_in`), or mark a case whose \
+         subject IS the tool with `{MARKER} <reason>`"
+    );
+    assert!(
+        bare >= committed,
+        "{bare} unannotated real-tool calls, below the committed {committed}: lower \
+         {TOOL_BASELINE} to {bare}"
+    );
+}
+
+fn prose_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            prose_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "md") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn no_prose_licenses_a_binary_spawn() {
+    let mut files = vec![at_root("AGENTS.md")];
+    for dir in ["rules", ".serena/memories", "skills", ".claude/skills"] {
+        prose_files(&at_root(dir), &mut files);
+    }
+    let mut hits = Vec::new();
+    for file in &files {
+        let text = fs::read_to_string(file).unwrap();
+        for phrase in LICENSES {
+            if text.contains(phrase) {
+                hits.push(format!("{}: {phrase}", file.display()));
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "prose licenses testing behaviour through the binary; the trophy is in-process, \
+         with the binary only at a `{MARKER}` site:\n{}",
+        hits.join("\n")
+    );
+}
+
+#[test]
+fn binary_spawn_count_only_ratchets_down() {
+    let committed: usize = fs::read_to_string(at_root(BASELINE))
+        .expect("the spawn baseline is committed")
+        .trim()
+        .parse()
+        .expect("the spawn baseline is one number");
+    let (bare, reasonless) = tree_census(&at_root("crates/batten/tests"));
+    assert_eq!(
+        reasonless, 0,
+        "{reasonless} spawn(s) carry `{MARKER}` with no reason; name the boundary under test"
+    );
+    assert!(
+        bare <= committed,
+        "{bare} unannotated binary spawns, {committed} allowed ({BASELINE}): move the new case \
+         in-process, or mark a true process-boundary case with `{MARKER} <reason>`"
+    );
+    assert!(
+        bare >= committed,
+        "{bare} unannotated binary spawns, below the committed {committed}: lower {BASELINE} \
+         to {bare} so the ratchet holds the gain"
+    );
+}

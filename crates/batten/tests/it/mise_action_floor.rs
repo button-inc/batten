@@ -38,7 +38,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// The pre-retry commit, split so the literal never reads as a live coordinate
 /// in this file.
@@ -92,8 +92,7 @@ fn floor_repo(name: &str, workflows: &[(&str, &str)]) -> PathBuf {
         "policy/mise-action-floor.rego",
         &std::fs::read_to_string(common::at_root("policy/mise-action-floor.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -241,7 +240,7 @@ fn this_repositorys_own_workflows_hold_the_floor() {
     // The self-consumption case the retiring suite ended on: the floor is a live
     // claim about this repository, checked rather than asserted.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "provision pin stale"],
     );
     assert_eq!(

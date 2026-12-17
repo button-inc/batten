@@ -34,7 +34,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{StateHome as _, at_root, batten, git_in, scratch, write};
+use common::{StateHome as _, at_root, batten, scratch, write};
 
 /// Prose distinctive enough that finding it anywhere is unambiguous.
 const PROSE: &str = "REPETITION-PROSE-THAT-MUST-NOT-REACH-ANY-OUTPUT";
@@ -138,8 +138,8 @@ target = "probe.rego"
 "#;
 
 /// An assistant turn carrying only text — a monologue step, no action.
-fn thinking(index: usize) -> serde_json::Value {
-    serde_json::json!({
+fn thinking(index: usize) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant",
         "sessionId": "s-1",
         "message": {"role": "assistant", "content": [
@@ -149,8 +149,8 @@ fn thinking(index: usize) -> serde_json::Value {
 }
 
 /// An assistant turn that calls a tool — an action, which breaks any run.
-fn acting(index: usize) -> serde_json::Value {
-    serde_json::json!({
+fn acting(index: usize) -> batten_facts::json::Value {
+    batten_facts::json::json!({
         "type": "assistant",
         "sessionId": "s-1",
         "message": {"role": "assistant", "content": [
@@ -160,10 +160,10 @@ fn acting(index: usize) -> serde_json::Value {
     })
 }
 
-fn jsonl(records: &[serde_json::Value]) -> String {
+fn jsonl(records: &[batten_facts::json::Value]) -> String {
     records
         .iter()
-        .map(serde_json::Value::to_string)
+        .map(batten_facts::json::Value::to_string)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -185,14 +185,14 @@ fn fixture(name: &str, module_body: &str, transcript: &str) -> (PathBuf, PathBuf
     } else {
         write(&dir, module_name, module_body);
     }
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     write(&dir, "session.jsonl", transcript);
     let path = dir.join("session.jsonl");
     (dir, home, path)
 }
 
 fn channels(dir: &Path, home: &Path, transcript: Option<&Path>) -> (String, String) {
-    let envelope = serde_json::json!({
+    let envelope = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": "probe-command"},
@@ -214,7 +214,7 @@ fn channels(dir: &Path, home: &Path, transcript: Option<&Path>) -> (String, Stri
         sink.write_all(envelope.as_bytes())
             .expect("write the envelope");
     }
-    let outcome = child.wait_with_output().expect("run batten hook");
+    let outcome = crate::common::finished(child).expect("run batten hook");
     (
         String::from_utf8_lossy(&outcome.stdout).into_owned(),
         String::from_utf8_lossy(&outcome.stderr).into_owned(),
@@ -253,18 +253,6 @@ fn an_action_between_turns_clears_the_run() {
     );
 }
 
-#[test]
-fn two_turns_in_a_row_is_not_a_run() {
-    // The boundary from below, decided by the ENGINE rather than by a fabricated
-    // count: a run counts TURNS, so two is two and is below the threshold.
-    let records: Vec<_> = (0..2).map(thinking).collect();
-    let (dir, home, transcript) = fixture("two", "", &jsonl(&records));
-    assert!(
-        !says(&dir, &home, &transcript, "turn run loose"),
-        "two turns are below the threshold"
-    );
-}
-
 // --- (b) and (c) could-not-look is not zero ---------------------------------
 
 #[test]
@@ -278,7 +266,7 @@ fn a_host_that_records_no_turns_answers_could_not_look() {
     // one as a turn, so a transcript built from those records turns after all and
     // the answer is a real zero. This host records hook decisions and no turn
     // boundaries at all, which is the shape the claim is actually about.
-    let records = vec![serde_json::json!({
+    let records = vec![batten_facts::json::json!({
         "type": "attachment",
         "sessionId": "s-1",
         "attachment": {

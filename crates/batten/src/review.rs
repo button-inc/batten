@@ -169,9 +169,13 @@ fn ready(root: &Path, row: &crate::facts::ReviewQuery) -> bool {
     if code != 0 {
         return false;
     }
-    serde_json::from_str::<serde_json::Value>(&stdout)
+    batten_facts::json::from_str::<batten_facts::json::Value>(&stdout)
         .ok()
-        .and_then(|value| value.get("ready").and_then(serde_json::Value::as_bool))
+        .and_then(|value| {
+            value
+                .get("ready")
+                .and_then(batten_facts::json::Value::as_bool)
+        })
         .unwrap_or(false)
 }
 
@@ -224,7 +228,7 @@ pub fn prompt(id: &str) -> Option<(&'static str, String)> {
 /// at nothing.
 #[must_use]
 pub fn read(path: &Path) -> Look<Vec<Finding>> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(text) = crate::fsio::read_to_string(path) else {
         return Look::IsNot;
     };
     let mut findings = Vec::new();
@@ -268,7 +272,7 @@ pub fn resolve(
     if declared.is_empty() {
         return Look::IsNot;
     }
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Look::CouldNotLook;
     };
     let mut found = BTreeMap::new();
@@ -283,7 +287,7 @@ pub fn resolve(
         let Some(subject_path) = row.path.as_deref() else {
             continue;
         };
-        let Ok(bytes) = std::fs::read(root.join(subject_path)) else {
+        let Ok(bytes) = crate::fsio::read(root.join(subject_path)) else {
             // COULD NOT READ THE SUBJECT is could-not-look, and it must not
             // dispatch: a review keyed to bytes nobody could read would be a
             // record about a subject that does not exist.
@@ -500,7 +504,7 @@ pub fn for_body(root: &Path, row: &crate::facts::ReviewQuery, body: &str) -> Loo
     let Some((_, prompt_digest)) = prompt(&row.prompt) else {
         return Look::CouldNotLook;
     };
-    let Ok(git_dir) = crate::git::git_dir(root) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return Look::CouldNotLook;
     };
     let subject = digest(body.as_bytes());

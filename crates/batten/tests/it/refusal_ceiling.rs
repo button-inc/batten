@@ -48,13 +48,24 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::hook::HarnessExt as _;
 
 use std::path::{Path, PathBuf};
 
 use common::{Fixture, run_with_stdin, stderr};
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    // The committed rows plus the retired substitution row (CLOUD-2698): this
+    // suite exercises the `pipeline` kind, which the repository no longer
+    // declares. Per PROCESS, since nextest runs each case in its own.
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        common::committed_fixture_with_substitution(&format!(
+            "refusal-ceiling-{}",
+            std::process::id()
+        ))
+    })
+    .clone()
 }
 
 /// The session the real-root repeats fire under: this suite's own context, so
@@ -67,16 +78,17 @@ fn payload(command: &str) -> String {
 
 /// A Bash `PreToolUse` payload in `session` (and `agent`), or naming none.
 fn payload_in(session: Option<&str>, agent: Option<&str>, command: &str) -> String {
-    let mut value = serde_json::json!({
+    let mut value = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},
     });
     if let Some(session) = session {
-        value["session_id"] = serde_json::Value::from(session);
+        // A NAME, qualified by the running case (`common::session_id`).
+        value["session_id"] = batten_facts::json::Value::from(common::session_id(session));
     }
     if let Some(agent) = agent {
-        value["agent_id"] = serde_json::Value::from(agent);
+        value["agent_id"] = batten_facts::json::Value::from(agent);
     }
     value.to_string()
 }
@@ -222,7 +234,8 @@ fn a_routed_read_of_every_committed_memory_is_within_the_declared_ceiling() {
     // because the longest name is the one that breaches — measured at 101 bytes
     // against a 96-byte ceiling while the tool rode as a third subject.
     let ceiling = declared_ceiling();
-    let memories = root().join(".serena/memories");
+    // The real tree's memories: `root()` is a fixture of the committed config.
+    let memories = common::at_root(".serena/memories");
     let mut measured = 0_usize;
     let mut over: Vec<(usize, String)> = Vec::new();
     for entry in std::fs::read_dir(&memories).expect("the committed memories are listable") {
@@ -231,7 +244,7 @@ fn a_routed_read_of_every_committed_memory_is_within_the_declared_ceiling() {
         // IN THE SUITE'S SESSION, like every Bash payload here: sightings are kept
         // per context, so a payload naming none is a first sighting every time and
         // the "repeat" this measures would be the full arm.
-        let read = serde_json::json!({
+        let read = batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "session_id": SUITE_SESSION,
             "tool_name": "Read",
@@ -295,11 +308,15 @@ fn no_refusal_lost_its_pointer() {
 /// stated reason: naming a consumer's policy filenames inside `crates/**` is
 /// non-negotiable rule 1, and `source name other` computes that.
 fn fixture(name: &str) -> PathBuf {
-    stage(name, &common::without_session_handlers(COMMITTED))
+    stage(name, &common::without_session_handlers(&committed()))
 }
 
-/// The committed config, as every fixture here stages it.
-const COMMITTED: &str = include_str!("../../../../batten.toml");
+/// The committed config, as every fixture here stages it:
+/// the committed config ([`common::committed_config`]) plus the retired substitution row (CLOUD-2698): the row this
+/// suite's corpus refuses under.
+fn committed() -> String {
+    format!("{}{}", common::committed_config(), common::SUBSTITUTION_ROW)
+}
 
 /// [`fixture`] for a case that sends a `SessionStart`, with the committed
 /// config's session provisioning removed: every `[[startup]]` row and every
@@ -314,13 +331,23 @@ const COMMITTED: &str = include_str!("../../../../batten.toml");
 /// reclaim -y`, a forge probe over the network. Measured 2026-10-08
 /// (CLOUD-2173): 200 spawned processes and 78s for one `SessionStart` alone, and
 /// 260s under the suite, which made each such case the suite's critical path.
-//MUTANT-SUITE crates/batten/tests/it/refusal_ceiling.rs
-//MUTANT session-startup-rows-kept|s@^    config\.remove("startup");$@@|the_session_fixture_carries_no_session_provisioning
-//MUTANT session-start-handlers-kept|s@^            \.retain(\x7crow\x7c row\.get("on")\.and_then(toml_edit::Item::as_str) != Some("session-start"));$@            .retain(\x7c_\x7c true);@|the_session_fixture_carries_no_session_provisioning
 fn session_fixture(name: &str) -> PathBuf {
     let mut config: toml_edit::DocumentMut =
-        COMMITTED.parse().expect("the committed config is TOML");
+        committed().parse().expect("the committed config is TOML");
     config.remove("startup");
+    // AND THE INSTALLS A STARTUP ROW WOULD PLACE: a rule's `environments` (and
+    // its `install_env`) declare an install that only a `[[startup]]` row may
+    // place, and the loader refuses one left unplaced, so a fixture that drops
+    // the rows drops what they placed too (a30ca3d3, CLOUD-2859).
+    if let Some(rules) = config
+        .get_mut("rule")
+        .and_then(toml_edit::Item::as_array_of_tables_mut)
+    {
+        for row in rules.iter_mut() {
+            row.remove("environments");
+            row.remove("install_env");
+        }
+    }
     if let Some(handlers) = config
         .get_mut("hook")
         .and_then(|hook| hook.get_mut("handler"))
@@ -386,7 +413,7 @@ fn fires(repo: &Path, command: &str) -> String {
 fn fires_in(repo: &Path, session: Option<&str>, agent: Option<&str>, command: &str) -> String {
     let delivered = delivered_in(repo, session, agent, command);
     delivered
-        .strip_prefix(batten::refusal::LEGEND)
+        .strip_prefix(batten::sighting::LEGEND)
         .map_or(delivered.as_str(), str::trim_start)
         .to_owned()
 }
@@ -410,9 +437,9 @@ fn delivered_in(repo: &Path, session: Option<&str>, agent: Option<&str>, command
 fn starts(repo: &Path, source: &str) {
     let started = hook(
         repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "SessionStart",
-            "session_id": "A",
+            "session_id": common::session_id("A"),
             "source": source,
         }),
     );
@@ -420,7 +447,7 @@ fn starts(repo: &Path, source: &str) {
 }
 
 /// A hook event other than a Bash call, through the Claude Code adapter.
-fn hook(repo: &Path, value: &serde_json::Value) -> std::process::Output {
+fn hook(repo: &Path, value: &batten_facts::json::Value) -> std::process::Output {
     run_with_stdin(
         repo,
         &["adjudicate", "--harness", "claude-code"],
@@ -573,21 +600,21 @@ fn a_first_sighting_carries_the_rows_reason_and_both_labels() {
 }
 
 /// A live class carrying `doc`, over the real load-time validator (CLOUD-2143).
-fn documented(why: Option<&str>, act: &[&str]) -> batten::verdict::DeclaredVerdict {
-    let mut class = batten::verdict::vendored()
+fn documented(why: Option<&str>, act: &[&str]) -> batten::config_model::DeclaredVerdict {
+    let mut class = batten::config_check::verdict::vendored()
         .into_iter()
         .find(|class| class.id == "tool run loose")
         .expect("a vendored class to dress");
     class.doc = batten::doc::Doc {
-        why: why.map(str::to_owned),
-        act: act.iter().map(|item| (*item).to_owned()).collect(),
+        why: why.map(|text| text.to_owned().into()),
+        act: act.iter().map(|item| (*item).to_owned().into()).collect(),
         dont: Vec::new(),
     };
     class
 }
 
-fn loads(class: batten::verdict::DeclaredVerdict) -> Result<(), String> {
-    batten::verdict::validate(&[class], &batten::verdict::Vocabulary::default())
+fn loads(class: batten::config_model::DeclaredVerdict) -> Result<(), String> {
+    batten::verdict::validate(&[class], &batten::config_model::Vocabulary::default())
         .map_err(|error| error.to_string())
 }
 
@@ -695,7 +722,7 @@ fn two_contexts_in_one_clone_each_get_the_full_text() {
 /// no longer proves.
 #[test]
 fn the_session_fixture_carries_no_session_provisioning() {
-    let (startup, handlers) = session_provisioning(COMMITTED);
+    let (startup, handlers) = session_provisioning(&common::committed_config());
     assert!(
         startup > 0,
         "the committed config declares `[[startup]]` rows"
@@ -723,9 +750,9 @@ fn a_session_start_forgets_only_that_contexts_sightings() {
     let _ = fires_in(&repo, Some("B"), None, command);
     let started = hook(
         &repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "SessionStart",
-            "session_id": "A",
+            "session_id": common::session_id("A"),
             "source": "startup",
         }),
     );
@@ -752,9 +779,9 @@ fn a_compaction_forgets_and_the_next_firing_is_full() {
     );
     let compacted = hook(
         &repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "SessionStart",
-            "session_id": "A",
+            "session_id": common::session_id("A"),
             "source": "compact",
         }),
     );
@@ -771,7 +798,7 @@ fn a_compaction_forgets_and_the_next_firing_is_full() {
     // then does not need to.
     let started = String::from_utf8_lossy(&compacted.stdout);
     assert!(
-        started.contains(batten::refusal::LEGEND) || next.starts_with(batten::refusal::LEGEND),
+        started.contains(batten::sighting::LEGEND) || next.starts_with(batten::sighting::LEGEND),
         "the new epoch opens with the legend: {started}\n---\n{next}"
     );
 }
@@ -792,7 +819,7 @@ fn a_capture_notice_is_a_classed_finding() {
     let repo = fixture("capture-notice");
     let home = common::scratch("capture-notice-home");
     std::fs::write(home.join("data"), b"not a directory").unwrap();
-    let hook = |repo: &Path, value: &serde_json::Value| -> std::process::Output {
+    let hook = |repo: &Path, value: &batten_facts::json::Value| -> std::process::Output {
         use common::StateHome as _;
         use std::io::Write as _;
         let mut command = common::batten();
@@ -811,11 +838,11 @@ fn a_capture_notice_is_a_classed_finding() {
             .unwrap()
             .write_all(value.to_string().as_bytes())
             .unwrap();
-        child.wait_with_output().unwrap()
+        crate::common::finished(child).unwrap()
     };
-    let unreadable = serde_json::json!({
+    let unreadable = batten_facts::json::json!({
         "hook_event_name": "PostToolUse",
-        "session_id": "cap",
+        "session_id": common::session_id("cap"),
         "tool_name": "Read",
         "tool_input": { "file_path": "README.md" },
         "tool_response": [{ "not-text": 1 }],
@@ -855,7 +882,7 @@ fn a_resume_keeps_the_window() {
         "a resumed window keeps its pointer: {next}"
     );
     assert!(
-        !next.contains(batten::refusal::LEGEND),
+        !next.contains(batten::sighting::LEGEND),
         "and does not re-read the legend: {next}"
     );
     starts(&repo, "fork");
@@ -871,7 +898,7 @@ fn a_resume_keeps_the_window() {
 fn the_first_finding_of_an_epoch_carries_the_legend() {
     let repo = fixture("legend-once");
     let first = delivered_in(&repo, Some("A"), None, "head -40 batten.toml");
-    assert!(first.starts_with(batten::refusal::LEGEND), "{first}");
+    assert!(first.starts_with(batten::sighting::LEGEND), "{first}");
     let other = delivered_in(
         &repo,
         Some("A"),
@@ -883,12 +910,12 @@ fn the_first_finding_of_an_epoch_carries_the_legend() {
         "another gate's first sighting is full: {other}"
     );
     assert!(
-        !other.contains(batten::refusal::LEGEND),
+        !other.contains(batten::sighting::LEGEND),
         "the legend is once per epoch, not per gate: {other}"
     );
     let session_less = delivered_in(&repo, None, None, "head -40 batten.toml");
     assert!(
-        !session_less.contains(batten::refusal::LEGEND),
+        !session_less.contains(batten::sighting::LEGEND),
         "a reader that cannot be named has no epoch to open: {session_less}"
     );
 }
@@ -896,7 +923,7 @@ fn the_first_finding_of_an_epoch_carries_the_legend() {
 /// The legend is within the ceiling the design gives it: 96 tokens (CLOUD-2145).
 #[test]
 fn the_legend_is_within_its_ceiling() {
-    let cost = estimated_tokens(batten::refusal::LEGEND);
+    let cost = estimated_tokens(batten::sighting::LEGEND);
     assert!(cost <= 96, "the legend costs {cost} tokens");
 }
 
@@ -907,15 +934,14 @@ fn the_legend_is_within_its_ceiling() {
 fn parallel_denials_deliver_one_full_copy() {
     let repo = fixture("parallel-denials");
     let command = "head -40 batten.toml";
-    let lines: Vec<String> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..8)
-            .map(|_| scope.spawn(|| fires_in(&repo, Some("A"), None, command)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("a firing thread"))
-            .collect()
-    });
+    // EIGHT FIRINGS AT ONCE, one worker each.
+    let firings = [(); 8];
+    let lines: Vec<String> = batten_ambient::thread::fan_out(&firings, firings.len(), &|()| {
+        fires_in(&repo, Some("A"), None, command)
+    })
+    .into_iter()
+    .map(|line| line.expect("a firing finished"))
+    .collect();
     let full = lines.iter().filter(|line| line.contains(FULL)).count();
     assert_eq!(full, 1, "exactly one full arm in the batch: {lines:#?}");
 }
@@ -929,13 +955,15 @@ fn parallel_denials_deliver_one_full_copy() {
 fn an_undelivered_channel_marks_nothing() {
     let repo = fixture("undelivered-marks-nothing");
     assert!(
-        !batten::hook::Harness::ExitCode
+        !batten::config_model::Harness::ExitCode
             .capabilities()
             .advisory_reachable("PreToolUse"),
         "the premise: the exit-code contract has no advisory channel to the model"
     );
     // `forge read first` is a warn-severity advisory on a code-host call.
-    let payload = payload_in(Some("A"), None, "gh pr view 1");
+    // Through the pin: the exit-code harness cannot carry a rewrite, so a
+    // bare pinned call is `pin reach loose`'s refusal there (CLOUD-2633).
+    let payload = payload_in(Some("A"), None, "mise exec -- gh pr view 1");
     let advised = |harness: &str| {
         let run = run_with_stdin(&repo, &["adjudicate", "--harness", harness], &payload);
         assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
@@ -1016,16 +1044,16 @@ fn the_boundary_marks_and_collapses_a_full_arm_in_tool_output() {
     let output = format!("{full}\ncanary\n{full}\n");
     let posted = hook(
         &repo,
-        &serde_json::json!({
+        &batten_facts::json::json!({
             "hook_event_name": "PostToolUse",
-            "session_id": "A",
+            "session_id": common::session_id("A"),
             "tool_name": "Bash",
             "tool_input": {"command": "batten check"},
             "tool_response": {"stdout": output, "stderr": "", "interrupted": false},
         }),
     );
     assert_eq!(posted.status.code(), Some(0), "{}", stderr(&posted));
-    let rewrites = batten::hook::Harness::ClaudeCode
+    let rewrites = batten::config_model::Harness::ClaudeCode
         .capabilities()
         .rewrites_tool_output
         .is_capturable();
@@ -1074,13 +1102,19 @@ fn every_arm_the_corpus_emits_is_within_its_declared_ceiling() {
     }
     // THE MEASUREMENT IS THE OUTPUT: the `[refusal]` comment's table is read
     // off these two lines (CLOUD-2075 §E), so they print pass or fail.
-    #[expect(
-        clippy::print_stderr,
-        reason = "the case reports the measured widest arm the ceilings are declared from"
-    )]
     {
-        eprintln!("measured full {} {}", widest.0, widest.1);
-        eprintln!("measured pointer {} {}", widest.2, widest.3);
+        _ = writeln!(
+            batten::exec::stderr(),
+            "measured full {} {}",
+            widest.0,
+            widest.1
+        );
+        _ = writeln!(
+            batten::exec::stderr(),
+            "measured pointer {} {}",
+            widest.2,
+            widest.3
+        );
     }
     assert!(over.is_empty(), "over a declared ceiling: {over:?}");
 }
@@ -1143,13 +1177,16 @@ fn a_second_row_of_a_shared_class_still_gets_its_definition() {
 /// moving a class in or out of the family touches neither side.
 #[test]
 fn every_class_routed_only_into_a_protected_path_is_admissible() {
-    use batten::verdict::{RouteKind, routed_only_into_protection, vendored};
-    let starter = batten::config::parse(batten::init::STARTER, batten::config::CONFIG_FILE)
-        .expect("the starter parses");
+    use batten::config_check::verdict::vendored;
+    use batten::preset_catalog::RouteKind;
+    use batten::verdict::routed_only_into_protection;
+    let starter =
+        batten::loader::config::parse(batten::init::STARTER, batten::config_model::CONFIG_FILE)
+            .expect("the starter parses");
     let sets = batten::rules::Sets::from_config(&starter).expect("the starter's sets compile");
     let protects = |path: &str| sets.protected.contains(path);
     assert!(
-        protects(batten::config::CONFIG_FILE),
+        protects(batten::config_model::CONFIG_FILE),
         "the starter no longer protects batten.toml, so this gate covers nothing — re-scope it"
     );
 
@@ -1160,7 +1197,7 @@ fn every_class_routed_only_into_a_protected_path_is_admissible() {
         "classes routed only into a protected path with no admission: {stuck:?}"
     );
 
-    let blocker = batten::verdict::Native::ProtectedMutation.id();
+    let blocker = batten::error::Native::ProtectedMutation.id();
     let mut without = registry.clone();
     let entry = without
         .iter_mut()
@@ -1181,7 +1218,7 @@ fn every_class_routed_only_into_a_protected_path_is_admissible() {
         .filter(|entry| {
             entry.routes.len() == 1
                 && entry.routes[0].kind == RouteKind::Document
-                && entry.routes[0].target == batten::config::CONFIG_FILE
+                && entry.routes[0].target == batten::config_model::CONFIG_FILE
         })
         .map(|entry| entry.id.clone())
         .collect();

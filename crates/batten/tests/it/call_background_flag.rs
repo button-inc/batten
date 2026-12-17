@@ -19,7 +19,7 @@ use crate::common;
 
 use std::path::{Path, PathBuf};
 
-use common::{git_in, run_with_stdin, scratch, stderr, write};
+use common::{run_with_stdin, scratch, stderr, write};
 
 const CONFIG: &str = r#"version = 1
 
@@ -79,7 +79,7 @@ fn fixture(name: &str) -> PathBuf {
     let dir = scratch(&format!("call-background-flag-{name}"));
     write(&dir, "batten.toml", CONFIG);
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     dir
 }
 

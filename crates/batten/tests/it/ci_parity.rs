@@ -180,13 +180,14 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "job check other",
         "kind": "policy",
         "scope": "tree",
@@ -237,7 +238,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Opt
     // The COMMITTED `[[pattern]]` rows, so a fixture cannot pass over a regex
     // the real gate does not carry (`mise-run-task`, `ci-discriminator-read`).
     let patterns = common::committed_patterns();
-    rules::run_static(
+    rules::run_static_over(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -250,6 +251,7 @@ fn findings_declared_by(root: &Path, vocabulary_root: &Path) -> Vec<(String, Opt
             records: &[],
         },
         root,
+        common::on_the_cached_program(),
     )
     .expect("the read surface runs a policy row")
     .findings
@@ -272,7 +274,7 @@ fn verdicts_raised(root: &Path) -> Vec<String> {
     // The COMMITTED `[[pattern]]` rows, so a fixture cannot pass over a regex
     // the real gate does not carry (`mise-run-task`, `ci-discriminator-read`).
     let patterns = common::committed_patterns();
-    let mut raised: Vec<String> = rules::run_static(
+    let mut raised: Vec<String> = rules::run_static_over(
         &[row()],
         &[],
         batten::policy::Vocabulary {
@@ -285,6 +287,7 @@ fn verdicts_raised(root: &Path) -> Vec<String> {
             records: &[],
         },
         root,
+        common::on_the_cached_program(),
     )
     .expect("the read surface runs a policy row")
     .classes
@@ -354,13 +357,7 @@ CI_REQUIRED_CHECKS = "ci,musl,final"
 CI_FANIN_CHECK = "final"
 CI_FANIN_WORKFLOW = ".github/workflows/ci.yml"
 NEXTEST_PROFILE = "default"
-
-[tasks.verify]
-run = "mise run verify:gated"
-
-[tasks."verify:gated"]
-run = "mise run lint"
-depends = ["ci", "cross-check"]
+LAP_ONLY_GROUPS = "lap"
 
 # THE TWO LANES THE APPROXIMATION RELATION IS ABOUT, here for the same reason the
 # covering pair below is: `approximated_lane` lets a lane verify CANNOT AFFORD to
@@ -419,11 +416,24 @@ const RENOVATE: &str = r#"{
 }
 "#;
 
+/// THE LAP, AS `[land] groups` RUNS IT (CLOUD-3129): one lap-only group whose
+/// rows run what the retired `verify` chain ran — `lint`, and its former
+/// `depends`, `ci` and `cross-check`.
+const LAP: &str = "[land]\ngroups = [\"lap=1\"]\n\n\
+    [[step]]\nid = \"lint\"\ngroup = \"lap\"\nrun = [\"mise\", \"run\", \"lint\"]\n\n\
+    [[step]]\nid = \"ci\"\ngroup = \"lap\"\nrun = [\"mise\", \"run\", \"ci\"]\n\n\
+    [[step]]\nid = \"cross-check\"\ngroup = \"lap\"\nrun = [\"mise\", \"run\", \"cross-check\"]\n";
+
 fn sound(name: &str) -> PathBuf {
+    // A REPOSITORY WRITTEN IN PROCESS (CLOUD-2904): the row discovers the
+    // fixture as a repository and reads nothing else of git, so the five-file
+    // layout `GixRepo::init` writes stands in for a copied template.
     let root = common::scratch(&format!("ci-parity-{name}"));
+    common::GixRepo::init(&root);
     common::write(&root, ".github/workflows/ci.yml", WORKFLOW);
     common::write(&root, ".github/workflows/land.yml", LANDER);
     common::write(&root, "mise.toml", MANIFEST);
+    common::write(&root, "batten.toml", LAP);
     common::write(&root, "renovate.json5", RENOVATE);
     common::write(&root, "release-plz.toml", "[pr]\npr_draft = true\n");
     // THE COMPENSATION'S OWN SITE, since CLOUD-1148 retired the two shell
@@ -439,7 +449,7 @@ fn sound(name: &str) -> PathBuf {
         &root,
         "crates/batten/src/lib.rs",
         "let fanin = land::FanIn::from_workflow_path(\n\
-        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default(),\n\
+        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").ok().unwrap_or_default(),\n\
          );\n\
          let report = land::abandon(&repo, &sha, &fanin);\n",
     );
@@ -451,22 +461,55 @@ fn sound(name: &str) -> PathBuf {
 // The tree this row actually defends.
 // ---------------------------------------------------------------------------
 
-#[test]
-fn this_repository_is_clean_today() {
-    let root = common::at_root(".")
-        .canonicalize()
-        .expect("this checkout is where the manifest says it is");
-    // The vocabulary comes from a directory holding only this module, for the
-    // reason `findings_declared_by` states; the scratch name is this case's own,
-    // because nextest runs each case in its own process and a shared name is a
-    // wipe under another process's read.
-    let only = common::scratch("ci-parity-vocabulary-real-tree");
-    install_module(&only);
-    let found = findings_declared_by(&root, &only);
-    assert!(
-        found.is_empty(),
-        "the committed wiring should satisfy its own row: {found:?}"
-    );
+/// THE WHOLE REPOSITORY, JUDGED ONCE PER VERIFY (CLOUD-2904): this case
+/// parses every Rust source the census reads (23B instructions, 2.9 s), which
+/// no per-case 10 ms budget holds. The `tree-gates` step runs it, as it runs
+/// every `over_the_tree` case, so the real tree is still judged on every
+/// verify. The row's logic is held per case by the fixture cases above.
+mod over_the_tree {
+    use super::*;
+
+    #[test]
+    #[ignore = "whole-tree: the `tree-gates` step runs it at verify (CLOUD-2904)"]
+    fn this_repository_is_clean_today() {
+        let root = common::at_root(".")
+            .canonicalize()
+            .expect("this checkout is where the manifest says it is");
+        // The vocabulary comes from a directory holding only this module, for the
+        // reason `findings_declared_by` states; the scratch name is this case's own,
+        // because nextest runs each case in its own process and a shared name is a
+        // wipe under another process's read.
+        let only = common::scratch_repo("ci-parity-vocabulary-real-tree");
+        install_module(&only);
+        // THE CHECKED LOAD, as before CLOUD-2904's cached-program helpers: over the
+        // real tree this case also proves the committed module loads without a
+        // config fault, which the cached path does not re-derive.
+        let verdicts = common::verdicts_in(&only);
+        let patterns = common::committed_patterns();
+        let found: Vec<(String, Option<usize>)> = rules::run_static(
+            &[row()],
+            &[],
+            batten::policy::Vocabulary {
+                patterns: &patterns,
+                verdicts: &verdicts,
+                words: None,
+                recorders: &[],
+                registers: &[],
+                traversals: &[],
+                records: &[],
+            },
+            &root,
+        )
+        .expect("the read surface runs a policy row")
+        .findings
+        .into_iter()
+        .map(|finding| (finding.path, finding.line))
+        .collect();
+        assert!(
+            found.is_empty(),
+            "the committed wiring should satisfy its own row: {found:?}"
+        );
+    }
 }
 
 #[test]
@@ -574,6 +617,109 @@ fn a_ci_task_verify_does_not_run_is_refused() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// By group, in both directions (CLOUD-2974).
+// ---------------------------------------------------------------------------
+
+/// A sound tree whose step table has one group `g`, which the lap runs;
+/// `musl` is exempt; `env` lines are added to the manifest's `[env]`, and `ci`'s
+/// `mise run lint` line becomes `ci_line`.
+fn grouped(name: &str, env: &str, ci_line: &str) -> PathBuf {
+    let root = sound(name);
+    common::write(
+        &root,
+        "batten.toml",
+        &format!(
+            "{}\n[[step]]\nid = \"x\"\ngroup = \"g\"\nrun = [\"true\"]\n",
+            LAP.replace("groups = [\"lap=1\"]", "groups = [\"lap=1\", \"g\"]")
+        ),
+    );
+    // A case declaring its own lap-only groups replaces the fixture's line.
+    let lap_only = if env.contains("LAP_ONLY_GROUPS") {
+        ""
+    } else {
+        "LAP_ONLY_GROUPS = \"lap\"\n"
+    };
+    let manifest = MANIFEST
+        .replace("LAP_ONLY_GROUPS = \"lap\"\n", lap_only)
+        .replace(
+            "NEXTEST_PROFILE = \"default\"\n",
+            &format!("NEXTEST_PROFILE = \"default\"\nCI_EXEMPT_CHECKS = \"musl\"\n{env}"),
+        );
+    common::write(&root, "mise.toml", &manifest);
+    common::write(
+        &root,
+        ".github/workflows/ci.yml",
+        &WORKFLOW.replace("      - run: mise run lint\n", ci_line),
+    );
+    root
+}
+
+/// Fails by: a judged job running a task of its own admitted once the table
+/// declares groups.
+#[test]
+fn a_job_running_a_task_of_its_own_is_refused() {
+    let root = grouped("own-task", "", "      - run: mise run lint\n");
+    let raised = verdicts_raised(&root);
+    assert!(
+        raised.iter().any(|v| v == "job table missing"),
+        "{raised:?}"
+    );
+}
+
+/// Fails by: a job's `step graph run` of a group no row is in admitted.
+#[test]
+fn a_job_naming_a_group_the_table_lacks_is_refused() {
+    let root = grouped(
+        "absent-group",
+        "",
+        "      - run: mise run batten -- step graph run g nope\n",
+    );
+    let raised = verdicts_raised(&root);
+    assert!(
+        raised.iter().any(|v| v == "job table missing"),
+        "{raised:?}"
+    );
+}
+
+/// Fails by: a group the lap runs and no CI job runs admitted.
+#[test]
+fn a_lap_group_no_job_runs_is_refused() {
+    let root = grouped("lap-only", "", "      - run: mise run build:debug\n");
+    let raised = verdicts_raised(&root);
+    assert!(raised.iter().any(|v| v == "step run unseen"), "{raised:?}");
+}
+
+/// Fails by: `LAP_ONLY_GROUPS` not read, so a declared lap-only group refused.
+#[test]
+fn a_declared_lap_only_group_passes() {
+    let root = grouped(
+        "lap-only-declared",
+        "LAP_ONLY_GROUPS = \"lap,g\"\n",
+        "      - run: mise run build:debug\n",
+    );
+    let raised = verdicts_raised(&root);
+    assert!(!raised.iter().any(|v| v == "step run unseen"), "{raised:?}");
+}
+
+/// Fails by: a setup line, or the engine running a group, read as a check
+/// outside the table.
+#[test]
+fn a_setup_line_passes() {
+    let root = grouped(
+        "setup",
+        "",
+        "      - run: mise run build:debug\n      - run: mise run batten -- step graph run g\n",
+    );
+    let raised = verdicts_raised(&root);
+    assert!(
+        !raised
+            .iter()
+            .any(|v| v == "job table missing" || v == "step run unseen"),
+        "{raised:?}"
+    );
+}
+
 /// The `manifest state unseen` verdicts `root`'s tree raises.
 fn env_forks(root: &Path) -> Vec<String> {
     verdicts_raised(root)
@@ -585,48 +731,69 @@ fn env_forks(root: &Path) -> Vec<String> {
 /// `#MUTANT env-fork-unread` reddens here: a value CI renders one way and
 /// `verify` another is the gap #1209 found only in CI (CLOUD-2588). Each
 /// spelling mise's templates read `$CI` by is refused, not one of them.
+///
+/// ONE CASE PER SPELLING (CLOUD-2904): the loop over all of them ran past
+/// nextest's kill in one process. The `#MUTANT` line names this case, so it
+/// keeps the first spelling; [`an_env_value_spelled`] holds the rest.
 #[test]
 fn an_env_value_that_forks_on_ci_is_refused() {
-    for (case, fork) in [
-        ("if", "{% if env.CI %}ci{% else %}default{% endif %}"),
-        ("if-tight", "{% if env.CI%}ci{% else %}default{% endif %}"),
-        ("compare", "{% if env.CI==\"true\" %}ci{% endif %}"),
-        ("print", "{{env.CI}}"),
-        ("filter", "{{ env.CI|default(value='') }}"),
-        ("index", "{{ env[\"CI\"] }}"),
-        ("index-single", "{{ env['CI'] }}"),
-        ("get-env", "{{ get_env(name=\"CI\", default=\"\") }}"),
-        ("get-env-single", "{{ get_env(name='CI') }}"),
-        ("get-env-spaced", "{{ get_env(name = \"CI\") }}"),
-        ("get-env-lopsided", "{{ get_env(name  =\"CI\") }}"),
-        ("github-actions", "{% if env.GITHUB_ACTIONS %}ci{% endif %}"),
-        ("github-actions-index", "{{ env[\"GITHUB_ACTIONS\"] }}"),
-        ("runner-os", "{{ env.RUNNER_OS }}"),
-        ("runner-os-get-env", "{{ get_env(name=\"RUNNER_OS\") }}"),
-        ("get-env-tab", "{{ get_env(name=\t\"CI\") }}"),
-        ("and", "{% if env.CI and env.HOME %}ci{% endif %}"),
-        (
-            "github-event",
-            "{% if env.GITHUB_EVENT_NAME %}ci{% endif %}",
-        ),
-        ("gitlab", "{{ env.GITLAB_CI }}"),
-    ] {
-        let root = sound(&format!("env-fork-{case}"));
-        common::write(
-            &root,
-            "mise.toml",
-            &manifest_with(
-                "NEXTEST_PROFILE = \"default\"",
-                &format!("NEXTEST_PROFILE = {}", toml_string(fork)),
-            ),
-        );
-        assert_eq!(
-            env_forks(&root).len(),
-            1,
-            "{fork}: a value forking on CI should be refused: {:?}",
-            findings(&root)
-        );
+    refuses_fork("if", "{% if env.CI %}ci{% else %}default{% endif %}");
+}
+
+/// Each further spelling mise's templates read `$CI` by, one case each.
+mod an_env_value_spelled {
+    use super::refuses_fork;
+
+    macro_rules! spellings {
+        ($($name:ident => $case:literal, $fork:expr;)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    refuses_fork($case, $fork);
+                }
+            )*
+        };
     }
+
+    // ONE SPELLING PER ALTERNATIVE OF `ci-discriminator-read` (CLOUD-2904):
+    // the regex is an unanchored search, so template syntax around `env.CI`
+    // (`{%if`, `==`, `{{`, a filter, `and`) is one behaviour, held by
+    // `an_env_value_that_forks_on_ci_is_refused`. Each line below pins an
+    // accessor, a quote, a space or a name branch no other line reaches.
+    spellings! {
+        index => "index", "{{ env[\"CI\"] }}";
+        index_single => "index-single", "{{ env['CI'] }}";
+        get_env => "get-env", "{{ get_env(name=\"CI\", default=\"\") }}";
+        get_env_single => "get-env-single", "{{ get_env(name='CI') }}";
+        get_env_spaced => "get-env-spaced", "{{ get_env(name = \"CI\") }}";
+        get_env_lopsided => "get-env-lopsided", "{{ get_env(name  =\"CI\") }}";
+        github_actions => "github-actions", "{% if env.GITHUB_ACTIONS %}ci{% endif %}";
+        github_actions_index => "github-actions-index", "{{ env[\"GITHUB_ACTIONS\"] }}";
+        runner_os => "runner-os", "{{ env.RUNNER_OS }}";
+        runner_os_get_env => "runner-os-get-env", "{{ get_env(name=\"RUNNER_OS\") }}";
+        get_env_tab => "get-env-tab", "{{ get_env(name=\t\"CI\") }}";
+        github_event => "github-event", "{% if env.GITHUB_EVENT_NAME %}ci{% endif %}";
+        gitlab => "gitlab", "{{ env.GITLAB_CI }}";
+    }
+}
+
+/// A `NEXTEST_PROFILE` spelled `fork` is refused once.
+fn refuses_fork(case: &str, fork: &str) {
+    let root = sound(&format!("env-fork-{case}"));
+    common::write(
+        &root,
+        "mise.toml",
+        &manifest_with(
+            "NEXTEST_PROFILE = \"default\"",
+            &format!("NEXTEST_PROFILE = {}", toml_string(fork)),
+        ),
+    );
+    assert_eq!(
+        env_forks(&root).len(),
+        1,
+        "{fork}: a value forking on CI should be refused: {:?}",
+        findings(&root)
+    );
 }
 
 /// `#MUTANT table-form-unread` reddens here: mise's table form of an `[env]`
@@ -743,17 +910,9 @@ fn toml_string(value: &str) -> String {
 // same triple. Each arm shown able to fail, and each is a declared mutation.
 // ---------------------------------------------------------------------------
 
-#[test]
-fn an_approximated_lane_is_not_refused_for_going_unnamed() {
-    // The positive direction, without which the three refusals below could all
-    // be produced by a relation that never admits anything.
-    let root = sound("approximation-admits");
-    assert!(
-        findings(&root).is_empty(),
-        "cross-check approximates test:musl, so the musl job is not a parity defect: {:?}",
-        findings(&root)
-    );
-}
+// The positive direction — `sound()` declares that cross-check approximates
+// test:musl and is clean — is `the_fixture_shape_is_clean_too`: the same tree,
+// the same assertion (CLOUD-2904).
 
 #[test]
 fn an_approximation_whose_bodies_no_longer_share_the_triple_is_refused() {
@@ -790,8 +949,11 @@ fn an_approximator_verify_never_reaches_is_still_refused() {
     let root = sound("approximation-unreached");
     common::write(
         &root,
-        "mise.toml",
-        &MANIFEST.replace(r#"depends = ["ci", "cross-check"]"#, r#"depends = ["ci"]"#),
+        "batten.toml",
+        &LAP.replace(
+            "\n[[step]]\nid = \"cross-check\"\ngroup = \"lap\"\nrun = [\"mise\", \"run\", \"cross-check\"]\n",
+            "",
+        ),
     );
     let raised = verdicts_raised(&root);
     assert!(
@@ -1034,6 +1196,27 @@ fn a_pull_request_job_missing_from_the_roster_is_refused() {
     );
 }
 
+/// A workflow declaring its spend (`CI_SPEND_AUTHORISED`) is a publisher, not a
+/// landing check: its jobs need no lease step and no roster entry (CLOUD-2903).
+#[test]
+fn a_workflow_that_declares_its_spend_is_neither_leased_nor_rostered() {
+    let root = sound("spend-declared");
+    common::write(
+        &root,
+        ".github/workflows/publish.yml",
+        "name: publish\non:\n  pull_request:\n    types: [opened]\nenv:\n  \
+         CI_SPEND_AUTHORISED: \"publishes each head\"\njobs:\n  publish:\n    \
+         name: publish\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo publish\n",
+    );
+    let raised = verdicts_raised(&root);
+    assert!(
+        !raised
+            .iter()
+            .any(|v| v == "job list missing" || v == "lease guard absent"),
+        "a declared spend is neither leased nor rostered: {raised:?}"
+    );
+}
+
 /// CLOUD-2317: the host counts a job skipped by its own `if:` as success, and the
 /// fan-in is the one check it requires. Skipped on a draft, `final` let d11b89f
 /// reach `main` with no CI run; with no condition it skips whenever a need fails.
@@ -1153,7 +1336,7 @@ fn a_returned_dependabot_config_is_refused() {
     common::write(&root, ".github/dependabot.yml", "version: 2\n");
     // `tracked` is a git fact, so the fixture has to be a repository for the
     // file to be visible to the predicate at all.
-    common::git_in(&root, &["init", "-q"]);
+    crate::common::init_main(&root);
     common::git_in(&root, &["add", "-A"]);
     assert!(
         !findings(&root).is_empty(),
@@ -1345,7 +1528,7 @@ fn a_lander_that_never_abandons_is_refused() {
         &root,
         "crates/batten/src/lib.rs",
         "let fanin = land::FanIn::from_workflow_path(\n\
-        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default(),\n\
+        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").ok().unwrap_or_default(),\n\
          );\n",
     );
     assert!(
@@ -1377,11 +1560,11 @@ fn a_declaration_read_far_from_the_constructor_does_not_satisfy_the_clause() {
         "crates/batten/src/lib.rs",
         "// the fan-in is declared as CI_FANIN_WORKFLOW in the manifest\n\
          fn unrelated() -> String {\n\
-        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default()\n\
+        \x20   std::env::var(\"CI_FANIN_WORKFLOW\").ok().unwrap_or_default()\n\
          }\n\
          \n\
          let fanin = land::FanIn::from_workflow_path(\n\
-        \x20   std::env::var(\"CI_FANIN_CHECK\").unwrap_or_default(),\n\
+        \x20   std::env::var(\"CI_FANIN_CHECK\").ok().unwrap_or_default(),\n\
          );\n\
          let report = land::abandon(&repo, &sha, &fanin);\n",
     );
@@ -1402,7 +1585,7 @@ fn the_constructor_and_its_declaration_may_sit_on_one_line() {
     common::write(
         &root,
         "crates/batten/src/lib.rs",
-        "let fanin = land::FanIn::from_workflow_path(std::env::var(\"CI_FANIN_WORKFLOW\").unwrap_or_default());\n\
+        "let fanin = land::FanIn::from_workflow_path(std::env::var(\"CI_FANIN_WORKFLOW\").ok().unwrap_or_default());\n\
          let report = land::abandon(&repo, &sha, &fanin);\n",
     );
     assert!(
@@ -1638,7 +1821,7 @@ fn a_prefix_named_only_in_a_job_condition_is_not_a_scope() {
 
 #[test]
 fn a_tree_with_no_verify_task_is_not_this_rows_business() {
-    let root = common::scratch("ci-parity-absent");
+    let root = common::scratch_repo("ci-parity-absent");
     install_module(&root);
     assert!(
         findings(&root).is_empty(),
@@ -2116,4 +2299,113 @@ fn a_publish_or_draft_without_its_flag_is_refused() {
             "gh release edit --draft=false",
         )],
     ));
+}
+
+/// A workflow under `.github/workflows`, parsed.
+fn workflow_doc(name: &str) -> yaml_rust2::Yaml {
+    let text = fs::read_to_string(common::at_root(&format!(".github/workflows/{name}")))
+        .expect("the workflow reads");
+    yaml_rust2::YamlLoader::load_from_str(&text)
+        .expect("the workflow parses")
+        .remove(0)
+}
+
+/// What a job BUILDS, resolved through a local reusable workflow: the file
+/// whose legs run, and each leg's target, runner, job env and build-step env.
+/// A job that calls `./.github/workflows/X.yml` builds X's legs, so two callers
+/// of one file are one process by construction.
+fn build_legs(file: &str, job: &str) -> (String, Vec<String>) {
+    let doc = workflow_doc(file);
+    let node = &doc["jobs"][job];
+    if let Some(called) = node["uses"].as_str() {
+        let file = called
+            .strip_prefix("./.github/workflows/")
+            .expect("a local reusable workflow");
+        let callee = workflow_doc(file);
+        let (name, _) = callee["jobs"]
+            .as_hash()
+            .unwrap()
+            .iter()
+            .find(|(_, job)| !job["strategy"]["matrix"].is_badvalue())
+            .expect("the called workflow has a matrix job");
+        return build_legs(file, name.as_str().unwrap());
+    }
+    let matrix = &node["strategy"]["matrix"];
+    let mut legs: Vec<String> = match matrix["include"].as_vec() {
+        Some(include) => include
+            .iter()
+            .map(|leg| {
+                format!(
+                    "{} on {}",
+                    leg["target"].as_str().unwrap(),
+                    leg["runner"].as_str().unwrap_or("?")
+                )
+            })
+            .collect(),
+        None => matrix["target"]
+            .as_vec()
+            .unwrap()
+            .iter()
+            .map(|target| {
+                format!(
+                    "{} on {}",
+                    target.as_str().unwrap(),
+                    node["runs-on"].as_str().unwrap_or("?")
+                )
+            })
+            .collect(),
+    };
+    legs.sort();
+    let build = node["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .find(|step| step["id"].as_str() == Some("dist"))
+        .expect("a leg builds");
+    let shape = format!(
+        "{file} env={:?} build={:?} {:?}",
+        node["env"], build["env"], build["run"]
+    );
+    (shape, legs)
+}
+
+/// THE DEV PRE-RELEASE IS THE RELEASE BUILD (CLOUD-2903, CLOUD-2989): the
+/// dispatched dev build and the release's `dist` job resolve to the same
+/// legs, runners, env, build step and flags, and those legs are exactly the
+/// targets `dist-workspace.toml` releases. A target added to one process and
+/// not the other, or to the plan and not the build, reddens here.
+#[test]
+fn the_dev_prerelease_builds_exactly_what_the_release_builds() {
+    let release = build_legs("release-artifacts.yml", "dist");
+    let dev = build_legs("dev-prerelease.yml", "build");
+    assert_eq!(dev, release, "the dev pre-release forks the release build");
+    let plan: toml::Table =
+        toml::from_str(&fs::read_to_string(common::at_root("dist-workspace.toml")).unwrap())
+            .unwrap();
+    let mut planned: Vec<&str> = plan["dist"]["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target.as_str().unwrap())
+        .collect();
+    planned.sort_unstable();
+    let mut built: Vec<&str> = release
+        .1
+        .iter()
+        .map(|leg| leg.split(' ').next().unwrap())
+        .collect();
+    built.sort_unstable();
+    assert_eq!(built, planned, "the build is not the cargo-dist plan");
+    // The callers differ only in the channel: the release's tag, the dev's pr.
+    let inputs = |file: &str, job: &str| -> Vec<String> {
+        workflow_doc(file)["jobs"][job]["with"]
+            .as_hash()
+            .map_or_default(|with| {
+                with.keys()
+                    .filter_map(|key| key.as_str().map(str::to_owned))
+                    .collect()
+            })
+    };
+    assert_eq!(inputs("release-artifacts.yml", "dist"), ["sha", "tag"]);
+    assert_eq!(inputs("dev-prerelease.yml", "build"), ["sha", "pr"]);
 }

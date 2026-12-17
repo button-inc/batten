@@ -47,7 +47,6 @@
 use crate::common;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
 use batten::testing::is_case;
 use syn::visit::Visit;
@@ -250,7 +249,6 @@ impl<'ast> Visit<'ast> for Sites {
     }
 
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        // MUTANT threading-helper-unjudged|s@threading: threading_helpers(\&file)@threading: BTreeMap::new()@|two_cases_sharing_a_name_through_a_threading_helper_are_refused
         if let Some(template) = template_of(&call.func, &self.threading)
             && let Some(literal) = literal_name(&call.args)
             && let Some((function, in_test)) = self.within.last()
@@ -302,37 +300,62 @@ fn refusals(sites: &[Site]) -> Vec<String> {
     found
 }
 
-fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("read a test directory") {
-        let path = entry.expect("a test directory entry").path();
-        if path.is_dir() {
-            rust_sources(&path, out);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            out.push(path);
-        }
-    }
-}
-
 #[test]
 fn no_two_cases_can_reach_one_scratch_directory() {
-    let root = common::at_root("crates/batten/tests");
-    let mut sources = Vec::new();
-    rust_sources(&root, &mut sources);
-    sources.sort();
+    // EVERY WORKSPACE CRATE'S `tests/` (CLOUD-2789), not `crates/batten`'s
+    // alone: a suite in a crate cut out of it is still a suite.
+    //
+    // THE TALLY OVER A SYNTHETIC PAIR, THE TREE IN `tree-lints` (CLOUD-2904): a
+    // file whose cases each spell their own name is counted and admitted; a file
+    // where two cases spell one name is named by its path. Every crate's
+    // `tests/` is `scratch_over_the_tree`'s.
+    let own = "#[test] fn first() { scratch(\"first-dir\"); }\n\
+               #[test] fn second() { scratch(\"second-dir\"); }\n"
+        .to_owned();
+    let (total, offenders) = tally(&[("own.rs".to_owned(), own)]);
+    assert_eq!(total, 2);
+    assert!(offenders.is_empty(), "{offenders:?}");
+    let shared = "#[test] fn first() { scratch(\"one-dir\"); }\n\
+                  #[test] fn second() { scratch(\"one-dir\"); }\n"
+        .to_owned();
+    let (_, offenders) = tally(&[("shared.rs".to_owned(), shared)]);
+    assert_eq!(offenders, ["shared.rs: cases first,second share one-dir"]);
+}
 
+/// Literal scratch sites counted, and every refusal named by its file, across
+/// `sources` (`(shown, text)`).
+fn tally(sources: &[(String, String)]) -> (usize, Vec<String>) {
     let mut total = 0;
     let mut offenders = Vec::new();
-    for path in &sources {
-        let source = std::fs::read_to_string(path).expect("read a test source");
-        let sites = sites_in(&source);
+    for (relative, source) in sources {
+        let sites = sites_in(source);
         total += sites.len();
-        let relative = path.strip_prefix(&root).unwrap_or(path);
         offenders.extend(
             refusals(&sites)
                 .into_iter()
-                .map(|refusal| format!("{}: {refusal}", relative.display())),
+                .map(|refusal| format!("{relative}: {refusal}")),
         );
     }
+    (total, offenders)
+}
+
+#[test]
+#[ignore = "the whole-tree half of this file, run by the `tree-lints` step"]
+fn scratch_over_the_tree() {
+    let root = common::at_root("crates");
+    let sources: Vec<(String, String)> = common::test_sources()
+        .iter()
+        .map(|path| {
+            let source = std::fs::read_to_string(path).expect("read a test source");
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string();
+            (relative, source)
+        })
+        .collect();
+    let (total, offenders) = tally(&sources);
 
     // ANTI-VACUITY. A walker pointed at the wrong directory, or a callee match
     // that stopped matching, finds nothing and passes. 481 literal sites were

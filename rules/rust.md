@@ -14,9 +14,54 @@ These load when you touch Rust; they do not need to be in context otherwise.
   a precondition that was never created. A test that still depends on such a
   condition asserts its own premise before its conclusion; `tests/primitives.rs`'s
   `every_permission_drop_asserts_its_own_premise` is the gate (CLOUD-249).
-  Prefer end-to-end tests over the
-  compiled binary (`crates/batten/tests/it/cli.rs`) for anything a consumer depends
-  on — exit codes, output shape, flag handling.
+  An integration case calls the library's public interface IN-PROCESS over a
+  fixture tree. Spawn the compiled binary only at the process boundary, one case
+  per boundary behaviour (`crates/batten/tests/it/cli.rs`): where the subject is
+  the process boundary itself — argv parsing, exit codes,
+  signal handling, stdout framing — and mark that call `// PROCESS-BOUNDARY:
+<reason>`; any other spawn is a defect `binary_spawn_ratchet` counts and
+  ratchets down (CLOUD-2904).
+- **Every true external boundary is a seam a case swaps for an in-memory
+  form; a case never pays for the real one unless the boundary IS its subject
+  (CLOUD-3135).** The seams, and what a case uses at each:
+
+  | Boundary             | In a case                                                                                                                                                                                                          | Never                                                                                                                                                       |
+  | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | the engine           | the library in process (`common::run_in`, `land_verify_in`, `wired_in_process`)                                                                                                                                    | `common::batten()` for a lap a case does not kill                                                                                                           |
+  | the host environment | a stated scope: `host::with_env` / `lap_env::with_env`                                                                                                                                                             | `std::env::set_var`, or a spawned engine to carry variables                                                                                                 |
+  | git setup            | `common::commit_all` and `gitwrite` in process; a shared repository shape is a `gix-testtools` scripted fixture, built once and copied per case                                                                    | `git add` + `git commit` per case (1,797 `git` calls measured)                                                                                              |
+  | HTTP / the forge     | `fetch::stand_in` answering each call from memory                                                                                                                                                                  | a real TLS host (`https_host`) for a call whose transport is not the subject                                                                                |
+  | byte streams         | compio's own in-memory impls: `AsyncRead for &[u8]`, `Cursor<Vec<u8>>`, `compio::io::util::{null, repeat}`                                                                                                         | a pipe or a file standing in for bytes                                                                                                                      |
+  | the suite tool       | a typed fake of `mutate::schema::Suite` (`with_suite`) whose operations (mutants, compile, binaries, cases, run) answer in Rust over the fixture, writing records through `write_case_record`/`write_reach_report` | a fixture crate built and run with `cargo`/`nextest` (117 built per case, measured); an argv-matched canned answer, which is a shell transcript, not a fake |
+  | time                 | an event the case controls                                                                                                                                                                                         | `sleep N` in a fixture command                                                                                                                              |
+
+  **The engine side holds the seam, so the case can use it.** A host read goes
+  through `host::var` (clippy bans `std::env::var`/`var_os`): a
+  direct read skips the scope, so an in-process lap read the real host —
+  measured, `MUTANT_PHASE` read straight from the process left an in-process
+  seed with no reach phase. A child's environment takes the stated scope
+  (`exec::spawn_child`, `capture::on_runtime`), so what a case states reaches
+  what the engine spawns. A slow case is a missing seam, never a load
+  problem: 2.5–9.5 s per conformance case alone, with its suites running in
+  0.08–0.5 s, was cold builds, git setup and spawned laps.
+
+  **EVERY FAKE HAS ONE CONTRACT CASE: the trophy's e2e tier.** The same scenario
+  run once through the real boundary and once through the fake, its observable
+  results compared (exit, streams, what the store or journal holds). That case
+  is the only one at the boundary that pays the real tool, and it is what lets
+  every other case trust the fake. A fake without it is an assumption, and a
+  case green on it proves nothing (16 Dec: the in-process engine builder
+  differed from the spawn five ways, the in-memory store answered one thread,
+  and each surfaced as a red elsewhere rather than in a case of its own).
+
+  **A slow or red case is fixed by its fixture, in this order, before any other
+  move:** name the case's subject; route everything that is not the subject
+  through the seam above; keep a real process only where the subject is that
+  process. Never: profile or speed up the real setup, cache a real run as a
+  template, write a shell fixture script, match argv strings, or raise a
+  timeout. Measured on N2 (16 Dec): 9.35 s of 11.9 was a real reach seed its
+  subject (the kill) never needed; through the `Suite` fake it is 0.3 s.
+
 - **A platform split inside a case is `cfg!`, never `#[cfg]` over it**, and
   `cfg-gated-test` is the gate rather than this bullet. An attribute deletes the
   case on every other target, so `cross-check` type-checks only the arm the local
@@ -50,7 +95,7 @@ These load when you touch Rust; they do not need to be in context otherwise.
   `policy/nextest-slow.rego` refuses `retries` in the runner config. An
   override that schedules one case apart (`threads-required`, `test-group`)
   owes a tracker row directly above it, as a slow-timeout override does.
-- Branch on the named `ExitCode` variants in `crates/batten/src/exit.rs`, never
+- Branch on the named `ExitCode` variants in `crates/batten-base/src/exit.rs`, never
   integer literals. One table, no per-verb exception: `2` is the policy verdict
   everywhere — a `check` violation and a `hook` deny alike — and `1`/`3` are the
   only codes a Batten failure produces, so no failure path can block a call.
@@ -69,6 +114,16 @@ an author writing their own reason is the judged party answering the gate. A
 spawn the crate can replace in process is a defect, not an inventory row
 (CLOUD-2255 removed `sed` and `git` from the mutation runner on that ground).
 
+**MUTATION OF RUST IS CARGO-MUTANTS, AND ONLY CARGO-MUTANTS** (CLOUD-2253). No
+`#MUTANT` row ever mutates a Rust source, and none is written to: the only
+`#MUTANT` text in a `.rs` file is fixture data inside the row runner's own
+tests (`tests/it/mutate.rs`), describing toy rego, shell and TOML sources.
+`MUTANT_RUNNERS` hands every Rust source to cargo-mutants, and
+`mutation_markers.rs` refuses a hand-rolled Rust marker at build time. A row is the
+non-Rust fallback, for the rego, YAML and TOML sources cargo-mutants cannot
+mutate (`rules/policy-modules.md`). Read <https://mutants.rs/> before changing
+how it runs.
+
 **On a deny, find the related sites with Serena's `find_referencing_symbols` over
 `std::process::Command` — not `grep`.** rust-analyzer is live here and does true
 name resolution; a string scan does not. That is not a preference: `surface.rs`
@@ -80,6 +135,63 @@ CLOUD-743 records. This is the one case, not the general rule: which instrument
 answers which class of whole-tree question is `rules/scanning.md`. The
 same applies to reading a deny message that
 points at somebody else's remedy (CLOUD-437).
+
+## Governing principles: lazy evaluation everywhere, async stream processing
+
+**The owner's ruling (2026-12-12), and it outranks every "stays" verdict below.**
+Two principles govern the engine:
+
+- **Lazy evaluation everywhere.** Nothing is computed until something reads it,
+  and nothing is computed twice in one call. A fact, a projection, a render or
+  a parse is acquired on first read and shared through the call. No
+  per-thread content cache stands in for passing the one value down.
+- **100% async stream processing, on one IO stack: compio** (CLOUD-3135,
+  superseding CLOUD-2692's split by IO class). Input is consumed as a stream,
+  not read whole — a file, a pipe and a response body alike; a body is never
+  collected to a `Vec` before its consumer reads it. Concurrency is async
+  tasks, not a thread per pipe. Files, children and the network run on compio
+  (io_uring on Linux with a polling fallback, IOCP on Windows, a pool on
+  macOS): the socket, the CONNECT tunnel and the TLS session are tasks of the
+  call's runtime, hyper riding them through `cyper-core`'s adapter. **Tokio
+  is refused**: `tests/ambient_authority.rs` keeps it, `hyper-util`,
+  `hyper-rustls` and `tokio-rustls` out of the shipped closure, so a second
+  IO stack is a red gate, not a review comment.
+- **A thread has two owners and no other home (CLOUD-3135), and clippy bans
+  every spelling** (`thread::spawn`, `thread::scope`, `Builder::spawn`,
+  `Builder::spawn_scoped`). A wait — on a child, a pipe, a file, a pidfd, a
+  clock — is a task on `batten_fsio::stream::runtime()`, bounded by
+  `pr_watch::clock::within`, and a watcher of a child is a future `capture::drive`
+  polls beside it (`Watching`). Compute is `batten_fsio::stream::fan_out` /
+  `fan_out_arriving`; work no caller waits on is `stream::off_clock`, the
+  runtime's own blocking pool. A process-lifetime watch (a parent, an owner, a
+  starter) is `exec::lifeline`, one listener over every pidfd; a background
+  pass beside a synchronous caller is `exec::Coalesced`. Only those sites carry
+  an `#[expect]` naming their owner; any other names the conversion it owes.
+  A case whose SUBJECT is threads — racing creators of one file, a second
+  thread waiting on a held lock — keeps them, with the `#[expect]` on its
+  function saying so; a case that spawns a thread to get something else done
+  has missed its seam.
+
+The table below records CLOUD-747's older verdicts: "threads stay, async confined
+to the network row" because "nothing measured asks otherwise". **Those verdicts
+are superseded.** Each row there now owes its conversion. A "stays" verdict
+needs a measured reason the principle cannot hold. "Nothing asks otherwise" is
+no longer a reason. **Measured violations at `90cfa3e69` (CLOUD-2904):** eager
+all-facts projection at `hook.rs:9800` and `rules.rs:5655`; eager fact
+acquisition in `Facts`; `program_reach` recomputed five times per call; 627
+whole-file reads in 103 files, with CLOUD-1525's `disallowed-methods` ban never
+landed; `async fn` in 5 files. **The gate is five `batten.toml` ratchet rows**
+against `origin/main`, judged at the call and in `enforce-tree`: `source read
+ahead` (`read_to_string(`, `read_to_end(`, `.lines().collect`, `fsio` included), `path read ahead`
+(`fs::read(` and `fsio::read(`), `fact read loose` (`in Fact::ALL`), `spawn
+add ahead` (`thread::spawn(`, `thread::scope(`) and `input bind ahead`
+(`thread_local!`: a thread-scoped seam is ambient state, and wrong once an async
+task resumes on another thread). A count may only fall. The `fsio` migration is
+neutral to them; a new whole-file read, eager projection, thread or thread-scoped
+value is a rise. The rows that bring each count down are CLOUD-1525 (reads),
+CLOUD-3134 (fact acquisition) and CLOUD-3135 (threads and thread-scoped seams). A whole-tree count is a gate, never a test case (the 10 ms
+trophy). A groom checks each row against these
+principles (`skills/groom/SKILL.md`, check 8).
 
 ## Concurrency posture — one authority, a verdict per row
 
@@ -104,9 +216,9 @@ paragraph.
 | `exec.rs` drain threads (one per pipe) | OS threads                     | **stays, because nothing measured asks otherwise**           |
 | `exec.rs --jobs` bundle                | `std::thread::scope`, in waves | **stays, because nothing measured asks otherwise**           |
 | the `ignore` tree walk                 | serial                         | **stays, because nothing measured asks otherwise**           |
-| `capture`/`journal` lock               | `fs4` advisory                 | **stays**, on a reason that outlives the dependency premise  |
+| `capture`/`journal` lock               | std `File` advisory            | **stays**, on a reason that outlives the dependency premise  |
 | `batten hook` runtime                  | none                           | **at most one, and never multi-thread**                      |
-| mediated-call fact PROJECTION          | lazy and narrow                | **stays serial — measured free, and the document is wide**   |
+| mediated-call fact PROJECTION          | eager: every fact, every call  | **owed lazy, keyed by the module's `reads` (CLOUD-2904)**    |
 | tree-surface fact ACQUISITION          | shared, resolved once per run  | **stays serial — measured at ~5.4 µs per declared document** |
 
 **Both conditional rows have now been met, and by different measurements.**
@@ -265,7 +377,7 @@ obligation the parallel walker carries and the same one that keeps it unbought.
 Assert it with a counter and a repeat-run comparison, never with wall clock: a
 timing assertion discriminates nothing here.
 
-### The lock stays `fs4`, on the reason that survives
+### The lock stays an OS advisory lock (std `File::try_lock`, ex-`fs4`), on the reason that survives
 
 An OS advisory lock is **released by the kernel when its holder dies**. No
 in-process primitive offers that, so a supervisor `SIGKILL`ed mid-write leaves a

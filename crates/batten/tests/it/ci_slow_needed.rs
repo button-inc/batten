@@ -18,27 +18,28 @@
 //! the deciding path rather than counting. Those are properties of the compiled
 //! binary.
 //
-// carried: mise-tasks/ci-slow-needed.sh crates/batten/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs runs:mise+run+ci-slow-needed
-// carried: tests/ci-slow-needed.bats crates/batten/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs
+// carried: mise-tasks/ci-slow-needed.sh crates/batten-base/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs runs:mise+run+ci-slow-needed
+// carried: tests/ci-slow-needed.bats crates/batten-base/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs
 //
-// carried: "a crates change still needs the slow tier" crates/batten/src/ci.rs
-// carried: "a memories-only diff does not need the slow tier" crates/batten/src/ci.rs
-// carried: "the bot config is inert too — the diff that bought an 18-minute run" crates/batten/src/ci.rs
-// carried: "ONE non-inert path in a mostly-inert diff still needs the tier" crates/batten/src/ci.rs
-// carried: "an empty diff is could-not-look, not a clean skip" crates/batten/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs runs:mise+run+ci-slow-needed
-// carried: "no base revision refuses rather than guessing" crates/batten/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs runs:mise+run+ci-slow-needed
-// carried: "output is a pointer — no file contents echoed" crates/batten/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs runs:mise+run+ci-slow-needed
+// carried: "a crates change still needs the slow tier" crates/batten-base/src/ci.rs
+// carried: "a memories-only diff does not need the slow tier" crates/batten-base/src/ci.rs
+// carried: "the bot config is inert too — the diff that bought an 18-minute run" crates/batten-base/src/ci.rs
+// carried: "ONE non-inert path in a mostly-inert diff still needs the tier" crates/batten-base/src/ci.rs
+// carried: "an empty diff is could-not-look, not a clean skip" crates/batten-base/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs runs:mise+run+ci-slow-needed
+// carried: "no base revision refuses rather than guessing" crates/batten-base/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs runs:mise+run+ci-slow-needed
+// carried: "output is a pointer — no file contents echoed" crates/batten-base/src/ci.rs kind:verb crates/batten/tests/it/ci_slow_needed.rs runs:mise+run+ci-slow-needed
 // changed: "the probe mode holds the inert list to both directions" policy/ci-slow-inert.rego the probes are unchanged and both directions survive — a live path declared inert, and an inert path no longer covered — but they are a rule over declared config rather than a flag on the program that owns the list, which is what the move from program to `[ci] slow_inert` makes possible
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use crate::common::{self, Fixture, batten, git_in};
+use crate::common::{self, Fixture, git_in};
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// A repository with one commit to diff against, and a second the checkout sits
 /// on. The config declares the inert list this tree's own does.
@@ -48,23 +49,18 @@ fn repo(name: &str, changed: &str) -> std::path::PathBuf {
         .file("seed.txt", "seed\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     git_in(&dir, &["branch", "base"]);
     std::fs::create_dir_all(dir.join(changed).parent().unwrap()).unwrap();
     std::fs::write(dir.join(changed), "moved\n").unwrap();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "work"]);
+    crate::common::commit_all(&dir, "work");
     dir
 }
 
 #[test]
 fn a_live_path_needs_the_tier_and_is_named() {
     let dir = repo("slow-needed-live", "crates/demo/src/lib.rs");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "base"])
-        .current_dir(&dir)
-        .output()
+    let output = crate::common::run_in_output(&dir, ["ci", "slow-needed", "--base", "base"])
         .expect("run batten ci slow-needed");
 
     assert_eq!(output.status.code(), Some(0), "the tier is needed");
@@ -80,10 +76,7 @@ fn a_live_path_needs_the_tier_and_is_named() {
 #[test]
 fn an_all_inert_diff_does_not_need_the_tier() {
     let dir = repo("slow-needed-inert", ".serena/memories/core.md");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "base"])
-        .current_dir(&dir)
-        .output()
+    let output = crate::common::run_in_output(&dir, ["ci", "slow-needed", "--base", "base"])
         .expect("run batten ci slow-needed");
 
     assert_eq!(
@@ -99,10 +92,7 @@ fn an_empty_diff_is_could_not_look_rather_than_a_clean_skip() {
     // comparison did not look — a wrong base, a shallow clone — and answering
     // "skip the tier" there is the failure this refuses.
     let dir = repo("slow-needed-empty", ".serena/memories/core.md");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "HEAD"])
-        .current_dir(&dir)
-        .output()
+    let output = crate::common::run_in_output(&dir, ["ci", "slow-needed", "--base", "HEAD"])
         .expect("run batten ci slow-needed");
 
     assert_eq!(output.status.code(), Some(3), "could-not-look, not clean");
@@ -115,10 +105,7 @@ fn an_empty_diff_is_could_not_look_rather_than_a_clean_skip() {
 #[test]
 fn a_base_that_does_not_resolve_refuses_rather_than_guessing() {
     let dir = repo("slow-needed-unresolvable", "crates/demo/src/lib.rs");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "no-such-rev"])
-        .current_dir(&dir)
-        .output()
+    let output = crate::common::run_in_output(&dir, ["ci", "slow-needed", "--base", "no-such-rev"])
         .expect("run batten ci slow-needed");
 
     assert_ne!(
@@ -138,11 +125,11 @@ fn a_base_that_does_not_resolve_refuses_rather_than_guessing() {
 #[test]
 fn a_head_carrying_the_checkouts_tree_answers_the_plain_question() {
     let dir = repo("slow-needed-head-same", "crates/demo/src/lib.rs");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "base", "--head", "HEAD"])
-        .current_dir(&dir)
-        .output()
-        .expect("run batten ci slow-needed");
+    let output = crate::common::run_in_output(
+        &dir,
+        ["ci", "slow-needed", "--base", "base", "--head", "HEAD"],
+    )
+    .expect("run batten ci slow-needed");
 
     assert_eq!(
         output.status.code(),
@@ -157,11 +144,11 @@ fn a_head_the_checkout_is_not_standing_on_is_refused_rather_than_answered() {
     // `base` carries a different tree from the checkout by construction: the
     // fixture's second commit changed a file on top of it.
     let dir = repo("slow-needed-head-other", "crates/demo/src/lib.rs");
-    let output = batten()
-        .args(["ci", "slow-needed", "--base", "base", "--head", "base"])
-        .current_dir(&dir)
-        .output()
-        .expect("run batten ci slow-needed");
+    let output = crate::common::run_in_output(
+        &dir,
+        ["ci", "slow-needed", "--base", "base", "--head", "base"],
+    )
+    .expect("run batten ci slow-needed");
 
     assert_eq!(
         output.status.code(),
@@ -191,7 +178,7 @@ fn a_head_the_checkout_is_not_standing_on_is_refused_rather_than_answered() {
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "path list loose",
         "kind": "policy",
         "scope": "tree",
@@ -204,7 +191,7 @@ fn row() -> Rule {
 
 /// A scratch tree carrying a config and the committed module.
 fn tree(name: &str, config: &str) -> PathBuf {
-    let root = common::scratch(&format!("ci-slow-inert-{name}"));
+    let root = common::scratch_repo(&format!("ci-slow-inert-{name}"));
     common::write(&root, "batten.toml", config);
     let source = common::at_root("policy/ci-slow-inert.rego")
         .canonicalize()
@@ -237,6 +224,11 @@ fn findings(root: &Path) -> Vec<String> {
     .collect()
 }
 
+// THE MODULE'S DECISIONS ARE ITS OWN `test_` RULES (CLOUD-3136), judged in
+// process by the `policy:` mutation suite. This case stays because it is the
+// engine parsing the real `batten.toml` document the row declares; the cases
+// that only restated a rule moved to `test_an_empty_list_is_refused_for_what_it_no_longer_covers`,
+// `test_an_authority_with_no_list_is_could_not_look` and `test_the_landed_list_is_clean`.
 #[test]
 fn a_list_admitting_a_path_that_moves_the_tier_is_refused() {
     // The direction that LOSES A VERDICT: `batten.toml` declared inert would let
@@ -249,37 +241,4 @@ fn a_list_admitting_a_path_that_moves_the_tier_is_refused() {
         findings(&root).contains(&"batten.toml".to_owned()),
         "the admitted live path is reported"
     );
-}
-
-#[test]
-fn a_list_that_stopped_covering_an_inert_path_is_reported_too() {
-    // The direction that costs a BILL, whose only symptom is minutes.
-    let root = tree(
-        "dropped",
-        "version = 1\n\n[ci]\nslow_inert = [\".serena/memories/\"]\n",
-    );
-    assert!(
-        !findings(&root).is_empty(),
-        "dropping `.coderabbit.yaml` is a finding, not a quiet narrowing"
-    );
-}
-
-#[test]
-fn an_undeclared_list_is_could_not_look_rather_than_clean() {
-    let root = tree("undeclared", "version = 1\n");
-    assert!(
-        !findings(&root).is_empty(),
-        "a list nobody could read is not a list anybody reviewed"
-    );
-}
-
-#[test]
-fn a_sound_list_is_clean() {
-    // The shape that has to keep PASSING — without it every case above is green
-    // over a module that reports on everything.
-    let root = tree(
-        "sound",
-        "version = 1\n\n[ci]\nslow_inert = [\".serena/memories/\", \".coderabbit.yaml\"]\n",
-    );
-    assert_eq!(findings(&root), Vec::<String>::new(), "no findings");
 }

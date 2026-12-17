@@ -1,0 +1,8 @@
+requires = "^1.2"
+summary = "the conformance harness's `scenario*` match chunks become one `case_<id>` fn per case and a `RUNS` table (CLOUD-3043)"
+edition = "2024"
+skip = ["mutation_markers.rs"]
+roots = ["crates/"]
+steps = [
+  { primitive = "split-dispatch", chunk_prefix = "scenario", case_prefix = "case_", table = "RUNS" },
+]

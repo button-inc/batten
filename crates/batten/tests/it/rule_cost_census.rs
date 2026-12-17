@@ -30,7 +30,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// An empty vocabulary: every row here is a native `forbid`, which raises no
 /// declared verdict token, and `load` refuses a table naming a token nothing
@@ -51,7 +52,7 @@ fn vocabulary() -> batten::policy::Vocabulary<'static> {
 /// census is about what a rule READ, so a row that finds nothing still has to
 /// report the files it opened to find that out.
 fn row(id: &str, glob: &str) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "forbid",
         "scope": "tree",
@@ -63,7 +64,8 @@ fn row(id: &str, glob: &str) -> Rule {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-census-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-census-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("policy")).expect("scratch");
     dir
@@ -220,7 +222,7 @@ fn the_census_describes_the_last_run_rather_than_accumulating() {
 /// is empty by design, and a module raising a token nothing declares fails the
 /// load.
 fn policy_row(id: &str, sources: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",

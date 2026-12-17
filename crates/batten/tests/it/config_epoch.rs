@@ -21,20 +21,20 @@ use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: `--config-from` reads the committed authority out of a git ref, so the fixtures are real repositories built by the reference implementation"
-)]
-use std::process::{Command, Output};
+use std::process::Output;
 
 use common::{Fixture, StateHome, batten};
 
 /// A scratch repository containing `batten.toml` plus any extra files.
 fn repo(name: &str, config: &str, files: &[(&str, &str)]) -> PathBuf {
-    Fixture::at(std::env::temp_dir().join("batten-epoch-e2e").join(name))
-        .config(config)
-        .files(files)
-        .build()
+    Fixture::at(
+        crate::common::outside_tmp()
+            .join("batten-epoch-e2e")
+            .join(name),
+    )
+    .config(config)
+    .files(files)
+    .build()
 }
 
 fn epoch(dir: &Path) -> Output {
@@ -202,7 +202,7 @@ fn an_absolute_tracked_path_is_a_usage_error() {
 
 #[test]
 fn a_missing_config_is_a_usage_error() {
-    let dir = std::env::temp_dir()
+    let dir = crate::common::outside_tmp()
         .join("batten-epoch-e2e")
         .join("no-config");
     let _ = fs::remove_dir_all(&dir);
@@ -220,25 +220,12 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
     // surface is what the epoch must cover — both the tracked list and the
     // bytes (CLOUD-31).
     let dir = repo("epoch-config-from", "version = 1\n", &[]);
-    for args in [
-        &["init", "-q"][..],
-        &["config", "user.email", "t@example.com"],
-        &["config", "user.name", "t"],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "base"],
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    ] {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays, and test-only: the fixture repository is built by the reference implementation, so `git.rs`'s own backend is never asserted against itself"
-        )]
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(&dir)
-            .output()
-            .expect("run git");
-        assert!(output.status.success(), "git {args:?} failed");
-    }
+    // In process (CLOUD-3135): the worktree committed and the remote ref set
+    // by `gitwrite`, the writer, so the reader is not judged by itself and no
+    // case spawns git.
+    common::commit_all(&dir, "base");
+    let head = batten::git::head_commit(&dir).expect("the base commit");
+    batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).expect("the remote ref");
     let base = value(&epoch(&dir));
 
     // Change the working tree only. The ref still holds the base bytes.
@@ -250,11 +237,11 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
     let working = value(&epoch(&dir));
     assert_ne!(base, working, "the working-tree epoch must have moved");
 
-    let from_ref = batten()
+    let from_ref = crate::common::in_process()
         .args(["config", "epoch", "--config-from", "origin/main"])
         .current_dir(&dir)
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten config epoch --config-from");
     assert_eq!(from_ref.status.code(), Some(0));
     assert_eq!(
@@ -268,8 +255,12 @@ fn under_config_from_the_epoch_is_the_refs_surface_not_the_working_trees() {
 
 #[test]
 fn config_epoch_is_declared_read_in_the_spec() {
-    let output = batten().arg("spec").output().expect("run batten spec");
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let output = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
     let config = spec["subcommands"]
         .as_array()
         .expect("subcommands")
@@ -292,13 +283,10 @@ fn doctor_json_carries_the_same_epoch_the_verb_prints() {
     // diagnosis.
     let dir = repo("epoch-doctor-join", "version = 1\n", &[]);
     let printed = value(&epoch(&dir));
-    let output = batten()
-        .args(["doctor", "--json"])
-        .current_dir(&dir)
-        .output()
-        .expect("run batten doctor");
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let output =
+        crate::common::run_in_output(&dir, ["doctor", "--json"]).expect("run batten doctor");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert_eq!(report["config_epoch"], printed);
 }
 
@@ -308,19 +296,16 @@ fn doctor_omits_the_epoch_when_the_surface_cannot_be_read() {
     // over an unknown surface, the exact thing the epoch exists to prevent.
     // `doctor` still exits 1 rather than 3 — it stays the config-or-usage-only
     // verb §7 needs it to be, and its `config` check already names the cause.
-    let dir = std::env::temp_dir()
+    let dir = crate::common::outside_tmp()
         .join("batten-epoch-e2e")
         .join("doctor-no-epoch");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create dir");
-    let output = batten()
-        .args(["doctor", "--json"])
-        .current_dir(&dir)
-        .output()
-        .expect("run batten doctor");
+    let output =
+        crate::common::run_in_output(&dir, ["doctor", "--json"]).expect("run batten doctor");
     assert_eq!(output.status.code(), Some(1));
-    let report: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("the report is JSON");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("the report is JSON");
     assert!(report.get("config_epoch").is_none(), "got: {report}");
 }
 
@@ -328,12 +313,9 @@ fn doctor_omits_the_epoch_when_the_surface_cannot_be_read() {
 fn this_repositorys_own_epoch_is_computable() {
     // Consumer #1: Batten's own `[epoch] tracked` list is a worked example of
     // the feature, in the config the feature reads — so it has to work.
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = batten()
-        .args(["config", "epoch"])
-        .current_dir(&root)
-        .output()
-        .expect("run batten config epoch");
+    let root = common::committed_repo().to_path_buf();
+    let output =
+        crate::common::run_in_output(&root, ["config", "epoch"]).expect("run batten config epoch");
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -366,13 +348,15 @@ fn epoch_in(dir: &Path, home: &Path, args: &[&str]) -> Output {
     command
         .state_dir(home)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten config epoch")
 }
 
 /// A scratch state root, wiped so each test starts with no cache.
 fn cache_home(name: &str) -> PathBuf {
-    let home = std::env::temp_dir().join("batten-epoch-cache").join(name);
+    let home = crate::common::outside_tmp()
+        .join("batten-epoch-cache")
+        .join(name);
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).expect("create cache home");
     home
@@ -401,12 +385,7 @@ fn state_dir(home: &Path, dir: &Path) -> PathBuf {
 /// rather than derived: the one holding an entry, else a path nothing wrote.
 fn cache_file(home: &Path, dir: &Path) -> PathBuf {
     let cache = state_dir(home, dir).join("cache");
-    fs::read_dir(&cache)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path().join("epoch"))
-        .find(|path| path.exists())
+    batten_facts::cache::find(&cache, "epoch")
         .unwrap_or_else(|| cache.join("no-partition").join("epoch"))
 }
 
@@ -436,7 +415,10 @@ fn a_cache_hit_equals_the_cold_recompute() {
         cold.stdout, warm_read.stdout,
         "a cache HIT disagrees with the cold recompute"
     );
-    assert!(cache_file(&home, &dir).exists(), "nothing was cached");
+    assert!(
+        batten_facts::cache::held(&cache_file(&home, &dir)),
+        "nothing was cached"
+    );
 }
 
 /// The record the cache retired sat beside the state, as `epoch.json`; the
@@ -452,7 +434,10 @@ fn a_cache_write_removes_the_retired_record() {
 
     assert_eq!(epoch_in(&dir, &home, &[]).status.code(), Some(0));
 
-    assert!(cache_file(&home, &dir).exists(), "nothing was cached");
+    assert!(
+        batten_facts::cache::held(&cache_file(&home, &dir)),
+        "nothing was cached"
+    );
     assert!(
         !state.join("epoch.json").exists(),
         "the retired record outlived the write"
@@ -497,7 +482,7 @@ fn a_tracked_path_that_goes_unreadable_after_a_cache_write_is_refused() {
     let warm = epoch_in(&dir, &home, &[]);
     assert_eq!(warm.status.code(), Some(0), "setup: the cache must be warm");
     assert!(
-        cache_file(&home, &dir).exists(),
+        batten_facts::cache::held(&cache_file(&home, &dir)),
         "setup: nothing was cached"
     );
 
@@ -527,7 +512,7 @@ fn a_corrupt_cache_costs_the_run_nothing() {
 
     let expected = value(&epoch_in(&dir, &home, &["--no-cache"]));
     epoch_in(&dir, &home, &[]);
-    fs::write(cache_file(&home, &dir), "{ not json at all").expect("corrupt the cache");
+    batten_facts::cache::put_raw(&cache_file(&home, &dir), b"{ not json at all");
 
     let after = epoch_in(&dir, &home, &[]);
     assert_eq!(
@@ -549,9 +534,10 @@ fn a_future_cache_format_is_a_miss_rather_than_a_misread() {
     // An entry filed under ANOTHER key — another format, another binary — whose
     // body is otherwise whole and claims a different epoch (CLOUD-2315: the key
     // line replaced the JSON `schema` field this case used to forge).
-    let text = fs::read_to_string(&path).expect("read cache");
+    let text =
+        String::from_utf8(batten_facts::cache::raw(&path).expect("read cache")).expect("text");
     let (_, rest) = text.split_once('\n').expect("a key line");
-    fs::write(&path, format!("{}\n{rest}", "f".repeat(64))).expect("write cache");
+    batten_facts::cache::put_raw(&path, format!("{}\n{rest}", "f".repeat(64)).as_bytes());
 
     assert_eq!(
         value(&epoch_in(&dir, &home, &[])),
@@ -619,25 +605,12 @@ fn config_from_neither_reads_nor_writes_the_cache() {
     // must also leave no record a later worktree run could hit.
     let dir = repo("cache-config-from", "version = 1\n", &[]);
     let home = cache_home("cache-config-from");
-    for args in [
-        &["init", "-q"][..],
-        &["config", "user.email", "t@example.com"],
-        &["config", "user.name", "t"],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "base"],
-        &["update-ref", "refs/remotes/origin/main", "HEAD"],
-    ] {
-        #[expect(
-            clippy::disallowed_types,
-            reason = "stays, and test-only: the fixture repository is built by the reference implementation, so `git.rs`'s own backend is never asserted against itself"
-        )]
-        let output = Command::new("git")
-            .args(args)
-            .current_dir(&dir)
-            .output()
-            .expect("run git");
-        assert!(output.status.success(), "git {args:?} failed");
-    }
+    // In process (CLOUD-3135): the worktree committed and the remote ref set
+    // by `gitwrite`, the writer, so the reader is not judged by itself and no
+    // case spawns git.
+    common::commit_all(&dir, "base");
+    let head = batten::git::head_commit(&dir).expect("the base commit");
+    batten::gitwrite::set_ref(&dir, "refs/remotes/origin/main", &head).expect("the remote ref");
 
     // Diverge the working tree from the ref, so a cache confusion between them
     // is observable rather than hidden behind two equal answers.
@@ -650,7 +623,7 @@ fn config_from_neither_reads_nor_writes_the_cache() {
     let from_ref = epoch_in(&dir, &home, &["--config-from", "origin/main"]);
     assert_eq!(from_ref.status.code(), Some(0));
     assert!(
-        !cache_file(&home, &dir).exists(),
+        !batten_facts::cache::held(&cache_file(&home, &dir)),
         "the --config-from path wrote a cache entry keyed to the working tree"
     );
 

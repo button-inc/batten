@@ -1,0 +1,9 @@
+requires = "^1.2"
+summary = "every `serde_json::` path goes through `batten_facts::json`, its one owner (CLOUD-3135)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-facts/src/json.rs", "batten-codemods/"]
+roots = ["crates/"]
+steps = [
+  { primitive = "rewrite-paths", from = "serde_json", to = "batten_facts::json" },
+  { primitive = "rewrite-ident-tokens", from = "serde_json", to = "batten_facts::json" },
+]

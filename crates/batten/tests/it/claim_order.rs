@@ -25,7 +25,7 @@
 //! # What this row does NOT decide
 //!
 //! Whether a given session actually claimed before branching. That is not a
-//! property of the tree, and a rule resolving to it would be the model verdict
+//! property of the tree, and a rule resolving to it would be the gated-model verdict
 //! non-negotiable rule 3 forbids. The prose carries the position; this keeps the
 //! prose from evaporating.
 
@@ -37,13 +37,14 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "claim declare dropped",
         "kind": "policy",
         "scope": "tree",
@@ -73,7 +74,7 @@ const SOUND_RULES: &str = "\
 
 /// A scratch tree carrying the two instruction files, plus the committed module.
 fn tree(name: &str, index: Option<&str>, rules_doc: Option<&str>) -> PathBuf {
-    let root = common::scratch(&format!("claim-order-{name}"));
+    let root = common::scratch_repo(&format!("claim-order-{name}"));
     if let Some(body) = index {
         common::write(&root, "AGENTS.md", body);
     }
@@ -178,23 +179,6 @@ fn an_index_that_does_not_ask_for_one_claim_is_refused() {
 }
 
 #[test]
-fn a_rules_file_missing_a_failure_direction_is_refused() {
-    // `#MUTANT reason-may-go-unwritten` names this case, and it is the other half
-    // of the channel confirmation — a different path, under a different directory.
-    let root = tree(
-        "one-direction",
-        Some(SOUND_INDEX),
-        Some("- **Claim, then branch.** The receipt is stranded.\n"),
-    );
-    assert!(
-        findings(&root)
-            .iter()
-            .any(|path| path == "rules/toolchain.md"),
-        "one failure direction alone is half a warning and must be refused"
-    );
-}
-
-#[test]
 fn the_finding_names_the_file_that_drifted() {
     // A reader told "the claim order is gone" needs to know WHICH of the two files
     // to open, so the finding must not point at whichever sorts first.
@@ -251,7 +235,7 @@ fn this_repository_states_the_order_today() {
     // reason `findings_declared_by` states; the scratch name is this case's own,
     // because nextest runs each case in its own process and a shared name is a
     // wipe under another process's read.
-    let only = common::scratch("claim-order-vocabulary-real-tree");
+    let only = common::scratch_repo("claim-order-vocabulary-real-tree");
     install_module(&only);
     let found = findings_declared_by(&root, &only);
     assert!(

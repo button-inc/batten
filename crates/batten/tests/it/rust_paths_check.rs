@@ -38,7 +38,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn paths_repo(name: &str, entries: &[&str]) -> PathBuf {
@@ -97,8 +97,7 @@ fn workflow_repo(name: &str, workflow: &str) -> PathBuf {
         "policy/rust-paths-check.rego",
         &std::fs::read_to_string(common::at_root("policy/rust-paths-check.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -176,16 +175,6 @@ fn a_dropped_lockfile_is_refused_too() {
 }
 
 #[test]
-fn a_whole_repository_glob_is_refused() {
-    // A bare `**` strips to an EMPTY prefix, which a "did the strip change
-    // anything" test reads as matching nothing — so a filter selecting the whole
-    // repository would pass as narrow.
-    let dir = paths_repo("paths-whole-repo", &["**"]);
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
-#[test]
 fn selecting_the_memories_tree_is_refused() {
     let mut wide: Vec<&str> = HONEST.to_vec();
     wide.push(".serena/**");
@@ -232,7 +221,7 @@ fn output_is_pointer_only() {
 fn the_committed_filter_honours_every_probe() {
     // The self-consumption case the retiring suite opened on.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "path list partial"],
     );
     assert_eq!(

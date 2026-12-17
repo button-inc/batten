@@ -28,8 +28,8 @@
 // ported: "a failed gather is could-not-look, never a short sweep" crates/batten/tests/it/claimed_keys.rs subject:mise.toml
 // carried: mise-tasks/claimed-keys.sh crates/batten/src/race.rs kind:mechanism crates/batten/tests/it/claimed_keys.rs runs:batten+claim+keys
 // carried: tests/claimed-keys.bats crates/batten/src/race.rs kind:mechanism crates/batten/tests/it/claimed_keys.rs
-// carried: mise-tasks/merged-pr-keys.sh crates/batten/src/forge.rs kind:mechanism crates/batten/tests/it/claimed_keys.rs runs:batten+claim+merged
-// carried: tests/merged-pr-keys.bats crates/batten/src/forge.rs kind:mechanism crates/batten/tests/it/claimed_keys.rs
+// carried: mise-tasks/merged-pr-keys.sh crates/batten-base/src/forge.rs kind:mechanism crates/batten/tests/it/claimed_keys.rs runs:batten+claim+merged
+// carried: tests/merged-pr-keys.bats crates/batten-base/src/forge.rs kind:mechanism crates/batten/tests/it/claimed_keys.rs
 
 // --- claimed-keys.bats, case by case ---------------------------------------
 // carried: "a branch naming one issue is an unambiguous claim" crates/batten/src/race.rs kind:mechanism
@@ -67,20 +67,20 @@
 // changed: "the two narrowing flags are mutually exclusive" crates/batten/src/race.rs kind:mechanism carried as a decision and re-coded: `run_claim_merged`'s sibling `run_claim_keys` refuses both flags at Usage (1), not the shell's 2
 
 // --- merged-pr-keys.bats, case by case --------------------------------------
-// carried: "a closing keyword in a merged body emits one row" crates/batten/src/forge.rs kind:mechanism
-// carried: "Fixes and Resolves are claims too" crates/batten/src/forge.rs kind:mechanism
-// carried: "a Refs: trailer is a mention and emits nothing" crates/batten/src/forge.rs kind:mechanism
-// carried: "a bare citation in prose emits nothing" crates/batten/src/forge.rs kind:mechanism
-// carried: "several keys in one body emit several rows, all keyed to that PR" crates/batten/src/forge.rs kind:mechanism
-// carried: "a null body is data, not a crash" crates/batten/src/forge.rs kind:mechanism
-// carried: "two runs over the same reading are byte-identical" crates/batten/src/forge.rs kind:mechanism
-// carried: "a reading at the fetch limit is refused as truncated, not returned short" crates/batten/src/forge.rs kind:mechanism
-// carried: "a reading below the fetch limit is answered" crates/batten/src/forge.rs kind:mechanism
-// carried: "an empty forge answer is could-not-look, never an empty evidence file" crates/batten/src/forge.rs kind:mechanism
-// carried: "output carries no PR body" crates/batten/src/forge.rs kind:mechanism
-// changed: "an unreadable source is exit 2" crates/batten/src/forge.rs kind:mechanism the `MERGED_PR_KEYS_SOURCE` file seam is gone: the transport is `forge::window`, whose test seam is an injected `Transport` rather than a saved payload path. An unreadable forge is `Window::CouldNotLook` and exits 3 — fail loud, do not block — where the shell used its own 2
-// changed: "a source that is not a JSON array is exit 2" crates/batten/src/forge.rs kind:mechanism same seam. A body that will not parse is `Window::CouldNotLook`, exit 3; the decision (unparseable is could-not-look, never an empty collection) is carried verbatim
-// changed: "a non-numeric limit is a caller bug, not a default" crates/batten/src/forge.rs kind:mechanism carried as a decision at a different code: `--limit` that is not a positive number is Usage (1), never silently the default
+// carried: "a closing keyword in a merged body emits one row" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "Fixes and Resolves are claims too" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "a Refs: trailer is a mention and emits nothing" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "a bare citation in prose emits nothing" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "several keys in one body emit several rows, all keyed to that PR" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "a null body is data, not a crash" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "two runs over the same reading are byte-identical" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "a reading at the fetch limit is refused as truncated, not returned short" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "a reading below the fetch limit is answered" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "an empty forge answer is could-not-look, never an empty evidence file" crates/batten-base/src/forge.rs kind:mechanism
+// carried: "output carries no PR body" crates/batten-base/src/forge.rs kind:mechanism
+// changed: "an unreadable source is exit 2" crates/batten-base/src/forge.rs kind:mechanism the `MERGED_PR_KEYS_SOURCE` file seam is gone: the transport is `forge::window`, whose test seam is an injected `Transport` rather than a saved payload path. An unreadable forge is `Window::CouldNotLook` and exits 3 — fail loud, do not block — where the shell used its own 2
+// changed: "a source that is not a JSON array is exit 2" crates/batten-base/src/forge.rs kind:mechanism same seam. A body that will not parse is `Window::CouldNotLook`, exit 3; the decision (unparseable is could-not-look, never an empty collection) is carried verbatim
+// changed: "a non-numeric limit is a caller bug, not a default" crates/batten-base/src/forge.rs kind:mechanism carried as a decision at a different code: `--limit` that is not a positive number is Usage (1), never silently the default
 
 //! # Why these cases
 //!
@@ -100,7 +100,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run_with_stdin, scratch, stderr, stdout, write};
+use common::{Said as _, run_with_stdin, scratch, write};
 
 /// A repository whose branch names a key, with one commit carrying a trailer.
 ///
@@ -115,29 +115,50 @@ fn repo(name: &str, branch: &str) -> std::path::PathBuf {
         .join("..")
         .join("..")
         .join("batten.toml");
-    std::fs::copy(&config, dir.join("batten.toml")).expect("the committed config is readable");
+    // WITHOUT THE ENGINE PIN: it is `enter`'s to follow, and an in-process run
+    // starts past it (`Entry::in_process`), so a pin naming another build would
+    // refuse the load. The grammar under test is the `[[pattern]]` rows.
+    let committed: String = std::fs::read_to_string(&config)
+        .expect("the committed config is readable")
+        .lines()
+        .filter(|line| !line.starts_with("engine = "))
+        .fold(String::new(), |mut kept, line| {
+            kept.push_str(line);
+            kept.push('\n');
+            kept
+        });
+    write(&dir, "batten.toml", &committed);
     write(&dir, "seed.txt", "seed\n");
-    // The TEMPLATE, never a fork (CLOUD-1419), for `record_families.rs`'s reason.
-    init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(
-        &dir,
-        &[
-            "commit",
-            "-qm",
-            "chore: seed\n\nRefs: CLOUD-4242, CLOUD-9\n",
-        ],
+    // WRITTEN IN PROCESS (CLOUD-3129): gix lays out the repository and its one
+    // commit, where `init`, `add`, `commit` and `checkout -b` were four processes.
+    let git = common::GixRepo::init(&dir);
+    let seed = git.commit(
+        None,
+        &[("batten.toml", committed.as_str()), ("seed.txt", "seed\n")],
+        "chore: seed\n\nRefs: CLOUD-4242, CLOUD-9\n",
     );
+    git.checkout(if branch.is_empty() { "main" } else { branch }, seed);
     if !branch.is_empty() {
-        git_in(&dir, &["checkout", "-q", "-b", branch]);
+        git.point("refs/heads/main", seed);
     }
+    common::index_head(&dir);
     dir
 }
 
-fn keys(dir: &std::path::Path, args: &[&str], stdin: &str) -> std::process::Output {
+fn keys(dir: &std::path::Path, args: &[&str], stdin: &str) -> common::Ran {
     let mut command = vec!["claim", "keys"];
     command.extend_from_slice(args);
-    run_with_stdin(dir, &command, stdin)
+    common::run_in_with_stdin(dir, &command, stdin)
+}
+
+/// The answer channel, from a spawned process or an in-process run.
+fn stdout(output: &impl common::Said) -> String {
+    output.channels().0
+}
+
+/// The other channel, from a spawned process or an in-process run.
+fn stderr(output: &impl common::Said) -> String {
+    output.channels().1
 }
 
 #[test]
@@ -150,7 +171,7 @@ fn a_body_that_cites_a_key_without_closing_it_does_not_claim_it() {
         &["--branch", "", "--title", "", "--log", ""],
         "Supersedes the measurement in CLOUD-133.\n",
     );
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(out.exit_code(), Some(0), "{}", stderr(&out));
     assert_eq!(stdout(&out).trim(), "", "citing is not claiming");
 }
 
@@ -209,7 +230,7 @@ fn the_two_narrowing_flags_are_mutually_exclusive() {
     // contract inversion this campaign does not carry across.
     let dir = repo("both-flags", "");
     let out = keys(&dir, &["--closing-only", "--refs-first-only"], "");
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(out.exit_code(), Some(1), "{}", stderr(&out));
 }
 
 #[test]
@@ -273,7 +294,7 @@ fn outside_a_git_checkout_it_says_nothing_and_does_not_fail() {
     // `target/`, so git discovery walks up and finds THIS checkout — which is the
     // opposite of what this case is about. Measured: it answered with this
     // branch's own keys.
-    let dir = std::env::temp_dir().join("batten-claim-keys-nogit");
+    let dir = crate::common::outside_tmp().join("batten-claim-keys-nogit");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a directory outside any checkout");
     let config = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -282,7 +303,7 @@ fn outside_a_git_checkout_it_says_nothing_and_does_not_fail() {
         .join("batten.toml");
     std::fs::copy(&config, dir.join("batten.toml")).expect("the committed config is readable");
     let out = keys(&dir, &[], "");
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(out.exit_code(), Some(0), "{}", stderr(&out));
     assert_eq!(stdout(&out).trim(), "");
 }
 
@@ -292,5 +313,5 @@ fn a_non_numeric_merged_limit_is_a_caller_bug_rather_than_the_default() {
     // caller asked, and the answer would look authoritative.
     let dir = repo("merged-limit", "");
     let out = run_with_stdin(&dir, &["claim", "merged", "--limit", "lots"], "");
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(out.exit_code(), Some(1), "{}", stderr(&out));
 }

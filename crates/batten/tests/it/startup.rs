@@ -28,23 +28,34 @@ use crate::common;
 use std::path::Path;
 use std::process::Output;
 
-use common::{batten, git_in, scratch, stdout, write};
+use common::{git_in, scratch, stdout, write};
 
 /// A repository whose `batten.toml` carries `rows`.
 fn fixture(name: &str, rows: &str) -> std::path::PathBuf {
     let dir = scratch(name);
     write(&dir, "batten.toml", &format!("version = 1\n\n{rows}"));
     write(&dir, "a.txt", "x\n");
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
+    registered(&dir);
     dir
 }
 
+/// Register batten on `dir`'s committed surfaces and commit them, so the
+/// built-in `harness-registration` step (CLOUD-2953) passes and the row under
+/// test is the only thing that moves.
+fn registered(dir: &Path) {
+    let out = crate::common::run_in_output(dir, ["wiring", "register", "--all"])
+        .expect("the binary runs");
+    assert_eq!(out.status.code(), Some(0), "wiring register: {out:?}");
+    crate::common::commit_all(dir, "registered");
+}
+
 fn startup(dir: &Path, args: &[&str]) -> Output {
-    batten()
+    crate::common::in_process()
         .current_dir(dir)
         .arg("startup")
         .args(args)
-        .output()
+        .streamed_output()
         .expect("the binary runs")
 }
 
@@ -62,7 +73,10 @@ fn a_provisioned_container_reports_every_row_and_exits_zero() {
     // EVERY row, not only the failing ones, and deliberately unlike `provision
     // status`: a reader running this is asking whether the container is right,
     // and silence cannot distinguish a row that passed from one never declared.
-    assert_eq!(stdout(&out), "clean ok\nstartup: 1 row(s), 0 failed\n");
+    assert_eq!(
+        stdout(&out),
+        "harness-registration ok\nclean ok\nstartup: 2 row(s), 0 failed\n"
+    );
 }
 
 #[test]
@@ -75,7 +89,7 @@ fn a_row_with_no_repair_reports_the_class_a_reader_can_act_on() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stdout(&out),
-        "bare failed not-provisioned\nstartup: 1 row(s), 1 failed\n"
+        "harness-registration ok\nbare failed not-provisioned\nstartup: 2 row(s), 1 failed\n"
     );
 }
 
@@ -95,7 +109,7 @@ fn repair_fixes_and_says_so_while_the_bare_verb_changes_nothing() {
         Some(&format!("[\"touch\", {}]", json(&path))),
     );
     write(&dir, "batten.toml", &format!("version = 1\n\n{rows}"));
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
 
     let bare = startup(&dir, &[]);
     assert_eq!(out_code(&bare), 1);
@@ -108,7 +122,7 @@ fn repair_fixes_and_says_so_while_the_bare_verb_changes_nothing() {
     assert_eq!(out_code(&repaired), 0);
     assert_eq!(
         stdout(&repaired),
-        "makes-it ok repaired\nstartup: 1 row(s), 0 failed\n",
+        "harness-registration ok repaired\nmakes-it ok repaired\nstartup: 2 row(s), 0 failed\n",
         "a reader who ran --repair should see which rows it moved"
     );
     assert!(target.exists());
@@ -117,7 +131,10 @@ fn repair_fixes_and_says_so_while_the_bare_verb_changes_nothing() {
     // repair that runs every time is a repair whose check is wrong, and the two
     // renderings are what let a reader tell those apart.
     let again = startup(&dir, &["--repair"]);
-    assert_eq!(stdout(&again), "makes-it ok\nstartup: 1 row(s), 0 failed\n");
+    assert_eq!(
+        stdout(&again),
+        "harness-registration ok\nmakes-it ok\nstartup: 2 row(s), 0 failed\n"
+    );
 }
 
 /// The commit gate as a declared precondition, end to end (CLOUD-1398).
@@ -146,6 +163,7 @@ fn a_clone_with_no_commit_hooks_fails_the_row_and_repair_installs_them() {
     let dir = scratch("startup-commit-gate");
     write(&dir, "batten.toml", "version = 1\n\n");
     common::init_repo(&dir);
+    registered(&dir);
 
     // The hooks the repair will point git at. Written before the row, so the
     // repair is a redirection and never a creation — it is `session:git-hooks`'s
@@ -153,7 +171,7 @@ fn a_clone_with_no_commit_hooks_fails_the_row_and_repair_installs_them() {
     // the hook.
     let hooks = dir.join("committed-hooks");
     std::fs::create_dir_all(&hooks).unwrap();
-    for name in ["pre-commit", "commit-msg"] {
+    for name in ["pre-commit", "commit-msg", "pre-push"] {
         let at = hooks.join(name);
         std::fs::write(&at, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
@@ -169,7 +187,7 @@ fn a_clone_with_no_commit_hooks_fails_the_row_and_repair_installs_them() {
     // install currency rather than this tree: it passed while the installed copy
     // happened to carry the verb, and went red the moment the verb was renamed
     // here. Which is CLOUD-1650's own subject, arriving inside CLOUD-1398's suite.
-    let bin = json(env!("CARGO_BIN_EXE_batten"));
+    let bin = json(common::batten_exe());
     let rows = row(
         "commit-gate-installed",
         &format!("[{bin}, \"doctor\", \"gate\"]"),
@@ -186,7 +204,7 @@ fn a_clone_with_no_commit_hooks_fails_the_row_and_repair_installs_them() {
     assert_eq!(out_code(&bare), 1);
     assert_eq!(
         stdout(&bare),
-        "commit-gate-installed failed not-provisioned\nstartup: 1 row(s), 1 failed\n",
+        "harness-registration ok\ncommit-gate-installed failed not-provisioned\nstartup: 2 row(s), 1 failed\n",
         "a clone whose commit path does not run the gate must say so"
     );
 
@@ -194,13 +212,13 @@ fn a_clone_with_no_commit_hooks_fails_the_row_and_repair_installs_them() {
     assert_eq!(out_code(&repaired), 0);
     assert_eq!(
         stdout(&repaired),
-        "commit-gate-installed ok repaired\nstartup: 1 row(s), 0 failed\n"
+        "harness-registration ok\ncommit-gate-installed ok repaired\nstartup: 2 row(s), 0 failed\n"
     );
 
     let again = startup(&dir, &["--repair"]);
     assert_eq!(
         stdout(&again),
-        "commit-gate-installed ok\nstartup: 1 row(s), 0 failed\n",
+        "harness-registration ok\ncommit-gate-installed ok\nstartup: 2 row(s), 0 failed\n",
         "a repair that runs every time is a repair whose check is wrong"
     );
 }
@@ -218,21 +236,17 @@ fn the_commit_gate_sub_verb_answers_only_its_own_question() {
     write(&dir, "batten.toml", "version = 1\n\n");
     common::init_repo(&dir);
 
-    let bare = batten()
-        .current_dir(&dir)
-        .args(["doctor", "gate"])
-        .output()
-        .expect("the binary runs");
+    let bare = crate::common::run_in_output(&dir, ["doctor", "gate"]).expect("the binary runs");
     assert_eq!(out_code(&bare), 1, "doctor never renders a policy verdict");
     assert_eq!(
         stdout(&bare),
-        "commit-gate failed commit-hook-missing commit-msg pre-commit\n",
+        "commit-gate failed commit-hook-missing commit-msg pre-commit pre-push\n",
         "the hook NAMES are the actionable subjects; the directory is a path and never emitted"
     );
 
     let hooks = dir.join(".git").join("hooks");
     std::fs::create_dir_all(&hooks).unwrap();
-    for name in ["pre-commit", "commit-msg"] {
+    for name in ["pre-commit", "commit-msg", "pre-push"] {
         let at = hooks.join(name);
         std::fs::write(&at, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
@@ -241,11 +255,7 @@ fn the_commit_gate_sub_verb_answers_only_its_own_question() {
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
-    let healthy = batten()
-        .current_dir(&dir)
-        .args(["doctor", "gate"])
-        .output()
-        .expect("the binary runs");
+    let healthy = crate::common::run_in_output(&dir, ["doctor", "gate"]).expect("the binary runs");
     assert_eq!(out_code(&healthy), 0);
     assert_eq!(stdout(&healthy), "commit-gate ok\n");
 }
@@ -279,15 +289,14 @@ fn a_present_but_unrunnable_hook_reads_as_missing() {
     common::init_repo(&dir);
     let hooks = dir.join(".git").join("hooks");
     std::fs::create_dir_all(&hooks).unwrap();
-    std::fs::write(hooks.join("commit-msg"), "#!/bin/sh\nexit 0\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(
-            hooks.join("commit-msg"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+    for runnable in ["commit-msg", "pre-push"] {
+        std::fs::write(hooks.join(runnable), "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(hooks.join(runnable), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
     }
     // Present, and mode 0644: git skips it silently.
     std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 0\n").unwrap();
@@ -301,11 +310,7 @@ fn a_present_but_unrunnable_hook_reads_as_missing() {
         .unwrap();
     }
 
-    let out = batten()
-        .current_dir(&dir)
-        .args(["doctor", "gate"])
-        .output()
-        .expect("the binary runs");
+    let out = crate::common::run_in_output(&dir, ["doctor", "gate"]).expect("the binary runs");
     let expected = if cfg!(unix) {
         // The mode bit is real here, so a 0644 hook is one git will skip.
         "commit-gate failed commit-hook-missing pre-commit\n"
@@ -364,12 +369,17 @@ fn every_remedy_the_hook_check_prints_names_something_that_resolves() {
         manifest.contains("[tasks.\"session:git-hooks\"]"),
         "the remedy names a task the manifest must declare"
     );
+    // THE TASK INSTALLS THROUGH THE ENGINE (9a767922c): the authored hook
+    // launcher is retired and batten dispatches every git hook, so the remedy
+    // names an engine verb rather than a hook body in the tree.
+    let task = manifest
+        .split("[tasks.\"session:git-hooks\"]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .unwrap_or_default();
     assert!(
-        root.join(".claude")
-            .join("hooks")
-            .join("git-hook.sh")
-            .is_file(),
-        "the hook body the row's repair links must be present in the tree"
+        task.contains("run = \"batten wiring gate\""),
+        "the remedy's task installs the hooks through the engine: {task}"
     );
 }
 
@@ -399,9 +409,9 @@ fn the_engine_rows_repair_with_the_pinned_release() {
             .map(|word| word.as_str().unwrap_or_default().to_owned())
             .collect()
     };
-    for id in ["mediator-matches-the-tree", "engine-resolves-every-row"] {
-        assert_eq!(repair_of(id), ["batten", "engine", "install"], "{id}");
-    }
+    // `mediator-matches-the-tree` is withheld until step 14 (`batten.toml`).
+    let id = "engine-resolves-every-row";
+    assert_eq!(repair_of(id), ["batten", "engine", "install"], "{id}");
     let compiling: Vec<&str> = rows
         .iter()
         .filter(|row| {
@@ -429,7 +439,10 @@ fn a_repository_with_no_rows_reports_the_count_rather_than_nothing() {
     let dir = fixture("startup-none", "");
     let out = startup(&dir, &[]);
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(stdout(&out), "startup: 0 row(s), 0 failed\n");
+    assert_eq!(
+        stdout(&out),
+        "harness-registration ok\nstartup: 1 row(s), 0 failed\n"
+    );
 }
 
 #[test]
@@ -439,15 +452,17 @@ fn the_data_channel_carries_every_row_with_its_verdict() {
         &(row("good", "[\"true\"]", None) + &row("bad", "[\"false\"]", None)),
     );
     let out = startup(&dir, &["-J"]);
-    let rows: serde_json::Value = serde_json::from_str(&stdout(&out)).expect("one JSON document");
+    let rows: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&out)).expect("one JSON document");
     let rows = rows.as_array().expect("an array of outcomes");
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["id"], "good");
-    assert_eq!(rows[0]["ok"], true);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], "harness-registration");
+    assert_eq!(rows[1]["id"], "good");
+    assert_eq!(rows[1]["ok"], true);
     // Omitted rather than nulled on a pass — a key whose only value is null is
     // a field every reader has to learn to ignore.
-    assert!(rows[0].get("reason").is_none(), "{:?}", rows[0]);
-    assert_eq!(rows[1]["reason"], "not-provisioned");
+    assert!(rows[1].get("reason").is_none(), "{:?}", rows[1]);
+    assert_eq!(rows[2]["reason"], "not-provisioned");
 }
 
 /// A ROW THAT COULD NEVER DECIDE IS REFUSED AT LOAD, not once per session.
@@ -466,11 +481,7 @@ fn a_malformed_row_is_refused_when_the_config_loads() {
     // The same refusal reaches every verb, because it is the CONFIG that is
     // refused rather than this one command — which is what makes it a load-time
     // rule instead of a check inside `startup`.
-    let elsewhere = batten()
-        .current_dir(&dir)
-        .arg("check")
-        .output()
-        .expect("the binary runs");
+    let elsewhere = crate::common::run_in_output(&dir, ["check"]).expect("the binary runs");
     assert_eq!(elsewhere.status.code(), Some(1));
 }
 
@@ -484,11 +495,172 @@ fn two_rows_may_not_share_an_id() {
 }
 
 fn json(value: &str) -> String {
-    serde_json::to_string(value).expect("a path is encodable")
+    batten_facts::json::to_string(value).expect("a path is encodable")
 }
 
 fn out_code(output: &Output) -> i32 {
     output.status.code().unwrap_or(-1)
+}
+
+/// Run `batten wiring gate` in `dir` with `args`.
+fn wiring_gate(dir: &Path, args: &[&str]) -> Output {
+    crate::common::in_process()
+        .current_dir(dir)
+        .args(["wiring", "gate"])
+        .args(args)
+        .streamed_output()
+        .expect("the binary runs")
+}
+
+/// The hooks in `dir` that are symlinks to the built binary, by name.
+fn linked_to_batten(dir: &Path) -> Vec<String> {
+    let exe = Path::new(common::batten_exe()).canonicalize().unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            std::fs::read_link(entry.path())
+                .is_ok_and(|target| target.canonicalize().is_ok_and(|target| target == exe))
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `batten wiring gate` — the repair the committed row runs, through
+/// `session:git-hooks` — links EVERY githooks(5) name to the running binary,
+/// answered by the diagnosis it repairs (CLOUD-1991, CLOUD-2339).
+///
+/// The binary dispatches on argv[0] through `[hook.git]`, so there is no body
+/// in the tree to point at: the link IS the registration. A second run is the
+/// idempotent arm, and `--check` after it owes nothing.
+#[test]
+fn wiring_gate_links_every_git_hook_to_the_running_batten() {
+    let dir = scratch("wiring-gate-binary");
+    write(&dir, "batten.toml", "version = 1\n\n");
+    common::init_repo(&dir);
+
+    let gate = |dir: &Path| {
+        crate::common::run_in_output(dir, ["doctor", "gate"]).expect("the binary runs")
+    };
+    assert_eq!(out_code(&gate(&dir)), 1, "a fresh clone bypasses the gate");
+    assert_eq!(
+        out_code(&wiring_gate(&dir, &["--check"])),
+        2,
+        "a fresh clone owes the links"
+    );
+
+    for pass in ["first", "again"] {
+        let linked = wiring_gate(&dir, &[]);
+        assert_eq!(out_code(&linked), 0, "{pass}: {}", common::stderr(&linked));
+        assert_eq!(
+            stdout(&gate(&dir)),
+            "commit-gate ok\n",
+            "{pass}: the commit path runs batten"
+        );
+    }
+    let linked = linked_to_batten(&dir.join(".git").join("hooks"));
+    assert_eq!(linked.len(), 28, "every githooks(5) name: {linked:?}");
+    for name in [
+        "pre-commit",
+        "commit-msg",
+        "pre-push",
+        "post-checkout",
+        "reference-transaction",
+    ] {
+        assert!(
+            linked.iter().any(|linked| linked == name),
+            "`{name}` is linked: {linked:?}"
+        );
+    }
+    let checked = wiring_gate(&dir, &["--check"]);
+    assert_eq!(out_code(&checked), 0, "{}", common::stderr(&checked));
+}
+
+/// A hook that is not batten's and that `[hook.git]` does not declare is KEPT,
+/// and `--check` names it: replacing a teammate's pre-push to install batten
+/// would be the tool destroying work it was never told about.
+#[test]
+fn a_foreign_pre_push_survives_wiring_gate_and_check_names_it() {
+    let dir = scratch("wiring-gate-foreign");
+    write(&dir, "batten.toml", "version = 1\n\n");
+    common::init_repo(&dir);
+    let body = "#!/bin/sh\necho theirs\n";
+    write(&dir, ".git/hooks/pre-push", body);
+
+    let linked = wiring_gate(&dir, &[]);
+    assert_eq!(out_code(&linked), 0, "{}", common::stderr(&linked));
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".git/hooks/pre-push")).unwrap(),
+        body
+    );
+    let linked = linked_to_batten(&dir.join(".git").join("hooks"));
+    assert_eq!(linked.len(), 27, "every other name is linked: {linked:?}");
+
+    let checked = wiring_gate(&dir, &["--check"]);
+    assert_eq!(out_code(&checked), 2, "a violation exits 2");
+    assert_eq!(
+        common::stderr(&checked),
+        "batten: wiring gate: pre-push git-hook-foreign\n"
+    );
+}
+
+/// A foreign hook in a SHARED hooks directory is never taken over, even when
+/// `[hook.git]` declares its name — other repositories run that file too. The
+/// same file in the clone's own directory IS taken over by a declared row.
+#[test]
+fn a_foreign_hook_in_a_shared_hooks_dir_is_never_taken_over() {
+    let dir = scratch("wiring-gate-shared");
+    write(
+        &dir,
+        "batten.toml",
+        "version = 1\n\n[hook.git]\npre-commit = [\"true\"]\n",
+    );
+    common::init_repo(&dir);
+    let body = "#!/bin/sh\necho shared\n";
+
+    let shared = scratch("wiring-gate-shared-hooks");
+    write(&shared, "pre-commit", body);
+    git_in(
+        &dir,
+        &["config", "core.hooksPath", shared.to_str().unwrap()],
+    );
+    let kept = wiring_gate(&dir, &[]);
+    assert_eq!(out_code(&kept), 0, "{}", common::stderr(&kept));
+    assert_eq!(
+        std::fs::read_to_string(shared.join("pre-commit")).unwrap(),
+        body
+    );
+
+    git_in(&dir, &["config", "--unset", "core.hooksPath"]);
+    write(&dir, ".git/hooks/pre-commit", body);
+    let taken = wiring_gate(&dir, &[]);
+    assert_eq!(out_code(&taken), 0, "{}", common::stderr(&taken));
+    let linked = linked_to_batten(&dir.join(".git").join("hooks"));
+    assert!(linked.iter().any(|name| name == "pre-commit"), "{linked:?}");
+}
+
+/// A declared `[hook.git]` row whose program does not resolve is named by
+/// `--check`: git gives a hook a near-empty `PATH`, and a row that cannot run
+/// is a hook that silently does nothing.
+#[test]
+fn wiring_gate_check_names_a_declared_hook_whose_program_does_not_resolve() {
+    let dir = scratch("wiring-gate-unresolved");
+    write(
+        &dir,
+        "batten.toml",
+        "version = 1\n\n[hook.git]\npre-push = [\"no-such-program-cloud-2339\"]\n",
+    );
+    common::init_repo(&dir);
+    assert_eq!(out_code(&wiring_gate(&dir, &[])), 0);
+
+    let checked = wiring_gate(&dir, &["--check"]);
+    assert_eq!(out_code(&checked), 2, "a violation exits 2");
+    assert_eq!(
+        common::stderr(&checked),
+        "batten: wiring gate: pre-push git-hook-runner-unresolved\n"
+    );
 }
 
 /// `batten wiring gate` — the repair the committed row runs, through
@@ -517,19 +689,12 @@ fn wiring_gate_links_both_commit_hooks_to_the_checked_in_body() {
     common::init_repo(&dir);
 
     let gate = |dir: &Path| {
-        batten()
-            .current_dir(dir)
-            .args(["doctor", "gate"])
-            .output()
-            .expect("the binary runs")
+        crate::common::run_in_output(dir, ["doctor", "gate"]).expect("the binary runs")
     };
     assert_eq!(out_code(&gate(&dir)), 1, "a fresh clone bypasses the gate");
 
     for pass in ["first", "again"] {
-        let linked = batten()
-            .current_dir(&dir)
-            .args(["wiring", "gate", "hooks/gate.sh"])
-            .output()
+        let linked = crate::common::run_in_output(&dir, ["wiring", "gate", "hooks/gate.sh"])
             .expect("the binary runs");
         assert_eq!(
             out_code(&linked),
@@ -545,7 +710,7 @@ fn wiring_gate_links_both_commit_hooks_to_the_checked_in_body() {
     }
 
     #[cfg(unix)]
-    for name in ["pre-commit", "commit-msg"] {
+    for name in ["pre-commit", "commit-msg", "pre-push"] {
         let target = std::fs::read_link(dir.join(".git").join("hooks").join(name))
             .expect("a symlink, never a copy");
         assert_eq!(
@@ -565,10 +730,7 @@ fn wiring_gate_refuses_a_body_the_repository_does_not_carry() {
     write(&dir, "batten.toml", "version = 1\n\n");
     common::init_repo(&dir);
 
-    let refused = batten()
-        .current_dir(&dir)
-        .args(["wiring", "gate", "hooks/absent.sh"])
-        .output()
+    let refused = crate::common::run_in_output(&dir, ["wiring", "gate", "hooks/absent.sh"])
         .expect("the binary runs");
     assert_eq!(
         out_code(&refused),
@@ -576,7 +738,7 @@ fn wiring_gate_refuses_a_body_the_repository_does_not_carry() {
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
-    for name in ["pre-commit", "commit-msg"] {
+    for name in ["pre-commit", "commit-msg", "pre-push"] {
         assert!(
             std::fs::symlink_metadata(dir.join(".git").join("hooks").join(name)).is_err(),
             "`{name}` was not written"

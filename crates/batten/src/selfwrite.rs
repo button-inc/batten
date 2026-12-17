@@ -133,7 +133,7 @@ fn normalize(name: &str) -> &str {
 /// the typed field the write verbs carry; a tool that writes by some other field
 /// is out of scope here and is `memory-guard`'s and the gate's business, which
 /// is the layering CLOUD-185 already records.
-fn is_memory_write(name: &str, input: &serde_json::Value, memory_root: &str) -> bool {
+fn is_memory_write(name: &str, input: &batten_facts::json::Value, memory_root: &str) -> bool {
     if MEMORY_TOOLS.contains(&normalize(name)) {
         return true;
     }
@@ -142,7 +142,7 @@ fn is_memory_write(name: &str, input: &serde_json::Value, memory_root: &str) -> 
     }
     input
         .get("file_path")
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .is_some_and(|path| path.replace('\\', "/").contains(memory_root))
 }
 
@@ -236,6 +236,7 @@ pub fn counts(detections: &[Detection]) -> Counts {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    #[cfg(test)]
     use crate::hook::RecordShape;
     use crate::transcript::parse;
 
@@ -319,7 +320,7 @@ mod tests {
     fn a_detection_carries_a_line_and_nothing_else() {
         // Pointer-only, held structurally: the type has one data field.
         let found = scan_body(MEMORY_CALL);
-        let rendered = serde_json::to_string(&found[0]).expect("serialize");
+        let rendered = batten_facts::json::to_string(&found[0]).expect("serialize");
         assert!(rendered.contains("\"line\""), "{rendered}");
         assert!(!rendered.contains("serena"), "{rendered}");
         assert!(!rendered.contains("memory_name"), "{rendered}");

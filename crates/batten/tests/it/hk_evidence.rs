@@ -60,7 +60,7 @@ fn capable() -> Evidence {
 
 /// A plan with two included steps and one the runner would skip.
 fn plan() -> hk::Planned {
-    let value = serde_json::json!({"steps": [
+    let value = batten_facts::json::json!({"steps": [
         {"name": "one", "status": "included", "orderIndex": 0, "parallelGroupId": "group_0"},
         {"name": "two", "status": "included", "orderIndex": 1, "parallelGroupId": "group_0"},
         {"name": "slow", "status": "skipped", "orderIndex": 2, "parallelGroupId": "group_0"},
@@ -68,7 +68,7 @@ fn plan() -> hk::Planned {
     let batten::facts::Look::Is(steps) = hk::planned_steps(&value) else {
         panic!("the fixture plan projects")
     };
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "hook": "check",
         "runType": "check",
         "profiles": [],
@@ -78,13 +78,13 @@ fn plan() -> hk::Planned {
         "inputFingerprint": "fingerprint",
         "required": [],
         "prohibitedProfiles": [],
-        "steps": serde_json::to_value(&steps).expect("the steps serialise"),
+        "steps": batten_facts::json::to_value(&steps).expect("the steps serialise"),
     }))
     .expect("a plan fixture")
 }
 
 fn event(step: Option<&str>, kind: &str, sequence: u64) -> Event {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "run": "run-1",
         "planDigest": "digest-1",
         "step": step,

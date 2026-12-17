@@ -45,6 +45,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -96,15 +97,11 @@ fn opa_binary() -> PathBuf {
 
 /// `opa fmt -l` over git's index at the repository root: its status and listing.
 fn list_unformatted(opa: &Path) -> (bool, String) {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — CLOUD-843: the subject is the formatter's verdict over the tracked corpus, which only opa can give; the retired suite made the same spawn through `mise run lint:rego`"
-    )]
-    let output = std::process::Command::new(opa)
+    let output = batten_ambient::process::declared(opa)
         .args(["fmt", "-l"])
         .args(tracked_modules())
         .current_dir(common::at_root("."))
-        .output()
+        .streamed_output()
         .expect("opa runs");
     (
         output.status.success(),

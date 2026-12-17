@@ -52,9 +52,8 @@ reason = "resolve the conflict before writing the file"
     )
     .unwrap();
     std::fs::write(dir.join("notes.md"), "clean\n").unwrap();
-    common::git_in(&dir, &["init", "-q"]);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::init_main(&dir);
+    crate::common::commit_all(&dir, "seed");
     dir
 }
 
@@ -77,7 +76,7 @@ fn hook(dir: &Path, payload: &str) -> Output {
             .write_all(payload.as_bytes())
             .unwrap();
     }
-    child.wait_with_output().unwrap()
+    crate::common::finished(child).unwrap()
 }
 
 /// The deny reason the host would hand the model, if the call was refused.
@@ -86,7 +85,8 @@ fn denied(output: &Output) -> Option<String> {
     if raw.trim().is_empty() {
         return None;
     }
-    let document: serde_json::Value = serde_json::from_str(&raw).expect("stdout is one document");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&raw).expect("stdout is one document");
     let inner = &document["hookSpecificOutput"];
     if inner["permissionDecision"] != "deny" {
         return None;
@@ -100,7 +100,7 @@ fn denied(output: &Output) -> Option<String> {
 }
 
 fn write_payload(path: &str, content: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Write",
         "tool_input": { "file_path": path, "content": content },
@@ -136,7 +136,7 @@ fn an_edit_is_judged_on_its_computed_post_edit_content() {
     let dir = fixture("prospective-edit");
     std::fs::write(dir.join("notes.md"), "one\ntwo\nthree\n").unwrap();
 
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Edit",
         "tool_input": {
@@ -151,7 +151,7 @@ fn an_edit_is_judged_on_its_computed_post_edit_content() {
 
     // An edit that lands clean content is allowed — the judgement is over the
     // RESULT, not over the spans in the envelope.
-    let clean = serde_json::json!({
+    let clean = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Edit",
         "tool_input": { "file_path": "notes.md", "old_string": "two", "new_string": "four" },
@@ -174,8 +174,8 @@ fn a_batch_of_edits_is_judged_on_the_content_all_of_them_would_land() {
     let dir = fixture("prospective-multi-edit");
     std::fs::write(dir.join("notes.md"), "one\ntwo\nthree\n").unwrap();
 
-    let payload = |edits: serde_json::Value| {
-        serde_json::json!({
+    let payload = |edits: batten_facts::json::Value| {
+        batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "MultiEdit",
             "tool_input": { "file_path": "notes.md", "edits": edits },
@@ -186,7 +186,7 @@ fn a_batch_of_edits_is_judged_on_the_content_all_of_them_would_land() {
     // The marker is landed by the SECOND span, so a reader that stopped at the
     // first would allow it — the spans are applied in order, against the result
     // of the ones before.
-    let refused = payload(serde_json::json!([
+    let refused = payload(batten_facts::json::json!([
         { "old_string": "one", "new_string": "first" },
         { "old_string": "three", "new_string": "<<<<<<< HEAD" },
     ]));
@@ -195,7 +195,7 @@ fn a_batch_of_edits_is_judged_on_the_content_all_of_them_would_land() {
 
     // And a batch landing clean content is allowed, so the row still
     // discriminates on the result rather than on the shape of the call.
-    let clean = payload(serde_json::json!([
+    let clean = payload(batten_facts::json::json!([
         { "old_string": "one", "new_string": "first" },
         { "old_string": "three", "new_string": "third" },
     ]));
@@ -214,7 +214,7 @@ fn a_notebook_cell_source_is_the_content_the_write_would_land() {
     let dir = fixture("prospective-notebook");
 
     let payload = |source: &str| {
-        serde_json::json!({
+        batten_facts::json::json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "NotebookEdit",
             "tool_input": {
@@ -244,7 +244,7 @@ fn a_tool_carrying_no_content_could_not_look_rather_than_landing_nothing() {
     let dir = fixture("prospective-three-valued");
 
     // A shell call: no content in the envelope at all.
-    let bash = serde_json::json!({
+    let bash = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": { "command": "echo hi" },
@@ -267,9 +267,8 @@ fn a_tool_carrying_no_content_could_not_look_rather_than_landing_nothing() {
          reason = \"matches an empty result\"\n",
     )
     .unwrap();
-    common::git_in(&empty_row, &["init", "-q"]);
-    common::git_in(&empty_row, &["add", "-A"]);
-    common::git_in(&empty_row, &["commit", "-qm", "seed"]);
+    crate::common::init_main(&empty_row);
+    crate::common::commit_all(&empty_row, "seed");
 
     assert_eq!(
         denied(&hook(&empty_row, &bash)),
@@ -305,9 +304,8 @@ fn a_planted_secret_in_the_content_reaches_no_output_and_nothing_on_disk() {
          reason = \"do not commit a credential\"\n",
     )
     .unwrap();
-    common::git_in(&dir, &["init", "-q"]);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::init_main(&dir);
+    crate::common::commit_all(&dir, "seed");
 
     let refused = hook(&dir, &write_payload("secrets.txt", &planted));
     let reason = denied(&refused).expect("the planted value matches the row");
@@ -361,9 +359,8 @@ fn a_repository_with_no_content_keyed_row_pays_no_read_and_allows() {
     // unaffected, which is what makes the `read` cost class acceptable.
     let dir = scratch("prospective-unnarrowed");
     std::fs::write(dir.join("batten.toml"), "version = 1\n").unwrap();
-    common::git_in(&dir, &["init", "-q"]);
-    common::git_in(&dir, &["add", "-A"]);
-    common::git_in(&dir, &["commit", "-qm", "seed"]);
+    crate::common::init_main(&dir);
+    crate::common::commit_all(&dir, "seed");
 
     let output = hook(&dir, &write_payload("notes.md", "<<<<<<< HEAD\n"));
     assert_eq!(output.status.code(), Some(0));

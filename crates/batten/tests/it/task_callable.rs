@@ -29,7 +29,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, scratch, write};
+use common::{init_repo, run, scratch, write};
 
 /// The authority every case registers, verbatim in the shape `batten.toml`
 /// carries it — the same `sources`/`line_sources` pair, because the pair is
@@ -113,8 +113,7 @@ fn repo_with(name: &str, tasks: &[&str], programs: &[&str], workflow: &str) -> s
     write(&dir, "batten.toml", CONFIG);
 
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 
@@ -311,8 +310,7 @@ fn repo_files(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
         write(&dir, path, body);
     }
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 

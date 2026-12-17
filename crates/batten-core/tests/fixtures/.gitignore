@@ -1,0 +1,4 @@
+# Built from the scripts beside this file on first use (gix-testtools); a
+# cold cache regenerates them, so no binary archive is committed.
+generated-archives/
+generated-do-not-edit/

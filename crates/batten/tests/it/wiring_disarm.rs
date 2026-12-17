@@ -29,6 +29,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use std::path::PathBuf;
 
@@ -70,7 +71,7 @@ impl Bench {
             .args(args)
             .at_home(&self.home)
             .env("BATTEN_ENVIRONMENT", environment)
-            .output()
+            .streamed_output()
             .expect("the binary runs")
     }
 }
@@ -148,13 +149,13 @@ fn an_armed_script_is_replaced_by_a_shim_that_exits_zero() {
     // gets nothing, and only running it can say so. Reading the bytes would
     // assert the shim's text and leave every way a two-line script still fails to
     // run — a lost shebang, a lost mode bit — untested.
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays: the hook contract IS an execution — the shim must exit 0 on the hook's own stdin, and no read of its bytes can establish that. A byte comparison passes over a shim that lost its shebang or its mode bit (CLOUD-320)"
-    )]
-    let run = std::process::Command::new(bench.script("stop.sh"))
+    let run = batten_ambient::process::declared(bench.script("stop.sh"))
         .stdin(std::process::Stdio::null())
-        .output()
+        .streamed_output_keeping(batten::capture::Keep {
+            stdin: true,
+            stdout: false,
+            stderr: false,
+        })
         .expect("the shim runs");
     assert_eq!(run.status.code(), Some(0));
     assert!(run.stdout.is_empty() && run.stderr.is_empty());
@@ -386,8 +387,8 @@ fn the_registration_pass_still_runs_beside_the_script_pass() {
 fn doctor_hooks_reports_each_declared_script_without_naming_a_path() {
     let bench = bench("disarm-doctor", &one_row("stop.sh"), &[("stop.sh", ARMED)]);
     let report = bench.run_in("disposable", &["doctor", "hooks", "-J"]);
-    let document: serde_json::Value =
-        serde_json::from_str(&stdout(&report)).expect("the report is JSON");
+    let document: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&report)).expect("the report is JSON");
     let rows = document["disarmed"].as_array().expect("disarmed is a list");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["basename"], "stop.sh");
@@ -413,11 +414,11 @@ fn a_foreign_script_does_not_move_doctors_own_verdict() {
         &[("stop.sh", ARMED)],
     );
     let with_script = armed.run_in("disposable", &["doctor", "hooks", "-J"]);
-    let with_script: serde_json::Value =
-        serde_json::from_str(&stdout(&with_script)).expect("the report is JSON");
+    let with_script: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&with_script)).expect("the report is JSON");
 
     let none = bench("disarm-doctor-verdict-clean", &one_row("stop.sh"), &[]);
-    let without: serde_json::Value = serde_json::from_str(&stdout(
+    let without: batten_facts::json::Value = batten_facts::json::from_str(&stdout(
         &none.run_in("disposable", &["doctor", "hooks", "-J"]),
     ))
     .expect("the report is JSON");

@@ -57,6 +57,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::capture::Streamed as _;
 
 use std::path::{Path, PathBuf};
 
@@ -85,12 +86,8 @@ fn hk_binary() -> PathBuf {
 /// `--plan` runs nothing, so this is free and has no side effect on the tree. The
 /// working directory is what pins which config is under test: hk has no `--cd`
 /// and resolves `hk.pkl` from where it stands.
-fn plan(hk: &Path, args: &[&str]) -> serde_json::Value {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "stays — CLOUD-843: the subject IS hk's selection over `hk.pkl`, so reading it means asking hk for its plan, as the retired suite did"
-    )]
-    let mut command = std::process::Command::new(hk);
+fn plan(hk: &Path, args: &[&str]) -> batten_facts::json::Value {
+    let mut command = batten_ambient::process::declared(hk);
     command
         .args(["check", "--plan", "--json"])
         .args(args)
@@ -100,29 +97,34 @@ fn plan(hk: &Path, args: &[&str]) -> serde_json::Value {
             command.env_remove(name);
         }
     }
-    let output = command.output().expect("hk prints a plan");
+    let output = command.streamed_output().expect("hk prints a plan");
     assert!(
         output.status.success(),
         "hk check --plan {args:?} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).expect("`--json` prints one JSON document")
+    batten_facts::json::from_slice(&output.stdout).expect("`--json` prints one JSON document")
 }
 
 /// The step named `step` in `plan`, if the plan carries one.
-fn step<'a>(plan: &'a serde_json::Value, step: &str) -> Option<&'a serde_json::Value> {
-    plan.get("steps")?
-        .as_array()?
-        .iter()
-        .find(|entry| entry.get("name").and_then(serde_json::Value::as_str) == Some(step))
+fn step<'a>(
+    plan: &'a batten_facts::json::Value,
+    step: &str,
+) -> Option<&'a batten_facts::json::Value> {
+    plan.get("steps")?.as_array()?.iter().find(|entry| {
+        entry
+            .get("name")
+            .and_then(batten_facts::json::Value::as_str)
+            == Some(step)
+    })
 }
 
 /// The status hk assigns `name` in `plan`, or `""` where the step is absent — an
 /// absent step equals no status a case asserts, so it fails the case.
-fn status_in(plan: &serde_json::Value, name: &str) -> String {
+fn status_in(plan: &batten_facts::json::Value, name: &str) -> String {
     step(plan, name)
         .and_then(|entry| entry.get("status"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(batten_facts::json::Value::as_str)
         .unwrap_or_default()
         .to_owned()
 }
@@ -135,12 +137,12 @@ fn status_of(hk: &Path, name: &str, files: &[&str]) -> String {
 /// The whole-tree plan at a profile, the profile axis where [`status_of`] is the
 /// changed-files axis: a step can be selected by its glob and still excluded by
 /// its profile, and the split is only correct if both are asserted.
-fn plan_at_profile(hk: &Path, profile: &str) -> serde_json::Value {
+fn plan_at_profile(hk: &Path, profile: &str) -> batten_facts::json::Value {
     plan(hk, &["--all", "--profile", profile])
 }
 
 /// The whole-tree plan as `check` resolves it, which is what CI drives.
-fn plan_default(hk: &Path) -> serde_json::Value {
+fn plan_default(hk: &Path) -> batten_facts::json::Value {
     plan(hk, &["--all"])
 }
 
@@ -269,11 +271,20 @@ fn an_unprofiled_step_is_selected_in_both_tiers() {
     // step `check` must run too, or the split dropped it from CI.
     let included: Vec<&str> = fast
         .get("steps")
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|entry| entry.get("status").and_then(serde_json::Value::as_str) == Some("included"))
-        .filter_map(|entry| entry.get("name").and_then(serde_json::Value::as_str))
+        .filter(|entry| {
+            entry
+                .get("status")
+                .and_then(batten_facts::json::Value::as_str)
+                == Some("included")
+        })
+        .filter_map(|entry| {
+            entry
+                .get("name")
+                .and_then(batten_facts::json::Value::as_str)
+        })
         .collect();
     assert!(
         !included.is_empty(),
@@ -294,10 +305,14 @@ fn the_profile_skip_is_reported_as_profile_exclude_not_as_a_filter_miss() {
     let plan = plan_at_profile(&hk, "!slow");
     let kinds: Vec<&str> = step(&plan, "batten-check")
         .and_then(|entry| entry.get("reasons"))
-        .and_then(serde_json::Value::as_array)
+        .and_then(batten_facts::json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|reason| reason.get("kind").and_then(serde_json::Value::as_str))
+        .filter_map(|reason| {
+            reason
+                .get("kind")
+                .and_then(batten_facts::json::Value::as_str)
+        })
         .collect();
     assert!(
         kinds.contains(&"profile_exclude"),

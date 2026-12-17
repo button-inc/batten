@@ -74,8 +74,7 @@ fn repo(name: &str, recorded: Recorded) -> PathBuf {
         .build();
     // COMMITTED BY HAND, NOT `base_commit()`: that helper declares the pinned
     // `origin/main` the trunk, and what is declared here is the subject.
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base policy"]);
+    crate::common::commit_all(&dir, "base policy");
     git_in(&dir, &["branch", "-q", "-m", "main", "trunk"]);
     git_in(
         &dir,
@@ -96,7 +95,7 @@ fn repo(name: &str, recorded: Recorded) -> PathBuf {
             ],
         );
     }
-    git_in(&dir, &["checkout", "-q", "-b", "feature/claim"]);
+    crate::common::branch_here(&dir, "feature/claim");
     dir
 }
 
@@ -135,7 +134,7 @@ fn claim_check(dir: &Path) -> Output {
         format!("issue-read CLOUD-1 - {}\n", digest.trim()),
     )
     .expect("the read receipt");
-    let payload = serde_json::json!({
+    let payload = batten_facts::json::json!({
         "id": "CLOUD-1",
         "status": "Todo",
         "description": refined_body(),
@@ -164,8 +163,7 @@ fn carried(dir: &Path) -> Output {
         TABLE,
         &format!("{BASE}tool/runner-action@ccc\tMIT\tCopyright (c) 2018 A Holder\n"),
     );
-    git_in(dir, &["add", "-A"]);
-    git_in(dir, &["commit", "-q", "-m", "ci(deps): carry"]);
+    crate::common::commit_all(dir, "ci(deps): carry");
     run(dir, &["claim", "carry"])
 }
 
@@ -175,11 +173,11 @@ fn land_linear(dir: &Path) -> Output {
 
 fn lease_carries(dir: &Path) -> Output {
     let head = sha(dir, "HEAD");
-    batten()
+    crate::common::in_process()
         .env_remove("LEASE_TRUNK")
         .args(["lease", "carries", &head])
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("run batten lease carries")
 }
 
@@ -189,7 +187,11 @@ fn perf_record(dir: &Path) -> Output {
         .args(["perf", "record"])
         .current_dir(dir)
         .stdin(std::process::Stdio::null())
-        .output()
+        .streamed_output_keeping(batten::capture::Keep {
+            stdin: true,
+            stdout: false,
+            stderr: false,
+        })
         .expect("run batten perf record")
 }
 
@@ -226,7 +228,7 @@ fn assert_resolves_trunk(dir: &Path) {
         "`trunk` is the trunk: {}",
         said(&on_trunk)
     );
-    git_in(dir, &["checkout", "-q", "-b", "elsewhere"]);
+    crate::common::branch_here(dir, "elsewhere");
     let off_trunk = perf_record(dir);
     assert!(
         said(&off_trunk).contains("not the trunk"),
@@ -241,7 +243,7 @@ fn origin_head_names_the_trunk_when_nothing_is_declared() {
     assert_resolves_trunk(&repo("trunk-name-origin-head", Recorded::OriginHead));
 }
 
-/// Acceptance 2, and `#MUTANT must-land-on-ignored` reddens here: with origin's
+/// Acceptance 2, and a mutant ignoring `must_land_on` reddens here: with origin's
 /// HEAD unset, only the declaration can name the trunk — in every spelling.
 #[test]
 fn must_land_on_names_the_trunk_when_origin_head_is_unset() {
@@ -257,7 +259,7 @@ fn must_land_on_names_the_trunk_when_origin_head_is_unset() {
     }
 }
 
-/// Acceptance 3, and `#MUTANT trunk-name-falls-back-to-main` reddens here: no
+/// Acceptance 3, and a mutant falling back to `main` reddens here: no
 /// declaration, no recorded HEAD, and a REAL `origin/main` that a fallback would
 /// find. Each verb takes its could-not-look path and names the gap.
 #[test]

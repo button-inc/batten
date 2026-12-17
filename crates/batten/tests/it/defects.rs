@@ -37,8 +37,7 @@ fn ledger_repo(name: &str, ledger: Option<&str>) -> PathBuf {
         fixture = fixture.file("defects.jsonl", text);
     }
     let dir = fixture.build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -72,8 +71,7 @@ fn tampered_repo(name: &str) -> PathBuf {
         .file("defects.jsonl", &base)
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     common::write(
         &dir,
         "defects.jsonl",
@@ -418,8 +416,7 @@ fn the_gate_is_silent_when_no_table_is_declared() {
         .file("defects.jsonl", "not json at all\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     assert_eq!(check(&dir).status.code(), Some(0));
 }
 
@@ -442,27 +439,6 @@ fn the_report_is_byte_stable_across_runs_in_both_channels() {
         );
         assert_eq!(first.status.code(), Some(2));
     }
-}
-
-#[test]
-fn a_waiver_suppresses_a_ledger_finding_like_any_other() {
-    // The proof that the gate joins the one funnel rather than growing a second
-    // verdict path: waivers reach it for free.
-    let base = format!("{}\n", row("d-1", "false-green", "a.rs:1"));
-    let dir = ledger_repo("defects-waived", Some(&base));
-    common::write(
-        &dir,
-        "batten.toml",
-        &format!(
-            "{CONFIG}\n[[waiver]]\nrule = \"defect-not-append-only\"\nreason = \"tracked in CLOUD-1; the ledger is being migrated\"\nexpires = \"2999-01-01\"\n"
-        ),
-    );
-    common::write(
-        &dir,
-        "defects.jsonl",
-        &format!("{}\n", row("d-1", "false-green", "z.rs:9")),
-    );
-    assert_eq!(check(&dir).status.code(), Some(0));
 }
 
 // --- the verbs -----------------------------------------------------------
@@ -637,7 +613,8 @@ fn query_json_is_emitted_even_when_it_is_empty() {
     let dir = ledger_repo("defects-empty-json", None);
     let output = run(&dir, &["defects", "query", "-J"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let parsed: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("parses as JSON");
+    let parsed: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("parses as JSON");
     assert_eq!(parsed.as_array().map(Vec::len), Some(0));
 }
 
@@ -649,8 +626,7 @@ fn a_verb_over_an_undeclared_ledger_is_a_usage_error_not_an_empty_answer() {
         .config("version = 1\n")
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
 
     let output = run(&dir, &["defects", "query"]);
     assert_eq!(output.status.code(), Some(1));

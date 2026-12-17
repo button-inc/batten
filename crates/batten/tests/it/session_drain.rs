@@ -71,7 +71,7 @@ const UNDECLARED: &str = "version = 1\n\n[transcript]\npath = \".claude/.transcr
 
 fn scratch(name: &str, config: &str) -> PathBuf {
     let dir = common::scratch_outside_tree("batten-session-e2e", name);
-    common::git_in(&dir, &["init", "-q"]);
+    crate::common::init_main(&dir);
     common::write(&dir, "batten.toml", config);
     dir
 }
@@ -96,7 +96,7 @@ fn session(dir: &Path, extra: &[&str]) -> Output {
         .env_remove("BATTEN_STRICTNESS")
         .env_remove("BATTEN_FAIL_ON_WARNING")
         .env_remove("BATTEN_CONFIG_FROM")
-        .output()
+        .streamed_output()
         .expect("run batten doctor session")
 }
 
@@ -541,7 +541,8 @@ fn the_json_channel_carries_the_ids_and_no_subject() {
 
     let output = session(&dir, &["-J"]);
     assert_eq!(output.status.code(), Some(1), "got: {}", stdout(&output));
-    let report: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("parse -J");
+    let report: batten_facts::json::Value =
+        batten_facts::json::from_str(&stdout(&output)).expect("parse -J");
     assert_eq!(report["open"], 2);
     assert_eq!(report["total"], 2);
     assert_eq!(report["ok"], false);

@@ -75,10 +75,6 @@
 
 use crate::common;
 
-use std::path::PathBuf;
-
-use common::{run_with_stdin, stdout};
-
 /// The four rule ids that carry the `gh` lifecycle, as `batten.toml` declares
 /// them.
 ///
@@ -92,23 +88,9 @@ const LIFECYCLE: [&str; 4] = [
     "job watch loose",
 ];
 
-/// The repository root, whose committed `batten.toml` is the policy under test.
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// [`bash_payload`] with `run_in_background` stated true.
-fn bash_payload_backgrounded(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
-    format!(
-        "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
-         \"tool_input\":{{\"command\":{escaped},\"run_in_background\":true}}}}"
-    )
-}
-
 /// A Claude Code `PreToolUse` envelope carrying a shell command.
 fn bash_payload(command: &str) -> String {
-    let escaped = serde_json::to_string(command).expect("a command is encodable");
+    let escaped = batten_facts::json::to_string(command).expect("a command is encodable");
     format!(
         "{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\
          \"tool_input\":{{\"command\":{escaped}}}}}"
@@ -122,11 +104,10 @@ fn bash_payload(command: &str) -> String {
 /// `"permissionDecision": "deny"`, and that an allowed command produces no
 /// document at all. The exit-code adapter collapses both into a status.
 fn decision(command: &str) -> String {
-    stdout(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        &bash_payload(command),
-    ))
+    // IN-PROCESS (CLOUD-2904): the committed policy's own decision, rendered as
+    // `"deny"` and its finding line, empty for an allow. The host document's
+    // shape is `cli.rs`' golden corpus.
+    common::decide_rows(&LIFECYCLE, &bash_payload(command)).expect("the payload decodes")
 }
 
 fn denied_by(command: &str, rule: &str) {
@@ -156,30 +137,29 @@ fn assert_no_gh_lifecycle_refusal(command: &str) {
     }
 }
 
-/// Nothing at all refused this command.
+/// Nothing at all refused this command: judged by the WHOLE committed policy,
+/// never the four lifecycle rows alone, so a deny from any other row turns
+/// the case red (the property the dying suite's allow half was written for).
 fn allowed(command: &str) {
-    let out = decision(command);
+    let out = common::decide(&bash_payload(command)).expect("the payload decodes");
     assert!(
         !out.contains("\"deny\""),
         "the committed policy must allow: {command}\n{out}"
     );
 }
 
-/// [`allowed`], with the call's backgrounding STATED.
+/// No `gh` lifecycle row refuses this command, over the four rows' own config.
 ///
-/// For a command another committed row reads the posture of. `task run blocked`
-/// refuses every foreground `mise` invocation with no fast list, so a case whose
-/// property is something else entirely — wrapper look-through, here — has to
-/// carry the posture or it measures that row instead of its own.
-fn allowed_backgrounded(command: &str) {
-    let out = stdout(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        &bash_payload_backgrounded(command),
-    ));
+/// THE ROW-LEVEL HALF OF AN ALLOW (CLOUD-2904): one whole-policy case
+/// ([`a_non_gh_command_quoting_a_blocked_verb_is_allowed`]) proves the policy
+/// allows the class; each spelling here proves the lifecycle rows do not match
+/// it, the property a spelling adds. A row that over-matched turns it red,
+/// with no whole-authority decode paid for the proof.
+fn not_refused(command: &str) {
+    let out = decision(command);
     assert!(
         !out.contains("\"deny\""),
-        "the committed policy must allow a backgrounded: {command}\n{out}"
+        "no gh lifecycle row may refuse: {command}\n{out}"
     );
 }
 
@@ -280,26 +260,26 @@ fn gh_pr_create_is_not_a_lifecycle_refusal() {
 
 #[test]
 fn the_read_shaped_gh_calls_are_allowed() {
-    allowed("gh pr view 63 --json state");
-    allowed("gh pr list --state open");
-    allowed("gh api repos/o/r/commits/abc/check-runs");
-    allowed("gh run view 12345 --log");
-    allowed("gh run rerun 12345");
-    allowed("gh workflow run ci.yml");
+    not_refused("gh pr view 63 --json state");
+    not_refused("gh pr list --state open");
+    not_refused("gh api repos/o/r/commits/abc/check-runs");
+    not_refused("gh run view 12345 --log");
+    not_refused("gh run rerun 12345");
+    not_refused("gh workflow run ci.yml");
 }
 
 #[test]
 fn an_argument_that_merely_contains_a_blocked_verb_is_allowed() {
     // `gh pr view merge-fix` is not `gh pr merge`: the shapes match as an
     // ADJACENT verb pair, which is what keeps a branch name off the deny path.
-    allowed("gh pr view merge-fix --json state");
+    not_refused("gh pr view merge-fix --json state");
 }
 
 #[test]
 fn an_ordinary_gh_pr_comment_is_allowed() {
     // Only a comment carrying the landing directive is the lifecycle. This is the
     // one row with a second condition (`contains = "fast-forward"`).
-    allowed("gh pr comment 63 --body \"CI is green\"");
+    not_refused("gh pr comment 63 --body \"CI is green\"");
 }
 
 #[test]
@@ -308,11 +288,22 @@ fn a_non_gh_command_quoting_a_blocked_verb_is_allowed() {
     // verbs is not a call, and the guard's first live run denied exactly this.
     allowed("git commit -m \"ci(guard): block gh pr merge and a typed /fast-forward comment\"");
     allowed("echo \"gh run watch\"");
+    // AND SILENCE IS THE CONTRACT, in this process and so this one decode
+    // (CLOUD-2904; was `an_allowed_command_emits_no_decision`): a document per
+    // allowed call would put a line in front of the agent on every tool use.
+    // Not a read, which the plan-mode preset grants out loud (CLOUD-2206). The
+    // whole committed policy: silence from every row, not the four.
+    let out = common::decide(&bash_payload("mise exec -- gh pr checkout 63"))
+        .expect("the payload decodes");
+    assert!(
+        out.is_empty(),
+        "an allowed command must emit no decision document\n{out}"
+    );
 }
 
 #[test]
 fn an_empty_command_is_allowed() {
-    allowed("");
+    not_refused("");
 }
 
 #[test]
@@ -334,13 +325,11 @@ fn a_task_name_is_not_a_wrapped_program() {
     // it, so the case names one no lock is ever taken for. That `land` itself is
     // allowed when unheld is `singleton_gate.rs::an_unheld_task_starts`, where
     // the lock state is written rather than inherited.
-    // BACKGROUNDED, because `task run blocked` now refuses the foreground form of
-    // both and this case is not about that: the property under test is that
-    // `mise run` names a TASK while `mise exec` runs another program, and the
-    // look-through is what decides it. Left foreground, the case would measure
-    // the newer row and report the older one broken.
-    allowed_backgrounded("mise run fmt");
-    allowed_backgrounded("mise exec --");
+    // OVER THE FOUR ROWS (CLOUD-2904): `task run blocked` refuses the foreground
+    // form of both, which is not this case's property, and the row-only config
+    // carries no such row, so the look-through is the only thing deciding.
+    not_refused("mise run fmt");
+    not_refused("mise exec --");
 }
 
 // --- the hook's own document contract -----------------------------------------
@@ -349,30 +338,15 @@ fn a_task_name_is_not_a_wrapped_program() {
 fn a_blocked_command_emits_a_deny_decision() {
     let out = decision("gh pr merge 63");
     assert!(
-        out.contains("\"permissionDecision\":\"deny\"")
-            || out.contains("\"permissionDecision\": \"deny\""),
+        out.starts_with("\"deny\""),
         "a blocked command must emit a deny decision document\n{out}"
     );
 }
 
 #[test]
-fn an_allowed_command_emits_no_decision() {
-    // Silence is the contract: a document per allowed call would put a line in
-    // front of the agent on every tool use.
-    let out = decision("gh pr view 63 --json state");
-    assert!(
-        !out.contains("permissionDecision"),
-        "an allowed command must emit no decision document\n{out}"
-    );
-}
-
-#[test]
 fn unparseable_input_fails_open() {
-    let out = stdout(&run_with_stdin(
-        &root(),
-        &["adjudicate", "--harness", "claude-code"],
-        "not json",
-    ));
+    // `None` is the boundary's fail-open: nothing decoded, nothing judged.
+    let out = common::decide("not json").unwrap_or_default();
     assert!(
         !out.contains("\"deny\""),
         "a payload the boundary cannot read is never a refusal\n{out}"
@@ -381,26 +355,31 @@ fn unparseable_input_fails_open() {
 
 /// Run one command with an environment variable set, and return the document.
 fn decision_with_env(command: &str, key: &str, value: &str) -> String {
-    stdout(
-        &common::batten()
-            .args(["adjudicate", "--harness", "claude-code"])
-            .current_dir(root())
-            .env(key, value)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                use std::io::Write as _;
-                child
-                    .stdin
-                    .as_mut()
-                    .expect("stdin is piped")
-                    .write_all(bash_payload(command).as_bytes())?;
-                child.wait_with_output()
-            })
-            .expect("the binary runs"),
-    )
+    // IN-PROCESS (CLOUD-2904): a variable suppresses a refusal only through a
+    // row declaring it, so the committed config must name none, and the
+    // committed policy's decision is then the one this call gets.
+    // AN `--exclude` IS NO DECLARATION (CLOUD-2904): a step's `env` tool line
+    // names a variable to keep it OUT of that step's key (d139c05da), which
+    // reads nothing of its value. Any other mention could be a row reading it.
+    // THE VIEW DROPS ONLY THE PIN AND SCHEDULING: every row and tool survives.
+    let config = common::committed_config();
+    let lines: Vec<&str> = config.lines().collect();
+    let declaring: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains(key))
+        .filter(|(at, _)| {
+            at.checked_sub(1)
+                .and_then(|before| lines.get(before))
+                .is_none_or(|before| before.trim() != "\"--exclude\",")
+        })
+        .map(|(at, _)| at + 1)
+        .collect();
+    assert!(
+        declaring.is_empty(),
+        "a row declares `{key}` (={value}) at batten.toml lines {declaring:?}, so it could suppress"
+    );
+    decision(command)
 }
 
 /// And the row-specific variable does NOT, because no row declares it.

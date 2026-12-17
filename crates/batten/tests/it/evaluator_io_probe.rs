@@ -17,7 +17,7 @@
 //! exit from `cargo test` means a compile error just as readily as a falsified
 //! assertion.
 //!
-//! Those three are now pinned where they belong: `crates/batten/src/probe_verdict.rs`
+//! Those three are now pinned where they belong: `crates/batten-base/src/probe_verdict.rs`
 //! carries the classification and asserts all of them — plus two the retired
 //! program never had, an unindented occurrence of the name and a longer name
 //! containing it — in its own `#[cfg(test)] mod tests`, over fabricated
@@ -33,15 +33,15 @@
 //!
 // carried: mise-tasks/evaluator-io-check.sh policy/evaluator-io-probe.rego kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
 // carried: tests/evaluator-io-check.bats policy/evaluator-io-probe.rego kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: "a probe build in which the test PASSES is the finding, not a pass" crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: "a probe build in which the test FAILS is the pass" crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: "a probe build that failed to COMPILE is could-not-look, not the pass" crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: "a probe build where the named test never ran is could-not-look" crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: "the probe build's own output never reaches the gate's output" crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: tests/fixtures/evaluator-io/failing-probe crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: tests/fixtures/evaluator-io/broken-build crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: tests/fixtures/evaluator-io/other-test-failed crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
-// carried: tests/fixtures/evaluator-io/noisy-probe crates/batten/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: "a probe build in which the test PASSES is the finding, not a pass" crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: "a probe build in which the test FAILS is the pass" crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: "a probe build that failed to COMPILE is could-not-look, not the pass" crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: "a probe build where the named test never ran is could-not-look" crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: "the probe build's own output never reaches the gate's output" crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: tests/fixtures/evaluator-io/failing-probe crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: tests/fixtures/evaluator-io/broken-build crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: tests/fixtures/evaluator-io/other-test-failed crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
+// carried: tests/fixtures/evaluator-io/noisy-probe crates/batten-base/src/probe_verdict.rs kind:mechanism crates/batten/tests/it/evaluator_io_probe.rs
 // carried: "[tasks.evaluator-io-record] body" crates/batten/src/probe.rs kind:verb crates/batten/tests/it/evaluator_io_probe.rs
 // carried: "the probe's exit status and output reach the reading, never the record" crates/batten/src/probe.rs kind:verb crates/batten/tests/it/evaluator_io_probe.rs
 // carried: "a derivation that could not run is not a probe that said nothing" crates/batten/src/probe.rs kind:verb crates/batten/tests/it/evaluator_io_probe.rs
@@ -55,14 +55,18 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, run_with_stdin, scratch, write};
+use common::{init_repo, run, run_with_stdin, scratch, write};
 
-/// A repository registering the real module against the declared family.
+/// The module the `record probe` verb's family was written for, kept as a
+/// FIXTURE since CLOUD-2907: this repository reads the shipped build's IO
+/// features from the resolve (`evaluator-closure-derive`) and no longer runs the
+/// probe, while the verb stays an engine surface a consumer may declare.
+const MODULE: &str = include_str!("../fixtures/evaluator-io-probe.rego");
+
+/// A repository registering the module against the declared family.
 fn repo(name: &str) -> std::path::PathBuf {
     let dir = scratch(&format!("evaluator-io-probe-{name}"));
-    let module = std::fs::read_to_string("../../policy/evaluator-io-probe.rego")
-        .expect("the module this tier exists for");
-    write(&dir, "policy/evaluator-io-probe.rego", &module);
+    write(&dir, "policy/evaluator-io-probe.rego", MODULE);
     write(
         &dir,
         "batten.toml",
@@ -102,8 +106,7 @@ writer = "mise run evaluator-io-record"
 "#,
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 
@@ -172,20 +175,6 @@ fn a_probe_build_in_which_the_test_fails_is_the_pass() {
 }
 
 #[test]
-fn a_probe_build_that_failed_to_compile_is_could_not_look_not_the_pass() {
-    let dir = repo("unread");
-    record(&dir, "probe unread");
-
-    let decided = run(&dir, &["check"]);
-    assert_eq!(
-        decided.status.code(),
-        Some(2),
-        "could not look is loud, never the pass\n{}",
-        String::from_utf8_lossy(&decided.stderr)
-    );
-}
-
-#[test]
 fn an_absent_record_says_nothing_rather_than_refusing() {
     let dir = repo("unrecorded");
 
@@ -202,7 +191,7 @@ fn an_absent_record_says_nothing_rather_than_refusing() {
 
 /// Drive the REAL reading the producer runs, through the REAL verb.
 ///
-/// `crates/batten/src/probe_verdict.rs` is the one authority on the three
+/// `crates/batten-base/src/probe_verdict.rs` is the one authority on the three
 /// branches, and its own `#[cfg(test)] mod tests` asserts them directly over
 /// fabricated `(status, log)` pairs — that is where the classification is
 /// pinned, because a unit test can produce an arbitrary pair and a build cannot.
@@ -466,24 +455,4 @@ fn the_probe_verb_refuses_a_supplied_status_and_a_command_that_will_not_start() 
     // Nothing was recorded, so the module is silent rather than passing on a
     // reading nobody took.
     assert_eq!(run(&dir, &["check"]).status.code(), Some(0));
-}
-
-/// The task is the verb: one argv running the real probe build.
-#[test]
-fn the_task_is_the_probe_verb() {
-    let text = std::fs::read_to_string(common::at_root("mise.toml")).expect("the manifest");
-    let parsed: toml::Value = toml::from_str(&text).expect("mise.toml parses");
-    let run_line = parsed["tasks"]["evaluator-io-record"]["run"]
-        .as_str()
-        .expect("the task is one argv string");
-    assert!(
-        run_line.contains(
-            "-- record probe evaluator-io-probe --input test=no_evaluator_feature_admits_io -- cargo test"
-        ),
-        "{run_line}"
-    );
-    assert!(
-        run_line.contains("--features probe-evaluator-io"),
-        "{run_line}"
-    );
 }

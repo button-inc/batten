@@ -28,12 +28,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
+use batten::rules::RuleKindExt as _;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::config::Config;
-use batten::rules::RuleKind;
+use batten::config_model::Config;
+use batten::config_model::RuleKind;
 
 /// The committed corpus root.
 ///
@@ -302,8 +303,7 @@ fn cases_in(name: &str) -> Vec<Case> {
     for file in files {
         let file_name = file
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .map_or_default(|name| name.to_string_lossy().into_owned());
         if file_name == EXPECTED_FILE {
             continue;
         }
@@ -546,7 +546,7 @@ fn the_corpus_covers_every_rule_kind() {
         let Ok(config) = toml::from_str::<Config>(&text) else {
             continue;
         };
-        for rule in &config.rules {
+        for rule in config.rules() {
             if !covered.contains(&rule.kind) {
                 covered.push(rule.kind);
             }

@@ -51,18 +51,18 @@ use common::{Fixture, at_root, batten};
 // carried: "schema-check.bats::this repo's committed schema matches its config types — the gate on the real tree" crates/batten/tests/it/config_schema.rs
 
 /// The schema as the binary derives it, parsed.
-fn derived_schema() -> serde_json::Value {
-    let output = batten()
+fn derived_schema() -> batten_facts::json::Value {
+    let output = crate::common::in_process()
         .args(["generate", "schema"])
-        .output()
+        .streamed_output()
         .expect("run batten generate schema");
     assert_eq!(output.status.code(), Some(0));
-    serde_json::from_slice(&output.stdout).expect("the schema is JSON")
+    batten_facts::json::from_slice(&output.stdout).expect("the schema is JSON")
 }
 
 /// A `batten.toml` body, converted to the JSON the schema validates against.
-fn as_json(toml_text: &str) -> serde_json::Value {
-    toml::from_str::<serde_json::Value>(toml_text).expect("config is valid TOML")
+fn as_json(toml_text: &str) -> batten_facts::json::Value {
+    toml::from_str::<batten_facts::json::Value>(toml_text).expect("config is valid TOML")
 }
 
 /// Create a temp repo containing a `batten.toml` with `contents`.
@@ -82,8 +82,8 @@ fn check_in(dir: &std::path::Path) -> Output {
     common::run(dir, &["check"])
 }
 
-/// The build's own version, which the gate compares against.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The build's own identity, which the gate compares against (CLOUD-2903).
+const VERSION: &str = batten::loader::config::VERSION;
 
 // --- the schema is derived, published, and agrees with the binary ------------
 
@@ -94,14 +94,14 @@ fn the_committed_schema_is_the_one_the_binary_derives() {
     // Rust suite too and cannot land while `hk` alone is skipped.
     let committed = fs::read_to_string(at_root("schema/batten.schema.json"))
         .expect("read the committed schema");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema"])
-        .output()
+        .streamed_output()
         .expect("run batten generate schema");
     assert_eq!(
         committed.as_bytes(),
         output.stdout.as_slice(),
-        "schema/batten.schema.json differs from the config types; run `mise run schema`"
+        "schema/batten.schema.json differs from the config types; run `cargo run -q -p batten -- artifacts write --schema schema`"
     );
 }
 
@@ -109,14 +109,14 @@ fn the_committed_schema_is_the_one_the_binary_derives() {
 fn the_schema_is_byte_stable_across_runs() {
     // §6: identical input, identical bytes. Without this the drift gate would
     // fail at random and teach everyone to re-run it until it passed.
-    let first = batten()
+    let first = crate::common::in_process()
         .args(["generate", "schema"])
-        .output()
+        .streamed_output()
         .unwrap()
         .stdout;
-    let second = batten()
+    let second = crate::common::in_process()
         .args(["generate", "schema"])
-        .output()
+        .streamed_output()
         .unwrap()
         .stdout;
     assert_eq!(first, second, "the derived schema was not byte-stable");
@@ -166,7 +166,8 @@ fn the_schema_validates_this_repositorys_own_config() {
     // is asserted against the config Batten itself is gated by.
     let schema = derived_schema();
     let validator = jsonschema::validator_for(&schema).expect("the schema compiles");
-    let own = fs::read_to_string(at_root("batten.toml")).expect("read batten.toml");
+    let own = fs::read_to_string(common::committed_config_file("config_schema"))
+        .expect("read batten.toml");
     assert!(
         validator.is_valid(&as_json(&own)),
         "this repository's own batten.toml failed the schema it ships"
@@ -216,14 +217,11 @@ fn the_schema_requires_the_keys_the_binary_requires() {
 fn generate_schema_writes_no_file() {
     // What keeps `generate schema`'s `read` effect structurally honest (§5):
     // the verb emits on stdout and touches nothing. The redirect that refreshes
-    // the committed artifact is `mise run schema`, in the caller.
+    // the committed artifact is `artifacts write --schema schema`, in the caller.
     let dir = common::scratch_outside_tree("config-schema", "writes-no-file");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
-    let output = batten()
-        .args(["generate", "schema"])
-        .current_dir(&dir)
-        .output()
+    let output = crate::common::run_in_output(&dir, ["generate", "schema"])
         .expect("run batten generate schema");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -259,8 +257,13 @@ fn a_config_requiring_a_newer_binary_boots_and_says_so() {
         "refusing here is how every mediated gate fails open"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // THE BINARY'S OWN IDENTITY, read from it: `VERSION` is stamped into this
+    // test crate, whose build can see a different tree digest from the binary's
+    // when a lap's tree moves between the two compilations.
+    let reported = common::stdout(&common::run(&dir, &["--version"]));
+    let running = reported.split_whitespace().last().unwrap_or_default();
     assert!(
-        stderr.contains("99.0.0") && stderr.contains(VERSION),
+        !running.is_empty() && stderr.contains("99.0.0") && stderr.contains(running),
         "the report must name both versions, got: {stderr}"
     );
     assert!(
@@ -334,15 +337,17 @@ fn every_verb_that_reads_config_reports_a_too_old_build() {
         // program alike, and this case failed that way under `verify` three laps
         // running while passing alone, so the bare `expect` could not tell the
         // two concurrency failures apart.
+        // PROCESS-BOUNDARY: the floor is read by `enter` before any verb
+        // parses, and an in-process run starts past it (`Entry::in_process`).
         let output = batten()
             .args(args)
             .current_dir(&dir)
-            .output()
+            .streamed_output()
             .unwrap_or_else(|error| {
                 panic!(
                     "run batten {args:?}: {error}; working directory present: {}, program present: {}",
                     dir.is_dir(),
-                    std::path::Path::new(env!("CARGO_BIN_EXE_batten")).is_file()
+                    std::path::Path::new(common::batten_exe()).is_file()
                 )
             });
         assert_ne!(
@@ -431,13 +436,13 @@ fn the_schema_cannot_express_per_kind_requirements() {
 // the operator's tightening vanished without a word).
 
 /// The override schema as the binary derives it, parsed.
-fn derived_override_schema() -> serde_json::Value {
-    let output = batten()
+fn derived_override_schema() -> batten_facts::json::Value {
+    let output = crate::common::in_process()
         .args(["generate", "schema", "--surface", "override"])
-        .output()
+        .streamed_output()
         .expect("run batten generate schema --surface override");
     assert_eq!(output.status.code(), Some(0));
-    serde_json::from_slice(&output.stdout).expect("the override schema is JSON")
+    batten_facts::json::from_slice(&output.stdout).expect("the override schema is JSON")
 }
 
 /// A repo with both an authority and a local override.
@@ -456,14 +461,14 @@ fn show_in(dir: &std::path::Path) -> Output {
 fn the_committed_override_schema_is_the_one_the_binary_derives() {
     let committed = fs::read_to_string(at_root("schema/batten.local.schema.json"))
         .expect("read the committed override schema");
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema", "--surface", "override"])
-        .output()
+        .streamed_output()
         .expect("run batten generate schema --surface override");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
         committed.trim(),
-        "the committed override schema drifted; run `mise run schema`"
+        "the committed override schema drifted; run `cargo run -q -p batten -- artifacts write --schema schema`"
     );
 }
 
@@ -479,7 +484,7 @@ fn the_override_schema_describes_only_keys_the_loader_honours() {
     let schema = derived_override_schema();
     let properties = schema
         .get("properties")
-        .and_then(serde_json::Value::as_object)
+        .and_then(batten_facts::json::Value::as_object)
         .expect("the override schema has properties");
     let mut keys: Vec<&str> = properties.keys().map(String::as_str).collect();
     keys.sort_unstable();
@@ -500,7 +505,6 @@ fn the_override_schema_describes_only_keys_the_loader_honours() {
             // committed one (CLOUD-2279), rather than through `resolve`.
             "update_notice",
             "version",
-            "waiver",
         ],
         "the override surface changed; every key here must be one `resolve` reads"
     );
@@ -528,7 +532,7 @@ fn the_override_schema_describes_only_keys_the_loader_honours() {
     }
     assert_eq!(
         schema.get("additionalProperties"),
-        Some(&serde_json::json!(false)),
+        Some(&batten_facts::json::json!(false)),
         "without this an unknown key would validate and then fail to load"
     );
 }
@@ -545,16 +549,16 @@ fn a_local_protected_is_applied_rather_than_dropped() {
     );
     let output = show_in(&dir);
     assert_eq!(output.status.code(), Some(0));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show emits JSON");
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
     assert_eq!(
         doc["protected"]["value"],
-        serde_json::json!(["a/**", "migrations/**"]),
+        batten_facts::json::json!(["a/**", "migrations/**"]),
         "the local tightening was dropped"
     );
     assert_eq!(
         doc["protected"]["source"],
-        serde_json::json!("local-file"),
+        batten_facts::json::json!("local-file"),
         "an applied override must be attributed to the layer that applied it"
     );
 }
@@ -568,10 +572,16 @@ fn a_local_unlanded_is_applied_too() {
     );
     let output = show_in(&dir);
     assert_eq!(output.status.code(), Some(0));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show emits JSON");
-    assert_eq!(doc["unlanded"]["value"], serde_json::json!(["wip/**"]));
-    assert_eq!(doc["unlanded"]["source"], serde_json::json!("local-file"));
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
+    assert_eq!(
+        doc["unlanded"]["value"],
+        batten_facts::json::json!(["wip/**"])
+    );
+    assert_eq!(
+        doc["unlanded"]["source"],
+        batten_facts::json::json!("local-file")
+    );
 }
 
 #[test]
@@ -583,14 +593,17 @@ fn a_local_scope_narrows_by_excluding() {
     );
     let output = show_in(&dir);
     assert_eq!(output.status.code(), Some(0));
-    let doc: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show emits JSON");
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
     assert_eq!(
         doc["scope"]["value"],
-        serde_json::json!(["src/**", "!src/vendor/**"]),
+        batten_facts::json::json!(["src/**", "!src/vendor/**"]),
         "the exclude must be appended to the authority's ordered list"
     );
-    assert_eq!(doc["scope"]["source"], serde_json::json!("local-file"));
+    assert_eq!(
+        doc["scope"]["source"],
+        batten_facts::json::json!("local-file")
+    );
 }
 
 #[test]
@@ -702,17 +715,23 @@ fn the_honoured_keys_still_load_together() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let doc: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("config show emits JSON");
-    assert_eq!(doc["strictness"]["value"], serde_json::json!("strict"));
-    assert_eq!(doc["fail_on_warning"]["value"], serde_json::json!(true));
+    let doc: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("config show emits JSON");
+    assert_eq!(
+        doc["strictness"]["value"],
+        batten_facts::json::json!("strict")
+    );
+    assert_eq!(
+        doc["fail_on_warning"]["value"],
+        batten_facts::json::json!(true)
+    );
     assert_eq!(
         doc["scope"]["value"],
-        serde_json::json!(["src/**", "!src/gen/**"])
+        batten_facts::json::json!(["src/**", "!src/gen/**"])
     );
     assert_eq!(
         doc["protected"]["value"],
-        serde_json::json!(["a/**", "b/**"])
+        batten_facts::json::json!(["a/**", "b/**"])
     );
 }
 
@@ -734,48 +753,74 @@ fn the_honoured_keys_still_load_together() {
 // pre-commit run of a cheap gate, and a list of stated exceptions is a second
 // authority that goes stale the same way the first one did.
 
-/// The `crates/batten/src/*.rs` entries of `hk.pkl`'s `schema-check` glob.
+/// The `crates/<crate>/src/**.rs` entries of `hk.pkl`'s `schema-check` glob,
+/// as repo-relative paths.
+///
+/// EVERY CRATE, by full path. This read only `crates/batten/src/` until the
+/// crate split moved most derives into `batten-base`, `batten-core` and
+/// `batten-facts`; the census then compared a sliver of the glob against a
+/// sliver of the derives, and the list drifted both ways unseen.
 fn schema_check_globbed_modules() -> Vec<String> {
     let hk = fs::read_to_string(at_root("hk.pkl")).expect("read hk.pkl");
     let start = hk
         .find("[\"schema-check\"]")
         .expect("hk.pkl declares a schema-check step");
+    // THE STEP CLOSES AT ITS OWN INDENT, wherever hk.pkl nests it: it moved from
+    // `gate` into `pre-commit` (CLOUD-2789), and a fixed two-space close then
+    // matched the hook's and read the next step's glob too.
+    let indent = &hk[hk[..start].rfind('\n').map_or(0, |at| at + 1)..start];
     let rest = &hk[start..];
-    let step = &rest[..rest.find("\n  }").expect("the step closes")];
+    let step = &rest[..rest
+        .find(&format!("\n{indent}}}"))
+        .expect("the step closes")];
 
     let mut modules: Vec<String> = step
         .lines()
         .filter_map(|line| {
             let entry = line.trim().trim_end_matches(',').trim_matches('"');
-            entry
-                .strip_prefix("crates/batten/src/")?
-                .strip_suffix(".rs")
-                .map(str::to_owned)
+            (entry.starts_with("crates/")
+                && entry.contains("/src/")
+                && std::path::Path::new(entry)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs")))
+            .then(|| entry.to_owned())
         })
         .collect();
     modules.sort();
     modules
 }
 
-/// Every module under `crates/batten/src` that derives `JsonSchema`, which is
-/// exactly the set either schema can be reachable from.
+/// Every source file under any `crates/<crate>/src` that derives `JsonSchema`,
+/// as a repo-relative path: exactly the set either schema can be reachable
+/// from. Walks each crate's whole `src` tree, so a derive in a submodule
+/// counts too.
 fn modules_deriving_json_schema() -> Vec<String> {
-    let mut modules: Vec<String> = fs::read_dir(at_root("crates/batten/src"))
-        .expect("read the crate source directory")
-        .map(|entry| entry.expect("read a directory entry").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-        .filter(|path| {
-            fs::read_to_string(path)
-                .expect("read a source file")
-                .contains("JsonSchema")
-        })
-        .map(|path| {
-            path.file_stem()
-                .expect("a .rs file has a stem")
-                .to_string_lossy()
-                .into_owned()
-        })
+    let mut pending: Vec<std::path::PathBuf> = fs::read_dir(at_root("crates"))
+        .expect("read the crates directory")
+        .map(|entry| entry.expect("read a directory entry").path().join("src"))
+        .filter(|src| src.is_dir())
         .collect();
+    let root = at_root("");
+    let mut modules: Vec<String> = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).expect("read a source directory") {
+            let path = entry.expect("read a directory entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && fs::read_to_string(&path)
+                    .expect("read a source file")
+                    .contains("JsonSchema")
+            {
+                modules.push(
+                    path.strip_prefix(&root)
+                        .expect("under the repository root")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+    }
     modules.sort();
     modules
 }
@@ -833,9 +878,9 @@ const SURFACES: [(&str, &str); 2] = [
 
 /// The schema the binary derives for `surface`.
 fn derived_for(surface: &str) -> Vec<u8> {
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "schema", "--surface", surface])
-        .output()
+        .streamed_output()
         .expect("run batten generate schema --surface");
     assert_eq!(output.status.code(), Some(0));
     output.stdout
@@ -1006,7 +1051,7 @@ fn the_reading_leaves_the_tree_it_judges_unmodified() {
 /// A SECOND walker, deliberately not a call into the one that writes the caps:
 /// the property is that the published schema agrees with the census, and a
 /// case reusing the writer's own walk would agree with it by construction.
-fn text_leaves(schema: &serde_json::Value) -> Vec<(String, Option<u64>)> {
+fn text_leaves(schema: &batten_facts::json::Value) -> Vec<(String, Option<u64>)> {
     fn extend(path: &str, segment: &str) -> String {
         if path.is_empty() || segment.starts_with('[') {
             format!("{path}{segment}")
@@ -1015,8 +1060,8 @@ fn text_leaves(schema: &serde_json::Value) -> Vec<(String, Option<u64>)> {
         }
     }
     fn walk(
-        root: &serde_json::Value,
-        node: &serde_json::Value,
+        root: &batten_facts::json::Value,
+        node: &batten_facts::json::Value,
         path: &str,
         stack: &mut Vec<String>,
         out: &mut Vec<(String, Option<u64>)>,
@@ -1035,14 +1080,16 @@ fn text_leaves(schema: &serde_json::Value) -> Vec<(String, Option<u64>)> {
             stack.pop();
         }
         let text = match object.get("type") {
-            Some(serde_json::Value::String(kind)) => kind == "string",
-            Some(serde_json::Value::Array(kinds)) => kinds.iter().any(|k| k == "string"),
+            Some(batten_facts::json::Value::String(kind)) => kind == "string",
+            Some(batten_facts::json::Value::Array(kinds)) => kinds.iter().any(|k| k == "string"),
             _ => false,
         };
         if text && !object.contains_key("enum") && !object.contains_key("const") {
             out.push((
                 path.to_owned(),
-                object.get("maxLength").and_then(serde_json::Value::as_u64),
+                object
+                    .get("maxLength")
+                    .and_then(batten_facts::json::Value::as_u64),
             ));
         }
         if let Some(properties) = object.get("properties").and_then(|p| p.as_object()) {
@@ -1079,14 +1126,14 @@ fn text_leaves(schema: &serde_json::Value) -> Vec<(String, Option<u64>)> {
 
 /// The cap the census declares for `path`, else the ceiling.
 fn census_cap(path: &str) -> u64 {
-    let cap = batten::config::TEXT_CENSUS
+    let cap = batten::loader::config::TEXT_CENSUS
         .iter()
         .find(|column| column.path == path)
-        .map_or(batten::config::TEXT_MAX, |column| column.cap);
+        .map_or(batten::loader::config::TEXT_MAX, |column| column.cap);
     u64::try_from(cap).expect("a cap fits in u64")
 }
 
-/// `#MUTANT text-schema-uncapped` reddens here.
+/// A mutant leaving a text leaf uncapped reddens here.
 #[test]
 fn every_text_leaf_in_both_schemas_carries_its_census_cap() {
     let mut problems = Vec::new();
@@ -1105,7 +1152,7 @@ fn every_text_leaf_in_both_schemas_carries_its_census_cap() {
             }
         }
     }
-    for column in batten::config::TEXT_CENSUS {
+    for column in batten::loader::config::TEXT_CENSUS {
         if !config_leaves.iter().any(|(path, _)| path == column.path) {
             problems.push(format!("census {} names no text leaf", column.path));
         }
@@ -1133,4 +1180,26 @@ fn an_over_cap_column_is_refused_by_both_the_schema_and_the_binary() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// `[land] verify` IS RETIRED (CLOUD-3129, CLOUD-2974 Part 5): the lap is its
+/// declared `[land] groups`, so a config that still names a verify command is
+/// refused at load, and the refusal points at `groups`. Fails by: the field
+/// loading again, or a refusal that names no replacement.
+#[test]
+fn land_verify_is_refused_with_a_pointer_to_groups() {
+    let refused = batten::loader::config::parse(
+        "version = 1\n\n[land]\nverify = [\"mise\", \"run\", \"verify\"]\n",
+        "batten.toml",
+    )
+    .expect_err("a config setting `[land] verify` is refused");
+    assert!(
+        format!("{refused:#}").contains("[land] groups"),
+        "the refusal points at groups: {refused:#}"
+    );
+    batten::loader::config::parse(
+        "version = 1\n\n[land]\ngroups = [\"g\"]\nreceipt = \"verify\"\n",
+        "batten.toml",
+    )
+    .expect("a config declaring only groups loads");
 }

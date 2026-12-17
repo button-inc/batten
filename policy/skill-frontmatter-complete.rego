@@ -86,7 +86,7 @@ violation contains {
 directory_of(path) := segment if {
 	segments := split(path, "/")
 	count(segments) > 1
-	segment := segments[count(segments) - 2]
+	segment = segments[count(segments) - 2]
 }
 
 # Read and refused, or carrying no frontmatter at all. Both are a skill this
@@ -155,5 +155,5 @@ test_a_skill_that_could_not_be_read_is_refused if {
 	v.verdict == "prompt read unread"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/frontmatter_gates.rs
-#MUTANT blank-field-admitted|s@\tnot stated(document\[field\])$@\tfalse@|a_skill_missing_a_declared_field_is_refused
+#MUTANT-SUITE policy:policy/skill-frontmatter-complete.rego
+#MUTANT blank-field-admitted|s@\tnot stated(document\[field\])$@\tfalse@|test_a_skill_missing_its_description_is_refused

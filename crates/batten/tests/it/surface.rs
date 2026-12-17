@@ -60,9 +60,9 @@ use common::{at_root, batten, git_in};
 const SHELLS: [&str; 3] = ["bash", "zsh", "fish"];
 
 fn generate(shell: &str) -> Output {
-    batten()
+    crate::common::in_process()
         .args(["generate", "completions", "--shell", shell])
-        .output()
+        .streamed_output()
         .expect("run batten generate completions")
 }
 
@@ -124,10 +124,7 @@ fn generate_writes_no_file() {
     let dir = common::scratch_outside_tree("surface", "generate-writes-no-file");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
-    let output = batten()
-        .args(["generate", "completions", "--shell", "bash"])
-        .current_dir(&dir)
-        .output()
+    let output = crate::common::run_in_output(&dir, ["generate", "completions", "--shell", "bash"])
         .expect("run batten generate completions");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
@@ -150,9 +147,9 @@ fn an_unknown_shell_is_a_usage_error() {
 fn a_bare_noun_lists_its_sub_verbs_and_performs_no_action() {
     // §2: a noun never performs a default action. `clap` renders the listing on
     // its error path, so this is a usage error with an empty stdout.
-    let output = batten()
+    let output = crate::common::in_process()
         .arg("generate")
-        .output()
+        .streamed_output()
         .expect("run batten generate");
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
@@ -167,9 +164,13 @@ fn the_spec_carries_the_new_verbs_with_their_declared_effects() {
     // The surface is the source; `batten spec` is the derivation an agent reads.
     // A verb that exists but is absent from (or misclassified in) the spec is
     // the drift the one-declaration design exists to prevent.
-    let output = batten().arg("spec").output().expect("run batten spec");
+    let output = crate::common::in_process()
+        .arg("spec")
+        .streamed_output()
+        .expect("run batten spec");
     assert_eq!(output.status.code(), Some(0));
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("spec is JSON");
+    let spec: batten_facts::json::Value =
+        batten_facts::json::from_slice(&output.stdout).expect("spec is JSON");
 
     let generate = spec["subcommands"]
         .as_array()
@@ -216,6 +217,9 @@ fn the_spec_carries_the_new_verbs_with_their_declared_effects() {
 /// `the_committed_artifacts_are_exactly_the_ones_the_surface_declares`'s.
 fn committed_pages() -> Vec<(PathBuf, String)> {
     let dir = at_root("man");
+    // ONCE, NOT PER PAGE: resolved inside the loop, it spawned `batten spec`
+    // for each of ~250 pages before the page's own render.
+    let declared = declared_commands();
     let mut pages: Vec<(PathBuf, String)> = fs::read_dir(&dir)
         .unwrap_or_else(|err| panic!("read {}: {err}", dir.display()))
         .map(|entry| {
@@ -241,10 +245,9 @@ fn committed_pages() -> Vec<(PathBuf, String)> {
             // nothing, and reddens — which is the direction
             // `the_committed_artifacts_are_exactly_the_ones_the_surface_declares`
             // owns, and this must not quietly pass it.
-            let command = declared_commands().get(&stem).cloned().unwrap_or_else(|| {
+            let command = declared.get(&stem).cloned().unwrap_or_else(|| {
                 stem.strip_prefix("batten-")
-                    .map(|rest| rest.replace('-', " "))
-                    .unwrap_or_default()
+                    .map_or_default(|rest| rest.replace('-', " "))
             });
             (path, command)
         })
@@ -269,9 +272,7 @@ fn committed_pages() -> Vec<(PathBuf, String)> {
 /// under the program name. It is spelled here exactly once, which is what the
 /// retired `mise-tasks/man-pages.sh` was for.
 fn declared_pages() -> BTreeSet<String> {
-    let output = batten().arg("spec").output().expect("run batten spec");
-    assert_eq!(output.status.code(), Some(0), "batten spec did not emit");
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the spec is JSON");
+    let spec = emitted_spec();
 
     let program = spec["path"]
         .as_str()
@@ -280,7 +281,7 @@ fn declared_pages() -> BTreeSet<String> {
     // The root page carries the program's own name and no command path, which is
     // the one row `man-pages.sh` emitted with an empty second field.
     let mut pages = BTreeSet::from([format!("man/{program}.1")]);
-    collect_pages(&spec, program, &mut pages);
+    collect_pages(spec, program, &mut pages);
     pages
 }
 
@@ -294,21 +295,33 @@ fn declared_pages() -> BTreeSet<String> {
 /// That collision is currently unreachable — no two declared paths collide, and
 /// `the_committed_artifacts_are_exactly_the_ones_the_surface_declares` compares
 /// the sets — but the ambiguity is in the scheme rather than in this test.
+/// The compiled binary's `batten spec`, spawned once per test process and
+/// shared by [`declared_pages`] and [`declared_commands`].
+fn emitted_spec() -> &'static batten_facts::json::Value {
+    static SPEC: std::sync::OnceLock<batten_facts::json::Value> = std::sync::OnceLock::new();
+    SPEC.get_or_init(|| {
+        let output = crate::common::in_process()
+            .arg("spec")
+            .streamed_output()
+            .expect("run batten spec");
+        assert_eq!(output.status.code(), Some(0), "batten spec did not emit");
+        batten_facts::json::from_slice(&output.stdout).expect("the spec is JSON")
+    })
+}
+
 fn declared_commands() -> std::collections::BTreeMap<String, String> {
-    let output = batten().arg("spec").output().expect("run batten spec");
-    assert_eq!(output.status.code(), Some(0), "batten spec did not emit");
-    let spec: serde_json::Value = serde_json::from_slice(&output.stdout).expect("the spec is JSON");
+    let spec = emitted_spec();
     let program = spec["path"]
         .as_str()
         .expect("the spec's root carries the program name");
     let mut commands = std::collections::BTreeMap::new();
-    collect_commands(&spec, program, &mut commands);
+    collect_commands(spec, program, &mut commands);
     commands
 }
 
 /// Walk every `subcommands` level, recording stem → argv.
 fn collect_commands(
-    node: &serde_json::Value,
+    node: &batten_facts::json::Value,
     program: &str,
     into: &mut std::collections::BTreeMap<String, String>,
 ) {
@@ -327,7 +340,7 @@ fn collect_commands(
 }
 
 /// Walk every `subcommands` level, adding one page path per command path.
-fn collect_pages(node: &serde_json::Value, program: &str, into: &mut BTreeSet<String>) {
+fn collect_pages(node: &batten_facts::json::Value, program: &str, into: &mut BTreeSet<String>) {
     let Some(children) = node["subcommands"].as_array() else {
         return;
     };
@@ -428,15 +441,29 @@ fn generate_man(command: &str) -> Output {
     if !command.is_empty() {
         batten.arg(command);
     }
-    batten.output().expect("run batten generate man")
+    batten.streamed_output().expect("run batten generate man")
+}
+
+/// Every committed page with what `generate man` emits for its command, in
+/// page order, rendered across the host's cores: one spawn per page is the
+/// cost of asserting over the shipped binary, and serial it was most of each
+/// case's ~28 s.
+fn rendered_pages() -> Vec<(PathBuf, String, Output)> {
+    let pages = committed_pages();
+    let lanes = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
+    batten_ambient::thread::fan_out(&pages, lanes, &|(path, command)| {
+        (path.clone(), command.clone(), generate_man(command))
+    })
+    .into_iter()
+    .map(|page| page.expect("a render panicked"))
+    .collect()
 }
 
 #[test]
 fn a_page_is_emitted_for_every_command_and_none_is_empty() {
-    let pages = committed_pages();
+    let pages = rendered_pages();
     assert!(!pages.is_empty(), "the repository commits no man pages");
-    for (path, command) in pages {
-        let output = generate_man(&command);
+    for (path, _, output) in pages {
         assert_eq!(
             output.status.code(),
             Some(0),
@@ -455,11 +482,11 @@ fn a_page_is_emitted_for_every_command_and_none_is_empty() {
 fn the_committed_pages_are_the_ones_the_binary_emits() {
     // DoR §4 over the compiled binary, so a stale page fails the Rust suite too
     // and cannot land while only `hk` is skipped.
-    for (path, command) in committed_pages() {
+    for (path, _, output) in rendered_pages() {
         let bytes = fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
         assert_eq!(
             bytes,
-            generate_man(&command).stdout,
+            output.stdout,
             "{} differs from the surface; run `mise run man`",
             path.display()
         );
@@ -471,12 +498,12 @@ fn a_page_is_titled_by_the_filename_it_is_committed_as() {
     // man(1) resolves a page by its `.TH` title, so a page whose title and
     // filename disagree is unfindable — and both sides would still be
     // byte-stable and pass every diff above.
-    for (path, command) in committed_pages() {
+    for (path, _, output) in rendered_pages() {
         let stem = path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .expect("UTF-8");
-        let page = String::from_utf8(generate_man(&command).stdout).expect("roff is UTF-8");
+        let page = String::from_utf8(output.stdout).expect("roff is UTF-8");
         assert!(
             page.contains(&format!(".TH {stem} 1")),
             "{} is not titled {stem}",
@@ -512,16 +539,16 @@ fn the_markdown_reference_is_emitted_whole_and_byte_stably() {
     // §6 stability the publish-time render depends on: the reference is
     // regenerated on every release, and a renderer that varied would make each
     // release's asset differ for no reason.
-    let output = batten()
+    let output = crate::common::in_process()
         .args(["generate", "markdown"])
-        .output()
+        .streamed_output()
         .expect("run batten generate markdown");
     assert_eq!(output.status.code(), Some(0));
     assert!(!output.stdout.is_empty(), "the reference rendered empty");
 
-    let again = batten()
+    let again = crate::common::in_process()
         .args(["generate", "markdown"])
-        .output()
+        .streamed_output()
         .expect("run batten generate markdown");
     assert_eq!(
         output.stdout, again.stdout,

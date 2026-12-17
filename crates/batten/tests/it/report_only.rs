@@ -1,242 +1,204 @@
-//! A report task stays off the landing path, over the compiled binary
-//! (CLOUD-582, ported from `mise-tasks/report-only-check.sh` under CLOUD-843).
+//! A report task stays off the landing path (CLOUD-582, ported from
+//! `mise-tasks/report-only-check.sh` under CLOUD-843; the landing path is
+//! `[land] groups` since CLOUD-3129).
 //!
-//! **What is decidable only here.** `policy/report-only.rego` carries load-time
-//! cases pinning the predicate, and each fabricates `input.tree.documents` — so
-//! it is green whether or not the engine PARSES `mise.toml` and the workflows at
-//! all. The whole port turns on reading parsed structure where the predecessor
-//! carved a span out of text, and a fabricated document asserts that structure
-//! into existence.
+//! **The module's own decision, in process.** Each case loads the committed
+//! `policy/report-only.rego` once and judges an in-memory tree: the module
+//! takes the parsed `[land] groups`, their rows and the workflows, so no
+//! repository is needed. The one case that parses the real files goes through
+//! a spawned engine over the committed tree.
 //
 // carried: mise-tasks/report-only-check.sh policy/report-only.rego crates/batten/tests/it/report_only.rs
 // carried: tests/report-only-check.bats policy/report-only.rego crates/batten/tests/it/report_only.rs
 //
 // carried: "the repo's real manifest and workflows are clean today" policy/report-only.rego
-// carried: "a report named in [tasks.verify] is refused" policy/report-only.rego
+// changed: "a report named in [tasks.verify] is refused" policy/report-only.rego the lap runs `[land] groups` since CLOUD-3129, so a report is refused when a row of a lap group runs it; `a_report_run_by_a_lap_row_is_refused` carries it
 // carried: "a report run by a pull_request workflow is refused" policy/report-only.rego
 // carried: "a report run by a SCHEDULED workflow is the point, not a violation" policy/report-only.rego
 // carried: "a longer identifier merely containing the name does not fire" policy/report-only.rego
 // carried: "both routes are reported together, not one at a time" policy/report-only.rego
-// carried: "a manifest with no [tasks.verify] cannot be judged, and says so" policy/report-only.rego
+// changed: "a manifest with no [tasks.verify] cannot be judged, and says so" policy/report-only.rego the subject is `[land] groups` since CLOUD-3129; `a_config_with_no_lap_groups_cannot_be_judged_and_says_so` carries it
 //
 // changed: "the report's output path in verify's body does fire" policy/report-only.rego the shell matched the bare NAME anywhere in verify's span, so `COVERAGE_OUT_DIR` in the body was a hit it had to word-bound away while a genuine mention still fired. The successor asks the invocation question instead — `mise run <task>` — because running it is what makes a report a gate, and an output path that merely names it does not. Strictly narrower and strictly more accurate; `a_longer_identifier_merely_containing_the_name_does_not_fire` is the half that survives
-// changed: "a missing manifest is exit 2, never a pass" policy/report-only.rego the shell took the manifest as `$REPORT_ONLY_MANIFEST` and could be pointed at a path that does not exist. The successor's subject is a declared `sources` entry: a glob matching nothing means the rule is not evaluated, and `input.tree.missing` is never populated on the tree surface (CLOUD-1049). The neighbouring could-not-look — a manifest that parses with no `[tasks.verify]` — IS reachable and is carried above
+// changed: "a missing manifest is exit 2, never a pass" policy/report-only.rego the shell took the manifest as `$REPORT_ONLY_MANIFEST` and could be pointed at a path that does not exist. The successor's subject is a declared `sources` entry: a glob matching nothing means the rule is not evaluated, and `input.tree.missing` is never populated on the tree surface (CLOUD-1049). The neighbouring could-not-look — a config that parses with no `[land] groups` — IS reachable and is carried above
 
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
 
-use std::path::{Path, PathBuf};
-use std::process::Output;
+use batten_facts::json::{Value, json};
 
-use common::{Fixture, git_in, run, stdout};
-
-fn report_repo(name: &str, manifest: &str, workflow: Option<&str>) -> PathBuf {
-    let mut fixture = Fixture::new(name)
-        .config(
-            "version = 1\n\n\
-             [[verdict]]\n\
-             id = \"task judge silent\"\n\
-             gloss = \"a task runs somewhere its verdict is not wanted\"\n\
-             class = \"A report emits a number for a human; binding it to landing makes a gate of a tool's opinion.\"\n\n\
-             [[verdict.route]]\n\
-             id = \"prose read first\"\n\
-             kind = \"document\"\n\
-             target = \"AGENTS.md\"\n\n\
-             [[verdict]]\n\
-             id = \"task guard missing\"\n\
-             gloss = \"the task a rule judges against is not declared\"\n\
-             class = \"With no verify task there is nothing to judge a report against, and clean would be a false green.\"\n\n\
-             [[verdict.route]]\n\
-             id = \"prose read first\"\n\
-             kind = \"document\"\n\
-             target = \"AGENTS.md\"\n\n\
-             [[rule]]\n\
-             id = \"gate report silent\"\n\
-             kind = \"policy\"\n\
-             scope = \"tree\"\n\
-             sources = [\"mise.toml\", \".github/workflows/*.yml\"]\n\
-             module = \"policy/report-only.rego\"\n\
-             severity = \"deny\"\n",
+/// The committed module, loaded once as the tree surface loads it.
+fn module() -> &'static batten::policy::Bundle {
+    static BUNDLE: std::sync::OnceLock<batten::policy::Bundle> = std::sync::OnceLock::new();
+    BUNDLE.get_or_init(|| {
+        common::scratch_state_root();
+        let row: batten::config_model::Rule = batten_facts::json::from_value(json!({
+            "id": "gate report silent",
+            "kind": "policy",
+            "scope": "tree",
+            "sources": ["batten.toml", ".github/workflows/*.yml"],
+            "module": "policy/report-only.rego",
+            "severity": "deny",
+        }))
+        .expect("the row the committed config declares");
+        batten::policy::load(
+            &common::at_root("."),
+            &[row],
+            batten::policy::Vocabulary::EMPTY,
+            batten::policy::ModuleChecks::SkipOnHotPath,
+            None,
         )
-        .file("AGENTS.md", "the consumer's own authority\n")
-        .file("mise.toml", manifest);
-    if let Some(body) = workflow {
-        fixture = fixture.file(".github/workflows/report.yml", body);
+        .expect("the module loads")
+        .remove(0)
+    })
+}
+
+/// Each finding as `(verdict, first subject's path)`, over `documents`.
+fn judged(documents: &Value) -> Vec<(String, String)> {
+    let input = json!({"tree": {"documents": documents}}).to_string();
+    match batten::policy::deny(module(), &input) {
+        batten::facts::Look::Is(violations) => violations
+            .iter()
+            .map(|violation| {
+                let path = batten_facts::json::to_value(&violation.subjects)
+                    .ok()
+                    .and_then(|subjects| subjects.get(0)?.get("path")?.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                (violation.verdict.clone(), path)
+            })
+            .collect(),
+        _ => panic!("the module could not judge:\n{input}"),
     }
-    let dir = fixture.git().build();
-    common::write(
-        &dir,
-        "policy/report-only.rego",
-        &std::fs::read_to_string(common::at_root("policy/report-only.rego")).unwrap(),
-    );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
-    dir
 }
 
-fn check(dir: &Path) -> Output {
-    run(dir, &["check", "--rule", "gate report silent"])
+/// A config whose lap runs group `g`, holding one row that runs `run`.
+fn lap(run: &[&str]) -> Value {
+    json!({"land": {"groups": ["g=1"]}, "step": [{"id": "r", "group": "g", "run": run}]})
 }
 
-const CLEAN: &str = "[tasks.verify]\ndepends = [\"ci\"]\nrun = \"echo ok\"\n";
-
-#[test]
-fn a_clean_manifest_and_workflow_pass() {
-    let dir = report_repo(
-        "report-clean",
-        CLEAN,
-        Some("on:\n  pull_request:\njobs:\n  j:\n    steps:\n      - run: mise run ci\n"),
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+/// `documents` with a pull-request workflow whose one step runs `run`.
+fn with_workflow(config: &Value, trigger: &Value, run: &str) -> Value {
+    json!({
+        "batten.toml": config,
+        ".github/workflows/report.yml": {"on": trigger, "jobs": {"j": {"steps": [{"run": run}]}}},
+    })
 }
 
 #[test]
-fn a_report_in_verifys_depends_is_refused_over_the_binary() {
-    let dir = report_repo(
-        "report-in-depends",
-        "[tasks.verify]\ndepends = [\"ci\", \"coverage\"]\nrun = \"echo ok\"\n",
-        None,
+fn a_clean_lap_and_workflow_pass() {
+    let docs = with_workflow(
+        &lap(&["mise", "run", "ci"]),
+        &json!({"pull_request": {}}),
+        "mise run ci",
     );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-    assert!(
-        stdout(&output).contains("mise.toml"),
-        "the finding points at the manifest: {}",
-        stdout(&output)
+    assert!(judged(&docs).is_empty(), "{:?}", judged(&docs));
+}
+
+/// `#MUTANT report-lap-unread` reddens here: a report run by a row of a lap
+/// group is on the landing path, and the finding names the config.
+#[test]
+fn a_report_run_by_a_lap_row_is_refused() {
+    let found = judged(&json!({"batten.toml": lap(&["mise", "run", "coverage"])}));
+    assert_eq!(
+        found,
+        [(
+            String::from("task judge silent"),
+            String::from("batten.toml")
+        )]
     );
 }
 
-/// `#MUTANT report-sequence-body-unread` reddens here (CLOUD-843). `verify` is a
-/// `run` array now, and a report named in any one entry is on the landing path
-/// exactly as it was in the scalar body — so the parsed SEQUENCE has to be read,
-/// not only the string form a scalar body parses to.
+/// `#MUTANT report-group-unfiltered` reddens here: the same report, one group
+/// over, is not the landing path.
 #[test]
-fn a_report_in_one_entry_of_a_sequence_body_is_refused_over_the_binary() {
-    let dir = report_repo(
-        "report-in-sequence",
-        "[tasks.verify]\nrun = [\"mise run target-prune:lap\", \"mise run coverage\"]\n",
-        None,
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-    assert!(
-        stdout(&output).contains("mise.toml"),
-        "the finding points at the manifest: {}",
-        stdout(&output)
-    );
+fn a_report_in_a_group_the_lap_does_not_run_is_not_refused() {
+    let config = json!({
+        "land": {"groups": ["g"]},
+        "step": [{"id": "r", "group": "other", "run": ["mise", "run", "coverage"]}],
+    });
+    assert!(judged(&json!({"batten.toml": config})).is_empty());
 }
 
 #[test]
 fn a_report_run_by_a_pull_request_workflow_is_refused() {
-    let dir = report_repo(
-        "report-on-pr",
-        CLEAN,
-        Some("on:\n  pull_request:\njobs:\n  j:\n    steps:\n      - run: mise run scorecard\n"),
+    let docs = with_workflow(
+        &lap(&["mise", "run", "ci"]),
+        &json!({"pull_request": {}}),
+        "mise run scorecard",
     );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-    assert!(
-        stdout(&output).contains(".github/workflows/report.yml"),
-        "and at the workflow, not the manifest: {}",
-        stdout(&output)
+    assert_eq!(
+        judged(&docs),
+        [(
+            String::from("task judge silent"),
+            String::from(".github/workflows/report.yml")
+        )]
     );
 }
 
+/// `#MUTANT report-on-pull-request-passes` reddens here. DISCRIMINATING: a gate
+/// that judged every trigger would refuse the reason the report exists at all.
 #[test]
 fn a_report_run_by_a_scheduled_workflow_is_the_point_not_a_violation() {
-    // DISCRIMINATING. A gate that judged every trigger would refuse the reason
-    // the report exists at all.
-    let dir = report_repo(
-        "report-on-schedule",
-        CLEAN,
-        Some(
-            "on:\n  schedule:\n    - cron: \"0 0 * * 0\"\njobs:\n  j:\n    steps:\n      - run: mise run scorecard\n",
-        ),
+    let docs = with_workflow(
+        &lap(&["mise", "run", "ci"]),
+        &json!({"schedule": [{"cron": "0 0 * * 0"}]}),
+        "mise run scorecard",
     );
-    let output = check(&dir);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "a scheduled report was refused: {}",
-        stdout(&output)
-    );
+    assert!(judged(&docs).is_empty(), "{:?}", judged(&docs));
 }
 
 #[test]
 fn a_longer_identifier_merely_containing_the_name_does_not_fire() {
-    // The boundary the predecessor word-bounded a grep for. A parsed `depends`
-    // is a list of names, so this is a different entry rather than a near miss.
-    let dir = report_repo(
-        "report-longer-identifier",
-        "[tasks.verify]\ndepends = [\"coverage-report-check\"]\nrun = \"echo $COVERAGE_OUT_DIR\"\n",
-        None,
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(0), "{}", stdout(&output));
+    let found = judged(&json!({"batten.toml": lap(&["mise", "run", "coverage-report-check"])}));
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
 fn both_routes_are_reported_together_not_one_at_a_time() {
-    let dir = report_repo(
-        "report-both-routes",
-        "[tasks.verify]\ndepends = [\"ci\", \"coverage\"]\nrun = \"echo ok\"\n",
-        Some("on:\n  pull_request:\njobs:\n  j:\n    steps:\n      - run: mise run scorecard\n"),
+    let docs = with_workflow(
+        &lap(&["mise", "run", "coverage"]),
+        &json!({"pull_request": {}}),
+        "mise run scorecard",
     );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2));
-    let text = stdout(&output);
+    let paths: Vec<String> = judged(&docs).into_iter().map(|(_, path)| path).collect();
     assert!(
-        text.contains("mise.toml") && text.contains(".github/workflows/report.yml"),
-        "a reader fixing one must see the other in the same run: {text:?}"
+        paths.contains(&String::from("batten.toml"))
+            && paths.contains(&String::from(".github/workflows/report.yml")),
+        "a reader fixing one must see the other in the same run: {paths:?}"
     );
 }
 
+/// `#MUTANT report-no-lap-unread` reddens here. Exactly one finding, naming the
+/// config: a regression that answered through a report arm would name a
+/// workflow, or the config twice.
 #[test]
-fn a_manifest_with_no_verify_task_cannot_be_judged_and_says_so() {
-    let dir = report_repo("report-no-verify", "[tasks.ci]\nrun = \"echo ok\"\n", None);
-    let output = check(&dir);
+fn a_config_with_no_lap_groups_cannot_be_judged_and_says_so() {
+    let found = judged(&json!({"batten.toml": {"land": {}}}));
     assert_eq!(
-        output.status.code(),
-        Some(2),
-        "no verify task is could-not-look, never a clean board: {}",
-        stdout(&output)
-    );
-    // **EXACTLY ONE FINDING, AND IT NAMES THE MANIFEST** (review of #928). The
-    // review asked for the VERDICT to be asserted here, because `check` exits 2
-    // for any deny finding and this fixture declares two verdicts under one
-    // rule. That assertion is not expressible on this channel and the reason is
-    // the output contract rather than an oversight: `batten check` renders
-    // `batten <severity> <rule-id> at <pointer>` and nothing else — measured,
-    // this case prints `batten deny gate report silent at mise.toml` — because
-    // non-negotiable rule 4 keeps the payload off it. `-J` carries the same fields.
-    //
-    // The verdict IS pinned, one tier down, by
-    // `report-only.rego`'s `test_no_verify_task_is_could_not_look`. What the
-    // compiled tier adds is the POINTER: a regression that answered through a
-    // report arm instead would name a workflow, or name the manifest twice, and
-    // both fail here.
-    let said = stdout(&output);
-    let lines: Vec<&str> = said.lines().filter(|line| !line.is_empty()).collect();
-    assert_eq!(
-        lines,
-        vec!["batten deny gate report silent at mise.toml"],
-        "the could-not-look arm names the manifest, once: {lines:?}"
+        found,
+        [(
+            String::from("task guard missing"),
+            String::from("batten.toml")
+        )]
     );
 }
 
 #[test]
 fn the_repos_real_manifest_and_workflows_are_clean_today() {
+    // PROCESS-BOUNDARY: the one case that parses the real files, judged under
+    // the scrubbed environment a spawned engine gets; in process the session's
+    // own variables reach the verb and it refuses before judging.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "gate report silent"],
     );
     assert_eq!(
         output.status.code(),
         Some(0),
-        "a report reached the landing path in this tree: {}",
-        stdout(&output)
+        "a report reached the landing path in this tree: {} {}",
+        common::stdout(&output),
+        String::from_utf8_lossy(&output.stderr)
     );
 }

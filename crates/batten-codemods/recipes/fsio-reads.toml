@@ -1,0 +1,22 @@
+requires = "^1.2"
+summary = "a `std::fs` read becomes `fsio::read` / `fsio::read_to_string` (CLOUD-2692)"
+edition = "2024"
+skip = ["mutation_markers.rs", "batten-fsio/src/lib.rs"]
+roots = ["crates/batten/src/"]
+bases = [
+  { under = "crates/batten/src/", base = "crate" },
+  { under = "crates/batten/", base = "batten" },
+]
+steps = [
+  { primitive = "redirect-calls", from = [
+    "fs::read_to_string",
+    "std::fs::read_to_string",
+  ], to = "{base}::fsio::read_to_string" },
+  { primitive = "redirect-calls", from = [
+    "fs::read",
+    "std::fs::read",
+  ], to = "{base}::fsio::read" },
+]
+fixtures = [
+  { before = "fn f() { let t = std::fs::read_to_string(p); }\n", after = "fn f() { let t = crate::fsio::read_to_string(p); }\n" },
+]

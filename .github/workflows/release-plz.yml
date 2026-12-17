@@ -67,6 +67,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # The engine a workflow runs is the tree it checked out, built by cargo: no
+  # runner has a `batten` on PATH. The manifest reads this and never `$CI`, so a
+  # lap and CI run the same template (CLOUD-2588, CLOUD-3026).
+  BATTEN_BIN: cargo run --quiet -p batten --
   # WHAT MAKES THE CACHE-WARM JOB'S `install_args` BIND, and it is worth 163
   # seconds (CLOUD-840). mise auto-installs a missing tool when a task runs or
   # when `mise exec` needs one, both default true — so every `cargo`/`rustc`
@@ -87,7 +91,7 @@ env:
   # push-triggered.
   MISE_TASK_RUN_AUTO_INSTALL: "false"
   MISE_EXEC_AUTO_INSTALL: "false"
-  # Restores locked installs, which `[settings] lockfile = false` turns off
+  # Keeps locked installs, which `[settings] lockfile = false` turned off before CLOUD-2881,
   # along with the install-time write it exists to deny (CLOUD-223). A runner
   # should install locked, and its checkout is disposable, so a write here
   # costs nothing; the clone being protected is a developer's.
@@ -372,7 +376,7 @@ jobs:
           # What the `cross` job installs, for its stated reason: cross-check is
           # `rustup target add` + `cargo check`, and rust is the only tool it
           # touches.
-          install_args: rust
+          install_args: rust zig github:rust-cross/cargo-zigbuild
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         # Read by the compile step below; `ci-local-parity` property 17 holds the
         # `id` and the guard together.
@@ -384,10 +388,10 @@ jobs:
       # Compile only when there is nothing to restore, as every warm job here
       # does. `DOCTOR_TARGETS` must match the reader's or this fills a different
       # target's artifacts.
-      - run: mise run cross-check
+      - run: mise run batten -- step graph run cross
         if: steps.rust-cache.outputs.cache-hit != 'true'
         env:
-          DOCTOR_TARGETS: x86_64-pc-windows-gnu
+          DOCTOR_TARGETS: aarch64-unknown-linux-gnu,x86_64-unknown-linux-musl,aarch64-unknown-linux-musl,x86_64-pc-windows-gnu,aarch64-apple-darwin,x86_64-apple-darwin
 
   # The `musl-` family's one writer, for `cache-warm-cross`'s reason rather than
   # by analogy: `rust.yml`'s `musl` job reads that family `save-if: false`, so
@@ -432,78 +436,6 @@ jobs:
       # does.
       - run: mise run test:musl
         if: steps.rust-cache.outputs.cache-hit != 'true'
-
-  cache-warm-darwin-link:
-    name: cache-warm-darwin-link
-    runs-on: ubuntu-latest
-    # THE MATRIX MIRRORS THE READER'S, AND THAT IS NOT DECORATION.
-    # `ci-cache-declared` resolves a family from the `shared-key` AS WRITTEN in
-    # the workflow, so a writer spelling the expansion (`aarch64-apple-darwin`)
-    # while the reader spells `${{ matrix.target }}` is two families to the gate
-    # and one to GitHub — measured: `read-family-has-a-warm-writer` fired on
-    # `rust.yml`'s `darwin-link` with this job already present. Carrying the same
-    # single-leg matrix makes the two keys identical as text, and keeps the
-    # reader's own promise that restoring a second leg is a one-word change —
-    # it is now one word on each side.
-    strategy:
-      fail-fast: false
-      matrix:
-        # BOTH LEGS, because the reader now has both. `rust.yml`'s `darwin-link`
-        # gained `x86_64-apple-darwin` (CLOUD-364) and this matrix did not follow
-        # it — `read-family-has-a-warm-writer` reported the orphan against
-        # `rust.yml:206` on the very next run, which is the gate doing exactly
-        # what the note above describes and the reason a family is resolved from
-        # the `shared-key` text rather than from its expansion.
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    # Grandfathered for `cache-warm-linux`'s reason: no measured p95 exists for a
-    # job that has never run, and a guessed number would read as measured.
-    timeout-minutes: 30 # budget: grandfathered measured=2026-09-09
-    # A warm job must never be able to red the release lane, exactly as above.
-    continue-on-error: true
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@94c60b39bc2d90ab2f9bab27f38d3cc4812c1834 # v5.1.0 (Expand-Archive on Windows, CLOUD-3121)
-        with:
-          # Pinned to `batten.toml`'s `[[provision]]` version (CLOUD-1672). The
-          # digest above pins the ACTION; this pins the MISE it installs, which
-          # is a separate resolution the digest does not reach.
-          version: 2026.9.1
-          # What the `darwin-link` job installs, for its stated reason: zig
-          # supplies the Darwin linker, cargo-zigbuild drives cargo through it,
-          # and rust is the compiler.
-          install_args: rust zig github:rust-cross/cargo-zigbuild
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        # Read by the compile step below; `ci-local-parity` property 17 holds the
-        # `id` and the guard together.
-        id: rust-cache
-        with:
-          # SPELLED EXACTLY AS THE READER SPELLS IT — see the matrix note on
-          # this job. rust-cache sees the expansion either way; the gate sees
-          # the text, and only this spelling makes the two one family.
-          shared-key: ${{ matrix.target }}
-      # Compile only when there is nothing to restore, as every warm job here
-      # does. `DOCTOR_TARGETS` must match the reader's or this fills a different
-      # target's artifacts.
-      - run: mise run batten -- ci step --arg-env DOCTOR_TARGETS -- mise run darwin-link --
-        if: steps.rust-cache.outputs.cache-hit != 'true'
-        env:
-          DOCTOR_TARGETS: ${{ matrix.target }}
-
-  # `semver-` IS DELIBERATELY NOT WARMED HERE, and the reason is worth recording
-  # so the next reader does not "finish the job". `rust.yml`'s semver block states
-  # that it builds RUSTDOC with a different rustc than every other job, which is
-  # why it holds its own key at all. A warm job running `cargo build --workspace`
-  # would fill that family with host artifacts the reader does not want and still
-  # leave the rustdoc build cold — occupying the slot with the wrong content,
-  # which is worse than the cold build it replaces. Warming it means running what
-  # the reader runs, and `mise run semver` is a COMPARISON against a base rather
-  # than a build, so a trunk-side warmer is a different design question.
-  # `cross-` has no such split: `mise run cross-check` is exactly what its reader
-  # runs, which is why only that one is warmed above.
 
   cache-warm-windows:
     name: cache-warm-windows

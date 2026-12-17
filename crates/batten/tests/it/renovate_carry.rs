@@ -9,6 +9,7 @@
 //! the match is asserted here, over the real pattern and the real template.
 
 use crate::common::at_root;
+use batten::capture::Streamed as _;
 
 /// The template `renovate.json5` hands Renovate, filled as Renovate fills it.
 fn templated(command: &str, dep: &str, old: &str, new: &str) -> String {
@@ -19,13 +20,13 @@ fn templated(command: &str, dep: &str, old: &str, new: &str) -> String {
 }
 
 /// The single `postUpgradeTasks` block on the rule for `manager`.
-fn post_upgrade_task(manager: &str) -> serde_json::Value {
+fn post_upgrade_task(manager: &str) -> batten_facts::json::Value {
     let text = std::fs::read_to_string(at_root("renovate.json5")).expect("read renovate.json5");
-    let config: serde_json::Value = json5::from_str(&text).expect("renovate.json5 parses");
+    let config: batten_facts::json::Value = json5::from_str(&text).expect("renovate.json5 parses");
     let rules = config["packageRules"].as_array().expect("packageRules");
-    let tasks: Vec<&serde_json::Value> = rules
+    let tasks: Vec<&batten_facts::json::Value> = rules
         .iter()
-        .filter(|rule| rule["matchManagers"] == serde_json::json!([manager]))
+        .filter(|rule| rule["matchManagers"] == batten_facts::json::json!([manager]))
         .filter_map(|rule| rule.get("postUpgradeTasks"))
         .collect();
     assert_eq!(
@@ -41,7 +42,7 @@ fn carry_command() -> String {
     let task = post_upgrade_task("github-actions");
     assert_eq!(
         task["fileFilters"],
-        serde_json::json!(["mise-tasks/sbom-actions.tsv"]),
+        batten_facts::json::json!(["mise-tasks/sbom-actions.tsv"]),
         "Renovate commits the licence table and nothing else the task touches"
     );
     let commands = task["commands"].as_array().expect("commands");
@@ -81,7 +82,7 @@ fn allowed() -> Vec<regex::Regex> {
     let raw = step["env"]["RENOVATE_ALLOWED_COMMANDS"]
         .as_str()
         .expect("RENOVATE_ALLOWED_COMMANDS is set");
-    let patterns: Vec<String> = serde_json::from_str(raw).expect("a JSON list of patterns");
+    let patterns: Vec<String> = batten_facts::json::from_str(raw).expect("a JSON list of patterns");
     patterns
         .iter()
         .map(|pattern| {
@@ -117,7 +118,7 @@ fn renovate_runs_the_carry_on_every_action_bump_and_the_allowlist_admits_it() {
 fn renovate_carries_the_fuzz_lock_on_every_cargo_branch_and_the_allowlist_admits_it() {
     assert_eq!(
         post_upgrade_task("cargo"),
-        serde_json::json!({
+        batten_facts::json::json!({
             "commands": ["node .github/renovate/fuzz-lock-carry.mjs"],
             "fileFilters": ["fuzz/Cargo.lock"],
             "executionMode": "branch",
@@ -154,20 +155,16 @@ fn the_allowlist_admits_nothing_beside_the_carry() {
     }
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "stays, and test-only: the carry scripts are Node, run by Renovate rather than by this engine, so their suites are spawned as the program they are"
-)]
 #[test]
 fn the_carry_script_passes_its_own_suite() {
-    let output = std::process::Command::new(crate::common::require_tool("node"))
+    let output = batten_ambient::process::declared(crate::common::require_tool("node"))
         .args([
             "--test",
             ".github/renovate/sbom-carry.test.mjs",
             ".github/renovate/fuzz-lock-carry.test.mjs",
         ])
         .current_dir(at_root(""))
-        .output()
+        .streamed_output()
         .expect("run node");
     assert!(
         output.status.success(),

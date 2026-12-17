@@ -1,0 +1,9 @@
+requires = "^1.2"
+summary = "`Command::new(\"kill\").args(..)` becomes `common::kill(..)`, a syscall; its waiver goes (CLOUD-3135)"
+edition = "2024"
+skip = ["mutation_markers.rs", "tests/it/common/mod.rs"]
+roots = ["crates/"]
+steps = [
+  { primitive = "redirect-spawns", program = "kill", method = "args", to = "crate::common::kill" },
+  { primitive = "drop-expects-without", lint = "clippy::disallowed_types", needle = "Command" },
+]

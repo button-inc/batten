@@ -30,7 +30,7 @@ use crate::common;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use common::{batten, init_repo, scratch, stderr, stdout, write};
+use common::{init_repo, scratch, stderr, stdout, write};
 
 /// The repository root, whose committed `batten.toml` is under test.
 fn root() -> PathBuf {
@@ -109,8 +109,10 @@ fn the_runner_check_is_answerable_with_only_batten_present() {
         .lines()
         .find_map(|line| line.trim().strip_prefix("check = "))
         .expect("the row declares a check");
+    // `env` until step 14 (`batten.toml`'s withheld shape): spawnable wherever
+    // batten is, and exiting 127 over a missing runner, which the repair acts on.
     assert!(
-        check.starts_with(r#"["batten""#),
+        check.starts_with(r#"["batten""#) || check.starts_with(r#"["env""#),
         "the runner row's check must be answerable by batten alone — the runner it \
          is about is what may be missing, and a check that cannot spawn is \
          reported as could-not-look and never repaired. Was: {check}"
@@ -225,11 +227,7 @@ fn applying_a_linked_entry_puts_the_binary_where_a_bare_name_resolves() {
         dest.to_str().expect("the scratch path is UTF-8"),
         b"#!/bin/sh\nexit 0\n",
     );
-    let out = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .output()
-        .expect("the binary runs");
+    let out = crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -266,22 +264,16 @@ fn a_warm_cache_whose_link_vanished_is_relinked_rather_than_reported_fresh() {
     let landed = dest.join("probe");
 
     // First apply: cold cache, so this is the path that already worked.
-    let first = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .output()
-        .expect("the binary runs");
+    let first =
+        crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert!(landed.is_file(), "the cold apply links");
 
     // Now the link is gone and the cache is not. This is the state a second
     // container boot arrives in.
     std::fs::remove_file(&landed).expect("the link is removed");
-    let status = batten()
-        .current_dir(&dir)
-        .args(["provision", "status"])
-        .output()
-        .expect("the binary runs");
+    let status =
+        crate::common::run_in_output(&dir, ["provision", "status"]).expect("the binary runs");
     assert_ne!(
         status.status.code(),
         Some(0),
@@ -290,11 +282,8 @@ fn a_warm_cache_whose_link_vanished_is_relinked_rather_than_reported_fresh() {
         stdout(&status)
     );
 
-    let second = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .output()
-        .expect("the binary runs");
+    let second =
+        crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
     assert!(
         landed.is_file(),
@@ -305,7 +294,7 @@ fn a_warm_cache_whose_link_vanished_is_relinked_rather_than_reported_fresh() {
 /// This test binary, placed where a release build of the checkout at `dir`
 /// would sit, so it reads as an in-tree engine.
 fn in_tree_engine(dir: &Path) -> std::path::PathBuf {
-    let built = Path::new(env!("CARGO_BIN_EXE_batten"));
+    let built = Path::new(common::batten_exe());
     common::place_build(
         &dir.join("target")
             .join("release")
@@ -347,11 +336,7 @@ fn status_from_a_checkout_build_still_judges_the_link() {
             )
             .expect("declare an environment row");
     }
-    let warm = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .output()
-        .expect("the binary runs");
+    let warm = crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_eq!(warm.status.code(), Some(0), "{}", stderr(&warm));
     let landed = dest.join("probe");
     assert!(landed.is_file(), "the installed engine links");
@@ -422,11 +407,7 @@ fn a_relative_link_destination_is_refused_rather_than_resolved() {
     // directory, the same manifest would install to different places depending
     // on who ran it — a PATH entry nobody can predict, which is worse than none.
     let (dir, _artifact) = linked_fixture("provision-link-relative", "bin", b"x\n");
-    let out = batten()
-        .current_dir(&dir)
-        .args(["provision", "apply"])
-        .output()
-        .expect("the binary runs");
+    let out = crate::common::run_in_output(&dir, ["provision", "apply"]).expect("the binary runs");
     assert_ne!(out.status.code(), Some(0));
     let said = format!("{}{}", stdout(&out), stderr(&out));
     assert!(

@@ -41,13 +41,14 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The row as `batten.toml` declares it, deserialized rather than
 /// struct-literalled: `Rule` carries `deny_unknown_fields`, so this goes through
 /// the same column census a consumer's config does.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "diff ship early",
         "kind": "policy",
         "scope": "tree",
@@ -62,16 +63,12 @@ fn row() -> Rule {
 /// A repository whose `origin/main` carries `base`, with `head` applied on top.
 fn repo(name: &str, base: &[(&str, &str)], head: &Head<'_>) -> PathBuf {
     let root = common::scratch(&format!("prose-only-{name}"));
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     write_all(&root, base);
     install_module(&root);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "base"]);
-    let base_sha = common::git_in(&root, &["rev-parse", "HEAD"]);
-    common::git_in(
-        &root,
-        &["update-ref", "refs/remotes/origin/main", &base_sha],
-    );
+    crate::common::commit_all(&root, "base");
+    let base_sha = crate::common::head(&root);
+    crate::common::set_ref(&root, "refs/remotes/origin/main", &base_sha);
 
     for path in head.removed {
         fs::remove_file(root.join(path)).expect("remove at head");
@@ -160,10 +157,10 @@ fn a_branch_whose_whole_diff_is_comment_lines_is_refused() {
     // `//!` doc comment, on their way to a full required matrix.
     let root = repo(
         "comments",
-        &[("crates/batten/src/git.rs", CODE)],
+        &[("crates/batten-core/src/git.rs", CODE)],
         &Head {
             written: &[(
-                "crates/batten/src/git.rs",
+                "crates/batten-core/src/git.rs",
                 "// a doc line, rewritten\n// and a second one\nfn main() {\n    let x = 1;\n    let y = 2;\n}\n",
             )],
             removed: &[],
@@ -180,10 +177,10 @@ fn one_changed_line_of_code_admits_the_branch() {
     // something to have an opinion about.
     let root = repo(
         "code",
-        &[("crates/batten/src/git.rs", CODE)],
+        &[("crates/batten-core/src/git.rs", CODE)],
         &Head {
             written: &[(
-                "crates/batten/src/git.rs",
+                "crates/batten-core/src/git.rs",
                 "// a doc line, rewritten\nfn main() {\n    let x = 99;\n    let y = 2;\n}\n",
             )],
             removed: &[],
@@ -201,13 +198,13 @@ fn a_comment_change_plus_a_test_change_is_admitted() {
     let root = repo(
         "with-test",
         &[
-            ("crates/batten/src/git.rs", CODE),
+            ("crates/batten-core/src/git.rs", CODE),
             ("tests/a.bats", "@test \"x\" { true; }\n"),
         ],
         &Head {
             written: &[
                 (
-                    "crates/batten/src/git.rs",
+                    "crates/batten-core/src/git.rs",
                     "// rewritten\nfn main() {\n    let x = 1;\n    let y = 2;\n}\n",
                 ),
                 (
@@ -241,10 +238,10 @@ fn a_block_of_code_moved_within_a_file_is_not_a_code_change() {
     // engine is comparing content rather than counting emitted lines.
     let root = repo(
         "moved",
-        &[("crates/batten/src/git.rs", CODE)],
+        &[("crates/batten-core/src/git.rs", CODE)],
         &Head {
             written: &[(
-                "crates/batten/src/git.rs",
+                "crates/batten-core/src/git.rs",
                 "// a doc line\nfn main() {\n    let y = 2;\n    let x = 1;\n}\n",
             )],
             removed: &[],
@@ -265,12 +262,12 @@ fn a_comment_reflowed_across_a_line_boundary_is_still_prose_only() {
     let root = repo(
         "reflowed",
         &[(
-            "crates/batten/src/git.rs",
+            "crates/batten-core/src/git.rs",
             "// one two three four\n// five six\nfn main() {}\n",
         )],
         &Head {
             written: &[(
-                "crates/batten/src/git.rs",
+                "crates/batten-core/src/git.rs",
                 "// one two\n// three four five\n// six\nfn main() {}\n",
             )],
             removed: &[],
@@ -365,11 +362,10 @@ fn an_unresolvable_base_says_nothing_rather_than_refusing() {
     // could not ask. `base_delta` answers `None` for an unresolvable base and
     // the module reads the undefined path as not-holding.
     let root = common::scratch("prose-only-no-base");
-    common::git_in(&root, &["init", "--initial-branch=main"]);
+    crate::common::init_main(&root);
     write_all(&root, &[("a.md", "prose\n")]);
     install_module(&root);
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "-m", "only"]);
+    crate::common::commit_all(&root, "only");
     // No `refs/remotes/origin/main` is ever created, which is the condition.
     admitted(&root);
 }
@@ -463,6 +459,75 @@ fn a_shell_program_carrying_no_extension_is_read_as_shell() {
         },
     );
     refused(&root);
+}
+
+/// [`findings`] over a change-set, as `check --staged` narrows a run.
+fn findings_scoped(root: &Path, changed: &[&str]) -> Vec<String> {
+    let verdicts = common::verdicts_in(root);
+    let scope = rules::Scope::Changed(changed.iter().map(|path| (*path).to_owned()).collect());
+    rules::run_static_over(
+        &[row()],
+        &[],
+        batten::policy::Vocabulary {
+            patterns: &[],
+            verdicts: &verdicts,
+            words: None,
+            recorders: &[],
+            registers: &[],
+            traversals: &[],
+            records: &[],
+        },
+        root,
+        rules::RunOptions {
+            checks: batten::policy::ModuleChecks::Run,
+            scope: &scope,
+            surface: batten::facts::Surface::Check,
+            now: None,
+            half: None,
+            keyed_bases: &[],
+        },
+    )
+    .expect("the read surface runs a policy row over a change-set")
+    .findings
+    .into_iter()
+    .map(|finding| finding.rule)
+    .collect()
+}
+
+/// A NARROWED RUN'S DELTA NAMES ONLY THE CHANGE-SET (CLOUD-2789). A code edit
+/// beside a comment-only one admits the branch, but a run scoped to the
+/// comment-only file reads a delta holding that file alone, and prices it.
+///
+/// Fails by: the scope's change-set never handed to the delta
+/// (`Scope::changed` answering `None`), so the unstaged code edit admits it.
+#[test]
+fn a_scoped_run_prices_only_the_change_set_it_names() {
+    let root = repo(
+        "scoped",
+        &[
+            ("crates/batten-core/src/git.rs", CODE),
+            ("crates/batten-core/src/other.rs", CODE),
+        ],
+        &Head {
+            written: &[
+                (
+                    "crates/batten-core/src/git.rs",
+                    "// a doc line\nfn main() {\n    let x = 99;\n    let y = 2;\n}\n",
+                ),
+                (
+                    "crates/batten-core/src/other.rs",
+                    "// a doc line, rewritten\nfn main() {\n    let x = 1;\n    let y = 2;\n}\n",
+                ),
+            ],
+            removed: &[],
+        },
+    );
+    admitted(&root);
+    assert_eq!(
+        findings_scoped(&root, &["crates/batten-core/src/other.rs"]),
+        vec!["diff ship early".to_owned()],
+        "scoped to the comment-only file, the code edit beside it is not this change's"
+    );
 }
 
 // changed: "the refusal names paths and a count, never a line of the diff" crates/batten/tests/it/prose_only.rs the shell printed every changed path beside the count; the port emits the count alone, because a diff is content nobody has published

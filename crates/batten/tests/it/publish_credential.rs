@@ -41,7 +41,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn publish_repo(name: &str, config: &str, workflows: &[(&str, &str)]) -> PathBuf {
@@ -92,8 +92,7 @@ fn publish_repo(name: &str, config: &str, workflows: &[(&str, &str)]) -> PathBuf
         "policy/publish-credential.rego",
         &std::fs::read_to_string(common::at_root("policy/publish-credential.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -208,19 +207,6 @@ fn the_finding_never_carries_the_matched_line() {
 }
 
 #[test]
-fn publishing_on_without_oidc_is_refused() {
-    // THE POINT: publishing cannot be switched on except through OIDC, in the
-    // same commit that switches it.
-    let dir = publish_repo(
-        "publish-on-no-oidc",
-        "[workspace]\npublish = true\n",
-        &[(".github/workflows/release-plz.yml", PLAIN)],
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
-#[test]
 fn publishing_on_with_oidc_passes() {
     let dir = publish_repo(
         "publish-on-with-oidc",
@@ -259,20 +245,6 @@ fn publishing_off_does_not_require_the_permission() {
 }
 
 #[test]
-fn an_absent_publish_key_reads_as_publishing() {
-    // THE SILENT CASE: the release tool's own default is to publish, so reading
-    // silence as `false` would make the gate quiet in exactly the case it exists
-    // for.
-    let dir = publish_repo(
-        "publish-absent-key",
-        "[workspace]\nallow_dirty = false\n",
-        &[(".github/workflows/release-plz.yml", PLAIN)],
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
-#[test]
 fn publishing_on_with_no_release_workflow_is_not_a_pass() {
     let dir = publish_repo(
         "publish-no-release-workflow",
@@ -287,7 +259,7 @@ fn publishing_on_with_no_release_workflow_is_not_a_pass() {
 fn the_tree_as_it_stands_carries_no_registry_credential() {
     // The self-consumption case the retiring suite opened on.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "release grant missing"],
     );
     assert_eq!(

@@ -1,386 +1,193 @@
-//! The dependency-closure distribution, ratcheted (CLOUD-1765).
+//! The module-closure gates (CLOUD-2789), each over a fixture crate.
 //!
-//! # What this measures and why a number rather than an edge
+//! The checks are `examples/tree_gates/checks.rs`'s, included here; the same
+//! checks over this repository's own tree are the `tree-gates` step
+//! (CLOUD-3129 H12), so a real regression still fails a lap while every case
+//! here reads six files and stays inside the trophy's 10 ms.
 //!
-//! `policy/module-layering.rego` decides DIRECT edges: a named pair is
-//! forbidden and the rest are permitted. That is the right shape for a claim the
-//! tree already states in prose, and it is deliberately not an architecture —
-//! that file says so: *"inventing a rank for all 65 modules would be declaring
-//! an architecture nobody agreed to"*.
-//!
-//! This asks what that table cannot: **how entangled is the crate as a whole,
-//! and is it getting worse.** One number per module — the size of its transitive
-//! `use` closure — and the shape of the distribution is what a workspace split
-//! has to work with.
-//!
-//! # It reads the RESOLVED graph, and that is not a detail
-//!
-//! CLOUD-762 measured a line predicate wrong in two classes in this tree: an
-//! edge it cannot see (`use crate::UsageError`, really onto `error`) and one it
-//! invents (`use crate::Result`, really external). The second class is the
-//! expensive one here, because it grows with every module that imports
-//! `crate::Result` and every such edge is a false weld.
-//!
-//! **Measured, by this file's own first version.** A `crate::` scanner put 103
-//! of 119 modules in a single component each reaching ~98 others, and reported
-//! no module between 3 and 97. Run against [`batten::uses`], the largest closure
-//! in the crate is 27 and 64 modules sit at 8 or below. The scanner inflated
-//! closures roughly fourfold and invented a hairball that does not exist. A
-//! split plan was written on those numbers before this test contradicted them.
-//!
-//! # The real shape: two populations with a gap
-//!
-//! * **Plumbing**, 73 modules at closure ≤ 8 — `git` at 2, `capture` and
-//!   `gitwrite` at 4, `land` at 7, `exec` and `pipeline` at 8. Every one of
-//!   these is extractable into its own crate today or nearly so.
-//! * **The decision core**, 55 modules at 24–27 — `rules`, `hook`, `config`,
-//!   `facts`, `policy`, `preset`, `cli`. One cluster, which is what a split
-//!   leaves in the top crate.
-//!
-//! **The core has not grown across three trunk measurements** — 119, 124 and now
-//! 128 modules — while the plumbing went 64 → 69 → 73. Every module the trunk
-//! added landed reaching nothing or nearly nothing, including all four of #962's
-//! (`cargo_graph`, `durable`, `probe_verdict`, `signer_posture`, all at closure
-//! 1). That is the split's direction holding without anyone steering for it.
-//! * **Nothing between 10 and 23**, which is a real cliff, unlike the one the
-//!   scanner reported in a different place. (It was 9 until CLOUD-843: a module
-//!   that spawns through `exec`, the adapter the spawn rule requires, sits at
-//!   `exec`'s 8 plus itself, and `attestation`, `dist` and `probe` are the
-//!   first plumbing-shaped modules to do so.)
-//!
-//! So the gates below are three: the plumbing must not shrink, the core must not
-//! grow, and the gap must stay empty. Each is falsifiable and none is vacuous —
-//! which the first version's hairball assertion was, asking for closure ≥ half
-//! the crate when nothing came within 30 of it, counting zero and passing.
-
-// Panicking on setup failure is the idiomatic way for a test to fail loudly.
+//! The fixture: `p` reaches nothing (plumbing, closure 1); `a -> b -> c -> a` is
+//! a cycle (3 each); `d -> a` (4); the root calls `d` (5).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use crate::common;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::facts::Look;
-use batten::uses::{Origin, resolve, root_exports, use_facts};
-use common::at_root;
+use crate::tree_checks as checks;
 
-/// The largest closure that still counts as plumbing.
-///
-/// Nine: `exec` and `pipeline` sit at eight, and a module whose only non-leaf
-/// edge is `exec` — the spawn adapter `policy/spawn-adapters.rego` requires —
-/// sits at nine by construction (CLOUD-843). The boundary is still the top of
-/// the lower population rather than an arbitrary line through the gap; raising
-/// it was admitted by a recorded answer, not written here on its own authority.
-const PLUMBING_CEILING: usize = 9;
+use checks::Closure;
 
-/// The smallest closure that counts as the decision core.
-///
-/// Twenty-four, the bottom of the upper population. Together with
-/// [`PLUMBING_CEILING`] this brackets the gap that
-/// [`the_gap_between_the_two_populations_stays_empty`] holds open.
-const CORE_FLOOR: usize = 24;
+const BOUNDS: Closure<'static> = Closure {
+    plumbing_ceiling: 1,
+    core_floor: 3,
+    plumbing: &["p"],
+    deepest: 4,
+    root: 5,
+    middle: &[],
+};
 
-/// Every module that is plumbing today. None of them may stop being plumbing.
-///
-/// # Why a set, and why a subset rather than an equality
-///
-/// This replaced a pair of population COUNTS — a plumbing floor and a core
-/// ceiling — which had an escape: one module decoupling while another couples
-/// nets to zero, so both counts hold and a real regression lands green. Counting
-/// cannot see a swap; naming can.
-///
-/// The assertion is `⊆`, not `==`. A module ARRIVING in the plumbing is progress
-/// (five did between two measurements: `arm`, `install`, `ripcord`, `suites`,
-/// `tokens`) and must not redden, and an equality would also churn this list on
-/// every new leaf module in the crate. A module LEAVING is the regression, and
-/// that is what a subset check catches — including the leaving half of a swap.
-///
-/// Recorded by running [`print_the_distribution`], never by hand.
-const PLUMBING: &[&str] = &[
-    "admission",
-    "advisory",
-    "arm",
-    "attestation",
-    "board",
-    "bot",
-    "brief",
-    "capture",
-    "cargo_graph",
-    "carry",
-    "checks_green",
-    "ci",
-    "claim",
-    "commit",
-    "deferral",
-    "dist",
-    "durable",
-    "effect",
-    "environment",
-    "error",
-    "exec",
-    "exit",
-    "fast_forward",
-    "fetch",
-    "forge",
-    "git",
-    "gitwrite",
-    "graph",
-    "identity",
-    "install",
-    "land",
-    "landed",
-    "lease",
-    "lib",
-    "main",
-    "main_watch",
-    "mint",
-    "mutate",
-    "outcome",
-    "output",
-    "outputs",
-    "patch",
-    "pattern",
-    "pipeline",
-    "pr_watch",
-    "probe",
-    "probe_verdict",
-    "provision",
-    "prune",
-    "race",
-    "ready",
-    "recorder",
-    "refusal",
-    "render",
-    "repair",
-    "rest",
-    "ripcord",
-    "scratch",
-    "secret",
-    "semver",
-    "severity",
-    "signer_posture",
-    "source",
-    "spec",
-    "speculation",
-    "startup",
-    "state",
-    "store",
-    "suites",
-    "surface",
-    "task",
-    "tokens",
-    "traversal",
-    "verbs",
-    "verdict",
-    "worktree",
-];
-
-/// No module's closure may exceed this.
-///
-/// The most entangled module reaches 27 of 119. Ratcheting this down is the
-/// split's whole direction, and it is the one number that cannot be improved by
-/// adding modules.
-///
-/// Twenty-eight since CLOUD-843: `board_check` evaluates the tracker-hygiene
-/// preset through `policy`, so it sits one layer above the whole core. Raised by
-/// a recorded answer, and the direction of travel is unchanged — down.
-///
-/// Twenty-nine since CLOUD-2005: `rules` gained `register`, the pure key-set
-/// module the `reference` kind joins through, and `board_check` reaches the
-/// rule engine. One genuinely new module, not an edge between old ones —
-/// `register` itself is plumbing, and `traversal` was kept plumbing by
-/// injecting its reads rather than letting it reach the fact model.
-const DEEPEST_CLOSURE: usize = 29;
-
-/// Every top-level module of the library, mapped to the modules it reaches.
-///
-/// Keys are module names as `policy/module-layering.rego`'s `declared_modules`
-/// spells them — a file's stem, a directory's own name, and `lib`/`main` for the
-/// two entry points, which are files in the judged set like any other.
-fn module_graph() -> BTreeMap<String, BTreeSet<String>> {
-    let src = at_root("crates/batten/src");
-    let root_source = fs::read_to_string(src.join("lib.rs")).unwrap();
-    let Look::Is(exports) = root_exports(&root_source) else {
-        panic!("the crate root did not parse, so no edge below can be resolved");
-    };
-
-    let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (module, path) in module_files(&src) {
-        let source = fs::read_to_string(&path).unwrap();
-        let Look::Is(mut file) = use_facts(&source) else {
-            panic!("{} did not parse", path.display());
-        };
-        resolve(&mut file.edges, &exports);
-
-        let reached = graph.entry(module.clone()).or_default();
-        for edge in &file.edges {
-            // `Internal` AFTER resolution is the only class crossing a module
-            // boundary inside this crate. A `RootItem` left unresolved is
-            // could-not-look at the edge level, never an edge onto nothing, so
-            // it is skipped rather than counted as a reach.
-            if edge.origin == Origin::Internal && edge.to != module && !edge.to.is_empty() {
-                reached.insert(edge.to.clone());
-            }
-        }
+/// The fixture crate, with `extra` modules declared at the root and written.
+fn krate(name: &str, extra: &[(&str, &str)]) -> PathBuf {
+    let dir = common::scratch(&format!("module-closure-{name}"));
+    let mut lib = String::from("mod a;\nmod b;\nmod c;\nmod d;\nmod p;\n");
+    for (module, _) in extra {
+        lib.push_str("mod ");
+        lib.push_str(module);
+        lib.push_str(";\n");
     }
-    graph
-}
-
-/// Every library source file, paired with the module name it belongs to.
-///
-/// A directory module contributes every file beneath it under the directory's
-/// own name: `policy/presets/foo.rs` is `policy`, because a crate boundary can
-/// only ever be drawn around the directory as a unit.
-fn module_files(src: &Path) -> Vec<(String, PathBuf)> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(src).unwrap().flatten() {
-        let path = entry.path();
-        let name = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap()
-            .to_owned();
-        if path.is_dir() {
-            collect_under(&path, &name, &mut found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            found.push((name, path));
-        }
+    lib.push_str("pub fn f() { crate::d::f(); }\n");
+    common::write(&dir, "src/lib.rs", &lib);
+    for (module, body) in [
+        ("a", "pub fn f() { crate::b::f(); }\n"),
+        ("b", "pub fn f() { crate::c::f(); }\n"),
+        ("c", "pub fn f() { crate::a::f(); }\n"),
+        ("d", "pub fn f() { crate::a::f(); }\n"),
+        ("p", "pub fn f() {}\n"),
+    ] {
+        common::write(&dir, &format!("src/{module}.rs"), body);
     }
-    found.sort();
-    found
-}
-
-fn collect_under(dir: &Path, module: &str, found: &mut Vec<(String, PathBuf)>) {
-    for entry in fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_under(&path, module, found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            found.push((module.to_owned(), path));
-        }
+    for (module, body) in extra {
+        common::write(&dir, &format!("src/{module}.rs"), body);
     }
+    dir
 }
 
-/// Transitive closure of one module, including itself.
-fn closure(graph: &BTreeMap<String, BTreeSet<String>>, start: &str) -> BTreeSet<String> {
-    let mut seen = BTreeSet::new();
-    let mut queue = vec![start.to_owned()];
-    while let Some(module) = queue.pop() {
-        if !seen.insert(module.clone()) {
-            continue;
-        }
-        if let Some(reached) = graph.get(&module) {
-            queue.extend(reached.iter().cloned());
-        }
-    }
-    seen
+fn graph(dir: &Path) -> checks::ModuleGraph {
+    checks::module_graph(&dir.join("src"))
 }
 
-/// Every module's closure size, smallest first.
-fn distribution(graph: &BTreeMap<String, BTreeSet<String>>) -> Vec<(usize, String)> {
-    let mut sizes: Vec<(usize, String)> = graph
-        .keys()
-        .map(|module| (closure(graph, module).len(), module.clone()))
-        .collect();
-    sizes.sort();
-    sizes
+fn nowhere(_: &str) -> bool {
+    false
 }
 
+/// Fails by: a recorded plumbing module growing an edge past the ceiling and
+/// passing — the half a population count cannot see.
 #[test]
 fn no_module_leaves_the_plumbing() {
-    let plumbing: BTreeSet<String> = distribution(&module_graph())
-        .into_iter()
-        .filter(|(size, _)| *size <= PLUMBING_CEILING)
-        .map(|(_, module)| module)
-        .collect();
-
-    let recorded: BTreeSet<String> = PLUMBING.iter().map(|name| (*name).to_owned()).collect();
-    let left: Vec<&String> = recorded.difference(&plumbing).collect();
-
-    assert!(
-        left.is_empty(),
-        "these modules were plumbing and are not any more: {left:?}. Each grew an \
-         edge that pulled its closure past {PLUMBING_CEILING}, so a crate \
-         boundary that could be drawn around it no longer can. This is the half \
-         a population count could not see — a swap holds the count and moves \
-         these names.",
+    let clean = krate("plumbing-clean", &[]);
+    assert_eq!(
+        checks::plumbing_departures(&graph(&clean), &BOUNDS, &nowhere),
+        Vec::<String>::new()
     );
 
-    // Arrivals are progress, not a finding, so they are reported and never
-    // asserted on. Recording them is a separate, deliberate edit to `PLUMBING`
-    // — which is what keeps the list a measurement rather than a mirror of
-    // whatever the tree happens to say today.
-    let arrived: Vec<&String> = plumbing.difference(&recorded).collect();
-    if !arrived.is_empty() {
-        report(&format!(
-            "arrived in the plumbing since PLUMBING was recorded: {arrived:?}"
-        ));
-    }
+    let planted = krate("plumbing-planted", &[]);
+    common::write(&planted, "src/p.rs", "pub fn f() { crate::a::f(); }\n");
+    let found = checks::plumbing_departures(&graph(&planted), &BOUNDS, &nowhere);
+    assert!(
+        found.iter().any(|line| line.contains("`p` was plumbing")),
+        "{found:?}"
+    );
 }
 
+/// Fails by: a recorded plumbing module deleted from every crate passing, or
+/// one that moved to a lower crate refused.
+#[test]
+fn a_vanished_plumbing_module_is_refused_and_a_moved_one_is_not() {
+    let dir = krate("plumbing-moved", &[]);
+    common::write(
+        &dir,
+        "src/lib.rs",
+        "mod a;\nmod b;\nmod c;\nmod d;\npub fn f() { crate::d::f(); }\n",
+    );
+    std::fs::remove_file(dir.join("src/p.rs")).unwrap();
+    let found = checks::plumbing_departures(&graph(&dir), &BOUNDS, &nowhere);
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("in no workspace crate")),
+        "{found:?}"
+    );
+    let moved = checks::plumbing_departures(&graph(&dir), &BOUNDS, &|module| module == "p");
+    assert_eq!(moved, Vec::<String>::new());
+}
+
+/// Fails by: a module reaching past the recorded deepest closure passing.
 #[test]
 fn no_module_reaches_deeper_than_the_recorded_worst() {
-    let sizes = distribution(&module_graph());
-    let deepest = sizes.last().expect("the crate has modules");
-
+    assert_eq!(
+        checks::deepest_over(&graph(&krate("deepest-clean", &[])), &BOUNDS),
+        Vec::<String>::new()
+    );
+    let planted = krate(
+        "deepest-planted",
+        &[("e", "pub fn f() { crate::d::f(); }\n")],
+    );
+    let found = checks::deepest_over(&graph(&planted), &BOUNDS);
     assert!(
-        deepest.0 <= DEEPEST_CLOSURE,
-        "`{}` now reaches {} modules, past the recorded worst of \
-         {DEEPEST_CLOSURE}. This is the one number adding modules cannot \
-         improve.",
-        deepest.1,
-        deepest.0,
+        found.iter().any(|line| line.contains("`e` now reaches 5")),
+        "{found:?}"
     );
 }
 
+/// Fails by: the crate root left out of every ratchet, so a root that grew its
+/// reach passed unseen — the deepest module's bound excludes `lib` by design.
 #[test]
-fn the_gap_between_the_two_populations_stays_empty() {
-    // The distribution is two populations, not a gradient — but the gap is
-    // between 8 and 24, NOT between the rim and everything else, which is what
-    // a line scan reported and what a split plan was written on. Asserted here
-    // so the shape is a checked claim rather than a remembered one.
-    //
-    // A module landing in the gap is news rather than a defect: something
-    // partially decoupled, and a crate boundary may be drawable where it was
-    // not. Redden so somebody looks.
-    let sizes = distribution(&module_graph());
-
-    let straddling: Vec<&(usize, String)> = sizes
-        .iter()
-        .filter(|(size, _)| *size > PLUMBING_CEILING && *size < CORE_FLOOR)
-        .collect();
-
+fn the_crate_root_reaches_no_further_than_its_recorded_worst() {
+    assert_eq!(
+        checks::root_over(&graph(&krate("root-clean", &[])), &BOUNDS),
+        Vec::<String>::new()
+    );
+    let planted = krate("root-planted", &[("q", "pub fn f() {}\n")]);
+    common::write(
+        &planted,
+        "src/lib.rs",
+        "mod a;\nmod b;\nmod c;\nmod d;\nmod p;\nmod q;\npub fn f() { crate::d::f(); crate::q::f(); }\n",
+    );
+    let found = checks::root_over(&graph(&planted), &BOUNDS);
     assert!(
-        straddling.is_empty(),
-        "modules now sit between plumbing and core: {straddling:?}. Re-read the \
-         split plan before moving either boundary — this is the shape it rests \
-         on.",
+        found.iter().any(|line| line.contains("root now reaches 6")),
+        "{found:?}"
     );
 }
 
+/// Fails by: a module arriving between plumbing and core unrecorded, or a
+/// recorded middle module climbing back into the core, passing.
+#[test]
+fn the_gap_holds_only_the_recorded_middle() {
+    assert_eq!(
+        checks::gap_findings(&graph(&krate("gap-clean", &[])), &BOUNDS),
+        Vec::<String>::new()
+    );
+
+    let arrived = krate("gap-arrived", &[("g", "pub fn f() { crate::p::f(); }\n")]);
+    let found = checks::gap_findings(&graph(&arrived), &BOUNDS);
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("`g` (2) now sits between")),
+        "{found:?}"
+    );
+    let recorded = Closure {
+        middle: &["g"],
+        ..BOUNDS
+    };
+    assert_eq!(
+        checks::gap_findings(&graph(&arrived), &recorded),
+        Vec::<String>::new()
+    );
+
+    let climbed = Closure {
+        middle: &["d"],
+        ..BOUNDS
+    };
+    let found = checks::gap_findings(&graph(&krate("gap-climbed", &[])), &climbed);
+    assert!(
+        found
+            .iter()
+            .any(|line| line.contains("`d` was below the core")),
+        "{found:?}"
+    );
+}
+
+/// Not a gate: the distribution's report lines count every module once.
 #[test]
 fn print_the_distribution() {
-    // Not an assertion. The split plan needs the real numbers in front of it,
-    // and a reader asking "what is extractable" gets the answer by running one
-    // test rather than by trusting a figure in a doc comment that ages.
-    let sizes = distribution(&module_graph());
-    let mut by_size: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
-    for (size, module) in &sizes {
-        by_size.entry(*size).or_default().push(module.as_str());
-    }
-    report(&format!("total modules: {}", sizes.len()));
-    for (size, modules) in &by_size {
-        report(&format!(
-            "  closure {size:3}: {:3} modules  {modules:?}",
-            modules.len()
-        ));
-    }
-}
-
-/// Stderr, as `bundle.rs`'s `skipped` does: the workspace denies `print_stdout`.
-fn report(line: &str) {
-    use std::io::Write as _;
-    drop(writeln!(std::io::stderr(), "{line}"));
+    let lines = checks::distribution_lines(&graph(&krate("distribution", &[])));
+    assert_eq!(lines[0], "total modules: 6", "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("closure   3:   3 modules")),
+        "{lines:?}"
+    );
 }

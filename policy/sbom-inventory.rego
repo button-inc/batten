@@ -80,14 +80,14 @@ actions_table := "mise-tasks/sbom-actions.tsv"
 # rather than a silent miss, and an id nothing recorded is absent from the map.
 scan := verdict if {
 	is_object(input.tree["tool-verdict"])
-	verdict := input.tree["tool-verdict"].sbom
+	verdict = input.tree["tool-verdict"].sbom
 }
 
 # A recorded count, as a number. A key the producer did not write leaves this
 # undefined, so every rule reading it abstains rather than comparing against zero
 # — the difference between "the scan says none" and "nobody recorded it".
 count_of(key) := value if {
-	raw := scan[key]
+	raw = scan[key]
 	value := to_number(raw)
 }
 
@@ -587,5 +587,5 @@ test_a_source_that_could_not_be_read_is_reported if {
 	v.verdict == "tool read broken"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/sbom_inventory.rs
-#MUTANT package-drift-unread|s@^\tcount_of(format) != declared$@\tfalse@|a_drifted_cargo_count_is_refused_over_the_real_lockfile
+#MUTANT-SUITE policy:policy/sbom-inventory.rego
+#MUTANT package-drift-unread|s@^\tcount_of(format) != declared$@\tfalse@|test_a_cargo_count_that_disagrees_with_the_lockfile_is_refused

@@ -195,13 +195,12 @@ fn fixture(name: &str, config: &str) -> PathBuf {
     let dir = scratch(&format!("commit-meta-{name}"));
     write(&dir, "batten.toml", config);
     write(&dir, "probe.rego", PROBE);
-    git_in(&dir, &["init", "-q", "-b", "main", "."]);
+    crate::common::init_main(&dir);
     // An identity on the repository rather than the ambient one, so the fixture
     // does not depend on whatever this machine configured.
     git_in(&dir, &["config", "user.name", "Fixture Author"]);
     git_in(&dir, &["config", "user.email", "fixture@example.com"]);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "chore: base"]);
+    crate::common::commit_all(&dir, "chore: base");
 
     write(&dir, "second.txt", "second\n");
     git_in(&dir, &["add", "-A"]);
@@ -214,7 +213,7 @@ fn fixture(name: &str, config: &str) -> PathBuf {
 fn check(dir: &Path) -> std::process::Output {
     let mut command = batten();
     command.current_dir(dir).arg("check");
-    command.output().expect("run batten check")
+    command.streamed_output().expect("run batten check")
 }
 
 #[test]

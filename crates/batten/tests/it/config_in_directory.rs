@@ -79,7 +79,7 @@ fn sandbox(name: &str) -> PathBuf {
 /// A well-formed Ready block, so the verb's answer turns on the GRAMMAR being
 /// available rather than on the block being good.
 fn payload() -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "id": "CLOUD-999",
         "description": "**Why**\nSomething needs doing.\n\n\
                         **Refinement — Ready (a summary)**\n\n\
@@ -317,7 +317,7 @@ fn the_declared_environment_variable_actually_reads() {
                 .as_mut()
                 .expect("stdin is piped")
                 .write_all(payload().as_bytes())?;
-            child.wait_with_output()
+            crate::common::finished(child)
         })
         .expect("run batten");
 

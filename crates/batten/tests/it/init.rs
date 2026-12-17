@@ -214,7 +214,8 @@ fn init_is_declared_write_and_stays_off_the_read_only_allowlist() {
     let dir = scratch_outside_tree("init", "effect");
 
     let spec = run(&dir, &["spec"]);
-    let value: serde_json::Value = serde_json::from_slice(&spec.stdout).expect("the spec is JSON");
+    let value: batten_facts::json::Value =
+        batten_facts::json::from_slice(&spec.stdout).expect("the spec is JSON");
 
     let init = value["subcommands"]
         .as_array()

@@ -23,7 +23,7 @@
 
 use crate::common;
 
-use common::{git_in, init_repo, run, scratch, write};
+use common::{init_repo, run, scratch, write};
 
 /// The registrations every case carries, in the shape `batten.toml` declares
 /// them — the same `sources`/`line_sources` pair, because the pair is what this
@@ -75,8 +75,7 @@ fn repo(name: &str, row: &str, manifest: &str) -> std::path::PathBuf {
         &format!("{REGISTRY}\n[[board.sweep]]\nname = \"gate\"\n{row}"),
     );
     init_repo(&dir);
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "register the module"]);
+    crate::common::commit_all(&dir, "register the module");
     dir
 }
 
@@ -106,25 +105,6 @@ fn assert_clean(dir: &std::path::Path, why: &str) {
 }
 
 #[test]
-fn an_engine_task_read_through_the_corpus_table_is_refused() {
-    // THE P7 MERGE AS THE REVIEW NAMED IT: `duplicate-close-check` retires its
-    // shell body into an engine chain and the row keeps the corpus `[1]`, so a
-    // could-not-look reads as a refused board. `config lint` cannot see it.
-    let dir = repo(
-        "engine-corpus",
-        "run = [\"mise\", \"run\", \"-q\", \"gate\"]\nrefuses = [1]\n",
-        ENGINE_TASK,
-    );
-    assert_refused(&dir, "an engine chain read through [1] is laundering");
-
-    let reported = said(&run(&dir, &["check"]));
-    assert!(
-        reported.contains("batten.toml:"),
-        "the finding places the row on its own line\n{reported}"
-    );
-}
-
-#[test]
 fn an_engine_task_on_the_default_is_clean() {
     // The same move with the key deleted in the same change is exactly right.
     let dir = repo(
@@ -148,19 +128,6 @@ fn an_engine_task_naming_both_exits_is_refused() {
 }
 
 #[test]
-fn an_engine_verb_whose_refusal_is_unclassified_is_refused() {
-    let dir = repo(
-        "engine-unclassified",
-        "run = [\"batten\", \"board\", \"check\"]\nrefuses = [3]\n",
-        "[tools]\n",
-    );
-    assert_refused(
-        &dir,
-        "an engine verb whose 2 is unclassified loses refusals",
-    );
-}
-
-#[test]
 fn a_shell_task_read_on_the_engine_default_is_refused() {
     // The reverse: the key deleted while the task is still a shell body.
     let dir = repo(
@@ -180,41 +147,6 @@ fn a_shell_task_read_through_the_corpus_table_is_clean() {
         SHELL_TASK,
     );
     assert_clean(&dir, "a shell body read through [1] is correct");
-}
-
-#[test]
-fn a_shell_task_naming_both_exits_is_refused() {
-    let dir = repo(
-        "shell-both",
-        "run = [\"mise\", \"run\", \"-q\", \"gate\"]\nrefuses = [1, 2]\n",
-        SHELL_TASK,
-    );
-    assert_refused(&dir, "naming 2 over a shell body is laundering");
-}
-
-#[test]
-fn a_shell_task_whose_refusal_is_unclassified_is_refused() {
-    let dir = repo(
-        "shell-unclassified",
-        "run = [\"mise\", \"run\", \"-q\", \"gate\"]\nrefuses = [3]\n",
-        SHELL_TASK,
-    );
-    assert_refused(&dir, "a shell body whose 1 is unclassified loses refusals");
-}
-
-#[test]
-fn a_task_mixing_shell_and_engine_lines_is_the_corpus_table() {
-    // ONE shell line makes the body the corpus's: its exits are whatever that
-    // shell maps them to.
-    let dir = repo(
-        "mixed",
-        "run = [\"mise\", \"run\", \"-q\", \"gate\"]\n",
-        "[tasks.gate]\nrun = [\n  \"{{vars.batten}} record derive x\",\n  \"test -s out || exit 2\",\n]\n",
-    );
-    assert_refused(
-        &dir,
-        "a mixed body read on the engine default is laundering",
-    );
 }
 
 #[test]

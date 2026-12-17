@@ -1,0 +1,12 @@
+requires = "^1.4"
+summary = "a test helper that spawns batten only to carry bytes to its stdin (bind the child, write the payload, `finished(child)`) runs through the door's `output_with_stdin`, in-process on an in-process door: a pipe is no process boundary (#1276, CLOUD-2904)"
+edition = "2024"
+roots = ["crates/batten/tests/"]
+steps = [
+  { primitive = "fold-stdin-pipe", root = "batten", finish = "finished", to = "output_with_stdin" },
+]
+fixtures = [
+  { before = "fn hook(payload: &str) -> Output {\n    let mut command = batten();\n    let mut child = command.spawn().expect(\"spawn\");\n    child.stdin.as_mut().expect(\"piped\").write_all(payload.as_bytes()).expect(\"write\");\n    crate::common::finished(child).expect(\"run\")\n}\n", after = "fn hook(payload: &str) -> Output {\n    let mut command = batten();\n    command.output_with_stdin(&payload).expect(\"run\")\n}\n" },
+  { before = "fn killed(payload: &str) {\n    let mut command = batten();\n    let mut child = command.spawn().expect(\"spawn\");\n    child.stdin.as_mut().expect(\"piped\").write_all(payload.as_bytes()).expect(\"write\");\n    child.kill().expect(\"kill\");\n    finished(child).expect(\"run\");\n}\n", after = "fn killed(payload: &str) {\n    let mut command = batten();\n    let mut child = command.spawn().expect(\"spawn\");\n    child.stdin.as_mut().expect(\"piped\").write_all(payload.as_bytes()).expect(\"write\");\n    child.kill().expect(\"kill\");\n    finished(child).expect(\"run\");\n}\n" },
+  { before = "fn run(command: &mut std::process::Command, payload: &str) {\n    let mut child = command.spawn().expect(\"spawn\");\n    child.stdin.as_mut().expect(\"piped\").write_all(payload.as_bytes()).expect(\"write\");\n    finished(child).expect(\"run\");\n}\n", after = "fn run(command: &mut std::process::Command, payload: &str) {\n    let mut child = command.spawn().expect(\"spawn\");\n    child.stdin.as_mut().expect(\"piped\").write_all(payload.as_bytes()).expect(\"write\");\n    finished(child).expect(\"run\");\n}\n" },
+]

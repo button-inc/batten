@@ -25,9 +25,9 @@ use crate::common;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use batten_facts::json::Value;
 
-use batten::resolve::{self, Origin, Overrides};
+use batten::loader::resolve::{self, Origin, Overrides};
 
 use common::Fixture;
 
@@ -54,7 +54,8 @@ fn document(dir: &Path, args: &[&str]) -> (Vec<u8>, BTreeMap<String, Value>) {
         "config show failed: {}",
         common::stderr(&output)
     );
-    let parsed = serde_json::from_slice(&output.stdout).expect("the document is one JSON object");
+    let parsed =
+        batten_facts::json::from_slice(&output.stdout).expect("the document is one JSON object");
     (output.stdout, parsed)
 }
 
@@ -191,10 +192,10 @@ fn the_layers_above_the_authority_keep_their_own_class_under_a_base_ref_reading(
         .current_dir(&repo)
         .args(["config", "show", "--json", "--config-from", "origin/main"])
         .env("BATTEN_STRICTNESS", "strict");
-    let output = command.output().expect("batten runs");
+    let output = command.streamed_output().expect("batten runs");
     assert_eq!(output.status.code(), Some(0), "{}", common::stderr(&output));
     let document: BTreeMap<String, Value> =
-        serde_json::from_slice(&output.stdout).expect("one JSON object");
+        batten_facts::json::from_slice(&output.stdout).expect("one JSON object");
 
     assert_eq!(document["strictness"]["source"], "env");
     assert_eq!(document["strictness"]["provenance"], "ambient");

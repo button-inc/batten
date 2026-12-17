@@ -48,10 +48,6 @@
 //! mutation over the path a case actually walks is the whole discipline, and
 //! running it is the only thing that tells you which one you picked.
 
-/*
-#MUTANT-SUITE crates/batten/tests/it/attribution_provenance.rs
-#MUTANT degraded-field-not-unknown|s@            Provenance::Unknown => UNKNOWN,@            Provenance::Unknown => "",@|the_degraded_host_answers_unknown_in_every_field
-*/
 // Panicking on setup failure is the idiomatic way for a test to fail loudly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -220,8 +216,8 @@ fn the_answer_is_byte_stable_across_runs() {
     let second = attribution_for(&dir, &commit).expect("query the log again");
     assert_eq!(first, second, "two runs over one log agree");
     assert_eq!(
-        serde_json::to_string(&first).unwrap(),
-        serde_json::to_string(&second).unwrap(),
+        batten_facts::json::to_string(&first).unwrap(),
+        batten_facts::json::to_string(&second).unwrap(),
         "and render the same bytes"
     );
 
@@ -256,8 +252,9 @@ fn no_planted_subject_or_context_byte_reaches_the_answer() {
         )],
     );
 
-    let rendered = serde_json::to_string(&attribution_for(&dir, &commit).expect("query the log"))
-        .expect("render the answer");
+    let rendered =
+        batten_facts::json::to_string(&attribution_for(&dir, &commit).expect("query the log"))
+            .expect("render the answer");
     for planted in [
         "secret-path",
         "planted",

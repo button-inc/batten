@@ -1,0 +1,749 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Recipe",
+  "description": "One codemod recipe, as its file declares it.",
+  "type": "object",
+  "properties": {
+    "bases": {
+      "description": "How `{base}` in a step's strings is spelled per file (schema 1.2): the\nfirst rule whose `under` the file's path starts with. A file no rule\ncovers is skipped when any step names `{base}`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BaseRule"
+      }
+    },
+    "edition": {
+      "description": "The edition the files it rewrites parse under.",
+      "$ref": "#/$defs/RecipeEdition"
+    },
+    "fixtures": {
+      "description": "Decoy fixtures: each `before` must rewrite to exactly its `after`.\nA fixture is applied with the first `bases` rule's base.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Fixture"
+      }
+    },
+    "requires": {
+      "description": "The recipe schema this file was written against, as a semver\nrequirement (`^1.0`): checked against [`RECIPE_SCHEMA`] before any\nstep runs.",
+      "type": "string"
+    },
+    "roots": {
+      "description": "The path prefixes the recipe covers (schema 1.2): a file under none is\nskipped. Empty covers the whole tree. A migration is written for the\ncrates it moved, so a tool or crate it never reached is out of scope,\nnot a pending site.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "skip": {
+      "description": "Path suffixes it never rewrites; one ending `/` names a directory.",
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "string"
+      }
+    },
+    "steps": {
+      "description": "The rewrites, applied in order to each file.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Step"
+      }
+    },
+    "summary": {
+      "description": "The move, in one line.",
+      "type": "string"
+    },
+    "tree": {
+      "description": "Whole-tree transforms, applied after `steps` (schema 1.2): each reads\nevery `.rs` file and `Cargo.toml` of the tree at once, because what it\nmoves spans files (a shim's users, a module's children, an impl's\nlayer). A tree recipe is eager by construction; a recipe with only\n`steps` never is.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/TreeStep"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "requires",
+    "summary",
+    "edition",
+    "steps"
+  ],
+  "$defs": {
+    "BaseRule": {
+      "description": "One `{base}` spelling, for the files under one path prefix.",
+      "type": "object",
+      "properties": {
+        "base": {
+          "description": "What `{base}` becomes there (`crate`, `batten`).",
+          "type": "string"
+        },
+        "under": {
+          "description": "The path prefix, relative to the repository root.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "under",
+        "base"
+      ]
+    },
+    "ConstructorRule": {
+      "description": "One constructor argument, as spelled with whitespace removed, and its\nreplacement.",
+      "type": "object",
+      "properties": {
+        "arg": {
+          "description": "The argument's spelling, whitespace removed.",
+          "type": "string"
+        },
+        "to": {
+          "description": "The whole call's replacement; `$ARG` is the argument as written.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "arg",
+        "to"
+      ]
+    },
+    "Fixture": {
+      "description": "A decoy fixture: `before` rewrites to exactly `after`.",
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "What it must become, byte for byte.",
+          "type": "string"
+        },
+        "before": {
+          "description": "The source handed to the recipe.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "after"
+      ]
+    },
+    "RecipeEdition": {
+      "description": "The Rust edition a recipe's files parse under.",
+      "oneOf": [
+        {
+          "description": "Rust 2021.",
+          "type": "string",
+          "const": "2021"
+        },
+        {
+          "description": "Rust 2024.",
+          "type": "string",
+          "const": "2024"
+        }
+      ]
+    },
+    "Step": {
+      "description": "One rewrite: a named primitive and its arguments.",
+      "oneOf": [
+        {
+          "description": "A path, respelled wherever its tokens appear, macro arguments included.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The path as written (`a::b`).",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "rewrite-token-paths"
+            },
+            "to": {
+              "description": "Its replacement.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "One identifier token, respelled wherever it appears.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The identifier.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "rewrite-ident-tokens"
+            },
+            "to": {
+              "description": "Its replacement.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "A spawn of `program` whose chain opens with `method`, redirected to `to`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "description": "The chain's first method (`args`).",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "redirect-spawns"
+            },
+            "program": {
+              "description": "The program's literal name.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The function the head becomes.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "program",
+            "method",
+            "to"
+          ]
+        },
+        {
+          "description": "Each one-argument `Command::new(ARG)` whose argument a rule spells,\nrespelled to that rule's template (`$ARG` the argument as written).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "respell-constructors"
+            },
+            "rules": {
+              "description": "The rules, first match wins; an argument none names is kept.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ConstructorRule"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "rules"
+          ]
+        },
+        {
+          "description": "Every `#[expect(<lint>)]`, wherever it sits.",
+          "type": "object",
+          "properties": {
+            "lint": {
+              "description": "The lint (`clippy::disallowed_types`).",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-expects"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "lint"
+          ]
+        },
+        {
+          "description": "Every `#[expect(<lint>)]` whose owner no longer spells `needle`.",
+          "type": "object",
+          "properties": {
+            "lint": {
+              "description": "The lint.",
+              "type": "string"
+            },
+            "needle": {
+              "description": "The spelling that keeps a waiver alive.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-expects-without"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "lint",
+            "needle"
+          ]
+        },
+        {
+          "description": "Every `.from(..)` method call renamed `.to(..)`.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The method's current name.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "rename-method-calls"
+            },
+            "to": {
+              "description": "Its new name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "Every call of a function any `from` path names, called as `to` instead.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The paths, as written (`std::env::temp_dir`, `env::temp_dir`).",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "redirect-calls"
+            },
+            "to": {
+              "description": "The function the calls become.",
+              "type": "string"
+            },
+            "within": {
+              "description": "Only inside functions of these names; every function when empty.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "A path respelled in `use` items and path expressions (not macro tokens:\nthat is `rewrite-token-paths`).",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The path as written.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "rewrite-paths"
+            },
+            "to": {
+              "description": "Its replacement.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "`use <item>;` added to a file that calls `.<method>(..)` without it.",
+          "type": "object",
+          "properties": {
+            "item": {
+              "description": "The item to import.",
+              "type": "string"
+            },
+            "method": {
+              "description": "The method whose calls need it in scope.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "import-for-calls"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "item",
+            "method"
+          ]
+        },
+        {
+          "description": "A call of `.<method>(..)` whose receiver chain calls any of `flags`\nbecomes `.<to>`, each `$<flag>` in `to` spelled `true` or `false` by\nwhether the chain calls it (schema 1.2). A chain calling none is kept.",
+          "type": "object",
+          "properties": {
+            "flags": {
+              "description": "The chain methods that matter.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "method": {
+              "description": "The method whose calls are rewritten.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "chain-flags"
+            },
+            "to": {
+              "description": "The replacement call, `$<flag>` for each flag's truth.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "method",
+            "flags",
+            "to"
+          ]
+        },
+        {
+          "description": "A whole call chain rooted at a zero-argument `<root>()` and ending at\n`.<terminal>(..)`, calling each of `methods` once and nothing else,\nbecomes `to`, each `$<method>` spelled as that method's argument.",
+          "type": "object",
+          "properties": {
+            "methods": {
+              "description": "The methods between root and terminal, each exactly once.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "collapse-chain"
+            },
+            "root": {
+              "description": "The call the chain starts from, by its last path segment.",
+              "type": "string"
+            },
+            "terminal": {
+              "description": "The method that ends the chain.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The replacement, `$<method>` for each method's argument.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "root",
+            "methods",
+            "terminal",
+            "to"
+          ]
+        },
+        {
+          "description": "Every call of a macro named in `from` respelled by `to`, whose `$args`\nis the call's arguments and `$,args` is `, ` and them or nothing\n(schema 1.3).",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The macro names, without `!`.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "respell-macro"
+            },
+            "to": {
+              "description": "The replacement, as written.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "to"
+          ]
+        },
+        {
+          "description": "`lint` removed from every `allow`/`expect` list, an attribute left with\nnothing else removed whole (schema 1.3).",
+          "type": "object",
+          "properties": {
+            "lint": {
+              "description": "The lint, as an attribute spells it.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "drop-lint-waivers"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "lint"
+          ]
+        },
+        {
+          "description": "Each of `functions`, bottom-up, takes `param` first, and each of its\ncalls passes `arg` first: one value threaded down a call chain, as a\nverb's `&mut Input` is (schema 1.3).",
+          "type": "object",
+          "properties": {
+            "arg": {
+              "description": "The argument each call passes, as written.",
+              "type": "string"
+            },
+            "functions": {
+              "description": "The functions, by name, callee before caller.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "param": {
+              "description": "The parameter as written, `name: Type`.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "add-leading-argument"
+            },
+            "test_arg": {
+              "description": "The argument a call in test code passes, as written: a fixture,\nsince a test has no caller's value in scope.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions",
+            "param",
+            "arg",
+            "test_arg"
+          ]
+        },
+        {
+          "description": "The zero-argument `root()` of every chain ending at one of\n`terminals`, calling only `methods` between, respelled `to`; the chain\nitself kept.",
+          "type": "object",
+          "properties": {
+            "methods": {
+              "description": "The methods a chain may call, each any number of times.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "redirect-chain-root"
+            },
+            "root": {
+              "description": "The call the chain starts from, by its last path segment.",
+              "type": "string"
+            },
+            "terminals": {
+              "description": "The methods that may end the chain.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "to": {
+              "description": "What the root call becomes, as written.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "root",
+            "methods",
+            "terminals",
+            "to"
+          ]
+        },
+        {
+          "description": "A spawn that only carries bytes to stdin — bound, written, then handed\nto `<finish>(child)` and named nowhere else — folded into\n`<command>.<to>(&input)` (schema 1.4).",
+          "type": "object",
+          "properties": {
+            "finish": {
+              "description": "The function the child is finished by, by its last path segment.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "fold-stdin-pipe"
+            },
+            "root": {
+              "description": "The door constructor the command must be rooted in, by its last\npath segment: a plain `Command` handed in is left alone.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The method the command's run becomes.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "root",
+            "finish",
+            "to"
+          ]
+        },
+        {
+          "description": "`// <mark>` above every statement calling `call`, unless already marked\n`PROCESS-BOUNDARY` (schema 1.4).",
+          "type": "object",
+          "properties": {
+            "call": {
+              "description": "The function whose calls are marked, by its last path segment.",
+              "type": "string"
+            },
+            "mark": {
+              "description": "The comment written above the statement.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "mark-calls"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "call",
+            "mark"
+          ]
+        },
+        {
+          "description": "`let <name> = <root>();` whose `<name>` the block later spawns becomes\n`<to>()`, with `// <mark>` above it (schema 1.4).",
+          "type": "object",
+          "properties": {
+            "mark": {
+              "description": "The comment written above the binding.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "redirect-spawned-root"
+            },
+            "root": {
+              "description": "The call the binding is made from, by its last path segment.",
+              "type": "string"
+            },
+            "to": {
+              "description": "What it becomes.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "root",
+            "to",
+            "mark"
+          ]
+        },
+        {
+          "description": "Match chunks named `<chunk_prefix>*` split into one `<case_prefix>_<id>`\nfunction per case and a `<table>` of them.",
+          "type": "object",
+          "properties": {
+            "case_prefix": {
+              "description": "The case functions' name prefix.",
+              "type": "string"
+            },
+            "chunk_prefix": {
+              "description": "The chunk functions' name prefix.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "split-dispatch"
+            },
+            "table": {
+              "description": "The table's name.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "chunk_prefix",
+            "case_prefix",
+            "table"
+          ]
+        }
+      ]
+    },
+    "TreeStep": {
+      "description": "One whole-tree transform.",
+      "oneOf": [
+        {
+          "description": "A path through a `pub use crate::…` below a crate root names the\nitem's home, and the shim goes private (CLOUD-2793).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "respell-through-shims"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive"
+          ]
+        },
+        {
+          "description": "A module file that is nothing but inline modules becomes one file per\nmodule, paths unchanged (CLOUD-2793).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "split-inline-modules"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive"
+          ]
+        },
+        {
+          "description": "An inherent impl in a higher layer than its type becomes that layer's\nextension trait, per package (CLOUD-2793).",
+          "type": "object",
+          "properties": {
+            "primitive": {
+              "type": "string",
+              "const": "impl-to-extension-trait"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -26,7 +26,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stdout};
+use common::{Fixture, run, stdout};
 
 /// The row as `batten.toml` declares it, minus the origin ref.
 ///
@@ -92,8 +92,7 @@ fn census_repo(name: &str, admits: bool) -> PathBuf {
         .file(".github/workflows/ci.yml", BASE_WORKFLOW)
         .git()
         .build();
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 

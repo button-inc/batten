@@ -18,3 +18,4 @@ named is where it was measured; read it for the full account.
 | a premise that expired after grooming               | CLOUD-1392, CLOUD-1717           | re-measure at promotion, not at filing                   |
 | a mutation no sweep can reach                       | CLOUD-1526 clause 8              | where `batten mutate` looks vs where the row declared it |
 | a grooming session drifting into landing            | CLOUD-1568                       | the board is the deliverable                             |
+| a mechanism that breaks a governing principle       | CLOUD-834, CLOUD-747             | check 8 against `rules/rust.md` "Governing principles"   |

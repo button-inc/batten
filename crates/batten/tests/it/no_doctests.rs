@@ -38,7 +38,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stdout};
+use common::{Fixture, run, stdout};
 
 /// A workspace declaring only this rule, so any finding is the one under test.
 fn doctest_repo(name: &str, source: &str) -> PathBuf {
@@ -70,8 +70,7 @@ fn doctest_repo(name: &str, source: &str) -> PathBuf {
         "policy/no-doctests.rego",
         &std::fs::read_to_string(common::at_root("policy/no-doctests.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -156,7 +155,7 @@ fn the_committed_workspace_carries_no_runnable_doctest() {
     // nowhere. Asserted rather than assumed, because an empty class is not a
     // stable property.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "test run unseen"],
     );
     assert_eq!(

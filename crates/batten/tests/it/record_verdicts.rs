@@ -38,7 +38,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{git_in, init_repo, scratch, stderr, stdout, write};
+use common::{init_repo, scratch, stderr, stdout, write};
 
 /// The repository the fixture forge answers for.
 const REPO: &str = "acme/widgets";
@@ -51,8 +51,7 @@ fn consumer(name: &str) -> (PathBuf, PathBuf) {
     let dir = scratch(&format!("record-verdicts-{name}"));
     init_repo(&dir);
     write(&dir, "batten.toml", "version = 1\n");
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "a commit to grade"]);
+    crate::common::commit_all(&dir, "a commit to grade");
     (dir, scratch(&format!("record-verdicts-{name}-forge")))
 }
 
@@ -106,12 +105,12 @@ fn fetch(dir: &Path, forge: &Path, fanin: Option<&str>) -> Output {
     if let Some(fanin) = fanin {
         command.args(["--fanin", fanin]);
     }
-    command.output().expect("the compiled binary runs")
+    command.streamed_output().expect("the compiled binary runs")
 }
 
 /// The forge record for HEAD, or `None` where nothing was written.
 fn recorded(dir: &Path) -> Option<String> {
-    let sha = git_in(dir, &["rev-parse", "HEAD"]);
+    let sha = crate::common::head(dir);
     std::fs::read_to_string(batten::forge::record_path(&dir.join(".git"), sha.trim())).ok()
 }
 
@@ -226,7 +225,7 @@ fn validated(dir: &Path) -> (Output, Option<String>) {
     command
         .args(["record", "validate", "config-validator"])
         .current_dir(dir);
-    let out = command.output().expect("the compiled binary runs");
+    let out = command.streamed_output().expect("the compiled binary runs");
     let store = dir.join(".git").join("batten-tools");
     let body = std::fs::read_dir(&store).ok().and_then(|entries| {
         entries
@@ -375,6 +374,6 @@ fn a_qualifier_without_fetch_is_a_usage_error() {
     command
         .args(["record", "forge", "HEAD", "--fanin", "final"])
         .current_dir(&dir);
-    let refused = command.output().expect("the compiled binary runs");
+    let refused = command.streamed_output().expect("the compiled binary runs");
     assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
 }

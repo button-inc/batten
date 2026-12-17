@@ -230,6 +230,6 @@ test_the_backslide_is_found_in_any_workflow if {
 	v.verdict == "version pin stale"
 }
 
-#MUTANT-SUITE crates/batten/tests/it/mise_action_floor.rs
-#MUTANT pre-retry-pin-unread|s@^\trow.sha in pre_retry_pins$@\tfalse@|a_pre_retry_pin_is_refused_and_named
-#MUTANT vacuous-tree-unpriced|s@^\tcount(pin) == 0$@\tfalse@|a_tree_with_no_pin_of_this_action_is_not_clean
+#MUTANT-SUITE policy:policy/mise-action-floor.rego
+#MUTANT pre-retry-pin-unread|s@^\trow.sha in pre_retry_pins$@\tfalse@|test_a_pre_retry_pin_is_refused
+#MUTANT vacuous-tree-unpriced|s@^\tcount(pin) == 0$@\tfalse@|test_a_tree_with_no_pin_of_this_action_is_could_not_look

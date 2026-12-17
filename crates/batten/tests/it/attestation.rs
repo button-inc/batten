@@ -299,7 +299,8 @@ impl World {
 
     /// `batten record attestation <args>` against the fixture forge and stub.
     fn produce(&self, args: &[&str], credential: bool) -> Output {
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        let inherited =
+            std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
         let path = std::env::join_paths(
             std::iter::once(self.bin.clone()).chain(std::env::split_paths(&inherited)),
         )
@@ -318,7 +319,7 @@ impl World {
         if credential {
             command.env(TOKEN, "a-token-the-fixture-never-checks");
         }
-        command.output().expect("the compiled binary runs")
+        command.streamed_output().expect("the compiled binary runs")
     }
 
     fn stub_calls(&self) -> String {

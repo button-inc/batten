@@ -37,20 +37,6 @@
 // it (CLOUD-2193), and a Rust suite selects the runner rather than a target, so
 // the rows whose case lives in `tests/it/reclaim_census.rs` or
 // `tests/it/reclaim_report_once.rs` select it by libtest substring under this one.
-//MUTANT-SUITE crates/batten/src/reclaim.rs
-//MUTANT active-reads-as-idle|s@^        Some(("h", epoch)) => Verdict::Active(epoch.to_owned()),$@        Some(("h", epoch)) => Verdict::Idle(epoch.to_owned()),@|a_beat_under_the_judged_boot_is_active
-//MUTANT stop-reads-as-beat|s@\.then_some((kind, epoch))$@.then_some(("h", epoch))@|a_stop_after_the_beats_is_idle
-//MUTANT absence-reads-as-idle|s@^        None => Verdict::Unobserved,$@        None => Verdict::Idle(String::new()),@|absence_is_unobserved_never_idle
-//MUTANT finding-exits-clean|s@^            Ok(ExitCode::combine(1, 0))$@            Ok(ExitCode::combine(0, 0))@|a_landing_in_flight_when_the_container_was_replaced
-//MUTANT blind-spot-exits-clean|s@^            Ok(ExitCode::combine(0, 1))$@            Ok(ExitCode::combine(0, 0))@|absence_is_unobserved_never_idle
-//MUTANT newest-line-answers|s@^\(        .*\) && under == boot)@\1 \&\& !under.is_empty())@|the_newest_line_overall_does_not_answer_for_an_older_boot
-//MUTANT boot-recorded-every-time|s@^    if boots.last().map(String::as_str) != Some(boot) {$@    if true {@|record_boot_is_idempotent_by_the_last_line_and_appends_a_change
-//MUTANT malformed-override-falls-through|s@^        return value.ok_or(BootUnreadable::Malformed);$@        if let Some(value) = value { return Ok(value); }@|a_fresh_disk_or_a_malformed_boot_time_cannot_look
-//MUTANT kind-unchecked|s@^    if !matches!(kind, @    if false \&\& !matches!(kind, @|the_notes_carry_epoch_boot_and_only_a_given_reason
-//MUTANT reason-with-space-accepted|s@^    if reason.is_some_and(@    if false \&\& reason.is_some_and(@|the_notes_carry_epoch_boot_and_only_a_given_reason
-//MUTANT mark-ignored|s@^    seen.trim_end() == boot$@    seen.trim_end() == "never-a-boot"@|a_reclaim_is_reported_once_and_the_repeat_is_silent
-//MUTANT mark-not-keyed-to-boot|s@^    seen.trim_end() == boot$@    !seen.is_empty()@|a_new_boot_is_reported_though_an_older_one_was_already_marked
-//MUTANT boot-unrecorded-at-session-start|s@^        let _ = record_boot(&git_dir, &boot);$@        let _ = (\&git_dir, \&boot);@|report_once_records_this_boot_for_the_next_container
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -114,11 +100,24 @@ pub fn parse_btime(stat: &str) -> Option<String> {
 ///
 /// [`BootUnreadable`] as above.
 pub fn boot_time() -> std::result::Result<String, BootUnreadable> {
-    if let Some(value) = std::env::var_os(BOOT_TIME_ENV) {
+    boot_time_in(None)
+}
+
+/// [`boot_time`], or `scoped` where a caller names the boot it runs under
+/// (an in-process case's [`crate::Entry::with_boot_time`]).
+///
+/// # Errors
+///
+/// As [`boot_time`].
+pub fn boot_time_in(scoped: Option<&str>) -> std::result::Result<String, BootUnreadable> {
+    if let Some(value) = scoped {
+        return parse_override(value).ok_or(BootUnreadable::Malformed);
+    }
+    if let Some(value) = batten_ambient::host::var(BOOT_TIME_ENV).map(std::ffi::OsString::from) {
         let value = value.to_str().and_then(parse_override);
         return value.ok_or(BootUnreadable::Malformed);
     }
-    std::fs::read_to_string("/proc/stat")
+    crate::fsio::read_to_string("/proc/stat")
         .ok()
         .as_deref()
         .and_then(parse_btime)
@@ -237,7 +236,7 @@ fn append(git_dir: &Path, family: &str, line: &str) -> Result<()> {
 
 /// The per-worktree git directory, or `None` outside a repository.
 fn git_dir() -> Option<PathBuf> {
-    crate::git::git_dir(Path::new(".")).ok()
+    crate::git::store_git_dir(Path::new(".")).ok()
 }
 
 /// Seconds since the epoch; `0` when the clock will not answer.
@@ -260,6 +259,15 @@ fn now() -> u64 {
 /// one word — a reason with a space would fold back as a record with extra
 /// fields, and one with a newline as two records.
 pub fn run_note(kind: &str, reason: Option<&str>) -> Result<ExitCode> {
+    run_note_in(None, kind, reason)
+}
+
+/// [`run_note`] under `boot` where a caller names it.
+///
+/// # Errors
+///
+/// As [`run_note`].
+pub fn run_note_in(boot: Option<&str>, kind: &str, reason: Option<&str>) -> Result<ExitCode> {
     if !matches!(kind, "h" | "x") {
         return Err(UsageError::raise(format!(
             "record census note: the kind is h or x, not {kind:?}"
@@ -271,7 +279,7 @@ pub fn run_note(kind: &str, reason: Option<&str>) -> Result<ExitCode> {
             "record census note: the reason is one word",
         )));
     }
-    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time()) else {
+    let (Some(git_dir), Ok(boot)) = (git_dir(), boot_time_in(boot)) else {
         return Ok(ExitCode::Success);
     };
     let epoch = now();
@@ -301,8 +309,8 @@ fn record_boot(git_dir: &Path, boot: &str) -> Option<()> {
 ///
 /// Never: could-not-look is exit 3 on stderr, and a store that cannot be
 /// written is exit 0 for [`run_note`]'s reason.
-pub fn run_record_boot(err: &mut dyn Write) -> Result<ExitCode> {
-    let Ok(boot) = boot_time() else {
+pub fn run_record_boot(boot: Option<&str>, err: &mut dyn Write) -> Result<ExitCode> {
+    let Ok(boot) = boot_time_in(boot) else {
         writeln!(
             err,
             "batten: record census: cannot read this container's boot time — not recording it"
@@ -328,8 +336,8 @@ enum Reading {
     CannotLook(String),
 }
 
-fn read_boundary() -> Reading {
-    let Ok(boot) = boot_time() else {
+fn read_boundary(boot: Option<&str>) -> Reading {
+    let Ok(boot) = boot_time_in(boot) else {
         return Reading::CannotLook(String::from(
             "cannot read this container's boot time — cannot say what the last replacement \
              interrupted",
@@ -388,11 +396,16 @@ fn in_flight(epoch: &str, prev: &str, boot: &str) -> String {
 /// # Errors
 ///
 /// When stdout or stderr cannot be written.
-pub fn run_report(once: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_report(
+    boot: Option<&str>,
+    once: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     if once {
-        return run_report_once(out);
+        return run_report_once(boot, out);
     }
-    match read_boundary() {
+    match read_boundary(boot) {
         Reading::Judged(Verdict::Active(epoch), prev, boot) => {
             writeln!(out, "{}", in_flight(&epoch, &prev, &boot))?;
             Ok(ExitCode::combine(1, 0))
@@ -423,15 +436,15 @@ pub fn run_report(once: bool, out: &mut dyn Write, err: &mut dyn Write) -> Resul
 /// Whether the once-per-boot mark says `boot`'s verdict was already read. An
 /// absent or unreadable mark says nothing, so the report speaks.
 fn marked_for(mark: &Path, boot: &str) -> bool {
-    let seen = std::fs::read_to_string(mark).unwrap_or_default();
+    let seen = crate::fsio::read_to_string(mark).unwrap_or_default();
     seen.trim_end() == boot
 }
 
-fn run_report_once(out: &mut dyn Write) -> Result<ExitCode> {
-    if let (Ok(boot), Some(git_dir)) = (boot_time(), git_dir()) {
+fn run_report_once(boot: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
+    if let (Ok(boot), Some(git_dir)) = (boot_time_in(boot), git_dir()) {
         let _ = record_boot(&git_dir, &boot);
     }
-    let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary() else {
+    let Reading::Judged(Verdict::Active(epoch), prev, boot) = read_boundary(boot) else {
         return Ok(ExitCode::Success);
     };
     let mark = git_dir().map(|git_dir| store(&git_dir, BEATS).join(MARK));
@@ -492,15 +505,16 @@ pub fn run_tally(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
 /// As the chosen arm.
 pub fn run(
     command: crate::cli::RecordCensusCommand,
+    boot: Option<&str>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match command {
         crate::cli::RecordCensusCommand::Note { kind, reason } => {
-            run_note(&kind, reason.as_deref())
+            run_note_in(boot, &kind, reason.as_deref())
         }
-        crate::cli::RecordCensusCommand::RecordBoot => run_record_boot(err),
-        crate::cli::RecordCensusCommand::Report { once } => run_report(once, out, err),
+        crate::cli::RecordCensusCommand::RecordBoot => run_record_boot(boot, err),
+        crate::cli::RecordCensusCommand::Report { once } => run_report(boot, once, out, err),
         crate::cli::RecordCensusCommand::Tally => run_tally(out, err),
     }
 }
@@ -509,7 +523,7 @@ pub fn run(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-
+    #[cfg(test)]
     fn lines(text: &[&str]) -> Vec<String> {
         text.iter().map(|line| (*line).to_owned()).collect()
     }
@@ -641,7 +655,12 @@ mod tests {
     /// when it is already the last one recorded.
     #[test]
     fn a_boot_is_recorded_once_until_another_follows_it() {
-        let git_dir = crate::scratch::scratch("reclaim-boots");
+        // ON TMPFS (CLOUD-2904): each append is durable, and an fsync on the
+        // ext4 temp dir costs ~2 ms, two of which broke the trophy budget.
+        let git_dir = crate::claim::tests::scratch_base()
+            .join(format!("batten-reclaim-boots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&git_dir);
+        std::fs::create_dir_all(&git_dir).unwrap();
         assert_eq!(fold(&git_dir, BOOTS), Some(Vec::new()));
         assert_eq!(record_boot(&git_dir, "100"), Some(()));
         assert_eq!(record_boot(&git_dir, "100"), Some(()));
@@ -649,6 +668,7 @@ mod tests {
         record_boot(&git_dir, "200").unwrap();
         assert_eq!(fold(&git_dir, BOOTS), Some(lines(&["100", "200"])));
         assert!(store(&git_dir, BOOTS).starts_with(&git_dir));
+        let _ = std::fs::remove_dir_all(&git_dir);
     }
 
     #[test]

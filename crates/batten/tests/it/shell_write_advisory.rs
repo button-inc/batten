@@ -47,7 +47,7 @@ fn root() -> PathBuf {
 
 /// A Claude Code `PreToolUse` envelope for a write tool.
 fn write_payload(tool: &str, path: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": tool,
         "tool_input": {"file_path": path, "content": "x\n"},
@@ -57,7 +57,7 @@ fn write_payload(tool: &str, path: &str) -> String {
 
 /// A Claude Code `PreToolUse` envelope for a shell command.
 fn bash_payload(command: &str) -> String {
-    serde_json::json!({
+    batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "tool_input": {"command": command},

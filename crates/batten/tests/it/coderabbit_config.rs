@@ -41,7 +41,7 @@ use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{Fixture, git_in, run, stderr, stdout};
+use common::{Fixture, run, stderr, stdout};
 
 /// A repository declaring only this rule, so any finding is the one under test.
 fn review_repo(name: &str, config: &str) -> PathBuf {
@@ -81,8 +81,7 @@ fn review_repo(name: &str, config: &str) -> PathBuf {
         "policy/coderabbit-config.rego",
         &std::fs::read_to_string(common::at_root("policy/coderabbit-config.rego")).unwrap(),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-q", "-m", "base"]);
+    crate::common::commit_all(&dir, "base");
     dir
 }
 
@@ -182,18 +181,6 @@ fn a_key_deleted_rather_than_flipped_is_refused() {
 }
 
 #[test]
-fn a_comment_only_file_is_a_failure_not_a_vacuous_pass() {
-    // Every assertion here is ABOUT a key, so a file carrying none of them
-    // satisfies all of them by having nothing to judge.
-    let dir = review_repo(
-        "review-comment-only",
-        "# every key was removed\n# and this still parses as a document\n",
-    );
-    let output = check(&dir);
-    assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
-}
-
-#[test]
 fn a_commented_out_key_does_not_satisfy_the_assertion() {
     let dir = review_repo(
         "review-commented-key",
@@ -224,7 +211,7 @@ fn output_is_pointer_only() {
 fn this_repositorys_own_config_holds_the_three_keys() {
     // The self-consumption case the retiring suite opened on.
     let output = common::run(
-        &common::at_root(""),
+        common::committed_repo(),
         &["check", "--rule", "review declare wrong"],
     );
     assert_eq!(

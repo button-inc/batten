@@ -35,7 +35,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// The predicate id the module declares — NOT the `[[rule]]` id, which is
 /// `test cover missing`. The two differ, and the difference is load-bearing: an
@@ -67,8 +68,7 @@ fn repo(name: &str, before: &[&str], after: &[&str]) -> PathBuf {
     let subject = root.join("crates/batten/src/subject.rs");
     fs::create_dir_all(subject.parent().expect("a parent")).expect("scratch parent");
     fs::write(&subject, join(before)).expect("seed the committed side");
-    common::git_in(&root, &["add", "-A"]);
-    common::git_in(&root, &["commit", "--quiet", "-m", "base"]);
+    crate::common::commit_all(&root, "base");
     common::pin_origin_main(&root);
 
     fs::write(&subject, join(after)).expect("write the working side");
@@ -98,7 +98,7 @@ fn install_module(root: &Path) {
 /// pass here — including the `line_sources` glob, without which the module reads
 /// no lines and refuses nothing.
 fn row() -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": "test cover missing",
         "kind": "policy",
         "scope": "tree",
@@ -167,58 +167,6 @@ fn a_branch_that_adds_no_attribute_passes_untouched() {
     assert!(
         verdicts(&root).is_empty(),
         "an edit that narrows no case is not this rule's business"
-    );
-}
-
-/// THE REFUSAL, over the engine's own `base-lines` rather than a harness's.
-///
-/// `#MUTANT direction-may-invert` and `#MUTANT reach-may-be-empty` both redden
-/// here: the first flips `after > base`, the second empties the offset set so no
-/// `cfg` reaches any `#[test]`.
-#[test]
-fn a_branch_that_adds_a_platform_gated_test_is_refused() {
-    let root = repo(
-        "cfg-gated-added",
-        &["#[test]", "fn a() {}"],
-        &["#[cfg(unix)]", "#[test]", "fn a() {}"],
-    );
-    assert_eq!(
-        verdicts(&root),
-        vec![GATED_ADDED.to_owned()],
-        "the attribute is new against the committed side, and the engine's own \
-         base-lines is what has to surface that"
-    );
-    assert_eq!(
-        classes(&root),
-        vec!["test cover partial".to_owned()],
-        "the finding carries the declared class, which is what an admission \
-         binds against"
-    );
-}
-
-/// THE CASE THAT MAKES THE RULE SURVIVABLE, and the one an implementer would
-/// skip. This tree's ~40 pre-existing pairs are legitimate — their subject does
-/// not exist off unix — so an edit to a file carrying one must pass, or the gate
-/// fires on ordinary work and gets switched off.
-///
-/// `#MUTANT base-may-read-as-empty` reddens exactly here: replacing the base
-/// count with `0` makes every pre-existing pair read as newly added.
-#[test]
-fn a_pre_existing_platform_gated_test_survives_an_edit() {
-    let root = repo(
-        "cfg-gated-preexisting",
-        &["#[cfg(unix)]", "#[test]", "fn a() {}"],
-        &[
-            "#[cfg(unix)]",
-            "#[test]",
-            "fn a() {}",
-            "",
-            "// an unrelated edit to the same file",
-        ],
-    );
-    assert!(
-        verdicts(&root).is_empty(),
-        "the count did not go up, and a ratchet only ever asks the direction"
     );
 }
 
@@ -329,6 +277,92 @@ fn an_added_file_carrying_a_gated_test_is_refused() {
         vec![GATED_ADDED.to_owned()],
         "a path with no committed side compares against zero, not against \
          could-not-look"
+    );
+}
+
+/// The rule run over a CHANGE-SET, as `batten check --staged` narrows it: the
+/// verdict classes a run scoped to `changed` reaches.
+fn verdicts_scoped(root: &Path, changed: &[&str]) -> Vec<String> {
+    let verdicts = common::verdicts_in(root);
+    let scope = rules::Scope::Changed(changed.iter().map(|path| (*path).to_owned()).collect());
+    rules::run_static_over(
+        &[row()],
+        &[],
+        batten::policy::Vocabulary {
+            patterns: &[],
+            verdicts: &verdicts,
+            words: None,
+            recorders: &[],
+            registers: &[],
+            traversals: &[],
+            records: &[],
+        },
+        root,
+        rules::RunOptions {
+            checks: batten::policy::ModuleChecks::Run,
+            scope: &scope,
+            surface: batten::facts::Surface::Check,
+            now: None,
+            half: None,
+            keyed_bases: &[],
+        },
+    )
+    .expect("the read surface runs a policy row over a change-set")
+    .findings
+    .into_iter()
+    .map(|finding| finding.rule)
+    .collect()
+}
+
+/// A COMMIT IS JUDGED ON WHAT IT STAGES, never on an unstaged file beside it
+/// (CLOUD-2789). The pre-commit step runs `check --staged`, and the module read
+/// `lines` for every tracked `.rs` file whatever the scope said: 4.4 s p50 at
+/// every commit, and a refusal of this commit for a gated test that is not in it.
+///
+/// Fails by: a scoped run reading an unstaged file's lines (the first assertion
+/// refuses `subject.rs`, which is not in the change-set), or the narrowing
+/// dropping the staged file itself (the second sees nothing).
+#[test]
+fn a_staged_run_reads_only_the_staged_files_lines() {
+    let root = repo(
+        "cfg-gated-staged-only",
+        &["#[test]", "fn a() {}"],
+        &["#[cfg(unix)]", "#[test]", "fn a() {}"],
+    );
+    let staged = root.join("crates/batten/src/staged.rs");
+    fs::write(&staged, join(&["fn b() {}"])).expect("write the staged file");
+    assert_eq!(
+        verdicts_scoped(&root, &["crates/batten/src/staged.rs"]),
+        Vec::<String>::new(),
+        "the unstaged gated test in subject.rs is not this commit's"
+    );
+    assert_eq!(
+        verdicts_scoped(&root, &["crates/batten/src/subject.rs"]),
+        vec![GATED_ADDED.to_owned()],
+        "the same edit, staged, is refused as the unnarrowed run refuses it"
+    );
+}
+
+/// A STAGED MOVE IS STILL A MOVE (CLOUD-2789). The staged change-set names the
+/// file's new home and never its old one, since a deletion leaves no index
+/// entry; the narrowed delta keeps the whole branch's deletions so the new home
+/// is paired with its base lines. Without that, moving a pre-existing
+/// platform-gated test between crates is refused at the commit as an addition.
+///
+/// Fails by: the narrowed delta dropping deletions (the move reads as an added
+/// file carrying one gated test, and is refused).
+#[test]
+fn a_staged_move_of_a_gated_test_is_not_an_addition() {
+    let gated = ["#[cfg(unix)]", "#[test]", "fn a() {}"];
+    let root = repo("cfg-gated-staged-move", &gated, &gated);
+    fs::remove_file(root.join("crates/batten/src/subject.rs")).expect("move: delete");
+    let moved = root.join("crates/batten-base/src/subject.rs");
+    fs::create_dir_all(moved.parent().expect("a parent")).expect("move: new home");
+    fs::write(&moved, join(&gated)).expect("move: write");
+    assert_eq!(
+        verdicts_scoped(&root, &["crates/batten-base/src/subject.rs"]),
+        Vec::<String>::new(),
+        "the moved file carries its base lines, so nothing grew"
     );
 }
 

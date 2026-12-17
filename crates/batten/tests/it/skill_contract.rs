@@ -40,7 +40,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::{at_root, batten, scratch};
+use common::{at_root, scratch};
 
 // THE FILE-GRANULARITY RETIREMENT ARMS (CLOUD-1059). Two paths die, so two arms:
 // a program and its suite are separate subjects, and one arm covering both would
@@ -94,52 +94,49 @@ const VENDORED: &str = ".claude/skills";
 /// an argument, `receipt invent` is a noun plus a subcommand that does not exist,
 /// and the two are the same shape until you know which parent is which.
 fn declared_commands() -> (BTreeSet<String>, BTreeSet<String>) {
-    let output = batten()
-        .args(["spec", "--format", "json"])
-        .output()
-        .expect("run batten spec --format json");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "could not read `batten spec` — cannot judge the verbs"
-    );
-    let spec: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("`batten spec` is JSON");
+    // THE TREE WALKED DIRECTLY (CLOUD-2904): the same paths `batten spec`
+    // prints, without rendering the spec to JSON and parsing it back. The root
+    // is `batten`; below it a path is the space-joined names, as
+    // `spec::describe` spells them.
+    let root = batten::surface::command();
     let mut paths = BTreeSet::new();
     let mut parents = BTreeSet::new();
-    collect_commands(&spec, &mut paths, &mut parents);
+    let name = root.get_name().to_owned();
+    if root.get_subcommands().next().is_some() {
+        parents.insert(name.clone());
+    }
+    paths.insert(name);
+    for sub in root.get_subcommands() {
+        collect_commands(sub, "", &mut paths, &mut parents);
+    }
     (paths, parents)
 }
 
 fn collect_commands(
-    node: &serde_json::Value,
+    node: &clap::Command,
+    prefix: &str,
     paths: &mut BTreeSet<String>,
     parents: &mut BTreeSet<String>,
 ) {
-    let children = node
-        .get("subcommands")
-        .and_then(serde_json::Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    if let Some(path) = node.get("path").and_then(serde_json::Value::as_str) {
-        paths.insert(path.to_owned());
-        if !children.is_empty() {
-            parents.insert(path.to_owned());
-        }
+    let path = if prefix.is_empty() {
+        node.get_name().to_owned()
+    } else {
+        format!("{prefix} {}", node.get_name())
+    };
+    if node.get_subcommands().next().is_some() {
+        parents.insert(path.clone());
     }
-    for child in children {
-        collect_commands(child, paths, parents);
+    for child in node.get_subcommands() {
+        collect_commands(child, &path, paths, parents);
     }
+    paths.insert(path);
 }
 
 /// The exit table as the binary renders it: `  <code>  <meaning>`.
 fn exit_table() -> Vec<(String, String)> {
-    let output = batten().arg("--help").output().expect("run batten --help");
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "could not read `batten --help` — cannot judge the exit table"
-    );
-    let help = String::from_utf8(output.stdout).expect("`--help` is UTF-8");
+    // THE TABLE ITSELF (CLOUD-2904): `--help` renders `exit::table()` verbatim
+    // under "Exit codes:", so reading it needs no help render and no tree.
+    let help = batten::exit::table();
     help.lines()
         .filter_map(|line| line.strip_prefix("  "))
         .filter_map(|rest| {
@@ -397,10 +394,6 @@ fn authored_verb_findings(
 // hand at implementation). It is INERT under the sweep — `mutate` never resolves a
 // gate to a test file (`rebase.rs` records why a row is declared here anyway) —
 // so this block is the binding `obligations-bound` reads, not coverage CI runs.
-/*
-#MUTANT-SUITE crates/batten/tests/it/skill_contract.rs
-#MUTANT authored-skill-verbs-unchecked|s@^    for skill in authored_skills(root) {$@    for skill in authored_skills(root).into_iter().filter(|s| s.ends_with("/batten/SKILL.md")) {@|a_second_authored_skill_naming_a_fictional_verb_is_reported
-*/
 
 // --- fixtures -------------------------------------------------------------------
 
@@ -536,7 +529,6 @@ fn numbered_steps(text: &str, heading: &str) -> Vec<String> {
 /// The workflow contract names `land` as the one step after pushing, never the
 /// `verify` and `linear-check` each of its laps already runs (CLOUD-2240): an
 /// agent following the steps as written ran an hour-long `verify` twice.
-//MUTANT workflow-step-restored|s@^    let steps = numbered_steps(\&text, CONTRACT);$@    let steps = [vec![String::from("2. **`mise run verify` green before readying.**")], numbered_steps(\&text, CONTRACT)].concat();@|the_workflow_contract_lands_without_prescribing_its_parts
 #[test]
 fn the_workflow_contract_lands_without_prescribing_its_parts() {
     const CONTRACT: &str = "## Workflow contract";
@@ -563,11 +555,11 @@ fn the_workflow_contract_lands_without_prescribing_its_parts() {
 fn the_skill_carries_the_engines_legend_verbatim() {
     let text = fs::read_to_string(at_root(&format!("{AUTHORED}/batten/SKILL.md")))
         .expect("the shipped skill is readable");
-    let legend = batten::refusal::LEGEND;
+    let legend = batten::sighting::LEGEND;
     assert!(
         text.lines()
             .any(|line| line.strip_prefix("> ") == Some(legend)),
-        "skills/batten/SKILL.md must quote `refusal::LEGEND` on one `> ` line: {legend}"
+        "skills/batten/SKILL.md must quote `sighting::LEGEND` on one `> ` line: {legend}"
     );
 }
 

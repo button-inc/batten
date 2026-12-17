@@ -23,7 +23,8 @@ use crate::common;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use batten::rules::{self, Rule};
+use batten::config_model::Rule;
+use batten::rules;
 
 /// A tree-scoped policy row enabling `bundle` over `documents`.
 ///
@@ -42,7 +43,7 @@ use batten::rules::{self, Rule};
 /// alternative is naming a `Vec` at every load site. A test binary is a
 /// short-lived process and the table is tens of entries.
 fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
-    let table: &'static [batten::verdict::DeclaredVerdict] =
+    let table: &'static [batten::config_model::DeclaredVerdict] =
         Box::leak(common::verdicts_in(root).into_boxed_slice());
     batten::policy::Vocabulary {
         patterns: &[],
@@ -56,7 +57,7 @@ fn fixtures(root: &Path) -> batten::policy::Vocabulary<'static> {
 }
 
 fn tree_row(id: &str, bundle: &str, documents: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",
@@ -68,7 +69,8 @@ fn tree_row(id: &str, bundle: &str, documents: &[&str]) -> Rule {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("batten-tree-{name}-{}", std::process::id()));
+    let dir =
+        crate::common::outside_tmp().join(format!("batten-tree-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("policy")).expect("scratch");
     dir
@@ -268,7 +270,7 @@ violation contains {"rule": "by-cause", "verdict": "stray key probe"} if {
 fn check_still_refuses_a_spawning_kind() {
     let root = scratch("spawning");
     write_bundle(&root, NO_STRAY);
-    let command: Rule = serde_json::from_value(serde_json::json!({
+    let command: Rule = batten_facts::json::from_value(batten_facts::json::json!({
         "id": "runs-a-program",
         "kind": "command",
         "scope": "tree",
@@ -722,7 +724,7 @@ violation contains {"rule": "reads-real-keys", "verdict": "fixture x probe"} if 
 
 /// A row declaring a file for line-reading.
 fn lines_row(id: &str, bundle: &str, lines: &[&str]) -> Rule {
-    serde_json::from_value(serde_json::json!({
+    batten_facts::json::from_value(batten_facts::json::json!({
         "id": id,
         "kind": "policy",
         "scope": "tree",

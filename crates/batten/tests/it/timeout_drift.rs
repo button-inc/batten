@@ -136,8 +136,7 @@ fn consumer(name: &str, declared: u32) -> (PathBuf, PathBuf) {
             "name: ci\non: push\njobs:\n  bats:\n    runs-on: ubuntu-latest\n    timeout-minutes: {declared} # budget: p95=40s x3 measured=2026-08-01\n"
         ),
     );
-    git_in(&dir, &["add", "-A"]);
-    git_in(&dir, &["commit", "-qm", "declare the reads"]);
+    crate::common::commit_all(&dir, "declare the reads");
     (dir, scratch(&format!("timeout-drift-{name}-forge")))
 }
 
@@ -194,12 +193,12 @@ fn matrix(n: u32, seconds: u32) -> Vec<String> {
 
 /// `batten <args>` in `dir` against the fixture forge.
 fn against(dir: &Path, forge: &Path, args: &[&str]) -> Output {
-    common::batten()
+    crate::common::in_process()
         .args(args)
         .env("GH_REPO", REPO)
         .env("BATTEN_REST_FIXTURE", forge)
         .current_dir(dir)
-        .output()
+        .streamed_output()
         .expect("the compiled binary runs")
 }
 
