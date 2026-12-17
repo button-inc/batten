@@ -219,6 +219,37 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// A LEADING ARGUMENT THREADED THROUGH ONE FUNCTION: its definition takes the
 /// parameter first, every call passes the argument first, an empty list takes
 /// it alone, and a method or another function of the same last name is kept.
+/// The lap's root, passed as a value (task 58): in a function taking `root`,
+/// `Path::new(".")` becomes `root`; a function without it, a string spelling
+/// it, another path literal and a nested function are left; a second run
+/// rewrites nothing.
+///
+/// Fails by: a text replace (the string and the nested function change), or a
+/// function with no `root` handed a name it does not have.
+#[test]
+fn the_working_directory_becomes_the_callers_root() {
+    const HERE: &[&str] = &["Path::new(\".\")", "std::path::Path::new(\".\")"];
+    const SOURCE: &str = "fn a(root: &Path) { let r = repo_root(Path::new(\".\")); let s = \"Path::new(\\\".\\\")\"; let t = Path::new(\"..\"); }\n\
+                          fn b() { let r = repo_root(Path::new(\".\")); }\n\
+                          fn c(root: &Path) { fn inner() { let r = Path::new(\".\"); } let u = f(std::path::Path::new( \".\" )); }\n";
+    const SHADOWED: &str = "fn d(root: &Path) { let root = repo_root(Path::new(\".\")); f(Path::new(\".\")); }\n\
+                            fn e(root: &Path) { g(|root| Path::new(\".\")); }\n";
+    let once = codemod::here_to_param(SOURCE, Edition::E2024, "root", HERE).expect("parses");
+    assert_eq!(
+        once,
+        "fn a(root: &Path) { let r = repo_root(root); let s = \"Path::new(\\\".\\\")\"; let t = Path::new(\"..\"); }\n\
+         fn b() { let r = repo_root(Path::new(\".\")); }\n\
+         fn c(root: &Path) { fn inner() { let r = Path::new(\".\"); } let u = f(root); }\n"
+    );
+    let twice = codemod::here_to_param(&once, Edition::E2024, "root", HERE).expect("parses");
+    assert_eq!(twice, once, "a second run rewrites nothing");
+    assert_eq!(
+        codemod::here_to_param(SHADOWED, Edition::E2024, "root", HERE).expect("parses"),
+        SHADOWED,
+        "a body that rebinds the name is left whole"
+    );
+}
+
 ///
 /// Fails by: the separator missing on a non-empty list, an empty list given a
 /// stray `, `, a method call `.lines()` matched by name, or a call in test code

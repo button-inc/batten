@@ -2112,6 +2112,76 @@ pub fn redirect_spawned_root(
     Ok(edited)
 }
 
+/// In every function taking a parameter named `param`, each call spelled as
+/// one of `here` (whitespace aside: `Path::new(".")`) becomes `param` (task 58):
+/// the lap's root passed as a value, never resolved against the process's
+/// working directory. A call inside a nested function or closure that takes
+/// no `param` of its own is left: it has no such name in scope.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source` under
+/// `edition`. The source is then not rewritten at all.
+pub fn here_to_param(
+    source: &str,
+    edition: Edition,
+    param: &str,
+    here: &[&str],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let wanted: Vec<String> = here.iter().map(|text| spelled(text)).collect();
+    // A body that rebinds the name (a `let`, a closure parameter, a match
+    // arm) would hand a site the shadow, not the parameter: the function is
+    // left whole.
+    let takes = |function: &ast::Fn| {
+        let declared = function.param_list().is_some_and(|params| {
+            params.params().any(|one| {
+                one.pat()
+                    .is_some_and(|pat| spelled(&pat.syntax().to_string()) == param)
+            })
+        });
+        let shadowed = function.body().is_some_and(|body| {
+            body.syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .any(|bound| bound.name().is_some_and(|name| name.text() == param))
+        });
+        declared && !shadowed
+    };
+    let mut edits: Vec<std::ops::Range<usize>> = Vec::new();
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+    {
+        if !wanted.contains(&spelled(&call.syntax().to_string())) {
+            continue;
+        }
+        // THE NEAREST ENCLOSING FUNCTION OR CLOSURE DECIDES: a closure with
+        // parameters of its own may shadow nothing, so it is looked through;
+        // the first function up the tree must take `param`.
+        let Some(owner) = call.syntax().ancestors().find_map(ast::Fn::cast) else {
+            continue;
+        };
+        if takes(&owner) {
+            let range = call.syntax().text_range();
+            edits.push(usize::from(range.start())..usize::from(range.end()));
+        }
+    }
+    edits.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for range in edits {
+        edited.replace_range(range, param);
+    }
+    Ok(edited)
+}
+
 /// Put `// <mark>` above every statement that calls `call` (by its last path
 /// segment), unless the statement already carries a `PROCESS-BOUNDARY` mark.
 ///

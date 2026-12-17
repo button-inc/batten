@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 4, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 5, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -383,6 +383,14 @@ pub enum Step {
         /// The comment written above the statement.
         mark: String,
     },
+    /// In every function taking a parameter `param`, each call spelled as one
+    /// of `here` (`Path::new(".")`) becomes `param` (schema 1.5).
+    HereToParam {
+        /// The parameter the lookup starts from instead, by its pattern.
+        param: String,
+        /// The spellings of the process working directory replaced.
+        here: Vec<String>,
+    },
     /// `let <name> = <root>();` whose `<name>` the block later spawns becomes
     /// `<to>()`, with `// <mark>` above it (schema 1.4).
     RedirectSpawnedRoot {
@@ -491,6 +499,10 @@ fn door_step(
             crate::codemod::redirect_spawned_root(text, edition, (root, to), mark)
         }
         Step::MarkCalls { call, mark } => crate::codemod::mark_calls(text, edition, call, mark),
+        Step::HereToParam { param, here } => {
+            let here: Vec<&str> = here.iter().map(String::as_str).collect();
+            crate::codemod::here_to_param(text, edition, param, &here)
+        }
         _ => Ok(text.to_owned()),
     }
 }
@@ -586,7 +598,8 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::FoldStdinPipe { .. }
             | Step::FoldHeldWait { .. }
             | Step::RedirectSpawnedRoot { .. }
-            | Step::MarkCalls { .. }) => door_step(door, &text, edition)?,
+            | Step::MarkCalls { .. }
+            | Step::HereToParam { .. }) => door_step(door, &text, edition)?,
         };
     }
     Ok(text)
@@ -664,6 +677,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::FoldStdinPipe { finish, .. } => vec![format!("{finish}(")],
             Step::FoldHeldWait { held, .. } => vec![format!("{held}(")],
             Step::MarkCalls { call, .. } => vec![format!("{call}(")],
+            Step::HereToParam { param, .. } => vec![format!("{param}:")],
         })
         .filter(|literal| !literal.is_empty())
         .collect();
@@ -773,7 +787,8 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
             | Step::FoldStdinPipe { .. }
             | Step::FoldHeldWait { .. }
             | Step::RedirectSpawnedRoot { .. }
-            | Step::MarkCalls { .. }) => other.clone(),
+            | Step::MarkCalls { .. }
+            | Step::HereToParam { .. }) => other.clone(),
             Step::RespellMacro { from, to } => Step::RespellMacro {
                 from: from.clone(),
                 to: spell(to),

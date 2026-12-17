@@ -668,6 +668,33 @@
           ]
         },
         {
+          "description": "In every function taking a parameter `param`, each call spelled as one\nof `here` (`Path::new(\".\")`) becomes `param` (schema 1.5).",
+          "type": "object",
+          "properties": {
+            "here": {
+              "description": "The spellings of the process working directory replaced.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "param": {
+              "description": "The parameter the lookup starts from instead, by its pattern.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "here-to-param"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "param",
+            "here"
+          ]
+        },
+        {
           "description": "`let <name> = <root>();` whose `<name>` the block later spawns becomes\n`<to>()`, with `// <mark>` above it (schema 1.4).",
           "type": "object",
           "properties": {
