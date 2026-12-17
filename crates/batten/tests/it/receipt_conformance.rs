@@ -3767,7 +3767,9 @@ fn unreceipted_laps(case: &Case) -> Outcome {
 #[cfg(target_os = "linux")]
 fn reads_turn(case: &Case) -> Outcome {
     use std::io::Write as _;
-    let pool = Pool::new("a10");
+    // A REAL HOST (17 Dec): the held lap is another process, and an in-memory
+    // host answers only this one, so the held lap reached no store and went red.
+    let pool = Pool::real("a10");
     let config = std::fs::read_to_string(pool.one.join("batten.toml")).expect("the config");
     commit_file(
         &pool.one,
@@ -5867,18 +5869,15 @@ fn add_ran_captures(outcome: &mut Outcome, out: &Output, state: &Path) {
         // A CAPTURE THE LAP ALREADY STREAMED IS NOT COUNTED AGAIN: where a run
         // node's counter lines reach the lap's own stream, `engine_counters`
         // summed them there, and adding the capture doubled every one.
+        // LINE BY LINE (17 Dec, A6): an in-process node streams its lines and
+        // stores them too, and one line the stream lacked added the WHOLE
+        // capture back, so every streamed counter counted twice (`records=2`).
         let streamed: BTreeSet<&str> = text.lines().map(str::trim).collect();
-        if captured
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with("step counters "))
-            .all(|line| streamed.contains(line))
-        {
-            continue;
-        }
         for (name, value) in captured
             .lines()
-            .filter_map(|line| line.trim().strip_prefix("step counters "))
+            .map(str::trim)
+            .filter(|line| !streamed.contains(line))
+            .filter_map(|line| line.strip_prefix("step counters "))
             .flat_map(str::split_whitespace)
             .filter_map(|pair| pair.split_once('='))
         {
