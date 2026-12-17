@@ -3145,11 +3145,11 @@ fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
     // cases stop a lap at.
     // AND RETENTION'S: R1 (T9's hold, a budget committed) and K14 (X8, between
     // the groups a one-byte budget removes).
-    let points: [((&str, Option<u64>), fn(&Path, &str)); 5] = [
+    let points: [LapPoint; 5] = [
         (("receipt-close", None), green_then_edit),
         (("K18", Some(2)), |_, _| {}),
         (("R1", None), |dir, _| {
-            budget_committed(dir, 1_099_511_627_776)
+            budget_committed(dir, 1_099_511_627_776);
         }),
         (("K14", None), three_branches_then_one_byte),
         // T9's fold: a one-unit journaled nextest step, stopped as it folds.
@@ -3243,6 +3243,16 @@ fn an_armed_wired_lap_stop_leaves_what_a_wired_lap_kill_leaves() {
         );
     }
 }
+
+/// One lap-side contract point: the point and its count, and its setup.
+type LapPoint = ((&'static str, Option<u64>), fn(&Path, &str));
+
+/// A held lap's other inputs: its record file, its wiring, its variables.
+type HeldRest<'a> = (
+    Option<&'a Path>,
+    Option<(&'a crate::common::state_host::Host, &'a Path)>,
+    &'a [(&'a str, &'a str)],
+);
 
 /// A0b's setup: a green lap, then `f-b`'s input changed.
 fn green_then_edit(dir: &Path, mark: &str) {
@@ -7483,11 +7493,7 @@ fn lap_held_through(
     case: &str,
     (unit, after): (&str, bool),
     (report, go): (&Path, &Path),
-    (record, wired, envs): (
-        Option<&Path>,
-        Option<(&crate::common::state_host::Host, &Path)>,
-        &[(&str, &str)],
-    ),
+    (record, wired, envs): HeldRest<'_>,
 ) -> common::Batten {
     use crate::common::StateHome as _;
     let bin = Path::new(common::batten_exe())
