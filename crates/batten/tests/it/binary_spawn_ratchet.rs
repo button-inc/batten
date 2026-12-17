@@ -70,12 +70,18 @@ fn census_of(call: &regex::Regex, source: &str) -> (usize, usize) {
             {
                 continue;
             }
-            let above = source[..line_start.saturating_sub(1)]
-                .rsplit('\n')
-                .next()
-                .unwrap_or("")
-                .trim();
-            let above = if line_start == 0 { "" } else { above };
+            let mut above_start = line_start;
+            let mut above = line_above(source, above_start);
+            // AN ARGUMENT ON ITS OWN LINE IS MARKED ABOVE ITS CALL (17 Dec):
+            // rustfmt puts `common::spawned_batten(),` under `let held =
+            // lap_held_through(`, so the line directly above is the call's
+            // opener, and the mark sits over that.
+            if code.is_empty() && above.ends_with('(') {
+                above_start = source[..line_start.saturating_sub(1)]
+                    .rfind('\n')
+                    .map_or(0, |n| n + 1);
+                above = line_above(source, above_start);
+            }
             match above.strip_prefix(MARKER) {
                 Some(reason) if reason.trim().is_empty() => reasonless += 1,
                 Some(_) => {}
@@ -84,6 +90,18 @@ fn census_of(call: &regex::Regex, source: &str) -> (usize, usize) {
         }
     }
     (bare, reasonless)
+}
+
+/// The trimmed line before the one starting at `line_start`, empty at the top.
+fn line_above(source: &str, line_start: usize) -> &str {
+    if line_start == 0 {
+        return "";
+    }
+    source[..line_start - 1]
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .trim()
 }
 
 fn tree_census(dir: &Path) -> (usize, usize) {
@@ -128,6 +146,17 @@ fn an_unannotated_binary_spawn_is_counted_and_a_boundary_one_is_not() {
     let (bare, _) =
         census("pub(crate) fn spawned_batten() -> Batten {\n// common::spawned_batten()\n");
     assert_eq!(bare, 0, "definitions and comments are not call sites");
+    let (bare, _) = census(
+        "// PROCESS-BOUNDARY: a held lap\nlet held = lap_held_through(\n    common::spawned_batten(),\n    &dir,\n);\n",
+    );
+    assert_eq!(bare, 0, "an argument line is marked above its call");
+    let (bare, _) =
+        census("let held = lap_held_through(\n    common::spawned_batten(),\n    &dir,\n);\n");
+    assert_eq!(bare, 1, "an unmarked argument line still counts");
+    let (bare, _) = census(
+        "// PROCESS-BOUNDARY: a held lap\nlet x = 1;\nlet held = f(common::spawned_batten());\n",
+    );
+    assert_eq!(bare, 1, "a mark two statements up exempts nothing");
 }
 
 /// Sentences that once told an author to test behaviour through the binary.
