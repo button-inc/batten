@@ -3560,32 +3560,37 @@ fn reads_turn(case: &Case) -> Outcome {
     common::fifo(&report);
     common::fifo(&go);
     let (one, one_state) = pool.container();
-    let mut held = lap_held(
-        &one,
-        &mark,
-        (TURNER.step, true),
-        (&report, &go),
-        None,
-        Some((&pool.host, &one_state)),
-        &[],
-    );
-    std::fs::read_to_string(&report).expect("the held unit reports");
     let sentinel = pool.ledger.with_file_name(TURN_SENTINEL);
-    std::fs::write(&sentinel, "").expect("turn the unit");
-    let (two, two_state) = pool.container();
-    let second = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
-    assert!(second.status.success(), "{}", stderr(&second));
-    writeln!(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&go)
-            .expect("open the FIFO")
-    )
-    .expect("release the held unit");
-    assert!(
-        held.wait().expect("reap the held lap").success(),
-        "the held lap is green"
+    // THE HELD LAP IN PROCESS beside the second container's lap: it is only
+    // held and released, never killed, so no process boundary is its subject.
+    let (held, ()) = batten_ambient::thread::both(
+        || {
+            lap_held_out(
+                &one,
+                &mark,
+                (TURNER.step, true),
+                (&report, &go),
+                None,
+                Some((&pool.host, &one_state)),
+                &[],
+            )
+        },
+        || {
+            std::fs::read_to_string(&report).expect("the held unit reports");
+            std::fs::write(&sentinel, "").expect("turn the unit");
+            let (two, two_state) = pool.container();
+            let second = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
+            assert!(second.status.success(), "{}", stderr(&second));
+            writeln!(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&go)
+                    .expect("open the FIFO")
+            )
+            .expect("release the held unit");
+        },
     );
+    assert!(held.status.success(), "the held lap is green");
     std::fs::remove_file(&sentinel).expect("turn the unit back");
     let (three, three_state) = pool.container();
     let pulled = lap_wired(
