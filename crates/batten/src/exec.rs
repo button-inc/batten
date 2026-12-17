@@ -423,12 +423,52 @@ fn reap_orphans(pgid: rustix::process::Pid) {
         if std::path::Path::new(&format!("/proc/{}", pgid.as_raw_nonzero())).exists() {
             return;
         }
-        while let Ok(Some(_)) =
-            rustix::process::waitpgid(pgid, rustix::process::WaitOptions::NOHANG)
-        {}
+        // BY PID, NEVER BY GROUP (F5, 17 Dec): `waitpgid` reaps whichever member
+        // is waitable, and with pids wrapping at `pid_max` (32768 here) a group
+        // id is soon another child's — a process that is some other waiter's
+        // direct child, which then read `No child processes`. Only an adopted
+        // zombie of this group that is not its leader is taken.
+        for orphan in adopted_zombies(pgid) {
+            let _ = rustix::process::waitpid(Some(orphan), rustix::process::WaitOptions::NOHANG);
+        }
     }
     #[cfg(not(target_os = "linux"))]
     let _ = pgid;
+}
+
+/// The zombies in group `pgid` whose parent is this process, its leader
+/// excluded: the orphans [`become_subreaper`] adopted from that group, read
+/// from `/proc/<pid>/stat` (`pid (comm) state ppid pgrp ...`).
+#[cfg(target_os = "linux")]
+fn adopted_zombies(pgid: rustix::process::Pid) -> Vec<rustix::process::Pid> {
+    let me = rustix::process::getpid().as_raw_nonzero().get();
+    let group = pgid.as_raw_nonzero().get();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| *pid != group)
+        .filter(|pid| {
+            crate::fsio::stream::bounded_text(
+                Path::new(&format!("/proc/{pid}/stat")),
+                crate::fsio::stream::RECORD_BOUND,
+            )
+            .ok()
+            .and_then(|stat| {
+                // THE NAME MAY HOLD SPACES AND PARENS: fields follow the last `)`.
+                let (_, rest) = stat.rsplit_once(')')?;
+                let mut fields = rest.split_whitespace();
+                let state = fields.next()?;
+                let parent = fields.next()?.parse::<i32>().ok()?;
+                let member_of = fields.next()?.parse::<i32>().ok()?;
+                Some(state == "Z" && parent == me && member_of == group)
+            })
+            .unwrap_or(false)
+        })
+        .filter_map(rustix::process::Pid::from_raw)
+        .collect()
 }
 
 /// What the grace loop parks on: a self-pipe written by `SIGCHLD` and by every
