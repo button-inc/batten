@@ -2547,23 +2547,24 @@ fn x5_k11(case: &Case) -> Outcome {
 #[cfg(unix)]
 fn x5_k12(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
     let case = format!("x5-{}", std::process::id());
-    let mut child = lap_held(&dir, &case, ("f-b", false), (&report, &go), None, None, &[]);
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
+    // THE LAP STOPPED IN PROCESS AT K18 ON `f-b` (the testing trophy): `f-a`
+    // recorded, `f-b`'s unit alive, where a held lap was SIGKILLed.
+    // `an_armed_stop_leaves_what_a_kill_there_leaves` holds K18 to that kill.
+    assert!(node_step(&dir, UNITS[0].step, &case), "f-a runs to its end");
+    batten_ambient::stop::arm(Some("K18"));
+    let stopped = !node_step(&dir, UNITS[1].step, &case);
+    batten_ambient::stop::arm(None);
+    batten_ambient::stop::clear();
+    assert!(stopped, "f-b's node reaches K18");
+    // THE UNIT LEFT RUNNING FINISHES FIRST, as a killed lap's orphan does.
+    for pid in marked_pids(&case) {
+        if let Ok(pid) = u32::try_from(pid) {
+            common::await_gone(pid);
+        }
+    }
     let from = ran(&ledger, 0).len();
     let resumed = lap(&dir, &case);
-    common::await_gone_fd(&pidfd);
     let resumed_ran = ran(&ledger, from);
     let from = ran(&ledger, 0).len();
     let mut outcome = measure(&lap(&dir, &case), &ledger, from);
@@ -7495,15 +7496,22 @@ fn in_process_lap(dir: &Path) -> bool {
 /// (`BATTEN_GRAPH_NODE`), where the engine's K points sit: a bare `step run`
 /// in a checkout is a lap of its own and stops at none of them.
 fn node_lap(dir: &Path) -> bool {
+    UNITS.iter().all(|unit| node_step(dir, unit.step, ""))
+}
+
+/// One unit's step run as a lap's graph node, under `mark` (empty for
+/// none): `true` when it ran to a green end, `false` when it failed or an
+/// armed point stopped it, its store released as a lap's exit releases it.
+fn node_step(dir: &Path, step: &str, mark: &str) -> bool {
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        UNITS.iter().all(|unit| {
-            common::in_process()
-                .current_dir(dir)
-                .args(["step", "run", unit.step])
-                .env(batten::step::GRAPH_NODE, "1")
-                .streamed_output()
-                .is_ok_and(|out| out.status.success())
-        })
+        let mut run = common::in_process()
+            .current_dir(dir)
+            .args(["step", "run", step])
+            .env(batten::step::GRAPH_NODE, "1");
+        if !mark.is_empty() {
+            run = run.env(MARK, mark);
+        }
+        run.streamed_output().is_ok_and(|out| out.status.success())
     }))
     .unwrap_or(false);
     if let Ok(path) = batten::record::units_path(dir) {
