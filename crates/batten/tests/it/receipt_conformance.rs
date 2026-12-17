@@ -4778,18 +4778,8 @@ fn disk_fills(_: &Case) -> Outcome {
 #[cfg(target_os = "linux")]
 fn pin_moves(case: &Case) -> Outcome {
     let (dir, ledger) = fixture(&own(case, ""));
-    let root = dir.parent().expect("the fixture's root").to_path_buf();
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
     let mark = format!("{}-{}", case.id, std::process::id());
-    let mut child = lap_held(&dir, &mark, ("f-b", false), (&report, &go), None, None, &[]);
-    let pid = std::fs::read_to_string(&report).expect("the held unit reports");
-    let pidfd = rustix::process::pidfd_open(
-        rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
-        rustix::process::PidfdFlags::empty(),
-    )
-    .expect("a pidfd on the held unit");
+    stopped_at_f_b_unit(&dir, &mark);
     let config = std::fs::read_to_string(dir.join("batten.toml")).unwrap();
     // THE PIN NAMES THE BUILD UNDER TEST (#1276): no variable makes a dev
     // build answer its package's release, so a pin of that release would be
@@ -4803,9 +4793,6 @@ fn pin_moves(case: &Case) -> Outcome {
         1,
     );
     commit_file(&dir, "batten.toml", &pinned);
-    child.kill().expect("SIGKILL the lap");
-    child.wait().expect("reap the lap");
-    common::await_gone_fd(&pidfd);
     let from = ran(&ledger, 0).len();
     let out = lap(&dir, &mark);
     let mut outcome = measure(&out, &ledger, from);
