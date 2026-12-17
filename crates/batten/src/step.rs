@@ -999,6 +999,14 @@ pub fn counters(err: &mut dyn Write, line: &str) {
 /// DRAINED AT EACH STEP'S START TOO (17 Dec, A6): a step stopped mid-run in
 /// this process left its record undrained, where a killed process takes it
 /// with it, and the next step reported it (`records=2`).
+/// Forget records written but never reported: a lap starts counting from
+/// nothing (17 Dec, A6). A lap stopped in this process left its last
+/// step's record unreported, which a killed process takes with it, and the
+/// next lap's first answer reported it as its own (`records=2`).
+pub(crate) fn forget_unreported_records() {
+    drop(records_line());
+}
+
 fn records_line() -> String {
     let written = RECORDS_WRITTEN
         .lock()

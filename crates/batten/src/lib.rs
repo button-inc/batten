@@ -13889,6 +13889,7 @@ fn run_land_verify_verb(
     // holding one — but a bet is durable precisely because it outlives
     // the process that placed it, so publishing nothing here would tell
     // the gate this tree carries no borrowed range while it does.
+    step::forget_unreported_records();
     let mut standing = speculation::Bet::default();
     let _ = speculation::recover(root, &mut standing);
     // ARMED ONCE, AT THE PROCESS'S START (CLOUD-2991), on the resolved
