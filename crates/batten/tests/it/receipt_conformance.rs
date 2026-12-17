@@ -8272,6 +8272,17 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
         // line lands against `from` says whether `ran` counts it.
         next.counters
             .insert(String::from("ledger"), ran(&ledger, 0).join(" "));
+        // THE NEXT LAP'S OWN ACCOUNT (17 Dec): at K18 its `ran` read 3 after a
+        // kill and 2 after the stop over one ledger, so the lines that count
+        // a run are compared whole.
+        next.counters.insert(
+            String::from("next_lines"),
+            stderr(&next_out)
+                .lines()
+                .filter(|line| line.starts_with("step graph:") || line.starts_with("step counters"))
+                .collect::<Vec<_>>()
+                .join(" | "),
+        );
         let from = ran(&ledger, 0).len();
         let after = measure(&lap(&dir, &mark), &ledger, from);
         (next, after, left_open)
@@ -8291,8 +8302,15 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
         .expect("X6b is a case");
     let shape = |(next, after, open): (Outcome, Outcome, usize)| {
         let keep = |o: &Outcome| {
-            ["records", "ran", "at_kill", "after_next", "ledger"]
-                .map(|k| o.counters.get(k).cloned())
+            [
+                "records",
+                "ran",
+                "at_kill",
+                "after_next",
+                "ledger",
+                "next_lines",
+            ]
+            .map(|k| o.counters.get(k).cloned())
         };
         (keep(&next), keep(&after), open)
     };
