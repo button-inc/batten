@@ -3127,30 +3127,35 @@ fn lap_stopped_by(
     if let Ok(path) = batten::record::units_path(&dir) {
         batten_facts::unit_store::forget_shared(&path);
     }
-    // PROBE (temporary, CLOUD-2904): the step records the stop left.
-    let left = batten::record::units_path(&dir)
-        .ok()
-        .and_then(|path| batten_facts::unit_store::open(&path).ok())
-        .and_then(|units| units.scan(batten_facts::unit_store::STEP_AT_COMMIT).ok())
-        .map_or_else(String::new, |rows| {
-            rows.iter()
-                .map(|row| {
-                    let value = String::from_utf8_lossy(&row.value);
-                    format!(
-                        "{}={}",
-                        String::from_utf8_lossy(&row.key).replace('\0', "/"),
-                        value
-                            .chars()
-                            .take(600)
-                            .collect::<String>()
-                            .replace('\n', ";")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" , ")
-        });
+    // PROBE (temporary, CLOUD-2904): the f-a step records, by key.
+    let listed = |dir: &Path| {
+        batten::record::units_path(dir)
+            .ok()
+            .and_then(|path| batten_facts::unit_store::open(&path).ok())
+            .and_then(|units| units.scan(batten_facts::unit_store::STEP_AT_COMMIT).ok())
+            .map_or_else(String::new, |rows| {
+                rows.iter()
+                    .filter(|row| row.key.starts_with(b"f-a"))
+                    .map(|row| {
+                        let value = String::from_utf8_lossy(&row.value);
+                        let owed = value.lines().find(|line| line.starts_with("owed"));
+                        format!(
+                            "{} {}",
+                            String::from_utf8_lossy(&row.key).replace('\0', "/"),
+                            owed.unwrap_or("-")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" , ")
+            })
+    };
+    let before = listed(&dir);
     let from = ran(&ledger, 0).len();
     let next = lap(&dir, &mark);
+    if let Ok(path) = batten::record::units_path(&dir) {
+        batten_facts::unit_store::forget_shared(&path);
+    }
+    let left = format!("before {before} ; after {}", listed(&dir));
     // RECORDS TOO (17 Dec): A6 counts the next lap's records, and a stop that
     // left a finished unit's record open read 2 where the spec says 1.
     let counters = engine_counters(&next);
