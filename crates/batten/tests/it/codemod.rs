@@ -219,6 +219,36 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// A LEADING ARGUMENT THREADED THROUGH ONE FUNCTION: its definition takes the
 /// parameter first, every call passes the argument first, an empty list takes
 /// it alone, and a method or another function of the same last name is kept.
+/// Each whole-file read is classed by what its first consumer does with the
+/// text (S1): the streamed form it moves to.
+///
+/// Fails by: a read counted inside a string, a same-named method counted, an
+/// adapter (`?`, `.unwrap()`) hiding the binding, or the first use after the
+/// `let` missed.
+#[test]
+fn a_whole_file_read_is_classed_by_its_consumer() {
+    use codemod::ReadUse::{Compare, Lines, Match, Parse, Prefix, Whole};
+    const SOURCE: &str = "fn a(p: &Path) -> R {\n\
+        let text = fsio::read_to_string(p)?;\n\
+        for line in text.lines() {}\n\
+        let doc: T = toml::from_str(&fsio::read_to_string(p).unwrap())?;\n\
+        let head = fsio::read_to_string(p).ok()?;\n\
+        if head.starts_with(\"#!\") {}\n\
+        let hay = fsio::read_to_string(p).unwrap_or_default();\n\
+        let hit = hay.contains(\"x\");\n\
+        assert_eq!(fsio::read_to_string(p).unwrap(), \"y\");\n\
+        let kept = fsio::read_to_string(p)?;\n\
+        out.write_all(kept.as_bytes())?;\n\
+        let s = \"fsio::read_to_string(p)\"; r.read_to_string(&mut s);\n\
+        }\n";
+    let classes: Vec<codemod::ReadUse> =
+        codemod::read_uses(SOURCE, Edition::E2024, &["fsio::read_to_string"])
+            .into_iter()
+            .map(|(_, class)| class)
+            .collect();
+    assert_eq!(classes, [Lines, Parse, Prefix, Match, Compare, Whole]);
+}
+
 /// Two parameters fold into one tuple, the definition and every bare call
 /// alike (task 58: threading `root` puts a verb over clippy's limit).
 ///

@@ -542,6 +542,248 @@ pub fn redirect_calls(
     redirect_calls_within(source, edition, (from, to), &[])
 }
 
+/// What a whole-file read's text is used for, read off its first consumer
+/// (S1, CLOUD-2904): the streamed form each eager read moves to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ReadUse {
+    /// Parsed as a document (`toml::`, `serde_json::`, `yaml`, `Document`,
+    /// `.parse`): the S2/S3 stream parsers.
+    Parse,
+    /// Folded by line (`.lines()`): `fsio::stream::fold_lines`.
+    Lines,
+    /// Tested for a prefix (`.starts_with`): `fsio::stream::begins_with`.
+    Prefix,
+    /// Tested for a substring or match (`.contains`, `.find`, a regex): a
+    /// streamed matcher.
+    Match,
+    /// Compared whole (`==`, `!=`, `assert_eq!`): `fsio::stream::holds` or
+    /// `same_contents`.
+    Compare,
+    /// Anything else: read and judged.
+    Whole,
+}
+
+/// Each call in `source` spelled as one of `calls` (a whole-file read,
+/// `fsio::read_to_string`), with its byte offset and the [`ReadUse`] its first
+/// consumer makes of the text. The text is followed through `?`, `.unwrap()`,
+/// `.ok()` and the like to the `let` it binds, then to that binding's first use
+/// later in the same function.
+///
+/// Counting only: nothing is rewritten.
+#[must_use]
+pub fn read_uses(source: &str, edition: Edition, calls: &[&str]) -> Vec<(usize, ReadUse)> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let root = parse.syntax_node();
+    let mut found = Vec::new();
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        let spelled_callee = spelled(&callee.syntax().to_string());
+        if !calls
+            .iter()
+            .any(|want| spelled_callee.ends_with(&spelled(want)))
+        {
+            continue;
+        }
+        // Climb the adapters (`?`, `.unwrap()`, `.ok()`, `.context(..)`) to the
+        // expression that is the text itself.
+        let mut text = call.syntax().clone();
+        while let Some(up) = text.parent() {
+            let adapts = ast::TryExpr::can_cast(up.kind())
+                || ast::MethodCallExpr::cast(up.clone()).is_some_and(|method| {
+                    method
+                        .receiver()
+                        .is_some_and(|receiver| receiver.syntax() == &text)
+                        && method.name_ref().is_some_and(|name| {
+                            matches!(
+                                name.text().to_string().as_str(),
+                                "unwrap"
+                                    | "expect"
+                                    | "ok"
+                                    | "unwrap_or_default"
+                                    | "context"
+                                    | "with_context"
+                                    | "map_err"
+                                    | "unwrap_or_else"
+                                    | "unwrap_or"
+                            )
+                        })
+                });
+            if !adapts {
+                break;
+            }
+            text = up;
+        }
+        let at = usize::from(call.syntax().text_range().start());
+        found.push((at, read_use_of(&text)));
+    }
+    // A MACRO'S ARGUMENTS ARE A TOKEN TREE, never parsed as calls: a read inside
+    // `assert_eq!(..)` is found token by token, so it is not missed. A string
+    // token is one token, so a spelling inside a literal never matches.
+    for mac in root.descendants().filter_map(ast::MacroCall::cast) {
+        let Some(tree) = mac.token_tree() else {
+            continue;
+        };
+        let compares = mac.path().is_some_and(|path| {
+            let path = path.syntax().to_string();
+            path.ends_with("assert_eq") || path.ends_with("assert_ne")
+        });
+        let tokens: Vec<ra_ap_syntax::SyntaxToken> = tree
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        // The tokens' texts joined, with each token's start in the joined text.
+        let mut joined = String::new();
+        let mut starts = Vec::with_capacity(tokens.len());
+        for token in &tokens {
+            starts.push(joined.len());
+            joined.push_str(token.text());
+        }
+        for want in calls {
+            let needle = format!("{}(", spelled(want));
+            for (offset, _) in joined.match_indices(&needle) {
+                // On a token boundary, and not the tail of a longer path.
+                let Ok(first) = starts.binary_search(&offset) else {
+                    continue;
+                };
+                if joined[..offset].ends_with(':') {
+                    continue;
+                }
+                let at = usize::from(tokens[first].text_range().start());
+                found.push((
+                    at,
+                    if compares {
+                        ReadUse::Compare
+                    } else {
+                        ReadUse::Whole
+                    },
+                ));
+            }
+        }
+    }
+    found.sort_by_key(|(at, _)| *at);
+    found
+}
+
+/// The [`ReadUse`] of the expression `text`: its own consumer, or, where it
+/// is bound by a `let`, the binding's first use.
+fn read_use_of(text: &ra_ap_syntax::SyntaxNode) -> ReadUse {
+    let Some(parent) = text.parent() else {
+        return ReadUse::Whole;
+    };
+    if let Some(stmt) = ast::LetStmt::cast(parent.clone()) {
+        let Some(ast::Pat::IdentPat(bound)) = stmt.pat() else {
+            return ReadUse::Whole;
+        };
+        let Some(name) = bound.name().map(|name| name.text().to_string()) else {
+            return ReadUse::Whole;
+        };
+        let after = stmt.syntax().text_range().end();
+        let Some(body) = stmt.syntax().ancestors().find_map(ast::Fn::cast) else {
+            return ReadUse::Whole;
+        };
+        return body
+            .syntax()
+            .descendants()
+            .filter_map(ast::NameRef::cast)
+            .filter(|used| {
+                used.text() == name.as_str() && used.syntax().text_range().start() >= after
+            })
+            .find_map(|used| {
+                used.syntax()
+                    .ancestors()
+                    .find_map(ast::PathExpr::cast)
+                    .map(|path| consumer_of(path.syntax()))
+            })
+            .unwrap_or(ReadUse::Whole);
+    }
+    consumer_of(text)
+}
+
+/// What the immediate consumer of `node` does with it.
+fn consumer_of(node: &ra_ap_syntax::SyntaxNode) -> ReadUse {
+    let mut at = node.clone();
+    // Look through a borrow or a deref: `&text`, `*text`, `text.as_str()`.
+    while let Some(up) = at.parent() {
+        let through = ast::RefExpr::can_cast(up.kind())
+            || ast::PrefixExpr::can_cast(up.kind())
+            || ast::ParenExpr::can_cast(up.kind())
+            || ast::MethodCallExpr::cast(up.clone()).is_some_and(|method| {
+                method.name_ref().is_some_and(|name| {
+                    matches!(
+                        name.text().to_string().as_str(),
+                        "as_str" | "as_bytes" | "trim" | "trim_end"
+                    )
+                })
+            });
+        if !through {
+            break;
+        }
+        at = up;
+    }
+    let Some(up) = at.parent() else {
+        return ReadUse::Whole;
+    };
+    if let Some(method) = ast::MethodCallExpr::cast(up.clone()) {
+        let name = method
+            .name_ref()
+            .map_or_else(String::new, |name| name.text().to_string());
+        return match name.as_str() {
+            "lines" | "split_terminator" => ReadUse::Lines,
+            "starts_with" | "strip_prefix" => ReadUse::Prefix,
+            "contains" | "find" | "matches" | "match_indices" | "is_match" => ReadUse::Match,
+            "parse" => ReadUse::Parse,
+            "eq" | "ne" => ReadUse::Compare,
+            _ => ReadUse::Whole,
+        };
+    }
+    if let Some(bin) = ast::BinExpr::cast(up.clone()) {
+        return if matches!(
+            bin.op_kind(),
+            Some(ast::BinaryOp::CmpOp(ast::CmpOp::Eq { .. }))
+        ) {
+            ReadUse::Compare
+        } else {
+            ReadUse::Whole
+        };
+    }
+    let call = up
+        .ancestors()
+        .take(2)
+        .find_map(ast::CallExpr::cast)
+        .and_then(|call| call.expr())
+        .map_or_else(String::new, |callee| spelled(&callee.syntax().to_string()));
+    let parsers = [
+        "toml::",
+        "serde_json::",
+        "yaml",
+        "Document",
+        "from_str",
+        "parse",
+    ];
+    if parsers.iter().any(|parser| call.contains(parser)) {
+        return ReadUse::Parse;
+    }
+    if call.contains("Regex") || call.contains("is_match") {
+        return ReadUse::Match;
+    }
+    if up
+        .ancestors()
+        .find_map(ast::MacroCall::cast)
+        .and_then(|mac| mac.path())
+        .is_some_and(|path| {
+            let path = path.syntax().to_string();
+            path.ends_with("assert_eq") || path.ends_with("assert_ne")
+        })
+    {
+        return ReadUse::Compare;
+    }
+    ReadUse::Whole
+}
+
 /// How many attributes in `source` escape `lint`: each `#[expect(..)]` or
 /// `#[allow(..)]` (outer or inner) whose lint list names it, read off the parsed
 /// syntax tree (#1276).

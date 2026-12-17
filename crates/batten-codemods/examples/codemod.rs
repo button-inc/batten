@@ -33,6 +33,14 @@ fn main() -> std::io::Result<()> {
         let root = args.next().unwrap_or_else(|| String::from("crates"));
         return run_file(&mut out, &recipe_path, std::path::Path::new(&root));
     }
+    // `census <root> <call>…`: each whole-file read under `root` spelled as one
+    // of the calls, classed by its first consumer (S1). Counts per class, and
+    // the pointer list written to `target/census/reads.txt`.
+    if asked == "census" {
+        let root = std::path::PathBuf::from(args.next().unwrap_or_else(|| String::from("crates")));
+        let calls: Vec<String> = args.collect();
+        return run_census(&mut out, &root, &calls);
+    }
     if asked == "levels" || asked == "suggest" {
         return run_graph(&mut out, &asked, &mut args);
     }
@@ -227,6 +235,37 @@ fn run_fix(out: &mut impl std::io::Write, scope: &[String]) -> std::io::Result<(
 
 /// Every `.rs` file under `dir`, fixtures and build output excluded: a fixture
 /// is input data some case reads byte for byte, never code to migrate.
+/// `census`: counts per [`batten::codemod::ReadUse`], pointers to a file.
+fn run_census(
+    out: &mut dyn std::io::Write,
+    root: &std::path::Path,
+    calls: &[String],
+) -> std::io::Result<()> {
+    use std::fmt::Write as _;
+    let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut pointers = String::new();
+    for path in walk(root) {
+        let Ok(source) = batten::fsio::read_to_string(&path) else {
+            continue;
+        };
+        for (at, class) in
+            batten::codemod::read_uses(&source, batten::codemod::Edition::E2024, &calls)
+        {
+            let line = source[..at].matches('\n').count() + 1;
+            let class = format!("{class:?}");
+            let _ = writeln!(pointers, "{}:{line} {class}", path.display());
+            *counts.entry(class).or_default() += 1;
+        }
+    }
+    let list = std::path::Path::new("target/census/reads.txt");
+    batten::durable::replace(list, pointers)?;
+    for (class, count) in &counts {
+        writeln!(out, "{class} {count}")?;
+    }
+    writeln!(out, "pointers {}", list.display())
+}
+
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     walk_matching(dir, &|path| path.extension().is_some_and(|ext| ext == "rs"))
 }
