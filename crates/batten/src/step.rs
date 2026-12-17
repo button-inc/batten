@@ -1003,14 +1003,40 @@ pub fn counters(err: &mut dyn Write, line: &str) {
 /// nothing (17 Dec, A6). A lap stopped in this process left its last
 /// step's record unreported, which a killed process takes with it, and the
 /// next lap's first answer reported it as its own (`records=2`).
+///
+/// A LAP STARTS EVERY PER-STEP COUNT AFRESH (17 Dec, B2, E2): the base lines
+/// already reported and the bases that keyed are per lap too, so a second lap
+/// in this process reports each step's base again.
 pub(crate) fn forget_unreported_records() {
-    drop(records_line());
+    if let Ok(mut written) = RECORDS_WRITTEN.lock() {
+        written.clear();
+    }
+    if let Ok(mut reported) = BASE_REPORTED.lock() {
+        reported.clear();
+    }
+    if let Ok(mut keyed) = BASE_KEYED.lock() {
+        keyed.clear();
+    }
 }
 
-fn records_line() -> String {
-    let written = RECORDS_WRITTEN
-        .lock()
-        .map_or(0, |mut written| std::mem::take(&mut *written).len());
+/// `step`'s records written since its last line, which it then forgets.
+///
+/// ONE STEP'S OWN (17 Dec, B2, E2): an in-process graph runs its nodes in
+/// parallel in one process, and a drain of the whole set took a sibling
+/// step's records as this one's. A record's key starts with its step.
+fn records_line(step: &str) -> String {
+    let prefix = format!("{step}\0");
+    let written = RECORDS_WRITTEN.lock().map_or(0, |mut written| {
+        let mine: Vec<Vec<u8>> = written
+            .iter()
+            .filter(|key| key.starts_with(prefix.as_bytes()))
+            .cloned()
+            .collect();
+        for key in &mine {
+            written.remove(key);
+        }
+        mine.len()
+    });
     format!("step counters records={written}")
 }
 
@@ -1416,7 +1442,7 @@ fn answer_at_head(
         // whose tools say what they said when it was written still answers.
         || (here.nonfile != "-"
             && current_nonfile(root, row, args, command).is_none_or(|now| now != here.nonfile));
-    BASE_KEYED.store(moved, std::sync::atomic::Ordering::SeqCst);
+    base_keyed(step, moved);
     base_counters(
         err,
         step,
@@ -1491,7 +1517,7 @@ fn base_answer(
     })?;
     let nonfile = current_nonfile(root, &row, args, command)?;
     let keyed = keyed_against(&diffs, &nonfile, record);
-    BASE_KEYED.store(keyed, std::sync::atomic::Ordering::SeqCst);
+    base_keyed(step, keyed);
     base_counters(err, step, &diff_counters(kind, keyed));
     let answer = if keyed {
         None
@@ -1566,9 +1592,28 @@ fn base_counters(err: &mut dyn Write, step: &str, line: &str) {
 static BASE_REPORTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-/// Whether this process's base comparison keyed its step: its counters line
-/// counted the key, so the miss that follows must not count it again.
-static BASE_KEYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The steps whose base comparison keyed them: the counters line counted the
+/// key, so the miss that follows must not count it again. PER STEP (17 Dec,
+/// B2, E2): one flag for the process was set by one in-process node and taken
+/// by its parallel sibling, whose keyed miss then went uncounted.
+static BASE_KEYED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Mark whether `step`'s base comparison keyed it.
+fn base_keyed(step: &str, keyed: bool) {
+    if let Ok(mut held) = BASE_KEYED.lock() {
+        if keyed {
+            held.insert(step.to_owned());
+        } else {
+            held.remove(step);
+        }
+    }
+}
+
+/// Whether `step`'s base keyed it, forgetting the mark.
+fn take_base_keyed(step: &str) -> bool {
+    BASE_KEYED.lock().is_ok_and(|mut held| held.remove(step))
+}
 
 /// The shared receipt store's two calls a step makes, INJECTED, NEVER
 /// IMPORTED (CLOUD-2821): naming `land::receipts` from here put `step` back in
@@ -3125,7 +3170,7 @@ async fn run_step_once(
     watched: Option<&Path>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    drop(records_line());
+    drop(records_line(step));
     // ONE RUNNER PER STEP AT A TIME (CLOUD-2783). hk's hooks start the same
     // step in parallel, each found no receipt, and each ran it: measured on lap
     // 33, `lint:clippy` ran three times at once, ~20 minutes a lap. Held across
@@ -3274,7 +3319,7 @@ async fn run_step_once(
     before_close(&answer, err);
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
         record_close(Path::new("."), (step, args), command, start, value);
-        counters(err, &records_line());
+        counters(err, &records_line(step));
     }
     ran
 }
@@ -3384,9 +3429,7 @@ pub fn answer_before_running(
     // the step already counted it on its own line. A KEYED HIT IS NOT (17
     // Dec, measured): counting it moved A1, B1, B16, B22, D3, D4, D12, F1 and
     // P2, whose specs read a hit as `keys=0`.
-    if matches!(answer, Answer::Miss(_) | Answer::Suspect(_))
-        && !BASE_KEYED.swap(false, std::sync::atomic::Ordering::SeqCst)
-    {
+    if matches!(answer, Answer::Miss(_) | Answer::Suspect(_)) && !take_base_keyed(step) {
         counters(err, "step counters keys=1");
     }
     if !matches!(answer, Answer::Hit(_) | Answer::Red(..)) {
@@ -3408,7 +3451,7 @@ fn answered(
     };
     if let Some(start) = start {
         record_close(Path::new("."), (step, args), command, start, key);
-        counters(err, &records_line());
+        counters(err, &records_line(step));
     }
     match answer {
         Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),
@@ -3581,7 +3624,7 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
     // A HIT IS MEASURED, NEVER SILENT (CLOUD-3043): it compared nothing,
     // keyed nothing new and ran nothing, and a zero-change lap says so.
     counters(err, "step counters diffs=0 keys=0 minted=0");
-    counters(err, &records_line());
+    counters(err, &records_line(step));
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
     record_pass(step);
     ExitCode::Success

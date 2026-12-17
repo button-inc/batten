@@ -310,6 +310,15 @@ pub fn add_leading_argument(
             continue;
         }
         if let Some(params) = definition.param_list() {
+            // IDEMPOTENT (17 Dec): a definition that already takes `param`
+            // first is left as it is, so a second run rewrites nothing.
+            if params
+                .params()
+                .next()
+                .is_some_and(|first| spelled(&first.syntax().to_string()) == spelled(param))
+            {
+                continue;
+            }
             let empty = params.params().next().is_none() && params.self_param().is_none();
             if let Some(insert) = after_open(params.syntax(), param, empty) {
                 inserts.push(insert);
@@ -333,6 +342,14 @@ pub fn add_leading_argument(
             } else {
                 arg
             };
+            // IDEMPOTENT: a call that already passes it first is left too.
+            if args
+                .args()
+                .next()
+                .is_some_and(|first| spelled(&first.syntax().to_string()) == spelled(passed))
+            {
+                continue;
+            }
             if let Some(insert) = after_open(args.syntax(), passed, empty) {
                 inserts.push(insert);
             }
@@ -434,6 +451,12 @@ fn names_function(path: &ast::Path, function: &str) -> bool {
         && prefix
             .iter()
             .all(|segment| matches!(segment.as_str(), "crate" | "self" | "super"))
+}
+
+/// `text` with its whitespace dropped: two spellings of one parameter or
+/// argument compare equal however they are spaced.
+fn spelled(text: &str) -> String {
+    text.split_whitespace().collect()
 }
 
 /// Whether `node` sits in test code: under a function carrying `#[test]`, or a

@@ -252,6 +252,15 @@ fn a_leading_argument_reaches_the_definition_and_every_call() {
          #[cfg(test)] mod tests { fn t() { let _ = picked(&mut Input::default(), \"b\"); } }\n\
          #[test] fn u() { assert!(picked(&mut Input::default(), \"c\").is_empty() && x.picked(1)); }\n"
     );
+    // IDEMPOTENT (17 Dec): a second run over its own output changes nothing,
+    // where it once added the parameter and every argument again.
+    for function in ["lines", "picked"] {
+        assert_eq!(
+            codemod::add_leading_argument(&edited, Edition::E2021, function, THREAD).unwrap(),
+            edited,
+            "{function} again"
+        );
+    }
 }
 
 /// A file whose only mention of the trait is in a string, a comment, and an
