@@ -672,12 +672,26 @@ impl Units {
         record_len(&self.path);
     }
 
+    /// A write transaction, the length sidecar dropped first (17 Dec, the
+    /// lap contract at receipt-close): redb shrinks its file on commit, so a
+    /// kill after a shrinking commit and before [`Self::committed`] left a
+    /// length longer than the intact file, read as torn, and the whole store
+    /// was set aside. No sidecar reads as never torn; the next commit writes
+    /// it again.
+    fn begin_write(&self) -> Result<redb::WriteTransaction, redb::TransactionError> {
+        // Best-effort, as the sidecar is: one left in place is the old,
+        // pre-commit length, which is what this guards against only when the
+        // commit then shrinks the file.
+        let _ = std::fs::remove_file(length_sidecar(&self.path));
+        self.db.begin_write()
+    }
+
     fn write<T>(
         &self,
         table: &str,
         body: impl FnOnce(&mut redb::Table<'_, &'static [u8], &'static [u8]>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         let out = {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
@@ -766,7 +780,7 @@ impl Units {
         );
         // THE ROW AND ITS GROUP'S RECENCY IN ONE TRANSACTION (CLOUD-2979): a
         // kill between them can never leave a row its group does not cover.
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
@@ -832,7 +846,7 @@ impl Units {
             .as_ref()
             .map(|(step, branch)| (step.as_str(), branch.as_str()));
         let minter = self.minter.lock().map_err(fail)?.clone();
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
@@ -907,7 +921,7 @@ impl Units {
         if !self.used.lock().map_err(fail)?.insert(group) {
             return Ok(());
         }
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         stamp_group(&txn, step, branch)?;
         txn.commit().map_err(fail)?;
@@ -932,7 +946,7 @@ impl Units {
     ///
     /// `StoreError` when the underlying store fails.
     pub fn stored_bytes(&self) -> Result<u64, StoreError> {
-        let txn = self.db.begin_write().map_err(fail)?;
+        let txn = self.begin_write().map_err(fail)?;
         let bytes = txn.stats().map_err(fail)?.stored_bytes();
         txn.abort().map_err(fail)?;
         Ok(bytes)
@@ -959,7 +973,7 @@ impl Units {
                 }
             }
         }
-        let mut txn = self.db.begin_write().map_err(fail)?;
+        let mut txn = self.begin_write().map_err(fail)?;
         txn.set_durability(COMMIT_DURABILITY).map_err(fail)?;
         for (table, key) in &doomed {
             let mut handle = txn.open_table(definition(table)).map_err(fail)?;
