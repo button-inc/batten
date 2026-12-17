@@ -577,7 +577,7 @@ pub fn enter(argv: &[std::ffi::OsString], err: &mut dyn Write) -> Result<Entered
     let followed = match words
         .as_deref()
         .filter(|_| may_follow)
-        .map(|args| follow_pin(hook_path, &overrides, args))
+        .map(|args| follow_pin(Path::new("."), hook_path, &overrides, args))
     {
         None => Followed::Nothing,
         Some(Ok(followed)) => followed,
@@ -744,9 +744,15 @@ pub fn run(
             rules::run_all_over,
             RunRequest::spawning(flags.json, &flags.rule).split(flags.half, &flags.keyed_base),
         ),
-        Some(Command::Config { command }) => {
-            run_config(&mut input, &command, &overrides, mode, out, err)
-        }
+        Some(Command::Config { command }) => run_config(
+            Path::new("."),
+            &mut input,
+            &command,
+            &overrides,
+            mode,
+            out,
+            err,
+        ),
         Some(Command::Spec { format }) => run_spec(format, out),
         // CLOUD-1718. No config is resolved and nothing is read: the §8 chain
         // has nothing to contribute to a fold over two integers, and threading it
@@ -756,12 +762,14 @@ pub fn run(
             findings,
             unjudgeable,
         }) => Ok(exit::ExitCode::combine(findings, unjudgeable)),
-        Some(Command::ShowAgent { json }) => run_show_agent(json, &overrides, out),
-        Some(Command::Doctor { command }) => run_doctor(&mut input, &command, &overrides, out, err),
-        Some(Command::Codemod { command }) => run_codemod(&command, out),
+        Some(Command::ShowAgent { json }) => run_show_agent(Path::new("."), json, &overrides, out),
+        Some(Command::Doctor { command }) => {
+            run_doctor(Path::new("."), &mut input, &command, &overrides, out, err)
+        }
+        Some(Command::Codemod { command }) => run_codemod(Path::new("."), &command, out),
         // `init` reads no config — it is the verb that exists because there is
         // none — so the §8 chain is deliberately not threaded through it.
-        Some(Command::Init { dry_run }) => run_init(dry_run, mode, out, err),
+        Some(Command::Init { dry_run }) => run_init(Path::new("."), dry_run, mode, out, err),
         // `baseline` reads config — it evaluates the same rules `check` does, and
         // its minting predicate consults `must_land_on` — so the §8 chain is
         // threaded through it like any other rule-running verb.
@@ -777,13 +785,17 @@ pub fn run(
         // unreadable authority is still a usage error here: a pattern table nobody
         // could read is a gate that silently did not run.
         Some(Command::Exec(request)) => run_exec(&request, &overrides, err),
-        Some(Command::Capture { command }) => run_capture(&command, mode, out, err),
+        Some(Command::Capture { command }) => run_capture(Path::new("."), &command, mode, out, err),
         // The one verb whose reach leaves this machine (CLOUD-1260). Declared
         // unclassified in `SURFACE` for that reason, so it is excluded from §5's
         // derived read-only allowlist by construction rather than by good
         // behaviour.
-        Some(Command::Mcp { command }) => run_mcp(&mut input, &command, &overrides, out, err),
-        Some(Command::Target { command }) => run_target(&input, &command, &overrides, mode, err),
+        Some(Command::Mcp { command }) => {
+            run_mcp(Path::new("."), &mut input, &command, &overrides, out, err)
+        }
+        Some(Command::Target { command }) => {
+            run_target(Path::new("."), &input, &command, &overrides, mode, err)
+        }
         Some(Command::Hook {
             harness,
             instant,
@@ -813,7 +825,9 @@ pub fn run(
         }
         // The receipt verbs read their own git facts; the §8 config chain does
         // not apply — a receipt records policy (as a digest), it never resolves it.
-        Some(Command::Receipt { command }) => run_receipt(command, &overrides, mode, out, err),
+        Some(Command::Receipt { command }) => {
+            run_receipt(Path::new("."), command, &overrides, mode, out, err)
+        }
         Some(Command::Policy { command }) => run_policy(command, &overrides, mode, out, err),
         // `lint <kind>` reads text the caller names and answers about its shape.
         // The §8 config chain is deliberately not threaded through it: the schema
@@ -827,7 +841,7 @@ pub fn run(
         // Edits the COMMITTED authority, never a layered view of it: the rows
         // it changes have to exist in the file it writes (CLOUD-2290).
         Some(Command::Preset { command }) => match command {
-            PresetCommand::Eject { target } => run_preset_eject(&target, out),
+            PresetCommand::Eject { target } => run_preset_eject(Path::new("."), &target, out),
         },
         // Commit metadata is neither tree content nor a mediated call, so the §8
         // config chain supplies the patterns and git supplies the object. The
@@ -843,6 +857,7 @@ pub fn run(
                 range,
                 message,
             } => run_commit_check(
+                Path::new("."),
                 json,
                 range.as_deref(),
                 message.as_deref(),
@@ -852,7 +867,9 @@ pub fn run(
             ),
         },
         Some(Command::Worktree { command }) => match command {
-            WorktreeCommand::Status { json } => run_worktree_status(json, &overrides, out),
+            WorktreeCommand::Status { json } => {
+                run_worktree_status(Path::new("."), json, &overrides, out)
+            }
         },
         Some(Command::Override { command }) => {
             run_override(&mut input, command, &overrides, out, err)
@@ -864,7 +881,9 @@ pub fn run(
         // is why nothing on the `check` or `hook` surface may reach this module —
         // `policy/module-layering.rego` forbids both edges over the resolved use
         // graph rather than by review.
-        Some(Command::Lease { command }) => run_lease(command, &overrides, out, err),
+        Some(Command::Lease { command }) => {
+            run_lease(Path::new("."), command, &overrides, out, err)
+        }
         // The landing lap (CLOUD-1335). It reaches the network through `lease`
         // and the worktree through `gitwrite`, so the same two edges are
         // forbidden — transitively, which the layering table states rather than
@@ -872,11 +891,13 @@ pub fn run(
         Some(Command::Land { command }) => {
             // A LAND THAT RETURNS ENDS ITS LAP CGROUP (9 Dec): a stop at the
             // disk floor returned with the step's own group leaders running.
-            let ended = run_land(&command, out, err);
+            let ended = run_land(Path::new("."), &command, out, err);
             exec::end_own_lap_cgroup();
             ended
         }
-        Some(Command::Wiring { command }) => run_wiring(&command, mode, &overrides, err),
+        Some(Command::Wiring { command }) => {
+            run_wiring(Path::new("."), &command, mode, &overrides, err)
+        }
         // The refinement gate and the pull-time claim (CLOUD-1121). Both read
         // the payload the caller supplies — or, under `--issue`, the one the
         // engine already captured, which is the whole point of the row.
@@ -889,27 +910,45 @@ pub fn run(
         Some(Command::Landed { command }) => {
             run_landed(&mut input, command, mode, &overrides, out, err)
         }
-        Some(Command::Claim { command }) => {
-            run_claim(&mut input, command, mode, &overrides, out, err)
+        Some(Command::Claim { command }) => run_claim(
+            Path::new("."),
+            &mut input,
+            command,
+            mode,
+            &overrides,
+            out,
+            err,
+        ),
+        Some(Command::Session { command }) => {
+            run_session(Path::new("."), &command, mode, &overrides, out, err)
         }
-        Some(Command::Session { command }) => run_session(&command, mode, &overrides, out, err),
         // The adopted runner's surface contract (CLOUD-947). No config chain and
         // no rule set: the subject is the pinned binary's own answer about
         // itself, and a `batten.toml` row could only say where the artifact is —
         // which the engine already states, because the engine writes it.
-        Some(Command::Hk { command }) => run_hk(command, mode, out, err),
+        Some(Command::Hk { command }) => run_hk(Path::new("."), command, mode, out, err),
         // The green verdict (CLOUD-1143). Reads a reading, never the network:
         // the fetch stays with the poller that already holds the body.
         Some(Command::Checks { command }) => run_checks(&mut input, command, out, err),
-        Some(Command::Pr { command }) => run_pr(&mut input, command, &overrides, mode, out, err),
+        Some(Command::Pr { command }) => run_pr(
+            Path::new("."),
+            &mut input,
+            command,
+            &overrides,
+            mode,
+            out,
+            err,
+        ),
         // The task registry (CLOUD-425). No config chain: the store is the git
         // dir's, and no key could layer over "what is running right now".
-        Some(Command::Task { command }) => run_task(command, out, err),
+        Some(Command::Task { command }) => run_task(Path::new("."), command, out, err),
         // One task per clone (CLOUD-428), on the same store and for the same
         // reason: the lock is the git dir's, and no config key could layer over
         // "is a second one of these already running here".
-        Some(Command::Singleton { command }) => run_singleton(command, out, err),
-        Some(Command::Review { command }) => run_review(&mut input, command, out, err),
+        Some(Command::Singleton { command }) => run_singleton(Path::new("."), command, out, err),
+        Some(Command::Review { command }) => {
+            run_review(Path::new("."), &mut input, command, out, err)
+        }
         // The ledger is a committed file the consumer declares; the §8 config
         // chain supplies its path and taxonomy and nothing else layers.
         Some(Command::Defects { command }) => match command {
@@ -933,18 +972,22 @@ pub fn run(
         // The corpus is stdin's and nothing else (CLOUD-324); the §8 chain
         // supplies one ceiling and no second source of records.
         Some(Command::Design { command }) => match command {
-            DesignCommand::Audit { json } => run_design_audit(&mut input, json, &overrides, out),
+            DesignCommand::Audit { json } => {
+                run_design_audit(Path::new("."), &mut input, json, &overrides, out)
+            }
         },
-        Some(Command::Startup { session: true, .. }) => run_session_setup(&overrides),
+        Some(Command::Startup { session: true, .. }) => {
+            run_session_setup(Path::new("."), &overrides)
+        }
         // THE DISPATCH IS `startup --repair` (CLOUD-2840), the spelling every
         // release parses: where this session's setup is owed, that IS the task.
         Some(Command::Startup {
             repair: true,
             json: false,
             ..
-        }) if session_setup_owed() => run_session_setup(&overrides),
+        }) if session_setup_owed(Path::new(".")) => run_session_setup(Path::new("."), &overrides),
         Some(Command::Startup { repair, json, .. }) => {
-            run_startup(repair, json, &overrides, out, err)
+            run_startup(Path::new("."), repair, json, &overrides, out, err)
         }
         Some(Command::Provision { command }) => match command {
             ProvisionCommand::Status { json } => run_provision_status(json, &overrides, out),
@@ -956,6 +999,7 @@ pub fn run(
         Some(Command::State { command }) => match command {
             StateCommand::Adopt { store } => store::run_adopt(store.as_deref(), err),
             StateCommand::Record => run_state_record(
+                Path::new("."),
                 &overrides,
                 mode,
                 err,
@@ -965,17 +1009,17 @@ pub fn run(
                 // caller is a human or the drain, neither on a per-call budget.
                 true,
             ),
-            StateCommand::Migrate => run_state_migrate(err),
+            StateCommand::Migrate => run_state_migrate(Path::new("."), err),
             StateCommand::Settle {
                 identity,
                 disposition,
-            } => run_state_settle(&identity, &disposition, err),
+            } => run_state_settle(Path::new("."), &identity, &disposition, err),
             StateCommand::List { rule, path, json } => {
                 let only = StateFilter {
                     rule: rule.as_deref(),
                     path: path.as_deref(),
                 };
-                run_state_list(only, json, mode, out, err)
+                run_state_list(Path::new("."), only, json, mode, out, err)
             }
         },
         // The §8 config chain DOES apply, and only to the tool half: `record tool`
@@ -1023,7 +1067,7 @@ pub fn run(
         // `install` is the engine's own contract check; the leaves CLOUD-843
         // retired onto (`sums`, `backfill`) are `release.rs`'s.
         Some(Command::Release { command }) => match command {
-            cli::ReleaseCommand::Install => run_release(&overrides, out, err),
+            cli::ReleaseCommand::Install => run_release(Path::new("."), &overrides, out, err),
             cli::ReleaseCommand::Verify { tag, draft } => {
                 run_release_verify(&tag, draft, mode, &overrides, out, err)
             }
@@ -1033,6 +1077,7 @@ pub fn run(
                 seal,
                 strict,
             } => run_release_path(
+                Path::new("."),
                 &sha,
                 (post, seal.as_deref(), strict),
                 mode,
@@ -1042,7 +1087,7 @@ pub fn run(
             ),
             other => release::run(other, out, err),
         },
-        Some(Command::Bench { command }) => run_bench(command, out, err),
+        Some(Command::Bench { command }) => run_bench(Path::new("."), command, out, err),
         // CLOUD-843's foundation surface: the arguments are final, and each body
         // lands with the package that retires the shell it replaces. Until then
         // the verb is could-not-look, never a pass.
@@ -1076,7 +1121,7 @@ pub fn run(
                     && shards.is_none()
                     && args.is_empty()
                     && command.is_empty()
-                    && !in_a_lap()
+                    && !in_a_lap(Path::new("."))
                     && has_land_remote(Path::new("."))
                 {
                     return step_run_as_lap(&step, out, err);
@@ -1129,7 +1174,9 @@ pub fn run(
                 // step writes is published by the drainer as it is written,
                 // and a step that wrote waits for its rows before it exits,
                 // so its receipt and its record leave together (A6b).
-                let ran = leased(|| run_step_watched(&step, (&args, shards), &command, err));
+                let ran = leased(|| {
+                    run_step_watched(Path::new("."), &step, (&args, shards), &command, err)
+                });
                 land::receipts::join_if_written();
                 ran
             }
@@ -1219,7 +1266,7 @@ pub fn run(
                 refs,
             } => run_board_check(&mut input, &issues, cites, refs, &overrides, out, err),
             cli::BoardCommand::Sweep { issues } => {
-                run_board_sweep(&mut input, &issues, &overrides, out, err)
+                run_board_sweep(Path::new("."), &mut input, &issues, &overrides, out, err)
             }
         },
         // The census is the one foundation verb that answers today: the §8 chain
@@ -1244,7 +1291,7 @@ pub fn run(
             }
         },
         Some(Command::Artifacts { command }) => run_artifacts(&command, out),
-        Some(Command::Engine { command }) => run_engine(command, &overrides, out),
+        Some(Command::Engine { command }) => run_engine(Path::new("."), command, &overrides, out),
         // The WORKTREE's tree, `census`' reasoning: the tests a branch changed
         // are the ones its checkout carries (CLOUD-2090).
         Some(Command::Test { command }) => match command {
@@ -1276,16 +1323,16 @@ pub fn run(
         },
         Some(Command::Forge { command }) => match command {
             cli::ForgeCommand::Intake { event, from } => run_forge_intake(
+                (Path::new("."), &overrides),
                 &mut input,
                 event,
                 from.as_deref(),
                 mode,
-                &overrides,
                 out,
                 err,
             ),
             cli::ForgeCommand::Poll { every } => {
-                run_forge_poll(every.as_deref(), mode, &overrides, out, err)
+                run_forge_poll(Path::new("."), every.as_deref(), mode, &overrides, out, err)
             }
         },
     }
@@ -1303,11 +1350,11 @@ pub fn run(
 /// its refusal is recorded in the findings store instead, and its faults are
 /// a stderr pointer.
 fn run_forge_intake(
+    (root, overrides): (&Path, &Overrides),
     input: &mut input::Input,
     event: Option<String>,
     from: Option<&str>,
     mode: Mode,
-    overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -1354,7 +1401,7 @@ fn run_forge_intake(
             err,
         );
     };
-    let Ok(root) = git::repo_root(Path::new(".")) else {
+    let Ok(root) = git::repo_root(root) else {
         return fault(ExitCode::Internal, "not a repository", err);
     };
     let Ok(common) = git::common_dir(&root) else {
@@ -1455,6 +1502,7 @@ fn intake_one(
 /// `--every` loops, registered with `task` as `forge-poll` and ticking once
 /// per round, and a round's could-not-look is a pointer the loop survives.
 fn run_forge_poll(
+    root: &Path,
     every: Option<&str>,
     mode: Mode,
     overrides: &Overrides,
@@ -1474,7 +1522,7 @@ fn run_forge_poll(
             ));
         }
     };
-    let Ok(root) = git::repo_root(Path::new(".")) else {
+    let Ok(root) = git::repo_root(root) else {
         writeln!(err, "forge poll: not a repository")?;
         return Ok(ExitCode::Internal);
     };
@@ -1670,8 +1718,13 @@ fn follow_guard(engine: &str) -> (String, String) {
 /// `batten.toml`, there is no pin to honour and the verb runs as it is. The
 /// FETCH is not best-effort — a pin that cannot be fetched is reported, since
 /// running anyway would decide under the very engine the pin refuses.
-fn follow_pin(hook_path: bool, overrides: &Overrides, args: &[String]) -> Result<Followed> {
-    let Ok(root) = git::worktree_root(Path::new(".")) else {
+fn follow_pin(
+    root: &Path,
+    hook_path: bool,
+    overrides: &Overrides,
+    args: &[String],
+) -> Result<Followed> {
+    let Ok(root) = git::worktree_root(root) else {
         return Ok(Followed::Nothing);
     };
     // THE PIN IS READ FROM THE AUTHORITY, which is the worktree's own file when
@@ -1924,8 +1977,8 @@ fn say_follow_once(
 /// the right pin and a re-runnable `engine install`. It is never put back: an
 /// install can fail after it has replaced a binary, and a restored pin would
 /// then disagree with the engine on disk.
-fn engine_update(out: &mut dyn Write) -> Result<ExitCode> {
-    let root = git::worktree_root(Path::new("."))?;
+fn engine_update(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+    let root = git::worktree_root(root)?;
     let path = root.join(crate::config_model::CONFIG_FILE);
     let text = crate::fsio::read_to_string(&path).map_err(|why| {
         UsageError::raise(format!(
@@ -2318,8 +2371,10 @@ fn clear_outdated(ask: &Outdated) -> Result<()> {
 
 /// The worktree's root, its config's text and its engine pin, for both halves
 /// of `engine outdated`; it only reads.
-fn declared_release() -> Result<(std::path::PathBuf, String, Option<crate::config_model::Pin>)> {
-    let root = git::worktree_root(Path::new("."))?;
+fn declared_release(
+    root: &Path,
+) -> Result<(std::path::PathBuf, String, Option<crate::config_model::Pin>)> {
+    let root = git::worktree_root(root)?;
     let text = crate::fsio::read_to_string(root.join(crate::config_model::CONFIG_FILE))
         .unwrap_or_default();
     let pin = engine::declared(&text);
@@ -2332,7 +2387,7 @@ fn declared_release() -> Result<(std::path::PathBuf, String, Option<crate::confi
 /// it last spoke is not repeated. A suppressed notice with no record to write
 /// looks at nothing. Fallible here; its caller makes it best-effort.
 fn notice_once(ask: &Outdated, out: &mut dyn Write) -> Result<()> {
-    let (root, text, pin) = declared_release()?;
+    let (root, text, pin) = declared_release(Path::new("."))?;
     let Some(engine::PinKind::Release(tag)) = pin.map(crate::config_model::Pin::kind) else {
         return clear_outdated(ask);
     };
@@ -2402,7 +2457,7 @@ fn engine_outdated(ask: &Outdated, out: &mut dyn Write) -> Result<ExitCode> {
         let _ = notice_once(ask, out);
         return Ok(ExitCode::Success);
     }
-    let (root, _, pin) = declared_release()?;
+    let (root, _, pin) = declared_release(Path::new("."))?;
     let kind = pin.map(crate::config_model::Pin::kind);
     let tag = match kind {
         Some(engine::PinKind::Release(tag)) => tag,
@@ -2727,9 +2782,9 @@ fn named_env(name: &str) -> Option<String> {
 ///
 /// Off `PATH` is a refusal, as it always was: every hook registration names
 /// `batten` bare, so a binary the shell cannot resolve is not installed.
-fn engine_install(config_from: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_install(root: &Path, config_from: Option<&str>, out: &mut dyn Write) -> Result<ExitCode> {
     let repository = releases_repository();
-    let root = git::worktree_root(Path::new(".")).ok();
+    let root = git::worktree_root(root).ok();
     // `--config-from <ref>` NAMES THE REF WHOSE PIN IS INSTALLED (5 Dec): it was
     // parsed and ignored, so the verb exited 0 having installed the worktree's
     // pin, or nothing, in place of the one asked for.
@@ -3024,6 +3079,7 @@ fn engine_path(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
 /// The tree is the WORKTREE's, `census`' reasoning: what a branch's engine is
 /// built from is what that checkout carries.
 fn run_engine(
+    root: &Path,
     command: cli::EngineCommand,
     overrides: &Overrides,
     out: &mut dyn Write,
@@ -3032,19 +3088,21 @@ fn run_engine(
     // `update` names its own refusal for one.
     match command {
         cli::EngineCommand::Install => {
-            return engine_install(overrides.config_from.as_deref(), out);
+            return engine_install(root, overrides.config_from.as_deref(), out);
         }
-        cli::EngineCommand::Update => return engine_update(out),
+        cli::EngineCommand::Update => return engine_update(root, out),
         cli::EngineCommand::Outdated {
             notice,
             record,
             max_releases,
             max_days,
         } => return run_outdated(notice, record, max_releases, max_days, out),
-        cli::EngineCommand::ToolsOutdated { held } => return engine_tools_outdated(&held, out),
+        cli::EngineCommand::ToolsOutdated { held } => {
+            return engine_tools_outdated(root, &held, out);
+        }
         _ => {}
     }
-    let root = git::worktree_root(Path::new("."))?;
+    let root = git::worktree_root(root)?;
     // THE DIGEST ONLY WHERE A VERB USES IT (CLOUD-2595). A consumer tree tracks no
     // engine source, so computing it eagerly refused `engine pin <tag>` there —
     // the one writer of a consumer's row — before the verb could run.
@@ -3061,7 +3119,7 @@ fn run_engine(
             engine::stamp(&binary, &digest)?;
             writeln!(out, "{}", engine::stamp_path(&binary).display())?;
         }
-        cli::EngineCommand::Update => return engine_update(out),
+        cli::EngineCommand::Update => return engine_update(Path::new("."), out),
         cli::EngineCommand::Path => return engine_path(&root, out),
         cli::EngineCommand::Pin {
             require_source: true,
@@ -3074,7 +3132,7 @@ fn run_engine(
             return engine_gate(&root, &lanes, landing, out);
         }
         cli::EngineCommand::Install => {
-            return engine_install(overrides.config_from.as_deref(), out);
+            return engine_install(Path::new("."), overrides.config_from.as_deref(), out);
         }
         cli::EngineCommand::Outdated {
             notice,
@@ -3082,7 +3140,9 @@ fn run_engine(
             max_releases,
             max_days,
         } => return run_outdated(notice, record, max_releases, max_days, out),
-        cli::EngineCommand::ToolsOutdated { held } => return engine_tools_outdated(&held, out),
+        cli::EngineCommand::ToolsOutdated { held } => {
+            return engine_tools_outdated(Path::new("."), &held, out);
+        }
     }
     Ok(ExitCode::Success)
 }
@@ -3092,12 +3152,12 @@ fn run_engine(
 ///
 /// Exit 3 when mise will not spawn, exits non-zero, or prints stdout that is not
 /// a JSON object — each a could-not-look, never a pass.
-fn engine_tools_outdated(held: &str, out: &mut dyn Write) -> Result<ExitCode> {
+fn engine_tools_outdated(root: &Path, held: &str, out: &mut dyn Write) -> Result<ExitCode> {
     let argv: Vec<String> = ["mise", "outdated", "--bump", "--local", "--json"]
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let answered = exec::piped_argv(Path::new("."), &argv, "", exec::Diagnostics::Keep, &[]);
+    let answered = exec::piped_argv(root, &argv, "", exec::Diagnostics::Keep, &[]);
     let Some(reading) = answered
         .filter(|(code, _)| *code == 0)
         .and_then(|(_, output)| engine::tools_reading(&output, held))
@@ -3682,12 +3742,13 @@ fn bench_drift(
 ///
 /// A missing input, a fixture that will not stage, or a step that will not run.
 fn run_bench(
+    root: &Path,
     command: cli::BenchCommand,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let cli::BenchCommand::Tokens { check } = command;
-    let root = git::repo_root(Path::new("."))?;
+    let root = git::repo_root(root)?;
     let root = Path::new(&root);
 
     // The binary under test, built once. `cargo run` per step would fold cargo's
@@ -3863,11 +3924,12 @@ fn release_survey(
 /// `Internal` rather than a refusal, because a gate that could not look must not
 /// report a contract it never checked.
 fn run_release(
+    root: &Path,
     overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(Path::new("."))?;
+    let root = git::repo_root(root)?;
     let root = Path::new(&root);
 
     let read = |path: &str| -> Result<String> {
@@ -4019,12 +4081,13 @@ fn release_report(
 /// while `-J` emits its document unconditionally, because JSON that is sometimes
 /// absent is unparseable.
 fn run_design_audit(
+    root: &Path,
     input: &mut input::Input,
     json: bool,
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+    let config = resolve::resolve(root, overrides)?;
     // `[design]` is authority-only, so there is no local layer to clamp against
     // today; the tighten-only call is the semantics, stated where it applies.
     let cap = design::effective_cap(
@@ -4098,8 +4161,8 @@ fn run_design_audit(
 /// checkout's parent left the dispatch, the one command the hold admits,
 /// failing `not a git repository`, and the session held for good. The session
 /// id the harness gives its tool shells names the home its hook recorded.
-fn session_setup_home() -> Option<PathBuf> {
-    let dot = Path::new(".");
+fn session_setup_home(root: &Path) -> Option<PathBuf> {
+    let dot = root;
     (session_setup::git_dir_of(dot).is_none() && crate::git::store_git_dir(dot).is_err())
         .then(|| {
             config_model::Harness::ALL
@@ -4116,9 +4179,9 @@ fn session_setup_home() -> Option<PathBuf> {
 /// Whether `startup --repair`, run here, is this session's setup task
 /// ([`session_setup::owes_task`]), resolved where [`run_session_setup`]
 /// resolves it.
-fn session_setup_owed() -> bool {
-    let recorded = session_setup_home();
-    let here = recorded.as_deref().unwrap_or_else(|| Path::new("."));
+fn session_setup_owed(root: &Path) -> bool {
+    let recorded = session_setup_home(root);
+    let here = recorded.as_deref().unwrap_or(root);
     session_setup::git_dir_of(here)
         .or_else(|| crate::git::store_git_dir(here).ok())
         .is_some_and(|git_dir| session_setup::owes_task(&git_dir))
@@ -4129,9 +4192,9 @@ fn session_setup_owed() -> bool {
 ///
 /// What it found is recorded for the next call by [`session_setup::run`]. Exit `0` when every step passed,
 /// `1` otherwise, for a person who runs it by hand.
-fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
-    let dot = Path::new(".");
-    let recorded = session_setup_home();
+fn run_session_setup(root: &Path, overrides: &Overrides) -> Result<ExitCode> {
+    let dot = root;
+    let recorded = session_setup_home(root);
     let here = recorded.as_deref().unwrap_or(dot);
     let resolved = resolve::resolve(here, overrides)?;
     // THE HOOK'S OWN RESOLUTION, so the task and every reader of it name one
@@ -4183,14 +4246,15 @@ fn run_session_setup(overrides: &Overrides) -> Result<ExitCode> {
 }
 
 fn run_startup(
+    root: &Path,
     repair: bool,
     json: bool,
     overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
-    let here = Path::new(".");
+    let config = resolve::resolve(root, overrides)?;
+    let here = root;
     // THE BUILT-IN STEP FIRST, with or without a `batten.toml` (CLOUD-2953).
     let (registration, warnings) = startup::registration(here, repair);
     let mut outcomes = vec![registration];
@@ -4235,7 +4299,7 @@ fn run_provision_status(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let site = provision_site(overrides)?;
+    let site = provision_site(Path::new("."), overrides)?;
     let report = provision::status_on(&site.config.provisions, &site.cache, site.judge_host())?;
 
     if json {
@@ -4305,9 +4369,9 @@ fn path_dirs() -> Vec<PathBuf> {
 /// # Errors
 ///
 /// A config that will not resolve, or no repository or cache root.
-fn provision_site(overrides: &Overrides) -> Result<ProvisionSite> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
-    let repo = git::repo_root(Path::new("."))?;
+fn provision_site(root: &Path, overrides: &Overrides) -> Result<ProvisionSite> {
+    let config = resolve::resolve(root, overrides)?;
+    let repo = git::repo_root(root)?;
     let cache = provision::cache_root(&repo)?;
     // ONLY AN INSTALLED ENGINE PROVISIONS THE HOST (CLOUD-2124): a build of
     // this checkout fills the repository's cache and leaves the host's links
@@ -4333,7 +4397,7 @@ fn run_provision_apply(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let site = provision_site(overrides)?;
+    let site = provision_site(Path::new("."), overrides)?;
 
     for entry in &site.config.provisions {
         // A checksum mismatch propagates as a `Denial` (exit 2) from here, so
@@ -4366,18 +4430,19 @@ fn run_provision_apply(
 /// caller that asked for `-q` after a write it requested wants the pointer and
 /// not the prose.
 fn run_init(
+    root: &Path,
     dry_run: bool,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    match init::apply(Path::new("."), dry_run)? {
+    match init::apply(root, dry_run)? {
         init::Outcome::Created => {
             writeln!(out, "{}", crate::config_model::CONFIG_FILE)?;
             // THE STARTER IS WRITTEN PINNED (CLOUD-2595 §2c): the same key the
             // Gradle-style write adds, for the engine that wrote it. Offline, or
             // on a build no release publishes, it stays unpinned and says so.
-            match adopt_engine_key(Path::new("."), &Overrides::default()) {
+            match adopt_engine_key(root, &Overrides::default()) {
                 Ok(Some(tag)) => {
                     output::message(mode, Verbosity::Normal, err, &adopted_line(&tag))?;
                 }
@@ -4393,7 +4458,7 @@ fn run_init(
             // WRITE (owner ruling, 2026-11-09): a `[[hook.handler]]` fires only on
             // an event batten itself is on, so a starter that left the wiring to
             // a later step would be a config `doctor` refuses on arrival.
-            let wired = wiring::register_committed(Path::new("."), false)?;
+            let wired = wiring::register_committed(root, false)?;
             output::message(
                 mode,
                 Verbosity::Normal,
@@ -4495,12 +4560,12 @@ fn run_hk_plan(
 /// hunting a change nobody made. Could-not-look is the honest answer, and
 /// regenerating at the new pin is the remedy the message names.
 fn run_hk(
+    root: &Path,
     command: HkCommand,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = Path::new(".");
     let artifact = root.join(hk::ARTIFACT);
     // THE OBSERVATION IS ANSWERED BEFORE THE PROBE, because it owns the probe.
     // Resolving the contract here would run the runner on the way to a verb
@@ -4642,7 +4707,7 @@ fn run_baseline(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = anchor();
+    let root = anchor(Path::new("."));
     let config = resolve::resolve(&root, overrides)?;
     // AN INSTANT, for `filed_here_pointers`' reason at its own site: this runs
     // the WHOLE rule set, so a `[[rule.minted]]` `max_age` bound evaluated here
@@ -4777,13 +4842,18 @@ const fn plural(count: usize) -> &'static str {
 /// configured target that resolves to no commit is still exit 1, raised by
 /// `git::landing`: a target the author named and got wrong is a config error,
 /// which is a different thing from naming none.
-fn run_worktree_status(json: bool, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn run_worktree_status(
+    root: &Path,
+    json: bool,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let config = resolve::resolve(root, overrides)?;
     let target = config.must_land_on.as_deref();
     // The repo root, not the process directory: the three categories are
     // properties of the repository, and answering from a subdirectory would
     // report a clean tree for a dirty one one level up.
-    let repo = git::repo_root(Path::new("."))?;
+    let repo = git::repo_root(root)?;
     let at_risk = worktree::status(&repo, target)?;
 
     if json {
@@ -4805,15 +4875,18 @@ fn run_worktree_status(json: bool, overrides: &Overrides, out: &mut dyn Write) -
 /// A verb over a ledger nobody declared measured nothing, and answering "no
 /// records" there would be the false green the engine exists to catch — the same
 /// reading `policy budget` gives an absent budget.
-fn declared_ledger(overrides: &Overrides) -> Result<(crate::config_model::Defects, PathBuf)> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn declared_ledger(
+    root: &Path,
+    overrides: &Overrides,
+) -> Result<(crate::config_model::Defects, PathBuf)> {
+    let config = resolve::resolve(root, overrides)?;
     let declared = config.defects.ok_or_else(|| {
         UsageError::raise(format!(
             "no [defects] in {}; there is no ledger to read",
             crate::config_model::CONFIG_FILE
         ))
     })?;
-    let repo = git::repo_root(Path::new("."))?;
+    let repo = git::repo_root(root)?;
     let path = repo.join(&declared.path);
     Ok((declared, path))
 }
@@ -4833,7 +4906,7 @@ fn run_defects_query(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (declared, path) = declared_ledger(overrides)?;
+    let (declared, path) = declared_ledger(Path::new("."), overrides)?;
     let records = read_ledger(&path)?;
 
     // One filter, not a conjunction: the flags are alternative ways to name a
@@ -4890,7 +4963,7 @@ fn run_defects_add(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (declared, path) = declared_ledger(overrides)?;
+    let (declared, path) = declared_ledger(Path::new("."), overrides)?;
 
     let mut raw = String::new();
     input.read_into(&mut raw)?;
@@ -5134,6 +5207,7 @@ fn take_drain_scan_lock(git_dir: &Path) -> std::io::Result<Option<std::fs::File>
 }
 
 fn run_state_record(
+    root: &Path,
     overrides: &Overrides,
     mode: Mode,
     err: &mut dyn Write,
@@ -5149,7 +5223,7 @@ fn run_state_record(
     // nudge reads and the scan is the drain's to finish.
     scan_tree: bool,
 ) -> Result<ExitCode> {
-    let repo = git::repo_root(Path::new("."))?;
+    let repo = git::repo_root(root)?;
     // ONE WRITER AT A TIME (CLOUD-1480). `findings::record` is an unlocked
     // read/modify/write and `journal`'s shards declare exactly one writer, so
     // two records in flight lose dispositions and can interleave a `writeln!`
@@ -5189,15 +5263,15 @@ fn run_state_record(
     // checkout's ref no matter which worktree the scan ran in, and every
     // worktree's observations would pile onto one context. Measured: the
     // worktree-pair fixture recorded both scans as `refs/heads/main`.
-    let Some(branch) = git::current_branch(Path::new("."))? else {
+    let Some(branch) = git::current_branch(root)? else {
         return Err(UsageError::raise(
             "HEAD is detached, so this scan belongs to no ref; check out a branch to record it",
         ));
     };
     let context = findings::Context::new(format!("refs/heads/{branch}"));
-    let commit = git::head_commit(Path::new("."))?;
+    let commit = git::head_commit(root)?;
 
-    let config = resolve::resolve(Path::new("."), overrides)?;
+    let config = resolve::resolve(root, overrides)?;
     // `run_recorded`, not `run_static`: a spawning kind is WITHHELD here rather
     // than refused. The refusal is right for `check`, whose silence reaches a
     // human as an exit code and nothing else, and wrong for this verb — it
@@ -5225,7 +5299,7 @@ fn run_state_record(
             &config.rules,
             &config.provisions,
             policy::Vocabulary::from(&config),
-            Path::new("."),
+            root,
             checks,
             surface,
         )?
@@ -5440,8 +5514,8 @@ fn record_session_position(store_dir: &Path, mode: Mode, err: &mut dyn Write) ->
 /// A `write` verb by declaration and in fact: it rewrites every record. No read
 /// path may do this, which is what keeps a routine `check` in one worktree from
 /// rewriting a store an older binary is using in another.
-fn run_state_migrate(err: &mut dyn Write) -> Result<ExitCode> {
-    let repo = git::repo_root(Path::new("."))?;
+fn run_state_migrate(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
+    let repo = git::repo_root(root)?;
     let opened = store::resolve(&repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         return Err(UsageError::raise(
@@ -5497,8 +5571,13 @@ fn run_state_migrate(err: &mut dyn Write) -> Result<ExitCode> {
 /// a fingerprint, or when the token is not a declared disposition. Recording a
 /// disposition is bookkeeping, never a verdict, so the success path is exit `0`
 /// and no finding it settles can move an exit code.
-fn run_state_settle(identity: &str, disposition: &str, err: &mut dyn Write) -> Result<ExitCode> {
-    let repo = git::repo_root(Path::new("."))?;
+fn run_state_settle(
+    root: &Path,
+    identity: &str,
+    disposition: &str,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let repo = git::repo_root(root)?;
     let opened = store::resolve(&repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         return Err(UsageError::raise(
@@ -5572,12 +5651,13 @@ fn run_state_settle(identity: &str, disposition: &str, err: &mut dyn Write) -> R
 /// resolves a selection, `list` filters a directory, and `prune` removes, which
 /// are three jobs sharing nothing but a repository root.
 fn run_capture(
+    root: &Path,
     command: &cli::CaptureCommand,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let repo = git::repo_root(Path::new("."))?;
+    let repo = git::repo_root(root)?;
     match command {
         cli::CaptureCommand::Show {
             handle,
@@ -5692,7 +5772,7 @@ fn provisioned_launch(command: &[String], overrides: &Overrides) -> Option<Vec<S
 /// applied first (checksum-verified, cache first); `None` where no row ships it
 /// or it cannot be applied.
 fn provisioned_binary(binary: &str, overrides: &Overrides) -> Option<PathBuf> {
-    let site = provision_site(overrides).ok()?;
+    let site = provision_site(Path::new("."), overrides).ok()?;
     let entry = site
         .config
         .provisions
@@ -5718,6 +5798,7 @@ fn provisioned_binary(binary: &str, overrides: &Overrides) -> Option<PathBuf> {
 /// refused a call the network dropped. A malformed `params` is exit `1`, because
 /// that is a statement about the invocation.
 fn run_mcp(
+    root: &Path,
     input: &mut input::Input,
     command: &cli::McpCommand,
     overrides: &Overrides,
@@ -5734,7 +5815,7 @@ fn run_mcp(
     // because stdout is the MCP transport, and one stray byte on it corrupts the
     // JSON-RPC stream and takes the server down looking exactly like the bug.
     if let cli::McpCommand::Spawn { server, command } = command {
-        return mcp_spawn_with(Path::new("."), server, command, overrides, |launch| {
+        return mcp_spawn_with(root, server, command, overrides, |launch| {
             exec::become_argv(launch)
         });
     }
@@ -5748,6 +5829,7 @@ fn run_mcp(
     } = command
     {
         return run_mcp_grant(
+            root,
             input,
             &McpGrantRequest {
                 tool: tool.as_deref(),
@@ -5769,6 +5851,7 @@ fn run_mcp(
     } = command
     {
         return run_mcp_posture(
+            root,
             settings.as_deref(),
             config.as_deref(),
             logs.as_deref(),
@@ -5790,8 +5873,8 @@ fn run_mcp(
             "mcp: no sub-verb resolved from this invocation".to_owned(),
         ));
     };
-    let repo = git::repo_root(Path::new("."))?;
-    let resolved = resolve::resolve(Path::new("."), overrides)?;
+    let repo = git::repo_root(root)?;
+    let resolved = resolve::resolve(root, overrides)?;
     let config = resolved.mcp.clone().unwrap_or_default();
 
     // The arguments are the CALLER's document and are parsed before anything is
@@ -5851,7 +5934,7 @@ fn run_mcp(
             result: &result,
             mints: &resolved.mints,
             patterns: &resolved.patterns,
-            checkout: &mint_root(Path::new(".")),
+            checkout: &mint_root(root),
         },
         out,
         err,
@@ -5867,8 +5950,8 @@ fn run_mcp(
 /// about the tip. Exit 0 the Check passed and an exit-0 receipt is recorded; 2
 /// it failed (its receipt is recorded) or the checkout is not at the tip; 3 no
 /// goal or branch was recorded for the session, or no tip resolves.
-fn run_session_verify(session: &str, out: &mut dyn Write) -> Result<ExitCode> {
-    let repo = git::repo_root(Path::new("."))?;
+fn run_session_verify(root: &Path, session: &str, out: &mut dyn Write) -> Result<ExitCode> {
+    let repo = git::repo_root(root)?;
     let dir = batten_facts::dispatch_goal::dir(&crate::git::store_git_dir(&repo)?);
     let check = batten_facts::dispatch_goal::check_path(&dir, session);
     let (true, Some(branch)) = (
@@ -5909,6 +5992,7 @@ fn run_session_verify(session: &str, out: &mut dyn Write) -> Result<ExitCode> {
 ///
 /// Pointer-only: one line per child, then the path of the full inventory.
 fn run_session(
+    root: &Path,
     command: &cli::SessionCommand,
     mode: Mode,
     overrides: &Overrides,
@@ -5917,10 +6001,10 @@ fn run_session(
 ) -> Result<ExitCode> {
     let (server, sessions) = match command {
         cli::SessionCommand::Watch { server, sessions } => (server, sessions),
-        cli::SessionCommand::Verify { session } => return run_session_verify(session, out),
+        cli::SessionCommand::Verify { session } => return run_session_verify(root, session, out),
     };
-    let repo = git::repo_root(Path::new("."))?;
-    let resolved = resolve::resolve(Path::new("."), overrides)?;
+    let repo = git::repo_root(root)?;
+    let resolved = resolve::resolve(root, overrides)?;
     let config = resolved.mcp.clone().unwrap_or_default();
     // The same two exit classes `mcp call` keeps apart: a repository declaring
     // nowhere to dispatch is a statement about the invocation (1); a root this
@@ -6082,15 +6166,15 @@ fn mcp_settings(repo: &Path, given: Option<&str>) -> PathBuf {
 /// `--guard`, where every degradation is silence at exit 0: a pre-tool handler
 /// that could not look must neither grant nor refuse.
 fn run_mcp_grant(
+    root: &Path,
     input: &mut input::Input,
     request: &McpGrantRequest<'_>,
     overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let loaded = git::repo_root(Path::new(".")).and_then(|repo| {
-        resolve::resolve(Path::new("."), overrides)
-            .map(|resolved| (repo, resolved.mcp.unwrap_or_default()))
+    let loaded = git::repo_root(root).and_then(|repo| {
+        resolve::resolve(root, overrides).map(|resolved| (repo, resolved.mcp.unwrap_or_default()))
     });
     let (repo, config) = match loaded {
         Ok(loaded) => loaded,
@@ -6126,6 +6210,7 @@ fn run_mcp_grant(
 /// Outside a checkout, under a config that will not resolve, or over a settings
 /// file that exists and will not parse.
 fn run_mcp_posture(
+    root: &Path,
     settings: Option<&str>,
     wiring: Option<&str>,
     logs: Option<&str>,
@@ -6133,10 +6218,8 @@ fn run_mcp_posture(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let repo = git::repo_root(Path::new("."))?;
-    let config = resolve::resolve(Path::new("."), overrides)?
-        .mcp
-        .unwrap_or_default();
+    let repo = git::repo_root(root)?;
+    let config = resolve::resolve(root, overrides)?.mcp.unwrap_or_default();
     let settings = mcp_settings(&repo, settings);
     let inputs = mcp_grant::Inputs {
         config: &config,
@@ -6369,6 +6452,7 @@ fn file_and_report(
 
 /// `batten target prune` (CLOUD-1030).
 fn run_target(
+    root: &Path,
     input: &input::Input,
     command: &cli::TargetCommand,
     overrides: &Overrides,
@@ -6384,7 +6468,7 @@ fn run_target(
     // cwd-relative for the same reason the predecessor's `$root` was: the
     // "is there a manifest beside it" discriminator is a question about the
     // caller's directory, and it decides nothing if the path was rewritten first.
-    let here = Path::new(".");
+    let here = root;
     let cli::TargetCommand::Prune { yes, dry_run, root } = command;
     // A BUILD THE CONFIG HAS OUTRUN STILL RECLAIMS (CLOUD-843). The retired task
     // body answered a whole-file refusal by building the engine, which spends
@@ -6977,16 +7061,16 @@ struct ClaimAsk<'a> {
 
 /// The authority the call is made under: the working directory's linked
 /// worktree when it carries a `batten.toml`, else the repository root.
-fn board_authority() -> PathBuf {
-    config::anchor_at(Path::new("."))
+fn board_authority(root: &Path) -> PathBuf {
+    config::anchor_at(root)
 }
 
 /// The repository root, or the working directory where there is none.
 ///
 /// The two board verbs judge a payload rather than a tree, so an unresolvable
 /// root is not a refusal — it only means the side effects have nowhere to land.
-fn board_root() -> PathBuf {
-    git::repo_root(Path::new(".")).unwrap_or_else(|_| PathBuf::from("."))
+fn board_root(root: &Path) -> PathBuf {
+    git::repo_root(root).unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// Read a caller-supplied evidence file into a key set.
@@ -7158,7 +7242,7 @@ fn gather_evidence(
                  which keys the trunk closes cannot be read"
             )));
         };
-        let grammar = board_grammar(overrides)?;
+        let grammar = board_grammar(root, overrides)?;
         gathered.claimed = Some(
             race::claimed_from("", "", &log, "", &grammar, race::Source::ClosingOnly)
                 .into_iter()
@@ -7355,7 +7439,7 @@ fn run_landed_check(
     // exercise: a run that could only answer half the disjunction and said
     // nothing about the other half is the silently-halved sweep CLOUD-1458
     // already paid for.
-    let columns = board_columns(overrides)?;
+    let columns = board_columns(Path::new("."), overrides)?;
     columns.in_progress().map_err(|undeclared| {
         UsageError::raise(format!(
             "landed: {undeclared}. The behind-git direction compares a row's column \
@@ -7562,7 +7646,7 @@ fn run_landed_abandoned(
     // thing is told so without a forge round trip first — the order the retired
     // `[tasks.in-progress-drain]` kept.
     let gathered = if ask.gather {
-        match gather_evidence(&board_root(), ask, overrides)? {
+        match gather_evidence(&board_root(Path::new(".")), ask, overrides)? {
             Ok(gathered) => gathered,
             Err(why) => {
                 writeln!(err, "batten: landed abandoned: could not look: {why}")?;
@@ -7580,7 +7664,7 @@ fn run_landed_abandoned(
     // undeclared yields an empty candidate set and the drain reports "no
     // abandoned claims" over a board full of them. An over-reporting drain gets
     // switched off; a silently empty one is never noticed at all.
-    let columns = board_columns(overrides)?;
+    let columns = board_columns(Path::new("."), overrides)?;
     columns.in_progress().map_err(|undeclared| {
         UsageError::raise(format!(
             "landed abandoned: {undeclared}. Every candidate is selected by that \
@@ -7683,9 +7767,9 @@ fn run_ready(
         // effects — a capture lookup, a receipt — need a repository, and each says
         // so at its own site.
         ReadyCommand::Lint { issue, json } => run_ready_lint(
-            &ready_payload(input, &board_root(), issue.as_deref())?,
-            &board_root(),
-            &board_grammar(overrides)?,
+            &ready_payload(input, &board_root(Path::new(".")), issue.as_deref())?,
+            &board_root(Path::new(".")),
+            &board_grammar(Path::new("."), overrides)?,
             json,
             mode,
             out,
@@ -7752,6 +7836,7 @@ fn parse_run(line: &str) -> Option<checks_green::Run> {
 /// forever rather than hearing that it could not look.
 //
 fn checks_green_fetch(
+    root: &Path,
     sha: &str,
     repo: Option<String>,
     err: &mut dyn Write,
@@ -7759,7 +7844,7 @@ fn checks_green_fetch(
     let config = pr_watch::Config {
         sha: sha.to_owned(),
         // `--repo` first, then the checkout's remote — `pr watch`'s order.
-        repo: repo.unwrap_or_else(|| repo_or_placeholder(Path::new("."))),
+        repo: repo.unwrap_or_else(|| repo_or_placeholder(root)),
         interval: pr_watch::DEFAULT_INTERVAL,
         progress: None,
     };
@@ -7798,7 +7883,7 @@ fn run_checks(
     } = command;
 
     let runs: Vec<checks_green::Run> = if let Some(sha) = sha {
-        match checks_green_fetch(&sha, repo, err)? {
+        match checks_green_fetch(Path::new("."), &sha, repo, err)? {
             Some(runs) => runs,
             None => return Ok(ExitCode::Internal),
         }
@@ -7916,6 +8001,7 @@ fn run_checks(
 /// table, and a nested arm makes one verb's shape visible in it while every
 /// other verb's is not.
 fn run_receipt(
+    root: &Path,
     command: ReceiptCommand,
     overrides: &Overrides,
     mode: Mode,
@@ -7943,7 +8029,7 @@ fn run_receipt(
         // A REVOCATION BURIES (#1276): the tombstones publish like any put, so a
         // revoked receipt stays revoked in every container that pulls them.
         ReceiptCommand::Revoke { build, failures_of } => {
-            let Some(units) = git::repo_root(Path::new("."))
+            let Some(units) = git::repo_root(root)
                 .ok()
                 .and_then(|root| record::open_units(Path::new(&root)))
             else {
@@ -7954,8 +8040,7 @@ fn run_receipt(
             let (revoked, of) = match (build, failures_of) {
                 (Some(build), None) => (units.revoke(table, &build), format!("build {build}")),
                 (None, Some(step)) => {
-                    let commit =
-                        git::head_commit(Path::new(".")).unwrap_or_else(|_| "-".to_owned());
+                    let commit = git::head_commit(root).unwrap_or_else(|_| "-".to_owned());
                     (
                         units.revoke_failures(table, &step, &commit),
                         format!("step {step}'s failures"),
@@ -8015,7 +8100,7 @@ fn run_receipt_transfer(
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    match carry(publish, overrides)? {
+    match carry(Path::new("."), publish, overrides)? {
         Carried::Off => writeln!(out, "off")?,
         Carried::Refused(word) => {
             writeln!(out, "{word}")?;
@@ -8062,8 +8147,8 @@ pub fn receipt_stores(state: &Path, git_dir: &Path) -> land::receipts::Stores {
 /// Publish (`publish`) or pull this branch's receipt set and mutate state
 /// through the state repository: the one implementation the verbs, the land
 /// lap and `step run` share, so none of them can carry a different set.
-fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
-    let here = Path::new(".");
+fn carry(root: &Path, publish: bool, overrides: &Overrides) -> Result<Carried> {
+    let here = root;
     let value = host::var(session::STATE_REPO_ENV);
     let origin = git::remotes(here)
         .unwrap_or_default()
@@ -8093,7 +8178,7 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
         // this verb's own writes, otherwise raced its pushes, and a failed
         // push landed on either (exit 0 or 3; the store contract case).
         let producer =
-            attribution::producer(here, &carry_attribution(overrides)?)?.unwrap_or_default();
+            attribution::producer(here, &carry_attribution(root, overrides)?)?.unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let local =
             land::receipts::produced_by(&land::receipts::local_set(&stores, &branch), &producer)?;
@@ -8168,8 +8253,9 @@ fn publish_in_flight(root: &Path, reach: &Path, k: usize) {
             return Ok(());
         }
         let name = land::receipts::MUTATE_SHARED;
-        let producer = attribution::producer(here, &carry_attribution(&Overrides::default())?)?
-            .unwrap_or_default();
+        let producer =
+            attribution::producer(here, &carry_attribution(root, &Overrides::default())?)?
+                .unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);
         let records = mutate::schema::in_flight_records(reach);
         land::receipts::publish_reach_in_flight(
@@ -8299,7 +8385,7 @@ fn carry_quietly(publish: bool, err: &mut dyn Write) {
     // from the trunk after a landing finds the landed records; retention is
     // least-recently-used per (step, branch), at lap entry alone.
     let verb = if publish { "publish" } else { "pull" };
-    let line = match carry(publish, &Overrides::default()) {
+    let line = match carry(Path::new("."), publish, &Overrides::default()) {
         Ok(Carried::Off) => return,
         Ok(Carried::Refused(word)) => format!("receipt {verb}: {word}"),
         Ok(Carried::Moved(moved)) => moved
@@ -8403,13 +8489,18 @@ fn wake_state(root: &Path, plan: Option<&str>) -> String {
 /// contract has one meaning per code and no per-verb exception — `2` is the
 /// policy verdict everywhere, and a caller branching on the code alone must not
 /// read "I could not tell" as an answer about what is running.
-fn run_task(command: TaskCommand, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+fn run_task(
+    root: &Path,
+    command: TaskCommand,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     if matches!(command, TaskCommand::Wake) {
         return task_wake();
     }
     // Could-not-look, and never "nothing runs": those are different answers and
     // conflating them is the defect CLOUD-425 exists to fix.
-    let Ok(git_dir) = crate::git::store_git_dir(std::path::Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         writeln!(
             err,
             "::error:: task: not a git repository, so there is no registry"
@@ -8499,13 +8590,14 @@ fn run_task(command: TaskCommand, out: &mut dyn Write, err: &mut dyn Write) -> R
 /// flags. `0` recorded; `2` refused with its pointer, writing nothing; `1` no
 /// claim to record it under.
 fn run_review(
+    root: &Path,
     input: &mut input::Input,
     command: crate::cli::ReviewCommand,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let crate::cli::ReviewCommand::Submit = command;
-    let Some(store) = subagent_report::Store::for_checkout(Path::new(".")) else {
+    let Some(store) = subagent_report::Store::for_checkout(root) else {
         writeln!(
             err,
             "batten: review submit: no claim on this branch, so there is no request to answer"
@@ -8527,6 +8619,7 @@ fn run_review(
 }
 
 fn run_singleton(
+    root: &Path,
     command: SingletonCommand,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -8534,7 +8627,7 @@ fn run_singleton(
     // Could-not-look, and never "nothing holds it": reading an unresolvable git
     // dir as free is how a second `land` starts, which is the defect CLOUD-428
     // exists to stop.
-    let Ok(git_dir) = crate::git::store_git_dir(std::path::Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         writeln!(
             err,
             "::error:: singleton: not a git repository, so there is nowhere to hold a lock"
@@ -8648,6 +8741,7 @@ fn run_record_decide(
 /// `[tasks.pr-unsubscribed]` under CLOUD-843). The mechanism is
 /// [`unsubscribe`]'s; `check`'s decision is the consumer's rule.
 fn run_pr_unsubscribed(
+    root: &Path,
     input: &mut input::Input,
     request: &cli::UnsubscribedRequest,
     overrides: &Overrides,
@@ -8665,7 +8759,7 @@ fn run_pr_unsubscribed(
         arguments: request.arguments.clone(),
         family: crate::config_check::record::safe_component("family", &request.family)?,
     };
-    let git_dir = crate::git::store_git_dir(Path::new(".")).map_err(|_| {
+    let git_dir = crate::git::store_git_dir(root).map_err(|_| {
         UsageError::raise("pr unsubscribed: not a git repository, so there is no receipt store")
     })?;
     match verb {
@@ -8693,6 +8787,7 @@ fn run_pr_unsubscribed(
 }
 
 fn run_pr(
+    root: &Path,
     input: &mut input::Input,
     command: PrCommand,
     overrides: &Overrides,
@@ -8708,7 +8803,7 @@ fn run_pr(
             PrCommand::Ensure { pr } => return run_pr_ensure(&pr, overrides, mode, err),
             PrCommand::Closes { pr } => return run_pr_closes(&pr, overrides, mode, err),
             PrCommand::Unsubscribed(request) => {
-                return run_pr_unsubscribed(input, &request, overrides, mode, out, err);
+                return run_pr_unsubscribed(root, input, &request, overrides, mode, out, err);
             }
             PrCommand::Watch {
                 sha,
@@ -8778,7 +8873,7 @@ fn run_pr(
     // sha resolves to itself; a sha this clone has never fetched, or a directory
     // that is no checkout, reaches the forge exactly as it was written, where a
     // bad one is refused as it always was.
-    let sha = match git::resolve_ref(Path::new("."), &sha) {
+    let sha = match git::resolve_ref(root, &sha) {
         Ok(Some(resolved)) => resolved,
         Ok(None) | Err(_) => sha,
     };
@@ -8790,7 +8885,7 @@ fn run_pr(
         // checkout every other reading in this process comes from. See
         // [`repo_slug`] for why the bare placeholder is a guaranteed 404 rather
         // than a fallback.
-        repo: repo.unwrap_or_else(|| repo_or_placeholder(Path::new("."))),
+        repo: repo.unwrap_or_else(|| repo_or_placeholder(root)),
         interval,
         progress,
     };
@@ -8808,8 +8903,8 @@ fn run_pr(
 /// Absent is a USAGE ERROR rather than a silent skip: a lane assembled from
 /// engine defaults would file a row asserting a bump nobody configured, which is
 /// the class this whole surface exists to refuse.
-fn bot_lane(overrides: &Overrides) -> Result<crate::config_model::BotLane> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn bot_lane(root: &Path, overrides: &Overrides) -> Result<crate::config_model::BotLane> {
+    let config = resolve::resolve(root, overrides)?;
     config.bot_lane.ok_or_else(|| {
         UsageError::raise(
             "bot lane: this repository declares no [bot_lane] table, so there is no lane to file \
@@ -8826,6 +8921,7 @@ fn bot_lane(overrides: &Overrides) -> Result<crate::config_model::BotLane> {
 /// gets no row. The alternative is a tracker row asserting a bump nobody
 /// proposed.
 fn derive_row(
+    root: &Path,
     lane: &crate::config_model::BotLane,
     number: &str,
 ) -> Result<(bot::Pull, String, String)> {
@@ -8868,7 +8964,7 @@ fn derive_row(
             "subject carries no Conventional type, so the commit gate would refuse it",
         )]));
     };
-    let repo_root = git::repo_root(Path::new("."))?;
+    let repo_root = git::repo_root(root)?;
     let template =
         crate::fsio::read_to_string(repo_root.join(&lane.body_template)).map_err(|err| {
             UsageError::raise(format!(
@@ -8902,12 +8998,12 @@ fn derive_row(
 /// the same gate that checks a human's — which is what keeps "derived" from
 /// meaning "exempt".
 fn run_pr_derive(number: &str, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
-    let lane = bot_lane(overrides)?;
+    let lane = bot_lane(Path::new("."), overrides)?;
     // A lane refusal travels as a `Denial`, which the boundary renders and maps to
     // the verdict code — so the refusal path is not caught here. Catching it would
     // put a forge that could not be reached and a pull request the lane declines
     // to file on the same exit code, and those are different claims.
-    let (_, title, body) = derive_row(&lane, number)?;
+    let (_, title, body) = derive_row(Path::new("."), &lane, number)?;
     let payload = batten_facts::json::json!({
         "id": "CLOUD-NEW",
         "status": "Todo",
@@ -8938,8 +9034,8 @@ fn run_pr_file(
     mode: Mode,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(overrides)?;
-    let (_, title, body) = derive_row(&lane, number)?;
+    let lane = bot_lane(Path::new("."), overrides)?;
+    let (_, title, body) = derive_row(Path::new("."), &lane, number)?;
     let issue = file_mirror(&lane, number, &title, &body)?;
     output::message(
         mode,
@@ -8975,7 +9071,7 @@ fn run_pr_link(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(overrides)?;
+    let lane = bot_lane(Path::new("."), overrides)?;
     link(&lane, number, key, mode, err)
 }
 
@@ -9028,7 +9124,7 @@ fn run_pr_ensure(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(overrides)?;
+    let lane = bot_lane(Path::new("."), overrides)?;
     let pull = bot::forge::pull(&lane.repo, number)?;
     // A body that names any key is done, and nothing is filed. The key travels in
     // the body rather than in a local record because the body is what the merge
@@ -9050,7 +9146,7 @@ fn run_pr_ensure(
         // `derive_row` refuses a pull request that is not this lane's before
         // anything is written, which is what keeps a refusal from leaving a
         // half-filed row.
-        let (_, title, body) = derive_row(&lane, number)?;
+        let (_, title, body) = derive_row(Path::new("."), &lane, number)?;
         let filed = file_mirror(&lane, number, &title, &body)?;
         output::message(
             mode,
@@ -9101,7 +9197,7 @@ fn run_pr_closes(
     mode: Mode,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(overrides)?;
+    let lane = bot_lane(Path::new("."), overrides)?;
     let pull = bot::forge::pull(&lane.repo, number)?;
     let Some(key) = bot::closing_key(&pull.body, &lane.key_prefix) else {
         // Pointer-only: the number, never the body — a bot pull request carries a
@@ -9271,7 +9367,7 @@ fn run_claim_keys(
         let base = trunk.as_ref().map_or("", |trunk| trunk.tracking.as_str());
         (head, race::authored_log(repo, base))
     };
-    let grammar = board_grammar(overrides)?;
+    let grammar = board_grammar(Path::new("."), overrides)?;
 
     // The extra evidence a caller has and this cannot read for itself: the
     // command being guarded, or the pull request body being judged. OPTIONAL — a
@@ -9432,7 +9528,7 @@ fn merged_pr_lines(
         ));
     }
 
-    let grammar = board_grammar(overrides)?;
+    let grammar = board_grammar(Path::new("."), overrides)?;
     let mut lines: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for row in merged {
         let Some(number) = row
@@ -9461,7 +9557,7 @@ fn run_claim_bot(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let lane = bot_lane(overrides)?;
+    let lane = bot_lane(Path::new("."), overrides)?;
     let Some(branch) = git::current_branch(repo)? else {
         return Err(UsageError::raise(
             "claim bot: a detached HEAD carries no branch to key a receipt to — check the bot \
@@ -9500,7 +9596,7 @@ fn run_claim_bot(
     // The same derivation `pr derive` performs, for its refusals rather than its
     // payload: the receipt asserts the diff touches only manifests the lane owns,
     // and that is the check that decides it.
-    derive_row(&lane, &number)?;
+    derive_row(Path::new("."), &lane, &number)?;
     let Some(key) = bot::named_key(&pull.body, &lane.key_prefix) else {
         return refuse_claim_bot(
             err,
@@ -9667,7 +9763,7 @@ pub fn run_claim_race(
              claiming anything yet",
         );
     };
-    let grammar = board_grammar(overrides)?;
+    let grammar = board_grammar(Path::new("."), overrides)?;
     // Taken by value before the listing is rebuilt below: `me` borrows it.
     let mine_number = me.number.clone();
     // WHICH COMMITS SPEAK FOR THIS BRANCH is [`own_log`]'s, including the one
@@ -9987,8 +10083,8 @@ fn render_findings(findings: &[checks_green::Finding]) -> String {
 /// refuses by naming the key, so a consumer who has not declared a column is
 /// told which one rather than being silently measured against this
 /// repository's own words.
-fn board_columns(overrides: &Overrides) -> Result<board::Columns> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn board_columns(root: &Path, overrides: &Overrides) -> Result<board::Columns> {
+    let config = resolve::resolve(root, overrides)?;
     Ok(board::Columns::resolve(config.board.as_ref()))
 }
 
@@ -10004,8 +10100,8 @@ fn board_columns(overrides: &Overrides) -> Result<board::Columns> {
 /// clause that silently resolves to nothing: a dead gate and a clean tree are
 /// byte-identical on the decision surface, and that is the one failure the whole
 /// module exists to avoid.
-fn board_grammar(overrides: &Overrides) -> Result<ready::Grammar> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn board_grammar(root: &Path, overrides: &Overrides) -> Result<ready::Grammar> {
+    let config = resolve::resolve(root, overrides)?;
     Ok(ready::Grammar::resolve(&config.patterns)?
         .with_prose_threshold(
             config
@@ -10069,9 +10165,9 @@ fn run_board_check(
         input.read_into(&mut raw)?;
         raw
     } else {
-        board_check_payloads(&board_root(), issues)?
+        board_check_payloads(&board_root(Path::new(".")), issues)?
     };
-    board_check_over(&text, cites, refs, overrides, out, err)
+    board_check_over(Path::new("."), &text, cites, refs, overrides, out, err)
 }
 
 /// [`run_board_check`] over payloads already in hand: the verb once its input
@@ -10084,6 +10180,7 @@ fn run_board_check(
 /// question needs.
 #[doc(hidden)]
 pub fn board_check_over(
+    root: &Path,
     text: &str,
     cites: bool,
     refs: bool,
@@ -10091,9 +10188,9 @@ pub fn board_check_over(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
-    let grammar = board_grammar(overrides)?;
-    let root = board_root();
+    let config = resolve::resolve(root, overrides)?;
+    let grammar = board_grammar(root, overrides)?;
+    let root = board_root(root);
     board_check::run(
         &board_check::Ask {
             text,
@@ -10150,6 +10247,7 @@ fn board_check_payloads(root: &Path, issues: &[String]) -> Result<String> {
 }
 
 fn run_claim(
+    root: &Path,
     input: &mut input::Input,
     command: ClaimCommand,
     mode: Mode,
@@ -10174,8 +10272,11 @@ fn run_claim(
             };
             run_claim_check(
                 input,
-                &board_root(),
-                (&board_grammar(overrides)?, &board_columns(overrides)?),
+                &board_root(root),
+                (
+                    &board_grammar(root, overrides)?,
+                    &board_columns(root, overrides)?,
+                ),
                 &ClaimAsk {
                     request: &request,
                     adopt,
@@ -10183,7 +10284,7 @@ fn run_claim(
                     issue: issue.as_deref(),
                     json,
                     overrides,
-                    authority: &board_authority(),
+                    authority: &board_authority(root),
                 },
                 mode,
                 out,
@@ -10198,7 +10299,7 @@ fn run_claim(
             refs_first_only,
         } => run_claim_keys(
             input,
-            Path::new("."),
+            root,
             &ClaimKeysAsk {
                 branch: branch.as_deref(),
                 title: title.as_deref(),
@@ -10211,18 +10312,18 @@ fn run_claim(
             err,
         ),
         ClaimCommand::Merged { limit } => {
-            run_claim_merged(Path::new("."), limit.as_deref(), overrides, out, err)
+            run_claim_merged(root, limit.as_deref(), overrides, out, err)
         }
-        ClaimCommand::Bot => run_claim_bot(Path::new("."), mode, overrides, out, err),
+        ClaimCommand::Bot => run_claim_bot(root, mode, overrides, out, err),
         ClaimCommand::Race => run_claim_race(
-            Path::new("."),
+            root,
             host::var(speculation::PUBLISHED_AS).as_deref(),
             mode,
             overrides,
             out,
             err,
         ),
-        ClaimCommand::Carry { json } => run_claim_carry(Path::new("."), mode, json, out, err),
+        ClaimCommand::Carry { json } => run_claim_carry(root, mode, json, out, err),
     }
 }
 
@@ -10421,13 +10522,14 @@ fn parse_json(text: &str) -> Result<batten_facts::json::Value> {
 /// payload set, and a key the store holds no read for — each could-not-look
 /// about the INPUT, before any gate runs.
 fn run_board_sweep(
+    root: &Path,
     input: &mut input::Input,
     issues: &[String],
     overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+    let config = resolve::resolve(root, overrides)?;
     let gates = config
         .board
         .as_ref()
@@ -10435,7 +10537,7 @@ fn run_board_sweep(
     if let Some(why) = sweep::malformed(gates) {
         return Err(UsageError::raise(format!("board sweep: {why}")));
     }
-    let root = board_root();
+    let root = board_root(root);
     let text = if issues.is_empty() {
         let mut raw = String::new();
         input.read_into(&mut raw)?;
@@ -11203,6 +11305,7 @@ fn run_capture_prune(
 ///
 /// Whatever the chosen sub-verb could not do.
 fn run_wiring(
+    root: &Path,
     command: &cli::WiringCommand,
     mode: Mode,
     overrides: &Overrides,
@@ -11218,7 +11321,7 @@ fn run_wiring(
         cli::WiringCommand::Gate {
             body: Some(body), ..
         } => {
-            let linked = wiring::link_commit_gate(Path::new("."), body)?;
+            let linked = wiring::link_commit_gate(root, body)?;
             output::message(
                 mode,
                 crate::surface_table::Verbosity::Normal,
@@ -11228,7 +11331,7 @@ fn run_wiring(
             Ok(ExitCode::Success)
         }
         cli::WiringCommand::Gate { body: None, check } => {
-            let report = wiring::link_git_hooks(Path::new("."), *check)?;
+            let report = wiring::link_git_hooks(root, *check)?;
             // Hook NAMES under stable reason ids, never paths (rule 4).
             for (reason, names) in [
                 ("git-hook-unlinked", &report.unlinked),
@@ -11680,13 +11783,14 @@ impl StateFilter<'_> {
 }
 
 fn run_state_list(
+    root: &Path,
     only: StateFilter<'_>,
     json: bool,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let repo = git::repo_root(Path::new("."))?;
+    let repo = git::repo_root(root)?;
     let opened = store::resolve(&repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         // Nothing bound yet: an empty listing, not an error. The note rides the
@@ -11731,15 +11835,20 @@ fn run_state_list(
 /// catch — the same reading `rules::run_static` gives a rule it cannot honestly
 /// run. (`check` reads the same absence the other way, and both are right: see
 /// [`budget::measure_all`].)
-fn run_budget(json: bool, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn run_budget(
+    root: &Path,
+    json: bool,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let config = resolve::resolve(root, overrides)?;
     let declared = config.budget.as_ref().ok_or_else(|| {
         UsageError::raise(format!(
             "no [budget.<name>] in {}; there is no budget to judge",
             crate::config_model::CONFIG_FILE
         ))
     })?;
-    let reports = budget::measure_all(Path::new("."), Some(declared))?;
+    let reports = budget::measure_all(root, Some(declared))?;
     let over = reports.iter().any(budget::Report::breached);
 
     if json {
@@ -11848,8 +11957,12 @@ impl SuiteReport {
 /// `-J`. A name is a selector out of the committed config — the consumer's own
 /// vocabulary, echoed back — and never a payload, so this is pointer-shaped by
 /// construction (non-negotiable rule 4).
-fn run_policy_tools(json: bool, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
-    let root = Path::new(".");
+fn run_policy_tools(
+    root: &Path,
+    json: bool,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let config = resolve::resolve(root, overrides)?;
     // A `BTreeSet` rather than a sort at the end: the dedupe and the order are one
     // decision, and §6's byte-stability is what both are for.
@@ -11920,6 +12033,7 @@ struct Explained {
 /// partial answer is still an answer, and the miss is named rather than dropped.
 /// That is the usage class (exit `1`), as is a registry that will not load.
 fn run_policy_explain(
+    root: &Path,
     names: &[String],
     json: bool,
     overrides: &Overrides,
@@ -11934,7 +12048,7 @@ fn run_policy_explain(
     // binary's vendored classes and engine ids where it does not. A `[[rule]]`
     // row and a `[[redirect]]` remedy are the consumer's, and neither is
     // answered from a config nobody could read.
-    let config = resolve::resolve(Path::new("."), overrides).ok();
+    let config = resolve::resolve(root, overrides).ok();
     let registry = match &config {
         Some(config) => policy::registry_for(&config.verdicts)?,
         None => crate::config_check::verdict::vendored(),
@@ -11993,8 +12107,12 @@ fn run_policy_explain(
 /// # Errors
 ///
 /// When a name names no row, or the history cannot be walked (a shallow clone).
-fn run_policy_history(names: &[String], json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let root = Path::new(".");
+fn run_policy_history(
+    root: &Path,
+    names: &[String],
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     let mut documents = Vec::new();
     let mut misses: Vec<&str> = Vec::new();
     let mut assembler = history::Assembler::new(root, crate::config_model::CONFIG_FILE)?;
@@ -12238,28 +12356,31 @@ fn run_policy(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match command {
-        PolicyCommand::Budget { json } => run_budget(json, overrides, out),
-        PolicyCommand::Test { json } => run_policy_test(json, overrides, mode, out, err),
-        PolicyCommand::Tools { json } => run_policy_tools(json, overrides, out),
+        PolicyCommand::Budget { json } => run_budget(Path::new("."), json, overrides, out),
+        PolicyCommand::Test { json } => {
+            run_policy_test(Path::new("."), json, overrides, mode, out, err)
+        }
+        PolicyCommand::Tools { json } => run_policy_tools(Path::new("."), json, overrides, out),
         PolicyCommand::Explain {
             tokens,
             json,
             history: true,
-        } => run_policy_history(&tokens, json, out),
+        } => run_policy_history(Path::new("."), &tokens, json, out),
         PolicyCommand::Explain { tokens, json, .. } => {
-            run_policy_explain(&tokens, json, overrides, out)
+            run_policy_explain(Path::new("."), &tokens, json, overrides, out)
         }
-        PolicyCommand::Hooks { json } => run_policy_hooks(json, overrides, out),
+        PolicyCommand::Hooks { json } => run_policy_hooks(Path::new("."), json, overrides, out),
         // ONE LOOKUP (CLOUD-2142): `rule` is `explain` with one name, kept so
         // every line and memory naming it still resolves, byte-identically.
-        PolicyCommand::Rule { id, json } => run_policy_explain(&[id], json, overrides, out),
+        PolicyCommand::Rule { id, json } => {
+            run_policy_explain(Path::new("."), &[id], json, overrides, out)
+        }
     }
 }
 
 /// `batten preset eject <preset>/<module>` (CLOUD-2290): one pointer per file
 /// written, then the two rows it touched.
-fn run_preset_eject(target: &str, out: &mut dyn Write) -> Result<ExitCode> {
-    let root = Path::new(".");
+fn run_preset_eject(root: &Path, target: &str, out: &mut dyn Write) -> Result<ExitCode> {
     let site = config::authority_site(root, None);
     let (committed, _) = config::load_site(&site)?;
     let ejection = preset::eject(root, &site.path, committed.rules(), target)?;
@@ -12320,8 +12441,13 @@ fn owning_row<'a>(
 /// configured one cannot be read: this verb's whole subject is that file, so
 /// could-not-look must be an error rather than a vacuous pass over nothing —
 /// exactly the shape `budget`'s dead-glob refusal takes one verb up.
-fn run_policy_hooks(json: bool, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn run_policy_hooks(
+    root: &Path,
+    json: bool,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let config = resolve::resolve(root, overrides)?;
     let path = transcript::configured_path(config.transcript.as_ref()).ok_or_else(|| {
         UsageError::raise(format!(
             "no [transcript] path in {}; there is no session to measure",
@@ -12397,11 +12523,11 @@ fn run_override(
             verdict,
             subject,
         } => run_override_request(
+            (Path::new("."), overrides),
             input,
             &rule,
             &verdict,
             &admission::subject_as_bound(&subject),
-            overrides,
             out,
             err,
         ),
@@ -12411,11 +12537,11 @@ fn run_override(
             verdict,
             subject,
         } => run_override_spend(
+            (Path::new("."), overrides),
             &admission,
             &rule,
             &verdict,
             &admission::subject_as_bound(&subject),
-            overrides,
             out,
             err,
         ),
@@ -12456,15 +12582,14 @@ fn run_override(
 ///
 /// Returns an internal error when the store cannot be reached.
 fn run_override_spend(
+    (root, overrides): (&Path, &Overrides),
     admission: &str,
     rule: &str,
     token: &str,
     subject: &str,
-    overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = Path::new(".");
     // READ FROM THE RECORD, NEVER RE-DERIVED, and the asymmetry with `request` is
     // the whole point (CLOUD-1125). `Situation` is "the five fields a caller can
     // know WITHOUT holding the record" — and this caller holds it: the address is
@@ -13024,15 +13149,14 @@ fn anchor_among(
 /// Returns a [`error::UsageError`] for an unknown class or a class that declares
 /// no override route, and an internal error when the store cannot be written.
 fn run_override_request(
+    (root, overrides): (&Path, &Overrides),
     input: &mut input::Input,
     rule: &str,
     token: &str,
     subject: &str,
-    overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = Path::new(".");
     let config = resolve::resolve(root, overrides)?;
     let registry = policy::registry_for(&config.verdicts)?;
     let Some((resolved, _)) = verdict::resolve(&registry, token) else {
@@ -13216,13 +13340,13 @@ fn explain_json(
     reason = "the report's terms and the verdict they decide belong in one place; separating them is how a term came to report without deciding"
 )]
 fn run_policy_test(
+    root: &Path,
     json: bool,
     overrides: &Overrides,
     mode: Mode,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = Path::new(".");
     let config = resolve::resolve(root, overrides)?;
     let bundles = policy::load(
         root,
@@ -13406,8 +13530,11 @@ fn run_policy_test(
 /// committer is the producer. A CARRY IS NO VERDICT: refused for a missing
 /// policy, a `land lap`'s own receipt never left and the lap went red on
 /// `receipts unexported` (conformance X9, K16 and K17).
-fn carry_attribution(overrides: &Overrides) -> Result<crate::config_model::Attribution> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn carry_attribution(
+    root: &Path,
+    overrides: &Overrides,
+) -> Result<crate::config_model::Attribution> {
+    let config = resolve::resolve(root, overrides)?;
     Ok(config
         .attribution
         .clone()
@@ -13421,8 +13548,11 @@ fn carry_attribution(overrides: &Overrides) -> Result<crate::config_model::Attri
         }))
 }
 
-fn attribution_policy(overrides: &Overrides) -> Result<crate::config_model::Attribution> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn attribution_policy(
+    root: &Path,
+    overrides: &Overrides,
+) -> Result<crate::config_model::Attribution> {
+    let config = resolve::resolve(root, overrides)?;
     config.attribution.clone().ok_or_else(|| {
         UsageError::raise(format!(
             "no [attribution] in {}; there is no attribution policy to judge by",
@@ -13468,8 +13598,8 @@ struct Expectation {
 /// An absent table is exit `1`, never a clean pass: "this repository declares no
 /// commit convention" and "these subjects are conventional" are different
 /// answers, and collapsing them would report green over a gate that never ran.
-fn commit_policy(overrides: &Overrides) -> Result<crate::config_model::Commit> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn commit_policy(root: &Path, overrides: &Overrides) -> Result<crate::config_model::Commit> {
+    let config = resolve::resolve(root, overrides)?;
     config.commit.clone().ok_or_else(|| {
         UsageError::raise(format!(
             "no [commit] in {}; there is no subject convention to judge by",
@@ -13728,12 +13858,12 @@ fn report_comparison(
 /// refusal here fails closed, because the thing it protects is `main` rather than
 /// a runner's budget.
 fn run_lease(
+    root: &Path,
     command: cli::LeaseCommand,
     overrides: &resolve::Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = Path::new(".");
     // BEFORE THE TERMS RESOLVE, because this arm asks the FORGE rather than the
     // lease remote and so has no terms to want. `land verify` and
     // `land fast-forward` sit outside their own remote resolution for the same
@@ -13968,11 +14098,11 @@ fn run_land_verify_verb(
 /// there were, never a hunk and never a conflict marker — which is the whole of
 /// what a conflict consists of and exactly what a report must not carry.
 fn run_land(
+    root: &Path,
     command: &cli::LandCommand,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = Path::new(".");
     // `corpus` NEEDS NO BRANCH (CLOUD-3123): it reads the lap's probes and the
     // committed ratchets, and its untriggered path must start no process.
     if let cli::LandCommand::Corpus {
@@ -14023,25 +14153,21 @@ pub fn land_verify_in(
 /// `step run <step>` with no arguments, in this process: the node an
 /// in-process graph runs (CLOUD-2904), as the `step run` verb runs it.
 fn run_node_in_process<'run>(
+    root: &'run Path,
     step: &'run str,
     err: &'run mut Vec<u8>,
 ) -> crate::step::NodeRun<'run> {
     Box::pin(async move {
-        let command = match crate::step::resolve_command(std::path::Path::new("."), step, &[])? {
+        let command = match crate::step::resolve_command(root, step, &[])? {
             crate::step::Resolved::Run(command) => command,
             crate::step::Resolved::NoFiles => return Ok(crate::step::answer_no_files(step, err)),
         };
-        if let Some(answered) = crate::step::answer_before_running(
-            std::path::Path::new("."),
-            step,
-            &[],
-            &command,
-            None,
-            err,
-        ) {
+        if let Some(answered) =
+            crate::step::answer_before_running(root, step, &[], &command, None, err)
+        {
             return answered;
         }
-        let ran = run_step_watched_on(step, (&[], None), &command, err).await;
+        let ran = run_step_watched_on(root, step, (&[], None), &command, err).await;
         land::receipts::join_if_written();
         ran
     })
@@ -17684,6 +17810,7 @@ fn disk_watcher<'a>(
 /// clippy, the test build, semver, deny, the cross and darwin links — goes
 /// through this verb, so watching here covers them without a wrapper per task.
 fn run_step_watched(
+    root: &Path,
     step: &str,
     args: (&[String], Option<u32>),
     command: &[String],
@@ -17693,7 +17820,7 @@ fn run_step_watched(
     // run outside `step graph` (`verify:gated`'s fan runs `dist:lap`, the suite
     // and the mutant tier that way) outlived a SIGKILLed `land`, with its build.
     crate::exec::end_with_starter();
-    let root = git::worktree_root(Path::new(".")).ok();
+    let root = git::worktree_root(root).ok();
     let prune_rules = root
         .as_deref()
         .and_then(|root| resolve::resolve(root, &Overrides::default()).ok())
@@ -17731,12 +17858,13 @@ fn run_step_watched(
 /// watched body on a blocking thread with its own runtime, never a `block_on`
 /// nested inside the graph's.
 async fn run_step_watched_on(
+    root: &Path,
     step: &str,
     args: (&[String], Option<u32>),
     command: &[String],
     err: &mut Vec<u8>,
 ) -> Result<ExitCode> {
-    let covered = git::worktree_root(Path::new("."))
+    let covered = git::worktree_root(root)
         .ok()
         .filter(|root| crate::step::watched_by_an_outer_step(root));
     if let Some(root) = covered {
@@ -17746,9 +17874,16 @@ async fn run_step_watched_on(
     }
     let (step, shards) = (step.to_owned(), args.1);
     let (owned_args, command) = (args.0.to_vec(), command.to_vec());
+    let owned_root = root.to_path_buf();
     let (ran, said) = compio::runtime::spawn_blocking(move || {
         let mut said = Vec::new();
-        let ran = run_step_watched(&step, (&owned_args, shards), &command, &mut said);
+        let ran = run_step_watched(
+            &owned_root,
+            &step,
+            (&owned_args, shards),
+            &command,
+            &mut said,
+        );
         (ran, said)
     })
     .await
@@ -17899,11 +18034,11 @@ pub fn rustc_wrapped(
 /// Whether this call already runs inside a lap or a graph: one published its
 /// pid over this store, a graph spawned it as a node ([`step::GRAPH_NODE`]),
 /// or the working tree is the lap's own linked worktree.
-fn in_a_lap() -> bool {
+fn in_a_lap(root: &Path) -> bool {
     if land::in_this_lap() || host::var(step::GRAPH_NODE).is_some() {
         return true;
     }
-    let here = Path::new(".");
+    let here = root;
     match (git::worktree_root(here), git::repo_root(here)) {
         (Ok(tree), Ok(owner)) => git::canonical(&tree) != git::canonical(&owner),
         _ => false,
@@ -17923,6 +18058,7 @@ fn step_run_as_lap(step: &str, out: &mut dyn Write, err: &mut dyn Write) -> Resu
     };
     lap_env::with_env(env, || {
         run_land(
+            Path::new("."),
             &cli::LandCommand::Lap {
                 reference: None,
                 hold: true,
@@ -18249,14 +18385,14 @@ fn stall_progress(git_dir: &Path, pid: u32) -> Option<String> {
 /// the gate's first step, reads [`land::LAP_GATE`] and lets the run through. And
 /// it is never held by its own lap (CLOUD-2783): the write hold exempts a call
 /// whose [`land::LAP_PID`] is the singleton's holder, this process.
-fn lap_markers() -> Vec<(String, String)> {
+fn lap_markers(root: &Path) -> Vec<(String, String)> {
     let mut markers = vec![
         (land::LAP_GATE.to_owned(), "1".to_owned()),
         (land::LAP_PID.to_owned(), std::process::id().to_string()),
     ];
     // THE STORE THIS LAP RUNS OVER (9 Dec): a step is in the lap only over it
     // (`land::in_this_lap`), never a suite case's fixture beside it.
-    if let Ok(store) = git::store_git_dir(Path::new(".")) {
+    if let Ok(store) = git::store_git_dir(root) {
         markers.push((
             land::LAP_STORE.to_owned(),
             git::canonical(&store).to_string_lossy().into_owned(),
@@ -18502,7 +18638,7 @@ fn run_land_verify_gate(
     let mut published: Vec<(String, String)> = bet
         .published()
         .map_or_default(|base| vec![(speculation::PUBLISHED_AS.to_owned(), base.to_owned())]);
-    published.extend(lap_markers());
+    published.extend(lap_markers(Path::new(".")));
     // WHAT AN IN-PROCESS CALLER HANDS THE GATE (CLOUD-2904): a spawned lap's
     // gate inherited these from its caller's environment.
     published.extend(lap_env::published());
@@ -22972,12 +23108,12 @@ fn semver_commits(root: &Path, baseline: &str) -> Vec<semver::Commit> {
 /// articulate, and the distinction only matters if somebody later reads a clean
 /// run as evidence the clause fired.
 fn commit_admissions(
+    root: &Path,
     range: Option<&str>,
     message: Option<&str>,
     overrides: &Overrides,
     passed: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<commit::Finding>> {
-    let root = Path::new(".");
     // ONE resolve for both tables. `protected` answers "is this guarded" and
     // `redirects` answers "what should they run instead" — deliberately
     // independent sets (`redirect.rs`), and the articulation clause is the one
@@ -23136,12 +23272,12 @@ fn lines_added(root: &Path, parent: &str, rev: &str, path: &str) -> Vec<String> 
 /// That is the direction a miss must fail in: the alternative refuses the first
 /// commit of every repository.
 fn commit_arm_sequencing(
+    root: &Path,
     range: Option<&str>,
     message: Option<&str>,
     overrides: &Overrides,
     passed: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<commit::Finding>> {
-    let root = Path::new(".");
     let resolved = resolve::resolve(root, overrides)?;
     let ledgers: Vec<String> = resolved
         .rules
@@ -23366,13 +23502,13 @@ fn commit_label(sha: &str) -> String {
 /// config does not declare — each a could-not-look, never a clean pass over
 /// commits nobody read.
 fn commit_claims(
+    root: &Path,
     range: &str,
     claims: &crate::config_model::Claims,
     overrides: &Overrides,
     passed: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<commit::Finding>> {
-    let root = Path::new(".");
-    let grammar = board_grammar(overrides)?;
+    let grammar = board_grammar(root, overrides)?;
     let walked = git::metadata_facts(root, &[range.to_owned()])?;
     let Some(commits) = walked.get(range) else {
         return Err(UsageError::raise(format!(
@@ -23634,6 +23770,7 @@ mod commit_receipt_key_tests {
 }
 
 fn run_commit_check(
+    root: &Path,
     json: bool,
     range: Option<&str>,
     message: Option<&str>,
@@ -23675,18 +23812,20 @@ fn run_commit_check(
                 )?);
             }
             let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
-            commit::read_range(Path::new("."), base, head, &passed)?
+            commit::read_range(root, base, head, &passed)?
         }
         (None, Some(message)) => vec![commit::read_message(Path::new(message))?],
     };
     let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
 
-    let policy = commit_policy(overrides)?;
+    let policy = commit_policy(root, overrides)?;
     let mut findings = policy.judge(&subjects)?;
-    findings.extend(commit_admissions(range, message, overrides, &passed)?);
-    findings.extend(commit_arm_sequencing(range, message, overrides, &passed)?);
+    findings.extend(commit_admissions(root, range, message, overrides, &passed)?);
+    findings.extend(commit_arm_sequencing(
+        root, range, message, overrides, &passed,
+    )?);
     if let (Some(range), Some(claims)) = (range, policy.claims.as_ref()) {
-        findings.extend(commit_claims(range, claims, overrides, &passed)?);
+        findings.extend(commit_claims(root, range, claims, overrides, &passed)?);
     }
     if let Some(ledger) = &ledger {
         let refused = findings
@@ -23728,19 +23867,19 @@ fn run_attribution(
             message,
             harness,
         } => run_attribution_check(
+            (Path::new("."), overrides),
             json,
             range.as_deref(),
             message.as_deref(),
             harness,
-            overrides,
             out,
             err,
         ),
         AttributionCommand::Tagger { tag, json } => {
-            run_attribution_tagger(&tag, json, overrides, out)
+            run_attribution_tagger(Path::new("."), &tag, json, overrides, out)
         }
-        AttributionCommand::Identity => run_attribution_identity(overrides, err),
-        AttributionCommand::Signing => run_attribution_signing(err),
+        AttributionCommand::Identity => run_attribution_identity(Path::new("."), overrides, err),
+        AttributionCommand::Signing => run_attribution_signing(Path::new("."), err),
     }
 }
 
@@ -23750,8 +23889,8 @@ fn run_attribution(
 /// The report goes to stderr for `attribution identity`'s reason: it is a
 /// statement about what Batten did to the clone, not a verdict. Outside a
 /// repository this refuses and writes nothing — the retired body's exit 2.
-fn run_attribution_signing(err: &mut dyn Write) -> Result<ExitCode> {
-    let repaired = signer_posture::repair(Path::new(".")).map_err(|_| {
+fn run_attribution_signing(root: &Path, err: &mut dyn Write) -> Result<ExitCode> {
+    let repaired = signer_posture::repair(root).map_err(|_| {
         UsageError::raise(
             "attribution signing: not a git repository, or its config could not be written, \
              so the signing posture was left as it was"
@@ -23776,13 +23915,14 @@ fn run_attribution_signing(err: &mut dyn Write) -> Result<ExitCode> {
 /// repository will not read — could-not-look, never a clean pass over a tag
 /// nobody judged.
 fn run_attribution_tagger(
+    root: &Path,
     tag: &str,
     json: bool,
     overrides: &Overrides,
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let policy = attribution_policy(overrides)?;
-    let tagger = git::tagger_of(Path::new("."), tag)?;
+    let policy = attribution_policy(root, overrides)?;
+    let tagger = git::tagger_of(root, tag)?;
     let findings = policy.judge_tagger(tag, &tagger)?;
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&findings)?)?;
@@ -23794,11 +23934,11 @@ fn run_attribution_tagger(
 }
 
 fn run_attribution_check(
+    (root, overrides): (&Path, &Overrides),
     json: bool,
     range: Option<&str>,
     message: Option<&str>,
     harness: Option<crate::config_model::Harness>,
-    overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
@@ -23836,7 +23976,7 @@ fn run_attribution_check(
                 )?);
             }
             let passed = ledger.as_ref().map_or_default(|kept| kept.held.clone());
-            attribution::read_range(Path::new("."), base, head, &passed)?
+            attribution::read_range(root, base, head, &passed)?
         }
         (None, Some(message)) => {
             vec![attribution::read_message(
@@ -23846,7 +23986,7 @@ fn run_attribution_check(
         }
     };
 
-    let policy = attribution_policy(overrides)?;
+    let policy = attribution_policy(root, overrides)?;
     let mut findings = Vec::new();
     for commit in &commits {
         findings.extend(policy.judge(commit)?);
@@ -23897,12 +24037,16 @@ fn run_attribution_check(
     Ok(ExitCode::verdict(!findings.is_empty()))
 }
 
-fn run_attribution_identity(overrides: &Overrides, err: &mut dyn Write) -> Result<ExitCode> {
-    let policy = attribution_policy(overrides)?;
+fn run_attribution_identity(
+    root: &Path,
+    overrides: &Overrides,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let policy = attribution_policy(root, overrides)?;
     // The process environment, read here so the resolver takes it as an input
     // and a case can fence it (CLOUD-2659).
     let env = |var: &str| host::var(var).filter(|value| !value.is_empty());
-    let outcome = attribution::set_identity(Path::new("."), &policy, &env)?;
+    let outcome = attribution::set_identity(root, &policy, &env)?;
     // The report goes to stderr: this is a statement about what Batten did to the
     // clone, not a verdict about the repository, and §6 keeps those channels
     // apart.
@@ -25041,9 +25185,9 @@ fn boundary_prologue(
         output::message(mode, Verbosity::Verbose, err, &note)?;
         return Ok(Some(HookDispatch::undenied(ExitCode::Success)));
     }
-    rearm_unlanded(envelope);
-    record_directive(&harness.capabilities(), envelope);
-    subagent_report_boundary(harness, envelope, out, err)
+    rearm_unlanded(Path::new("."), envelope);
+    record_directive(Path::new("."), &harness.capabilities(), envelope);
+    subagent_report_boundary(Path::new("."), harness, envelope, out, err)
 }
 
 /// The filed-row report's compiled writer (CLOUD-3003): observe the main
@@ -25056,6 +25200,7 @@ fn boundary_prologue(
 /// value. Every receipt append a refusal depends on precedes it, and a refusal
 /// whose `refused` line could not be written is not issued.
 fn subagent_report_boundary(
+    root: &Path,
     harness: crate::config_model::Harness,
     envelope: &hook::Envelope,
     out: &mut dyn Write,
@@ -25064,7 +25209,7 @@ fn subagent_report_boundary(
     use crate::config_model::Event;
     let capabilities = harness.capabilities();
     let Some(store) = envelope.cwd.as_deref().map_or_else(
-        || subagent_report::Store::for_checkout(Path::new(".")),
+        || subagent_report::Store::for_checkout(root),
         subagent_report::Store::for_checkout,
     ) else {
         return Ok(None);
@@ -25346,7 +25491,7 @@ fn dispatch_envelope(
     // looked and there is no key question. `key_facts` answers the other two.
     let keys: hook::KeyFacts = policy
         .key_base_for(&envelope)
-        .map_or(facts::Look::IsNot, key_facts);
+        .map_or(facts::Look::IsNot, |base| key_facts(Path::new("."), base));
     // The declared side effects (CLOUD-91), fired BEFORE the decision is written
     // and structurally unable to reach it: `action::fire` returns nothing, so
     // there is no value here to branch on even by mistake.
@@ -27823,7 +27968,7 @@ fn collect_batch_advice(
     expire_wiring_record(envelope);
     expire_sightings(envelope);
     expire_history_reads(envelope);
-    report_directives(envelope, advice);
+    report_directives(Path::new("."), envelope, advice);
     Ok(())
 }
 
@@ -28189,7 +28334,7 @@ fn post_tool(
     if let Some(escaped) = protected_escape(harness, envelope, out, err)? {
         return Ok(Some(escaped));
     }
-    note_directive_read(envelope);
+    note_directive_read(Path::new("."), envelope);
     if spilled.is_empty() {
         record_post_tool(overrides, envelope, harness, advice);
     } else {
@@ -28965,9 +29110,9 @@ fn agent_records(
 /// read, or a `base` git cannot resolve. None of them is "looked and found no
 /// key" — that answer belongs to the caller, which knows whether any row asked
 /// (CLOUD-787).
-fn key_facts(base: &str) -> hook::KeyFacts {
+fn key_facts(root: &Path, base: &str) -> hook::KeyFacts {
     let inner = || -> Option<Vec<String>> {
-        let repo = git::repo_root(Path::new(".")).ok()?;
+        let repo = git::repo_root(root).ok()?;
         if git::is_shallow(&repo).ok()? {
             return None;
         }
@@ -29002,8 +29147,8 @@ fn key_facts(base: &str) -> hook::KeyFacts {
     dead_code,
     reason = "CLOUD-906: the only consumer is unreachable until CLOUD-892 moves the Stop surface into Rego; the semantics are what is being kept"
 )]
-fn stop_facts(overrides: &Overrides) -> Result<stop::StopFacts> {
-    stop_facts_at(Path::new("."), overrides)
+fn stop_facts(root: &Path, overrides: &Overrides) -> Result<stop::StopFacts> {
+    stop_facts_at(root, overrides)
 }
 
 /// [`stop_facts`] for the checkout at `here`, so a case reads a fixture's
@@ -30643,7 +30788,7 @@ fn ladder_rungs(
     // two nudges is how a channel stops being read. What the store holds is what
     // was observed, and a reader — `land`, a later turn, a human — is entitled to
     // that whether or not this turn chose to speak about it.
-    record_state(overrides);
+    record_state(Path::new("."), overrides);
     // RULE 1 — a completion signal with no patch-id-equivalent commit on the
     // landing target. FIRST, and the order is a claim about consequence.
     //
@@ -30660,12 +30805,12 @@ fn ladder_rungs(
     let mut rungs = Vec::new();
     // READ BEFORE THE UNLANDED REFUSAL, which consumes the dispatch receipt to
     // excuse its own Stop: the watchdog below must see the same land in flight.
-    let landing = land_under_way();
+    let landing = land_under_way(Path::new("."));
     // AFTER `record_state`, so it judges this Stop's verdict, and BEFORE the
     // pointer, which writes this Stop's spoken receipt: the refusal is for a
     // pointer an EARLIER Stop spoke (CLOUD-2441).
-    *block = unlanded_stop_block();
-    if let Some(pointer) = unlanded_pointer() {
+    *block = unlanded_stop_block(Path::new("."));
+    if let Some(pointer) = unlanded_pointer(Path::new(".")) {
         rungs.push(pointer);
     }
     // THE WATCHDOG (CLOUD-2370), only where the unlanded refusal decided
@@ -30772,7 +30917,7 @@ fn filed_rows_rung(
     if envelope.event != crate::config_model::Event::Stop
         || block.is_some()
         || !envelope.writes_available()
-        || land_under_way().held
+        || land_under_way(Path::new(".")).held
     {
         return;
     }
@@ -31072,7 +31217,7 @@ fn refresh_tasks_link(root: &Path, envelope: &hook::Envelope) {
 /// the failure is malformed JSONL that `read_shards` silently drops, plus lost
 /// dispositions where a settled finding reopens. The lock lives in the CHILD
 /// because the parent must not wait to find out whether it won.
-fn record_state(overrides: &Overrides) {
+fn record_state(root: &Path, overrides: &Overrides) {
     // THE TRANSCRIPT DETECTORS RUN HERE, IN THIS PROCESS, BEFORE THE RETURN.
     //
     // `completion` is one of them, and `unlanded_pointer` reads its finding a few
@@ -31090,6 +31235,7 @@ fn record_state(overrides: &Overrides) {
     // that into a verdict about the turn.
     let mut sink = std::io::sink();
     let _ = run_state_record(
+        root,
         overrides,
         Mode::default(),
         &mut sink,
@@ -31110,9 +31256,7 @@ fn record_state(overrides: &Overrides) {
     // ran a whole-tree scan, `cargo clippy` included, at every Stop with an
     // uncommitted edit: 88 minutes beside a lap's `test:cargo`, then holding the
     // build lock a compile waited on.
-    if !stop_gate_on(Path::new("."), |gates| gates.drain)
-        || !drain_needed(git::uncommitted(Path::new(".")).ok())
-    {
+    if !stop_gate_on(root, |gates| gates.drain) || !drain_needed(git::uncommitted(root).ok()) {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {
@@ -31192,10 +31336,10 @@ const fn drain_needed(uncommitted: Option<usize>) -> bool {
 /// `skipped` and `errored` are the engine's words for "did not look", and a
 /// question asked on the strength of a scan that never ran is the false green in
 /// nudge form. Only an observed, positive count is a finding.
-fn unlanded_pointer() -> Option<refusal::Refusal> {
+fn unlanded_pointer(root: &Path) -> Option<refusal::Refusal> {
     // No observed claim may still be a claim nobody could look at (CLOUD-2655).
-    let Some(UnlandedClaim { branch, key, count }) = unlanded_claim() else {
-        return unlanded_unknown_pointer();
+    let Some(UnlandedClaim { branch, key, count }) = unlanded_claim(root) else {
+        return unlanded_unknown_pointer(root);
     };
 
     // ONCE PER CLAIM, AND THE KEY IS NOT ONE THE REMEDY CAN MINT (CLOUD-890).
@@ -31221,7 +31365,7 @@ fn unlanded_pointer() -> Option<refusal::Refusal> {
     //
     // The marker is also `turn mint ahead`'s `while_marker`, which reads it as
     // "this claim was told".
-    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(root).ok();
     let seen = git_dir
         .as_deref()
         .map(|dir| recorder::record_path(dir, "unlanded-nudged", &branch, None));
@@ -31253,7 +31397,7 @@ fn unlanded_pointer() -> Option<refusal::Refusal> {
     // Keyed on the claim AND its step (CLOUD-2656), so the push that turns
     // `push` into `merge-held` speaks once more.
     let step = claim_step(git_dir.as_deref(), &branch, &key);
-    if matches!(step, Step::Land) && !stop_gate_on(Path::new("."), |gates| gates.unlanded) {
+    if matches!(step, Step::Land) && !stop_gate_on(root, |gates| gates.unlanded) {
         return None;
     }
     let key = format!("{key} {}", step.as_str());
@@ -31275,19 +31419,19 @@ fn unlanded_pointer() -> Option<refusal::Refusal> {
 /// re-arming on one is the loop this exists to end. Fail-silent like every
 /// Stop-path write: a marker that will not clear costs one pointer, never the
 /// prompt.
-fn rearm_unlanded(envelope: &hook::Envelope) {
+fn rearm_unlanded(root: &Path, envelope: &hook::Envelope) {
     if envelope.event == crate::config_model::Event::PostTool {
-        note_land_dispatch(envelope);
-        note_turn_wake(envelope);
+        note_land_dispatch(root, envelope);
+        note_turn_wake(root, envelope);
         return;
     }
     if envelope.event != crate::config_model::Event::UserPromptSubmit {
         return;
     }
-    let Some(branch) = git::current_branch(Path::new(".")).ok().flatten() else {
+    let Some(branch) = git::current_branch(root).ok().flatten() else {
         return;
     };
-    if let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) {
+    if let Ok(git_dir) = crate::git::store_git_dir(root) {
         let marker = recorder::record_path(&git_dir, UNLANDED_SPOKEN, &branch, None);
         let _ = std::fs::remove_file(marker);
         // The Stop refusal's bound re-arms with it (CLOUD-2441): one forced
@@ -31312,7 +31456,7 @@ const CORRECTIONS: &str = "corrections";
 /// operator. One JSON line per message, so a prompt spanning lines stays one
 /// entry. Fail-silent like every hook-path write: a journal that will not take
 /// an entry must never cost the prompt.
-fn record_directive(capabilities: &hook::Capabilities, envelope: &hook::Envelope) {
+fn record_directive(root: &Path, capabilities: &hook::Capabilities, envelope: &hook::Envelope) {
     if envelope.event != crate::config_model::Event::UserPromptSubmit {
         return;
     }
@@ -31326,8 +31470,8 @@ fn record_directive(capabilities: &hook::Capabilities, envelope: &hook::Envelope
         return;
     };
     let (Some(branch), Ok(git_dir)) = (
-        git::current_branch(Path::new(".")).ok().flatten(),
-        crate::git::store_git_dir(Path::new(".")),
+        git::current_branch(root).ok().flatten(),
+        crate::git::store_git_dir(root),
     ) else {
         return;
     };
@@ -31346,15 +31490,15 @@ fn record_directive(capabilities: &hook::Capabilities, envelope: &hook::Envelope
 /// `compact` start: `resume` and `fork` replay the transcript, so every message
 /// is still in the window, and `startup`/`clear` are a new session whose
 /// operator has not spoken yet.
-fn report_directives(envelope: &hook::Envelope, advice: &mut Vec<advisory::Advice>) {
+fn report_directives(root: &Path, envelope: &hook::Envelope, advice: &mut Vec<advisory::Advice>) {
     if envelope.event != crate::config_model::Event::SessionStart
         || envelope.start_source.as_deref() != Some("compact")
     {
         return;
     }
     let (Some(branch), Ok(git_dir)) = (
-        git::current_branch(Path::new(".")).ok().flatten(),
-        crate::git::store_git_dir(Path::new(".")),
+        git::current_branch(root).ok().flatten(),
+        crate::git::store_git_dir(root),
     ) else {
         return;
     };
@@ -31410,7 +31554,7 @@ fn report_directives(envelope: &hook::Envelope, advice: &mut Vec<advisory::Advic
 /// Pay for the journal lines a `Read` returned (see [`report_directives`]):
 /// the call's own `file_path` must be the journal, and the lines are the ones
 /// its response says it returned, never the ones it asked for.
-fn note_directive_read(envelope: &hook::Envelope) {
+fn note_directive_read(root: &Path, envelope: &hook::Envelope) {
     if envelope.raw_tool != "Read" {
         return;
     }
@@ -31421,7 +31565,6 @@ fn note_directive_read(envelope: &hook::Envelope) {
     else {
         return;
     };
-    let root = Path::new(".");
     let (Some(branch), Ok(git_dir)) = (
         git::current_branch(root).ok().flatten(),
         crate::git::store_git_dir(root),
@@ -31577,7 +31720,7 @@ fn idle_under_lap_block(
     envelope: &hook::Envelope,
     root: &Path,
 ) -> Option<refusal::Refusal> {
-    if !stop_gate_on(root, |gates| gates.idle) || !land_under_way().held {
+    if !stop_gate_on(root, |gates| gates.idle) || !land_under_way(root).held {
         return None;
     }
     let source = envelope.transcript.as_deref()?;
@@ -31642,7 +31785,7 @@ fn lap_is_stale(lapped: Option<&str>, tip: Option<&str>) -> bool {
 /// pair passes (CLOUD-889).
 fn stale_lap_block(envelope: &hook::Envelope, root: &Path) -> Option<refusal::Refusal> {
     // OPT-IN (CLOUD-3104, raise-only), as every Stop gate is.
-    if !land_under_way().held || !stop_gate_on(root, |gates| gates.stale) {
+    if !land_under_way(root).held || !stop_gate_on(root, |gates| gates.stale) {
         return None;
     }
     let lap = crate::lap_tree::of(root).ok()?;
@@ -31827,7 +31970,7 @@ const LAND_DISPATCHED: &str = "land-dispatched";
 /// engine itself then denied. The task is matched by the engine's own singleton
 /// name, so a consumer whose landing task is spelled otherwise earns no excuse
 /// and is only exposed for the build before its land takes the lock.
-fn note_land_dispatch(envelope: &hook::Envelope) {
+fn note_land_dispatch(root: &Path, envelope: &hook::Envelope) {
     // BACKGROUNDED ONLY: a foreground land's post-tool fires after it exited,
     // so it is no land waiting for its lock.
     let backgrounded = crate::config_model::Field::RunInBackground
@@ -31837,10 +31980,10 @@ fn note_land_dispatch(envelope: &hook::Envelope) {
     if !backgrounded || hook::singleton_task_started(envelope).as_deref() != Some(LAND_TASK) {
         return;
     }
-    let Some(branch) = git::current_branch(Path::new(".")).ok().flatten() else {
+    let Some(branch) = git::current_branch(root).ok().flatten() else {
         return;
     };
-    if let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) {
+    if let Ok(git_dir) = crate::git::store_git_dir(root) {
         // A land already holding the lock is past its unlocked window: one that
         // locked before this hook ran would otherwise leave a receipt the lock
         // already cleared, which the Stop watchdog reads as a relaunch under way
@@ -31877,7 +32020,7 @@ const WAKE_REFUSED: &str = "wake-refused";
 
 /// Record a backgrounded `batten task wake` and its description, after the
 /// call (operator ruling, 8 Dec).
-fn note_turn_wake(envelope: &hook::Envelope) {
+fn note_turn_wake(root: &Path, envelope: &hook::Envelope) {
     let backgrounded = crate::config_model::Field::RunInBackground
         .read(envelope)
         .as_deref()
@@ -31887,7 +32030,7 @@ fn note_turn_wake(envelope: &hook::Envelope) {
         .get("command")
         .and_then(batten_facts::json::Value::as_str)
         .unwrap_or("");
-    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
     let session = envelope.session.as_deref().unwrap_or("-");
@@ -31912,7 +32055,7 @@ fn note_turn_wake(envelope: &hook::Envelope) {
         .split_whitespace()
         .find_map(|word| word.strip_prefix(&format!("{WAKE_PLAN}=")))
         .map(|plan| plan.trim_matches(['\'', '"']).to_owned());
-    let state = wake_state(Path::new("."), plan.as_deref());
+    let state = wake_state(root, plan.as_deref());
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -32014,15 +32157,15 @@ struct UnlandedClaim {
 }
 
 /// The observed `completion.unlanded` claim on this branch, or nothing.
-fn unlanded_claim() -> Option<UnlandedClaim> {
-    let branch = git::current_branch(Path::new(".")).ok().flatten()?;
+fn unlanded_claim(root: &Path) -> Option<UnlandedClaim> {
+    let branch = git::current_branch(root).ok().flatten()?;
     let context = format!("refs/heads/{branch}");
     // THE REPO ROOT, NOT THE HOOK'S ANCHOR, and the two are not the same object.
     // `run_state_record` — which minted this verdict moments ago — keys the store
     // on `git::repo_root`, so a reader anchored anywhere else looks in a store
     // nothing wrote to and reports silence. Measured: the nudge went quiet over a
     // fixture whose `batten state list` showed the finding.
-    let repo = git::repo_root(Path::new(".")).ok()?;
+    let repo = git::repo_root(root).ok()?;
     let opened = store::resolve(&repo).ok()?;
     let dir = store::bound_dir(&opened)?;
     let records = findings::load_all(&dir).ok()?;
@@ -32073,13 +32216,13 @@ fn unlanded_claim() -> Option<UnlandedClaim> {
 ///
 /// Called only from [`stop_nudges`], past every guard it applies: the event,
 /// `stop_active`, both bypasses and plan mode.
-fn unlanded_stop_block() -> Option<refusal::Refusal> {
-    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
-    let branch = git::current_branch(Path::new(".")).ok().flatten()?;
+fn unlanded_stop_block(root: &Path) -> Option<refusal::Refusal> {
+    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let branch = git::current_branch(root).ok().flatten()?;
     // The dispatch excuse is cleared whenever it is no longer about a land
     // waiting for its lock: no claim to excuse, or the land already holding it.
     let dispatched = recorder::record_path(&git_dir, LAND_DISPATCHED, &branch, None);
-    let Some(UnlandedClaim { key, count, .. }) = unlanded_claim() else {
+    let Some(UnlandedClaim { key, count, .. }) = unlanded_claim(root) else {
         let _ = std::fs::remove_file(&dispatched);
         return None;
     };
@@ -32090,7 +32233,7 @@ fn unlanded_stop_block() -> Option<refusal::Refusal> {
     // A held merge and a shallow target are never refused (CLOUD-2656).
     let step = claim_step(Some(&git_dir), &branch, &key);
     if !step.refusable()
-        || (matches!(step, Step::Land) && !stop_gate_on(Path::new("."), |gates| gates.unlanded))
+        || (matches!(step, Step::Land) && !stop_gate_on(root, |gates| gates.unlanded))
     {
         return None;
     }
@@ -32145,11 +32288,11 @@ struct LandMotion {
 
 /// Read [`LandMotion`] without consuming anything, so it is asked BEFORE the
 /// unlanded refusal spends the dispatch receipt to excuse its own Stop.
-fn land_under_way() -> LandMotion {
-    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
+fn land_under_way(root: &Path) -> LandMotion {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return LandMotion::default();
     };
-    let dispatched_at = git::current_branch(Path::new("."))
+    let dispatched_at = git::current_branch(root)
         .ok()
         .flatten()
         .and_then(|branch| {
@@ -34498,12 +34641,12 @@ fn hook_authority_root() -> &'static Path {
     }
     let here = std::env::current_dir().unwrap_or_default();
     let Ok(mut anchors) = ANCHORS.lock() else {
-        return Box::leak(anchor().into_boxed_path());
+        return Box::leak(anchor(Path::new(".")).into_boxed_path());
     };
     if let Some((_, held)) = anchors.iter().find(|(dir, _)| *dir == here) {
         return held;
     }
-    let held: &'static Path = Box::leak(anchor().into_boxed_path());
+    let held: &'static Path = Box::leak(anchor(Path::new(".")).into_boxed_path());
     anchors.push((here, held));
     held
 }
@@ -34560,7 +34703,7 @@ fn seed_hook_authority(envelope: &hook::Envelope) -> &'static Path {
         // The anchor's own spelling where it names the same directory, so a
         // session standing at its root keeps the relative `.` every pointer is
         // rendered against.
-        let here = anchor();
+        let here = anchor(Path::new("."));
         let pinned = if git::canonical(&here) == root {
             here
         } else {
@@ -34959,7 +35102,7 @@ fn run_exec(
     overrides: &Overrides,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let (patterns, mut settings) = load_exec_settings(overrides)?;
+    let (patterns, mut settings) = load_exec_settings(Path::new("."), overrides)?;
     // §8's precedence, flag over file. The two presentation axes are plain
     // presentation, so a flag setting them weakens nothing; `--tee` and
     // `--continue-on-error` widen, and they widen towards the caller's own
@@ -35001,7 +35144,7 @@ fn run_exec(
     // `--tracked` NARROWS TO NOTHING BY RUNNING NOTHING (CLOUD-1991), the `-r` of
     // the `xargs -0 -r` it retires: a formatter handed no path would walk the
     // whole tree instead, which is the reach the flag exists to bound.
-    let Some(command) = exec_tracked_command(request)? else {
+    let Some(command) = exec_tracked_command(Path::new("."), request)? else {
         return Ok(ExitCode::Success);
     };
     // THE LOCK IS HELD ACROSS THE CHILD, AND THE GUARD IS WHAT MAKES THAT TRUE
@@ -35046,7 +35189,7 @@ fn run_exec(
 /// [`UsageError`] for an `--except` with no `--tracked`, a `:::` bundle, a magic
 /// pathspec, a malformed glob, or a caller outside the root; otherwise whatever
 /// reading the index reports.
-fn exec_tracked_command(request: &cli::ExecRequest) -> Result<Option<Vec<String>>> {
+fn exec_tracked_command(root: &Path, request: &cli::ExecRequest) -> Result<Option<Vec<String>>> {
     if request.tracked.is_empty() {
         if !request.except.is_empty() {
             return Err(UsageError::raise(
@@ -35088,7 +35231,7 @@ fn exec_tracked_command(request: &cli::ExecRequest) -> Result<Option<Vec<String>
     // dir's parent: in a linked worktree that is the MAIN checkout, whose paths
     // would name another tree's files — `index_facts` reads its own workdir for
     // the same reason.
-    let root = git::worktree_root(Path::new("."))?;
+    let root = git::worktree_root(root)?;
     let here = std::env::current_dir()?;
     if here.canonicalize()? != root.canonicalize()? {
         return Err(UsageError::raise(
@@ -35181,12 +35324,13 @@ fn exec_lock(request: &cli::ExecRequest) -> Result<Option<exec::Lock>> {
 }
 
 fn load_exec_settings(
+    root: &Path,
     overrides: &Overrides,
 ) -> Result<(
     Vec<crate::config_model::OutputPattern>,
     crate::config_model::ExecConfig,
 )> {
-    let here = Path::new(".");
+    let here = root;
     // The flag before the file, for the reason `load_policy` states at length
     // (CLOUD-719). The failure here is quieter than the hook's and still real:
     // deleting `batten.toml` drops every `[[exec_pattern]]` row, so a wrapped
@@ -35741,12 +35885,16 @@ fn run_judges(
 /// # Errors
 ///
 /// Propagates a write failure on the error channel.
-fn register_advisories(raised: &[findings::Advisory], err: &mut dyn Write) -> Result<()> {
+fn register_advisories(
+    root: &Path,
+    raised: &[findings::Advisory],
+    err: &mut dyn Write,
+) -> Result<()> {
     if raised.is_empty() {
         return Ok(());
     }
-    let repo = git::repo_root(Path::new("."))?;
-    let Some(branch) = git::current_branch(Path::new("."))? else {
+    let repo = git::repo_root(root)?;
+    let Some(branch) = git::current_branch(root)? else {
         // Detached HEAD names no ref, so there is no context to key an instance
         // on. `state record` raises here; this one reports and carries on, for
         // the reason in the doc comment.
@@ -35758,7 +35906,7 @@ fn register_advisories(raised: &[findings::Advisory], err: &mut dyn Write) -> Re
         return Ok(());
     };
     let context = findings::Context::new(format!("refs/heads/{branch}"));
-    let commit = git::head_commit(Path::new("."))?;
+    let commit = git::head_commit(root)?;
 
     let bound = store::commit(store::resolve(&repo)?)?;
     if let Some(note) = &bound.note {
@@ -35829,8 +35977,13 @@ fn register_advisories(raised: &[findings::Advisory], err: &mut dyn Write) -> Re
 /// failure (exit 3, fail loud — never a deny).
 /// Returns whether secret-identity custody orphaned a key generation, which the
 /// caller folds into the run's verdict (CLOUD-311 §2(3)).
-fn register_enforce_findings(scan: &rules::Scan, mode: Mode, err: &mut dyn Write) -> Result<bool> {
-    let repo = git::repo_root(Path::new("."))?;
+fn register_enforce_findings(
+    root: &Path,
+    scan: &rules::Scan,
+    mode: Mode,
+    err: &mut dyn Write,
+) -> Result<bool> {
+    let repo = git::repo_root(root)?;
     let opened = store::resolve(&repo)?;
     let Some(dir) = store::bound_dir(&opened) else {
         output::message(
@@ -35844,7 +35997,7 @@ fn register_enforce_findings(scan: &rules::Scan, mode: Mode, err: &mut dyn Write
     // The ref comes from the process directory, never from `repo`: `repo_root`
     // answers with the MAIN worktree's root, so asking it for the branch would
     // pile every linked worktree's observations onto one context.
-    let Some(branch) = git::current_branch(Path::new("."))? else {
+    let Some(branch) = git::current_branch(root)? else {
         writeln!(
             err,
             "batten: HEAD is detached, so this scan belongs to no ref: persisted:false"
@@ -35852,7 +36005,7 @@ fn register_enforce_findings(scan: &rules::Scan, mode: Mode, err: &mut dyn Write
         return Ok(false);
     };
     let context = findings::Context::new(format!("refs/heads/{branch}"));
-    let commit = git::head_commit(Path::new("."))?;
+    let commit = git::head_commit(root)?;
 
     let access = journal::open(&dir)?;
     if let journal::Access::DegradedReadOnly { reason, .. } = &access {
@@ -36521,9 +36674,9 @@ fn step_refusal(step: Step, count: u64) -> refusal::Refusal {
 /// The Stop's could-not-look notice on a shallow clone (CLOUD-2655): said once
 /// per claim and step until the operator speaks, and never a refusal, because
 /// nothing was proven at risk.
-fn unlanded_unknown_pointer() -> Option<refusal::Refusal> {
-    let branch = git::current_branch(Path::new(".")).ok().flatten()?;
-    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
+fn unlanded_unknown_pointer(root: &Path) -> Option<refusal::Refusal> {
+    let branch = git::current_branch(root).ok().flatten()?;
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     let step = unlanded_step(&git_dir, &branch);
     let Some((key, Step::Shallow)) = step else {
         return None;
@@ -36850,8 +37003,8 @@ struct LintReport<'a> {
 /// used, never both. Which is also what makes the output contract hold, since
 /// pointers are relative to the anchor and every subdirectory resolves the same
 /// one.
-fn anchor() -> PathBuf {
-    anchor_at(Path::new("."))
+fn anchor(root: &Path) -> PathBuf {
+    anchor_at(root)
 }
 
 /// Filter `findings` against this checkout's baseline, and fold what drifted
@@ -36893,7 +37046,7 @@ fn run_inputs_digest(flags: &cli::EnforceFlags, out: &mut dyn Write) -> Result<E
             "`--inputs-digest` keys the tree half's receipt and takes `--half tree`",
         ));
     }
-    let root = anchor();
+    let root = anchor(Path::new("."));
     writeln!(out, "{}", step::tree_inputs_digest(&root)?)?;
     Ok(ExitCode::Success)
 }
@@ -37199,7 +37352,7 @@ fn run_release_verify(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    match release_verdict(tag, draft, !draft, mode, overrides).1 {
+    match release_verdict(Path::new("."), tag, draft, !draft, mode, overrides).1 {
         release_verify::Verdict::Verified => {
             writeln!(
                 out,
@@ -37234,13 +37387,14 @@ fn uncut(slug: &str, tag: &str, get: release::Get<'_>) -> bool {
 /// refusal on the caller's surface (CLOUD-2518), decided by the caller because
 /// only it knows whether the release must already exist there.
 fn release_verdict(
+    root: &Path,
     tag: &str,
     draft: bool,
     absent_refuses: bool,
     mode: Mode,
     overrides: &Overrides,
 ) -> (Option<release_verify::Release>, release_verify::Verdict) {
-    let Some(slug) = repo_slug(Path::new(".")) else {
+    let Some(slug) = repo_slug(root) else {
         return (
             None,
             release_verify::Verdict::CouldNotLook(String::from(
@@ -37322,6 +37476,7 @@ fn release_verdict(
 /// With `--seal`, exit 2 when [`release_path::seals`] holds — the pre-B2 seal
 /// `final` runs. See [`release_path`].
 fn run_release_path(
+    root: &Path,
     sha: &str,
     (post, seal, strict): (bool, Option<&str>, bool),
     mode: Mode,
@@ -37329,7 +37484,7 @@ fn run_release_path(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let here = Path::new(".");
+    let here = root;
     let (verdict, shaped) = release_path_verdict(here, sha, mode, overrides, seal.is_some());
     if let release_path::Verdict::CouldNotLook(why) = &verdict {
         writeln!(err, "batten: release path: could not look: {why}")?;
@@ -37476,18 +37631,19 @@ fn release_path_verdict(
     };
     let other_config_change =
         release_path::config_changed_beyond_engine(&base_config, &head_config);
-    let mut verify = |tag: &str| match release_verdict(tag, false, sealing, mode, overrides) {
-        (Some(release), release_verify::Verdict::Verified) => Ok(
-            release_path::Published::Verified(release.tag_commit.unwrap_or(release.target)),
-        ),
-        (_, release_verify::Verdict::Refused(refused)) => Ok(release_path::Published::Refused(
-            refused.iter().map(release_verify::Refusal::line).collect(),
-        )),
-        (_, release_verify::Verdict::CouldNotLook(why)) => Err(why),
-        (None, release_verify::Verdict::Verified) => {
-            Err(String::from("a verified release that was never read"))
-        }
-    };
+    let mut verify =
+        |tag: &str| match release_verdict(Path::new("."), tag, false, sealing, mode, overrides) {
+            (Some(release), release_verify::Verdict::Verified) => Ok(
+                release_path::Published::Verified(release.tag_commit.unwrap_or(release.target)),
+            ),
+            (_, release_verify::Verdict::Refused(refused)) => Ok(release_path::Published::Refused(
+                refused.iter().map(release_verify::Refusal::line).collect(),
+            )),
+            (_, release_verify::Verdict::CouldNotLook(why)) => Err(why),
+            (None, release_verify::Verdict::Verified) => {
+                Err(String::from("a verified release that was never read"))
+            }
+        };
     let mut is_ancestor =
         |commit: &str| git::is_ancestor(here, commit, sha).map_err(|why| why.to_string());
     let verdict = release_path::judge(
@@ -38115,7 +38271,7 @@ fn run_rules(
     // walk, budgets, the ledger and the transcript all answer about the same
     // directory, so a subdirectory invocation cannot read policy from one place
     // and files from another.
-    let root = anchor();
+    let root = anchor(Path::new("."));
     let config = resolve::resolve(&root, overrides)?;
     // THE PATTERN TABLE IN FULL (CLOUD-2904): load checks a row's id alone, so a
     // verb that judges the tree is where a malformed `[[pattern]]` row is still
@@ -38256,12 +38412,12 @@ fn run_rules(
     let mut custody_orphaned = false;
     if live && surface == Surface::Spawning {
         let raised = run_judges(err, mode, &config, &root)?;
-        register_advisories(&raised, err)?;
+        register_advisories(Path::new("."), &raised, err)?;
         // The enforce surface's own findings, journalled from where they already
         // run (CLOUD-529). Gated on the surface and not on the kind: `check` must
         // reach no store write at all, which is what keeps its `read` effect
         // honest, and `run_state_record` stays the read surface's recorder.
-        custody_orphaned = register_enforce_findings(&scan, mode, err)?;
+        custody_orphaned = register_enforce_findings(Path::new("."), &scan, mode, err)?;
     }
 
     // The baseline filter (CLOUD-67), immediately before the waiver filter.
@@ -38282,7 +38438,7 @@ fn run_rules(
     // two spellings in one function and a reader had to prove they agreed.
     let findings = apply_admissions(findings, &scan, &root, base_ref, mode, err)?;
 
-    let delta = config_delta(config.base.as_ref());
+    let delta = config_delta(Path::new("."), config.base.as_ref());
     if json {
         // A data channel emits its document unconditionally — including the
         // empty one for a clean run. "Prints nothing when clean" (§6) is the
@@ -38518,9 +38674,9 @@ fn announce_degrade(
 /// to be un-loweable (CLOUD-243). An unreadable authority grants no policy, so
 /// it is compared as one that declares nothing: every key the base declares
 /// reports as removed, each under its own key path.
-fn config_delta(base: Option<&trust_pin::Loaded>) -> Option<Vec<trust::Weakening>> {
+fn config_delta(root: &Path, base: Option<&trust_pin::Loaded>) -> Option<Vec<trust::Weakening>> {
     let base = base?;
-    let working = config::load(&Path::new(".").join(crate::config_model::CONFIG_FILE))
+    let working = config::load(&root.join(crate::config_model::CONFIG_FILE))
         .unwrap_or_else(|_| crate::config_model::Config::declaring_nothing());
     Some(trust::weakenings(&base.config, &working))
 }
@@ -38752,6 +38908,7 @@ fn release_baseline(root: &Path) -> Result<(String, String)> {
 
 /// `batten config epoch`: the digest of whichever authority governed the run.
 fn run_config_epoch(
+    root: &Path,
     json: bool,
     no_cache: bool,
     overrides: &Overrides,
@@ -38766,9 +38923,9 @@ fn run_config_epoch(
     // (CLOUD-232); `--no-cache` selects the cold one so a test can hold
     // the two side by side.
     let (value, tracked) = if no_cache {
-        epoch::describe(Path::new("."), overrides.config_from.as_deref())?
+        epoch::describe(root, overrides.config_from.as_deref())?
     } else {
-        epoch::describe_cached(Path::new("."), overrides.config_from.as_deref())?
+        epoch::describe_cached(root, overrides.config_from.as_deref())?
     };
     if json {
         // The digest alone cannot say what it covers, and a caller
@@ -38786,7 +38943,12 @@ fn run_config_epoch(
     Ok(ExitCode::Success)
 }
 
-fn run_config_deprecations(json: bool, against: &str, out: &mut dyn Write) -> Result<ExitCode> {
+fn run_config_deprecations(
+    root: &Path,
+    json: bool,
+    against: &str,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
     // `latest` NAMES A BASELINE, IT DOES NOT DEFAULT ONE (#1276): the release the
     // tree records ([`release_baseline`]), resolved in-process, and every line
     // below carries the tag it resolved to. The rule `config retire unnamed`
@@ -38797,13 +38959,12 @@ fn run_config_deprecations(json: bool, against: &str, out: &mut dyn Write) -> Re
     // at its bake commit, never at a tag a clone may lack.
     let resolved;
     let (against, revision) = if against == LATEST_RELEASE {
-        resolved = release_baseline(Path::new("."))?;
+        resolved = release_baseline(root)?;
         (resolved.0.as_str(), resolved.1.as_str())
     } else {
         (against, against)
     };
-    let Ok(published) = git::show(Path::new("."), revision, crate::config_model::SCHEMA_PATH)
-    else {
+    let Ok(published) = git::show(root, revision, crate::config_model::SCHEMA_PATH) else {
         // THE DOCUMENT IS EMITTED ANYWAY. A data channel that is sometimes absent
         // is unparseable by the caller that asked for it, so the could-not-look
         // answer is a document too — distinguished by `baseline`, never by an
@@ -38830,7 +38991,7 @@ fn run_config_deprecations(json: bool, against: &str, out: &mut dyn Write) -> Re
     // a dev pre-release, and every key addition would read as owed.
     let owed = config::floor_owed(
         &added,
-        resolve::resolve(Path::new("."), &Overrides::default())
+        resolve::resolve(root, &Overrides::default())
             .ok()
             .and_then(|resolved| resolved.min_batten_version.clone())
             .as_deref(),
@@ -39041,6 +39202,7 @@ fn claimed_fork_point(here: &Path, overrides: &Overrides) -> Option<String> {
 /// `batten config`'s verbs. `config lint`'s exact output is pinned over the
 /// compiled binary, so its suite judges a mutant here (CLOUD-2303).
 fn run_config(
+    root: &Path,
     input: &mut crate::input::Input,
     command: &ConfigCommand,
     overrides: &Overrides,
@@ -39050,7 +39212,7 @@ fn run_config(
 ) -> Result<ExitCode> {
     match command {
         ConfigCommand::Show { json } => {
-            let config = resolve::resolve(Path::new("."), overrides)?;
+            let config = resolve::resolve(root, overrides)?;
             // The document is the resolver's own serialization paired with the
             // layer that set each key — never composed by hand here, so the
             // emitted shape is stated once, in `resolve::Resolved` (§8).
@@ -39091,10 +39253,10 @@ fn run_config(
         // tracked` set is config, so a path it names that cannot be read is
         // unreadable config, which §7 routes to 1 — see `epoch`.
         ConfigCommand::Epoch { json, no_cache } => {
-            run_config_epoch(*json, *no_cache, overrides, out)
+            run_config_epoch(root, *json, *no_cache, overrides, out)
         }
         ConfigCommand::Deprecations { json, against } => {
-            run_config_deprecations(*json, against, out)
+            run_config_deprecations(root, *json, against, out)
         }
         ConfigCommand::Lint {
             json,
@@ -39111,7 +39273,7 @@ fn run_config(
                 )?;
                 return Ok(ExitCode::Usage);
             }
-            let dropped: Vec<_> = lint::run(Path::new("."), None)?
+            let dropped: Vec<_> = lint::run(root, None)?
                 .into_iter()
                 .filter(|smell| smell.id == lint::SmellId::RowUnresolved)
                 .collect();
@@ -39127,14 +39289,14 @@ fn run_config(
             // trunk's tip, and why only a claimed branch.
             let base = match overrides.config_from.as_deref() {
                 Some(explicit) => Some(explicit.to_owned()),
-                None => claimed_fork_point(Path::new("."), overrides),
+                None => claimed_fork_point(root, overrides),
             };
-            let mut smells = lint::run(Path::new("."), base.as_deref())?;
+            let mut smells = lint::run(root, base.as_deref())?;
             // The drift half (CLOUD-54), added only when the caller supplied a
             // payload — so lint's behaviour without the flag is byte-identical
             // to what it was.
             if let Some(source) = host_rules {
-                smells.extend(lint::host_drift(input, Path::new("."), source, overrides)?);
+                smells.extend(lint::host_drift(input, root, source, overrides)?);
                 smells.sort();
             }
             if *json {
@@ -39168,7 +39330,7 @@ fn run_config(
             let Some(base) = base.as_deref() else {
                 // NO BASE, SO NO CEILING WAS COMPARED (CLOUD-2993): say so once,
                 // as a pointer, and leave the exit exactly as it was.
-                if config::load_shared(&Path::new(".").join(crate::config_model::CONFIG_FILE))
+                if config::load_shared(&root.join(crate::config_model::CONFIG_FILE))
                     .is_ok_and(|config| !config.lap_ceiling().is_empty())
                 {
                     writeln!(err, "lap ceiling: no base to compare")?;
@@ -39180,7 +39342,7 @@ fn run_config(
             // answer the human gave — before any commit exists and after it lands
             // on a runner alike. The claim-armed and explicit-base runs differ only
             // in which base they compare against, which the arm above decided.
-            let ledger = asked::added_since(Path::new("."), base)?;
+            let ledger = asked::added_since(root, base)?;
             let adjudicated = lint::admissions(&smells, &ledger);
             let refused = adjudicated
                 .iter()
@@ -39207,8 +39369,12 @@ fn run_config(
 /// per recipe, `<name> pending <files>` or `<name> current`; `run` applies one
 /// and prints `<name> rewrote <files> of <parsed> parsed, <scanned> scanned`.
 /// A recipe that cannot run is named with why, exit `1`.
-fn run_codemod(command: &cli::CodemodCommand, out: &mut dyn Write) -> Result<ExitCode> {
-    let root = git::repo_root(Path::new("."))?;
+fn run_codemod(
+    root: &Path,
+    command: &cli::CodemodCommand,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let root = git::repo_root(root)?;
     let config = config::load(&root.join(config_model::CONFIG_FILE))?;
     let available = codemod_recipe::available(&root, &config);
     let refused = |name: &str, why: codemod_recipe::NotRun| {
@@ -39279,6 +39445,7 @@ fn run_codemod(command: &cli::CodemodCommand, out: &mut dyn Write) -> Result<Exi
 }
 
 fn run_doctor(
+    root: &Path,
     input: &mut crate::input::Input,
     command: &cli::DoctorCommand,
     overrides: &Overrides,
@@ -39286,12 +39453,12 @@ fn run_doctor(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match *command {
-        cli::DoctorCommand::Forge => run_doctor_forge(overrides, out),
-        cli::DoctorCommand::Gaps => doctor::run_gaps(Path::new("."), out),
-        cli::DoctorCommand::Diagnose { json } => run_diagnose(json, out, err),
-        cli::DoctorCommand::Hooks { json } => run_doctor_hooks(json, out),
-        cli::DoctorCommand::Mediator { json } => run_doctor_mediator(json, out),
-        cli::DoctorCommand::Session { json } => run_doctor_session(json, out),
+        cli::DoctorCommand::Forge => run_doctor_forge(root, overrides, out),
+        cli::DoctorCommand::Gaps => doctor::run_gaps(root, out),
+        cli::DoctorCommand::Diagnose { json } => run_diagnose(root, json, out, err),
+        cli::DoctorCommand::Hooks { json } => run_doctor_hooks(root, json, out),
+        cli::DoctorCommand::Mediator { json } => run_doctor_mediator(root, json, out),
+        cli::DoctorCommand::Session { json } => run_doctor_session(root, json, out),
         cli::DoctorCommand::Egress { json } => run_doctor_egress(json, out),
         cli::DoctorCommand::CommitGate { json } => run_doctor_commit_gate(json, out),
         cli::DoctorCommand::Toolchain { ref manifest, json } => {
@@ -39310,13 +39477,13 @@ fn run_doctor(
 /// repository, and a local file that could drop a row could make a missing claim
 /// read as a clean diagnosis. The slug is [`repo_slug`]'s, the one answer to
 /// which repository a forge read is about.
-fn run_doctor_forge(overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
-    let config = resolve::committed(Path::new("."), overrides)?;
+fn run_doctor_forge(root: &Path, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
+    let config = resolve::committed(root, overrides)?;
     let probes = config
         .forge()
         .as_ref()
         .map_or_default(|forge| forge.probe.as_slice());
-    let slug = repo_slug(Path::new("."));
+    let slug = repo_slug(root);
     preflight::run(probes, slug.as_deref(), &|path| rest::get(path, None), out)
 }
 
@@ -39382,10 +39549,14 @@ fn run_ci(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match *command {
-        cli::CiCommand::SlowNeeded { ref base } => run_ci_slow_needed(base, overrides, out, err),
-        cli::CiCommand::Suites { ref base } => run_ci_suites(base, overrides, out, err),
+        cli::CiCommand::SlowNeeded { ref base } => {
+            run_ci_slow_needed(Path::new("."), base, overrides, out, err)
+        }
+        cli::CiCommand::Suites { ref base } => {
+            run_ci_suites(Path::new("."), base, overrides, out, err)
+        }
         cli::CiCommand::SlowNeededAt { ref base, ref head } => {
-            run_ci_slow_needed_at(base, head, overrides, out, err)
+            run_ci_slow_needed_at(Path::new("."), base, head, overrides, out, err)
         }
         // The runner's file glue a step used a shell for (CLOUD-843, Phase 4).
         // It reads no policy, so the §8 chain supplies nothing.
@@ -39412,13 +39583,14 @@ fn run_ci(
 /// Propagates a failure to open the repository, or a write failure on either
 /// channel.
 fn run_ci_slow_needed_at(
+    root: &Path,
     base: &str,
     head: &str,
     overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(Path::new("."))?;
+    let root = git::repo_root(root)?;
     let named = git::resolve_ref(Path::new(&root), &format!("{head}^{{tree}}"))?;
     let checkout = git::resolve_ref(Path::new(&root), "HEAD^{tree}")?;
     if named.is_none() || named != checkout {
@@ -39429,7 +39601,7 @@ fn run_ci_slow_needed_at(
         )?;
         return Ok(ExitCode::Usage);
     }
-    run_ci_slow_needed(base, overrides, out, err)
+    run_ci_slow_needed(Path::new("."), base, overrides, out, err)
 }
 
 /// Which bats suites a diff can move (CLOUD-886), ported off
@@ -39447,12 +39619,13 @@ fn run_ci_slow_needed_at(
 /// Propagates a write failure on either channel. Nothing about the tree is an
 /// error; the widest answer is always available.
 fn run_ci_suites(
+    root: &Path,
     base: &str,
     overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = git::repo_root(Path::new("."))?;
+    let root = git::repo_root(root)?;
     let root = Path::new(&root);
     let suites = bats_suites(root);
     // The consumer's own shared inputs (rule 1). An unresolvable config is
@@ -39533,18 +39706,19 @@ fn bats_suites(root: &Path) -> std::collections::BTreeSet<String> {
 ///
 /// Propagates a write failure on either channel.
 fn run_ci_slow_needed(
+    root: &Path,
     base: &str,
     overrides: &Overrides,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let resolved = resolve::resolve(Path::new("."), overrides)?;
+    let resolved = resolve::resolve(root, overrides)?;
     let inert = resolved
         .ci
         .as_ref()
         .map_or_default(|ci| ci.slow_inert.clone());
 
-    let root = git::repo_root(Path::new("."))?;
+    let root = git::repo_root(root)?;
     let Some(delta) = git::base_delta(Path::new(&root), base, &[String::from("**")], false)? else {
         writeln!(
             err,
@@ -39674,8 +39848,8 @@ fn run_doctor_egress(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     Ok(report.code())
 }
 
-fn run_doctor_mediator(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let report = doctor::diagnose_mediator(Path::new("."));
+fn run_doctor_mediator(root: &Path, json: bool, out: &mut dyn Write) -> Result<ExitCode> {
+    let report = doctor::diagnose_mediator(root);
     if json {
         // A data channel emits its document unconditionally, including when the
         // mediator is current: JSON that is sometimes absent is unparseable.
@@ -39686,8 +39860,13 @@ fn run_doctor_mediator(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
     Ok(report.code())
 }
 
-fn run_diagnose(json: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let report = doctor::diagnose(Path::new("."));
+fn run_diagnose(
+    root: &Path,
+    json: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
+    let report = doctor::diagnose(root);
     if json {
         // A data channel emits its document unconditionally, including for a
         // healthy repository: JSON that is sometimes absent is unparseable.
@@ -39743,8 +39922,8 @@ fn print_labelled(err: &mut dyn Write, findings: &[refusal::Refusal]) -> Result<
 /// reason id, never a path (§6, rule 4). A harness with nothing wrong renders one
 /// `ok` line rather than nothing, so a silent run and a healthy one are
 /// distinguishable.
-fn run_doctor_hooks(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    doctor_hooks_on(&doctor::diagnose_hooks(Path::new(".")), json, out)
+fn run_doctor_hooks(root: &Path, json: bool, out: &mut dyn Write) -> Result<ExitCode> {
+    doctor_hooks_on(&doctor::diagnose_hooks(root), json, out)
 }
 
 /// [`run_doctor_hooks`] over a report already diagnosed: the seam its
@@ -39805,8 +39984,8 @@ pub fn doctor_hooks_on(
 /// deliverable: the defect being fixed is an absent reading reported as a clean
 /// one, so the arm with nothing to read must not share a code with the arm that
 /// read and found nothing.
-fn run_doctor_session(json: bool, out: &mut dyn Write) -> Result<ExitCode> {
-    let report = doctor::diagnose_session(Path::new("."));
+fn run_doctor_session(root: &Path, json: bool, out: &mut dyn Write) -> Result<ExitCode> {
+    let report = doctor::diagnose_session(root);
     if json {
         writeln!(out, "{}", batten_facts::json::to_string_pretty(&report)?)?;
         return Ok(session_code(&report));
@@ -39895,8 +40074,13 @@ fn session_code(report: &doctor::SessionReport) -> ExitCode {
 /// Every input is already in hand or derived from the compiled surface;
 /// [`agent::capabilities`] takes the config by reference and touches no
 /// filesystem, so there is no path from this verb to a write or a spawn.
-fn run_show_agent(json: bool, overrides: &Overrides, out: &mut dyn Write) -> Result<ExitCode> {
-    let config = resolve::resolve(Path::new("."), overrides)?;
+fn run_show_agent(
+    root: &Path,
+    json: bool,
+    overrides: &Overrides,
+    out: &mut dyn Write,
+) -> Result<ExitCode> {
+    let config = resolve::resolve(root, overrides)?;
     let reading = agent::capabilities(Some(&config));
     if json {
         // Unconditional, including when nothing is configured: JSON that is
@@ -42780,7 +42964,7 @@ mod tests {
     /// Fails by: returning `Look::IsNot` from `key_facts`'s failure arm.
     #[test]
     fn an_unresolvable_base_could_not_look_rather_than_finding_no_key() {
-        let facts = key_facts("refs/heads/definitely-not-a-ref-cloud-787");
+        let facts = key_facts(Path::new("."), "refs/heads/definitely-not-a-ref-cloud-787");
         assert!(
             facts.could_not_look(),
             "an unresolvable base is could-not-look, got {}",
@@ -43410,6 +43594,7 @@ mod tests {
         std::env::set_current_dir(&repo).expect("enter the fixture");
         let record = |scan_tree| {
             super::run_state_record(
+                Path::new("."),
                 &super::Overrides::default(),
                 super::Mode::default(),
                 &mut std::io::sink(),

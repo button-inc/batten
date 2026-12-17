@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 5, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 6, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -383,8 +383,18 @@ pub enum Step {
         /// The comment written above the statement.
         mark: String,
     },
-    /// In every function taking a parameter `param`, each call spelled as one
-    /// of `here` (`Path::new(".")`) becomes `param` (schema 1.5).
+    /// The two parameters `pair` of each of `functions` fold into one tuple
+    /// parameter, and every bare call's matching arguments with them
+    /// (schema 1.6).
+    PairArguments {
+        /// The functions, by name.
+        functions: Vec<String>,
+        /// The two parameter names, in the tuple's order.
+        pair: [String; 2],
+    },
+    /// In every function taking the parameter `param` (as written, `root:
+    /// &Path`), each call spelled as one of `here` (`Path::new(".")`) becomes
+    /// its name (schema 1.5).
     HereToParam {
         /// The parameter the lookup starts from instead, by its pattern.
         param: String,
@@ -499,6 +509,18 @@ fn door_step(
             crate::codemod::redirect_spawned_root(text, edition, (root, to), mark)
         }
         Step::MarkCalls { call, mark } => crate::codemod::mark_calls(text, edition, call, mark),
+        Step::PairArguments { functions, pair } => {
+            let mut text = text.to_owned();
+            for function in functions {
+                text = crate::codemod::pair_arguments(
+                    &text,
+                    edition,
+                    function,
+                    (pair[0].as_str(), pair[1].as_str()),
+                )?;
+            }
+            Ok(text)
+        }
         Step::HereToParam { param, here } => {
             let here: Vec<&str> = here.iter().map(String::as_str).collect();
             crate::codemod::here_to_param(text, edition, param, &here)
@@ -599,7 +621,8 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::FoldHeldWait { .. }
             | Step::RedirectSpawnedRoot { .. }
             | Step::MarkCalls { .. }
-            | Step::HereToParam { .. }) => door_step(door, &text, edition)?,
+            | Step::HereToParam { .. }
+            | Step::PairArguments { .. }) => door_step(door, &text, edition)?,
         };
     }
     Ok(text)
@@ -669,7 +692,9 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             }
             Step::SplitDispatch { chunk_prefix, .. } => vec![chunk_prefix.clone()],
             Step::CollapseChain { terminal, .. } => vec![terminal.clone()],
-            Step::AddLeadingArgument { functions, .. } => functions.clone(),
+            Step::AddLeadingArgument { functions, .. } | Step::PairArguments { functions, .. } => {
+                functions.clone()
+            }
             Step::RespellMacro { from, .. } => from.clone(),
             Step::RedirectChainRoot { root, .. } | Step::RedirectSpawnedRoot { root, .. } => {
                 vec![format!("{root}()")]
@@ -677,7 +702,9 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::FoldStdinPipe { finish, .. } => vec![format!("{finish}(")],
             Step::FoldHeldWait { held, .. } => vec![format!("{held}(")],
             Step::MarkCalls { call, .. } => vec![format!("{call}(")],
-            Step::HereToParam { param, .. } => vec![format!("{param}:")],
+            Step::HereToParam { param, .. } => {
+                vec![param.split(':').next().unwrap_or(param).trim().to_owned()]
+            }
         })
         .filter(|literal| !literal.is_empty())
         .collect();
@@ -788,7 +815,8 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
             | Step::FoldHeldWait { .. }
             | Step::RedirectSpawnedRoot { .. }
             | Step::MarkCalls { .. }
-            | Step::HereToParam { .. }) => other.clone(),
+            | Step::HereToParam { .. }
+            | Step::PairArguments { .. }) => other.clone(),
             Step::RespellMacro { from, to } => Step::RespellMacro {
                 from: from.clone(),
                 to: spell(to),

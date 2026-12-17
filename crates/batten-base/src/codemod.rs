@@ -320,10 +320,22 @@ pub fn add_leading_argument(
         if let Some(params) = definition.param_list() {
             // IDEMPOTENT (17 Dec): a definition that already takes `param`
             // first is left as it is, so a second run rewrites nothing.
-            if params
-                .params()
-                .next()
-                .is_some_and(|first| spelled(&first.syntax().to_string()) == spelled(param))
+            // Taken first, or bound anywhere in the list: a later step may
+            // have folded it into a pair (`(root, overrides): (..)`).
+            let name = param.split(':').next().unwrap_or(param).trim();
+            let binds = params.params().any(|one| {
+                one.pat().is_some_and(|pat| {
+                    pat.syntax()
+                        .descendants()
+                        .filter_map(ast::IdentPat::cast)
+                        .any(|bound| bound.name().is_some_and(|got| got.text() == name))
+                })
+            });
+            if binds
+                || params
+                    .params()
+                    .next()
+                    .is_some_and(|first| spelled(&first.syntax().to_string()) == spelled(param))
             {
                 // ITS CALLS ARE THREADED TOO: a later step may have respelled
                 // the argument (`here-to-param` turns it into the caller's
@@ -2141,6 +2153,124 @@ pub fn here_to_param(
     param: &str,
     here: &[&str],
 ) -> Result<String, CouldNotLook> {
+    // TO A FIXED POINT IN ONE RUN: dropping a `let <param> = <here>;`
+    // unshadows the sites after it, which the next pass then converts.
+    let mut text = here_to_param_once(source, edition, param, here)?;
+    loop {
+        let again = here_to_param_once(&text, edition, param, here)?;
+        if again == text {
+            return Ok(text);
+        }
+        text = again;
+    }
+}
+
+/// Fold the parameters `first` and `second` of the free function `function`
+/// into one tuple parameter, `(first, second): (A, B)` in `first`'s place, and
+/// wrap the matching arguments at every bare call in `source` the same way:
+/// a function over clippy's argument limit once a value is threaded into it.
+/// A definition already taking the pair, or lacking either name, is left, and
+/// so are its calls.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn pair_arguments(
+    source: &str,
+    edition: Edition,
+    function: &str,
+    (first, second): (&str, &str),
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let Some(params) = root
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .find(|one| ast::HasName::name(one).is_some_and(|name| name.text() == function))
+        .and_then(|one| one.param_list())
+    else {
+        return Ok(source.to_owned());
+    };
+    let listed: Vec<ast::Param> = params.params().collect();
+    let named = |name: &str| {
+        listed.iter().position(|one| {
+            one.pat()
+                .is_some_and(|pat| spelled(&pat.syntax().to_string()) == name)
+        })
+    };
+    let (Some(at), Some(other)) = (named(first), named(second)) else {
+        return Ok(source.to_owned());
+    };
+    let typed = |one: &ast::Param| {
+        one.ty()
+            .map_or_else(String::new, |ty| ty.syntax().to_string())
+    };
+    // (range, replacement); a removed item takes the `, ` before it.
+    let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let removed = |node: &ra_ap_syntax::SyntaxNode, before: &ra_ap_syntax::SyntaxNode| {
+        usize::from(before.text_range().end())..usize::from(node.text_range().end())
+    };
+    let range = |node: &ra_ap_syntax::SyntaxNode| {
+        usize::from(node.text_range().start())..usize::from(node.text_range().end())
+    };
+    let (keep, drop) = (&listed[at], &listed[other]);
+    spans.push((
+        range(keep.syntax()),
+        format!("({first}, {second}): ({}, {})", typed(keep), typed(drop)),
+    ));
+    if other > 0 {
+        spans.push((
+            removed(drop.syntax(), listed[other - 1].syntax()),
+            String::new(),
+        ));
+    }
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        if !callee
+            .path()
+            .is_some_and(|path| names_function(&path, function))
+        {
+            continue;
+        }
+        let Some(args) = call.arg_list() else {
+            continue;
+        };
+        let passed: Vec<ast::Expr> = args.args().collect();
+        if passed.len() != listed.len() || other == 0 {
+            continue;
+        }
+        spans.push((
+            range(passed[at].syntax()),
+            format!("({}, {})", passed[at].syntax(), passed[other].syntax()),
+        ));
+        spans.push((
+            removed(passed[other].syntax(), passed[other - 1].syntax()),
+            String::new(),
+        ));
+    }
+    spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in spans {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
+}
+
+/// One pass of [`here_to_param`].
+fn here_to_param_once(
+    source: &str,
+    edition: Edition,
+    param: &str,
+    here: &[&str],
+) -> Result<String, CouldNotLook> {
     let parse = batten_facts::source::rust_parse(source, edition.parser());
     let errors = parse.errors();
     if !errors.is_empty() {
@@ -2219,12 +2349,79 @@ pub fn here_to_param(
             edits.push(usize::from(range.start())..usize::from(range.end()));
         }
     }
-    edits.sort_by_key(|range| std::cmp::Reverse(range.start));
-    let mut edited = source.to_owned();
-    for range in edits {
-        edited.replace_range(range, param);
+    // A `let <param> = <here>;` becomes `let <param> = <param>;`, a rebinding
+    // that says nothing: the statement goes, with its line, whether this run
+    // or an earlier one wrote it.
+    let mut drops: Vec<std::ops::Range<usize>> = Vec::new();
+    for stmt in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+    {
+        let named = stmt
+            .pat()
+            .is_some_and(|pat| spelled(&pat.syntax().to_string()) == param);
+        let init = stmt
+            .initializer()
+            .map(|init| spelled(&init.syntax().to_string()));
+        let rebinds = init.as_deref() == Some(param)
+            || init.as_ref().is_some_and(|init| wanted.contains(init))
+                && stmt
+                    .syntax()
+                    .ancestors()
+                    .find_map(ast::Fn::cast)
+                    .is_some_and(|owner| {
+                        takes(&owner)
+                            && stmt.initializer().is_some_and(|init| {
+                                ast::CallExpr::cast(init.syntax().clone())
+                                    .is_some_and(|call| !shadowed_at(&call, &owner))
+                            })
+                    });
+        if named && rebinds && stmt.let_else().is_none() {
+            drops.push(statement_span(source, stmt.syntax()));
+        }
     }
-    Ok(edited)
+    Ok(splice(source, edits, drops, param))
+}
+
+/// The span removing `node` takes from `source`: its whole line where it
+/// stands alone on one, else the node itself.
+fn statement_span(source: &str, node: &ra_ap_syntax::SyntaxNode) -> std::ops::Range<usize> {
+    let range = node.text_range();
+    let (start, end) = (usize::from(range.start()), usize::from(range.end()));
+    let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+    if source[line_start..start].trim().is_empty() && source[end..].starts_with('\n') {
+        line_start..end + 1
+    } else {
+        start..end
+    }
+}
+
+/// `source` with each of `edits` replaced by `with` and each of `drops`
+/// removed; an edit inside a drop goes with it. Spliced from the end, so each
+/// offset still holds when it is used.
+fn splice(
+    source: &str,
+    edits: Vec<std::ops::Range<usize>>,
+    drops: Vec<std::ops::Range<usize>>,
+    with: &str,
+) -> String {
+    let mut spans: Vec<(std::ops::Range<usize>, &str)> = edits
+        .into_iter()
+        .filter(|edit| {
+            !drops
+                .iter()
+                .any(|drop| drop.start <= edit.start && edit.end <= drop.end)
+        })
+        .map(|edit| (edit, with))
+        .collect();
+    spans.extend(drops.into_iter().map(|drop| (drop, "")));
+    spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in spans {
+        edited.replace_range(range, text);
+    }
+    edited
 }
 
 /// Put `// <mark>` above every statement that calls `call` (by its last path

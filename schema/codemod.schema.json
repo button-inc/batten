@@ -668,7 +668,39 @@
           ]
         },
         {
-          "description": "In every function taking a parameter `param`, each call spelled as one\nof `here` (`Path::new(\".\")`) becomes `param` (schema 1.5).",
+          "description": "The two parameters `pair` of each of `functions` fold into one tuple\nparameter, and every bare call's matching arguments with them\n(schema 1.6).",
+          "type": "object",
+          "properties": {
+            "functions": {
+              "description": "The functions, by name.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "pair": {
+              "description": "The two parameter names, in the tuple's order.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 2,
+              "minItems": 2
+            },
+            "primitive": {
+              "type": "string",
+              "const": "pair-arguments"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions",
+            "pair"
+          ]
+        },
+        {
+          "description": "In every function taking the parameter `param` (as written, `root:\n&Path`), each call spelled as one of `here` (`Path::new(\".\")`) becomes\nits name (schema 1.5).",
           "type": "object",
           "properties": {
             "here": {

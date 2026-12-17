@@ -219,6 +219,38 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// A LEADING ARGUMENT THREADED THROUGH ONE FUNCTION: its definition takes the
 /// parameter first, every call passes the argument first, an empty list takes
 /// it alone, and a method or another function of the same last name is kept.
+/// Two parameters fold into one tuple, the definition and every bare call
+/// alike (task 58: threading `root` puts a verb over clippy's limit).
+///
+/// Fails by: a method or another module's function of the same name rewritten,
+/// an argument dropped or swapped, or a second run folding again.
+#[test]
+fn two_parameters_fold_into_one_pair() {
+    const SOURCE: &str = "fn v(root: &Path, x: u8, overrides: &Overrides, out: &mut O) -> R { g() }\n\
+                          fn w() { v(here, 1, &o, out); s.v(here, 1, &o, out); other::v(here, 1, &o, out); }\n";
+    let once = codemod::pair_arguments(SOURCE, Edition::E2024, "v", ("root", "overrides"))
+        .expect("parses");
+    assert_eq!(
+        once,
+        "fn v((root, overrides): (&Path, &Overrides), x: u8, out: &mut O) -> R { g() }\n\
+         fn w() { v((here, &o), 1, out); s.v(here, 1, &o, out); other::v(here, 1, &o, out); }\n"
+    );
+    let twice =
+        codemod::pair_arguments(&once, Edition::E2024, "v", ("root", "overrides")).expect("parses");
+    assert_eq!(twice, once, "a second run rewrites nothing");
+    let threaded = codemod::add_leading_argument(
+        &once,
+        Edition::E2024,
+        "v",
+        ("root: &Path", "Path::new(\".\")", "Path::new(\".\")"),
+    )
+    .expect("parses");
+    assert_eq!(
+        threaded, once,
+        "a pair that binds the name is already threaded"
+    );
+}
+
 /// The lap's root, passed as a value (task 58): in a function taking `root`,
 /// `Path::new(".")` becomes `root`; a function without it, a string spelling
 /// it, another path literal and a nested function are left; a second run
@@ -233,6 +265,7 @@ fn the_working_directory_becomes_the_callers_root() {
                           fn b(root: &WorktreeRoot) { let r = repo_root(Path::new(\".\")); }\n\
                           fn c(root: &Path) { fn inner() { let r = Path::new(\".\"); } let u = f(std::path::Path::new( \".\" )); }\n";
     const CHAIN: &str = "fn d(step: &str) -> R { load(Path::new(\".\"), step) }\nfn run(root: &Path, s: &str) { d(s); }\n";
+    const REBOUND: &str = "fn f(root: &Path) {\n    let root = Path::new(\".\");\n    g(root);\n    k(Path::new(\".\"));\n}\nfn h(root: &Path) {\n    let root = root;\n    let root = other(root);\n}\n";
     const SHADOWED: &str = "fn d(root: &Path) { let root = repo_root(Path::new(\".\")); f(Path::new(\".\")); }\n\
                             fn e(root: &Path) { g(|root| Path::new(\".\")); h(Path::new(\".\")); k(|(_, root)| root); }\n";
     let once = codemod::here_to_param(SOURCE, Edition::E2024, "root: &Path", HERE).expect("parses");
@@ -261,6 +294,11 @@ fn the_working_directory_becomes_the_callers_root() {
         "fn d(root: &Path, step: &str) -> R { load(root, step) }\nfn run(root: &Path, s: &str) { d(root, s); }\n"
     );
     assert_eq!(thread(&first), first, "a threaded chain is left as it is");
+    assert_eq!(
+        codemod::here_to_param(REBOUND, Edition::E2024, "root: &Path", HERE).expect("parses"),
+        "fn f(root: &Path) {\n    g(root);\n    k(root);\n}\nfn h(root: &Path) {\n    let root = other(root);\n}\n",
+        "a rebinding of the parameter to itself goes, with its line"
+    );
     assert_eq!(
         codemod::here_to_param(SHADOWED, Edition::E2024, "root: &Path", HERE).expect("parses"),
         "fn d(root: &Path) { let root = repo_root(root); f(Path::new(\".\")); }\n\

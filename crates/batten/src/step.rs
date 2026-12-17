@@ -6772,7 +6772,7 @@ async fn run_node(
     // its awaits, never on a blocking thread around a nested `block_on`. AN
     // UNWIND STAYS THE NODE'S: an armed stop's is recorded, as a worker's was.
     let mut lines = Vec::new();
-    let ran = Unwinding(runner(&row.id, &mut lines))
+    let ran = Unwinding(runner(root, &row.id, &mut lines))
         .await
         .map_err(|panic| {
             stopped_on_worker(panic.as_ref());
@@ -6870,7 +6870,7 @@ fn reraise_stop() {
 /// The library's `step run <id>`, for a node a graph run in process runs in
 /// process (CLOUD-2904): installed by the library, so this module never names
 /// the verb's caller. A FUTURE, awaited on the graph's runtime (CLOUD-3135).
-pub type NodeRunner = for<'run> fn(&'run str, &'run mut Vec<u8>) -> NodeRun<'run>;
+pub type NodeRunner = for<'run> fn(&'run Path, &'run str, &'run mut Vec<u8>) -> NodeRun<'run>;
 
 /// One in-process node's run, as [`NodeRunner`] starts it.
 pub type NodeRun<'run> =
