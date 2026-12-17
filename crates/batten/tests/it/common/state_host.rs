@@ -355,6 +355,11 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
             .iter()
             .map(|call| {
                 let Some(target) = call.url.strip_prefix(&base) else {
+                    // PROBE (temporary, CLOUD-2904): what a host declines.
+                    #[allow(clippy::print_stderr, reason = "PROBE, temporary (CLOUD-2904)")]
+                    {
+                        eprintln!("PROBE declined {} (host {base})", call.url);
+                    }
                     return Err(anyhow::Error::new(batten::fetch::Declined));
                 };
                 let target = target.to_owned();
