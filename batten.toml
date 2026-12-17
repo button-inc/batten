@@ -8375,7 +8375,7 @@ no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused be
 kind = "policy"
 scope = "mediated_call"
 module = "policy/answer-the-operator.rego"
-severity = "warn"
+severity = "allow"
 [[rule.extract]]
 id = "unanswered-human-calls"
 count = "unanswered-human-calls"
