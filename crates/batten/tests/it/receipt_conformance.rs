@@ -3092,7 +3092,7 @@ fn lap_stopped_by(
             common::fifo(&go);
             let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
             let count_at = dir.join("stop-count").to_string_lossy().into_owned();
-            let target = nth.map(|target| target.to_string()).unwrap_or_default();
+            let target = nth.map_or_else(String::new, |target| target.to_string());
             let mut envs = vec![(STOP, point), (REPORT, &report_at), (GO, &go_at)];
             if nth.is_some() {
                 envs.extend([(COUNT, count_at.as_str()), (NTH, target.as_str())]);
@@ -5841,7 +5841,7 @@ fn killed_after_one(case: &Case) -> Outcome {
 /// world (17 Dec: A6 counted 2 records). `an_armed_lap_stop_leaves_what_a_lap_kill_leaves`
 /// holds the second K18 to the SIGKILL of a lap held there.
 /// The whole lap of `dir` stopped in process at `point` (the testing trophy),
-/// where a held lap was SIGKILLed: `true` when it reached the point.
+/// where a held lap was killed by signal: `true` when it reached the point.
 /// `an_armed_lap_stop_leaves_what_a_lap_kill_leaves` holds a whole-lap stop
 /// to the kill.
 fn lap_stopped_at(dir: &Path, mark: &str, point: &str) -> bool {
@@ -8882,18 +8882,6 @@ fn lap_armed(
 /// its point. Nothing is left to kill.
 fn stop_reached(armed: Result<(), String>, _report: &Path) -> Result<(), String> {
     armed
-}
-
-/// The pid a held stop writes to `report`, or `None` when the lap `lap_pid`
-/// exits before any stop reports. A bare read of the fifo blocks until a
-/// writer opens it, so a lap that exits first left X9 hanging until nextest's
-/// 1200 s timeout; a watcher on the lap's pidfd opens the fifo once the lap is
-/// gone, which ends the read empty instead.
-#[cfg(unix)]
-fn report_or_exit(lap_pid: u32, report: &Path) -> Option<String> {
-    common::wake_on_exit(lap_pid, report);
-    let pid = std::fs::read_to_string(report).expect("the stop reports");
-    (!pid.trim().is_empty()).then_some(pid)
 }
 
 /// X8: a lap killed inside a retention pass, and one killed inside a slot
