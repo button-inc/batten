@@ -1451,14 +1451,6 @@ fn base_answer(
 ) -> Option<Answer> {
     let row = declared(step).filter(qualifies)?;
     let run = run_digest(args, command, at.shards);
-    // AN OWED RECORD HERE IS KEYED, NEVER ANSWERED FROM A BASE (conformance
-    // A0b): a lap stopped after a unit's receipt and before its record closed
-    // left the unit owed at this commit, and a base on an earlier commit
-    // answered it unkeyed (`keys=0`). The key decides; its receipt hits.
-    if record_at(root, step, &run, at).is_some_and(|here| here.owed) {
-        OWED_KEYED.store(true, std::sync::atomic::Ordering::SeqCst);
-        return None;
-    }
     let records = closed_records(root, step, &run)?;
     if let Some(here) = records.get(&at.head) {
         return answer_at_head(root, &row, (step, args), command, here, err);
@@ -1577,11 +1569,6 @@ static BASE_REPORTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
 /// Whether this process's base comparison keyed its step: its counters line
 /// counted the key, so the miss that follows must not count it again.
 static BASE_KEYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Whether this step's base stood aside for an owed record at this commit
-/// (conformance A0b): the unit is keyed whatever the key answers, so a hit
-/// counts as a key here, where an ordinary keyed hit reads `keys=0`.
-static OWED_KEYED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The shared receipt store's two calls a step makes, INJECTED, NEVER
 /// IMPORTED (CLOUD-2821): naming `land::receipts` from here put `step` back in
@@ -3397,9 +3384,7 @@ pub fn answer_before_running(
     // the step already counted it on its own line. A KEYED HIT IS NOT (17
     // Dec, measured): counting it moved A1, B1, B16, B22, D3, D4, D12, F1 and
     // P2, whose specs read a hit as `keys=0`.
-    let owed = OWED_KEYED.swap(false, std::sync::atomic::Ordering::SeqCst);
-    if (matches!(answer, Answer::Miss(_) | Answer::Suspect(_))
-        || (owed && matches!(answer, Answer::Hit(_) | Answer::Red(..))))
+    if matches!(answer, Answer::Miss(_) | Answer::Suspect(_))
         && !BASE_KEYED.swap(false, std::sync::atomic::Ordering::SeqCst)
     {
         counters(err, "step counters keys=1");
