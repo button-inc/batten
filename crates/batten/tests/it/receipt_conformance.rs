@@ -3698,7 +3698,11 @@ fn rebased_a_hundred_times(case: &Case) -> Outcome {
 /// the total is `2|U|`.
 #[cfg(target_os = "linux")]
 fn laps_at_once(case: &Case) -> Outcome {
-    let pool = Pool::new("a8");
+    // TWO CONTAINERS AT ONCE ARE TWO PROCESSES (17 Dec): the engine resolves
+    // `.` against the process's working directory, so two laps in this one
+    // process ran each other's paths, and the second ended the first's held
+    // unit (exit 137). The held lap is spawned over the real host.
+    let pool = Pool::real("a8");
     let mark = format!("{}-{}", case.id, std::process::id());
     let root = common::scratch(&own(case, "-fifos"));
     let (report, go) = (root.join("report"), root.join("go"));
@@ -3707,15 +3711,23 @@ fn laps_at_once(case: &Case) -> Outcome {
     let (one, one_state) = pool.container();
     let (held_ran, out) = batten_ambient::thread::both(
         || {
-            lap_held_out(
+            // PROCESS-BOUNDARY: a second container is a second process.
+            let out = lap_held_through(
+                common::spawned_batten(),
                 &one,
                 &mark,
                 ("f-b", false),
                 (&report, &go),
-                None,
-                Some((&pool.host, &one_state)),
-                &[],
+                (
+                    None,
+                    Some((&pool.host, &one_state)),
+                    &[("LAND_ENTRY_GATES", "")],
+                ),
             )
+            .streamed_output()
+            .expect("run the held lap");
+            unheld(&report);
+            out
         },
         || {
             std::fs::read_to_string(&report).expect("the held unit reports");
@@ -5719,7 +5731,9 @@ fn scenario_p4(_: bool) -> Outcome {
 /// receipted, and runs only `f-a`: no unit runs twice.
 #[cfg(target_os = "linux")]
 fn scenario_p9(this: &Case) -> Outcome {
-    let pool = Pool::new("p9");
+    // TWO CONTAINERS AT ONCE ARE TWO PROCESSES, so the store is the real host
+    // the spawned lap can reach (see `laps_at_once`).
+    let pool = Pool::real("p9");
     let (dir, state) = pool.container();
     let case = format!("p9-{}", std::process::id());
     let root = common::scratch(&own(this, "-fifos"));
@@ -5729,20 +5743,28 @@ fn scenario_p9(this: &Case) -> Outcome {
     let from = ran(&pool.ledger, 0).len();
     let (child_ran, pooled) = batten_ambient::thread::both(
         || {
-            lap_held_out(
+            // PROCESS-BOUNDARY: the unsharded lap and the pool are two processes.
+            let out = lap_held_through(
+                common::spawned_batten(),
                 &dir,
                 &case,
                 ("f-a", false),
                 (&report, &go),
-                None,
-                Some((&pool.host, &state)),
-                &[],
+                (
+                    None,
+                    Some((&pool.host, &state)),
+                    &[("LAND_ENTRY_GATES", "")],
+                ),
             )
+            .streamed_output()
+            .expect("run the held lap");
+            unheld(&report);
+            out
         },
         || {
             let _ = std::fs::read_to_string(&report).expect("the held unit reports");
             let pooled = pool.share((1, 2), true);
-            std::fs::write(&go, "go\n").expect("release the held unit");
+            release_hold(&go);
             pooled
         },
     );
@@ -5817,15 +5839,20 @@ fn scenario_p7(case: &Case) -> Outcome {
     let case = format!("p7-{}", std::process::id());
     let (child_ran, (pidfd, swept, groups)) = batten_ambient::thread::both(
         || {
-            lap_held_out(
+            // PROCESS-BOUNDARY: the held lap and the sweeping lap are two
+            // processes; in one, they ran each other's working directory.
+            let out = lap_held_through(
+                common::spawned_batten(),
                 &held_dir,
                 &case,
                 ("f-b", false),
                 (&report, &go),
-                None,
-                None,
-                &[],
+                (None, None, &[("LAND_ENTRY_GATES", "")]),
             )
+            .streamed_output()
+            .expect("run the held lap");
+            unheld(&report);
+            out
         },
         || {
             let pid = std::fs::read_to_string(&report).expect("the held unit reports");
@@ -5847,7 +5874,7 @@ fn scenario_p7(case: &Case) -> Outcome {
                 .expect("open the lap's store")
                 .groups()
                 .expect("its groups");
-            std::fs::write(&go, "go\n").expect("release the held unit");
+            release_hold(&go);
             (pidfd, swept, groups)
         },
     );
@@ -7544,9 +7571,14 @@ fn lap_held_out(
     let out = lap_held_command(dir, case, held, fifos, record, wired, envs)
         .streamed_output()
         .expect("run the lap");
-    // A LAP THAT ENDED WITHOUT HOLDING SAYS SO ON THE REPORT (17 Dec, P7): a
-    // case waiting there for the hold blocked for good. Never blocks: with no
-    // reader waiting, nothing is written.
+    unheld(fifos.0);
+    out
+}
+
+/// A LAP THAT ENDED WITHOUT HOLDING SAYS SO ON THE REPORT (17 Dec, P7): a
+/// case waiting there for the hold blocked for good. Never blocks: with no
+/// reader waiting, nothing is written.
+fn unheld(report: &Path) {
     #[cfg(unix)]
     {
         use std::io::Write as _;
@@ -7554,10 +7586,11 @@ fn lap_held_out(
         let _ = std::fs::OpenOptions::new()
             .write(true)
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-            .open(fifos.0)
+            .open(report)
             .and_then(|mut fifo| fifo.write_all(b"ended\n"));
     }
-    out
+    #[cfg(not(unix))]
+    let _ = report;
 }
 
 /// [`lap_held_out`]'s command, not yet run, so a case can replace a stream.
