@@ -996,6 +996,9 @@ pub fn counters(err: &mut dyn Write, line: &str) {
 /// steps in a lap, and the lap SUMS every line. A set read without clearing
 /// made each later step report every earlier step's records too: a hit wrote
 /// none and still said `records=31`, and A6b counted 2 where one was written.
+/// DRAINED AT EACH STEP'S START TOO (17 Dec, A6): a step stopped mid-run in
+/// this process left its record undrained, where a killed process takes it
+/// with it, and the next step reported it (`records=2`).
 fn records_line() -> String {
     let written = RECORDS_WRITTEN
         .lock()
@@ -3114,6 +3117,7 @@ async fn run_step_once(
     watched: Option<&Path>,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
+    drop(records_line());
     // ONE RUNNER PER STEP AT A TIME (CLOUD-2783). hk's hooks start the same
     // step in parallel, each found no receipt, and each ran it: measured on lap
     // 33, `lint:clippy` ran three times at once, ~20 minutes a lap. Held across

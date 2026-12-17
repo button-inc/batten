@@ -8996,7 +8996,17 @@ fn kill_at_stop(child: std::process::Child, report: &Path) -> Result<(), String>
         },
     );
     let Some((pid, pidfd)) = reported else {
-        return Err(out.map_or_else(|e| e.to_string(), |out| stderr(&out)));
+        return Err(out.map_or_else(
+            |e| e.to_string(),
+            |out| {
+                format!(
+                    "exit {:?}\nstdout: {}\nstderr: {}",
+                    out.status.code(),
+                    String::from_utf8_lossy(&out.stdout),
+                    stderr(&out)
+                )
+            },
+        ));
     };
     let _ = rustix::process::kill_process(
         rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid"),
