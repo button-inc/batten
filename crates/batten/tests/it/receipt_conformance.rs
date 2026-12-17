@@ -924,6 +924,19 @@ pub(crate) fn wired_in_process(
 pub(crate) fn lap_wired_command(
     dir: &Path,
     case: &str,
+    wired: (&crate::common::state_host::Host, &Path),
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> common::Batten {
+    lap_wired_through(common::batten(), dir, case, wired, args, envs)
+}
+
+/// [`lap_wired_command`] through `door`: the in-process one, or the spawned
+/// one a contract case kills (PROCESS-BOUNDARY).
+fn lap_wired_through(
+    mut command: common::Batten,
+    dir: &Path,
+    case: &str,
     (host, state): (&crate::common::state_host::Host, &Path),
     args: &[&str],
     envs: &[(&str, &str)],
@@ -948,7 +961,6 @@ pub(crate) fn lap_wired_command(
     let inherited = std::ffi::OsString::from(batten_ambient::host::var("PATH").unwrap_or_default());
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("join PATH");
-    let mut command = common::batten();
     // A CALLER'S `PATH` WINS (A1): one that puts a counting shim first already
     // names the binary's directory, and must not be replaced by this one.
     command
@@ -3156,6 +3168,82 @@ fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
     }
 }
 
+/// What a wired `land lap --hold` stopped at `point` leaves (the lap side's
+/// worktree points, T9's WT1 hold and X9's k16/k17 cells): armed in process
+/// or killed, then the same command again, its exit and its keys.
+#[cfg(target_os = "linux")]
+fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String>) {
+    let tag = match how {
+        StopBy::Armed => "armed",
+        StopBy::Killed => "killed",
+    };
+    let pool = Pool::real(&format!("wired-stop-{}-{tag}", point.to_lowercase()));
+    let (dir, state) = pool.container();
+    common::git_in(&dir, &["config", "user.name", "Conformance"]);
+    common::git_in(
+        &dir,
+        &["config", "user.email", "conformance@example.invalid"],
+    );
+    let branch = common::git_in(&dir, &["branch", "--show-current"]);
+    push_to_origin(&pool, &dir, &format!("HEAD:{branch}"));
+    let tag = format!("wired-stop-{tag}-{}", std::process::id());
+    let args = ["land", "lap", "--hold"];
+    let gates = ("LAND_ENTRY_GATES", "");
+    match how {
+        StopBy::Armed => {
+            batten_ambient::stop::arm(Some(point));
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &[gates])
+                    .streamed_output()
+            }))
+            .is_err();
+            batten_ambient::stop::arm(None);
+            batten_ambient::stop::clear();
+            assert!(stopped, "{point}: the armed lap reached its point");
+        }
+        StopBy::Killed => {
+            use batten_ambient::stop::{GO, REPORT, STOP};
+            let (report, go) = (dir.join("stop-report"), dir.join("stop-go"));
+            common::fifo(&report);
+            common::fifo(&go);
+            let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
+            // PROCESS-BOUNDARY: the real kill is the reference the stop is held to.
+            let held = lap_wired_through(
+                common::spawned_batten(),
+                &dir,
+                &tag,
+                (&pool.host, &state),
+                &args,
+                &[gates, (STOP, point), (REPORT, &report_at), (GO, &go_at)],
+            )
+            .spawn()
+            .expect("start the held lap");
+            kill_at_stop(held, &report)
+                .unwrap_or_else(|out| panic!("{point}: the lap reached its point: {out}"));
+        }
+    }
+    let again = lap_wired_env(&dir, &tag, (&pool.host, &state), &args, &[gates]);
+    (
+        again.status.code(),
+        engine_counters(&again).get("keys").cloned(),
+    )
+}
+
+/// Fails by: a wired lap stopped in process at a worktree point leaving other
+/// than a wired lap killed there leaves (WT1, K17).
+// CONTRACT: kill_point
+#[cfg(target_os = "linux")]
+#[test]
+fn an_armed_wired_lap_stop_leaves_what_a_wired_lap_kill_leaves() {
+    for point in ["WT1", "K17"] {
+        assert_eq!(
+            wired_lap_stopped_by(point, StopBy::Armed),
+            wired_lap_stopped_by(point, StopBy::Killed),
+            "{point}: the armed wired lap stop leaves what a wired lap kill leaves"
+        );
+    }
+}
+
 /// A0b's setup: a green lap, then `f-b`'s input changed.
 fn green_then_edit(dir: &Path, mark: &str) {
     assert!(lap(dir, mark).status.success(), "the green lap");
@@ -5357,13 +5445,27 @@ struct Pool {
 
 impl Pool {
     fn new(name: &str) -> Self {
-        use crate::common::state_host::memory_host;
+        // EVERY SHARE LAPS IN PROCESS, ONE AFTER ANOTHER, so the store is the
+        // in-memory host the contract case holds to the real one.
+        Self::over(name, crate::common::state_host::memory_host)
+    }
+
+    /// [`Pool::new`] over the real TLS host: for a contract case whose killed
+    /// side is a spawned process, which no in-memory host can answer. Both
+    /// of its sides use it, so they differ in the stop alone.
+    fn real(name: &str) -> Self {
+        Self::over(name, crate::common::state_host::https_host)
+    }
+
+    /// [`Pool::new`] with the store host `serve` makes.
+    fn over(
+        name: &str,
+        serve: fn(&str, Vec<(&'static str, PathBuf)>) -> crate::common::state_host::Host,
+    ) -> Self {
         use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};
         let origin = state_repo(&format!("scenario-{name}-origin"));
         let state_git = state_repo(&format!("scenario-{name}"));
-        // EVERY SHARE LAPS IN PROCESS, ONE AFTER ANOTHER, so the store is the
-        // in-memory host the contract case holds to the real one.
-        let host = memory_host(
+        let host = serve(
             &format!("scenario-{name}"),
             vec![
                 (ORIGIN_PATH, origin.clone()),
