@@ -3135,7 +3135,7 @@ fn lap_stopped_by(
             .and_then(|units| units.scan(batten_facts::unit_store::STEP_AT_COMMIT).ok())
             .map_or_else(String::new, |rows| {
                 rows.iter()
-                    .filter(|row| row.key.starts_with(b"f-a"))
+                    .filter(|row| row.key.starts_with(b"f-"))
                     .map(|row| {
                         let value = String::from_utf8_lossy(&row.value);
                         let owed = value.lines().find(|line| line.starts_with("owed"));
