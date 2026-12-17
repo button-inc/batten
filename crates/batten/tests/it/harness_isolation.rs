@@ -215,6 +215,7 @@ fn the_mutant_switch_reaches_every_engine_spawn() {
     let switch = std::ffi::OsStr::new(batten::mutate::schema::ACTIVE);
     for command in [
         common::batten(),
+        // PROCESS-BOUNDARY: the spawned door's scrub is the subject, beside the in-process one
         common::batten_as(std::path::Path::new(common::batten_exe())),
     ] {
         assert!(

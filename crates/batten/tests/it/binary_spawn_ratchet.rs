@@ -81,11 +81,25 @@ fn census_of(call: &regex::Regex, source: &str) -> (usize, usize) {
             let opens_line = code
                 .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
                 .is_empty();
-            if opens_line && above.ends_with('(') {
+            // THE OPENER OF THE CALL OR OF THE CLOSURE IT SITS IN (`(`, `{`):
+            // the mark is over the statement, one line further up.
+            if opens_line && (above.ends_with('(') || above.ends_with('{')) {
                 above_start = source[..line_start.saturating_sub(1)]
                     .rfind('\n')
                     .map_or(0, |n| n + 1);
                 above = line_above(source, above_start);
+            }
+            // A REASON WRAPPED OVER SEVERAL COMMENT LINES: the mark opens the
+            // comment block that ends directly above the statement.
+            while above.starts_with("//") && !above.starts_with(MARKER) && above_start > 0 {
+                above_start = source[..above_start.saturating_sub(1)]
+                    .rfind('\n')
+                    .map_or(0, |n| n + 1);
+                let next = line_above(source, above_start);
+                if !next.starts_with("//") {
+                    break;
+                }
+                above = next;
             }
             match above.strip_prefix(MARKER) {
                 Some(reason) if reason.trim().is_empty() => reasonless += 1,
@@ -162,6 +176,21 @@ fn an_unannotated_binary_spawn_is_counted_and_a_boundary_one_is_not() {
         "// PROCESS-BOUNDARY: a held lap\nlet x = 1;\nlet held = f(common::spawned_batten());\n",
     );
     assert_eq!(bare, 1, "a mark two statements up exempts nothing");
+    let (bare, _) = census(
+        "// PROCESS-BOUNDARY: a reason that\n// wraps a line\nlet held = f(common::spawned_batten());\n",
+    );
+    assert_eq!(bare, 0, "a wrapped reason's mark opens its comment block");
+    let (bare, _) = census(
+        "// PROCESS-BOUNDARY: a held lap\nlet x = 1;\n// a plain note\nlet held = f(common::spawned_batten());\n",
+    );
+    assert_eq!(bare, 1, "a plain comment block is no mark");
+    let (bare, _) = census(
+        "// PROCESS-BOUNDARY: another engine\nlet run = || {\n    common::batten_as(&e)\n};\n",
+    );
+    assert_eq!(
+        bare, 0,
+        "a call opening a closure's body is marked above the closure"
+    );
 }
 
 /// Sentences that once told an author to test behaviour through the binary.

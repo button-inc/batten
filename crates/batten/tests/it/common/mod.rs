@@ -1221,8 +1221,9 @@ fn declared_env_vars() -> Vec<&'static str> {
 /// takes [`spawned_batten`] under a `PROCESS-BOUNDARY` mark instead.
 #[must_use]
 pub(crate) fn batten() -> Batten {
-    // PROCESS-BOUNDARY: the door that builds the binary's command
-    let mut door = batten_as(Path::new(batten_exe()));
+    // THE COMMAND IS BUILT, NEVER SPAWNED: the flag below runs it in process,
+    // so it is no spawn and carries no boundary mark.
+    let mut door = hook_command(Path::new(batten_exe()));
     door.2 = true;
     door
 }
@@ -1232,6 +1233,7 @@ pub(crate) fn batten() -> Batten {
 /// `PROCESS-BOUNDARY <reason>` (CLOUD-2904).
 #[must_use]
 pub(crate) fn spawned_batten() -> Batten {
+    // PROCESS-BOUNDARY: the spawning door itself; each caller's site is marked
     batten_as(Path::new(batten_exe()))
 }
 
