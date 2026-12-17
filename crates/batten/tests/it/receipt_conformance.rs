@@ -3128,7 +3128,7 @@ fn lap_stopped_by(
         .ok()
         .and_then(|path| batten_facts::unit_store::open(&path).ok())
         .and_then(|units| units.scan(batten_facts::unit_store::STEP_AT_COMMIT).ok())
-        .map(|rows| {
+        .map_or_else(String::new, |rows| {
             rows.iter()
                 .map(|row| {
                     let value = String::from_utf8_lossy(&row.value);
@@ -3144,8 +3144,7 @@ fn lap_stopped_by(
                 })
                 .collect::<Vec<_>>()
                 .join(" , ")
-        })
-        .unwrap_or_default();
+        });
     let from = ran(&ledger, 0).len();
     let next = lap(&dir, &mark);
     // RECORDS TOO (17 Dec): A6 counts the next lap's records, and a stop that
