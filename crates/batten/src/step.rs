@@ -3261,6 +3261,7 @@ async fn run_step_once(
         .map_or(ran, Ok);
     let passed = matches!(ran, Ok(ExitCode::Success));
     if !passed {
+        say_exec_lines(&report, err);
         // A RUN THAT FAILED IS COUNTED RED BY THE GRAPH that ran it, never
         // here: a `red` under the step's name read as an answered receipt in
         // the ledger (`reused=1 run=0`) for a run that reused nothing.
@@ -6661,6 +6662,15 @@ fn graph_phase<'a>(
         let _ = err.flush();
     };
     schedule(group, rows, bound, done, &run, &mut emit)
+}
+
+/// THE RUN'S OWN ACCOUNT ON A RED (F5, 17 Dec): its exec lines (how it ended,
+/// where its bytes went) were kept only in the failure record, so a red that
+/// exited 3 in 70 ms named no cause anywhere a reader looks.
+fn say_exec_lines(report: &[u8], err: &mut dyn Write) {
+    for line in String::from_utf8_lossy(report).lines() {
+        let _ = writeln!(err, "exec report: {line}");
+    }
 }
 
 /// A node's exit code from its run: a child's own code, carried, or internal

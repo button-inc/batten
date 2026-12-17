@@ -11356,6 +11356,18 @@ fn case_n2(case: &Case) -> Outcome {
     // in-memory host never answers.
     let (dir, ledger, host, state, _) =
         promise_fixture_over(case, crate::common::state_host::https_host);
+    // THE ORIGIN HOLDS MAIN: a spawned lap fetches it over the real host,
+    // which serves the origin repository as built, with no `main` in it.
+    let origin = crate::receipt_publish::state_repo(&format!("{}-origin", own(case, "")));
+    common::git_in(
+        &origin,
+        &[
+            "fetch",
+            "-q",
+            &dir.display().to_string(),
+            "refs/heads/main:refs/heads/main",
+        ],
+    );
     reach_seeded(&dir, &case.id, (&host, &state));
     for unit in 0..PROMISE_UNITS {
         common::write(
