@@ -2611,6 +2611,15 @@ pub fn env_matches(name: &str, pattern: &str) -> bool {
         .map_or(name == pattern, |prefix| name.starts_with(prefix))
 }
 
+/// Whether a child of the run that `published` describes may see `name`:
+/// every name where the run published no [`keep_env_entry`].
+fn declared_for(published: &[(String, String)], name: &str) -> bool {
+    published
+        .iter()
+        .find(|(entry, _)| entry == KEEP_ENV_VAR)
+        .is_none_or(|(_, patterns)| patterns.lines().any(|pattern| env_matches(name, pattern)))
+}
+
 /// [`keep_env_entry`]'s filter on one child's builder; nothing where the run
 /// published none.
 fn keep_only_declared(builder: &mut compio::process::Command, published: &[(String, String)]) {
@@ -4300,8 +4309,12 @@ fn spawn_child(
         // THE CALLER'S STATED HOST REACHES THE CHILD (CLOUD-2904): a scope
         // answers only this process's reads, so a gate spawned under an
         // in-process lap read the real host's state home and saw no reach.
+        // THROUGH THE SAME DECLARED FILTER (C6b): applied after it, a stated
+        // variable the row never declared reached the unit, which an inherited
+        // one never does, and the in-process lap recorded a blind receipt.
         for (name, value) in batten_ambient::host::overrides() {
             match value {
+                Some(_) if !declared_for(published, &name) => {}
                 Some(value) => {
                     builder.env(name, value);
                 }

@@ -306,19 +306,7 @@ fn the_declared_environment_variable_actually_reads() {
         .args(["ready", "lint"])
         .env("BATTEN_CONFIG_IN", &repo)
         .current_dir(&scratch)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write as _;
-            child
-                .stdin
-                .as_mut()
-                .expect("stdin is piped")
-                .write_all(payload().as_bytes())?;
-            crate::common::finished(child)
-        })
+        .output_with_stdin(&payload())
         .expect("run batten");
 
     assert_eq!(
