@@ -503,6 +503,22 @@ fn main() {{
     )
 }
 
+/// Release a unit held on the FIFO `go`: whether a held unit was there to
+/// read it. NEVER BLOCKS (17 Dec, A8 P7 P9): a plain open for writing waits for
+/// a reader, so a held unit that had already ended hung the case for good
+/// instead of letting it measure what ended it.
+#[cfg(unix)]
+fn release_hold(go: &Path) -> bool {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(go)
+        .and_then(|mut fifo| fifo.write_all(b"g\n"))
+        .is_ok()
+}
+
 /// [`unit_source`] compiled, once per source: kept beside the scratch parent
 /// as F4's seed is, named by a digest of the source, written to a unique path
 /// and renamed into place. A STANDALONE PROGRAM, NOT THIS TEST BINARY: a unit
@@ -3706,13 +3722,7 @@ fn laps_at_once(case: &Case) -> Outcome {
             std::fs::read_to_string(&report).expect("the held unit reports");
             let (two, two_state) = pool.container();
             let out = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
-            writeln!(
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&go)
-                    .expect("open the FIFO")
-            )
-            .expect("release the held unit");
+            release_hold(&go);
             out
         },
     );
@@ -3826,13 +3836,7 @@ fn reads_turn(case: &Case) -> Outcome {
     let (two, two_state) = pool.container();
     let second = lap_wired(&two, &mark, (&pool.host, &two_state), &["land", "verify"]);
     assert!(second.status.success(), "{}", stderr(&second));
-    writeln!(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&go)
-            .expect("open the FIFO")
-    )
-    .expect("release the held unit");
+    assert!(release_hold(&go), "the held unit waits to be released");
     let held = crate::common::finished(held).expect("reap the held lap");
     assert!(held.status.success(), "the held lap is green");
     std::fs::remove_file(&sentinel).expect("turn the unit back");
@@ -9557,11 +9561,7 @@ fn two_laps_at_once(case: &Case) -> Outcome {
         let (second, ()) = batten_ambient::thread::both(
             || lap(&dir, &mark),
             || {
-                std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&go)
-                    .and_then(|mut fifo| fifo.write_all(b"g"))
-                    .expect("release the first lap");
+                assert!(release_hold(&go), "the first lap waits to be released");
             },
         );
         let first = crate::common::finished(first).expect("the first lap");
