@@ -222,6 +222,42 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 /// A `let`-else read used only by `.lines()` moves onto the streamed line
 /// iterator; a binding used any other way is left (S1).
 ///
+/// Fails by: a read with another use of its bytes rewritten, a non-`let`-else
+/// read, another hash or a longer path touched, or a second run changing
+/// anything.
+#[test]
+fn a_digest_only_read_moves_onto_the_streamed_digest() {
+    const STEP: (&str, &str, &str) = ("crate::fsio::read", "tools::digest", "tools::digest_file");
+    const SOURCE: &str = "fn a(p: &Path) -> Option<String> {\n\
+        let Ok(bytes) = crate::fsio::read(p.join(\"x\")) else { return None; };\n\
+        let key = record_key(&tools::digest(&bytes));\n\
+        let Ok(kept) = crate::fsio::read(p) else { return None; };\n\
+        let both = (tools::digest(&kept), kept.len());\n\
+        let Ok(shown) = crate::fsio::read(p) else { return None; };\n\
+        let d = tools::digest(&shown);\n\
+        println!(\"{shown:?}\");\n\
+        let eager = crate::fsio::read(p).ok()?;\n\
+        let e = tools::digest(&eager);\n\
+        let Ok(other) = x::fsio::read(p) else { return None; };\n\
+        let o = tools::digest(&other);\n\
+        let Ok(hashed) = crate::fsio::read(p) else { return None; };\n\
+        let h = sha(&hashed);\n\
+        Some(key)\n\
+        }\n";
+    let once = codemod::stream_digest(SOURCE, Edition::E2024, STEP).expect("parses");
+    assert_eq!(
+        once,
+        SOURCE
+            .replace(
+                "let Ok(bytes) = crate::fsio::read(",
+                "let Ok(digested) = tools::digest_file("
+            )
+            .replace("&tools::digest(&bytes)", "&digested")
+    );
+    let twice = codemod::stream_digest(&once, Edition::E2024, STEP).expect("parses");
+    assert_eq!(twice, once, "a second run rewrites nothing");
+}
+
 /// Fails by: a binding with a second use rewritten (it would no longer be a
 /// `String`), a non-`let`-else read rewritten, a method named `lines` on
 /// something else touched, or a second run changing anything.

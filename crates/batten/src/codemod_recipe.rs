@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 7, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 8, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -391,6 +391,16 @@ pub enum Step {
         /// The streamed line iterator, as spelled.
         to: String,
     },
+    /// A `let`-else whole read of `read` whose one use is `digest(&bytes)`
+    /// moves onto the streamed file digest `to` (schema 1.8).
+    StreamDigest {
+        /// The eager read, as spelled.
+        read: String,
+        /// The digest of bytes, as spelled.
+        digest: String,
+        /// The streamed file digest, as spelled.
+        to: String,
+    },
     /// The two parameters `pair` of each of `functions` fold into one tuple
     /// parameter, and every bare call's matching arguments with them
     /// (schema 1.6).
@@ -518,6 +528,9 @@ fn door_step(
         }
         Step::MarkCalls { call, mark } => crate::codemod::mark_calls(text, edition, call, mark),
         Step::StreamLines { read, to } => crate::codemod::stream_lines(text, edition, (read, to)),
+        Step::StreamDigest { read, digest, to } => {
+            crate::codemod::stream_digest(text, edition, (read, digest, to))
+        }
         Step::PairArguments { functions, pair } => {
             let mut text = text.to_owned();
             for function in functions {
@@ -632,6 +645,7 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::MarkCalls { .. }
             | Step::HereToParam { .. }
             | Step::StreamLines { .. }
+            | Step::StreamDigest { .. }
             | Step::PairArguments { .. }) => door_step(door, &text, edition)?,
         };
     }
@@ -702,7 +716,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             }
             Step::SplitDispatch { chunk_prefix, .. } => vec![chunk_prefix.clone()],
             Step::CollapseChain { terminal, .. } => vec![terminal.clone()],
-            Step::StreamLines { read, .. } => {
+            Step::StreamLines { read, .. } | Step::StreamDigest { read, .. } => {
                 vec![read.rsplit("::").next().unwrap_or(read).to_owned()]
             }
             Step::AddLeadingArgument { functions, .. } | Step::PairArguments { functions, .. } => {
@@ -830,6 +844,7 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
             | Step::MarkCalls { .. }
             | Step::HereToParam { .. }
             | Step::StreamLines { .. }
+            | Step::StreamDigest { .. }
             | Step::PairArguments { .. }) => other.clone(),
             Step::RespellMacro { from, to } => Step::RespellMacro {
                 from: from.clone(),

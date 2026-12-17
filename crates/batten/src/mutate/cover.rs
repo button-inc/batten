@@ -111,8 +111,15 @@ pub fn pristine(root: &Path, dest: &Path) -> Result<String> {
 pub fn source_digest(root: &Path) -> Result<String> {
     let mut digest = blake3::Hasher::new();
     for path in rust_sources(root)? {
-        let bytes = crate::fsio::read(root.join(&path)).with_context(|| format!("read {path}"))?;
-        digest_one(&mut digest, &path, &bytes);
+        // STREAMED (S1): the bytes `digest_one` would take, fed chunk by chunk
+        // between the same separators.
+        digest.update(path.as_bytes());
+        digest.update(&[0]);
+        crate::fsio::stream::each_chunk(root.join(&path), |chunk| {
+            digest.update(chunk);
+        })
+        .with_context(|| format!("read {path}"))?;
+        digest.update(&[0]);
     }
     Ok(digest.finalize().to_hex().to_string())
 }

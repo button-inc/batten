@@ -1007,9 +1007,7 @@ pub fn acquire(root: &Path, query: &PlanQuery) -> Look<Planned> {
         // ABSENT rather than could-not-look: a repository that has not committed
         // a contract can still ask what its gate would run, and refusing the whole
         // fact would make this row depend on the other one being adopted first.
-        contract_digest: crate::fsio::read(root.join(ARTIFACT))
-            .ok()
-            .map(|bytes| crate::tools::digest(&bytes)),
+        contract_digest: crate::tools::digest_file(root.join(ARTIFACT)).ok(),
         input_fingerprint: fingerprint,
         required: query.required.clone(),
         prohibited_profiles: query.prohibited_profiles.clone(),

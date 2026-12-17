@@ -323,6 +323,26 @@ pub fn lines(path: impl AsRef<Path>) -> io::Result<LineStream> {
     })
 }
 
+/// Hand each chunk of the file at `path` to `each` as it is read, in order,
+/// every chunk at most [`CHUNK`] bytes: the streamed form of a whole read fed
+/// to a hasher (`hasher.update(&bytes)`), so memory is bounded by the chunk,
+/// never by the file (S1).
+///
+/// # Errors
+///
+/// The file cannot be opened or read.
+pub fn each_chunk(path: impl AsRef<Path>, mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut stream = open(path)?;
+    let mut buffer = vec![0_u8; CHUNK];
+    loop {
+        let count = stream.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        each(&buffer[..count]);
+    }
+}
+
 /// The iterator [`lines`] returns.
 #[derive(Debug)]
 pub struct LineStream {
@@ -498,6 +518,25 @@ mod tests {
         })
         .expect("fold");
         assert_eq!(first, "one");
+    }
+
+    /// The chunks, joined, are the file, and none is larger than a chunk.
+    ///
+    /// Fails by: a chunk skipped or repeated, a short read treated as the end,
+    /// or a chunk over [`CHUNK`].
+    #[test]
+    fn each_chunk_hands_on_the_whole_file_in_bounded_chunks() {
+        let text: Vec<u8> = (0..(CHUNK * 2 + 7)).map(|n| (n % 251) as u8).collect();
+        let path = scratch("each-chunk", &text);
+        let (mut joined, mut widest) = (Vec::new(), 0);
+        each_chunk(&path, |chunk| {
+            widest = widest.max(chunk.len());
+            joined.extend_from_slice(chunk);
+        })
+        .expect("read");
+        assert_eq!(joined, text);
+        assert!(widest <= CHUNK, "no chunk is wider than CHUNK");
+        assert!(each_chunk(path.with_extension("absent"), |_| ()).is_err());
     }
 
     /// The streamed `.lines()`: the same lines `str::lines` gives the whole

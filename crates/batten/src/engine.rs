@@ -290,10 +290,9 @@ pub fn digest(root: &Path) -> Result<String> {
         .iter()
         .filter(|path| is_input(path))
     {
-        let bytes = crate::fsio::read(root.join(path))?;
         hasher.update(path.as_bytes());
         hasher.update([0]);
-        hasher.update(&bytes);
+        crate::fsio::stream::each_chunk(root.join(path), |chunk| hasher.update(chunk))?;
         hasher.update([0]);
         inputs += 1;
     }

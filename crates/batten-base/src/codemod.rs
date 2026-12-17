@@ -2781,7 +2781,18 @@ fn lines_use(text: &ra_ap_syntax::SyntaxNode) -> Option<ast::MethodCallExpr> {
     {
         return is_lines(&method).then_some(method);
     }
-    let stmt = ast::LetStmt::cast(parent)?;
+    only_use(&ast::LetStmt::cast(parent)?)?
+        .syntax()
+        .ancestors()
+        .find_map(ast::PathExpr::cast)
+        .and_then(|path| path.syntax().parent())
+        .and_then(ast::MethodCallExpr::cast)
+        .filter(is_lines)
+}
+
+/// The one use of the binding `stmt` introduces, in its function after it:
+/// `None` where it is used twice or more, or named inside a macro's tokens.
+fn only_use(stmt: &ast::LetStmt) -> Option<ast::NameRef> {
     let name = stmt
         .pat()?
         .syntax()
@@ -2821,15 +2832,91 @@ fn lines_use(text: &ra_ap_syntax::SyntaxNode) -> Option<ast::MethodCallExpr> {
                 || (token.kind() == ra_ap_syntax::SyntaxKind::STRING
                     && token.text().contains(&format!("{{{name}")))
         });
-    if in_macro {
-        return None;
+    (!in_macro).then(|| only.clone())
+}
+
+/// Move a whole read whose one use is a digest of its bytes onto a streamed
+/// digest of the file (S1): `let Ok(bytes) = read(p) else { .. };` with its
+/// one use `digest(&bytes)` becomes `let Ok(digested) = to(p) else { .. };`
+/// with that use `digested`. Only the `let .. else` form, whose refusal arm is
+/// kept as it is; any other use of the bytes needs them whole and is left.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn stream_digest(
+    source: &str,
+    edition: Edition,
+    (read, digest, to): (&str, &str, &str),
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
     }
-    only.syntax()
-        .ancestors()
-        .find_map(ast::PathExpr::cast)
-        .and_then(|path| path.syntax().parent())
-        .and_then(ast::MethodCallExpr::cast)
-        .filter(is_lines)
+    let (want, digest) = (spelled(read), spelled(digest));
+    let range = |node: &ra_ap_syntax::SyntaxNode| {
+        usize::from(node.text_range().start())..usize::from(node.text_range().end())
+    };
+    let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for call in parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+    {
+        let Some(callee) = call.expr() else {
+            continue;
+        };
+        if spelled(&callee.syntax().to_string()) != want {
+            continue;
+        }
+        let Some(stmt) = call.syntax().parent().and_then(ast::LetStmt::cast) else {
+            continue;
+        };
+        if stmt.let_else().is_none() {
+            continue;
+        }
+        let Some(name) = stmt
+            .pat()
+            .and_then(|pat| pat.syntax().descendants().find_map(ast::IdentPat::cast))
+            .and_then(|pat| pat.name())
+        else {
+            continue;
+        };
+        let Some(used) = only_use(&stmt) else {
+            continue;
+        };
+        // THE USE IS `digest(&bytes)`, exactly: the borrow is the one argument.
+        let Some(hashed) = used
+            .syntax()
+            .ancestors()
+            .find_map(ast::RefExpr::cast)
+            .and_then(|borrow| borrow.syntax().parent())
+            .and_then(|args| args.parent())
+            .and_then(ast::CallExpr::cast)
+            .filter(|hashed| {
+                hashed
+                    .arg_list()
+                    .is_some_and(|args| args.args().count() == 1)
+                    && hashed
+                        .expr()
+                        .is_some_and(|callee| spelled(&callee.syntax().to_string()) == digest)
+            })
+        else {
+            continue;
+        };
+        spans.push((range(callee.syntax()), to.to_owned()));
+        spans.push((range(name.syntax()), String::from("digested")));
+        spans.push((range(hashed.syntax()), String::from("digested")));
+    }
+    spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut edited = source.to_owned();
+    for (range, text) in spans {
+        edited.replace_range(range, &text);
+    }
+    Ok(edited)
 }
 
 /// Fold the parameters `first` and `second` of the free function `function`

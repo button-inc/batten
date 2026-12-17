@@ -72,7 +72,25 @@ const DIRECTORY: &str = "batten-tools";
 /// so this distinguishes revisions of a file and is not asked to resist anyone.
 #[must_use]
 pub fn digest(bytes: &[u8]) -> String {
-    let full = sha2::Sha256::digest(bytes);
+    truncated_hex(&sha2::Sha256::digest(bytes))
+}
+
+/// [`digest`] of the file at `path`, streamed into the hasher chunk by chunk
+/// (S1): the same digest, without the whole file in memory.
+///
+/// # Errors
+///
+/// The file cannot be opened or read.
+pub fn digest_file(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    crate::fsio::stream::each_chunk(path, |chunk| hasher.update(chunk))?;
+    Ok(truncated_hex(&hasher.finalize()))
+}
+
+/// The first 16 bytes of a SHA-256 as 32 hex characters: [`digest`]'s key
+/// form.
+fn truncated_hex(full: &[u8]) -> String {
     let mut hex = String::with_capacity(32);
     for byte in full.iter().take(16) {
         use std::fmt::Write as _;
@@ -148,6 +166,17 @@ mod tests {
             input: String::from(input),
             run: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_streamed_file_digest_is_the_digest_of_its_bytes() {
+        let dir = std::env::temp_dir().join("batten-tools-digest-file");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = vec![7_u8; 200_000];
+        std::fs::write(dir.join("big"), &bytes).unwrap();
+        assert_eq!(digest_file(dir.join("big")).unwrap(), digest(&bytes));
+        assert!(digest_file(dir.join("absent")).is_err());
     }
 
     #[test]

@@ -692,6 +692,35 @@
           ]
         },
         {
+          "description": "A `let`-else whole read of `read` whose one use is `digest(&bytes)`\nmoves onto the streamed file digest `to` (schema 1.8).",
+          "type": "object",
+          "properties": {
+            "digest": {
+              "description": "The digest of bytes, as spelled.",
+              "type": "string"
+            },
+            "primitive": {
+              "type": "string",
+              "const": "stream-digest"
+            },
+            "read": {
+              "description": "The eager read, as spelled.",
+              "type": "string"
+            },
+            "to": {
+              "description": "The streamed file digest, as spelled.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "read",
+            "digest",
+            "to"
+          ]
+        },
+        {
           "description": "The two parameters `pair` of each of `functions` fold into one tuple\nparameter, and every bare call's matching arguments with them\n(schema 1.6).",
           "type": "object",
           "properties": {
