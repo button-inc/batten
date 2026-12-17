@@ -9,17 +9,18 @@ owed one; say so on the row, never in a comment.
    and no whole-document parse anywhere, the reader module included. JSON is
    struson, YAML is an event parser, TOML a chunk-fed lexer; frontmatter reads to
    its closing fence and never the body. _Check:_ clippy bans the eager forms in
-   every crate (CLOUD-3135, task S1).
+   every crate (CLOUD-3135, task S1). _Why:_ `mem:decision/stream-io`.
 2. **Facts are a lazy, reified DAG.** A fact resolves only when a bound consumer
    reaches it (no consumer, no read). Facts consume facts; streams are leaves.
    Each fact is a keyed node resolved once; the leaves on one source share one
    fused streaming pass. _Check:_ opens == distinct sources with a bound key
-   (`DOCUMENTS_ACQUIRED`; task S5).
+   (`DOCUMENTS_ACQUIRED`; task S5). _Why:_ `mem:decision/fact-graph`.
 3. **The rego boundary is shaped by the RVM bytecode.** The compiled bundle's
    read set (`policy.rs` `tree_reads`/`call_reads`/`fact_reads`) binds the facts;
    a document crosses as the paths the policy can load, never whole; values are
    built into the VM's type once. `Opaque` is a defect, not build-everything.
-   _Check:_ keys per evaluation == read-set size (task S6).
+   _Check:_ keys per evaluation == read-set size (task S6). _Why:_
+   `mem:decision/policy-evaluation`.
 4. **One producer, many consumers stays lazy.** Fuse consumers into one pull
    pass; where they cannot fuse, one bounded shared buffer whose window is in
    its type (`compio-rs/see` unsync watches carry offsets). Never an unbounded

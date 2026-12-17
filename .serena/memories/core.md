@@ -1,6 +1,7 @@
 # Top-level source map
 
-Single workspace crate: `crates/batten` (bin `batten` + lib `batten`). Root
+One public entry-point crate, `crates/batten` (bin `batten` + lib `batten`), and
+eight crates cut beneath it under `crates/` (`mem:decision/crate-layout`). Root
 `Cargo.toml` holds workspace lints/profiles; see `.claude/rules/rust.md` for
 style rules (thin `main`, no `unwrap`/`expect`/`panic`, exit-code branching).
 This memory is the router: it names every other memory and when to read it,
@@ -29,6 +30,20 @@ Read on demand, never all of them.
 - `mem:decision/landing-architecture` — touching `land.rs`, `lease.rs`,
   `speculation.rs`, `pipeline.rs` or the landing workflows; any row about the
   lease, the lap, speculation, eviction or landing throughput.
+- `mem:decision/architecture` — **the whole decided shape, in diagrams**: before
+  changing a crate boundary, a fact, a gate surface or how evidence is written.
+- `mem:decision/policy-evaluation` — changing how a policy decision is
+  evaluated, the policy engine or its vendored copy, or the hook's time budget.
+- `mem:decision/stream-io` — adding a read, a wait, a thread, a child process or
+  a network call.
+- `mem:decision/fact-graph` — adding a fact, changing how one is acquired, or
+  adding a gate surface.
+- `mem:decision/evidence` — adding a receipt, a store table, a journal, or
+  anything a gate reuses instead of re-deriving.
+- `mem:decision/crash-only-drains` — writing evidence from a running tool;
+  changing when a write becomes durable or leaves the machine.
+- `mem:decision/crate-layout` — adding a crate, moving a module between crates,
+  or adding a lint.
 - `mem:workflow/board-states` — starting or finishing a `CLOUD-*` issue;
   reasoning about what is in flight.
 - `mem:workflow/agent-fanout` — spawning a subagent, or running more than one
