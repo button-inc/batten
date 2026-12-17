@@ -2670,6 +2670,8 @@ pub fn stream_lines(
             [] if let_else => "map_while(Result::ok)",
             ["unwrap" | "expect"] => "map(Result::unwrap)",
             ["unwrap_or_default"] | ["ok", "?"] => "map_while(Result::ok)",
+            // A bare `?` keeps every error only as a `for` loop's `line?`.
+            ["?"] => "?",
             _ => continue,
         };
         let Some(lines) = lines_use(&text) else {
@@ -2692,7 +2694,18 @@ pub fn stream_lines(
             }
         }
         let suffix = usize::from(receiver.syntax().text_range().end())..range(lines.syntax()).end;
-        spans.push((suffix, format!(".{per_line}")));
+        if per_line == "?" {
+            // `for <pat> in text.lines() { .. }` only: the loop iterates the
+            // stream, and its body opens with `let <pat> = <pat>?;`.
+            let Some((pat, open)) = for_loop_of(&lines) else {
+                spans.pop();
+                continue;
+            };
+            spans.push((suffix, String::new()));
+            spans.push((open..open, format!(" let {pat} = {pat}?;")));
+        } else {
+            spans.push((suffix, format!(".{per_line}")));
+        }
     }
     spans.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut edited = source.to_owned();
@@ -2700,6 +2713,25 @@ pub fn stream_lines(
         edited.replace_range(range, &text);
     }
     Ok(edited)
+}
+
+/// Where `lines` is the iterable of a `for` loop with a plain identifier
+/// pattern: that pattern, and the offset just past the loop body's `{`.
+fn for_loop_of(lines: &ast::MethodCallExpr) -> Option<(String, usize)> {
+    let each = ast::ForExpr::cast(lines.syntax().parent()?)?;
+    if each.iterable()?.syntax() != lines.syntax() {
+        return None;
+    }
+    let ast::Pat::IdentPat(pat) = each.pat()? else {
+        return None;
+    };
+    let open = ast::HasLoopBody::loop_body(&each)?
+        .stmt_list()?
+        .l_curly_token()?;
+    Some((
+        pat.syntax().to_string(),
+        usize::from(open.text_range().end()),
+    ))
 }
 
 /// The adapters between a read `call` and its `text`, innermost first: each a

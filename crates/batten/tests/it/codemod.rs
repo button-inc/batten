@@ -229,6 +229,12 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 fn a_lines_only_read_moves_onto_the_line_stream() {
     const READ: &str = "crate::fsio::read_to_string";
     const TO: &str = "crate::fsio::stream::lines";
+    const TRIED: &str = "fn c(p: &Path) -> io::Result<()> {\n\
+        let text = crate::fsio::read_to_string(p)?;\n\
+        for line in text.lines() { use_it(&line); }\n\
+        let n = crate::fsio::read_to_string(p)?.lines().count();\n\
+        Ok(())\n\
+        }\n";
     const ADAPTED: &str = "fn b(p: &Path) -> Option<u8> {\n\
         let n = crate::fsio::read_to_string(p).unwrap().lines().count();\n\
         for line in crate::fsio::read_to_string(p).unwrap_or_default().lines() {}\n\
@@ -289,6 +295,16 @@ fn a_lines_only_read_moves_onto_the_line_stream() {
         None\n\
         }\n",
         "a bare `?`, a `map_err` and a binding a macro names again are left"
+    );
+    // A bare `?` read iterated by a `for` loop keeps every error, per line.
+    assert_eq!(
+        codemod::stream_lines(TRIED, Edition::E2024, (READ, TO)).expect("parses"),
+        "fn c(p: &Path) -> io::Result<()> {\n\
+        let text = crate::fsio::stream::lines(p)?;\n\
+        for line in text { let line = line?; use_it(&line); }\n\
+        let n = crate::fsio::read_to_string(p)?.lines().count();\n\
+        Ok(())\n\
+        }\n"
     );
 }
 
