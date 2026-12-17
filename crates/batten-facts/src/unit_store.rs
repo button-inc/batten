@@ -451,24 +451,35 @@ fn open_in(path: &Path, mode: ConcurrencyMode) -> Result<Units, OpenError> {
     // file without complaint and answers from what survived, so the length the
     // last durable commit left is compared first. A kill between a commit and
     // its sidecar leaves the sidecar short, never long, so it never false-tears.
-    if let Ok(meta) = std::fs::metadata(path)
-        && is_torn(recorded_len(path), meta.len())
-    {
-        return Err(OpenError::Torn);
-    }
+    // A SHORT FILE IS ASKED, NEVER TRUSTED (17 Dec, the lap contract at
+    // receipt-close): the sidecar is a hint several writer processes race to
+    // write after their commits, and redb shrinks its file on commit, so a
+    // stale longer length beside an intact file read as torn and the whole
+    // store was set aside (94208 bytes against a recorded 143360). A mismatch
+    // now opens with redb's own integrity check, which tells a truncated file
+    // from a shrunk one; only the check's refusal is torn.
+    let suspect = std::fs::metadata(path).is_ok_and(|meta| is_torn(recorded_len(path), meta.len()));
     let mut builder = Builder::new();
     builder.set_concurrency_mode(mode);
+    builder.set_check_integrity_on_open(suspect);
     match builder.create(path) {
-        Ok(db) => Ok(Units {
-            db,
-            path: path.to_path_buf(),
-            origin: std::sync::Mutex::new(None),
-            minter: std::sync::Mutex::new(None),
-            used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
-            on_put: std::sync::Mutex::new(None),
-            _closed: Closed(path.to_path_buf()),
-        }),
+        Ok(db) => {
+            if suspect {
+                // Intact after all: the sidecar was the stale part.
+                record_len(path);
+            }
+            Ok(Units {
+                db,
+                path: path.to_path_buf(),
+                origin: std::sync::Mutex::new(None),
+                minter: std::sync::Mutex::new(None),
+                used: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+                on_put: std::sync::Mutex::new(None),
+                _closed: Closed(path.to_path_buf()),
+            })
+        }
         Err(DatabaseError::DatabaseAlreadyOpen) => Err(OpenError::AlreadyOpen),
+        Err(_) if suspect => Err(OpenError::Torn),
         Err(other) => Err(OpenError::Other(other.to_string())),
     }
 }
