@@ -8118,6 +8118,24 @@ enum StopBy {
     Killed,
 }
 
+/// Whether the first unit's step, run as a graph node over a fresh fixture,
+/// reaches `point` armed.
+#[cfg(unix)]
+fn a_step_reaches(case: &Case, point: &str) -> bool {
+    let (dir, _) = fixture(&own(case, &format!("-reach-{}", point.to_lowercase())));
+    batten_ambient::stop::arm(Some(point));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        common::in_process()
+            .current_dir(&dir)
+            .args(["step", "run", UNITS[0].step])
+            .env(batten::step::GRAPH_NODE, "1")
+            .streamed_output()
+    }));
+    batten_ambient::stop::arm(None);
+    batten_ambient::stop::clear();
+    stopped.is_err()
+}
+
 /// [`stopped_at`] with the stop chosen.
 #[cfg(unix)]
 fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize) {
@@ -8314,10 +8332,14 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
     // the lap; the in-process form of each stops here.
     // EVERY K POINT THE ENGINE DECLARES (17 Dec): X1 stops at each, so the
     // fake is held to a kill at each before X1 stops in process.
+    // A POINT ONE STEP NEVER REACHES (a store publish point, unwired) stops
+    // nothing on either side, and X1's cell reads it as not reached; only a
+    // reached point has a kill to be held to.
     let points = batten_ambient::stop::POINTS
         .iter()
         .map(|(point, _)| *point)
-        .filter(|point| point.starts_with('K'));
+        .filter(|point| point.starts_with('K'))
+        .filter(|point| a_step_reaches(&case, point));
     for point in points {
         assert_eq!(
             shape(stopped_by(&case, point, StopBy::Armed)),
