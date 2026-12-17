@@ -6039,7 +6039,16 @@ mod tests {
         );
         let mut said = Vec::new();
         let command = [String::from("cargo")];
-        assert!(crate::step::journal_for("suite", &command, (None, true), &mut said).is_none());
+        assert!(
+            crate::step::journal_for(
+                std::path::Path::new("."),
+                "suite",
+                &command,
+                (None, true),
+                &mut said
+            )
+            .is_none()
+        );
         assert_eq!(
             String::from_utf8(said).unwrap(),
             "batten note journal unavailable for suite: CI is set\n"

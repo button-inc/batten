@@ -1082,7 +1082,11 @@ pub fn run(
                     return step_run_as_lap(&step, out, err);
                 }
                 if let Some(filterset) = select {
-                    let command = match crate::step::resolve_command(&step, &command)? {
+                    let command = match crate::step::resolve_command(
+                        std::path::Path::new("."),
+                        &step,
+                        &command,
+                    )? {
                         crate::step::Resolved::Run(command) => command,
                         crate::step::Resolved::NoFiles => {
                             return Ok(crate::step::answer_no_files(&step, err));
@@ -1101,17 +1105,24 @@ pub fn run(
                         return Ok(ExitCode::Usage);
                     }
                 };
-                let command = match crate::step::resolve_command(&step, &command)? {
-                    crate::step::Resolved::Run(command) => command,
-                    crate::step::Resolved::NoFiles => {
-                        return Ok(crate::step::answer_no_files(&step, err));
-                    }
-                };
+                let command =
+                    match crate::step::resolve_command(std::path::Path::new("."), &step, &command)?
+                    {
+                        crate::step::Resolved::Run(command) => command,
+                        crate::step::Resolved::NoFiles => {
+                            return Ok(crate::step::answer_no_files(&step, err));
+                        }
+                    };
                 // A HIT IS ANSWERED BEFORE THE WATCHER AND THE CARRY (CLOUD-2974):
                 // it minted nothing, so there is nothing to watch or publish.
-                if let Some(answered) =
-                    crate::step::answer_before_running(&step, &args, &command, shards, err)
-                {
+                if let Some(answered) = crate::step::answer_before_running(
+                    std::path::Path::new("."),
+                    &step,
+                    &args,
+                    &command,
+                    shards,
+                    err,
+                ) {
                     return answered;
                 }
                 // NO WHOLE-SET PUBLISH AT STEP END (CLOUD-1544): each row the
@@ -1139,15 +1150,21 @@ pub fn run(
                     crate::step::run_graph(&groups, jobs.as_deref(), err)
                 }
             }
-            cli::StepCommand::Cover => crate::step::run_cover(out, err),
-            cli::StepCommand::Costs => crate::step::run_costs(out, err),
+            cli::StepCommand::Cover => crate::step::run_cover(std::path::Path::new("."), out, err),
+            cli::StepCommand::Costs => crate::step::run_costs(std::path::Path::new("."), out, err),
             cli::StepCommand::Base { log, paths } => crate::step::run_base(&paths, log, out, err),
-            cli::StepCommand::LapBase => crate::step::run_lap_base(out, err),
+            cli::StepCommand::LapBase => {
+                crate::step::run_lap_base(std::path::Path::new("."), out, err)
+            }
             cli::StepCommand::Env { exclude, patterns } => {
                 crate::step::run_env(&exclude, &patterns, out, err)
             }
-            cli::StepCommand::Exists { specs } => crate::step::run_exists(&specs, out, err),
-            cli::StepCommand::Config { parts } => crate::step::run_config(&parts, out, err),
+            cli::StepCommand::Exists { specs } => {
+                crate::step::run_exists(std::path::Path::new("."), &specs, out, err)
+            }
+            cli::StepCommand::Config { parts } => {
+                crate::step::run_config(std::path::Path::new("."), &parts, out, err)
+            }
         },
         Some(Command::Modules {
             command: cli::ModulesCommand::Metrics { root },
@@ -14010,11 +14027,18 @@ fn run_node_in_process<'run>(
     err: &'run mut Vec<u8>,
 ) -> crate::step::NodeRun<'run> {
     Box::pin(async move {
-        let command = match crate::step::resolve_command(step, &[])? {
+        let command = match crate::step::resolve_command(std::path::Path::new("."), step, &[])? {
             crate::step::Resolved::Run(command) => command,
             crate::step::Resolved::NoFiles => return Ok(crate::step::answer_no_files(step, err)),
         };
-        if let Some(answered) = crate::step::answer_before_running(step, &[], &command, None, err) {
+        if let Some(answered) = crate::step::answer_before_running(
+            std::path::Path::new("."),
+            step,
+            &[],
+            &command,
+            None,
+            err,
+        ) {
             return answered;
         }
         let ran = run_step_watched_on(step, (&[], None), &command, err).await;
@@ -22155,7 +22179,7 @@ fn run_test_replay(
     let head = crate::git::head_commit(root)?;
     // ONLY THE LAP'S BASELINE NARROWS: an explicit `--base` that is not
     // `$BATTEN_LAP_BASE` is the range the caller asked for, and it wins.
-    let lap = step::env_var(exec::LAP_BASE)
+    let lap = step::env_var(root, exec::LAP_BASE)
         .and_then(|lap| crate::git::rev_ids(root, &[lap.trim()]).ok())
         .and_then(|ids| ids.into_iter().flatten().next());
     let chosen = if since::is_commit(&resolved) && lap.as_deref() == Some(resolved.as_str()) {

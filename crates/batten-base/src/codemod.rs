@@ -304,7 +304,15 @@ pub fn add_leading_argument(
         })
     };
     let defined = function.rsplit("::").next().unwrap_or(function);
-    for definition in root.descendants().filter_map(ast::Fn::cast) {
+    // A QUALIFIED NAME (`step::run_config`) names another module's function:
+    // only its calls here are threaded, never a same-named definition here
+    // (`lib.rs`'s own `run_config`).
+    let defines_here = !function.contains("::");
+    for definition in root
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|_| defines_here)
+    {
         let named = ast::HasName::name(&definition).is_some_and(|name| name.text() == defined);
         if !named {
             continue;
@@ -317,7 +325,10 @@ pub fn add_leading_argument(
                 .next()
                 .is_some_and(|first| spelled(&first.syntax().to_string()) == spelled(param))
             {
-                continue;
+                // ITS CALLS ARE THREADED TOO: a later step may have respelled
+                // the argument (`here-to-param` turns it into the caller's
+                // `root`), so the call's own spelling cannot say so.
+                return Ok(source.to_owned());
             }
             let empty = params.params().next().is_none() && params.self_param().is_none();
             if let Some(insert) = after_open(params.syntax(), param, empty) {
@@ -342,12 +353,14 @@ pub fn add_leading_argument(
             } else {
                 arg
             };
-            // IDEMPOTENT: a call that already passes it first is left too.
-            if args
-                .args()
-                .next()
-                .is_some_and(|first| spelled(&first.syntax().to_string()) == spelled(passed))
-            {
+            // IDEMPOTENT: a call that already passes it first is left too,
+            // spelled as the argument or as the parameter's own name (a later
+            // `here-to-param` respells the one into the other).
+            let named = param.split(':').next().unwrap_or(param).trim();
+            if args.args().next().is_some_and(|first| {
+                let first = spelled(&first.syntax().to_string());
+                first == spelled(passed) || first == named
+            }) {
                 continue;
             }
             if let Some(insert) = after_open(args.syntax(), passed, empty) {
@@ -2136,23 +2149,55 @@ pub fn here_to_param(
         });
     }
     let wanted: Vec<String> = here.iter().map(|text| spelled(text)).collect();
-    // A body that rebinds the name (a `let`, a closure parameter, a match
-    // arm) would hand a site the shadow, not the parameter: the function is
-    // left whole.
+    // `param` is the parameter as written, `root: &Path`: the name AND the
+    // type must match, so a `root: &WorktreeRoot` is never handed a path.
+    let declared = spelled(param);
+    let param = param.split(':').next().unwrap_or(param).trim();
     let takes = |function: &ast::Fn| {
-        let declared = function.param_list().is_some_and(|params| {
-            params.params().any(|one| {
-                one.pat()
-                    .is_some_and(|pat| spelled(&pat.syntax().to_string()) == param)
+        function.param_list().is_some_and(|params| {
+            params
+                .params()
+                .any(|one| spelled(&one.syntax().to_string()) == declared)
+        })
+    };
+    // Whether `node` binds the name itself: an identifier pattern in it, not
+    // one inside a nested block or closure (those scopes end before the site).
+    let binds = |node: &ra_ap_syntax::SyntaxNode| {
+        node.descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter(|bound| bound.name().is_some_and(|name| name.text() == param))
+            .any(|bound| {
+                !bound
+                    .syntax()
+                    .ancestors()
+                    .take_while(|up| up != node)
+                    .any(|up| {
+                        ast::BlockExpr::can_cast(up.kind()) || ast::ClosureExpr::can_cast(up.kind())
+                    })
             })
-        });
-        let shadowed = function.body().is_some_and(|body| {
-            body.syntax()
-                .descendants()
-                .filter_map(ast::IdentPat::cast)
-                .any(|bound| bound.name().is_some_and(|name| name.text() == param))
-        });
-        declared && !shadowed
+    };
+    // A SHADOW IN SCOPE AT THE SITE hands it the rebinding, not the parameter:
+    // an earlier `let` in an enclosing block, or the pattern of an enclosing
+    // closure, match arm, `for`, `if let` or `while let`. A rebinding the site
+    // cannot see (a later `let`, another closure's parameter) is no shadow.
+    let shadowed_at = |call: &ast::CallExpr, owner: &ast::Fn| {
+        let start = call.syntax().text_range().start();
+        call.syntax()
+            .ancestors()
+            .take_while(|up| up != owner.syntax())
+            .any(|up| {
+                // A `let`'s own pattern is not in scope in its initializer.
+                if ast::LetStmt::can_cast(up.kind()) {
+                    return false;
+                }
+                let in_block = ast::StmtList::can_cast(up.kind());
+                up.children()
+                    .filter(|child| child.text_range().end() <= start)
+                    .any(|child| match ast::LetStmt::cast(child.clone()) {
+                        Some(stmt) => stmt.pat().is_some_and(|pat| binds(pat.syntax())),
+                        None => !in_block && binds(&child),
+                    })
+            })
     };
     let mut edits: Vec<std::ops::Range<usize>> = Vec::new();
     for call in parse
@@ -2169,7 +2214,7 @@ pub fn here_to_param(
         let Some(owner) = call.syntax().ancestors().find_map(ast::Fn::cast) else {
             continue;
         };
-        if takes(&owner) {
+        if takes(&owner) && !shadowed_at(&call, &owner) {
             let range = call.syntax().text_range();
             edits.push(usize::from(range.start())..usize::from(range.end()));
         }

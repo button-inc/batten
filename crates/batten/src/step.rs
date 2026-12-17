@@ -142,8 +142,8 @@ const SUPERSEDED_RECEIPTS: &str = "steps";
 /// (CLOUD-2979): one row per key the step passed or failed under, kept through
 /// landing and evicted only least-recently-used per (step, branch), never by
 /// count. `None` where there is none or the store will not open.
-fn receipt_read(step: &str, key: &str) -> Option<String> {
-    let units = crate::record::open_units(Path::new("."))?;
+fn receipt_read(root: &Path, step: &str, key: &str) -> Option<String> {
+    let units = crate::record::open_units(root)?;
     let table = batten_facts::unit_store::STEP;
     let read = |row_key: &[u8]| {
         let row = units.row(table, row_key).ok()??;
@@ -207,8 +207,8 @@ pub(crate) fn verdict_of(receipt: &str) -> &'static str {
 
 /// Store `receipt` as the step's receipt for `key`, at the commit checked out,
 /// in one durable transaction. `None` where the store will not open or take it.
-fn receipt_write(step: &str, key: &str, receipt: &str) -> Option<()> {
-    let here = Path::new(".");
+fn receipt_write(root: &Path, step: &str, key: &str, receipt: &str) -> Option<()> {
+    let here = root;
     let units = crate::record::open_units(here)?;
     let commit = crate::git::head_commit(here).unwrap_or_else(|_| "-".to_owned());
     let table = batten_facts::unit_store::STEP;
@@ -383,7 +383,7 @@ fn set(name: &str) -> bool {
 /// Say which step a supervising task is on (CLOUD-425). Best-effort:
 /// bookkeeping never changes a verdict, and a pid nothing registered is a no-op.
 fn announce(step: &str) {
-    push_to_supervisor(crate::task::Signal::Phase, step);
+    push_to_supervisor(Path::new("."), crate::task::Signal::Phase, step);
 }
 
 /// Say that a long step moved forward without changing which step it is
@@ -392,16 +392,16 @@ fn announce(step: &str) {
 /// in 8,193 s inside the one `mutant:changed` step, past the 240-beat bound,
 /// and the lap was cancelled as stalled while it was still advancing.
 pub(crate) fn advanced(what: &str) {
-    push_to_supervisor(crate::task::Signal::Sig, what);
+    push_to_supervisor(Path::new("."), crate::task::Signal::Sig, what);
 }
 
 /// One push to the record of the task exported in [`TASK_PID`]. Best-effort,
 /// like every bookkeeping write: no supervisor, or no repository, is a no-op.
-fn push_to_supervisor(signal: crate::task::Signal, value: &str) {
+fn push_to_supervisor(root: &Path, signal: crate::task::Signal, value: &str) {
     let Some(pid) = batten_ambient::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
-    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
     crate::task::push(&git_dir, &pid, signal, value, crate::clock::now_unix());
@@ -485,15 +485,15 @@ pub(crate) const PASSED_UNKEYED: [&str; 28] = [
     "RUSTUP_*",
 ];
 
-fn declared(step: &str) -> Option<Step> {
-    let config = crate::resolve::committed_here(Path::new(".")).ok()?;
+fn declared(root: &Path, step: &str) -> Option<Step> {
+    let config = crate::resolve::committed_here(root).ok()?;
     config.steps().iter().find(|row| row.id == step).cloned()
 }
 
 /// `[receipt] runner_config`: the runner files a traced read of is not
 /// undeclared. Empty where the config does not resolve, which lifts nothing.
-fn runner_config() -> Vec<String> {
-    crate::resolve::committed_here(Path::new("."))
+fn runner_config(root: &Path) -> Vec<String> {
+    crate::resolve::committed_here(root)
         .ok()
         .and_then(|config| config.receipt().clone())
         .map_or_default(|receipt| receipt.runner_config)
@@ -631,7 +631,7 @@ fn material_with(
     lines.push(row_line(row)?);
     lines.extend(args.iter().map(|arg| format!("arg {}", quoted(arg))));
     if let Some(command) = command {
-        let var = |name: &str| env_var(name);
+        let var = |name: &str| env_var(root, name);
         // THE STEP'S OWN ROWS ARE READ UNDER DEFAULT OVERRIDES (`declared`), so
         // the pin is too: one authority keys the row and launches it.
         let pinned = || {
@@ -760,7 +760,10 @@ fn at_commit(root: &Path, shards: Option<u32>, step: Option<&str>) -> Option<AtC
     // whole working tree (2,149 statx and 826 getdents on one hit, measured).
     // After a run (`step` is `None`) the whole tree is read: a step that wrote
     // anywhere is not a function of its commit.
-    let clean = match step.and_then(declared).and_then(|row| row.inputs) {
+    let clean = match step
+        .and_then(|step| declared(root, step))
+        .and_then(|row| row.inputs)
+    {
         Some(inputs) => {
             crate::git::staged_paths(root).ok()?.is_empty()
                 && crate::git::index_facts(root, &inputs)
@@ -1063,7 +1066,7 @@ fn record_at_start(
     command: &[String],
     at: &AtCommit,
 ) {
-    if bypassed() || !declared(step).as_ref().is_some_and(qualifies) {
+    if bypassed() || !declared(root, step).as_ref().is_some_and(qualifies) {
         return;
     }
     let run = run_digest(args, command, at.shards);
@@ -1138,8 +1141,7 @@ fn cheaper_than_keyed(steps: &[Step], receipts: impl Fn(&str) -> Vec<String>) ->
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
-pub fn run_costs(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let root = Path::new(".");
+pub fn run_costs(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     let (Ok(config), Some(units)) = (
         crate::resolve::committed_here(root),
         crate::record::open_units(root),
@@ -1210,7 +1212,7 @@ fn record_close(
     if bypassed() {
         return;
     }
-    let Some(row) = declared(step).filter(qualifies) else {
+    let Some(row) = declared(root, step).filter(qualifies) else {
         return;
     };
     if at_commit(root, start.shards, None).is_none_or(|end| end.head != start.head) {
@@ -1258,7 +1260,7 @@ fn record_close(
 
 /// The answer a receipt at `key` gives: a hit, a clean red, or `None`.
 fn answer_for(step: &str, key: &str) -> Option<Answer> {
-    let body = receipt_read(step, key)?;
+    let body = receipt_read(Path::new("."), step, key)?;
     if stored_key(&body).as_deref() == Some(key) && replay_ready(step, Some(&body)) {
         return Some(Answer::Hit(key.to_owned()));
     }
@@ -1476,7 +1478,7 @@ fn base_answer(
     at: &AtCommit,
     err: &mut dyn Write,
 ) -> Option<Answer> {
-    let row = declared(step).filter(qualifies)?;
+    let row = declared(root, step).filter(qualifies)?;
     let run = run_digest(args, command, at.shards);
     let records = closed_records(root, step, &run)?;
     if let Some(here) = records.get(&at.head) {
@@ -1862,12 +1864,17 @@ fn config_raw_said(
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
-pub fn run_config(parts: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_config(
+    root: &Path,
+    parts: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     if parts.iter().any(String::is_empty) {
         writeln!(err, "step config: a part name may not be empty")?;
         return Ok(ExitCode::Usage);
     }
-    let Some(lines) = config_said(Path::new("."), &ConfigAsk::Parts(parts)) else {
+    let Some(lines) = config_said(root, &ConfigAsk::Parts(parts)) else {
         writeln!(
             err,
             "step config: the config is not committed, not TOML, or the worktree disagrees with \
@@ -1948,7 +1955,12 @@ fn exists_said(root: &Path, specs: &[String]) -> Option<String> {
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
-pub fn run_exists(specs: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_exists(
+    root: &Path,
+    specs: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     let mut words = vec![String::from("--")];
     words.extend_from_slice(specs);
     let Some(specs) = exists_ask(&words) else {
@@ -1958,7 +1970,7 @@ pub fn run_exists(specs: &[String], out: &mut dyn Write, err: &mut dyn Write) ->
         )?;
         return Ok(ExitCode::Usage);
     };
-    let Some(lines) = exists_said(Path::new("."), specs) else {
+    let Some(lines) = exists_said(root, specs) else {
         writeln!(
             err,
             "step exists: the worktree disagrees with the index over these paths, or the index \
@@ -2042,7 +2054,7 @@ fn tool_said(root: &Path, tool: &[String]) -> Option<(i32, String)> {
         return answered(Some(String::from("at-commit")));
     }
     if let Some(words) = after(tool, &BASE) {
-        let var = |name: &str| env_var(name);
+        let var = |name: &str| env_var(root, name);
         return answered(base_ask(words).and_then(|ask| base_said(root, &ask, &var)));
     }
     if let Some(words) = after(tool, &EXISTS) {
@@ -2205,7 +2217,7 @@ use crate::exec::LAP_BASE;
 /// call, 58-61 ms of every git hook, measured 4 Dec, for a value most calls
 /// never read. `land` and CI still set it, and a set value wins.
 #[must_use]
-pub fn env_var(name: &str) -> Option<String> {
+pub fn env_var(root: &Path, name: &str) -> Option<String> {
     let set = crate::exec::published_var(name).or_else(|| batten_ambient::host::var(name));
     if name == HOST_VAR {
         return set.or_else(|| Some(HOST.to_owned()));
@@ -2214,7 +2226,7 @@ pub fn env_var(name: &str) -> Option<String> {
         return set;
     }
     set.filter(|value| !value.trim().is_empty())
-        .or_else(|| computed_lap_base(Path::new(".")))
+        .or_else(|| computed_lap_base(root))
 }
 
 /// The variable naming the target triple of the host this engine runs on,
@@ -2448,12 +2460,13 @@ pub fn run_base(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let var = |name: &str| env_var(name);
-    base_verb(paths, log, &var, out, err)
+    let var = |name: &str| env_var(Path::new("."), name);
+    base_verb(Path::new("."), paths, log, &var, out, err)
 }
 
 /// [`run_base`], reading variables through `var`.
 fn base_verb(
+    root: &Path,
     paths: &[String],
     log: bool,
     var: &dyn Fn(&str) -> Option<String>,
@@ -2475,7 +2488,7 @@ fn base_verb(
         )?;
         return Ok(ExitCode::Usage);
     }
-    let Some(lines) = base_said(Path::new("."), &ask, var) else {
+    let Some(lines) = base_said(root, &ask, var) else {
         writeln!(
             err,
             "step base: the repository cannot be read at {LAP_BASE}"
@@ -2493,8 +2506,8 @@ fn base_verb(
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
-pub fn run_lap_base(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let Some(fork) = computed_lap_base(Path::new(".")) else {
+pub fn run_lap_base(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let Some(fork) = computed_lap_base(root) else {
         writeln!(
             err,
             "step lap-base: no merge base of HEAD with the lap's trunk resolves"
@@ -2600,6 +2613,7 @@ fn slot_write(git_dir: &Path, family: &str, step: &str, value: &str) {
 /// that will not load included — is [`Answer::NoKey`], so no caller can be made
 /// to report an error where the step's own verdict belongs.
 fn check(
+    root: &Path,
     step: &str,
     args: &[String],
     command: Option<&[String]>,
@@ -2609,11 +2623,11 @@ fn check(
     if bypassed() {
         return Answer::Off;
     }
-    let row = declared(step);
+    let row = declared(root, step);
     // A STEP DECLARED UNRECEIPTED (CLOUD-3044, A9) costs less to run than to
     // key: no key is formed, no receipt read or minted; it runs, every lap.
     if let Some(why) = row.as_ref().and_then(|row| row.unreceipted.clone()) {
-        if let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) {
+        if let Ok(git_dir) = crate::git::store_git_dir(root) {
             slot_write(&git_dir, PENDING, step, "\n");
         }
         return Answer::Unreceipted(why);
@@ -2622,21 +2636,15 @@ fn check(
     // computed or tool spawned, for a qualifying row over a clean tree.
     if let (Some(at), Some(command)) = (at, command)
         && row.as_ref().is_some_and(qualifies)
-        && let Some(answer) = base_answer(
-            Path::new("."),
-            (step, args),
-            command,
-            at,
-            &mut std::io::sink(),
-        )
+        && let Some(answer) = base_answer(root, (step, args), command, at, &mut std::io::sink())
     {
         return answer;
     }
-    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(root).ok();
     let keying = std::time::Instant::now();
     let material = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts));
+        .and_then(|row| material_with(root, row, args, command, artifacts));
     // WHAT THE KEY COST IS MEASURED (CLOUD-3044, A9b), so the receipt this run
     // writes can say it beside what the run cost.
     KEY_MILLIS.store(
@@ -2655,7 +2663,7 @@ fn check(
     // THE RECEIPT FOR THIS KEY, among the step's many (CLOUD-2784): one record
     // per key it passed under, so the lookup is by the fresh key itself, and its
     // last field still has to equal that key for a hit.
-    let body = receipt_read(step, &key);
+    let body = receipt_read(root, step, &key);
     let ready = replay_ready(step, body.as_deref());
     let observed = || {
         // THE WORKTREE'S FILES, NEVER THE CHECKOUT'S (task #31): in a lap
@@ -2664,7 +2672,7 @@ fn check(
         let (Some(git_dir), Some(material)) = (&git_dir, &material) else {
             return false;
         };
-        crate::git::WorktreeRoot::at(Path::new("."))
+        crate::git::WorktreeRoot::at(root)
             .is_ok_and(|tree| observed_holds(git_dir, &tree, material))
     };
     let decided = decide(
@@ -2812,13 +2820,21 @@ fn record(
     said: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    record_as(step, args, (command, artifacts), elapsed, None, said, err)
+    record_as(
+        (Path::new("."), step),
+        args,
+        (command, artifacts),
+        elapsed,
+        None,
+        said,
+        err,
+    )
 }
 
 /// [`record`], of a failure when `failed` names one (CLOUD-2253): the same key,
 /// the same refusals, the same slot, so a pass and a failure replace each other.
 fn record_as(
-    step: &str,
+    (root, step): (&Path, &str),
     args: &[String],
     (command, artifacts): (Option<&[String]>, Option<&Artifacts>),
     elapsed: Option<std::time::Duration>,
@@ -2829,7 +2845,7 @@ fn record_as(
     if bypassed() {
         return Ok(ExitCode::Success);
     }
-    let git_dir = crate::git::store_git_dir(Path::new(".")).ok();
+    let git_dir = crate::git::store_git_dir(root).ok();
     let Some(expected) = read_key(git_dir.as_deref(), PENDING, step) else {
         writeln!(
             err,
@@ -2839,10 +2855,10 @@ fn record_as(
     };
     // An authority that will not load is no key, and no key never matches: the
     // record refuses below rather than erroring in a passed step's place.
-    let row = declared(step);
+    let row = declared(root, step);
     let material = row
         .as_ref()
-        .and_then(|row| material_with(Path::new("."), row, args, command, artifacts));
+        .and_then(|row| material_with(root, row, args, command, artifacts));
     let key = material.as_deref().map(key_of);
     // THE READS THIS VERDICT RESTS ON, WRITTEN WITH IT (CLOUD-3044, B15): the
     // traced set's digest where a traced pass kept one for this declaration,
@@ -2904,7 +2920,7 @@ fn record_as(
         let _ = std::fmt::Write::write_fmt(&mut receipt, format_args!("keyed {keyed}ms\n"));
     }
     receipt.push_str(&reads);
-    if receipt_write(step, &expected, &receipt).is_none() {
+    if receipt_write(root, step, &expected, &receipt).is_none() {
         writeln!(
             err,
             "step record: {step} — could not write the receipt; the next run re-derives"
@@ -2938,7 +2954,7 @@ const REPLAY: &str = "replay ";
 /// hit with no receipt at its key, is then a miss that re-runs, never a hit
 /// that restores nothing.
 fn replay_ready(step: &str, body: Option<&str>) -> bool {
-    let Some(row) = declared(step) else {
+    let Some(row) = declared(Path::new("."), step) else {
         return true;
     };
     row.replays.is_none() || body.and_then(replayed).is_some()
@@ -2997,7 +3013,7 @@ pub fn run_check(step: &str, args: &[String], out: &mut dyn Write) -> Result<Exi
     // publish path.
     let _answering = crate::land::receipts::answer_only();
     let command = declared_command(step);
-    let answer = check(step, args, command.as_deref(), (None, None));
+    let answer = check(Path::new("."), step, args, command.as_deref(), (None, None));
     writeln!(out, "{}", answer.line(step))?;
     Ok(ExitCode::Success)
 }
@@ -3031,7 +3047,7 @@ pub fn run_record(
 /// minted, and missed every receipt — measured, `step run lint:clippy` hit
 /// `eb9a3c16f962` while `step check lint:clippy` asked for `1e4baa91ad1a`.
 fn declared_command(step: &str) -> Option<Vec<String>> {
-    match resolve_command(step, &[]) {
+    match resolve_command(Path::new("."), step, &[]) {
         Ok(Resolved::Run(command)) => Some(command),
         Ok(Resolved::NoFiles) | Err(_) => None,
     }
@@ -3079,7 +3095,14 @@ pub fn run_step(
     let code = batten_ambient::runtime::shared()
         .context("step run: build the runtime")
         .and_then(|runtime| {
-            runtime.block_on(run_step_once(step, (args, shards), command, watched, err))
+            runtime.block_on(run_step_once(
+                Path::new("."),
+                step,
+                (args, shards),
+                command,
+                watched,
+                err,
+            ))
         });
     settled(step, wall, code, err)
 }
@@ -3135,8 +3158,8 @@ fn millis_of(elapsed: std::time::Duration) -> u64 {
 /// this one is not, so the step's command would meet the pin's refusal and
 /// not its inputs: nothing runs and nothing is recorded. `None` otherwise,
 /// including where the authority cannot be read, which the run itself reports.
-fn pin_moved_under(step: &str, err: &mut dyn Write) -> Option<Result<ExitCode>> {
-    pin_moved_under_at(Path::new("."), step, err)
+fn pin_moved_under(root: &Path, step: &str, err: &mut dyn Write) -> Option<Result<ExitCode>> {
+    pin_moved_under_at(root, step, err)
 }
 
 /// [`pin_moved_under`] for a step run from `start`.
@@ -3165,6 +3188,7 @@ fn pin_refusal(text: &str, source: &str) -> Option<String> {
 
 /// [`run_step`]'s body: one check, run and record.
 async fn run_step_once(
+    root: &Path,
     step: &str,
     (args, shards): (&[String], Option<u32>),
     command: &[String],
@@ -3178,7 +3202,7 @@ async fn run_step_once(
     // check, run and record, so a second runner waits, then reads the first's
     // receipt as a hit. A lock that cannot be taken runs unlocked: it is an
     // economy, and the step's verdict is its command's alone.
-    let held = step_lock(step);
+    let held = step_lock(root, step);
     // TEED, NOT ONLY CAPTURED (CLOUD-2091). `exec::run`'s default stores the
     // child's bytes and prints none of them, which is right for `batten exec` and
     // wrong here: a step is a gate whose reader is a log, and on a CI runner the
@@ -3190,8 +3214,8 @@ async fn run_step_once(
     };
     let mut report = Vec::new();
     let published = published_to(step, shards, watched);
-    let start = at_commit(Path::new("."), shards, Some(step));
-    if let Some(done) = before_the_build((step, args), command, start.as_ref(), err) {
+    let start = at_commit(root, shards, Some(step));
+    if let Some(done) = before_the_build(root, (step, args), command, start.as_ref(), err) {
         return done;
     }
     // THE SUITE IS ARCHIVED AHEAD OF THE CHECK (CLOUD-2995): a nextest run is
@@ -3206,7 +3230,7 @@ async fn run_step_once(
             Err(code) => return code,
         };
     let artifacts = archived.as_ref().map(|(_, artifacts)| artifacts);
-    let answer = check(step, args, Some(command), (artifacts, start.as_ref()));
+    let answer = check(root, step, args, Some(command), (artifacts, start.as_ref()));
     let _ = writeln!(err, "{}", answer.line(step));
     if let Some(done) = answered((step, args), command, start.as_ref(), &answer, err) {
         return done;
@@ -3217,7 +3241,7 @@ async fn run_step_once(
     // `policy-budget`, `lint:rego:fmt` and `mutant-census` refused by the pin,
     // and each refusal was stored as a FAILURE that then answered red from the
     // shared store everywhere. The authority is re-read as it stands now.
-    if let Some(done) = pin_moved_under(step, err) {
+    if let Some(done) = pin_moved_under(root, step, err) {
         return done;
     }
     let started = std::time::Instant::now();
@@ -3231,12 +3255,12 @@ async fn run_step_once(
     // BY THE ROW, NEVER BY THE ARGV (CLOUD-2785): `journal = "nextest"`. NOT
     // UNDER CI (CLOUD-2850), for "Local only"'s reason: a runner that kept the
     // journal would answer a case from an earlier run.
-    let journaled = journal_for(step, command, (artifacts, under_ci()), err);
+    let journaled = journal_for(root, step, command, (artifacts, under_ci()), err);
     let declared_argv = journaled
         .as_ref()
         .map_or(command, |(argv, _)| argv.as_slice());
     let archive = archived.as_ref().map(|(archive, _)| archive.as_path());
-    let running = running_argv(declared_argv, archive, Path::new("."));
+    let running = running_argv(declared_argv, archive, root);
     // A MISS ON LINUX IS TRACED (CLOUD-2784), so a read outside the row's
     // declared inputs is seen before a receipt is minted over it. Where no
     // tracer answers the step runs untraced and records as before, and so does
@@ -3251,7 +3275,7 @@ async fn run_step_once(
     )
     .await;
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Ran, 1);
-    after_miss(archive, journaled.as_ref().map(|(_, root)| root));
+    after_miss(root, archive, journaled.as_ref().map(|(_, root)| root));
     let elapsed = started.elapsed();
     // EVERY JOURNALED RUN SEEDS ITS PASSED CASES (CLOUD-2842, CLOUD-2961); the
     // verdict is `ran`'s, save that a run whose own key moved under it fails.
@@ -3300,27 +3324,27 @@ async fn run_step_once(
         let _ = err.write_all(&[recorded, refused].concat());
         // AFTER `record`, which recomputes the key against the pending one:
         // kept first, the narrowed set would refuse this run's own record.
-        keep_config_reads(step, command);
+        keep_config_reads(root, step, command);
         // NOT A JOURNALED RUN: its reads are made in part outside
         // the trace (the per-case journal), so what the trace saw is not all
         // the verdict read. A WATCHED run still keeps one: the watcher only
         // retires build outputs, which no verdict reads, and every step run
         // is watched, so excluding it kept no set at all.
         if let Some(observed) = observed.as_ref().filter(|_| journaled.is_none())
-            && let Some(at) = observed_at(step, (args, command), artifacts)
+            && let Some(at) = observed_at(root, step, (args, command), artifacts)
         {
             keep_observed(&at, observed);
         }
     }
     if passed {
-        record_pass(step);
+        record_pass(root, step);
     }
     let _ = writeln!(err, "{}", stage_line(step, "ran", Some(millis_of(elapsed))));
     // A RED CLOSES TOO: a failing receipt decides its unit as surely as a
     // passing one, so the same commit answers red without running.
     before_close(&answer, err);
     if let (Some(start), Some(value)) = (&start, answer.recording()) {
-        record_close(Path::new("."), (step, args), command, start, value);
+        record_close(root, (step, args), command, start, value);
         counters(err, &records_line(step));
     }
     ran
@@ -3334,6 +3358,7 @@ async fn run_step_once(
 /// MISS OWES ITS UNIT FROM HERE ON: the record is written now, so a kill after
 /// this leaves a record saying so.
 fn before_the_build(
+    root: &Path,
     (step, args): (&str, &[String]),
     command: &[String],
     start: Option<&AtCommit>,
@@ -3341,8 +3366,8 @@ fn before_the_build(
 ) -> Option<Result<ExitCode>> {
     if !bypassed()
         && let Some(at) = start
-        && declared(step).as_ref().is_some_and(qualifies)
-        && let Some(answer) = base_answer(Path::new("."), (step, args), command, at, err)
+        && declared(root, step).as_ref().is_some_and(qualifies)
+        && let Some(answer) = base_answer(root, (step, args), command, at, err)
     {
         announce(step);
         let _ = writeln!(err, "{}", answer.line(step));
@@ -3351,7 +3376,7 @@ fn before_the_build(
         }
     }
     if let Some(at) = start {
-        record_at_start(Path::new("."), (step, args), command, at);
+        record_at_start(root, (step, args), command, at);
         // K6 (conformance X6b): a run stopped here owes its unit, its start
         // record written, so the next run runs the unit and closes it once.
         batten_ambient::stop::at("K6");
@@ -3378,6 +3403,7 @@ fn before_the_build(
 ///
 /// What [`answered`] returns for a red.
 pub fn answer_before_running(
+    root: &Path,
     step: &str,
     args: &[String],
     command: &[String],
@@ -3387,16 +3413,16 @@ pub fn answer_before_running(
     if archive_argv(command, Path::new("")).is_some() {
         return None;
     }
-    let start = at_commit(Path::new("."), shards, Some(step));
+    let start = at_commit(root, shards, Some(step));
     // THE AT-COMMIT BASE ANSWERS HERE, ON THE CALLER'S STREAM (CLOUD-3043):
     // through `check` its counters line went to a sink, so a step the base
     // answered reported no `diff_base` and the lap measured nothing. `check`
     // is then asked without `at`, so a miss is compared once.
     let based = start.as_ref().filter(|_| !bypassed()).and_then(|at| {
-        declared(step)
+        declared(root, step)
             .as_ref()
             .is_some_and(qualifies)
-            .then(|| base_answer(Path::new("."), (step, args), command, at, err))
+            .then(|| base_answer(root, (step, args), command, at, err))
             .flatten()
     });
     let answer = match based {
@@ -3404,7 +3430,7 @@ pub fn answer_before_running(
             announce(step);
             answer
         }
-        None => check(step, args, Some(command), (None, None)),
+        None => check(root, step, args, Some(command), (None, None)),
     };
     // A MISS ASKS THE SHARED STORE ONCE MORE BEFORE IT RUNS (conformance P9):
     // a shard pool beside this lap may have receipted the unit since the lap
@@ -3422,7 +3448,7 @@ pub fn answer_before_running(
         }
     };
     let answer = if matches!(answer, Answer::Miss(_)) && refreshed() > 0 {
-        check(step, args, Some(command), (None, None))
+        check(root, step, args, Some(command), (None, None))
     } else {
         answer
     };
@@ -3457,7 +3483,7 @@ fn answered(
     }
     match answer {
         Answer::Red(_, failure) => Some(answer_red(step, key, failure, err)),
-        _ => Some(Ok(answer_hit(step, key, err))),
+        _ => Some(Ok(answer_hit(Path::new("."), step, key, err))),
     }
 }
 
@@ -3484,11 +3510,11 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
     // a process-wide set-once list gave every later step of an in-process
     // lap the first step's declared variables (CLOUD-3135).
     published.push(crate::exec::keep_env_entry(&env_kept(
-        declared(step).as_ref(),
+        declared(Path::new("."), step).as_ref(),
     )));
     // THE CONFIG PARTS THE COMMAND READS (CLOUD-2784), recorded by every
     // batten process it runs. Emptied first, so the file names this run only.
-    if let Some(path) = config_reads_path(step) {
+    if let Some(path) = config_reads_path(Path::new("."), step) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -3507,8 +3533,8 @@ fn published_to(step: &str, shards: Option<u32>, watched: Option<&Path>) -> Vec<
 const CONFIG_READS_FAMILY: &str = "step-config-reads";
 
 /// Where `step`'s running command appends the config parts it reads.
-fn config_reads_path(step: &str) -> Option<std::path::PathBuf> {
-    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
+fn config_reads_path(root: &Path, step: &str) -> Option<std::path::PathBuf> {
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     Some(
         git_dir
             .join("batten-config-reads")
@@ -3528,10 +3554,10 @@ fn config_reads_key(step: &str, command: &[String]) -> String {
 /// Keep the config parts a passing run of `step` recorded reading, so the
 /// next key digests those parts alone. An economy: any failure keeps none,
 /// and the step then keys on every part.
-fn keep_config_reads(step: &str, command: &[String]) {
+fn keep_config_reads(root: &Path, step: &str, command: &[String]) {
     let (Some(path), Ok(git_dir)) = (
-        config_reads_path(step),
-        crate::git::store_git_dir(Path::new(".")),
+        config_reads_path(root, step),
+        crate::git::store_git_dir(root),
     ) else {
         return;
     };
@@ -3589,12 +3615,12 @@ fn observed_config_said(root: &Path, step: &str, command: &[String]) -> Option<S
 /// A HIT REPORTS THE RUN IT STANDS FOR (CLOUD-2776), never its own few
 /// milliseconds: a resumed lap must not look faster than the work was. The
 /// matched record is the one for this key (CLOUD-2784).
-fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
-    let body = receipt_read(step, key);
+fn answer_hit(root: &Path, step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
+    let body = receipt_read(root, step, key);
     let recorded = body.as_deref().and_then(recorded_millis);
     // THE RECORD THE PASS CARRIED IS STORED AGAIN (CLOUD-2789): a hit ran
     // nothing, so a row whose command writes a record leaves it only this way.
-    if let Some(family) = declared(step).and_then(|row| row.replays)
+    if let Some(family) = declared(root, step).and_then(|row| row.replays)
         && let Some(text) = body.as_deref().and_then(replayed)
         && crate::record::restore_derived(&family, &text).is_err()
     {
@@ -3618,7 +3644,7 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
         // where every lap line is, beside the stage's ledger row.
         if crate::land::in_this_lap() {
             crate::recorder::record_lap_line(
-                Path::new("."),
+                root,
                 &format!("hit {step} {} minted {stamp}", &key[..key.len().min(12)]),
             );
         }
@@ -3628,7 +3654,7 @@ fn answer_hit(step: &str, key: &str, err: &mut dyn Write) -> ExitCode {
     counters(err, "step counters diffs=0 keys=0 minted=0");
     counters(err, &records_line(step));
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Hit, 1);
-    record_pass(step);
+    record_pass(root, step);
     ExitCode::Success
 }
 
@@ -3768,8 +3794,10 @@ pub fn run_selected(
     command: &[String],
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let held = step_lock(step);
-    let Some((mut argv, root)) = journal_for(step, command, (None, under_ci()), err) else {
+    let held = step_lock(Path::new("."), step);
+    let Some((mut argv, root)) =
+        journal_for(Path::new("."), step, command, (None, under_ci()), err)
+    else {
         writeln!(
             err,
             "step run: --select needs a journaled nextest row; `{step}` is not one"
@@ -3810,6 +3838,7 @@ fn select_argv(argv: &mut Vec<String>, filterset: &str) {
 /// `err` saying why: no row, `ci` (CLOUD-2850: CI confirms independently),
 /// or a journal that cannot be set up.
 pub(crate) fn journal_for(
+    root: &Path,
     step: &str,
     command: &[String],
     (artifacts, ci): (Option<&Artifacts>, bool),
@@ -3822,7 +3851,7 @@ pub(crate) fn journal_for(
         let _ = writeln!(err, "batten note journal unavailable for {step}: CI is set");
         return None;
     }
-    let Some(row) = declared(step) else {
+    let Some(row) = declared(root, step) else {
         let _ = writeln!(
             err,
             "batten note journal unavailable for {step}: its row does not resolve here"
@@ -3837,7 +3866,7 @@ pub(crate) fn journal_for(
     // `root`, and in a lap's linked worktree `repo_root` is the operator's
     // checkout. State still lands in the shared store: `state_checkout` maps a
     // lap tree to its owner.
-    let tree = match crate::git::WorktreeRoot::at(Path::new(".")) {
+    let tree = match crate::git::WorktreeRoot::at(root) {
         Ok(tree) => tree,
         Err(why) => {
             let _ = writeln!(err, "batten note journal unavailable for {step}: {why:#}");
@@ -4006,7 +4035,7 @@ async fn archive_timed(
     err: &mut dyn Write,
 ) -> Result<Option<Archived>, Result<ExitCode>> {
     let building = std::time::Instant::now();
-    let archived = archive_suite(command, exec, err).await?;
+    let archived = archive_suite(Path::new("."), command, exec, err).await?;
     if archived.is_some() {
         let _ = writeln!(
             err,
@@ -4018,6 +4047,7 @@ async fn archive_timed(
 }
 
 async fn archive_suite(
+    root: &Path,
     command: &[String],
     (settings, published, report): (
         &crate::config_model::ExecConfig,
@@ -4029,7 +4059,7 @@ async fn archive_suite(
     if archive_argv(command, Path::new("")).is_none() {
         return Ok(None);
     }
-    let planned = crate::git::repo_root(Path::new(".")).ok().and_then(|root| {
+    let planned = crate::git::repo_root(root).ok().and_then(|root| {
         // ONE ARCHIVE PER COMMAND: two nextest steps a lap runs at once each
         // wrote `test-run/suite.tar.zst`, so each could read the other's
         // archive mid-write.
@@ -4074,7 +4104,14 @@ async fn archive_suite(
             }
         };
     }
-    let built = run_published((&archiving, None), settings, published, report).await;
+    let built = run_published(
+        Path::new("."),
+        (&archiving, None),
+        settings,
+        published,
+        report,
+    )
+    .await;
     if !matches!(built, Ok(ExitCode::Success)) {
         drop(std::fs::remove_file(&writing));
         return Err(built);
@@ -4284,11 +4321,11 @@ type MissIo<'run> = (
 /// How a miss runs: the journaled argv and its checkout, the suite's archive,
 /// and the shard count.
 /// What a miss leaves behind, settled once its command exits.
-fn after_miss(archive: Option<&Path>, journaled: Option<&crate::git::WorktreeRoot>) {
+fn after_miss(root: &Path, archive: Option<&Path>, journaled: Option<&crate::git::WorktreeRoot>) {
     // THE EXTRACTION ENDS WITH ITS RUN (15 Dec): every run re-extracts with
     // `--extract-overwrite`, so a kept copy is never read again, and fourteen
     // suites' 2.7 GB copies left the lap volume under its 2 GB floor.
-    if let Some(dir) = archive.and_then(|archive| extract_dir(Path::new("."), archive)) {
+    if let Some(dir) = archive.and_then(|archive| extract_dir(root, archive)) {
         drop(std::fs::remove_dir_all(dir));
     }
     // THE RUN'S DEPENDENCY PASSES OUTLIVE IT only over a tree that stood for
@@ -4496,7 +4533,7 @@ async fn run_unwatched(
             // the bare name: `strace` searches PATH itself, so a pinned tool a
             // run outside the task runner reaches only through the pin read
             // `Cannot find executable 'hk'` and failed the step.
-            let (resolved, mut operands) = resolved_for_trace(program);
+            let (resolved, mut operands) = resolved_for_trace(Path::new("."), program);
             operands.extend(rest.iter().cloned());
             crate::mutate::trace::adopt_tracer();
             std::iter::once(strace.clone())
@@ -4506,15 +4543,22 @@ async fn run_unwatched(
         _ => running.to_vec(),
     };
     (
-        run_published((&spawned, progress()), settings, published, report).await,
+        run_published(
+            Path::new("."),
+            (&spawned, progress()),
+            settings,
+            published,
+            report,
+        )
+        .await,
         traced.map(|(_, file)| file.clone()).into_iter().collect(),
     )
 }
 
 /// `program` as the spawn ladder would launch it, from the repository root,
 /// so the tracer runs what the untraced spawn would.
-fn resolved_for_trace(program: &str) -> (String, Vec<String>) {
-    let root = crate::git::repo_root(Path::new(".")).ok();
+fn resolved_for_trace(root: &Path, program: &str) -> (String, Vec<String>) {
+    let root = crate::git::repo_root(root).ok();
     crate::exec::resolved_argv(root.as_deref().map(Path::new), program)
 }
 
@@ -4523,12 +4567,13 @@ fn resolved_for_trace(program: &str) -> (String, Vec<String>) {
 /// on the caller's runtime (CLOUD-3135): the blocking edge moves up a frame at
 /// a time until the in-process node awaits the whole step.
 async fn run_published(
+    root: &Path,
     (argv, beside): (&[String], Option<crate::exec::Beside>),
     settings: &crate::config_model::ExecConfig,
     published: &[(String, String)],
     report: &mut Vec<u8>,
 ) -> Result<ExitCode> {
-    let root = crate::git::repo_root(Path::new("."))?;
+    let root = crate::git::repo_root(root)?;
     crate::exec::run_owned_on(&root, (argv, beside), settings, published, report).await
 }
 
@@ -4599,7 +4644,8 @@ async fn run_sharded(
         // A STALE REPORT IS NO SHARD'S: cleared before each, so a shard that
         // wrote none reads as having run nothing.
         crate::mutate::resume::clear_report(root);
-        let outcome = run_published((&spawned, progress()), settings, published, report).await;
+        let outcome =
+            run_published(root, (&spawned, progress()), settings, published, report).await;
         if !matches!(outcome, Ok(ExitCode::Success)) {
             return (outcome, shard_traces);
         }
@@ -4801,13 +4847,13 @@ pub enum Resolved {
 /// A [`crate::error::UsageError`] for a command after `--` on a row whose
 /// `run` takes no files, an unset variable, an unreadable index, or no command
 /// at all.
-pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
-    let row = declared(step);
+pub fn resolve_command(root: &Path, step: &str, command: &[String]) -> Result<Resolved> {
+    let row = declared(root, step);
     let Some((row, run)) = row.as_ref().and_then(|row| Some((row, row.run.as_ref()?))) else {
         if command.is_empty() {
             // A config that failed to load reads as "no row", so name the load
             // error rather than blaming the row (CLOUD-2974).
-            if let Err(error) = crate::resolve::committed_here(Path::new(".")) {
+            if let Err(error) = crate::resolve::committed_here(root) {
                 return Err(crate::error::UsageError::raise(format!(
                     "step run {step}: the committed config did not load: {error:#}"
                 )));
@@ -4826,7 +4872,7 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
         )));
     }
     let files = if command.is_empty() && takes_files {
-        let files = files_of(Path::new("."), row).ok_or_else(|| {
+        let files = files_of(root, row).ok_or_else(|| {
             crate::error::UsageError::raise(format!("step run {step}: the index could not be read"))
         })?;
         if files.is_empty() {
@@ -4836,7 +4882,7 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
     } else {
         command.to_vec()
     };
-    let var = |name: &str| env_var(name);
+    let var = |name: &str| env_var(root, name);
     let engine = || {
         std::env::current_exe()
             .ok()
@@ -4845,12 +4891,11 @@ pub fn resolve_command(step: &str, command: &[String]) -> Result<Resolved> {
     // A SOURCE PIN'S ENGINE IS THE STAMPED RUNNING ONE (8 Dec, G3): see
     // `engine::source_pinned`; a release pin still launches its cache.
     let pinned = || {
-        crate::engine::pinned_path(Path::new("."), &Overrides::default())
+        crate::engine::pinned_path(root, &Overrides::default())
             .ok()
             .flatten()
             .or_else(|| {
-                crate::engine::source_pinned(Path::new("."))
-                    .map(|path| (String::from("source"), path))
+                crate::engine::source_pinned(root).map(|path| (String::from("source"), path))
             })
     };
     expand_run(run, &files, &var, &engine, &pinned).map(Resolved::Run)
@@ -4862,12 +4907,11 @@ pub fn answer_no_files(step: &str, err: &mut dyn Write) -> ExitCode {
         err,
         "no files — {step}: no tracked file matches its inputs; not running the step"
     );
-    record_pass(step);
+    record_pass(Path::new("."), step);
     ExitCode::Success
 }
 
-fn record_pass(step: &str) {
-    let root = Path::new(".");
+fn record_pass(root: &Path, step: &str) {
     let (Ok(git_dir), Ok(Some(tree))) = (
         crate::git::store_git_dir(root),
         crate::git::resolve_ref(root, "HEAD^{tree}"),
@@ -4886,9 +4930,9 @@ fn record_pass(step: &str) {
 /// supervising lap, which stops at once. The code is the recorded run's.
 fn answer_red(step: &str, key: &str, failure: &Failure, err: &mut dyn Write) -> Result<ExitCode> {
     say_failure(step, failure, err);
-    let recorded = receipt_read(step, key).and_then(|body| recorded_millis(&body));
+    let recorded = receipt_read(Path::new("."), step, key).and_then(|body| recorded_millis(&body));
     let _ = writeln!(err, "{}", stage_line(step, "red", recorded));
-    red_to_supervisor(step);
+    red_to_supervisor(Path::new("."), step);
     crate::lap_counts::to_supervisor(Some(step), crate::lap_counts::Field::Red, 1);
     // A REPLAYED RED FOLDS AS A FRESH ONE DOES (rule 5's one table): a code
     // outside 0/1/2/3 is `Violation`, its raw value said here and kept in the
@@ -5050,7 +5094,7 @@ fn record_failure(
     let mut recorded = Vec::new();
     let mut refused = Vec::new();
     let _ = record_as(
-        step,
+        (Path::new("."), step),
         args,
         (Some(command), artifacts),
         Some(elapsed),
@@ -5069,11 +5113,11 @@ pub const RED: &str = "step-red";
 
 /// File that `step` was answered red under the task exported in [`TASK_PID`].
 /// Best-effort, like every supervisor write: no supervisor is a no-op.
-fn red_to_supervisor(step: &str) {
+fn red_to_supervisor(root: &Path, step: &str) {
     let Some(pid) = batten_ambient::host::var(TASK_PID).filter(|pid| !pid.is_empty()) else {
         return;
     };
-    let Ok(git_dir) = crate::git::store_git_dir(Path::new(".")) else {
+    let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return;
     };
     let _ = crate::record::keyed_write(&git_dir, RED, pid.trim(), &format!("{step}\n"));
@@ -5239,7 +5283,7 @@ fn cover_gaps<'a>(
 /// # Errors
 ///
 /// `out` or `err` cannot be written.
-pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_cover(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     let var = |name: &str| batten_ambient::host::var(name).unwrap_or_default();
     let (roster, proof, exempt) = (var(ROSTER_VAR), var(PROOF_VAR), var(EXEMPT_VAR));
     let roster = listed(&roster);
@@ -5266,7 +5310,6 @@ pub fn run_cover(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
         pairs.push((check, step));
     }
     let exempt = listed(&exempt);
-    let root = Path::new(".");
     let (Ok(git_dir), Ok(Some(tree))) = (
         crate::git::store_git_dir(root),
         crate::git::resolve_ref(root, "HEAD^{tree}"),
@@ -5334,7 +5377,7 @@ fn report_flaky(
     use std::fmt::Write as _;
     let (suspects, failed) = crate::mutate::resume::flaky_suspects(root)?;
     let counts = (suspects.len(), failed);
-    let Some(listing) = flaky_listing(trace_file(step), failed) else {
+    let Some(listing) = flaky_listing(trace_file(Path::new("."), step), failed) else {
         return Some(counts);
     };
     let body = suspects
@@ -5366,8 +5409,8 @@ fn flaky_listing(trace: Option<std::path::PathBuf>, failed: usize) -> Option<std
 /// dir, which exists, so nothing is created here; the run removes it once
 /// linted. `None` where the git dir cannot be found, which runs the step
 /// untraced.
-fn trace_file(step: &str) -> Option<std::path::PathBuf> {
-    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
+fn trace_file(root: &Path, step: &str) -> Option<std::path::PathBuf> {
+    let git_dir = crate::git::store_git_dir(root).ok()?;
     Some(git_dir.join(format!(
         "{TRACES}-{}.trace",
         crate::tools::digest(step.as_bytes())
@@ -5387,7 +5430,7 @@ fn traced_for(step: &str, answer: &Answer) -> Option<(String, std::path::PathBuf
         .then(|| crate::mutate::trace::Host::here().tracer())
         .flatten()
         .filter(|_| {
-            declared(step)
+            declared(Path::new("."), step)
                 .is_none_or(|row| traces(untraced(&row), row.journal.is_some(), row.inputs()))
         })
         .and_then(|strace| Some((strace, run_trace_file(step)?)))
@@ -5408,7 +5451,8 @@ fn traces(untraced: bool, journaled: bool, inputs: &[String]) -> bool {
 }
 
 fn run_trace_file(step: &str) -> Option<std::path::PathBuf> {
-    trace_file(step).map(|file| file.with_extension(format!("{}.trace", std::process::id())))
+    trace_file(Path::new("."), step)
+        .map(|file| file.with_extension(format!("{}.trace", std::process::id())))
 }
 
 /// A listing beside a trace: the step's own name, `<TRACES>-<digest>.<ext>`,
@@ -5437,9 +5481,9 @@ fn listing_of(trace: &Path, ext: &str) -> std::path::PathBuf {
 /// gone and the lock is still held, its recorded group is sent SIGKILL and the
 /// wait goes on until every holder has let go. A wait on a live holder is also
 /// woken by that holder's death, for the same check.
-fn step_lock(step: &str) -> Option<batten_ambient::lock_wait::Held> {
-    let git_dir = crate::git::store_git_dir(Path::new(".")).ok()?;
-    let root = crate::git::repo_root(Path::new(".")).ok();
+fn step_lock(root: &Path, step: &str) -> Option<batten_ambient::lock_wait::Held> {
+    let git_dir = crate::git::store_git_dir(root).ok()?;
+    let root = crate::git::repo_root(root).ok();
     step_lock_ending(&git_dir, root.as_deref(), step)
 }
 
@@ -5699,7 +5743,7 @@ async fn lint_all(
     let mut stops = Vec::new();
     let mut observed = (passed && !files.is_empty()).then(Vec::new);
     for file in files.iter().filter(|_| passed) {
-        let (linted, accessed) = lint_trace(step, file).await;
+        let (linted, accessed) = lint_trace(Path::new("."), step, file).await;
         let linted_stop = lint_stop(step, linted, err);
         match (&mut observed, accessed, &linted_stop) {
             (Some(all), Some(accessed), LintStop::Go) => all.extend(accessed),
@@ -5831,16 +5875,17 @@ struct ObservedAt {
 
 /// [`ObservedAt`] for `step` run as `command` with `args` over `artifacts`.
 fn observed_at(
+    root: &Path,
     step: &str,
     (args, command): (&[String], &[String]),
     artifacts: Option<&Artifacts>,
 ) -> Option<ObservedAt> {
-    let row = declared(step)?;
+    let row = declared(root, step)?;
     // THE WORKTREE, AS `observed_holds` SAYS (task #31): its reads are
     // compared against files at `root`, and in a lap `repo_root` is the
     // operator's checkout. `store_git_dir` maps a lap tree to its owner's
     // store.
-    let root = crate::git::WorktreeRoot::at(Path::new(".")).ok()?;
+    let root = crate::git::WorktreeRoot::at(root).ok()?;
     let git_dir = crate::git::store_git_dir(root.path()).ok()?;
     let material = material_with(root.path(), &row, args, Some(command), artifacts)?;
     Some(ObservedAt {
@@ -5917,12 +5962,11 @@ fn observed_paths(root: &Path, key: &str) -> Option<Vec<String>> {
 
 /// Read `file`'s trace against `step`'s declared inputs, writing the
 /// undeclared paths, one per line, beside it.
-async fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
+async fn lint_trace(root: &Path, step: &str, file: &Path) -> (Linted, Option<Accessed>) {
     // THE TREE THE STEP RAN IN (task #31): a read is undeclared or not
     // against the worktree's own paths, and in a lap `repo_root` is the
     // operator's checkout, so every lap read looked like one outside the tree.
-    let (Some(row), Ok(tree)) = (declared(step), crate::git::WorktreeRoot::at(Path::new(".")))
-    else {
+    let (Some(row), Ok(tree)) = (declared(root, step), crate::git::WorktreeRoot::at(root)) else {
         return (Linted::RowUnread, None);
     };
     let root = tree.path().to_path_buf();
@@ -5951,7 +5995,7 @@ async fn lint_trace(step: &str, file: &Path) -> (Linted, Option<Accessed>) {
         inputs: row.inputs(),
         exists: &exists_specs(&row),
         config: reads_config(&row),
-        runner: &runner_config(),
+        runner: &runner_config(Path::new(".")),
     };
     let linted = lint_accessed(&declaration, &accessed, file, &mut ignored);
     (linted, Some(accessed))
@@ -6251,12 +6295,12 @@ pub fn run_graph_staged(
     let index = crate::gitwrite::index_commit(&here)?;
     let range = (crate::git::head_commit(&here)?, index.clone());
     if crate::git::unstaged(&here)? == 0 {
-        return run_graph_over(groups, jobs, Some(&range), err);
+        return run_graph_over(Path::new("."), groups, jobs, Some(&range), err);
     }
     let tree = crate::lap_tree::staged(&here, &index)?;
     std::env::set_current_dir(&tree.dir)
         .with_context(|| format!("step graph: {} will not enter", tree.dir.display()))?;
-    let ran = run_graph_over(groups, jobs, Some(&range), err);
+    let ran = run_graph_over(Path::new("."), groups, jobs, Some(&range), err);
     std::env::set_current_dir(&here)
         .with_context(|| format!("step graph: {} will not re-enter", here.display()))?;
     ran
@@ -6281,7 +6325,7 @@ pub fn run_graph_staged(
 ///
 /// An I/O error when a line cannot be written.
 pub fn run_graph(groups: &[String], jobs: Option<&str>, err: &mut dyn Write) -> Result<ExitCode> {
-    run_graph_over(groups, jobs, None, err)
+    run_graph_over(Path::new("."), groups, jobs, None, err)
 }
 
 /// The rows of `rows` this lap's share takes (CLOUD-1544): a row is this
@@ -6348,6 +6392,7 @@ fn rows_by_id<'steps>(
 /// [`run_graph`], with `${FILES}` rows narrowed to the paths `range`'s two
 /// commits differ in (CLOUD-2974).
 fn run_graph_over(
+    root: &Path,
     groups: &[String],
     jobs: Option<&str>,
     range: Option<&(String, String)>,
@@ -6362,7 +6407,7 @@ fn run_graph_over(
             return Ok(ExitCode::Usage);
         }
     };
-    let steps = match crate::resolve::committed_here(Path::new(".")) {
+    let steps = match crate::resolve::committed_here(root) {
         Ok(config) => config.steps().clone(),
         Err(error) => {
             writeln!(err, "step graph: the step table did not load: {error}")?;
@@ -6419,7 +6464,7 @@ fn run_graph_over(
     let mut because: BTreeMap<String, String> = BTreeMap::new();
     let mut worst = 0_i32;
     for (group, rows, bound) in &phases {
-        let outcome = graph_phase(group, rows, (*bound, range), &mut done, err);
+        let outcome = graph_phase(root, group, rows, (*bound, range), &mut done, err);
         reraise_stop();
         because.extend(outcome.because.clone());
         for line in &outcome.lines {
@@ -6468,11 +6513,12 @@ fn run_graph_over(
 /// in the hook's own process, the graph hands its children the pairs the hook
 /// would have put in a spawned graph's environment.
 async fn spawn_node(
+    root: &Path,
     argv: &[String],
     settings: &crate::config_model::ExecConfig,
     report: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = crate::git::repo_root(Path::new("."))?;
+    let root = crate::git::repo_root(root)?;
     let mut published = crate::exec::published();
     // A NODE OF A GRAPH ALREADY RUNNING (#1276): its `step run` runs in place,
     // never as a lap of its own; a git hook's graph runs in the checkout.
@@ -6496,11 +6542,14 @@ const SKIPPED: i32 = -1;
 /// second engine start, config load and tree read per row (6 execve on an
 /// all-hit pre-push, 269.6 ms measured). Only a miss spawns.
 fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, Option<String>)> {
-    let Ok(Resolved::Run(command)) = resolve_command(&row.id, narrowed.unwrap_or_default()) else {
+    let Ok(Resolved::Run(command)) =
+        resolve_command(Path::new("."), &row.id, narrowed.unwrap_or_default())
+    else {
         return None;
     };
     let mut said = Vec::new();
-    let Some(done) = answer_before_running(&row.id, &[], &command, None, &mut said) else {
+    let Some(done) = answer_before_running(Path::new("."), &row.id, &[], &command, None, &mut said)
+    else {
         // A MISS LEAVES THE BASE LINE TO THE RUN (17 Dec, B2, E2): the ask
         // marked the step's base reported and its lines go unsaid, so the
         // run that follows found it reported and the lap counted no key.
@@ -6519,7 +6568,7 @@ fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, 
             .map_or(ExitCode::Internal.code(), |carried| carried.0),
     };
     if code == 0 {
-        record_pass(&row.id);
+        record_pass(Path::new("."), &row.id);
         return Some((code, None));
     }
     // A RED ANSWERED IN PROCESS KEEPS ITS POINTER (CLOUD-3050): a failure
@@ -6533,6 +6582,7 @@ fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, 
 /// One group of [`run_graph`]: its rows, run as child processes, against the
 /// codes every earlier group left in `done`.
 fn graph_phase<'a>(
+    root: &'a Path,
     group: &str,
     rows: &[&'a Step],
     (jobs, range): (Option<std::num::NonZeroUsize>, Option<&'a (String, String)>),
@@ -6559,12 +6609,12 @@ fn graph_phase<'a>(
             // on a one-file commit.
             let narrowed = range
                 .filter(|_| takes_files)
-                .and_then(|(from, to)| changed_files(Path::new("."), row, from, to));
+                .and_then(|(from, to)| changed_files(root, row, from, to));
             let selected = narrowed
                 .clone()
-                .or_else(|| takes_files.then(|| files_of(Path::new("."), row)).flatten());
+                .or_else(|| takes_files.then(|| files_of(root, row)).flatten());
             if row.is_keyed() && takes_files && selected.as_ref().is_some_and(Vec::is_empty) {
-                record_pass(&row.id);
+                record_pass(root, &row.id);
                 return (0, Some(String::from(NO_FILES)));
             }
             if row.is_keyed()
@@ -6603,9 +6653,9 @@ fn graph_phase<'a>(
                 }
                 argv
             } else {
-                let var = |name: &str| env_var(name);
+                let var = |name: &str| env_var(root, name);
                 let pinned = || {
-                    crate::engine::pinned_path(Path::new("."), &Overrides::default())
+                    crate::engine::pinned_path(root, &Overrides::default())
                         .ok()
                         .flatten()
                 };
@@ -6634,16 +6684,16 @@ fn graph_phase<'a>(
                 let _ = writeln!(out, "step graph: wait step {}", row.id);
                 let _ = out.flush();
             }
-            crate::recorder::record_wait_entry(Path::new("."), &format!("step {}", row.id));
+            crate::recorder::record_wait_entry(root, &format!("step {}", row.id));
             // A NON-ZERO CHILD ARRIVES AS A `Passthrough` carrying its own code,
             // which may sit outside the §7 table; anything else is a spawn that
             // never decided, which is internal.
-            let ran = run_node(row, narrowed.is_none(), &argv, &settings, &mut report).await;
+            let ran = run_node(root, row, narrowed.is_none(), &argv, &settings, &mut report).await;
             let code = node_code(&row.id, ran, &mut report);
             // A NODE THAT EXITS 0 PASSED AT THIS TREE (CLOUD-2788), schedule-only
             // nodes included: they take no receipt, and `step cover` reads this.
             if code == 0 {
-                record_pass(&row.id);
+                record_pass(root, &row.id);
                 // A PASSED NODE'S RECEIPT LEAVES AS IT LANDS (conformance A8):
                 // another container laping this head reuses it while this group
                 // still runs. The drainer coalesces the wakes; the group end's
@@ -6698,6 +6748,7 @@ fn node_code(step: &str, ran: Result<ExitCode>, report: &mut Vec<u8>) -> i32 {
 /// keyed and handed no paths, its lines echoed to stderr; else spawned, as
 /// every node of a spawned graph is.
 async fn run_node(
+    root: &Path,
     row: &Step,
     unnarrowed: bool,
     argv: &[String],
@@ -6714,7 +6765,7 @@ async fn run_node(
         .flatten()
         .filter(|_| row.is_keyed() && unnarrowed);
     let Some(runner) = runner else {
-        return spawn_node(argv, settings, report).await;
+        return spawn_node(root, argv, settings, report).await;
     };
     // AN IN-PROCESS NODE IS AWAITED ON THE GRAPH'S RUNTIME (CLOUD-3135): the
     // step's body is one future, so the graph's other rows take their turns at
@@ -6731,7 +6782,7 @@ async fn run_node(
     // AN IN-PROCESS NODE'S LINES ARE STORED AS A SPAWNED NODE'S ARE (A7): its
     // graph line points at them, where the lap's reader finds the step's own
     // words; echoed only, a red read `-` and named no cause.
-    let stored = crate::git::repo_root(Path::new("."))
+    let stored = crate::git::repo_root(root)
         .ok()
         .and_then(|root| crate::capture::store(&root, crate::capture::Stream::Stderr, &lines).ok());
     if let Some(capture) = stored {
@@ -6839,7 +6890,7 @@ pub async fn run_step_on(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     let wall = std::time::Instant::now();
-    let code = run_step_once(step, (args, shards), command, watched, err).await;
+    let code = run_step_once(Path::new("."), step, (args, shards), command, watched, err).await;
     settled(step, wall, code, err)
 }
 
@@ -9237,7 +9288,15 @@ mod tests {
         assert_eq!(base_said(&root, &ask(&["src"]), &at("origin/main")), None);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         assert_eq!(
-            base_verb(&[String::from("src")], false, NO_VAR, &mut out, &mut err).unwrap(),
+            base_verb(
+                Path::new("."),
+                &[String::from("src")],
+                false,
+                NO_VAR,
+                &mut out,
+                &mut err
+            )
+            .unwrap(),
             ExitCode::Usage
         );
         assert!(out.is_empty());
@@ -9284,7 +9343,7 @@ mod tests {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let sha = "0".repeat(40);
         assert_eq!(
-            base_verb(&[], false, &at(&sha), &mut out, &mut err).unwrap(),
+            base_verb(Path::new("."), &[], false, &at(&sha), &mut out, &mut err).unwrap(),
             ExitCode::Usage
         );
     }
@@ -9507,7 +9566,7 @@ mod keyed_command_tests {
 
     #[test]
     fn the_engine_supplies_its_host_triple() {
-        assert_eq!(env_var(HOST_VAR).as_deref(), Some(HOST));
+        assert_eq!(env_var(Path::new("."), HOST_VAR).as_deref(), Some(HOST));
     }
 
     #[test]

@@ -230,23 +230,42 @@ fn a_redirect_within_named_functions_moves_only_theirs() {
 fn the_working_directory_becomes_the_callers_root() {
     const HERE: &[&str] = &["Path::new(\".\")", "std::path::Path::new(\".\")"];
     const SOURCE: &str = "fn a(root: &Path) { let r = repo_root(Path::new(\".\")); let s = \"Path::new(\\\".\\\")\"; let t = Path::new(\"..\"); }\n\
-                          fn b() { let r = repo_root(Path::new(\".\")); }\n\
+                          fn b(root: &WorktreeRoot) { let r = repo_root(Path::new(\".\")); }\n\
                           fn c(root: &Path) { fn inner() { let r = Path::new(\".\"); } let u = f(std::path::Path::new( \".\" )); }\n";
+    const CHAIN: &str = "fn d(step: &str) -> R { load(Path::new(\".\"), step) }\nfn run(root: &Path, s: &str) { d(s); }\n";
     const SHADOWED: &str = "fn d(root: &Path) { let root = repo_root(Path::new(\".\")); f(Path::new(\".\")); }\n\
-                            fn e(root: &Path) { g(|root| Path::new(\".\")); }\n";
-    let once = codemod::here_to_param(SOURCE, Edition::E2024, "root", HERE).expect("parses");
+                            fn e(root: &Path) { g(|root| Path::new(\".\")); h(Path::new(\".\")); k(|(_, root)| root); }\n";
+    let once = codemod::here_to_param(SOURCE, Edition::E2024, "root: &Path", HERE).expect("parses");
     assert_eq!(
         once,
         "fn a(root: &Path) { let r = repo_root(root); let s = \"Path::new(\\\".\\\")\"; let t = Path::new(\"..\"); }\n\
-         fn b() { let r = repo_root(Path::new(\".\")); }\n\
+         fn b(root: &WorktreeRoot) { let r = repo_root(Path::new(\".\")); }\n\
          fn c(root: &Path) { fn inner() { let r = Path::new(\".\"); } let u = f(root); }\n"
     );
-    let twice = codemod::here_to_param(&once, Edition::E2024, "root", HERE).expect("parses");
+    let twice = codemod::here_to_param(&once, Edition::E2024, "root: &Path", HERE).expect("parses");
     assert_eq!(twice, once, "a second run rewrites nothing");
+    // The chain a recipe runs: thread, then respell; run again, nothing moves.
+    let thread = |text: &str| {
+        let added = codemod::add_leading_argument(
+            text,
+            Edition::E2024,
+            "d",
+            ("root: &Path", "Path::new(\".\")", "Path::new(\".\")"),
+        )
+        .expect("parses");
+        codemod::here_to_param(&added, Edition::E2024, "root: &Path", HERE).expect("parses")
+    };
+    let first = thread(CHAIN);
     assert_eq!(
-        codemod::here_to_param(SHADOWED, Edition::E2024, "root", HERE).expect("parses"),
-        SHADOWED,
-        "a body that rebinds the name is left whole"
+        first,
+        "fn d(root: &Path, step: &str) -> R { load(root, step) }\nfn run(root: &Path, s: &str) { d(root, s); }\n"
+    );
+    assert_eq!(thread(&first), first, "a threaded chain is left as it is");
+    assert_eq!(
+        codemod::here_to_param(SHADOWED, Edition::E2024, "root: &Path", HERE).expect("parses"),
+        "fn d(root: &Path) { let root = repo_root(root); f(Path::new(\".\")); }\n\
+         fn e(root: &Path) { g(|root| Path::new(\".\")); h(root); k(|(_, root)| root); }\n",
+        "a site sees the parameter unless a rebinding is in scope there"
     );
 }
 
