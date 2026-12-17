@@ -985,7 +985,7 @@ pub(crate) fn append_lap(root: &Path, branch: &str, lines: &[String]) -> anyhow:
         branch,
         claim.as_deref(),
     );
-    let directory = path.parent().unwrap_or(Path::new("."));
+    let directory = path.parent().unwrap_or(root);
     std::fs::create_dir_all(directory)
         .with_context(|| format!("land: create the record store {}", directory.display()))?;
     let text: String = lines.iter().fold(String::new(), |mut text, line| {

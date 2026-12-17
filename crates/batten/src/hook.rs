@@ -6821,7 +6821,7 @@ fn modifier_admits(rule: &Rule, envelope: &Envelope) -> bool {
     // direction — a could-not-look silently DROPPING the row — would turn a
     // refusal off on precisely the checkouts least able to notice.
     if let Some(marker) = rule.while_marker.as_deref()
-        && !marker_present(marker)
+        && !marker_present(Path::new("."), marker)
     {
         return false;
     }
@@ -6829,7 +6829,7 @@ fn modifier_admits(rule: &Rule, envelope: &Envelope) -> bool {
     // alternative: a row carrying both fires while the marker exists AND the work
     // is on no remote. Paid, like the marker, only by a row that declares it.
     if rule.while_unpushed {
-        return head_unpushed();
+        return head_unpushed(Path::new("."));
     }
     true
 }
@@ -6839,8 +6839,8 @@ fn modifier_admits(rule: &Rule, envelope: &Envelope) -> bool {
 /// Could-not-look answers `true` — the row stays selected — for the reason
 /// [`marker_present`]'s unreadable arms give: an answer nobody could read must
 /// not switch a refusal off on exactly the checkouts least able to notice.
-fn head_unpushed() -> bool {
-    crate::git::head_on_a_remote(std::path::Path::new(".")) != Some(true)
+fn head_unpushed(root: &Path) -> bool {
+    crate::git::head_on_a_remote(root) != Some(true)
 }
 
 /// Whether this branch carries `marker` in the receipt store.
@@ -6853,8 +6853,7 @@ fn head_unpushed() -> bool {
 /// [`crate::land::retire_branch`] sweeps and `unlanded_pointer` writes. One
 /// spelling, three readers — a second derivation here is the drift
 /// `BRANCH_KEYED_RECEIPTS`' own header records having already been caught once.
-fn marker_present(marker: &str) -> bool {
-    let root = std::path::Path::new(".");
+fn marker_present(root: &Path, marker: &str) -> bool {
     let Ok(git_dir) = crate::git::store_git_dir(root) else {
         return true;
     };
@@ -9519,7 +9518,12 @@ fn policy_refusal(
         return None;
     }
     // ONLY THE COSTLY KEYS SOME BUNDLE READS (CLOUD-2904).
-    let Ok(input) = call_document_wanting(envelope, facts, &CallWants::of(&policy.bundles)) else {
+    let Ok(input) = call_document_wanting(
+        Path::new("."),
+        envelope,
+        facts,
+        &CallWants::of(&policy.bundles),
+    ) else {
         return None;
     };
     let mut strongest: Option<(RuleSeverity, Refusal)> = None;
@@ -9826,7 +9830,7 @@ fn call_document(
     envelope: &Envelope,
     facts: &Facts<'_>,
 ) -> Result<String, batten_facts::json::Error> {
-    call_document_wanting(envelope, facts, &CallWants::ALL)
+    call_document_wanting(Path::new("."), envelope, facts, &CallWants::ALL)
 }
 
 /// [`call_document`], building only the costly keys `wants` names.
@@ -9835,6 +9839,7 @@ fn call_document(
     reason = "the projected document is one object, and each arm carries why that fact is or is not in it"
 )]
 fn call_document_wanting(
+    root: &Path,
     envelope: &Envelope,
     facts: &Facts<'_>,
     wants: &CallWants,
@@ -10544,7 +10549,7 @@ fn call_document_wanting(
         if wants.reads("directives-owed") {
             call.insert(
                 "directives-owed".to_owned(),
-                crate::directive_journal::directives_owed(std::path::Path::new(".")).map_or(
+                crate::directive_journal::directives_owed(root).map_or(
                     Value::Null,
                     |(unread, journal)| {
                         batten_facts::json::json!({
@@ -10649,7 +10654,7 @@ pub fn module_input_for<'a>(
     facts: &Facts<'_>,
     bundles: impl IntoIterator<Item = &'a crate::policy::Bundle>,
 ) -> Result<String, batten_facts::json::Error> {
-    call_document_wanting(envelope, facts, &CallWants::of(bundles))
+    call_document_wanting(Path::new("."), envelope, facts, &CallWants::of(bundles))
 }
 
 /// The input document a module reads for `envelope` under `facts`: the one

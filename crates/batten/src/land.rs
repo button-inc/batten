@@ -1722,7 +1722,7 @@ pub fn record_red_head(root: &Path, branch: &str, sha: &str, reading: &RedReadin
     let Some(path) = red_head_path(root, branch) else {
         return Ok(());
     };
-    let directory = path.parent().unwrap_or(Path::new("."));
+    let directory = path.parent().unwrap_or(root);
     std::fs::create_dir_all(directory)
         .with_context(|| format!("land: create the record store {}", directory.display()))?;
     let lines = std::iter::once(format!("head {sha}"))
@@ -1839,7 +1839,7 @@ fn read_red_head(root: &Path, branch: &str) -> crate::facts::Look<RedHead> {
         }
         Err(_) => return crate::facts::Look::CouldNotLook,
     };
-    let store = path.parent().unwrap_or(Path::new("."));
+    let store = path.parent().unwrap_or(root);
     crate::facts::Look::Is(RedHead::parse(&text, |id| run_was_read(store, id)))
 }
 

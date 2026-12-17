@@ -8629,9 +8629,9 @@ pub(crate) fn is_not_an_executable_image(err: &std::io::Error) -> bool {
 /// find a program, and handed to `pr_watch` as its `spawn`, so that module names
 /// nothing above it. Every failure is ignored: progress is a signal, never a
 /// verdict.
-pub fn record_progress(program: &str, args: &[String]) {
-    let _ = spawn_resolving(Some(Path::new(".")), program, |program, extra| {
-        quiet_status(Path::new("."), program, extra, args)
+pub fn record_progress(root: &Path, program: &str, args: &[String]) {
+    let _ = spawn_resolving(Some(root), program, |program, extra| {
+        quiet_status(root, program, extra, args)
     });
 }
 

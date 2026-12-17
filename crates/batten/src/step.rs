@@ -2905,7 +2905,7 @@ fn record_as(
     // clone that hits still has the record a policy reads.
     if failed.is_none()
         && let Some(family) = row.as_ref().and_then(|row| row.replays.as_deref())
-        && let Some(text) = crate::record::stored_derived(family)
+        && let Some(text) = crate::record::stored_derived(std::path::Path::new("."), family)
     {
         receipt.push_str(&replay_lines(&text));
     }

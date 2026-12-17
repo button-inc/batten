@@ -511,8 +511,8 @@ struct RepoFacts {
     repo_root: String,
 }
 
-fn repo_facts() -> Result<RepoFacts> {
-    let git_dir = crate::git::store_git_dir(Path::new("."))
+fn repo_facts(root: &Path) -> Result<RepoFacts> {
+    let git_dir = crate::git::store_git_dir(root)
         .map_err(|_| {
             UsageError::raise("not a git repository, so there is no HEAD to key a receipt to")
         })?
@@ -523,11 +523,11 @@ fn repo_facts() -> Result<RepoFacts> {
     // query: a toplevel answers with the *worktree's* own root, so a receipt
     // written from a linked worktree would key itself to a different state
     // directory than the same repository's main checkout.
-    let repo_root = git::repo_root(Path::new("."))?
+    let repo_root = git::repo_root(root)?
         .to_str()
         .ok_or_else(|| UsageError::raise("the repository root is not valid UTF-8"))?
         .to_owned();
-    let head = git::head_commit(Path::new(".")).map_err(|_| {
+    let head = git::head_commit(root).map_err(|_| {
         UsageError::raise("HEAD does not resolve, so there is no commit to key a receipt to")
     })?;
     // THE DECLARED TRUNK, NEVER `origin/main` BY NAME (CLOUD-2188, CLOUD-1795):
@@ -535,7 +535,7 @@ fn repo_facts() -> Result<RepoFacts> {
     // the WORKING TREE's committed authority, for the reason `run_verified`
     // records at length — config is the working tree's, state the repository's.
     let authority =
-        git::worktree_root(Path::new(".")).unwrap_or_else(|_| std::path::PathBuf::from(&repo_root));
+        git::worktree_root(root).unwrap_or_else(|_| std::path::PathBuf::from(&repo_root));
     let trunk = crate::worktree::declared_trunk(&authority)?.ok_or_else(|| {
         UsageError::raise(format!(
             "{}, so currency cannot be judged. This is a checkout problem, not a verification failure",
@@ -545,7 +545,7 @@ fn repo_facts() -> Result<RepoFacts> {
     // `resolve_ref` answers `None` for a ref that is simply not there, and this
     // caller owes that case its own reading (CLOUD-51): a missing trunk is a
     // checkout that cannot be judged, never a checkout that is current.
-    let main = git::resolve_ref(Path::new("."), &trunk.tracking)?.ok_or_else(|| {
+    let main = git::resolve_ref(root, &trunk.tracking)?.ok_or_else(|| {
         UsageError::raise(format!(
             "{} does not resolve, so currency cannot be judged. This is a checkout problem, not a verification failure",
             trunk.tracking
@@ -598,10 +598,10 @@ fn load_slot(repo_root: &str, check: &str, head: &str, base: &str) -> Option<Sta
 /// the speculation's base when a lap published one (`BATTEN_SPEC_BASE`), else
 /// the tracking ref. A published base that will not resolve is not a base, so
 /// the tracking ref answers.
-fn judged_base(facts: &RepoFacts) -> String {
+fn judged_base(root: &Path, facts: &RepoFacts) -> String {
     batten_ambient::host::var(crate::speculation::PUBLISHED_AS)
         .filter(|base| !base.trim().is_empty())
-        .and_then(|base| git::resolve_ref(Path::new("."), base.trim()).ok().flatten())
+        .and_then(|base| git::resolve_ref(root, base.trim()).ok().flatten())
         .unwrap_or_else(|| facts.main.clone())
 }
 
@@ -627,8 +627,8 @@ fn published_path(repo_root: &str, check: &str) -> Result<std::path::PathBuf> {
 }
 
 /// The [`Bound`] HEAD carries here, resolved as [`run_record`] resolves it.
-fn head_bound() -> Result<Bound> {
-    let policy = git::show(Path::new("."), "HEAD", crate::config_model::CONFIG_FILE)
+fn head_bound(root: &Path) -> Result<Bound> {
+    let policy = git::show(root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(
                 "batten.toml is not committed at HEAD, so there is no policy to digest",
@@ -637,7 +637,7 @@ fn head_bound() -> Result<Bound> {
         .into_bytes();
     Ok(Bound {
         policy_digest: hex_sha256(&policy),
-        config_epoch: crate::epoch::compute(Path::new("."), Some("HEAD"))?,
+        config_epoch: crate::epoch::compute(root, Some("HEAD"))?,
     })
 }
 
@@ -706,7 +706,7 @@ fn head_validity(facts: &RepoFacts, check: &str) -> Result<Validity> {
         check,
         &facts.head,
         &facts.main,
-        &head_bound()?,
+        &head_bound(Path::new("."))?,
     ))
 }
 
@@ -806,10 +806,11 @@ impl SourcedStore {
 /// An empty `checks` answers an empty store having done no git work at all,
 /// which is the narrowing every other fact on this path applies.
 pub(crate) fn sourced_store(
+    root: &Path,
     checks: &[(&String, &ReceiptKey)],
     named: Option<&str>,
 ) -> Option<SourcedStore> {
-    sourced_store_in(Path::new("."), checks, named)
+    sourced_store_in(root, checks, named)
 }
 
 /// [`sourced_store`] read from the checkout at `here`, so a case can hand it a
@@ -916,12 +917,13 @@ fn sourced_subject(here: &Path, key: ReceiptKey, named: Option<&str>) -> Option<
 /// record* and allows — a hook that cannot write a fact must not become the
 /// reason work stops.
 pub fn record_sourced(
+    root: &Path,
     name: &str,
     key: ReceiptKey,
     named: Option<&str>,
     record: &crate::facts::Sourced,
 ) -> Result<()> {
-    record_sourced_in(Path::new("."), name, key, named, record)
+    record_sourced_in(root, name, key, named, record)
 }
 
 /// [`record_sourced`] filed in the checkout at `here`, so a case writes into its
@@ -1051,7 +1053,7 @@ pub(crate) fn verdicts(
     field_bounds: &BTreeMap<String, crate::config_model::FieldBound>,
     now: std::time::SystemTime,
 ) -> Option<BTreeMap<String, Validity>> {
-    let facts = repo_facts().ok()?;
+    let facts = repo_facts(Path::new(".")).ok()?;
     // Resolved once, and only when a branch-keyed row asked for it: a head-keyed
     // caller must not pay two extra git invocations for a question it never
     // asks. `None` here is "could not look" rather than a missing receipt — see
@@ -1529,8 +1531,8 @@ fn lexically_normal(path: &Path) -> std::path::PathBuf {
 /// not valid UTF-8 after canonicalisation, a repository root that does not
 /// resolve, a git that will not answer — each resolves to "not judgeable", the
 /// fail-open posture CLOUD-312 §5 preserves end to end.
-pub(crate) fn judgeable(path: &str) -> bool {
-    judgeable_in(Path::new("."), path)
+pub(crate) fn judgeable(root: &Path, path: &str) -> bool {
+    judgeable_in(root, path)
 }
 
 /// [`judgeable`], for `path` read relative to `dir` rather than to this
@@ -1597,7 +1599,7 @@ pub fn head_receipt_valid(check: &str) -> bool {
     if validate_check_name(check).is_err() {
         return false;
     }
-    let Ok(facts) = repo_facts() else {
+    let Ok(facts) = repo_facts(Path::new(".")) else {
         return false;
     };
     // Through the published fallback (CLOUD-1544): a lifecycle reader, never
@@ -1631,8 +1633,8 @@ use crate::clock::rfc3339_utc;
 /// # Errors
 ///
 /// As [`crate::git::uncommitted`]: when this is not inside a repository.
-fn tree_state() -> Result<Option<usize>> {
-    let dirty = crate::git::uncommitted(Path::new("."))?;
+fn tree_state(root: &Path) -> Result<Option<usize>> {
+    let dirty = crate::git::uncommitted(root)?;
     Ok((dirty > 0).then_some(dirty))
 }
 
@@ -1650,8 +1652,8 @@ fn tree_state() -> Result<Option<usize>> {
 /// directly, could-not-look is an answer worth reporting rather than one to
 /// degrade past — which is where this differs from [`tree_is_head`], whose caller
 /// must not fail a lap over its own bookkeeping.
-pub fn run_clean(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
-    let Ok(state) = tree_state() else {
+pub fn run_clean(root: &Path, out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
+    let Ok(state) = tree_state(root) else {
         writeln!(
             err,
             "::error:: receipt clean: the working tree state cannot be read, so whether a receipt \
@@ -1665,7 +1667,7 @@ pub fn run_clean(out: &mut dyn Write, err: &mut dyn Write) -> Result<ExitCode> {
     // the tree to HEAD and nothing else, so requiring a remote would make it
     // refuse in a fresh clone that has none — a could-not-look manufactured out
     // of a fact the question does not use.
-    let Ok(Some(head)) = crate::git::resolve_ref(Path::new("."), "HEAD") else {
+    let Ok(Some(head)) = crate::git::resolve_ref(root, "HEAD") else {
         writeln!(
             err,
             "::error:: receipt clean: HEAD does not resolve, so there is no commit for a receipt \
@@ -1747,7 +1749,7 @@ fn tree_is_head(facts: &RepoFacts, err: &mut dyn Write) -> Result<()> {
     // run `status` would fail the lap for its own bookkeeping. `receipt clean`
     // takes the opposite arm on the same fact, and the difference is the caller:
     // asked directly, could-not-look is an answer worth reporting.
-    let Ok(Some(dirty)) = tree_state() else {
+    let Ok(Some(dirty)) = tree_state(Path::new(".")) else {
         return Ok(());
     };
     // A COUNT AND THE HEAD, never a path list and never a diff (rule 4). The
@@ -1782,11 +1784,11 @@ fn tree_is_head(facts: &RepoFacts, err: &mut dyn Write) -> Result<()> {
 ///
 /// A transcript this verb cannot read is NOT among them (CLOUD-819): see
 /// [`record_agent_context`].
-pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_record(root: &Path, check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCode> {
     validate_check_name(check)?;
-    let facts = repo_facts()?;
+    let facts = repo_facts(root)?;
     tree_is_head(&facts, err)?;
-    let policy = git::show(Path::new("."), "HEAD", crate::config_model::CONFIG_FILE)
+    let policy = git::show(root, "HEAD", crate::config_model::CONFIG_FILE)
         .map_err(|_| {
             UsageError::raise(
                 "batten.toml is not committed at HEAD, so there is no policy to digest",
@@ -1799,7 +1801,7 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
     // bytes from the ref, so an uncommitted edit to a governing file — a pin
     // bump included — does not move this value, and the next `record` after it
     // lands does.
-    let config_epoch = crate::epoch::compute(Path::new("."), Some("HEAD"))?;
+    let config_epoch = crate::epoch::compute(root, Some("HEAD"))?;
     let fingerprint = identity::scope_fingerprint(check, RECEIPT_SCOPE_KEY);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1819,7 +1821,7 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
             // (CLOUD-2253 A3). Under a speculation the gate ran over the
             // holder's head; recording the tracking ref made a won bet read
             // StaleMain and re-run a gate over byte-identical inputs.
-            recorded_main: judged_base(&facts),
+            recorded_main: judged_base(root, &facts),
             recorded_git_dir: facts.git_dir.clone(),
             policy_digest: PolicyDigest {
                 sha256: hex_sha256(&policy),
@@ -1861,7 +1863,7 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
     crate::durable::replace(&compat, &facts.main)
         .with_context(|| format!("write the compatibility receipt {}", compat.display()))?;
 
-    record_agent_context(check, &facts, &statement.subject, now, mode, err)?;
+    record_agent_context(root, check, &facts, &statement.subject, now, mode, err)?;
 
     Ok(ExitCode::Success)
 }
@@ -1902,6 +1904,7 @@ pub fn run_record(check: &str, mode: Mode, err: &mut dyn Write) -> Result<ExitCo
 /// transcript as a clean one is the false green this whole module exists to
 /// avoid. The narrowing is to this verb, whose subject is a receipt.
 fn record_agent_context(
+    root: &Path,
     check: &str,
     facts: &RepoFacts,
     subject: &[Subject],
@@ -1915,7 +1918,7 @@ fn record_agent_context(
         .as_ref()
         .and_then(|declared| declared.path.as_deref());
     let agent = match crate::transcript::resolve(
-        Path::new("."),
+        root,
         declared,
         config
             .transcript()
@@ -1984,7 +1987,7 @@ fn record_agent_context(
         predicate: AgentPredicate {
             check: check.to_owned(),
             session: agent.session.clone(),
-            config_epoch: crate::epoch::compute(Path::new("."), Some("HEAD"))?,
+            config_epoch: crate::epoch::compute(root, Some("HEAD"))?,
             models: agent.agent.models.iter().cloned().collect(),
             harness_versions: agent.agent.harness_versions.iter().cloned().collect(),
             entrypoints: agent.agent.entrypoints.iter().cloned().collect(),
@@ -2083,7 +2086,7 @@ pub fn run_status(
             "receipt status --base: a base is what a `delta` receipt's change identity is taken against, and no other keying reads one",
         ));
     }
-    let facts = repo_facts()?;
+    let facts = repo_facts(Path::new("."))?;
     let (subject, verdict) = match key {
         // REFUSED FROM THIS VERB, and stated rather than left inert (CLOUD-987).
         //
@@ -2330,8 +2333,8 @@ fn verified_by(root: &Path) -> Result<Vec<String>> {
 ///
 /// As [`run_status`]: a checkout that cannot be judged is a [`UsageError`], and
 /// an unwritable stream is an internal error.
-pub fn run_verified(out: &mut dyn Write) -> Result<ExitCode> {
-    let facts = repo_facts()?;
+pub fn run_verified(root: &Path, out: &mut dyn Write) -> Result<ExitCode> {
+    let facts = repo_facts(root)?;
     // `[receipt] verified_by`, or this repository's own pair where a consumer
     // declares none — see `verified_by`, which records why the undeclared case
     // takes a default rather than the refusal it was first written as. Never
@@ -2378,7 +2381,7 @@ pub fn run_verified(out: &mut dyn Write) -> Result<ExitCode> {
     // finds THAT worktree's root from any depth. The fallback stays
     // `facts.repo_root` — the previous behaviour — because a root that will not
     // resolve must not turn a judgement into a second failure.
-    let authority = crate::git::worktree_root(Path::new("."))
+    let authority = crate::git::worktree_root(root)
         .unwrap_or_else(|_| std::path::PathBuf::from(&facts.repo_root));
     let required = verified_by(&authority)?;
     let mut unverified = Vec::new();

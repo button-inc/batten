@@ -158,7 +158,10 @@ pub struct Progress {
     /// The caller's, as the program is: resolving a program name is the
     /// engine's concern, which this module would otherwise reach up into
     /// `rules` for.
-    pub spawn: fn(&str, &[String]),
+    pub spawn: fn(&std::path::Path, &str, &[String]),
+    /// The repository the recorder runs over, passed to `spawn` (#1276: a
+    /// value, never the process working directory).
+    pub root: std::path::PathBuf,
 }
 
 /// Project a check-runs document into the rows the decision reads.
@@ -855,7 +858,7 @@ fn record(progress: &Progress, signal: &str, value: &str) {
         .chain([signal, progress.id.as_str(), value])
         .map(str::to_owned)
         .collect();
-    (progress.spawn)(program, &args);
+    (progress.spawn)(&progress.root, program, &args);
 }
 
 /// The wait between requests, with nothing to stop it: [`pause_until`] over a

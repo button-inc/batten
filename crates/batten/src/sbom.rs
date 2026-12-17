@@ -1559,7 +1559,7 @@ fn record_inventory(declared: &Declared, root: &Path, overrides: &Overrides) -> 
         stable_form(&cdx_one) == stable_form(&cdx_two),
     );
     let body = reduce(&spdx_one, &cdx_one, stable, &metadata);
-    crate::record::store_tool(id, &body, overrides)
+    crate::record::store_tool(root, id, &body, overrides)
 }
 
 /// The checker's report reduced to counts, for a reader only: the module

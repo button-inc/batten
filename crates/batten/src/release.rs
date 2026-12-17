@@ -475,9 +475,14 @@ fn manifest_name(verb: &str, name: &str) -> Result<()> {
 /// with no branch to key the record on; an internal error when the store cannot
 /// be written. Could-not-look is not an error: it removes any stale record, names
 /// what could not be asked on `err`, and answers [`ExitCode::Internal`].
-pub fn run_record(tag: Option<&str>, manifest: &str, err: &mut dyn Write) -> Result<ExitCode> {
+pub fn run_record(
+    root: &Path,
+    tag: Option<&str>,
+    manifest: &str,
+    err: &mut dyn Write,
+) -> Result<ExitCode> {
     manifest_name(RECORD_VERB, manifest)?;
-    let slug = crate::race::repo_slug(Path::new("."));
+    let slug = crate::race::repo_slug(root);
     let produced = produce_record(
         slug.as_deref(),
         tag,
@@ -570,6 +575,7 @@ pub fn produce_sums(
 /// is [`ExitCode::Internal`] with a pointer on `err`, and one with nothing to
 /// hash is the same code with nothing written.
 pub fn run_sums(
+    root: &Path,
     tag: Option<&str>,
     manifest: &str,
     out_dir: Option<&str>,
@@ -583,7 +589,7 @@ pub fn run_sums(
         writeln!(out, "sums={}", path.display())?;
         return Ok(ExitCode::Success);
     }
-    let slug = crate::race::repo_slug(Path::new("."));
+    let slug = crate::race::repo_slug(root);
     let produced = produce_sums(
         slug.as_deref(),
         tag,
@@ -890,11 +896,11 @@ pub fn sweep(
 /// that never appeared, never finished or did not succeed — is
 /// [`ExitCode::Internal`] with a pointer on `err`.
 pub fn run_backfill(
+    root: &Path,
     request: &Backfill,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let root = Path::new(".");
     let tags = plan(request, root)?;
     if request.dry_run {
         writeln!(
@@ -932,6 +938,7 @@ pub fn run_backfill(
 ///
 /// Whatever the chosen sub-verb returns.
 pub fn run(
+    root: &Path,
     command: crate::cli::ReleaseCommand,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -943,6 +950,7 @@ pub fn run(
             out_dir,
             names,
         } => run_sums(
+            root,
             tag.as_deref(),
             &manifest,
             out_dir.as_deref(),
@@ -968,22 +976,22 @@ pub fn run(
                 poll_interval: whole_number("poll-interval", poll_interval.as_deref(), 5)?,
                 max_polls: whole_number("max-polls", max_polls.as_deref(), 240)?,
             };
-            run_backfill(&request, out, err)
+            run_backfill(root, &request, out, err)
         }
         crate::cli::ReleaseCommand::Discard { tag } => {
-            crate::release_state::run_discard(&tag, out, err)
+            crate::release_state::run_discard(root, &tag, out, err)
         }
         crate::cli::ReleaseCommand::InFlight { workflows } => {
-            crate::release_state::run_in_flight(&workflows, out, err)
+            crate::release_state::run_in_flight(root, &workflows, out, err)
         }
         crate::cli::ReleaseCommand::LandState { tag, sha } => {
-            crate::release_state::run_land_state(&tag, &sha, out, err)
+            crate::release_state::run_land_state(root, &tag, &sha, out, err)
         }
         crate::cli::ReleaseCommand::BumpUnusable {
             tag,
             branch,
             changelog,
-        } => crate::release_state::run_bump_unusable(&tag, (&branch, &changelog), out, err),
+        } => crate::release_state::run_bump_unusable(root, &tag, (&branch, &changelog), out, err),
         crate::cli::ReleaseCommand::Cut {
             tag,
             sha,
@@ -991,6 +999,7 @@ pub fn run(
             workflow,
             land_workflow,
         } => crate::release_state::run_cut(
+            root,
             &tag,
             &sha,
             (&changelog, &workflow, land_workflow.as_deref()),
@@ -998,13 +1007,13 @@ pub fn run(
             err,
         ),
         crate::cli::ReleaseCommand::Pin { at } => {
-            crate::release_state::run_pin(at.as_deref(), out, err)
+            crate::release_state::run_pin(root, at.as_deref(), out, err)
         }
         crate::cli::ReleaseCommand::Settings { last_run } => {
             crate::release_guard::run_settings(last_run.as_deref(), out, err)
         }
         crate::cli::ReleaseCommand::Guard { tag, sha } => {
-            crate::release_state::run_guard(&tag, &sha, out, err)
+            crate::release_state::run_guard(root, &tag, &sha, out, err)
         }
         crate::cli::ReleaseCommand::Bake {
             tag,
@@ -1012,6 +1021,7 @@ pub fn run(
             branch,
             write_only,
         } => crate::release_state::run_bake(
+            root,
             &tag,
             (sha.as_deref(), branch.as_deref()),
             write_only,
@@ -1019,11 +1029,9 @@ pub fn run(
             err,
         ),
         crate::cli::ReleaseCommand::Previous { tag, pattern } => {
-            run_previous(std::path::Path::new("."), &tag, &pattern, out, err)
+            run_previous(root, &tag, &pattern, out, err)
         }
-        crate::cli::ReleaseCommand::Render => {
-            crate::install::run_render(std::path::Path::new("."), out, err)
-        }
+        crate::cli::ReleaseCommand::Render => crate::install::run_render(root, out, err),
         crate::cli::ReleaseCommand::Install
         | crate::cli::ReleaseCommand::Verify { .. }
         | crate::cli::ReleaseCommand::Path { .. } => Err(anyhow::anyhow!(

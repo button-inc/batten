@@ -1050,7 +1050,7 @@ pub fn run(
         // and `reclaim` in the crate's largest cycle (`modules-ratchet`, #1276).
         Some(Command::Record {
             command: cli::RecordCommand::Release { tag, manifest },
-        }) => release::run_record(tag.as_deref(), &manifest, err),
+        }) => release::run_record(std::path::Path::new("."), tag.as_deref(), &manifest, err),
         Some(Command::Record {
             command:
                 cli::RecordCommand::Attestation {
@@ -1085,7 +1085,7 @@ pub fn run(
                 out,
                 err,
             ),
-            other => release::run(other, out, err),
+            other => release::run(std::path::Path::new("."), other, out, err),
         },
         Some(Command::Bench { command }) => run_bench(Path::new("."), command, out, err),
         // CLOUD-843's foundation surface: the arguments are final, and each body
@@ -8009,8 +8009,8 @@ fn run_receipt(
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
     match command {
-        ReceiptCommand::Clean => receipt::run_clean(out, err),
-        ReceiptCommand::Record { check } => receipt::run_record(&check, mode, err),
+        ReceiptCommand::Clean => receipt::run_clean(root, out, err),
+        ReceiptCommand::Record { check } => receipt::run_record(root, &check, mode, err),
         // `--or` absent is the single-check reading every earlier caller makes,
         // through the same walk: a one-element disjunction IS `run_status`.
         ReceiptCommand::Status {
@@ -8023,7 +8023,7 @@ fn run_receipt(
             let checks: Vec<String> = std::iter::once(check).chain(or).collect();
             receipt::run_status_any(&checks, key, base.as_deref(), json, out)
         }
-        ReceiptCommand::Verified => receipt::run_verified(out),
+        ReceiptCommand::Verified => receipt::run_verified(root, out),
         // A WRONG BUILD'S RECEIPTS GO AS A SET (CLOUD-1544 V2), by the minter
         // every receipt records. A pointer, the count: never the rows.
         // A REVOCATION BURIES (#1276): the tombstones publish like any put, so a
@@ -8703,8 +8703,8 @@ fn run_record_decide(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<ExitCode> {
-    let _held = record::hold_decide(family, err)?;
-    match record::decide_record(input, family, inputs, overrides)? {
+    let _held = record::hold_decide(std::path::Path::new("."), family, err)?;
+    match record::decide_record(std::path::Path::new("."), input, family, inputs, overrides)? {
         record::Decision::Abstained(why) => {
             writeln!(err, "batten: record decide {family}: abstained — {why}")?;
             return Ok(ExitCode::Success);
@@ -8855,6 +8855,7 @@ fn run_pr(
             program,
             id,
             spawn: rules::record_progress,
+            root: root.to_path_buf(),
         }),
         (None, None) => None,
         _ => {
@@ -24162,7 +24163,10 @@ fn receipt_evidence(
     instant: std::time::SystemTime,
 ) -> (hook::ReceiptFacts, hook::AgentFacts) {
     let required = policy.required_checks_for(envelope);
-    let judgeable = envelope.writes.as_deref().is_none_or(receipt::judgeable);
+    let judgeable = envelope
+        .writes
+        .as_deref()
+        .is_none_or(|writes| receipt::judgeable(std::path::Path::new("."), writes));
     // CLOUD-988's declared bounds, resolved beside the checks they qualify.
     let max_ages = policy.max_age_for(envelope);
     // An AGENT-SOURCED check is resolved from its own record rather than from the
@@ -24180,8 +24184,11 @@ fn receipt_evidence(
     // readers (CLOUD-859). A record is filed under the subject its receipt row's
     // `key` names, so the boundary resolves that subject here — `adjudicate` may
     // not look, and resolving it per reader would let the two disagree.
-    let sourced_store =
-        receipt::sourced_store(&sourced, policy.named_receipt_subject(envelope).as_deref());
+    let sourced_store = receipt::sourced_store(
+        std::path::Path::new("."),
+        &sourced,
+        policy.named_receipt_subject(envelope).as_deref(),
+    );
     let receipts: hook::ReceiptFacts = receipt_facts(
         policy,
         envelope,
@@ -30218,6 +30225,7 @@ fn record_one_agent_fact(
         return;
     };
     let _ = receipt::record_sourced(
+        std::path::Path::new("."),
         &declared.name,
         key,
         policy.named_receipt_subject(envelope).as_deref(),
@@ -37669,8 +37677,13 @@ fn release_assets_missing(
     overrides: &Overrides,
 ) -> Result<Vec<String>, String> {
     const RULE: &str = "release grade other";
-    if release::run_record(Some(tag), release_verify::SUMS, &mut std::io::sink())
-        .map_err(|why| why.to_string())?
+    if release::run_record(
+        std::path::Path::new("."),
+        Some(tag),
+        release_verify::SUMS,
+        &mut std::io::sink(),
+    )
+    .map_err(|why| why.to_string())?
         != ExitCode::Success
     {
         return Err(format!("the release {tag} could not be recorded"));

@@ -11,6 +11,7 @@
 //! * `batten release bump-unusable vX` — [`unusable`], then [`bump`].
 
 use crate::release::Get;
+use std::path::Path;
 
 /// What the forge holds under one tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -776,11 +777,12 @@ fn trunk(here: &std::path::Path) -> Result<(String, String), String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_discard(
+    root: &Path,
     tag: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_discard_in(std::path::Path::new("."), tag, out, err)
+    run_discard_in(root, tag, out, err)
 }
 
 /// [`run_discard`] in the clone at `here`, whose forge remote names the
@@ -840,11 +842,12 @@ fn run_discard_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_in_flight(
+    root: &Path,
     workflows: &[String],
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let here = std::path::Path::new(".");
+    let here = root;
     let Some(slug) = slug_or_say(here, "in-flight", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
@@ -926,12 +929,13 @@ fn land_facts(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_land_state(
+    root: &Path,
     tag: &str,
     sha: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let here = std::path::Path::new(".");
+    let here = root;
     let Some(slug) = slug_or_say(here, "land-state", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
@@ -968,12 +972,13 @@ fn read_release(slug: &str, tag: &str, get: Get<'_>) -> Result<Read, String> {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_guard(
+    root: &Path,
     tag: &str,
     sha: &str,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let Some(slug) = slug_or_say(std::path::Path::new("."), "guard", err)? else {
+    let Some(slug) = slug_or_say(root, "guard", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
     let get = |path: &str| crate::rest::get(path, None);
@@ -1120,12 +1125,13 @@ fn commit_onto(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bump_unusable(
+    root: &Path,
     tag: &str,
     (branch, changelog): (&str, &str),
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    let here = std::path::Path::new(".");
+    let here = root;
     let Some(slug) = slug_or_say(here, "bump-unusable", err)? else {
         return Ok(crate::ExitCode::Internal);
     };
@@ -1281,13 +1287,14 @@ enum Discarded {
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_cut(
+    root: &Path,
     tag: &str,
     sha: &str,
     files: (&str, &str, Option<&str>),
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_cut_in(std::path::Path::new("."), (tag, sha), files, out, err)
+    run_cut_in(root, (tag, sha), files, out, err)
 }
 
 /// [`run_cut`] in the clone at `here`.
@@ -1487,13 +1494,14 @@ pub const BOOTSTRAP_FILE: &str = "install.sh";
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_bake(
+    root: &Path,
     tag: &str,
     onto: (Option<&str>, Option<&str>),
     write_only: bool,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
-    run_bake_in(std::path::Path::new("."), tag, onto, write_only, out, err)
+    run_bake_in(root, tag, onto, write_only, out, err)
 }
 
 /// [`run_bake`] in the clone at `here`.
@@ -1579,13 +1587,13 @@ fn run_bake_in(
 ///
 /// Only a failed write to `out` or `err`.
 pub fn run_pin(
+    root: &Path,
     at: Option<&str>,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> anyhow::Result<crate::ExitCode> {
     let text = match at {
-        Some(rev) => crate::git::show(std::path::Path::new("."), rev, "batten.toml")
-            .map_err(|why| why.to_string()),
+        Some(rev) => crate::git::show(root, rev, "batten.toml").map_err(|why| why.to_string()),
         None => crate::fsio::read_to_string("batten.toml").map_err(|why| why.to_string()),
     };
     let text = match text {
