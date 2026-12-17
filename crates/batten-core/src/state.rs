@@ -234,7 +234,7 @@ fn session_authority_file(state: &Path, session: &str) -> PathBuf {
 pub fn record_session_authority(session: &str, root: &Path) -> Result<()> {
     let path = session_authority_file(&state_root()?, session);
     let text = root.to_string_lossy();
-    if crate::fsio::read_to_string(&path).is_ok_and(|held| held == text) {
+    if crate::fsio::stream::holds(&path, text.as_bytes()) {
         return Ok(());
     }
     if let Some(parent) = path.parent() {

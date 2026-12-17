@@ -14589,10 +14589,7 @@ unlanded = [\"src/draft.rs\", \"src/generated/**\"]
             if !resolved.is_file() {
                 return Err(std::io::Error::from(std::io::ErrorKind::NotFound));
             }
-            if !crate::fsio::read(&resolved)
-                .unwrap_or_default()
-                .starts_with(b"MZ")
-            {
+            if !crate::fsio::stream::begins_with(&resolved, b"MZ") {
                 return Err(std::io::Error::from_raw_os_error(193));
             }
             Ok("ran")

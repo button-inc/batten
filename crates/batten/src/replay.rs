@@ -3730,7 +3730,7 @@ mod tests {
         let restored = std::cell::Cell::new(false);
         let broken = |asked: &Splices| {
             restored.set(asked.iter().all(|(path, (head_text, _))| {
-                crate::fsio::read_to_string(tree.join(path)).is_ok_and(|text| text == *head_text)
+                crate::fsio::stream::holds(tree.join(path), head_text.as_bytes())
             }));
             Some((
                 BUILD_FAILED,

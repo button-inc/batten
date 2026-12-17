@@ -1516,9 +1516,9 @@ fn credential_usable(value: &Secret, probe: &str) -> bool {
             .modified()
             .and_then(|at| at.elapsed().map_err(std::io::Error::other))
         && age.as_secs() < CREDENTIAL_MAX_AGE
-        && let Ok(body) = crate::fsio::read_to_string(&receipt)
+        && receipt.is_file()
     {
-        return body.starts_with("live");
+        return crate::fsio::stream::begins_with(&receipt, b"live");
     }
     // ORDER IS THE WHOLE DESIGN: establish the route can REFUSE before believing
     // that it accepted. Reversed, a substituting route reports every credential
