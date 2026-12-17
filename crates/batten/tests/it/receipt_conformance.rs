@@ -8175,8 +8175,16 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
             // start record written and its unit not yet run.
             StopBy::Armed => {
                 batten_ambient::stop::arm(Some(point));
+                // THE SAME ENVIRONMENT AS THE KILLED SIDE: the mark, and the
+                // step run as a lap's graph runs it (a node, never a lap of
+                // its own, which a checkout's bare `step run` now is).
                 let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    common::run_in(&dir, &["step", "run", UNITS[0].step])
+                    common::in_process()
+                        .current_dir(&dir)
+                        .args(["step", "run", UNITS[0].step])
+                        .env(MARK, &mark)
+                        .env(batten::step::GRAPH_NODE, "1")
+                        .streamed_output()
                 }));
                 batten_ambient::stop::arm(None);
                 assert!(
@@ -8195,6 +8203,7 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
                     .current_dir(&dir)
                     .args(["step", "run", UNITS[0].step])
                     .env(MARK, &mark)
+                    .env(batten::step::GRAPH_NODE, "1")
                     .envs([
                         (STOP, point),
                         (REPORT, report_at.as_ref()),
