@@ -2219,15 +2219,6 @@ type Asked = (Option<std::path::PathBuf>, Option<String>, Option<String>);
 /// [`in_this_lap`]'s answers, per directory and environment asked.
 static ANSWERS: std::sync::Mutex<Vec<(Asked, bool)>> = std::sync::Mutex::new(Vec::new());
 
-/// Forget [`in_this_lap`]'s answers, as a process's exit does: the in-process
-/// stop's reset (`receipts::forget_process`).
-pub fn forget_lap_answers() {
-    ANSWERS.clear_poison();
-    if let Ok(mut held) = ANSWERS.lock() {
-        held.clear();
-    }
-}
-
 pub fn in_this_lap() -> bool {
     let pid = batten_ambient::host::var(LAP_PID);
     let store = batten_ambient::host::var(LAP_STORE);

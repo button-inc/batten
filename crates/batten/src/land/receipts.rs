@@ -1181,15 +1181,10 @@ fn publish_slot(
     )
 }
 
-/// The slots the last pull in this process listed as absent, and the remote
-/// it listed: [`publish_slot`]'s observation for a slot it holds no tip of.
-static LISTED_ABSENT: std::sync::Mutex<Option<(String, std::collections::BTreeSet<String>)>> =
-    std::sync::Mutex::new(None);
-
 /// Whether the last pull from `remote` listed slot `name` as absent; the
 /// absence is spent, so it answers once.
 fn take_listed_absent(remote: &str, name: &str) -> bool {
-    LISTED_ABSENT.lock().is_ok_and(|mut listed| {
+    state().listed_absent.lock().is_ok_and(|mut listed| {
         listed
             .as_mut()
             .is_some_and(|(from, absent)| from == remote && absent.remove(name))
@@ -1498,6 +1493,15 @@ type Batch = std::collections::BTreeSet<(String, Vec<u8>)>;
 /// One row's key and value, borrowed, as a table's mark batch holds it.
 type KeyValue<'a> = (&'a [u8], &'a [u8]);
 
+/// A row changed while its batch was pushed: the run's next pass publishes
+/// every unexported row.
+fn rewritten_during_push() {
+    let run = state();
+    run.leftovers
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    run.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// [`publish_rows`] over the unexported rows of `only` (every unexported row
 /// for `None`).
 fn publish_batch(
@@ -1539,8 +1543,7 @@ fn publish_batch(
                     .flatten()
                     .is_some_and(|row| !row.exported)
             }) {
-                LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
-                DIRTY.store(true, std::sync::atomic::Ordering::SeqCst);
+                rewritten_during_push();
             }
             return Ok(moved);
         }
@@ -1621,13 +1624,18 @@ fn publish_batch(
     let declined = rejected
         .iter()
         .any(|(_, _, reason)| reason.contains("declined"));
-    if !declined && moved.count == 0 && PUSHED.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+    if !declined
+        && moved.count == 0
+        && state().pushed.load(std::sync::atomic::Ordering::Relaxed) == 0
+    {
         return Err(anyhow::anyhow!(
             "receipt publish: every one of {SLOTS} slots refused the swap (last: {refused}); run it again"
         ));
     }
     for (table, key, _) in rejected {
-        DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        state()
+            .dropped
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = units.mark_exported(table, &[key.as_slice()]);
     }
     Ok(moved)
@@ -1698,43 +1706,152 @@ struct Drain {
     units: std::sync::Arc<batten_facts::unit_store::Units>,
 }
 
-/// The armed drain. RE-ARMED WHEN THE CLONE OR ITS REMOTE CHANGES (#1276): a
-/// `OnceLock` kept the first lap's, so a second lap in the same process (an
-/// in-process lap, CLOUD-2904) pushed the first clone's rows to the first
-/// lap's host and never its own.
-static DRAIN: std::sync::Mutex<Option<std::sync::Arc<Drain>>> = std::sync::Mutex::new(None);
+/// One run's publishing state (CLOUD-2904, the trophy): what a process held in
+/// statics, owned by the run that made it and dropped with it, by return or
+/// by unwind, as a killed process's was. A drainer in flight holds its own
+/// handle, so a push it started finishes against the run that started it.
+pub(crate) struct State {
+    /// Whether this run publishes, or only answers ([`Run::<AnswersOnly>`]):
+    /// an answering run arms no drainer.
+    publishes: bool,
+    /// The armed drain. RE-ARMED WHEN THE CLONE OR ITS REMOTE CHANGES (#1276).
+    drain: std::sync::Mutex<Option<std::sync::Arc<Drain>>>,
+    /// A row was written since the drainer last read the store.
+    dirty: std::sync::atomic::AtomicBool,
+    /// The one drainer, while it runs.
+    worker: crate::exec::Coalesced,
+    /// Set in the one process of a lap that exports: the step graph, between
+    /// its groups ([`export_now`]).
+    exports: std::sync::atomic::AtomicBool,
+    /// Set once this run has put a row (CLOUD-1544 A6b): arming alone wakes
+    /// the drainer too, and a run that only armed must never wait on it.
+    wrote: std::sync::atomic::AtomicBool,
+    /// Writes not yet pushed, in the order they were made, each its own batch.
+    queue: std::sync::Mutex<std::collections::VecDeque<Batch>>,
+    /// The next pass pushes every unexported row, not one batch: set at
+    /// arming and after a failed push, so a row a batch could not push is
+    /// never left.
+    leftovers: std::sync::atomic::AtomicBool,
+    /// Why this run's last failed push failed: what a lap refused for rows
+    /// that never left says beside its count, so the refusal names its cause.
+    last_failure: std::sync::Mutex<Option<String>>,
+    /// Rows this run's drainer pushed, pass by pass. Not a counter the lap
+    /// prints; the harness reads `pushed` from the store.
+    pushed: std::sync::atomic::AtomicUsize,
+    /// Rows the store refused alone on every slot, dropped rather than held
+    /// (conformance X13's `dropped` counter).
+    dropped: std::sync::atomic::AtomicUsize,
+    /// The slots the last pull in this run listed as absent, and the remote it
+    /// listed: [`publish_slot`]'s observation for a slot it holds no tip of.
+    listed_absent: std::sync::Mutex<Option<(String, std::collections::BTreeSet<String>)>>,
+}
 
-/// Forget this process's publishing state, as its exit would (CLOUD-2904,
-/// the trophy): an in-process stop stands for a kill, and a killed process
-/// takes its armed drain, its queue and its flags with it. Without this, a
-/// lap stopped in process left them to the next lap in the same process,
-/// which then armed nothing (X7's K3: no `unpushed` line).
-pub fn forget_process() {
-    DRAIN.clear_poison();
-    if let Ok(mut held) = DRAIN.lock() {
-        *held = None;
+impl State {
+    fn new(publishes: bool) -> Self {
+        Self {
+            publishes,
+            drain: std::sync::Mutex::new(None),
+            dirty: std::sync::atomic::AtomicBool::new(false),
+            worker: crate::exec::Coalesced::new(),
+            exports: std::sync::atomic::AtomicBool::new(false),
+            wrote: std::sync::atomic::AtomicBool::new(false),
+            queue: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            leftovers: std::sync::atomic::AtomicBool::new(false),
+            last_failure: std::sync::Mutex::new(None),
+            pushed: std::sync::atomic::AtomicUsize::new(0),
+            dropped: std::sync::atomic::AtomicUsize::new(0),
+            listed_absent: std::sync::Mutex::new(None),
+        }
     }
-    QUEUE.clear_poison();
-    if let Ok(mut queued) = QUEUE.lock() {
-        queued.clear();
+}
+
+/// The run in scope. A process that opened none (the binary before its
+/// verb's scope, a library caller) answers from [`PROCESS`].
+static CURRENT: std::sync::Mutex<Option<std::sync::Arc<State>>> = std::sync::Mutex::new(None);
+
+/// The state a process holds outside any [`Run`]: what a spawned engine,
+/// which is one run, had in its statics.
+static PROCESS: std::sync::LazyLock<std::sync::Arc<State>> =
+    std::sync::LazyLock::new(|| std::sync::Arc::new(State::new(true)));
+
+/// The state of the run in scope.
+fn state() -> std::sync::Arc<State> {
+    CURRENT
+        .lock()
+        .ok()
+        .and_then(|current| current.clone())
+        .unwrap_or_else(|| std::sync::Arc::clone(&PROCESS))
+}
+
+/// A run that publishes what it writes.
+#[derive(Debug)]
+pub struct Publishes;
+
+/// A run that answers and never publishes (CLOUD-2904): an unchanged `step
+/// check` pushes nothing, the leftovers of every earlier process included.
+/// Its rows stay unexported in the local store for the next publishing run.
+#[derive(Debug)]
+pub struct AnswersOnly;
+
+/// Which kind a [`Run`] is.
+pub trait Kind {
+    /// Whether a run of this kind arms the drainer.
+    const PUBLISHES: bool;
+}
+
+impl Kind for Publishes {
+    const PUBLISHES: bool = true;
+}
+
+impl Kind for AnswersOnly {
+    const PUBLISHES: bool = false;
+}
+
+/// One run's publishing scope, by its [`Kind`]: a fresh [`State`] in scope
+/// from [`Run::begin`] until it drops, unwinding included, when the scope it
+/// replaced comes back. A run that ends leaves nothing armed behind it.
+#[must_use = "the run's state lives only while its scope does"]
+pub struct Run<K: Kind> {
+    replaced: Option<std::sync::Arc<State>>,
+    kind: std::marker::PhantomData<K>,
+}
+
+impl<K: Kind> Run<K> {
+    /// Open a run of kind `K` with fresh state.
+    pub fn begin() -> Self {
+        let fresh = std::sync::Arc::new(State::new(K::PUBLISHES));
+        let replaced = CURRENT
+            .lock()
+            .ok()
+            .and_then(|mut current| current.replace(fresh));
+        Self {
+            replaced,
+            kind: std::marker::PhantomData,
+        }
     }
-    for flag in [&DIRTY, &EXPORTS, &LEFTOVERS, &ANSWER_ONLY] {
-        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+impl<K: Kind> std::fmt::Debug for Run<K> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Run")
+            .field("publishes", &K::PUBLISHES)
+            .finish_non_exhaustive()
     }
-    super::forget_lap_answers();
+}
+
+impl<K: Kind> Drop for Run<K> {
+    fn drop(&mut self) {
+        CURRENT.clear_poison();
+        if let Ok(mut current) = CURRENT.lock() {
+            *current = self.replaced.take();
+        }
+    }
 }
 
 /// The armed drain, if any.
 fn armed() -> Option<std::sync::Arc<Drain>> {
-    DRAIN.lock().ok().and_then(|held| held.clone())
+    state().drain.lock().ok().and_then(|held| held.clone())
 }
-/// A row was written since the drainer last read the store.
-static DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// The one drainer, while it runs.
-static WORKER: crate::exec::Coalesced = crate::exec::Coalesced::new();
-
-/// Set by a process that only answers ([`answer_only`]): it arms no drainer.
-static ANSWER_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// This process answers and never publishes (CLOUD-2904): [`arm`] installs no
 /// drainer, so an unchanged `step check` pushes nothing, the leftovers of
@@ -1745,20 +1862,12 @@ static ANSWER_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// SCOPED TO THE CHECK (#1276): the flag held for the process's life, so a
 /// lap run in process (CLOUD-2904) whose graph asked one `step check` armed
 /// no drainer for any lap after it, and their rows never left.
-#[must_use = "the check answers only while the guard lives"]
-pub fn answer_only() -> AnswerOnly {
-    ANSWER_ONLY.store(true, std::sync::atomic::Ordering::SeqCst);
-    AnswerOnly
-}
-
-/// [`answer_only`]'s scope: dropped, the process publishes again.
-#[derive(Debug)]
-pub struct AnswerOnly;
-
-impl Drop for AnswerOnly {
-    fn drop(&mut self) {
-        ANSWER_ONLY.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
+///
+/// A RUN OF ITS OWN (CLOUD-2904): the check's state is fresh and arms
+/// nothing; the scope it replaced, the lap's included, comes back when it ends.
+#[must_use = "the check answers only while the run lives"]
+pub fn answer_only() -> Run<AnswersOnly> {
+    Run::begin()
 }
 
 /// Arm publish-on-write for the store at `root` (CLOUD-1544): the store's
@@ -1767,7 +1876,7 @@ impl Drop for AnswerOnly {
 /// repository is unset or unusable, so an unset `BATTEN_STATE_REPO` makes no
 /// network call.
 pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>) {
-    if ANSWER_ONLY.load(std::sync::atomic::Ordering::SeqCst) {
+    if !state().publishes {
         return;
     }
     // A RUNNING LAP OF THIS CHECKOUT EXPORTS FOR IT (8 Dec): a hook or hand
@@ -1775,7 +1884,10 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     // does. Measured: 174 pushes in a lap's first 130 s while no unit had run,
     // every one from the session's own hook processes.
     let lapping = lapping(in_lap(), crate::lap_tree::live_target(root).is_some());
-    if !arms_here(lapping, EXPORTS.load(std::sync::atomic::Ordering::SeqCst)) {
+    if !arms_here(
+        lapping,
+        state().exports.load(std::sync::atomic::Ordering::SeqCst),
+    ) {
         return;
     }
     let value = batten_ambient::host::var(crate::session::STATE_REPO_ENV);
@@ -1790,7 +1902,8 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
         return;
     };
     {
-        let Ok(mut held) = DRAIN.lock() else {
+        let run = state();
+        let Ok(mut held) = run.drain.lock() else {
             return;
         };
         if held
@@ -1808,13 +1921,11 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     units.on_put(wake_written);
     // WHAT A KILLED PROCESS LEFT goes first, as one push of every row the
     // store holds unexported.
-    LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
+    state()
+        .leftovers
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     wake();
 }
-
-/// Set in the one process of a lap that exports: the step graph, between its
-/// groups ([`export_now`]).
-static EXPORTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether this process runs under a lap.
 fn in_lap() -> bool {
@@ -1855,7 +1966,9 @@ pub fn export_now(root: &Path) {
 /// the same head while its group still runs; wakes that land while a push is
 /// in flight coalesce into the drainer's next pass, never one push each.
 pub fn export_soon(root: &Path) {
-    EXPORTS.store(true, std::sync::atomic::Ordering::SeqCst);
+    state()
+        .exports
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     // ARMED HERE, NOT ONLY BY THE STORE'S OPEN HOOK (conformance F6, 10 Dec):
     // a journaled case's wrapper returns from `main` before `record::ON_OPEN`
     // is installed, so its store open armed nothing and each case's export
@@ -1868,22 +1981,13 @@ pub fn export_soon(root: &Path) {
     wake_leftovers();
 }
 
-/// Set once this process has put a row (CLOUD-1544 A6b): arming alone wakes
-/// the drainer too, and a process that only armed must never wait on it.
-static WROTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Writes not yet pushed, in the order they were made, each its own batch.
-static QUEUE: std::sync::Mutex<std::collections::VecDeque<Batch>> =
-    std::sync::Mutex::new(std::collections::VecDeque::new());
-/// The next pass pushes every unexported row, not one batch: set at arming
-/// and after a failed push, so a row a batch could not push is never left.
-static LEFTOVERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// The store's `on_put`: queue the write's rows as one batch, [`wake`], and
 /// remember that a row was written.
 fn wake_written(table: &str, keys: &[&[u8]]) {
-    WROTE.store(true, std::sync::atomic::Ordering::SeqCst);
-    if let Ok(mut queue) = QUEUE.lock() {
+    state()
+        .wrote
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut queue) = state().queue.lock() {
         queue.push_back(
             keys.iter()
                 .map(|key| (table.to_owned(), key.to_vec()))
@@ -1902,7 +2006,7 @@ fn wake_written(table: &str, keys: &[&[u8]]) {
 /// hit, which wrote nothing, still exits at once (no exit join: `main.rs`).
 pub fn join_if_written() {
     if joins_at_exit(
-        WROTE.load(std::sync::atomic::Ordering::SeqCst),
+        state().wrote.load(std::sync::atomic::Ordering::SeqCst),
         super::in_this_lap(),
     ) {
         join();
@@ -1927,19 +2031,25 @@ fn joins_at_exit(wrote: bool, in_lap: bool) -> bool {
 /// last pass (`land verify`'s end), which publishes a row a batch left
 /// unexported because it changed during its push ([`publish_batch`]).
 pub fn wake_leftovers() {
-    LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
+    state()
+        .leftovers
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     wake();
 }
 
 pub fn wake() {
-    DIRTY.store(true, std::sync::atomic::Ordering::SeqCst);
-    WORKER.wake(drain);
+    let run = state();
+    run.dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+    // THE DRAINER HOLDS THE RUN IT WAS WOKEN FROM (CLOUD-2904): it runs on the
+    // reactor after this returns, and the run in scope by then may be another.
+    let held = std::sync::Arc::clone(&run);
+    run.worker.wake(move || drain(&held));
 }
 
 /// Publish until no row was written since the last pass. A failed push leaves
 /// its rows unexported, for the next wake or the next process's start.
-fn drain() {
-    let Some(drain) = armed() else {
+fn drain(run: &State) {
+    let Some(drain) = run.drain.lock().ok().and_then(|held| held.clone()) else {
         return;
     };
     // ONE PUSH PER WRITE, IN ORDER (CLOUD-3078): a pass that pushed whatever
@@ -1947,28 +2057,38 @@ fn drain() {
     // writes against the thread, so two laps of the same work pushed a
     // different number of times (F3, 552 bytes apart). Each write is pushed
     // as it was made; the same writes make the same pushes.
-    while DIRTY.swap(false, std::sync::atomic::Ordering::SeqCst) {
+    while run.dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
         let push = |only: Option<&Batch>| {
             let seconds = i64::try_from(crate::clock::now_unix()).unwrap_or(i64::MAX);
             match publish_batch(&drain.remote, &drain.repo, &drain.units, seconds, only) {
                 Ok(moved) => {
-                    PUSHED.fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
+                    run.pushed
+                        .fetch_add(moved.count, std::sync::atomic::Ordering::Relaxed);
                 }
                 Err(why) => {
-                    if let Ok(mut last) = LAST_FAILURE.lock() {
+                    if let Ok(mut last) = run.last_failure.lock() {
                         *last = Some(format!("{why:#}"));
                     }
-                    LEFTOVERS.store(true, std::sync::atomic::Ordering::SeqCst);
+                    run.leftovers
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
             }
         };
-        if LEFTOVERS.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        if run
+            .leftovers
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
             push(None);
-            if let Ok(mut queue) = QUEUE.lock() {
+            if let Ok(mut queue) = run.queue.lock() {
                 queue.clear();
             }
         }
-        while let Some(batch) = QUEUE.lock().ok().and_then(|mut queue| queue.pop_front()) {
+        while let Some(batch) = run
+            .queue
+            .lock()
+            .ok()
+            .and_then(|mut queue| queue.pop_front())
+        {
             push(Some(&batch));
         }
     }
@@ -1986,24 +2106,15 @@ pub fn refresh() -> usize {
     })
 }
 
-/// Why this process's last failed push failed: what a lap refused for rows
-/// that never left says beside its count, so the refusal names its cause.
-static LAST_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// [`LAST_FAILURE`], where a push has failed in this process.
+/// The run's last push failure, where a push has failed in this process.
 #[must_use]
 pub fn last_push_failure() -> Option<String> {
-    LAST_FAILURE.lock().ok().and_then(|last| last.clone())
+    state()
+        .last_failure
+        .lock()
+        .ok()
+        .and_then(|last| last.clone())
 }
-
-/// Rows this process's drainer pushed, pass by pass: what tells the drop
-/// path the store has accepted this process's writes. Not a counter the
-/// lap prints; the harness reads `pushed` from the store.
-static PUSHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Rows the store refused alone on every slot, dropped rather than held
-/// (conformance X13's `dropped` counter).
-static DROPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The `pushed` counter line, where the drainer was armed: a process with no
 /// state repository prints none.
@@ -2020,7 +2131,7 @@ pub fn pushed_line() -> Option<String> {
         format!(
             "step counters unpushed={} dropped={}",
             unexported_receipts(),
-            DROPPED.load(std::sync::atomic::Ordering::Relaxed)
+            state().dropped.load(std::sync::atomic::Ordering::Relaxed)
         )
     })
 }
@@ -2054,8 +2165,9 @@ pub fn pull_at_start(root: &Path) -> Option<usize> {
 /// On a normal exit: wait for the drainer, then drain once more here, so a
 /// wake that raced the thread's last check is never lost.
 pub fn join() {
-    WORKER.join();
-    drain();
+    let run = state();
+    run.worker.join();
+    drain(&run);
 }
 
 /// Each slot whose advertised tip this clone has not pulled, with that tip;
@@ -2064,7 +2176,7 @@ fn moved_slots(
     (remote, repo, store): (&str, &Path, &str),
     advertised: &lease::Advertisement,
 ) -> Vec<(String, String)> {
-    if let Ok(mut listed) = LISTED_ABSENT.lock() {
+    if let Ok(mut listed) = state().listed_absent.lock() {
         *listed = Some((
             remote.to_owned(),
             (0..SLOTS)

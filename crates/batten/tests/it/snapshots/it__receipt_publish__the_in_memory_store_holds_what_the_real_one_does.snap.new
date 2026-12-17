@@ -1,0 +1,21 @@
+---
+source: crates/batten/tests/it/receipt_publish.rs
+assertion_line: 597
+expression: "pinned.join(\"\\n\\n\")"
+---
+clean: exit Some(0)
+/owner/state/info/refs?service=git-upload-pack
+/owner/state/info/refs?service=git-upload-pack
+/owner/state/git-receive-pack
+/owner/state/git-receive-pack
+/owner/state/info/refs?service=git-upload-pack
+refs [("refs/heads/batten/receipts/work", ["compat/verify.<head>", "producer/compat.verify.<head>", "producer/statement.e1687370eea821c183da09a08e808fe4153d78ce2410c3a3c13289a1b493a690.<head>.json", "statement/e1687370eea821c183da09a08e808fe4153d78ce2410c3a3c13289a1b493a690.<head>.json"]), ("refs/heads/batten/store/06", ["check_slot/65/6531363837333730656561383231633138336461303961303865383038666534313533643738636532343130633361336331333238396131623439336136393000386232306562313463326361396436323265376461353639623636353330363932313566623665382e38623230656231346332636139643632326537646135363962363635333036393231356662366538", "group/2d/2d00776f726b"])]
+
+push-fails: exit Some(3)
+/owner/state/info/refs?service=git-upload-pack
+/owner/state/info/refs?service=git-upload-pack
+/owner/state/git-receive-pack
+/owner/state/git-receive-pack
+refs [("refs/heads/batten/store/06", ["check_slot/65/6531363837333730656561383231633138336461303961303865383038666534313533643738636532343130633361336331333238396131623439336136393000386232306562313463326361396436323265376461353639623636353330363932313566623665382e38623230656231346332636139643632326537646135363962363635333036393231356662366538", "group/2d/2d00776f726b"])]
+
+push-held: refs []

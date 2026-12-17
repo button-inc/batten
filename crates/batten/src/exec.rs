@@ -2906,7 +2906,7 @@ impl Coalesced {
     /// Start `work` unless a run is still going; a finished one is dropped.
     /// ON THE ONE REACTOR (CLOUD-3135): the pass runs on its blocking pool,
     /// never a thread of its own.
-    pub(crate) fn wake(&self, work: fn()) {
+    pub(crate) fn wake(&self, work: impl FnOnce() + Send + 'static) {
         let Ok(mut running) = self.running.lock() else {
             return;
         };

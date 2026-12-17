@@ -6755,17 +6755,11 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
     ran
 }
 
-/// What a fresh engine process starts from, done in process (CLOUD-2904, the
-/// trophy): each spawned verb was its own process, and a killed one took its
-/// open stores, armed drain and cached answers with it. INTERIM: the
-/// publisher's state is process-wide statics, reset here by hand, until it is
-/// a value the run owns and drops (CLOUD-2904, the typestate refactor).
-/// Called after a stop only: a reset at every run's start (17 Dec) cleared
-/// state the runs still read and turned T2, X7, X7b and the store contract
-/// red; P6's unwired lap pushing through an earlier lap's drain stays open
-/// until the refactor.
+/// What a killed engine leaves its next run that the run's own scope does
+/// not drop (CLOUD-2904, the trophy): the unit store's shared handles, opened
+/// by path and cached for the process. The publisher's state is the run's
+/// (`receipts::Run`) and goes with it, by return or by unwind.
 pub(crate) fn fresh_process() {
-    batten::land::receipts::forget_process();
     batten_facts::unit_store::forget_all_shared();
 }
 
@@ -6780,6 +6774,9 @@ fn run_entered(
     // in-process verb published its branch receipt and never the unit rows
     // a step wrote, which the spawn it replaces always did.
     batten::install_process_hooks();
+    // ONE RUN, AS ONE SPAWNED ENGINE WAS (CLOUD-2904): the verb's publishing
+    // state is fresh and ends with it, so nothing a run armed outlives it.
+    let _run = batten::land::receipts::Run::<batten::land::receipts::Publishes>::begin();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     // IN PROCESS, AND SAYING SO (#1276): with no lap scope of its caller's,
     // the engine took itself for the binary and spawned its gate's `batten`
