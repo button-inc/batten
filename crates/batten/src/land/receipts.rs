@@ -1914,7 +1914,15 @@ pub fn arm(root: &Path, units: &std::sync::Arc<batten_facts::unit_store::Units>)
     // call outside the lap writes the local store only, as a step inside it
     // does. Measured: 174 pushes in a lap's first 130 s while no unit had run,
     // every one from the session's own hook processes.
-    let lapping = lapping(in_lap(), crate::lap_tree::live_target(root).is_some());
+    // A GRAPH'S NODE NEVER PUSHES FROM ITS OWN PROCESS (17 Dec, the
+    // hook-never-waits case): inside a lap its graph exports after each group,
+    // and under a git hook (`hk.pkl` marks every hook step a node) its rows
+    // stay local for the next lap's start, as `joins_at_exit` already says.
+    let node = batten_ambient::host::var(crate::step::GRAPH_NODE).is_some();
+    let lapping = lapping(
+        in_lap() || node,
+        crate::lap_tree::live_target(root).is_some(),
+    );
     if !arms_here(
         lapping,
         state().exports.load(std::sync::atomic::Ordering::SeqCst),
