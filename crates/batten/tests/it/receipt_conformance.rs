@@ -3123,6 +3123,29 @@ fn lap_stopped_by(
     if let Ok(path) = batten::record::units_path(&dir) {
         batten_facts::unit_store::forget_shared(&path);
     }
+    // PROBE (temporary, CLOUD-2904): the step records the stop left.
+    let left = batten::record::units_path(&dir)
+        .ok()
+        .and_then(|path| batten_facts::unit_store::open(&path).ok())
+        .and_then(|units| units.scan(batten_facts::unit_store::STEP_AT_COMMIT).ok())
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    let value = String::from_utf8_lossy(&row.value);
+                    format!(
+                        "{}={}",
+                        String::from_utf8_lossy(&row.key).replace('\0', "/"),
+                        value
+                            .chars()
+                            .take(60)
+                            .collect::<String>()
+                            .replace('\n', ";")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" , ")
+        })
+        .unwrap_or_default();
     let from = ran(&ledger, 0).len();
     let next = lap(&dir, &mark);
     // RECORDS TOO (17 Dec): A6 counts the next lap's records, and a stop that
@@ -3130,7 +3153,7 @@ fn lap_stopped_by(
     let counters = engine_counters(&next);
     (
         Some(format!(
-            "keys={:?} records={:?} PROBE[{}]",
+            "keys={:?} records={:?} LEFT[{left}] PROBE[{}]",
             counters.get("keys"),
             counters.get("records"),
             stderr(&next)

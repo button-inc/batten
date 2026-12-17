@@ -328,7 +328,9 @@ pub(crate) fn held<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
 }
 
 pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {
-    let base = format!("https://{case}.store.invalid");
+    // LOWERCASE, AS A PARSED URL'S HOST IS (17 Dec): X1's `x1w-W1` host was
+    // asked for as `x1w-w1`, declined, and its drainer dialled the network.
+    let base = format!("https://{}.store.invalid", case.to_lowercase());
     let host = Host {
         base: base.clone(),
         // NO CERTIFICATE IS READ: nothing dials, so the bundle is never opened.
@@ -355,11 +357,6 @@ pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Ho
             .iter()
             .map(|call| {
                 let Some(target) = call.url.strip_prefix(&base) else {
-                    // PROBE (temporary, CLOUD-2904): what a host declines.
-                    #[allow(clippy::print_stderr, reason = "PROBE, temporary (CLOUD-2904)")]
-                    {
-                        eprintln!("PROBE declined {} (host {base})", call.url);
-                    }
                     return Err(anyhow::Error::new(batten::fetch::Declined));
                 };
                 let target = target.to_owned();
