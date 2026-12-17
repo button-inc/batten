@@ -1451,6 +1451,13 @@ fn base_answer(
 ) -> Option<Answer> {
     let row = declared(step).filter(qualifies)?;
     let run = run_digest(args, command, at.shards);
+    // AN OWED RECORD HERE IS KEYED, NEVER ANSWERED FROM A BASE (conformance
+    // A0b): a lap stopped after a unit's receipt and before its record closed
+    // left the unit owed at this commit, and a base on an earlier commit
+    // answered it unkeyed (`keys=0`). The key decides; its receipt hits.
+    if record_at(root, step, &run, at).is_some_and(|here| here.owed) {
+        return None;
+    }
     let records = closed_records(root, step, &run)?;
     if let Some(here) = records.get(&at.head) {
         return answer_at_head(root, &row, (step, args), command, here, err);
