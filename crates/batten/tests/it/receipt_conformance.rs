@@ -7440,6 +7440,27 @@ fn in_process_lap(dir: &Path) -> bool {
     ended
 }
 
+/// [`in_process_lap`] with each unit run as a lap's graph runs it, a node
+/// (`BATTEN_GRAPH_NODE`), where the engine's K points sit: a bare `step run`
+/// in a checkout is a lap of its own and stops at none of them.
+fn node_lap(dir: &Path) -> bool {
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        UNITS.iter().all(|unit| {
+            common::in_process()
+                .current_dir(dir)
+                .args(["step", "run", unit.step])
+                .env(batten::step::GRAPH_NODE, "1")
+                .streamed_output()
+                .is_ok_and(|out| out.status.success())
+        })
+    }))
+    .unwrap_or(false);
+    if let Ok(path) = batten::record::units_path(dir) {
+        batten_facts::unit_store::forget_shared(&path);
+    }
+    ended
+}
+
 // X14: every run stopped after exactly `n` store writes, for each `n` above
 // the `s` a start-up takes, completes within ceil(work / (n - s)) + 1 runs,
 // `work` the writes of an uninterrupted cold lap.
@@ -7501,14 +7522,14 @@ fn x1_cell(point: &str) -> Option<Vec<String>> {
     // and SIGKILLed. `an_armed_stop_leaves_what_a_kill_there_leaves` holds
     // the armed stop to a kill at every K point this cell stops at.
     batten_ambient::stop::arm(Some(point));
-    let stopped = !in_process_lap(&dir);
+    let stopped = !node_lap(&dir);
     batten_ambient::stop::arm(None);
     batten_ambient::stop::clear();
     if !stopped {
         return None;
     }
     let before = ran(&ledger, 0);
-    assert!(in_process_lap(&dir), "{point}: the recovery lap is green");
+    assert!(node_lap(&dir), "{point}: the recovery lap is green");
     let rerun = ran(&ledger, before.len());
     for unit in &rerun {
         assert!(
@@ -8106,6 +8127,7 @@ fn record_after_a_stop(_: &Case) -> Outcome {
 #[cfg(unix)]
 fn stopped_at(case: &Case, point: &str) -> (Outcome, Outcome, usize) {
     stopped_by(case, point, StopBy::Armed)
+        .unwrap_or_else(|| panic!("{point}: the step reached its armed point"))
 }
 
 /// How a step is stopped at its point: the in-memory fake (`stop::arm`, an
@@ -8118,27 +8140,9 @@ enum StopBy {
     Killed,
 }
 
-/// Whether the first unit's step, run as a graph node over a fresh fixture,
-/// reaches `point` armed.
-#[cfg(unix)]
-fn a_step_reaches(case: &Case, point: &str) -> bool {
-    let (dir, _) = fixture(&own(case, &format!("-reach-{}", point.to_lowercase())));
-    batten_ambient::stop::arm(Some(point));
-    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        common::in_process()
-            .current_dir(&dir)
-            .args(["step", "run", UNITS[0].step])
-            .env(batten::step::GRAPH_NODE, "1")
-            .streamed_output()
-    }));
-    batten_ambient::stop::arm(None);
-    batten_ambient::stop::clear();
-    stopped.is_err()
-}
-
 /// [`stopped_at`] with the stop chosen.
 #[cfg(unix)]
-fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize) {
+fn stopped_by(case: &Case, point: &str, how: StopBy) -> Option<(Outcome, Outcome, usize)> {
     {
         let tag = match how {
             StopBy::Armed => "",
@@ -8165,10 +8169,11 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
                         .streamed_output()
                 }));
                 batten_ambient::stop::arm(None);
-                assert!(
-                    stopped.is_err(),
-                    "{point}: the step reached its armed point"
-                );
+                // NOT REACHED IS AN ANSWER, never a stop: the step ran to its
+                // end, so there is no kill there to compare.
+                if stopped.is_ok() {
+                    return None;
+                }
             }
             // PROCESS-BOUNDARY: the real kill the armed stop stands for.
             StopBy::Killed => {
@@ -8242,7 +8247,7 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
         );
         let from = ran(&ledger, 0).len();
         let after = measure(&lap(&dir, &mark), &ledger, from);
-        (next, after, left_open)
+        Some((next, after, left_open))
     }
 }
 
@@ -8334,19 +8339,26 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
     // fake is held to a kill at each before X1 stops in process.
     // A POINT ONE STEP NEVER REACHES (a store publish point, unwired) stops
     // nothing on either side, and X1's cell reads it as not reached; only a
-    // reached point has a kill to be held to.
+    // reached point has a kill to be held to. The armed side says which.
     let points = batten_ambient::stop::POINTS
         .iter()
         .map(|(point, _)| *point)
-        .filter(|point| point.starts_with('K'))
-        .filter(|point| a_step_reaches(&case, point));
+        .filter(|point| point.starts_with('K'));
+    let mut held = Vec::new();
     for point in points {
+        let Some(armed) = stopped_by(&case, point, StopBy::Armed) else {
+            continue;
+        };
+        let killed = stopped_by(&case, point, StopBy::Killed)
+            .unwrap_or_else(|| panic!("{point}: the killed side always answers"));
         assert_eq!(
-            shape(stopped_by(&case, point, StopBy::Armed)),
-            shape(stopped_by(&case, point, StopBy::Killed)),
+            shape(armed),
+            shape(killed),
             "{point}: the armed stop leaves what a kill there leaves"
         );
+        held.push(point);
     }
+    assert!(held.contains(&"K3"), "the fake fired nowhere: {held:?}");
 }
 
 /// X6b at K4 (the record written locally, never pushed: the first lap runs
