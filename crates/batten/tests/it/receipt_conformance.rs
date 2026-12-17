@@ -3056,34 +3056,18 @@ fn case_a0b(case: &Case) -> Outcome {
 /// runs nothing and keys only that open unit; the lap after it is A1.
 #[cfg(target_os = "linux")]
 fn record_left_open(case: &Case) -> Outcome {
-    use batten_ambient::stop::{GO, REPORT, STOP};
     let (dir, ledger) = fixture(&own(case, ""));
     let green = lap(&dir, &case.id);
     assert!(green.status.success(), "{}", stderr(&green));
     commit_file(&dir, UNITS[1].file, "an edit\n");
-    let root = common::scratch(&format!("{}-fifos", own(case, "")));
-    let (report, go) = (root.join("report"), root.join("go"));
-    common::fifo(&report);
-    common::fifo(&go);
-    let (report_at, go_at) = (report.display().to_string(), go.display().to_string());
-    let mut child = lap_held(
-        &dir,
-        &case.id,
-        ("none", false),
-        (&report, &go),
-        None,
-        None,
-        &[(STOP, "receipt-close"), (REPORT, &report_at), (GO, &go_at)],
-    );
-    let pid = std::fs::read_to_string(&report).expect("the held step reports");
-    let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a pid");
-    let pidfd = rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
-        .expect("a pidfd on the held step");
-    rustix::process::kill_process(pid, rustix::process::Signal::KILL)
-        .expect("SIGKILL the held step");
-    common::await_gone_fd(&pidfd);
-    let _ = child.kill();
-    child.wait().expect("reap the lap");
+    // STOPPED IN PROCESS AT `receipt-close` inside `f-b`, the one unit that
+    // runs (the testing trophy), where the held step was SIGKILLed;
+    // `an_armed_stop_leaves_what_a_kill_there_leaves` holds the point to that kill.
+    batten_ambient::stop::arm(Some("receipt-close"));
+    let stopped = !node_lap(&dir);
+    batten_ambient::stop::arm(None);
+    batten_ambient::stop::clear();
+    assert!(stopped, "f-b's node reaches receipt-close");
     let from = ran(&ledger, 0).len();
     let again = lap(&dir, &case.id);
     let mut outcome = measure(&again, &ledger, from);
@@ -8404,10 +8388,12 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
     // A POINT ONE STEP NEVER REACHES (a store publish point, unwired) stops
     // nothing on either side, and X1's cell reads it as not reached; only a
     // reached point has a kill to be held to. The armed side says which.
+    // EVERY STOP POINT, not only the K ones: A0b stops at `receipt-close`.
+    // `N1` is counted (`arm_nth`), never armed, so it has no kill to match.
     let points = batten_ambient::stop::POINTS
         .iter()
         .map(|(point, _)| *point)
-        .filter(|point| point.starts_with('K'));
+        .filter(|point| *point != "N1");
     let mut held = Vec::new();
     for point in points {
         let Some(armed) = stopped_by(&case, point, StopBy::Armed) else {
