@@ -48,6 +48,10 @@ pub const POINTS: &[(&str, &str)] = &[
     ),
     ("K14", "a retention pass, between the groups it removes"),
     (
+        "K18",
+        "a step's unit running, its child spawned and its exit not yet read",
+    ),
+    (
         "K15",
         "a slot publish, its pack built and its compare-and-swap not yet sent",
     ),

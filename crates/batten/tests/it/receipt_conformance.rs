@@ -8259,6 +8259,11 @@ fn stopped_by(case: &Case, point: &str, how: StopBy) -> (Outcome, Outcome, usize
             .insert(String::from("at_kill"), at_head.join(" "));
         next.counters
             .insert(String::from("after_next"), records_at_head().join(" "));
+        // EVERY UNIT THAT RAN, IN ORDER, FROM THE FIXTURE'S START (17 Dec):
+        // a unit left running at K18 finishes as an orphan, so where its own
+        // line lands against `from` says whether `ran` counts it.
+        next.counters
+            .insert(String::from("ledger"), ran(&ledger, 0).join(" "));
         let from = ran(&ledger, 0).len();
         let after = measure(&lap(&dir, &mark), &ledger, from);
         (next, after, left_open)
@@ -8278,7 +8283,8 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
         .expect("X6b is a case");
     let shape = |(next, after, open): (Outcome, Outcome, usize)| {
         let keep = |o: &Outcome| {
-            ["records", "ran", "at_kill", "after_next"].map(|k| o.counters.get(k).cloned())
+            ["records", "ran", "at_kill", "after_next", "ledger"]
+                .map(|k| o.counters.get(k).cloned())
         };
         (keep(&next), keep(&after), open)
     };
@@ -8286,7 +8292,9 @@ fn an_armed_stop_leaves_what_a_kill_there_leaves() {
     // to a kill where no publisher state was left; K3 (a unit-store put
     // mid-transaction) and K6 (a start record written, its unit not run) are
     // where a run's own state and store handles outlive an unwind.
-    for point in ["K2", "K3", "K6"] {
+    // K18 (17 Dec): the step's unit alive, where the held-lap cases killed
+    // the lap; the in-process form of each stops here.
+    for point in ["K2", "K3", "K6", "K18"] {
         assert_eq!(
             shape(stopped_by(&case, point, StopBy::Armed)),
             shape(stopped_by(&case, point, StopBy::Killed)),

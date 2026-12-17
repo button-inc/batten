@@ -4427,6 +4427,15 @@ async fn run_one(
         },
         || {},
     )?;
+    // K18 (conformance X9 and the held-lap cases): the step's unit running,
+    // its child spawned and its exit not yet read, where a lap was killed
+    // with a unit alive. A KILL LEFT THE UNIT RUNNING (17 Dec, the kill_point
+    // contract): it finished as an orphan and recorded itself, so a stop here
+    // lets go of the child and its reaper, never reaping it on the unwind.
+    if let Err(stopped) = std::panic::catch_unwind(|| batten_ambient::stop::at("K18")) {
+        std::mem::forget((child, reaper, forwarding));
+        std::panic::resume_unwind(stopped);
+    }
 
     // A missing pipe is unreachable — both were just requested as `piped()` — but
     // the workspace lints forbid unwrapping on a path the compiler cannot rule
