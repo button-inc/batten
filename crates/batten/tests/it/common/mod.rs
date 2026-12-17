@@ -6760,34 +6760,13 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
 /// open stores, armed drain and cached answers with it. INTERIM: the
 /// publisher's state is process-wide statics, reset here by hand, until it is
 /// a value the run owns and drops (CLOUD-2904, the typestate refactor).
-/// Measured 17 Dec: P6's unwired lap pushed through the drain the wired lap
-/// before it had armed, so the writer it measures had nothing left to push.
+/// Called after a stop only: a reset at every run's start (17 Dec) cleared
+/// state the runs still read and turned T2, X7, X7b and the store contract
+/// red; P6's unwired lap pushing through an earlier lap's drain stays open
+/// until the refactor.
 pub(crate) fn fresh_process() {
     batten::land::receipts::forget_process();
     batten_facts::unit_store::forget_all_shared();
-}
-
-/// In-process verbs running now: only the first of a set starts a fresh
-/// process, so two verbs a case runs at once share one, as a spawned engine's
-/// threads did not need to and could not have.
-static ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Holds [`ACTIVE`] up for one verb.
-struct Active;
-
-impl Active {
-    fn enter() -> Self {
-        if ACTIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-            fresh_process();
-        }
-        Self
-    }
-}
-
-impl Drop for Active {
-    fn drop(&mut self) {
-        ACTIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 /// [`run_in_entry`] inside the fixture it entered.
@@ -6801,7 +6780,6 @@ fn run_entered(
     // in-process verb published its branch receipt and never the unit rows
     // a step wrote, which the spawn it replaces always did.
     batten::install_process_hooks();
-    let _active = Active::enter();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     // IN PROCESS, AND SAYING SO (#1276): with no lap scope of its caller's,
     // the engine took itself for the binary and spawned its gate's `batten`
