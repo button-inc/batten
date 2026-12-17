@@ -3199,6 +3199,7 @@ fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String
             batten_ambient::stop::arm(None);
             batten_ambient::stop::clear();
             if let Ok(unreached) = reached {
+                let unreached = unreached.expect("run the wired lap");
                 panic!(
                     "{point}: the armed lap ended before its point: {:?}\n{}",
                     unreached.status.code(),
