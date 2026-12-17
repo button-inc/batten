@@ -1704,6 +1704,26 @@ struct Drain {
 /// lap's host and never its own.
 static DRAIN: std::sync::Mutex<Option<std::sync::Arc<Drain>>> = std::sync::Mutex::new(None);
 
+/// Forget this process's publishing state, as its exit would (CLOUD-2904,
+/// the trophy): an in-process stop stands for a kill, and a killed process
+/// takes its armed drain, its queue and its flags with it. Without this, a
+/// lap stopped in process left them to the next lap in the same process,
+/// which then armed nothing (X7's K3: no `unpushed` line).
+pub fn forget_process() {
+    DRAIN.clear_poison();
+    if let Ok(mut held) = DRAIN.lock() {
+        *held = None;
+    }
+    QUEUE.clear_poison();
+    if let Ok(mut queued) = QUEUE.lock() {
+        queued.clear();
+    }
+    for flag in [&DIRTY, &EXPORTS, &LEFTOVERS, &ANSWER_ONLY] {
+        flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+    super::forget_lap_answers();
+}
+
 /// The armed drain, if any.
 fn armed() -> Option<std::sync::Arc<Drain>> {
     DRAIN.lock().ok().and_then(|held| held.clone())

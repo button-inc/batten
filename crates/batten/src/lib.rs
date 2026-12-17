@@ -8056,6 +8056,10 @@ fn carry(publish: bool, overrides: &Overrides) -> Result<Carried> {
         &git_dir,
     );
     let moved = if publish {
+        // ONE PUSH IN FLIGHT: the drainer, woken at start to export leftovers,
+        // otherwise races this verb's push, and a failed push landed on either
+        // (exit 0 or 3 for the same inputs; the store contract case).
+        land::receipts::join();
         let producer =
             attribution::producer(here, &carry_attribution(overrides)?)?.unwrap_or_default();
         let seconds = i64::try_from(now_unix()).unwrap_or(i64::MAX);

@@ -6754,6 +6754,16 @@ fn run_in_entry(dir: &Path, args: &[&str], entry: batten::Entry) -> Ran {
 }
 
 /// [`run_in_entry`] inside the fixture it entered.
+/// What a killed engine leaves its next run, done in process (CLOUD-2904,
+/// the trophy): the in-process stop stands for a kill, and a kill takes the
+/// process's open stores, armed drain and cached answers with it. Called
+/// wherever a verb ends by a stop; `the_stop_leaves_what_a_kill_does` holds
+/// it to the real kill.
+pub(crate) fn as_killed() {
+    batten::land::receipts::forget_process();
+    batten_facts::unit_store::forget_all_shared();
+}
+
 fn run_entered(
     command_line: &[std::ffi::OsString],
     cli: batten::cli::Cli,
@@ -6796,9 +6806,13 @@ fn run_entered(
         Ok(collected) => collected,
         Err(unwound) => {
             batten_ambient::stop::clear();
+            as_killed();
             std::panic::resume_unwind(unwound)
         }
     };
+    if batten_ambient::stop::pending() {
+        as_killed();
+    }
     // A STOP RAISED ON ANY OF THE VERB'S THREADS ENDS THE CALLER (CLOUD-2904,
     // the trophy): a kill took every thread of the spawned engine at once, so
     // a graph worker or reactor task that reached an armed point unwinds here

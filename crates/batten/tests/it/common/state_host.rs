@@ -315,12 +315,16 @@ pub(crate) fn https_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Hos
 /// exited), then any stop a thread raised re-raised here. `Err` when the run
 /// stopped, as the spawned run was killed while it waited.
 pub(crate) fn held<T>(run: impl FnOnce() -> T) -> std::thread::Result<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let ran = run();
         batten::land::receipts::join();
         batten_ambient::stop::reraise();
         ran
-    }))
+    }));
+    if ran.is_err() {
+        crate::common::as_killed();
+    }
+    ran
 }
 
 pub(crate) fn memory_host(case: &str, repos: Vec<(&'static str, PathBuf)>) -> Host {

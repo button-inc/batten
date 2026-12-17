@@ -9192,10 +9192,16 @@ fn killed_mid_put(case: &Case) -> bool {
         rows.iter()
             .all(|row| after.get(table).is_some_and(|now| now.contains(row)))
     });
-    out.status.success()
-        && kept
-        && !store.with_file_name("units.redb.torn").exists()
-        && next.counters.get("unpushed").map(String::as_str) == Some("0")
+    let torn = store.with_file_name("units.redb.torn").exists();
+    let unpushed = next.counters.get("unpushed").cloned();
+    let held = out.status.success() && kept && !torn && unpushed.as_deref() == Some("0");
+    assert!(
+        held,
+        "K3: exit {:?} kept {kept} torn {torn} unpushed {unpushed:?}\n{}",
+        out.status.code(),
+        stderr(&out)
+    );
+    held
 }
 
 /// X7b: a torn local store with the store unreachable.
