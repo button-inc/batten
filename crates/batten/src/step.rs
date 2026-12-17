@@ -6498,8 +6498,12 @@ fn answered_in_process(row: &Step, narrowed: Option<&[String]>) -> Option<(i32, 
         return None;
     };
     let mut said = Vec::new();
-    let done = answer_before_running(&row.id, &[], &command, None, &mut said)?;
+    let done = answer_before_running(&row.id, &[], &command, None, &mut said);
+    // SAID ON A MISS TOO (17 Dec, B2, E2): the ask prints the step's base line
+    // once for the lap, and a miss returned before writing it, so the run that
+    // followed found the line already reported and the lap counted no key.
     let _ = crate::exec::stderr().write_all(&said);
+    let done = done?;
     let code = match done {
         Ok(code) => code.code(),
         Err(error) => error
