@@ -3066,6 +3066,7 @@ fn case_a0b(case: &Case) -> Outcome {
 /// changed — lapped and stopped there, armed in process or killed, then the
 /// next lap's keys, what it ran, and the records it found open.
 #[cfg(target_os = "linux")]
+#[allow(clippy::too_many_lines, reason = "PROBE, temporary (CLOUD-2904)")]
 fn lap_stopped_by(
     (point, nth): (&str, Option<u64>),
     setup: fn(&Path, &str),
