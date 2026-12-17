@@ -4830,8 +4830,7 @@ fn fold_held(case: &Case, _: (&Path, &Path)) -> bool {
 /// record's last line is `wait worktree`; killed there, the same command
 /// again proceeds. `--hold` never leases, pushes or readies.
 #[cfg(target_os = "linux")]
-fn worktree_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
-    use batten_ambient::stop::{GO, REPORT, STOP};
+fn worktree_held(case: &Case, _: (&Path, &Path)) -> bool {
     let pool = Pool::new(&format!("{}-worktree", case.id.to_lowercase()));
     let (dir, state) = pool.container();
     // THE BRANCH IS ON THE ORIGIN, as a lapped branch is: `land lap` leases
@@ -4840,24 +4839,21 @@ fn worktree_held(case: &Case, (report, go): (&Path, &Path)) -> bool {
     push_to_origin(&pool, &dir, &format!("HEAD:{branch}"));
     let tag = format!("{}-{}", case.id, std::process::id());
     let args = ["land", "lap", "--hold"];
-    let (report_path, go_path) = (report.to_string_lossy(), go.to_string_lossy());
     // NO ENTRY GATES: this repository's own `LAND_ENTRY_GATES` reaches the
     // suite's environment, and the fixture declares none of them.
-    let envs = [
-        (STOP, "WT1"),
-        (REPORT, report_path.as_ref()),
-        (GO, go_path.as_ref()),
-        ("LAND_ENTRY_GATES", ""),
-    ];
-    let mut command = lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &envs);
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let mut held = command.spawn().expect("start the held lap");
-    let named = await_record_last(&dir, "wait worktree", &mut held);
-    held.kill().expect("SIGKILL the held lap");
-    held.wait().expect("reap the held lap");
+    let envs = [("LAND_ENTRY_GATES", "")];
+    // THE LAP STOPPED IN PROCESS AT `WT1` (the testing trophy), where a held
+    // lap was SIGKILLed. WT1 is the lap's own point, which no step reaches,
+    // so `an_armed_stop_leaves_what_a_kill_there_leaves` does not yet hold it
+    // to a kill (owed on task 58).
+    batten_ambient::stop::arm(Some("WT1"));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &envs).streamed_output()
+    }))
+    .is_err();
+    batten_ambient::stop::arm(None);
+    batten_ambient::stop::clear();
+    let named = stopped && lap_record_last(&dir).as_deref() == Some("wait worktree");
     let again = lap_wired_env(
         &dir,
         &tag,
