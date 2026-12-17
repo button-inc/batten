@@ -9360,7 +9360,7 @@ fn leftover_kinds(dir: &Path) -> String {
 /// run did not exit green or left something behind.
 #[cfg(unix)]
 fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
-    use batten_ambient::stop::{GO, REPORT, STOP};
+    use batten_ambient::stop::{COUNT, GO, NTH, REPORT, STOP};
     let mut outcome = measured(&[]);
     let mut manual = 0;
     for &kind in kinds {
@@ -9396,6 +9396,9 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
                 common::fifo(&stop_go);
                 let (stop_report_at, stop_go_at) =
                     (stop_report.to_string_lossy(), stop_go.to_string_lossy());
+                // COUNTED, so the hold is the unit's own spawn: uncounted,
+                // `STOP=K18` held the lap at its node's spawn, before any unit.
+                let count_at = root.join("stop-count").to_string_lossy().into_owned();
                 let envs = [
                     ("CONFORMANCE_HOLD", UNITS[0].step),
                     ("CONFORMANCE_REPORT", report_at.as_ref()),
@@ -9403,6 +9406,8 @@ fn leftovers_cleared(case: &Case, kinds: &[&str]) -> Outcome {
                     (STOP, "K18"),
                     (REPORT, stop_report_at.as_ref()),
                     (GO, stop_go_at.as_ref()),
+                    (COUNT, count_at.as_str()),
+                    (NTH, "1"),
                 ];
                 let held = lap_command(common::spawned_batten(), &dir, &mark, None, &envs)
                     .spawn()
