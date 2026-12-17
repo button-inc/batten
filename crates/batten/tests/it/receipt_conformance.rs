@@ -755,6 +755,20 @@ fn lap_with(dir: &Path, case: &str, first: Option<&Path>) -> Output {
 
 /// [`lap_with`] with `vars` set in the lap's environment.
 fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) -> Output {
+    lap_command(common::batten(), dir, case, first, vars)
+        .streamed_output()
+        .expect("run the lap")
+}
+
+/// [`lap_env`]'s command through `door`: the in-process one a case laps
+/// with, or the spawned one the kill-point contract kills (PROCESS-BOUNDARY).
+fn lap_command(
+    mut command: common::Batten,
+    dir: &Path,
+    case: &str,
+    first: Option<&Path>,
+    vars: &[(&str, &str)],
+) -> common::Batten {
     let bin = Path::new(common::batten_exe())
         .parent()
         .expect("the binary's directory")
@@ -768,7 +782,6 @@ fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) 
             .chain(std::env::split_paths(&inherited)),
     )
     .expect("join PATH");
-    let mut command = common::batten();
     command
         .args(["land", "verify"])
         .env("PATH", path)
@@ -783,7 +796,7 @@ fn lap_env(dir: &Path, case: &str, first: Option<&Path>, vars: &[(&str, &str)]) 
         .env_remove("CI")
         .envs(vars.iter().copied())
         .current_dir(dir);
-    command.streamed_output().expect("run the lap")
+    command
 }
 
 /// `batten <args>` in `dir` as a container wired to `host`'s state
@@ -3048,6 +3061,85 @@ fn cheaper_than_keyed(case: &Case) -> Outcome {
 // A0b: a lap stopped with `f-b` receipted and its record still open.
 fn case_a0b(case: &Case) -> Outcome {
     record_left_open(case)
+}
+
+/// What a whole lap stopped at `point` leaves (CLOUD-2904, the kill-point
+/// contract's lap side): A0b's fixture — a green lap, then `f-b`'s input
+/// changed — lapped and stopped there, armed in process or killed, then the
+/// next lap's keys, what it ran, and the records it found open.
+#[cfg(target_os = "linux")]
+fn lap_stopped_by(point: &str, how: StopBy) -> (Option<String>, Vec<String>, bool) {
+    let tag = match how {
+        StopBy::Armed => "armed",
+        StopBy::Killed => "killed",
+    };
+    let (dir, ledger) = fixture(&format!("lap-stop-{}-{tag}", point.to_lowercase()));
+    let mark = format!("lap-stop-{tag}-{}", std::process::id());
+    assert!(lap(&dir, &mark).status.success(), "{point}: the green lap");
+    commit_file(&dir, UNITS[1].file, "an edit\n");
+    match how {
+        StopBy::Armed => {
+            batten_ambient::stop::arm(Some(point));
+            let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                lap_command(common::batten(), &dir, &mark, None, &[]).streamed_output()
+            }))
+            .is_err();
+            batten_ambient::stop::arm(None);
+            batten_ambient::stop::clear();
+            assert!(stopped, "{point}: the armed lap reached its point");
+        }
+        StopBy::Killed => {
+            use batten_ambient::stop::{GO, REPORT, STOP};
+            let (report, go) = (dir.join("stop-report"), dir.join("stop-go"));
+            common::fifo(&report);
+            common::fifo(&go);
+            let (report_at, go_at) = (report.to_string_lossy(), go.to_string_lossy());
+            // PROCESS-BOUNDARY: the real kill is the reference the stop is held to.
+            let held = lap_command(
+                common::spawned_batten(),
+                &dir,
+                &mark,
+                None,
+                &[(STOP, point), (REPORT, &report_at), (GO, &go_at)],
+            )
+            .spawn()
+            .expect("start the lap");
+            kill_at_stop(held, &report)
+                .unwrap_or_else(|out| panic!("{point}: the lap reached its point: {out}"));
+        }
+    }
+    for pid in marked_pids(&mark) {
+        if let Ok(pid) = u32::try_from(pid) {
+            common::await_gone(pid);
+        }
+    }
+    if let Ok(path) = batten::record::units_path(&dir) {
+        batten_facts::unit_store::forget_shared(&path);
+    }
+    let from = ran(&ledger, 0).len();
+    let next = lap(&dir, &mark);
+    (
+        engine_counters(&next).get("keys").cloned(),
+        ran(&ledger, from),
+        next.status.success(),
+    )
+}
+
+/// Fails by: a lap stopped in process at a lap-level point leaving other than
+/// a lap killed there leaves, so a case converted to the armed stop asserts
+/// on state no kill produces (A0b's `receipt-close`: the unwind closed the
+/// record the kill left open).
+// CONTRACT: kill_point
+#[cfg(target_os = "linux")]
+#[test]
+fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
+    for point in ["receipt-close"] {
+        assert_eq!(
+            lap_stopped_by(point, StopBy::Armed),
+            lap_stopped_by(point, StopBy::Killed),
+            "{point}: the armed lap stop leaves what a lap kill there leaves"
+        );
+    }
 }
 
 /// A0b: a green lap at H, then a change to `b.txt` at H2, lapped and stopped at
