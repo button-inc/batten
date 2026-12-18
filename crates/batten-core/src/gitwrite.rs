@@ -222,11 +222,18 @@ pub fn compare_and_swap_ref(dir: &Path, reference: &str, old: &str, new: &str) -
             new: gix::refs::Target::Object(parse(new)?),
         }
     };
-    repo.edit_reference(RefEdit {
+    // A WRITE THAT LANDED BETWEEN THE READ AND THE EDIT is a lost swap, not a
+    // backend failure: gix refuses the edit under the ref lock and classifies
+    // it a conflict, and the answer is the one a stale `old` gets, `false`
+    // (P4: 32 writers at once raced here and failed instead of retrying).
+    match repo.edit_reference(RefEdit {
         change,
         name,
         deref: false,
-    })
+    }) {
+        Err(err) if err.classify().is_conflict() => return Ok(false),
+        edited => edited,
+    }
     // THE SOURCE IS KEPT, not flattened to text: a caller tells a lost ref
     // lock (another writer holds it: an `AlreadyExists` `std::io::Error` in
     // the chain) from a broken backend, as receive-pack does.

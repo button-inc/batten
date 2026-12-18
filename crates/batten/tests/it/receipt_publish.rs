@@ -557,6 +557,10 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
             host.fault_on(service, fault);
         }
         let published = verb(&one, &state, &host, STATE_PATH, verb_name);
+        // AND SETTLES AFTER (18 Dec): a drainer the verb started kept calling
+        // the store after it returned, so the requests read below counted it
+        // or not by timing (the real side saw one read, then two, run to run).
+        batten::land::receipts::join();
         let code = published.status.code();
         let requests = host.requests()[before..]
             .iter()
