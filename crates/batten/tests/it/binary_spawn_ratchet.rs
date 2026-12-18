@@ -267,52 +267,129 @@ fn tool_census(source: &str) -> (usize, usize) {
 /// kept regrowing because only prose named it). A new real cargo/nextest run
 /// or TLS host in a case is red unless the process or transport IS the
 /// subject (`// PROCESS-BOUNDARY: <reason>`); a seam adopted lowers the count.
-/// The fakes the suite's cases lean on, each by the name its contract case is
-/// marked with. A new fake is added here, and with it owes its contract case.
-const FAKES: &[&str] = &[
-    "in_process",
-    "memory_host",
-    "PromiseSuite",
-    "kill_point",
-    "collect_child_output",
+/// The fakes the suite's cases lean on: the name the contract case is marked
+/// with (`// CONTRACT: <fake>`), the identifier the case runs the fake by,
+/// and the identifier it runs the REAL boundary by. A new fake is added here,
+/// and with it owes its contract case.
+const FAKES: &[(&str, &str, &str)] = &[
+    ("in_process", "in_process", "spawned_batten"),
+    ("memory_host", "memory_host", "https_host"),
+    ("PromiseSuite", "PromiseSuite", "seed_reach"),
+    ("kill_point", "Armed", "Killed"),
+    ("collect_child_output", "verify", "batten"),
+    ("with_env", "with_env", "env_child"),
 ];
 
-/// EVERY FAKE HAS ITS CONTRACT CASE (AGENTS.md rule 2; rules/rust.md): the
-/// trophy's thin e2e tier, one case per fake running the same scenario
-/// through the real boundary and the fake, marked `// CONTRACT: <fake>`.
+/// EVERY FAKE IS PROVEN AGAINST WHAT IT FAKES (AGENTS.md rule 2;
+/// rules/rust.md): the trophy's thin e2e tier. Each `// CONTRACT: <fake>`
+/// case, read as syntax, is a function that names the fake, names the real
+/// boundary [`FAKES`] pairs it with, and compares them with `assert_eq!`. A
+/// marker alone proves nothing, so a marker alone fails here.
 ///
-/// Fails by: a fake listed in [`FAKES`] with no marked case under `tests/it`,
-/// so cases green on it prove nothing; or a marker naming a fake not listed,
-/// so the table no longer says what the suite fakes.
+/// Fails by: a listed fake with no marked case; a marker naming a fake not
+/// listed; or a marked function that never runs the real side, or never
+/// compares the two.
 #[test]
-fn every_fake_has_its_contract_case() {
+fn every_fake_is_proven_against_what_it_fakes() {
+    use ra_ap_syntax::{AstNode as _, ast, ast::HasName as _};
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it");
-    let mut marked = std::collections::BTreeSet::new();
+    let mut proven = std::collections::BTreeSet::new();
+    let mut unproven = Vec::new();
     let mut stack = vec![dir];
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).expect("read tests/it").flatten() {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "rs")
-                && path
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs")
+                || path
                     .file_name()
-                    .is_some_and(|name| name != "binary_spawn_ratchet.rs")
+                    .is_some_and(|name| name == "binary_spawn_ratchet.rs")
             {
-                let text = batten::fsio::stream::lines(&path).expect("read a case file");
-                for line in text.map(Result::unwrap) {
-                    if let Some(rest) = line.trim().strip_prefix("// CONTRACT: ") {
-                        marked.insert(rest.trim().to_owned());
-                    }
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read a case file");
+            if !text.contains("// CONTRACT: ") {
+                continue;
+            }
+            let batten_facts::facts::Look::Is(file) =
+                batten_facts::source::rust_tree(&text, ra_ap_syntax::Edition::Edition2024)
+            else {
+                panic!("{} did not parse", path.display());
+            };
+            for comment in file
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::COMMENT)
+            {
+                let Some(fake) = comment.text().strip_prefix("// CONTRACT: ") else {
+                    continue;
+                };
+                let fake = fake.trim();
+                let (_, runs_fake, runs_real) = FAKES
+                    .iter()
+                    .find(|(listed, _, _)| *listed == fake)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: `// CONTRACT: {fake}` names no fake in FAKES",
+                            path.display()
+                        )
+                    });
+                // The function the marker documents, or the one it sits in.
+                let function = comment
+                    .parent_ancestors()
+                    .find_map(ast::Fn::cast)
+                    .or_else(|| {
+                        comment
+                            .siblings_with_tokens(ra_ap_syntax::Direction::Next)
+                            .filter_map(ra_ap_syntax::NodeOrToken::into_node)
+                            .find_map(ast::Fn::cast)
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{}: `// CONTRACT: {fake}` marks no function",
+                            path.display()
+                        )
+                    });
+                let names: std::collections::BTreeSet<String> = function
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(ra_ap_syntax::NodeOrToken::into_token)
+                    .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                    .map(|token| token.text().to_owned())
+                    .collect();
+                let compares = function
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::MacroCall::cast)
+                    .any(|call| {
+                        call.path()
+                            .is_some_and(|path| path.syntax().text() == "assert_eq")
+                    });
+                let name = function.name().map(|name| name.text().to_string());
+                if names.contains(*runs_fake) && names.contains(*runs_real) && compares {
+                    proven.insert(fake.to_owned());
+                } else {
+                    unproven.push(format!(
+                        "{}: {name:?} is marked `// CONTRACT: {fake}` but does not run both \
+                         {runs_fake} and {runs_real} and compare them",
+                        path.display()
+                    ));
                 }
             }
         }
     }
-    let listed: std::collections::BTreeSet<String> =
-        FAKES.iter().map(|fake| (*fake).to_owned()).collect();
+    assert!(unproven.is_empty(), "{}", unproven.join("\n"));
+    let listed: std::collections::BTreeSet<String> = FAKES
+        .iter()
+        .map(|(fake, _, _)| (*fake).to_owned())
+        .collect();
     assert_eq!(
-        marked, listed,
-        "each fake in FAKES needs exactly one `// CONTRACT: <fake>` case, and each marker a listed fake"
+        proven, listed,
+        "every fake in FAKES has a contract case proving it"
     );
 }
 

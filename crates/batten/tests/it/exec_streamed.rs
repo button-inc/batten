@@ -17,21 +17,15 @@ fn streamed_output_is_output_with_every_stream_pumped() {
         return;
     }
     // The producer echoes its stdin (closed, so nothing), floods each stream
-    // past a pipe's 64 KiB, and exits 3; its flood is what follows the last
-    // newline of each stream, after libtest's own lines.
+    // past a pipe's 64 KiB, and exits 3. Each stream's payload is framed, so
+    // it is compared byte for byte, apart from libtest's own lines.
     let ran = crate::common::flooding_producer()
         .streamed_output()
         .expect("the producer runs");
-    let flood = |stream: &[u8]| {
-        let at = stream
-            .iter()
-            .rposition(|byte| *byte == b'\n')
-            .map_or(0, |at| at + 1);
-        stream[at..].to_vec()
-    };
     assert_eq!(ran.status.code(), Some(3));
-    assert_eq!(flood(&ran.stdout), vec![b'o'; 200_000]);
-    assert_eq!(flood(&ran.stderr), vec![b'e'; 200_000]);
+    let (outs, errs) = (vec![b'o'; 200_000], vec![b'e'; 200_000]);
+    assert_eq!(crate::common::framed(&ran.stdout), Some(outs.as_slice()));
+    assert_eq!(crate::common::framed(&ran.stderr), Some(errs.as_slice()));
 }
 
 /// Fails by: a stream the caller set overwritten (here a stdin read from a
@@ -45,15 +39,22 @@ fn a_kept_stream_is_left_as_the_caller_set_it() {
     let dir = crate::common::scratch("exec-streamed-keep");
     let input = dir.join("in");
     std::fs::write(&input, "from the file").unwrap();
-    // The reader child's stdout also carries libtest's own lines, so each
-    // case asks whether the input arrived, not for the stream byte for byte.
-    let arrived = |out: &[u8]| String::from_utf8_lossy(out).contains("from the file");
+    // The reader frames what it copied, so each stream is compared byte for
+    // byte, apart from libtest's own lines.
     let kept = crate::common::reader()
         .streamed_output_from(std::fs::File::open(&input).unwrap().into())
         .unwrap();
-    assert!(arrived(&kept.stdout), "the named stdin is read");
+    assert_eq!(
+        crate::common::framed(&kept.stdout),
+        Some(&b"from the file"[..]),
+        "the named stdin is read"
+    );
     let defaulted = crate::common::reader()
         .streamed_output_keeping(Keep::NONE)
         .unwrap();
-    assert!(!arrived(&defaulted.stdout), "an unnamed stdin is closed");
+    assert_eq!(
+        crate::common::framed(&defaulted.stdout),
+        Some(&b""[..]),
+        "an unnamed stdin is closed"
+    );
 }

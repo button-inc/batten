@@ -6991,6 +6991,82 @@ impl Kill {
 /// module: THE ONE WAY A CASE GETS A CHILD OF A GIVEN SHAPE (a reader, a lock
 /// holder, a parent, a session leader, an orphaner), never a helper program or
 /// a shell (CLOUD-3135). Its stdout opens with libtest's own lines.
+/// What a helper child writes on a stream before its payload, and after it:
+/// the child is this test binary, so libtest's own lines surround the
+/// payload, and [`framed`] cuts it out exactly.
+pub(crate) const PAYLOAD_BEGIN: &[u8] = b"\x1ebatten-helper-payload-begin\x1e";
+/// See [`PAYLOAD_BEGIN`].
+pub(crate) const PAYLOAD_END: &[u8] = b"\x1ebatten-helper-payload-end\x1e";
+
+/// The bytes a helper child framed on `stream`, exactly: `None` where the
+/// frame is missing, so a child that never wrote it is not read as empty.
+pub(crate) fn framed(stream: &[u8]) -> Option<&[u8]> {
+    let find = |needle: &[u8], from: usize| {
+        stream[from..]
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .map(|at| from + at)
+    };
+    let begin = find(PAYLOAD_BEGIN, 0)? + PAYLOAD_BEGIN.len();
+    let end = find(PAYLOAD_END, begin)?;
+    Some(&stream[begin..end])
+}
+
+/// The name [`a_child_prints_a_host_var`] reads.
+const VAR_NAME: &str = "BATTEN_TEST_VAR_NAME";
+
+/// A child that prints, framed, what `host::var` answers for `name` in its own
+/// process environment: the real side of the `with_env` contract.
+pub(crate) fn env_child(name: &str) -> std::process::Command {
+    let mut child = helper_child("a_child_prints_a_host_var");
+    let _ = child.env(VAR_NAME, name);
+    child
+}
+
+#[test]
+#[ignore = "a helper child, run only as a re-executed process"]
+fn a_child_prints_a_host_var() {
+    use std::io::Write as _;
+    let name = batten_ambient::host::var(VAR_NAME).expect("the name to read");
+    let answer = batten_ambient::host::var(&name).unwrap_or_else(|| "<unset>".to_owned());
+    let mut out = batten::exec::stdout().lock();
+    out.write_all(PAYLOAD_BEGIN).expect("frame stdout");
+    out.write_all(answer.as_bytes()).expect("the answer");
+    out.write_all(PAYLOAD_END).expect("frame stdout");
+    out.flush().expect("flush stdout");
+}
+
+// CONTRACT: with_env
+/// The `with_env` fake's contract case: a name the scope sets, or unsets,
+/// answers in process as it does in a real child whose process environment
+/// holds it, or lacks it.
+#[test]
+fn a_scoped_var_answers_as_a_childs_own_environment_does() {
+    use batten::capture::Streamed as _;
+    let name = "BATTEN_TEST_CONTRACT_VAR";
+    let child_says = |set: Option<&str>| {
+        let mut child = env_child(name);
+        let _ = match set {
+            Some(value) => child.env(name, value),
+            None => child.env_remove(name),
+        };
+        let ran = child.streamed_output().expect("the env child runs");
+        String::from_utf8(framed(&ran.stdout).expect("framed").to_vec()).expect("utf-8")
+    };
+    let scoped_says = |set: Option<&str>| {
+        let scope = match set {
+            Some(value) => batten_ambient::host::HostEnv::default().set(name, value),
+            None => batten_ambient::host::HostEnv::default().unset(name),
+        };
+        batten_ambient::host::with_env(scope, || {
+            batten_ambient::host::var(name).unwrap_or_else(|| "<unset>".to_owned())
+        })
+    };
+    for set in [Some("from the environment"), None] {
+        assert_eq!(scoped_says(set), child_says(set), "{set:?}");
+    }
+}
+
 pub(crate) fn helper_child(name: &str) -> std::process::Command {
     let exe = std::env::current_exe().expect("this test binary");
     let mut child =
@@ -7121,12 +7197,16 @@ pub(crate) fn flooding_producer() -> std::process::Command {
 fn a_producer_child_echoes_then_floods() {
     use std::io::Write as _;
     let mut out = batten::exec::stdout().lock();
+    out.write_all(PAYLOAD_BEGIN).expect("frame stdout");
     batten::stream::pump(batten_ambient::stdio::stdin().lock(), &mut [&mut out])
         .expect("echo stdin");
     out.write_all(&vec![b'o'; 200_000]).expect("flood stdout");
+    out.write_all(PAYLOAD_END).expect("frame stdout");
     out.flush().expect("flush stdout");
     let mut err = batten::exec::stderr().lock();
+    err.write_all(PAYLOAD_BEGIN).expect("frame stderr");
     err.write_all(&vec![b'e'; 200_000]).expect("flood stderr");
+    err.write_all(PAYLOAD_END).expect("frame stderr");
     err.flush().expect("flush stderr");
     std::process::exit(3);
 }
@@ -7243,7 +7323,9 @@ pub(crate) fn reader_of(path: &Path) -> std::process::Command {
 #[test]
 #[ignore = "a helper child, run only as a re-executed process"]
 fn a_reader_child_copies_its_input_to_stdout() {
+    use std::io::Write as _;
     let mut out = batten::exec::stdout().lock();
+    out.write_all(PAYLOAD_BEGIN).expect("frame stdout");
     if let Some(path) = batten_ambient::host::var_os(READ_FROM) {
         let file = std::fs::File::open(path).expect("the file the reader was named");
         batten::stream::pump(file, &mut [&mut out]).expect("copy the file");
@@ -7251,4 +7333,6 @@ fn a_reader_child_copies_its_input_to_stdout() {
         batten::stream::pump(batten_ambient::stdio::stdin().lock(), &mut [&mut out])
             .expect("copy stdin");
     }
+    out.write_all(PAYLOAD_END).expect("frame stdout");
+    out.flush().expect("flush stdout");
 }
