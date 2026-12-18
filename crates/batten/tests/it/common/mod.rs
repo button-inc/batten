@@ -6540,6 +6540,24 @@ pub(crate) struct InProcess {
 /// the environment [`batten`] gives a spawned engine: the same scrubbed
 /// variables, temp root, `PATH`, pins and release host, read off the spawn's
 /// own builder so the two cannot drift. A case's `.env` calls then override it.
+/// The host names a sealed in-process verb still reads (AU14): what a process
+/// needs to find its tools and write its scratch, and nothing that changes a
+/// verdict.
+const RUNS_WITH: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "CARGO",
+    "CARGO_MANIFEST_DIR",
+    "CARGO_TARGET_DIR",
+    "NEXTEST_RUN_ID",
+];
+
 pub(crate) fn in_process() -> InProcess {
     let spawn = batten();
     let env = spawn.0.get_envs().fold(
@@ -6552,6 +6570,24 @@ pub(crate) fn in_process() -> InProcess {
             }
         },
     );
+    // SEALED (18 Dec, AU14): the verb reads what the case stated and the few
+    // names a process needs to run, never the rest of the host's environment.
+    // A deny-list of names kept growing by one leak at a time (this container
+    // sets `BATTEN_STATE_REPO`, ~70 `CLAUDE_*`, and `GIT_CONFIG_*`, which
+    // injects git config into every git call), and a case answered by host.
+    let stated: Vec<String> = spawn
+        .0
+        .get_envs()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    let env = RUNS_WITH
+        .iter()
+        .filter(|name| !stated.iter().any(|named| named == *name))
+        .fold(env, |env, name| match batten_ambient::host::var(name) {
+            Some(value) => env.set(name, value),
+            None => env,
+        })
+        .sealed();
     // THE CASE'S OWN FIXTURE BY DEFAULT, as the spawn's (D3): never the
     // checkout's crate directory this process runs in.
     let dir = spawn.0.get_current_dir().map(Path::to_path_buf);

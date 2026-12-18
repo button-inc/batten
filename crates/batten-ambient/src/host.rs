@@ -14,9 +14,10 @@
 
 use std::collections::BTreeMap;
 
-/// Names this scope answers, each `Some(value)` or `None` for unset.
+/// Names this scope answers, each `Some(value)` or `None` for unset, and
+/// whether every other name reads the host ([`HostEnv::sealed`] says not).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HostEnv(BTreeMap<String, Option<String>>);
+pub struct HostEnv(BTreeMap<String, Option<String>>, bool);
 
 impl HostEnv {
     /// `name` answers `value` in the scope.
@@ -32,6 +33,23 @@ impl HostEnv {
         self.0.insert(name.to_owned(), None);
         self
     }
+
+    /// EVERY NAME THE SCOPE DOES NOT STATE READS UNSET (18 Dec, AU14): the
+    /// whole environment is what the caller stated, never the host's. A case
+    /// under an open scope read whatever its machine set (a container's
+    /// `BATTEN_STATE_REPO`, its `GIT_CONFIG_*`), so it answered differently by
+    /// host. A sealed scope's children start from an empty environment too.
+    #[must_use]
+    pub const fn sealed(mut self) -> Self {
+        self.1 = true;
+        self
+    }
+
+    /// Whether [`HostEnv::sealed`] closed it.
+    #[must_use]
+    pub const fn is_sealed(&self) -> bool {
+        self.1
+    }
 }
 
 /// The scope [`with_env`] installed in this process, if any.
@@ -41,10 +59,21 @@ static SCOPED: std::sync::Mutex<Option<HostEnv>> = std::sync::Mutex::new(None);
 /// `None` where no scope does.
 #[must_use]
 pub fn scoped(name: &str) -> Option<Option<String>> {
-    SCOPED
-        .lock()
-        .ok()
-        .and_then(|scoped| scoped.as_ref().and_then(|env| env.0.get(name).cloned()))
+    SCOPED.lock().ok().and_then(|scoped| {
+        scoped.as_ref().and_then(|env| {
+            env.0
+                .get(name)
+                .cloned()
+                .or_else(|| env.is_sealed().then_some(None))
+        })
+    })
+}
+
+/// Whether the scope in force is [`HostEnv::sealed`]: a child then starts from
+/// an empty environment and takes only what the scope states.
+#[must_use]
+pub fn is_sealed() -> bool {
+    current().is_some_and(|env| env.is_sealed())
 }
 
 /// Every name the scope states, `Some(value)` set and `None` unset: what a
@@ -109,7 +138,9 @@ pub fn vars_os() -> std::vec::IntoIter<(std::ffi::OsString, std::ffi::OsString)>
         reason = "the one read of the host, under the scope (CLOUD-3135)"
     )]
     let host = std::env::vars_os();
+    let sealed = is_sealed();
     let mut vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = host
+        .filter(|_| !sealed)
         .filter(|(name, _)| !overrides.iter().any(|(scoped, _)| name == scoped.as_str()))
         .collect();
     vars.extend(overrides.into_iter().filter_map(|(name, value)| {
@@ -163,5 +194,27 @@ mod tests {
         });
         assert_eq!(var("PATH"), host);
         assert_eq!(var("BATTEN_HOST_ENV_CASE"), None);
+    }
+
+    /// A SEALED SCOPE IS THE WHOLE ENVIRONMENT (AU14): a name the host holds
+    /// and the scope does not state reads unset, through every reader.
+    ///
+    /// Fails by: a sealed scope falling through to the host for an unstated
+    /// name, in `var`, `var_os` or `vars_os`.
+    #[test]
+    fn a_sealed_scope_reads_nothing_it_did_not_state() {
+        assert!(var("PATH").is_some(), "the suite runs with a PATH");
+        let env = HostEnv::default().set("BATTEN_HOST_ENV_CASE", "x").sealed();
+        with_env(env, || {
+            assert_eq!(var("PATH"), None);
+            assert_eq!(super::var_os("PATH"), None);
+            let names: Vec<_> = super::vars_os().map(|(name, _)| name).collect();
+            assert_eq!(
+                names,
+                vec![std::ffi::OsString::from("BATTEN_HOST_ENV_CASE")]
+            );
+            assert!(super::is_sealed());
+        });
+        assert!(var("PATH").is_some(), "the seal ends with its body");
     }
 }

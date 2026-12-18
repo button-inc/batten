@@ -74,6 +74,11 @@ pub fn compio_declared(program: impl AsRef<std::ffi::OsStr>) -> compio::process:
 )]
 pub fn command(program: &Program) -> std::process::Command {
     let mut command = std::process::Command::new(program.program());
+    // A SEALED SCOPE IS THE CHILD'S WHOLE ENVIRONMENT (AU14): nothing the host
+    // holds and the scope does not state reaches it.
+    if crate::host::is_sealed() {
+        command.env_clear();
+    }
     // THE STATED SCOPE REACHES THE CHILD (CLOUD-3135): a value set or unset
     // by `host::with_env` is this process's environment as the engine reads
     // it, so a child it starts inherits it, as one would from a real
@@ -95,7 +100,11 @@ pub fn command(program: &Program) -> std::process::Command {
 )]
 pub fn compio_command(program: &Program) -> compio::process::Command {
     let mut command = compio::process::Command::new(program.program());
-    // As [`command`]: the stated scope reaches the child.
+    // As [`command`]: a sealed scope is the whole environment, and the stated
+    // scope reaches the child.
+    if crate::host::is_sealed() {
+        command.env_clear();
+    }
     for (name, value) in crate::host::overrides() {
         match value {
             Some(value) => command.env(name, value),
