@@ -346,6 +346,33 @@
           ]
         },
         {
+          "description": "Each statement `f(ARGS);` calling one of `functions` binds its value:\n`let <bind> = f(ARGS);` (schema 1.13).",
+          "type": "object",
+          "properties": {
+            "bind": {
+              "description": "The binding each call's value takes.",
+              "type": "string"
+            },
+            "functions": {
+              "description": "The functions, by name as called.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "bind-calls"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "functions",
+            "bind"
+          ]
+        },
+        {
           "description": "Every `const` item of these names removed, with its docs.",
           "type": "object",
           "properties": {

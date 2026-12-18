@@ -1493,7 +1493,7 @@ fn hook_command(program: &Path) -> Batten {
     // and read the real checkout's HEAD, refs and receipts — 181 cases of one
     // suite. A case that names a directory replaces this one.
     command.current_dir(case_fixture());
-    Batten(command, batten::capture::Keep::NONE, false)
+    Batten(command, batten::capture::Keep::NONE, false, None)
 }
 
 /// Place the compiled binary at `at`, by LINK where the filesystem allows one.
@@ -1600,7 +1600,13 @@ pub(crate) fn homes(command: &Command) -> Vec<(String, PathBuf)> {
 /// case's `output()` calls the library over the same argv, environment and
 /// directory; only [`spawned_batten`], marked `PROCESS-BOUNDARY`, starts the
 /// binary (CLOUD-2904, the testing trophy).
-pub(crate) struct Batten(Command, batten::capture::Keep, bool);
+pub(crate) struct Batten(
+    Command,
+    batten::capture::Keep,
+    bool,
+    /// The forge an in-process run reads ([`Batten::forge`], AU27).
+    Option<batten::rest::Fixture>,
+);
 
 impl std::ops::Deref for Batten {
     type Target = Command;
@@ -1874,7 +1880,24 @@ impl Batten {
         if let Some(stdin) = stdin {
             run = run.stdin_text(stdin);
         }
+        if let Some(forge) = &self.3 {
+            run = run.forge(forge);
+        }
         run.streamed_output()
+    }
+
+    /// The in-process run reads `forge`, a case's stand-in with it (AU27): the
+    /// case's remote answers this run alone, never the process. A spawned
+    /// door's child cannot be handed a value, so it is refused there.
+    #[track_caller]
+    pub(crate) fn forge(&mut self, forge: &batten::rest::Fixture) -> &mut Self {
+        assert!(
+            self.2,
+            "a spawned engine reads no value of this process: hand the forge to \
+             an in-process door"
+        );
+        self.3 = Some(forge.clone());
+        self
     }
 
     /// [`Batten::streamed_output`] under `main`'s name. Without it a body that
@@ -2292,7 +2315,7 @@ pub(crate) fn task_bash(dir: &Path, body: &str) -> Batten {
     // so a fixture that is no repository of its own falls through to this
     // checkout here exactly as it would there. Returned as a `Batten`, the check
     // reads the final directory — a caller's later `current_dir` included.
-    Batten(command, batten::capture::Keep::NONE, false)
+    Batten(command, batten::capture::Keep::NONE, false, None)
 }
 
 /// `[tasks.<task>]` ready to run in `dir` under [`batten`]'s scrubbed
@@ -6613,6 +6636,8 @@ pub(crate) struct InProcess {
     dir: Option<PathBuf>,
     /// What the verb reads on stdin, as a spawn piped it ([`Self::stdin_text`]).
     stdin: Option<String>,
+    /// The forge the run reads ([`Self::forge`]); the live forge where none.
+    forge: Option<batten::rest::Fixture>,
 }
 
 /// A builder for one in-process call ([`InProcess`]), its scope starting as
@@ -6712,10 +6737,18 @@ pub(crate) fn in_process() -> InProcess {
         args: Vec::new(),
         dir,
         stdin: None,
+        forge: None,
     }
 }
 
 impl InProcess {
+    /// The run reads `forge`, its own stand-in included ([`batten::Entry::with_forge`],
+    /// AU27): a case's remote answers this run, never the process.
+    pub(crate) fn forge(mut self, forge: &batten::rest::Fixture) -> Self {
+        self.forge = Some(forge.clone());
+        self
+    }
+
     /// `name` answers `value` for the call.
     pub(crate) fn env(
         mut self,
@@ -6828,11 +6861,14 @@ impl InProcess {
                 stderr: err,
             });
         }
-        let stdin = self.stdin;
-        let ran = batten_ambient::host::with_env(self.env, || match &stdin {
-            Some(input) => run_in_with_stdin(&dir, &args, input),
-            None => run_in(&dir, &args),
-        });
+        let mut entry = batten::Entry::in_process();
+        if let Some(input) = &self.stdin {
+            entry = entry.with_stdin(input);
+        }
+        if let Some(forge) = self.forge {
+            entry = entry.with_forge(forge);
+        }
+        let ran = batten_ambient::host::with_env(self.env, || run_in_entry(&dir, &args, entry));
         Ok(Output {
             status: exit_status(ran.code),
             stdout: ran.out.into_bytes(),

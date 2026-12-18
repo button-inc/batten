@@ -716,6 +716,29 @@ fn a_leading_argument_is_respelled_by_its_binding() {
     );
 }
 
+/// A call made for its effect hands back a value the case now holds: each
+/// statement `stand_up(..);` becomes `let forge = stand_up(..);`. A call
+/// already bound, one used as a value, a method of the name, another path's
+/// call and a call in a macro's tokens are left; a re-run binds nothing.
+///
+/// Fails by: a bound or nested call bound again (a re-run doubles it), or a
+/// method or another module's same-named call bound.
+#[test]
+fn a_call_statement_binds_its_value() {
+    const SOURCE: &str = "fn a() { stand_up(b, |_| {}); let f = stand_up(c); g(stand_up(d)); \
+                          x.stand_up(e); other::stand_up(h); m!(stand_up(i)); }\n";
+    let bound = |text: &str| {
+        codemod::bind_calls(text, Edition::E2024, &["stand_up"], "forge").expect("parses")
+    };
+    let once = bound(SOURCE);
+    assert_eq!(
+        once,
+        "fn a() { let forge = stand_up(b, |_| {}); let f = stand_up(c); g(stand_up(d)); \
+         x.stand_up(e); other::stand_up(h); m!(stand_up(i)); }\n"
+    );
+    assert_eq!(bound(&once), once);
+}
+
 /// The binding a respelled argument names exists where it was bound: with
 /// `within`, only the calls inside those functions are respelled, a nested
 /// call inside one included, and every other function's call is left.

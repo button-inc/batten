@@ -47,18 +47,33 @@ fn serve(bare: &Path, call: &batten::fetch::Call<'_>) -> batten::fetch::Response
     }
 }
 
-/// Stand the bare repository at `bare` up as this process's remote, calling
-/// `before` with each call first.
-fn stand_up(bare: PathBuf, before: impl Fn(&batten::fetch::Call<'_>) + Send + Sync + 'static) {
-    batten::fetch::stand_in(Box::new(move |calls| {
-        Ok(calls
-            .iter()
-            .map(|call| {
-                before(call);
-                serve(&bare, call)
-            })
-            .collect())
-    }));
+/// The bare repository at `bare` stood up as the remote of the runs handed
+/// the forge value this returns, calling `before` with each call first.
+///
+/// THE RUN'S, NEVER THE PROCESS'S (AU27): a process-wide stand-in answered
+/// every run in the process, so two cases' stores at once were one store.
+fn stand_up(
+    bare: PathBuf,
+    before: impl Fn(&batten::fetch::Call<'_>) + Send + Sync + 'static,
+) -> batten::rest::Fixture {
+    batten::rest::Fixture::live().with_answering(batten::fetch::Answering::by(Box::new(
+        move |calls| {
+            Ok(calls
+                .iter()
+                .map(|call| {
+                    before(call);
+                    serve(&bare, call)
+                })
+                .collect())
+        },
+    )))
+}
+
+/// The in-process door, its run reading `forge` ([`stand_up`]'s, AU27).
+fn door(forge: &batten::rest::Fixture) -> crate::common::Batten {
+    let mut door = batten();
+    door.forge(forge);
+    door
 }
 
 /// An empty bare repository standing in for the state repository.
@@ -111,8 +126,8 @@ fn stores(state: &Path, repo: &Path) -> receipts::Stores {
     )
 }
 
-pub(crate) fn record(repo: &Path, state: &Path, check: &str) {
-    let output = batten()
+pub(crate) fn record(forge: &batten::rest::Fixture, repo: &Path, state: &Path, check: &str) {
+    let output = door(forge)
         .args(["receipt", "record", check])
         .current_dir(repo)
         .state_dir(state)
@@ -122,8 +137,13 @@ pub(crate) fn record(repo: &Path, state: &Path, check: &str) {
 }
 
 /// `receipt status <check>`'s exit and line, from the compiled binary.
-fn status(repo: &Path, state: &Path, check: &str) -> (Option<i32>, String) {
-    let output = batten()
+fn status(
+    forge: &batten::rest::Fixture,
+    repo: &Path,
+    state: &Path,
+    check: &str,
+) -> (Option<i32>, String) {
+    let output = door(forge)
         .args(["receipt", "status", check])
         .current_dir(repo)
         .state_dir(state)
@@ -133,11 +153,17 @@ fn status(repo: &Path, state: &Path, check: &str) -> (Option<i32>, String) {
 }
 
 /// Publish `repo`'s local set to `name`.
-fn publish(repo: &Path, state: &Path, name: &str, seconds: i64) -> receipts::Moved {
+fn publish(
+    forge: &batten::rest::Fixture,
+    repo: &Path,
+    state: &Path,
+    name: &str,
+    seconds: i64,
+) -> receipts::Moved {
     let local = receipts::local_set(&stores(state, repo), BRANCH);
     let local = receipts::produced_by(&local, PRODUCER).expect("a producer");
     receipts::publish(
-        &batten::rest::Fixture::live(),
+        forge,
         REMOTE,
         &repo.join(".git"),
         name,
@@ -149,10 +175,10 @@ fn publish(repo: &Path, state: &Path, name: &str, seconds: i64) -> receipts::Mov
 }
 
 /// Pull `name` into `repo`.
-fn pull(repo: &Path, state: &Path, name: &str) -> receipts::Moved {
+fn pull(forge: &batten::rest::Fixture, repo: &Path, state: &Path, name: &str) -> receipts::Moved {
     let head = crate::common::head(repo).trim().to_owned();
     receipts::pull(
-        &batten::rest::Fixture::live(),
+        forge,
         REMOTE,
         &repo.join(".git"),
         name,
@@ -170,7 +196,7 @@ fn pull(repo: &Path, state: &Path, name: &str) -> receipts::Moved {
 fn a_published_receipt_pulled_into_a_second_clone_is_valid() {
     let case = "receipt-publish-second-clone";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
     let (state_one, state_two) = (
@@ -179,26 +205,29 @@ fn a_published_receipt_pulled_into_a_second_clone_is_valid() {
     );
     let name = receipts::reference("work").unwrap();
 
-    record(&one, &state_one, "verify");
-    assert_eq!(status(&one, &state_one, "verify").0, Some(0));
-    let (code, line) = status(&two, &state_two, "verify");
+    record(&forge, &one, &state_one, "verify");
+    assert_eq!(
+        status(&batten::rest::Fixture::live(), &one, &state_one, "verify").0,
+        Some(0)
+    );
+    let (code, line) = status(&forge, &two, &state_two, "verify");
     assert_eq!(code, Some(2), "nothing pulled yet: {line}");
     assert!(line.ends_with(" missing\n"), "{line}");
 
-    let published = publish(&one, &state_one, &name, 1_700_000_000);
+    let published = publish(&forge, &one, &state_one, &name, 1_700_000_000);
     assert!(
         published.count >= 2,
         "the statement and its compat file: {published:?}"
     );
-    let pulled = pull(&two, &state_two, &name);
+    let pulled = pull(&forge, &two, &state_two, &name);
     assert_eq!(pulled.commit, published.commit);
     assert!(pulled.count >= 1, "{pulled:?}");
 
-    let (code, line) = status(&two, &state_two, "verify");
+    let (code, line) = status(&forge, &two, &state_two, "verify");
     assert_eq!(code, Some(0), "the pulled receipt answers: {line}");
     assert!(line.ends_with(" valid\n"), "{line}");
     // The verb that reads the compatibility layout agrees, from the same pull.
-    let verified = batten()
+    let verified = door(&forge)
         .args(["receipt", "verified"])
         .current_dir(&two)
         .state_dir(&state_two)
@@ -218,39 +247,29 @@ fn a_published_receipt_pulled_into_a_second_clone_is_valid() {
 fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
     let case = "receipt-slot-row-second-clone";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
     let (state_one, state_two) = (
         scratch(&format!("{case}-state-1")).join("state-1"),
         scratch(&format!("{case}-state-2")).join("state-2"),
     );
-    record(&one, &state_one, "verify");
-    assert_eq!(status(&one, &state_one, "verify").0, Some(0));
+    record(&forge, &one, &state_one, "verify");
+    assert_eq!(
+        status(&batten::rest::Fixture::live(), &one, &state_one, "verify").0,
+        Some(0)
+    );
     {
         let writer = batten_facts::unit_store::open(&batten::record::units_path(&one).unwrap())
             .expect("the first clone's store");
-        receipts::publish_rows(
-            &batten::rest::Fixture::live(),
-            REMOTE,
-            &one.join(".git"),
-            &writer,
-            1,
-        )
-        .expect("publish");
+        receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
     }
     {
         let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
             .expect("the second clone's store");
-        receipts::pull_rows(
-            &batten::rest::Fixture::live(),
-            REMOTE,
-            &two.join(".git"),
-            &reader,
-        )
-        .expect("pull");
+        receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("pull");
     }
-    let (code, line) = status(&two, &state_two, "verify");
+    let (code, line) = status(&forge, &two, &state_two, "verify");
     assert_eq!(code, Some(0), "the pulled slot row answers: {line}");
     assert!(line.ends_with(" valid\n"), "{line}");
 }
@@ -261,15 +280,15 @@ fn a_slot_row_pulled_into_a_second_clone_is_valid_with_no_branch_ref() {
 fn every_publish_mints_a_parentless_commit() {
     let case = "receipt-publish-parentless";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let state = scratch(&format!("{case}-state")).join("state");
     let name = receipts::reference("work").unwrap();
 
-    record(&one, &state, "verify");
-    let first = publish(&one, &state, &name, 1_700_000_000);
-    record(&one, &state, "linear-check");
-    let second = publish(&one, &state, &name, 1_700_000_100);
+    record(&forge, &one, &state, "verify");
+    let first = publish(&forge, &one, &state, &name, 1_700_000_000);
+    record(&forge, &one, &state, "linear-check");
+    let second = publish(&forge, &one, &state, &name, 1_700_000_100);
     assert_ne!(first.commit, second.commit, "a new receipt moves the ref");
 
     for commit in [&first.commit, &second.commit] {
@@ -300,7 +319,7 @@ fn every_publish_mints_a_parentless_commit() {
 fn a_published_receipt_under_another_epoch_is_missing() {
     let case = "receipt-publish-other-epoch";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
     let (state_one, state_two) = (
@@ -309,7 +328,7 @@ fn a_published_receipt_under_another_epoch_is_missing() {
     );
     let name = receipts::reference("work").unwrap();
 
-    record(&one, &state_one, "verify");
+    record(&forge, &one, &state_one, "verify");
     // The epoch a different governing surface would have bound.
     for entry in std::fs::read_dir(receipts_dir(&state_one, &one)).unwrap() {
         let path = entry.unwrap().path();
@@ -325,10 +344,10 @@ fn a_published_receipt_under_another_epoch_is_missing() {
             .unwrap();
         }
     }
-    publish(&one, &state_one, &name, 1_700_000_000);
-    pull(&two, &state_two, &name);
+    publish(&forge, &one, &state_one, &name, 1_700_000_000);
+    pull(&forge, &two, &state_two, &name);
 
-    let (code, line) = status(&two, &state_two, "verify");
+    let (code, line) = status(&forge, &two, &state_two, "verify");
     assert_eq!(code, Some(2), "{line}");
     assert!(line.ends_with(" missing\n"), "{line}");
 }
@@ -342,7 +361,7 @@ fn a_lost_swap_retries_and_keeps_the_rivals_receipts() {
     let name = receipts::reference("work").unwrap();
     let rival = batten_base::fetch::Shared::new(false);
     let (bare_for_rival, name_for_rival) = (bare.clone(), name.clone());
-    stand_up(bare.clone(), move |call| {
+    let forge = stand_up(bare.clone(), move |call| {
         if call.url.ends_with("/git-receive-pack") && !rival.replace(true) {
             // Another session's set, swapped in by git itself: a step receipt
             // and the producer entry every published blob carries (row §5).
@@ -371,9 +390,9 @@ fn a_lost_swap_retries_and_keeps_the_rivals_receipts() {
     });
     let one = first_clone(case);
     let state = scratch(&format!("{case}-state")).join("state");
-    record(&one, &state, "verify");
+    record(&forge, &one, &state, "verify");
 
-    let published = publish(&one, &state, &name, 1_700_000_000);
+    let published = publish(&forge, &one, &state, &name, 1_700_000_000);
     assert_eq!(
         git_in(&bare, &["rev-parse", &name]).trim(),
         published.commit
@@ -575,7 +594,7 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         };
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
-        record(&one, &state, "verify");
+        record(&batten::rest::Fixture::live(), &one, &state, "verify");
         // THE DRAINER SETTLES FIRST: the store slot it pushes in the background
         // and the verb's own push otherwise race to the host, so the request
         // order, and which push a fault lands on, followed timing on both
@@ -686,7 +705,7 @@ fn a_drainer_never_publishes_to_the_surrounding_processs_state_repo() {
     let surrounding =
         batten_ambient::host::HostEnv::default().set(batten::session::STATE_REPO_ENV, ELSEWHERE);
     batten_ambient::host::with_env(surrounding, || {
-        record(&one, &state, "verify");
+        record(&batten::rest::Fixture::live(), &one, &state, "verify");
         batten::land::receipts::join();
         // THE PULL'S READ FAILS, as the store contract's read-fails does:
         // that pull leaves its drainer publishing after it returns, which is
@@ -822,7 +841,7 @@ fn held_call(verb_name: &str, service: &'static str, real: bool) -> Vec<String> 
         };
         let one = wired_clone(case, &host);
         let state = scratch(&format!("{case}-state")).join("state");
-        record(&one, &state, "verify");
+        record(&batten::rest::Fixture::live(), &one, &state, "verify");
         // As in the contract's other scenarios: the drainer settled, so the
         // held push is the verb's own.
         batten::land::receipts::join();
@@ -875,9 +894,9 @@ fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
         scratch(&format!("{case}-state-1")).join("state-1"),
         scratch(&format!("{case}-state-2")).join("state-2"),
     );
-    record(&one, &state_one, "verify");
+    record(&batten::rest::Fixture::live(), &one, &state_one, "verify");
     assert_eq!(
-        status(&two, &state_two, "verify").0,
+        status(&batten::rest::Fixture::live(), &two, &state_two, "verify").0,
         Some(2),
         "nothing pulled yet"
     );
@@ -923,7 +942,7 @@ fn the_compiled_verbs_publish_and_pull_through_a_real_remote() {
         stdout(&pulled).starts_with(&format!("{name} {head} ")),
         "{pulled:?}"
     );
-    let (code, line) = status(&two, &state_two, "verify");
+    let (code, line) = status(&batten::rest::Fixture::live(), &two, &state_two, "verify");
     assert_eq!(code, Some(0), "the pulled receipt answers: {line}");
     assert!(line.ends_with(" valid\n"), "{line}");
 }
@@ -939,7 +958,7 @@ fn the_compiled_publish_refuses_a_state_repo_that_is_origin() {
     let host = crate::common::state_host::memory_host(case, vec![(ORIGIN_PATH, origin.clone())]);
     let one = wired_clone(case, &host);
     let state = scratch(&format!("{case}-state")).join("state");
-    record(&one, &state, "verify");
+    record(&batten::rest::Fixture::live(), &one, &state, "verify");
     let port_host = host.base.trim_start_matches("https://").to_owned();
     for spelling in [
         ORIGIN_PATH.to_owned(),
@@ -1294,7 +1313,7 @@ fn mutate_state(case: &str, journal: &str, sealed: Option<&str>) -> PathBuf {
 fn the_verdict_journal_and_reach_record_reach_a_second_container() {
     let case = "receipt-carry-mutate";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let name = receipts::mutate_reference(BRANCH).unwrap();
     let sealed = "a".repeat(64);
     let one = first_clone(case);
@@ -1303,30 +1322,16 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         "k1\tcaught\tm1\nk2\tmissed\tm2\n",
         Some(&sealed),
     );
-    let first = receipts::publish_mutate(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &name,
-        &a,
-        PRODUCER,
-        10,
-    )
-    .expect("publish");
+    let first =
+        receipts::publish_mutate(&forge, REMOTE, &one.join(".git"), &name, &a, PRODUCER, 10)
+            .expect("publish");
     assert_eq!(
         first.count, 3,
         "one chunk, one archive part, its stamp: {first:?}"
     );
-    let again = receipts::publish_mutate(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &name,
-        &a,
-        PRODUCER,
-        11,
-    )
-    .expect("publish again");
+    let again =
+        receipts::publish_mutate(&forge, REMOTE, &one.join(".git"), &name, &a, PRODUCER, 11)
+            .expect("publish again");
     assert_eq!(again.commit, first.commit, "nothing new moves nothing");
 
     let two = second_clone(case, &one);
@@ -1335,14 +1340,7 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
         "k3\tcaught\tm3\nk1\tcaught\tm1\n",
         None,
     );
-    let pulled = receipts::pull_mutate(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &name,
-        &b,
-    )
-    .expect("pull");
+    let pulled = receipts::pull_mutate(&forge, REMOTE, &two.join(".git"), &name, &b).expect("pull");
     assert_eq!(
         pulled.count, 2,
         "one line appended, one proven record merged: {pulled:?}"
@@ -1363,14 +1361,8 @@ fn the_verdict_journal_and_reach_record_reach_a_second_container() {
     );
 
     let c = mutate_state(&format!("{case}-c"), "", Some(&"b".repeat(64)));
-    receipts::pull_mutate(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &name,
-        &c,
-    )
-    .expect("pull over a record");
+    receipts::pull_mutate(&forge, REMOTE, &two.join(".git"), &name, &c)
+        .expect("pull over a record");
     assert_eq!(
         batten::fsio::stream::source_text(c.join("reach/sealed")).unwrap(),
         "b".repeat(64),
@@ -1393,7 +1385,7 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
     let b = mutate_state(&format!("{case}-b"), "kb\tmissed\tmb\n", None);
     let rival = batten_base::fetch::Shared::new(false);
     let (bare_for_rival, name_for_rival) = (bare.clone(), name.clone());
-    stand_up(bare.clone(), move |call| {
+    let forge = stand_up(bare.clone(), move |call| {
         if call.url.ends_with("/git-receive-pack") && !rival.replace(true) {
             let (bare, name, two, b) = (
                 bare_for_rival.clone(),
@@ -1405,9 +1397,9 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
             // per-thread: the rival serves the store through its own.
             let (_, ()) = batten_ambient::thread::both(
                 move || {
-                    stand_up(bare, |_| {});
+                    let forge = stand_up(bare, |_| {});
                     receipts::publish_mutate(
-                        &batten::rest::Fixture::live(),
+                        &forge,
                         REMOTE,
                         &two.join(".git"),
                         &name,
@@ -1421,26 +1413,12 @@ fn two_concurrent_mutate_publishers_lose_nothing() {
             );
         }
     });
-    receipts::publish_mutate(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &name,
-        &a,
-        PRODUCER,
-        1,
-    )
-    .expect("publish");
+    receipts::publish_mutate(&forge, REMOTE, &one.join(".git"), &name, &a, PRODUCER, 1)
+        .expect("publish");
 
     let fresh = mutate_state(&format!("{case}-fresh"), "", None);
-    let pulled = receipts::pull_mutate(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &name,
-        &fresh,
-    )
-    .expect("pull");
+    let pulled =
+        receipts::pull_mutate(&forge, REMOTE, &one.join(".git"), &name, &fresh).expect("pull");
     let journal = batten::mutate::schema::journal_text(&fresh.join("verdicts"));
     assert!(
         journal.contains("ka\tcaught\tma\n"),
@@ -1552,7 +1530,7 @@ fn a_published_pack_carries_each_object_once() {
     let bare = state_repo(case);
     let packs = std::sync::Arc::new(batten_base::fetch::Shared::new(Vec::<Vec<String>>::new()));
     let seen = std::sync::Arc::clone(&packs);
-    stand_up(bare.clone(), move |call| {
+    let forge = stand_up(bare.clone(), move |call| {
         if call.url.ends_with("/git-receive-pack") {
             let body = call.body.unwrap_or_default();
             let at = body
@@ -1579,7 +1557,7 @@ fn a_published_pack_carries_each_object_once() {
         .unwrap();
     }
     let name = receipts::reference(BRANCH).unwrap();
-    let published = publish(&one, &state, &name, 1_700_000_000);
+    let published = publish(&forge, &one, &state, &name, 1_700_000_000);
     assert_eq!(published.count, 3, "{published:?}");
     let packs = packs.borrow();
     assert!(!packs.is_empty(), "a pack was pushed");
@@ -1648,7 +1626,7 @@ fn own_slot() -> u8 {
 fn two_writers_on_one_branch_both_survive() {
     let case = "store-two-writers";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
     let (a, b) = (units_at(case, "a"), units_at(case, "b"));
@@ -1656,30 +1634,10 @@ fn two_writers_on_one_branch_both_survive() {
         .unwrap();
     b.put(batten_facts::unit_store::STEP, b"key-b", b"value-b", "c1")
         .unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &a,
-        1,
-    )
-    .expect("publish a");
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &b,
-        2,
-    )
-    .expect("publish b");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &a, 1).expect("publish a");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &b, 2).expect("publish b");
     let reader = units_at(case, "reader");
-    let pulled = receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-    )
-    .expect("pull");
+    let pulled = receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("pull");
     assert_eq!(pulled, 2, "both rows pulled");
     let step = batten_facts::unit_store::STEP;
     assert_eq!(
@@ -1706,28 +1664,15 @@ fn two_writers_on_one_branch_both_survive() {
 fn a_reader_in_the_writers_clone_pulls_what_the_writer_published() {
     let case = "store-reader-in-writer-clone";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let writer = units_at(case, "writer");
     writer
         .put(batten_facts::unit_store::STEP, b"key-w", b"value-w", "c1")
         .unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
     let reader = units_at(case, "reader");
-    let pulled = receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &reader,
-    )
-    .expect("pull");
+    let pulled = receipts::pull_rows(&forge, REMOTE, &one.join(".git"), &reader).expect("pull");
     assert_eq!(pulled, 1, "the published row is pulled");
     assert_eq!(
         reader
@@ -1769,7 +1714,7 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
     .to_owned();
     let moved = std::sync::Arc::new(batten_base::fetch::Shared::new(false));
     let (hook_bare, hook_ref, hook_moved) = (bare.clone(), start.clone(), moved.clone());
-    stand_up(bare.clone(), move |call| {
+    let forge = stand_up(bare.clone(), move |call| {
         if call.url.ends_with("/git-receive-pack") && !hook_moved.replace(true) {
             git_in(&hook_bare, &["update-ref", &hook_ref, &rival]);
         }
@@ -1778,14 +1723,8 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
     writer
         .put(batten_facts::unit_store::STEP, b"key-w", b"value-w", "c1")
         .unwrap();
-    let published = receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
+    let published =
+        receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
     assert!(moved.get(), "the rival moved the first slot");
     assert_eq!(
         published.reference,
@@ -1793,13 +1732,7 @@ fn a_writer_that_loses_the_swap_takes_the_next_slot() {
         "the writer took the next slot"
     );
     let reader = units_at(case, "reader");
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-    )
-    .expect("pull");
+    receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("pull");
     assert_eq!(
         reader
             .get(batten_facts::unit_store::STEP, b"key-w")
@@ -1826,35 +1759,16 @@ fn a_pull_of_slots_already_held_is_one_listing() {
     let bare = state_repo(case);
     let calls = std::sync::Arc::new(batten_base::fetch::Shared::new(0_usize));
     let counted = calls.clone();
-    stand_up(bare.clone(), move |_| counted.set(counted.get() + 1));
+    let forge = stand_up(bare.clone(), move |_| counted.set(counted.get() + 1));
     let one = first_clone(case);
     let writer = units_at(case, "writer");
     writer
         .put(batten_facts::unit_store::STEP, b"key-h", b"value-h", "c1")
         .unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-    )
-    .expect("the first pull");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    receipts::pull_rows(&forge, REMOTE, &one.join(".git"), &writer).expect("the first pull");
     calls.set(0);
-    let pulled = receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-    )
-    .expect("pull");
+    let pulled = receipts::pull_rows(&forge, REMOTE, &one.join(".git"), &writer).expect("pull");
     assert_eq!(pulled, 0, "nothing new");
     assert_eq!(calls.get(), 1, "one listing and no fetch");
 }
@@ -1865,7 +1779,7 @@ fn a_pull_of_slots_already_held_is_one_listing() {
 fn a_branch_cut_after_a_landing_reads_the_landed_rows() {
     let case = "store-branch-cut";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
     crate::common::branch_here(&two, "cut-after-landing");
@@ -1874,23 +1788,10 @@ fn a_branch_cut_after_a_landing_reads_the_landed_rows() {
     writer
         .put(batten_facts::unit_store::STEP, b"key-l", b"value-l", "c1")
         .unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
     let reader = units_at(case, "reader");
     reader.set_origin("verify", "cut-after-landing");
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-    )
-    .expect("pull");
+    receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("pull");
     assert_eq!(
         reader
             .get(batten_facts::unit_store::STEP, b"key-l")
@@ -1954,7 +1855,7 @@ fn a_start_pushes_what_a_killed_process_left_unexported() {
 fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
     let case = "store-shared-retention";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
     let writer = units_at(case, "writer");
@@ -1963,34 +1864,15 @@ fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
     writer.put(step, b"key-old", b"value-old", "c1").unwrap();
     writer.set_origin("s", "newer");
     writer.put(step, b"key-new", b"value-new", "c2").unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
-    let removed = receipts::retain_shared(
-        &batten::rest::Fixture::live(),
-        (REMOTE, &one.join(".git")),
-        0,
-        "newer",
-        2,
-    )
-    .expect("retain");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
+    let removed = receipts::retain_shared(&forge, (REMOTE, &one.join(".git")), 0, "newer", 2)
+        .expect("retain");
     assert_eq!(
         removed, 1,
         "the oldest group went and the own branch stayed"
     );
     let reader = units_at(case, "reader");
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-    )
-    .expect("pull");
+    receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("pull");
     assert_eq!(
         reader.get(step, b"key-old").unwrap(),
         None,
@@ -2013,7 +1895,7 @@ fn shared_retention_goes_by_stamp_and_never_reads_a_clock() {
 fn a_claim_crosses_as_its_record_alone() {
     let case = "store-claim-record";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
     let receipts_one = one.join(".git").join("batten-receipts");
@@ -2041,24 +1923,11 @@ fn a_claim_crosses_as_its_record_alone() {
             .is_some(),
         "mint put the claim record in A's store"
     );
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
     drop(writer);
     let reader = batten_facts::unit_store::open(&batten::record::units_path(&two).unwrap())
         .expect("B's store");
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-    )
-    .expect("pull");
+    receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("pull");
     assert!(
         reader
             .get(batten_facts::unit_store::CLAIM, key.as_bytes())
@@ -2086,7 +1955,7 @@ fn a_claim_crosses_as_its_record_alone() {
 fn a_released_claim_stays_released_in_a_container_that_held_it() {
     let case = "store-claim-tombstone";
     let bare = state_repo(case);
-    stand_up(bare.clone(), |_| {});
+    let forge = stand_up(bare.clone(), |_| {});
     let one = first_clone(case);
     let two = second_clone(case, &one);
     let receipts_one = one.join(".git").join("batten-receipts");
@@ -2108,24 +1977,11 @@ fn a_released_claim_stays_released_in_a_container_that_held_it() {
     let carry = |from: &Path, to: &Path| {
         let writer = batten_facts::unit_store::open(&batten::record::units_path(from).unwrap())
             .expect("writer's store");
-        receipts::publish_rows(
-            &batten::rest::Fixture::live(),
-            REMOTE,
-            &from.join(".git"),
-            &writer,
-            1,
-        )
-        .expect("publish");
+        receipts::publish_rows(&forge, REMOTE, &from.join(".git"), &writer, 1).expect("publish");
         drop(writer);
         let reader = batten_facts::unit_store::open(&batten::record::units_path(to).unwrap())
             .expect("reader's store");
-        receipts::pull_rows(
-            &batten::rest::Fixture::live(),
-            REMOTE,
-            &to.join(".git"),
-            &reader,
-        )
-        .expect("pull");
+        receipts::pull_rows(&forge, REMOTE, &to.join(".git"), &reader).expect("pull");
     };
     carry(&one, &two);
     assert_eq!(
@@ -2173,7 +2029,7 @@ pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
     let hooks = bare.join("hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     std::fs::write(hooks.join("pre-receive-refuses"), "refused-value").unwrap();
-    stand_up(bare, |_| {});
+    let forge = stand_up(bare, |_| {});
     let one = first_clone(case);
     let writer = units_at(case, "writer");
     let step = batten_facts::unit_store::STEP;
@@ -2181,23 +2037,10 @@ pub(crate) fn store_refuses_a_row(case: &str) -> (usize, usize, bool, bool) {
         .put(step, b"key-ok", b"accepted-value", "c1")
         .unwrap();
     writer.put(step, b"key-no", b"refused-value", "c1").unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
     let unpushed = writer.unexported(step).unwrap().len();
     let reader = units_at(case, "reader");
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &reader,
-    )
-    .expect("pull");
+    receipts::pull_rows(&forge, REMOTE, &one.join(".git"), &reader).expect("pull");
     let accepted = reader.get(step, b"key-ok").unwrap().as_deref() == Some(&b"accepted-value"[..]);
     let refused = reader.get(step, b"key-no").unwrap().is_some();
     let dropped = usize::from(writer.get(step, b"key-no").unwrap().is_some() && !refused);
@@ -2227,19 +2070,12 @@ pub(crate) fn pulled_into_clones(
     source: &Path,
     kinds: &[&[&str]],
 ) -> Vec<(usize, u64)> {
-    stand_up(state_repo(case), |_| {});
+    let forge = stand_up(state_repo(case), |_| {});
     let writer = units_at(case, "writer");
     let step = batten_facts::unit_store::STEP;
     writer.put(step, b"key-a", b"value-a", "c1").unwrap();
     writer.put(step, b"key-b", b"value-b", "c1").unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &source.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
+    receipts::publish_rows(&forge, REMOTE, &source.join(".git"), &writer, 1).expect("publish");
     git_in(source, &["config", "uploadpack.allowFilter", "true"]);
     let url = format!("file://{}", source.display());
     kinds
@@ -2253,13 +2089,7 @@ pub(crate) fn pulled_into_clones(
             git_in(source, &args);
             let before = objects_in(&clone);
             let reader = units_at(case, &format!("reader-{index}"));
-            receipts::pull_rows(
-                &batten::rest::Fixture::live(),
-                REMOTE,
-                &clone.join(".git"),
-                &reader,
-            )
-            .expect("pull");
+            receipts::pull_rows(&forge, REMOTE, &clone.join(".git"), &reader).expect("pull");
             let pulled = [&b"key-a"[..], b"key-b"]
                 .iter()
                 .filter(|key| reader.get(step, key).unwrap().is_some())
@@ -2297,7 +2127,7 @@ pub(crate) fn store_answers(
     seed_remote(&bare);
     let pushes = std::sync::Arc::new(AtomicUsize::new(0));
     let counted = std::sync::Arc::clone(&pushes);
-    stand_up(bare, move |call| {
+    let forge = stand_up(bare, move |call| {
         if call.url.ends_with("/git-receive-pack") {
             counted.fetch_add(1, Ordering::SeqCst);
         }
@@ -2318,22 +2148,9 @@ pub(crate) fn store_answers(
         .iter()
         .all(|key| writer.get(step, key).unwrap().is_some());
     let unexported = writer.unexported(step).unwrap().len();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1).expect("publish");
     let reader = open(&two);
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-    )
-    .expect("pull");
+    receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("pull");
     let pulled = [&b"fixture-a"[..], b"fixture-b"]
         .iter()
         .all(|key| reader.get(step, key).unwrap().is_some());
@@ -2576,36 +2393,34 @@ pub(crate) fn writers_publish_at_once(case: &str, writers: usize, existing: bool
             if call.url.ends_with("/git-receive-pack") {
                 pushes.fetch_add(1, Ordering::Relaxed);
             }
-        });
+        })
     };
     let one = first_clone(case);
     let git = one.join(".git");
     let step = batten_facts::unit_store::STEP;
     if existing {
-        serve_counted(bare.clone(), pushes.clone());
+        let forge = serve_counted(bare.clone(), pushes.clone());
         let first = units_at(case, "first");
         first.put(step, b"key-first", b"value-first", "c0").unwrap();
-        receipts::publish_rows(&batten::rest::Fixture::live(), REMOTE, &git, &first, 1)
-            .expect("the first publish");
+        receipts::publish_rows(&forge, REMOTE, &git, &first, 1).expect("the first publish");
     }
     let before = pushes.load(Ordering::Relaxed);
     // EVERY WRITER AT ONCE, one worker each. THE STAND-IN IS PER THREAD: each
     // writer serves the one store through its own, stood up in its item.
     let numbered: Vec<usize> = (0..writers).collect();
     let green: usize = batten_ambient::thread::fan_out(&numbered, numbered.len().max(1), &|&n| {
-        serve_counted(bare.clone(), pushes.clone());
+        let forge = serve_counted(bare.clone(), pushes.clone());
         let units = units_at(case, &format!("w{n}"));
         let key = format!("key-{n}");
         units.put(step, key.as_bytes(), b"value", "c1").unwrap();
-        receipts::publish_rows(&batten::rest::Fixture::live(), REMOTE, &git, &units, 2).is_ok()
+        receipts::publish_rows(&forge, REMOTE, &git, &units, 2).is_ok()
     })
     .into_iter()
     .map(|wrote| usize::from(wrote.expect("a writer")))
     .sum();
-    serve_counted(bare, pushes.clone());
+    let forge = serve_counted(bare, pushes.clone());
     let reader = units_at(case, "reader");
-    let readable =
-        receipts::pull_rows(&batten::rest::Fixture::live(), REMOTE, &git, &reader).expect("pull");
+    let readable = receipts::pull_rows(&forge, REMOTE, &git, &reader).expect("pull");
     Wave {
         green,
         pushes: pushes.load(Ordering::Relaxed) - before,

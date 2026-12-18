@@ -547,6 +547,55 @@ pub fn redirect_calls(
     redirect_calls_within(source, edition, (from, to), &[])
 }
 
+/// Each expression statement `f(ARGS);` whose callee is one of `functions`
+/// becomes `let <bind> = f(ARGS);` (schema 1.13): a call whose effect a case
+/// relied on now hands back the value the case holds instead (AU27, a stand-in
+/// installed for the process becomes the run's forge value). A call already
+/// bound, one used as a value, a method of the name and a call inside a macro's
+/// tokens are left, so a re-run binds nothing.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn bind_calls(
+    source: &str,
+    edition: Edition,
+    functions: &[&str],
+    bind: &str,
+) -> Result<String, CouldNotLook> {
+    let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let mut starts: Vec<usize> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::ExprStmt::cast)
+        .filter_map(|statement| match statement.expr()? {
+            ast::Expr::CallExpr(call) => match call.expr()? {
+                ast::Expr::PathExpr(callee)
+                    if functions
+                        .contains(&squeezed(&callee.syntax().text().to_string()).as_str()) =>
+                {
+                    Some(usize::from(statement.syntax().text_range().start()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    starts.sort_unstable_by_key(|start| std::cmp::Reverse(*start));
+    let mut out = source.to_owned();
+    for start in starts {
+        out.insert_str(start, &format!("let {bind} = "));
+    }
+    Ok(out)
+}
+
 /// Remove every `const` item named in `names`, with its doc comments and
 /// attributes (S1, 18 Dec: the read bounds no read uses any more). Only an
 /// item's own name is matched: a use of the name, a string, a comment or a

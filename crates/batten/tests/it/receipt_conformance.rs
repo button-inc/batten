@@ -4913,7 +4913,7 @@ fn held_store_call(id: &str) -> Outcome {
     );
     let one = wired_clone(&case, &host);
     let state = common::scratch(&format!("{case}-state")).join("state");
-    mint(&one, &state, "verify");
+    mint(&batten::rest::Fixture::live(), &one, &state, "verify");
     let (service, kind, verb_name) = if push {
         ("/git-receive-pack", "push", "publish")
     } else {
@@ -8429,7 +8429,7 @@ fn a_publish_stopped_during_its_push_publishes_on_the_same_command_again() {
     );
     let one = wired_clone(&case, &host);
     let state = common::scratch(&format!("{case}-state")).join("state");
-    mint(&one, &state, "verify");
+    mint(&batten::rest::Fixture::live(), &one, &state, "verify");
 
     // HELD IN PROCESS (the trophy): the push is read and never answered, and
     // the in-memory host's held reply stops the publish there, where a
