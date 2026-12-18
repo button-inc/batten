@@ -11,7 +11,7 @@
 
 # The config schema version. This build supports version 1.
 version = 1
-engine = { source = "79e73516b14217fb4c5a8792d5b54b463f0d917f502d870116e0e2290ffa713a" }
+engine = { source = "fde031c32dc0f633c28bfe0ca897a206c80d3fd715bcc2a0e80fad525d8647d0" }
 
 # Minimum Batten version permitted to read this file (semver). Enforced: a binary
 # older than this refuses to run rather than reporting green over rules it does
@@ -6769,6 +6769,18 @@ scope = "mediated_call"
 preset = "claude-code-state"
 severity = "deny"
 
+# CLOUD-2904, consumer #1 first. In a Claude Code cloud session (the preset's own
+# detection; nowhere else is it in force) a call that goes around the agent proxy
+# is refused: around it the forge answers unauthenticated, on the allowance the
+# container's address shares.
+[[rule]]
+id = "proxy route skipped"
+no_fix_reason = "class 3 (a call rewrite): the subject is a tool call refused before it runs, so nothing persists for a command to repair; the refusal's route names the proxied call"
+kind = "policy"
+scope = "mediated_call"
+preset = "claude-code-egress"
+severity = "deny"
+
 # CLOUD-2858, consumer #1 first. The owner's ruling (2026-11-23): the gate
 # decides a dispatch, never a question to the owner. A `create_session` or
 # `send_message` whose message fails the brief lint is refused with the section
@@ -12120,6 +12132,7 @@ gates = [
   "claude-code-dispatch",
   "claude-code-dispatch-archive",
   "claude-code-dispatch-ready",
+  "claude-code-egress",
   "claude-code-state",
   "awk-regex",
   "cap-drift",

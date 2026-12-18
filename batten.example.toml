@@ -471,8 +471,8 @@ model = "some-model-id"
 # common practices, and enabling one is a rule row naming it. `batten config show`
 # lists what this binary carries; today that is `check-verdict`, `ci-hygiene`,
 # `ci-signal`, `claude-code-cloud`, `claude-code-dispatch`,
-# `claude-code-dispatch-archive`, `claude-code-dispatch-ready`, `claude-code-plan`,
-# `claude-code-state`, `commit-hygiene`,
+# `claude-code-dispatch-archive`, `claude-code-dispatch-ready`, `claude-code-egress`,
+# `claude-code-plan`, `claude-code-state`, `commit-hygiene`,
 # `engine-hygiene`,
 # `landing-loop`, `lease-asserted`, `linear-history`, `mise`, `pinned-toolchain`, `red-head`,
 # `rego-hygiene`, `release-hygiene`, `rust`, `shell-hygiene`, `supply-chain`, `tracker-hygiene` and

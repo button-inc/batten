@@ -263,6 +263,15 @@ pub struct Activation {
     pub forces_host: Option<crate::environment::Host>,
 }
 
+/// A Claude Code cloud session: the harness's own host statement
+/// (`Harness::host_signal`), forcing the disposable host. Every preset for that
+/// session names this one value, so their detections never drift apart.
+pub const CLAUDE_CODE_CLOUD: Activation = Activation {
+    harness: crate::config_model::Harness::ClaudeCode,
+    variable: ("CLAUDE_CODE_REMOTE", "true"),
+    forces_host: Some(crate::environment::Host::Disposable),
+};
+
 impl Activation {
     /// Whether the condition holds for `harness`, reading the environment
     /// through `read`.
@@ -1090,23 +1099,18 @@ than its producer, which writes whole or removes, and reads the same way.",
     // the document as an argument so they decide alike on bytecode
     // (`ffe374050`, `7ebec5f9e`); no call is admitted or refused differently.
     //
-    // VERSION 1.3.0, a minor bump (refuses what it admitted): in a Claude Code
-    // cloud session a call that goes around the agent proxy is refused
-    // (CLOUD-2904): around it the forge answers unauthenticated, on an
-    // allowance the container's address shares. The preset is now in force
-    // only where it detects that session (`activation`), so off it every row
-    // admits what 1.2.1 refused.
+    // VERSION 1.3.0, a minor bump (admits what it refused): the preset is now
+    // in force only where it detects a Claude Code cloud session
+    // (`activation`, CLOUD-2904), so off it every row admits what 1.2.1
+    // refused; there it states the container is disposable. The proxy rule
+    // that detection carries is `claude-code-egress`, its own preset.
     Manifest {
         name: "claude-code-cloud",
         // DETECTED, NEVER ASSUMED (18 Dec, operator): the preset is in force
         // only in a Claude Code cloud session, and there it states the
         // container is disposable. A disposable host under another harness, or
         // a developer's own Claude Code, loads none of its rows.
-        activation: Some(Activation {
-            harness: crate::config_model::Harness::ClaudeCode,
-            variable: ("CLAUDE_CODE_REMOTE", "true"),
-            forces_host: Some(crate::environment::Host::Disposable),
-        }),
+        activation: Some(CLAUDE_CODE_CLOUD),
         version: semver::Version::new(1, 3, 0),
         composition: None,
         suggested: true,
@@ -1150,14 +1154,6 @@ than its producer, which writes whole or removes, and reads the same way.",
                 pointer: "<preset:claude-code-cloud>/plan-mode-refuses-writes.rego",
                 embedded_source: include_str!(
                     "policy/presets/claude-code-cloud/plan-mode-refuses-writes.rego"
-                ),
-            },
-            PresetModule {
-                scope: RuleScope::MediatedCall,
-                provider: None,
-                pointer: "<preset:claude-code-cloud>/forge-egress-is-proxied.rego",
-                embedded_source: include_str!(
-                    "policy/presets/claude-code-cloud/forge-egress-is-proxied.rego"
                 ),
             },
             PresetModule {
@@ -1210,23 +1206,6 @@ preset exists to remove — so the call is refused instead, and nobody has to an
 read, the plan file itself, and leaving plan mode are never refused, nor are the two remedies \
 other gates name while they hold the session: its setup dispatch and its state-repository attach.",
                 routes: &[run("plan run first", "ExitPlanMode, then make the call")],
-                applicability: Applicability::Advice,
-            },
-            VendoredVerdict {
-                id: "proxy route skipped",
-                gloss: "a call in a hosted container told to go around the agent proxy",
-                class: "A harness's cloud container reaches the network through an agent proxy \
-that adds the session's own credential to every request it carries. Around it the request still \
-arrives, so nothing fails at once: the forge answers it unauthenticated, on a small hourly \
-allowance shared by every reader of the container's address, and private repositories read as \
-absent. One session's probes around the proxy spent that allowance and every forge read after \
-them answered 403 until the hour turned.",
-                routes: &[run(
-                    "proxy route first",
-                    "make the call through the proxy the container sets, as every client here \
-does by default: drop `--noproxy`, the unset or emptied proxy variable, or the forge host from \
-`NO_PROXY`",
-                )],
                 applicability: Applicability::Advice,
             },
             VendoredVerdict {
@@ -3033,6 +3012,46 @@ repository that may run without its state repository declares `[receipt] state_r
         patterns: &[],
         codemods: &[],
     },
+    // CLOUD-2904, ITS OWN PRESET for the reason `claude-code-state` is: the
+    // claude-code-cloud row's id is its class token, and a row id spelled as a
+    // class must be that class's sole raiser. In force on the same detection,
+    // so a Claude Code cloud session never goes around its agent proxy, and
+    // nowhere else is asked.
+    Manifest {
+        name: "claude-code-egress",
+        activation: Some(CLAUDE_CODE_CLOUD),
+        version: semver::Version::new(0, 0, 1),
+        composition: None,
+        suggested: true,
+        install: None,
+        modules: &[PresetModule {
+            scope: RuleScope::MediatedCall,
+            provider: None,
+            pointer: "<preset:claude-code-egress>/forge-egress-is-proxied.rego",
+            embedded_source: include_str!(
+                "policy/presets/claude-code-egress/forge-egress-is-proxied.rego"
+            ),
+        }],
+        verdicts: &[VendoredVerdict {
+            id: "proxy route skipped",
+            gloss: "a call in a hosted container told to go around the agent proxy",
+            class: "A harness's cloud container reaches the network through an agent proxy \
+that adds the session's own credential to every request it carries. Around it the request still \
+arrives, so nothing fails at once: the forge answers it unauthenticated, on a small hourly \
+allowance shared by every reader of the container's address, and private repositories read as \
+absent. One session's probes around the proxy spent that allowance and every forge read after \
+them answered 403 until the hour turned.",
+            routes: &[run(
+                "proxy route first",
+                "make the call through the proxy the container sets, as every client here does \
+by default: drop `--noproxy`, the unset or emptied proxy variable, or the forge host from \
+`NO_PROXY`",
+            )],
+            applicability: Applicability::Advice,
+        }],
+        patterns: &[],
+        codemods: &[],
+    },
 ];
 
 /// The `landing-loop` preset's `[[stage]]` composition (CLOUD-2998): the one
@@ -3178,6 +3197,27 @@ mod activation_tests {
             forced_host(["git"], Some(Harness::ClaudeCode), &cloud),
             None
         );
+    }
+
+    /// THE PRESETS' DETECTION IS THE HARNESS'S OWN HOST STATEMENT, so the setup
+    /// step's disposable check (`hook::disposable_here`) and the presets agree.
+    /// Fails by: either Claude Code Cloud preset carrying another detection, or
+    /// the shared one drifting from `Harness::host_signal`.
+    #[test]
+    fn both_cloud_presets_detect_by_the_harness_host_signal() {
+        use crate::hook::HarnessExt as _;
+        let signal = super::CLAUDE_CODE_CLOUD.harness.host_signal();
+        assert_eq!(signal, Some(super::CLAUDE_CODE_CLOUD.variable));
+        for name in ["claude-code-cloud", "claude-code-egress"] {
+            let manifest = super::MANIFESTS
+                .iter()
+                .find(|manifest| manifest.name == name);
+            assert_eq!(
+                manifest.and_then(|manifest| manifest.activation),
+                Some(super::CLAUDE_CODE_CLOUD),
+                "{name}"
+            );
+        }
     }
 }
 

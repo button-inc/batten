@@ -187,6 +187,8 @@ const PRESET_SCOPES: &[(&str, &[bool])] = &[
     // CLOUD-3140: enabled at `mediated_call` by `check run missing`.
     ("claude-code-dispatch-archive", &[false]),
     ("claude-code-state", &[false]),
+    // CLOUD-2904: enabled at `mediated_call` by `proxy route skipped`.
+    ("claude-code-egress", &[false]),
     ("ci-signal", &[true]),
     ("supply-chain", &[true]),
     ("tracker-hygiene", &[true]),

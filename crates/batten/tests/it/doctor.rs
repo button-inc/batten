@@ -1519,7 +1519,8 @@ fn gaps_fixture(name: &str) -> PathBuf {
         .build()
 }
 
-/// One `PreToolUse` shell call in `mode`, adjudicated; returns what the host saw.
+/// One `PreToolUse` shell call in `mode`, adjudicated in a Claude Code cloud
+/// session (the plan-mode preset's detection); returns what the host saw.
 fn adjudicate_shell(dir: &Path, mode: &str, command: &str) -> String {
     let payload = batten_facts::json::json!({
         "hook_event_name": "PreToolUse",
@@ -1528,8 +1529,13 @@ fn adjudicate_shell(dir: &Path, mode: &str, command: &str) -> String {
         "tool_input": { "command": command },
     })
     .to_string();
-    let outcome =
-        common::run_with_stdin(dir, &["adjudicate", "--harness", "claude-code"], &payload);
+    let outcome = common::in_process()
+        .args(["adjudicate", "--harness", "claude-code"])
+        .env(common::CLOUD_SESSION.0, common::CLOUD_SESSION.1)
+        .current_dir(dir)
+        .stdin_text(&payload)
+        .output()
+        .expect("an in-process run answers");
     format!("{}{}", stdout(&outcome), common::stderr(&outcome))
 }
 

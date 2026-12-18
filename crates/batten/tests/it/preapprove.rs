@@ -987,8 +987,9 @@ fn a_worktree_spawn_is_refused_in_auto() {
     // refusal this case once asserted for every host now holds only on a
     // disposable one. Pinned here beside the refusal, so the host is the one
     // thing that moves the decision, with both of the host's signals absent.
-    // The spawn's scope holds both host signals unset.
-    let refused = documents(&worktree)
+    // The spawn's scope holds both host signals off: no cloud session, no
+    // declared environment.
+    let refused = documents_with(&[("CLAUDE_CODE_REMOTE", "false")], &worktree)
         .iter()
         .find_map(|document| {
             let inner = document.get("hookSpecificOutput")?;
@@ -1505,7 +1506,7 @@ fn a_plan_mode_session_attaches_its_state_repository() {
             "tool_input": { "owner": "acme", "repo": "state", "access": "push" },
         });
         let (_, out, _) = common::adjudicate_under(
-            common::spawn_env().set("BATTEN_STATE_REPO", "acme/state"),
+            common::session_env().set("BATTEN_STATE_REPO", "acme/state"),
             &dir,
             &["--harness", "claude-code"],
             &payload.to_string(),

@@ -13,14 +13,19 @@
 # proxy spent that allowance, and every forge read after them answered 403
 # until the hour turned, its own recording run included.
 #
-# NO CONDITION OF ITS OWN: the `claude-code-cloud` preset as a whole is in force
-# only where it detects a Claude Code cloud session (`Manifest::activation`), so
-# this module never asks where it runs. On a developer's machine, or a
-# disposable host under another harness, the preset loads none of its rows.
+# NO CONDITION OF ITS OWN: the `claude-code-egress` preset as a whole is in
+# force only where it detects a Claude Code cloud session
+# (`Manifest::activation`, the same detection as `claude-code-cloud`), so this
+# module never asks where it runs. On a developer's machine, or a disposable
+# host under another harness, the preset loads none of its rows.
+#
+# ITS OWN PRESET, NOT A `claude-code-cloud` MODULE: that preset's row id is its
+# class token, and a row id spelled as a class must be that class's sole
+# raiser, so this verdict there refused the config at load.
 #
 # A PRESET, SO THE SPELLINGS ARE INLINE (`rules/policy-modules.md`): a
 # `[[pattern]]` row is consumer config a preset cannot read.
-package batten.claude_code_cloud
+package batten.claude_code_egress
 
 import rego.v1
 
