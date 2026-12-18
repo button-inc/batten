@@ -31380,7 +31380,7 @@ fn record_state(root: &Path, overrides: &Overrides) {
     if !stop_gate_on(root, |gates| gates.drain) || !drain_needed(git::uncommitted(root).ok()) {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = crate::own_image::running_image() else {
         // Could-not-look: no binary path, no record. Silent by design — this is
         // the advisory path, and a boundary that cannot start its own drain must
         // not turn that into a verdict about the turn.

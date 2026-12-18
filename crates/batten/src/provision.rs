@@ -1122,7 +1122,8 @@ fn link_onto_path(
 /// rewrites it, and [`freshness_of`] treats a launcher naming a missing
 /// interpreter as stale so the next apply does.
 fn launcher(entry: &Provision, cached: &Path) -> Result<Vec<u8>> {
-    let batten = std::env::current_exe().context("locate the running batten for the launcher")?;
+    let batten =
+        crate::own_image::named_image().context("locate the running batten for the launcher")?;
     let instructions = batten_facts::json::json!({
         "exec": cached,
         "env": entry.env,

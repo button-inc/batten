@@ -4895,7 +4895,7 @@ pub fn resolve_command(root: &Path, step: &str, command: &[String]) -> Result<Re
     };
     let var = |name: &str| env_var(root, name);
     let engine = || {
-        std::env::current_exe()
+        crate::own_image::named_image()
             .ok()
             .map(|path| path.to_string_lossy().into_owned())
     };
@@ -6659,7 +6659,7 @@ fn graph_phase<'a>(
                 crate::exec::published_var("BATTEN_BIN")
                     .or_else(|| batten_ambient::host::var("BATTEN_BIN"))
                     .or_else(|| {
-                        std::env::current_exe()
+                        crate::own_image::named_image()
                             .ok()
                             .map(|path| path.to_string_lossy().into_owned())
                     })

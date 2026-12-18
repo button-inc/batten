@@ -812,11 +812,7 @@ pub fn wrap(
     std::fs::create_dir_all(&journal)?;
     let config = state.join("nextest.toml");
     let image = super::running_image()?;
-    let exe = if image.starts_with("/proc") {
-        std::env::current_exe()?
-    } else {
-        image.clone()
-    };
+    let exe = crate::own_image::named_image()?;
     let wrapper = pinned_wrapper(state, &exe, &image)?;
     crate::durable::replace(
         &config,
@@ -2733,7 +2729,7 @@ fn request_seed(root: &Path) -> Seeded {
     // the reach store stood at 4 Dec and every engine change re-ran all 12,772
     // cases. A stage of the lap is the lap's work, not a process beside it.
     if lap_stage_here(&git_dir) {
-        let Ok(exe) = std::env::current_exe() else {
+        let Ok(exe) = crate::own_image::running_image() else {
             return Seeded::Covered;
         };
         let argv = [
@@ -2768,7 +2764,7 @@ fn request_seed(root: &Path) -> Seeded {
     if batten_base::task::singleton_holder(&git_dir, SEED_TASK).is_some() {
         return Seeded::Spawned;
     }
-    let Ok(exe) = std::env::current_exe() else {
+    let Ok(exe) = crate::own_image::running_image() else {
         return Seeded::Covered;
     };
     crate::exec::detached(

@@ -1228,7 +1228,7 @@ pub fn link_git_hooks(dir: &Path, check: bool) -> Result<GateReport> {
             "wiring gate: this checkout's hooks directory does not resolve".to_owned(),
         ));
     };
-    let exe = std::env::current_exe()
+    let exe = crate::own_image::named_image()
         .map_err(|error| anyhow::anyhow!("wiring gate: the running binary: {error}"))?;
     let declared = crate::resolve::resolve(&root, &crate::resolve::Overrides::default())
         .ok()

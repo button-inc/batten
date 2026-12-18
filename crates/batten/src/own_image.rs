@@ -46,3 +46,35 @@ pub(crate) fn running_image() -> std::io::Result<std::path::PathBuf> {
         std::env::current_exe()
     }
 }
+
+/// The running image BY A NAME ANOTHER PROCESS CAN READ (CLOUD-2904): the one
+/// a case named with [`run_as`], else this binary's own path. For a path that
+/// is written down for later — a launcher, a hook link, `BATTEN_BIN` — where
+/// [`running_image`]'s `/proc/self/exe` would name whichever program reads it.
+///
+/// # Errors
+///
+/// No path can be had for the running binary.
+pub(crate) fn named_image() -> std::io::Result<std::path::PathBuf> {
+    IMAGE
+        .get()
+        .map_or_else(std::env::current_exe, |named| Ok(named.clone()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// A path written down for another process names a file it can run,
+    /// never `/proc/self/exe`, which in the reader names the reader
+    /// (CLOUD-2904).
+    ///
+    /// Fails by: `named_image` answering `running_image`'s `/proc` path.
+    #[test]
+    fn a_named_image_is_never_the_proc_link() {
+        let named = named_image().expect("a path for this binary");
+        assert!(!named.starts_with("/proc"), "{}", named.display());
+        assert!(named.is_file(), "{}", named.display());
+    }
+}

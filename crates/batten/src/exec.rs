@@ -1494,7 +1494,7 @@ pub fn spawn_lock_helper(
     path: &Path,
     mode: batten_ambient::lock_wait::Mode,
 ) -> std::io::Result<std::process::Child> {
-    spawn_lock_helper_as(&std::env::current_exe()?, path, mode)
+    spawn_lock_helper_as(&crate::own_image::running_image()?, path, mode)
 }
 
 /// [`spawn_lock_helper`] run as `program`: a suite drives the real binary.
