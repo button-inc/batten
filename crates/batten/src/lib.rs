@@ -25815,6 +25815,7 @@ fn dispatch_envelope(
         install_pending: &call.install_pending,
         session_parent: &call.session_parent,
         state_repo: &call.state_repo,
+        host: policy.forced_host(),
         lap_held: &call.lap_held,
         commit_stamp: &call.commit_stamp,
         discards: &call.discards,

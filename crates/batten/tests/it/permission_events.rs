@@ -61,8 +61,12 @@ fn shell(event: &str, mode: Option<&str>, command: &str) -> String {
 
 /// The hook's exit, and every document it put on stdout, parsed.
 fn adjudicate(root: &Path, payload: &str) -> (Option<i32>, Vec<batten_facts::json::Value>) {
+    // THE SESSION THESE CASES MODEL, STATED (18 Dec): a Claude Code cloud
+    // session, where the `claude-code-cloud` preset is in force.
+    let mut door = common::batten();
+    door.env(common::CLOUD_SESSION.0, common::CLOUD_SESSION.1);
     let outcome = common::stdin_run(
-        &mut common::batten(),
+        &mut door,
         root,
         &["adjudicate", "--harness", "claude-code"],
         payload,

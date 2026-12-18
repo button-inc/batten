@@ -175,9 +175,11 @@ fn documents_at_host_max(ms: &str, payload: &str) -> Vec<batten_facts::json::Val
 /// [`documents`] with each of `vars` set on the spawn's environment, through
 /// the host-environment seam rather than a spawned child's (CLOUD-2904).
 fn documents_with(vars: &[(&str, &str)], payload: &str) -> Vec<batten_facts::json::Value> {
-    let env = vars.iter().fold(common::spawn_env(), |env, (name, value)| {
-        env.set(name, *value)
-    });
+    let env = vars
+        .iter()
+        .fold(common::session_env(), |env, (name, value)| {
+            env.set(name, *value)
+        });
     let (code, out, err) =
         common::adjudicate_under(env, &root(), &["--harness", "claude-code"], payload);
     assert_ne!(code, Some(3), "the verb answered: {err}");
@@ -901,40 +903,66 @@ fn decided_with(vars: &[(&str, &str)], payload: &str) -> (String, String) {
         .unwrap_or_default()
 }
 
-/// In a hosted container a call told to go around the agent proxy is refused
-/// (CLOUD-2904): the engine reads the host from the harness's own statement,
-/// `CLAUDE_CODE_REMOTE=true`, and the preset refuses on it.
+/// In a Claude Code cloud session a call told to go around the agent proxy is
+/// refused (CLOUD-2904): the `claude-code-cloud` preset detects the session
+/// (`CLAUDE_CODE_REMOTE=true` under the Claude Code harness) and is in force.
 ///
-/// Fails by: the engine not filling `input.call.host` from the environment, or
-/// the preset not reading a client's `--noproxy`.
+/// Fails by: the preset not loading where its activation holds, or not reading
+/// a client's `--noproxy`.
 #[test]
 fn a_proxy_bypass_in_a_cloud_container_is_refused() {
     let around = shell(
         "auto",
         "curl -s --noproxy '*' https://api.github.com/rate_limit",
     );
-    let (decision, reason) = decided_with(&[("CLAUDE_CODE_REMOTE", "true")], &around);
+    let (decision, reason) = decided_with(&[], &around);
     assert_eq!(decision, "deny", "{reason}");
     assert!(reason.contains("proxy route skipped"), "{reason}");
 }
 
-/// On a developer's machine the same call is theirs to make: their proxy, if
-/// any, is their own, and a personal token is their route.
+/// On a developer's own Claude Code the same call is theirs to make: their
+/// proxy, if any, is their own, and a personal token is their route. The
+/// preset is out of force, so none of its rows decide.
 ///
-/// Fails by: the preset refusing without reading the host.
+/// Fails by: the preset loading without its detection.
 #[test]
 fn a_proxy_bypass_on_a_machine_is_left_alone() {
     let around = shell(
         "auto",
         "curl -s --noproxy '*' https://api.github.com/rate_limit",
     );
-    let (_, reason) = decided_with(&[], &around);
+    let (_, reason) = decided_with(&[("CLAUDE_CODE_REMOTE", "false")], &around);
+    assert!(!reason.contains("proxy route skipped"), "{reason}");
+}
+
+/// A host declared disposable is not thereby a Claude Code cloud session
+/// (18 Dec): another harness's container, or a CI runner, states
+/// `BATTEN_ENVIRONMENT=disposable` with no agent proxy at all.
+///
+/// Fails by: the cloud preset in force on the declaration rather than its own
+/// detection.
+#[test]
+fn a_disposable_host_without_the_cloud_session_leaves_the_proxy_alone() {
+    let around = shell(
+        "auto",
+        "curl -s --noproxy '*' https://api.github.com/rate_limit",
+    );
+    let (_, reason) = decided_with(
+        &[
+            ("CLAUDE_CODE_REMOTE", "false"),
+            ("BATTEN_ENVIRONMENT", "disposable"),
+        ],
+        &around,
+    );
     assert!(!reason.contains("proxy route skipped"), "{reason}");
 }
 
 /// A worktree spawn stays refused in auto mode on a disposable host: the deny
-/// is composed first. The host is declared, since CLOUD-2709 refuses a worktree
-/// only where the harness says the machine is disposable.
+/// is composed first. CLOUD-2709 refuses a worktree only on a disposable host,
+/// and here nothing declares one (`BATTEN_ENVIRONMENT` is sealed away): the
+/// detected Claude Code cloud session's preset forces the host (18 Dec).
+///
+/// Fails by: the detected preset not forcing `input.call.host`.
 #[test]
 fn a_worktree_spawn_is_refused_in_auto() {
     let worktree = envelope(

@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 11, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 12, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -275,6 +275,18 @@ pub enum Step {
     RemoveConstItems {
         /// The item names.
         names: Vec<String>,
+    },
+    /// Every struct literal of `ty` holding `after` and not `field` gains
+    /// `field: value` on the line after `after`'s.
+    AddStructField {
+        /// The type, as its literal's path ends.
+        ty: String,
+        /// The field the new one follows.
+        after: String,
+        /// The new field's name.
+        field: String,
+        /// Its value, as source.
+        value: String,
     },
     /// Every call of a function any `from` path names keeps only its first
     /// `keep` arguments.
@@ -597,6 +609,12 @@ fn door_step(
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             crate::codemod::remove_const_items(text, edition, &names)
         }
+        Step::AddStructField {
+            ty,
+            after,
+            field,
+            value,
+        } => crate::codemod::add_struct_field(text, edition, (ty, after), (field, value)),
         Step::RedirectChainRoot {
             root,
             methods,
@@ -760,7 +778,8 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::InlineScopeCalls { .. }
             | Step::DropLeadingArgument { .. }
             | Step::RespellLeadingArgument { .. }
-            | Step::RemoveConstItems { .. }) => door_step(door, &text, edition)?,
+            | Step::RemoveConstItems { .. }
+            | Step::AddStructField { .. }) => door_step(door, &text, edition)?,
         };
     }
     Ok(text)
@@ -830,6 +849,7 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::DropLeadingArgument { functions, .. }
             | Step::RespellLeadingArgument { functions, .. } => functions.clone(),
             Step::RemoveConstItems { names } => names.clone(),
+            Step::AddStructField { ty, .. } => vec![format!("{ty} {{")],
             Step::ImportForCalls { method, .. } | Step::ChainFlags { method, .. } => {
                 vec![method.clone()]
             }
@@ -978,6 +998,7 @@ fn based_step(step: &Step, base: &str) -> Step {
         | Step::RespellLeadingArgument { .. }
         | Step::RenameMethodCalls { .. }
         | Step::RemoveConstItems { .. }
+        | Step::AddStructField { .. }
         | Step::PairArguments { .. }) => other.clone(),
         Step::RespellMacro { from, to } => Step::RespellMacro {
             from: from.clone(),

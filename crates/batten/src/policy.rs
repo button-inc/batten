@@ -10710,6 +10710,7 @@ violation contains {"rule": "pair refused", "verdict": "pair refused", "subjects
     /// Two tree modules, one reading a provider's language, and one mediated.
     const MIXED: crate::preset_catalog::Manifest = crate::preset_catalog::Manifest {
         name: "mixed",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,

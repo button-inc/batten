@@ -237,12 +237,85 @@ pub struct Install {
     pub data_dir: (&'static str, &'static str),
 }
 
+/// When a preset is in force, and what it states once it is (18 Dec,
+/// operator: "the whole preset is enabled based on detection. And we want many
+/// presets that can be enabled on a condition").
+///
+/// A preset with an activation compiles its modules only where its condition
+/// holds; elsewhere its enabling rows are inert, never refused, because the
+/// same committed config serves every machine and harness its consumers use.
+/// No module of such a preset repeats the condition: the preset as a whole is
+/// on or off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Activation {
+    /// The harness the preset is for.
+    pub harness: crate::config_model::Harness,
+    /// The variable that harness exports, and the value that means the
+    /// condition holds: Claude Code's cloud sessions export
+    /// `CLAUDE_CODE_REMOTE=true` (measured 2026-11-10).
+    pub variable: (&'static str, &'static str),
+    /// The kind of machine the preset states once in force, `None` where it
+    /// states none. A detected Claude Code Cloud session IS a disposable
+    /// container, so its preset forces `input.call.host` to `disposable`
+    /// whatever `BATTEN_ENVIRONMENT` says; a disposable host is not thereby
+    /// Claude Code Cloud.
+    pub forces_host: Option<crate::environment::Host>,
+}
+
+impl Activation {
+    /// Whether the condition holds for `harness`, reading the environment
+    /// through `read`.
+    #[must_use]
+    pub fn holds(
+        &self,
+        harness: Option<crate::config_model::Harness>,
+        read: &dyn Fn(&str) -> Option<String>,
+    ) -> bool {
+        harness == Some(self.harness) && read(self.variable.0).as_deref() == Some(self.variable.1)
+    }
+}
+
+/// Whether the preset a row enables is in force for `harness`, reading the
+/// environment through `read`: a row naming no preset, or a preset with no
+/// activation, always is.
+#[must_use]
+pub fn in_force(
+    preset: Option<&str>,
+    harness: Option<crate::config_model::Harness>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    preset
+        .and_then(find)
+        .and_then(|manifest| manifest.activation)
+        .is_none_or(|activation| activation.holds(harness, read))
+}
+
+/// The host the in-force presets among `presets` force, the first that states
+/// one, or `None` where none does.
+#[must_use]
+pub fn forced_host<'a>(
+    presets: impl IntoIterator<Item = &'a str>,
+    harness: Option<crate::config_model::Harness>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Option<crate::environment::Host> {
+    presets
+        .into_iter()
+        .filter_map(find)
+        .filter_map(|manifest| manifest.activation)
+        .filter(|activation| activation.holds(harness, read))
+        .find_map(|activation| activation.forces_host)
+}
+
 /// One vendored preset, declared once.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Manifest {
     /// The name a consumer enables, and the only thing they could know before.
     pub name: &'static str,
+    /// The condition the whole preset is in force under, `None` for a preset
+    /// in force wherever a row enables it.
+    pub activation: Option<Activation>,
     /// The manifest's own version.
     ///
     /// Separate from the crate version deliberately, and for the reason
@@ -480,6 +553,7 @@ pub const MANIFESTS: &[Manifest] = &[
     // rows over one preset collide on its predicate ids at load.
     Manifest {
         name: "check-verdict",
+        activation: None,
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
@@ -545,6 +619,7 @@ writing the family, and re-mint the record from the query.",
     },
     Manifest {
         name: "ci-hygiene",
+        activation: None,
         version: semver::Version::new(0, 2, 0),
         composition: None,
         suggested: true,
@@ -750,6 +825,7 @@ value is what does the work, and it is a boolean rather than the string `true`."
     // module is silent.
     Manifest {
         name: "ci-signal",
+        activation: None,
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
@@ -1014,12 +1090,23 @@ than its producer, which writes whole or removes, and reads the same way.",
     // the document as an argument so they decide alike on bytecode
     // (`ffe374050`, `7ebec5f9e`); no call is admitted or refused differently.
     //
-    // VERSION 1.3.0, a minor bump (refuses what it admitted): in a hosted
-    // container a call that goes around the agent proxy is refused
+    // VERSION 1.3.0, a minor bump (refuses what it admitted): in a Claude Code
+    // cloud session a call that goes around the agent proxy is refused
     // (CLOUD-2904): around it the forge answers unauthenticated, on an
-    // allowance the container's address shares.
+    // allowance the container's address shares. The preset is now in force
+    // only where it detects that session (`activation`), so off it every row
+    // admits what 1.2.1 refused.
     Manifest {
         name: "claude-code-cloud",
+        // DETECTED, NEVER ASSUMED (18 Dec, operator): the preset is in force
+        // only in a Claude Code cloud session, and there it states the
+        // container is disposable. A disposable host under another harness, or
+        // a developer's own Claude Code, loads none of its rows.
+        activation: Some(Activation {
+            harness: crate::config_model::Harness::ClaudeCode,
+            variable: ("CLAUDE_CODE_REMOTE", "true"),
+            forces_host: Some(crate::environment::Host::Disposable),
+        }),
         version: semver::Version::new(1, 3, 0),
         composition: None,
         suggested: true,
@@ -1204,6 +1291,7 @@ could-not-look arm exists to refuse.",
     },
     Manifest {
         name: "commit-hygiene",
+        activation: None,
         // 2: the commit is git's projected subcommand, not a `commit` word anywhere
         // in its argv (CLOUD-2813).
         version: semver::Version::new(0, 0, 2),
@@ -1231,6 +1319,7 @@ the pipeline.",
     },
     Manifest {
         name: "landing-loop",
+        activation: None,
         version: semver::Version::new(0, 0, 3),
         composition: Some(LANDING_COMPOSITION),
         suggested: true,
@@ -1424,6 +1513,7 @@ abandon the other unread.",
     // a regex.
     Manifest {
         name: "mise",
+        activation: None,
         version: semver::Version::new(0, 0, 3),
         composition: None,
         suggested: true,
@@ -1541,6 +1631,7 @@ could not, which is a gate reporting on a surface it never saw.",
     },
     Manifest {
         name: "pinned-toolchain",
+        activation: None,
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
@@ -1613,6 +1704,7 @@ declares, and a probe inside the pin's environment is already correct",
     // consumer's own build workflow, so that half stays in the consumer's module.
     Manifest {
         name: "release-hygiene",
+        activation: None,
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
@@ -1667,6 +1759,7 @@ the record rather than a verdict about the release. Record it again.",
     // KIND, the family being the consumer's to declare.
     Manifest {
         name: "engine-hygiene",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
@@ -1699,6 +1792,7 @@ step.",
     // consumer path (rule 1).
     Manifest {
         name: "rego-hygiene",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
@@ -1753,6 +1847,7 @@ included)",
     // repository starts from, not a preset it has to find.
     Manifest {
         name: "shell-hygiene",
+        activation: None,
         // 3 (CLOUD-2335): the write-time arm, a mediated module refusing a
         // write that authors shell over the `shell-introduced` fact the hook
         // decides with the same detector. A second row at `mediated_call`
@@ -1973,6 +2068,7 @@ commit.",
     // consumer fact either.
     Manifest {
         name: "tracker-hygiene",
+        activation: None,
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
@@ -2300,6 +2396,7 @@ one. Fetch the cited issue and pipe the set again.",
     // consumer fact travels inside one.
     Manifest {
         name: "supply-chain",
+        activation: None,
         version: semver::Version::new(0, 0, 3),
         composition: None,
         suggested: true,
@@ -2435,6 +2532,7 @@ dependencies. A recovered crate outside it means the binary was not built from t
     // Moved from a repository-local module (plan item 4c).
     Manifest {
         name: "lease-asserted",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
@@ -2477,6 +2575,7 @@ fetched it, so there is no expected value to name that a reader could check",
     },
     Manifest {
         name: "trunk-based",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
@@ -2513,6 +2612,7 @@ remote moved, which is the same operation with the one check that makes it safe.
     // for the one class it raises.
     Manifest {
         name: "linear-history",
+        activation: None,
         // 2: `git rebase --rebase-merges` (`-r`) is refused too, since it replays
         // a branch's merge commits as merge commits (CLOUD-2813).
         version: semver::Version::new(0, 0, 2),
@@ -2556,6 +2656,7 @@ push --force-with-lease=<branch>:<the head you rebased onto>",
     // module's header for the evidence).
     Manifest {
         name: "rust-quality",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
@@ -2609,6 +2710,7 @@ and remove it, move the item down, or inject it",
     // row. No crate name is compiled here (rule 1).
     Manifest {
         name: "rust",
+        activation: None,
         version: semver::Version::new(0, 0, 2),
         composition: None,
         suggested: true,
@@ -2671,6 +2773,7 @@ workspace packages it may reach, `^$` for none",
     // enabling it names the one class it raises.
     Manifest {
         name: RED_HEAD,
+        activation: None,
         version: semver::Version::new(0, 1, 1),
         composition: None,
         suggested: true,
@@ -2710,6 +2813,7 @@ look at again. Read each named failed job's log first; reading is what admits th
     // the engine already allowed. Destructive calls are left to the host.
     Manifest {
         name: "git",
+        activation: None,
         // 0.0.3, a patch: the destructive-call predicate moved into the shared
         // `host-decided.rego` (e0675d432) and decides the same calls.
         version: semver::Version::new(0, 0, 3),
@@ -2747,6 +2851,7 @@ look at again. Read each named failed job's log first; reading is what admits th
     // declares; a row that declares no extract leaves the module deciding nothing.
     Manifest {
         name: "claude-code-plan",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
@@ -2785,6 +2890,7 @@ reader check it, then present the corrected plan",
     // (CLOUD-2864); no verdict changes.
     Manifest {
         name: "claude-code-dispatch",
+        activation: None,
         version: semver::Version::new(0, 1, 0),
         composition: None,
         suggested: true,
@@ -2823,6 +2929,7 @@ confirm with `batten lint brief`",
     // `module-tested-bare-only`; no verdict changes.
     Manifest {
         name: "claude-code-dispatch-ready",
+        activation: None,
         version: semver::Version::new(0, 0, 3),
         composition: None,
         suggested: true,
@@ -2858,6 +2965,7 @@ skill until it reads Ready, then dispatch",
     // for `claude-code-dispatch-ready`'s reason: one class, one raiser.
     Manifest {
         name: "claude-code-dispatch-archive",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
@@ -2893,6 +3001,7 @@ archive once it exits 0",
     // so a second verdict there refused this repository's config at load.
     Manifest {
         name: "claude-code-state",
+        activation: None,
         version: semver::Version::new(0, 0, 1),
         composition: None,
         suggested: true,
@@ -3025,6 +3134,54 @@ pub const fn admit(id: &'static str, precondition: &'static str) -> VendoredRout
 }
 
 #[cfg(test)]
+mod activation_tests {
+    use super::{forced_host, in_force};
+    use crate::config_model::Harness;
+    use crate::environment::Host;
+
+    /// An environment holding exactly `vars`.
+    fn env(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
+        move |key| {
+            vars.iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_owned())
+        }
+    }
+
+    /// THE CLOUD PRESET IS IN FORCE ONLY IN A DETECTED CLAUDE CODE CLOUD
+    /// SESSION, and forces the host there (18 Dec). Fails by: the preset in
+    /// force without the marker, under another harness, or on a host merely
+    /// declared disposable; not forcing `disposable` where detected; or a
+    /// preset with no activation, or no preset, ever out of force.
+    #[test]
+    fn the_cloud_preset_follows_its_detection_and_nothing_else() {
+        let cloud = env(&[("CLAUDE_CODE_REMOTE", "true")]);
+        let declared = env(&[("BATTEN_ENVIRONMENT", "disposable")]);
+        let preset = Some("claude-code-cloud");
+        assert!(in_force(preset, Some(Harness::ClaudeCode), &cloud));
+        assert!(!in_force(preset, Some(Harness::ClaudeCode), &env(&[])));
+        assert!(!in_force(preset, Some(Harness::ClaudeCode), &declared));
+        assert!(!in_force(preset, Some(Harness::CodexCli), &cloud));
+        assert!(!in_force(preset, None, &cloud));
+        assert!(in_force(Some("git"), None, &env(&[])));
+        assert!(in_force(None, None, &env(&[])));
+        let enabled = ["git", "claude-code-cloud"];
+        assert_eq!(
+            forced_host(enabled, Some(Harness::ClaudeCode), &cloud),
+            Some(Host::Disposable)
+        );
+        assert_eq!(
+            forced_host(enabled, Some(Harness::ClaudeCode), &declared),
+            None
+        );
+        assert_eq!(
+            forced_host(["git"], Some(Harness::ClaudeCode), &cloud),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{MANIFESTS, Manifest, PresetModule, RuleScope, VERSIONS_LOCK, version_drift};
 
@@ -3052,6 +3209,7 @@ mod tests {
     fn fixture(version: semver::Version, modules: &'static [PresetModule]) -> Manifest {
         Manifest {
             name: "fixture",
+            activation: None,
             version,
             composition: None,
             suggested: false,
@@ -3094,6 +3252,7 @@ mod tests {
     fn a_commented_out_row_is_no_row() {
         let commented = Manifest {
             name: "#fixture",
+            activation: None,
             ..fixture(semver::Version::new(1, 0, 0), BEFORE)
         };
         let lock = format!("#fixture 1.0.0 {}\n\n", commented.digest());

@@ -5225,7 +5225,7 @@ pub(crate) fn committed_policy() -> &'static batten::hook::Policy {
         let resolved =
             batten::loader::resolve::resolve(&root, &batten::loader::resolve::Overrides::default())
                 .expect("the committed config resolves");
-        batten::hook::Policy::from_resolved(
+        policy_in_session(
             &resolved,
             batten::config_model::Harness::ClaudeCode,
             &root,
@@ -5362,7 +5362,7 @@ pub(crate) fn decided_under(name: &str, config: &str, raw: &str) -> Option<(Stri
     let resolved =
         batten::loader::resolve::resolve(&dir, &batten::loader::resolve::Overrides::default())
             .expect("the config resolves");
-    let policy = batten::hook::Policy::from_resolved(
+    let policy = policy_in_session(
         &resolved,
         batten::config_model::Harness::ClaudeCode,
         &dir,
@@ -5426,7 +5426,7 @@ fn policy_with_config(config: fn() -> String) -> &'static batten::hook::Policy {
         overrides.config_in = Some(dir.to_string_lossy().into_owned());
         let resolved =
             batten::loader::resolve::resolve(&root, &overrides).expect("the config resolves");
-        batten::hook::Policy::from_resolved(
+        policy_in_session(
             &resolved,
             batten::config_model::Harness::ClaudeCode,
             &root,
@@ -5752,7 +5752,36 @@ pub(crate) fn adjudicate_as(
     flags: &[&str],
     payload: &str,
 ) -> (Option<i32>, String, String) {
-    adjudicate_under(spawn_env(), dir, flags, payload)
+    adjudicate_under(session_env(), dir, flags, payload)
+}
+
+/// The variable a Claude Code cloud session exports, and its value: what the
+/// `claude-code-cloud` preset's activation detects (18 Dec).
+pub(crate) const CLOUD_SESSION: (&str, &str) = ("CLAUDE_CODE_REMOTE", "true");
+
+/// [`spawn_env`] stating the session the hook cases model: a Claude Code
+/// cloud session, this repository's own (18 Dec). Sealed first, so the marker
+/// is stated, never inherited; a case about a developer's machine sets
+/// `CLAUDE_CODE_REMOTE` to anything else, and a case under another harness is
+/// out of the cloud preset's reach whatever it says.
+pub(crate) fn session_env() -> batten_ambient::host::HostEnv {
+    spawn_env().set(CLOUD_SESSION.0, CLOUD_SESSION.1)
+}
+
+/// [`batten::hook::Policy::from_resolved`] loaded inside [`session_env`], so a
+/// conditional preset's activation reads the stated session, never the
+/// machine running the suite.
+pub(crate) fn policy_in_session(
+    resolved: &batten::loader::resolve::Resolved,
+    harness: batten::config_model::Harness,
+    root: &Path,
+    reference: Option<&str>,
+    answers: &dyn Fn(&str) -> bool,
+) -> anyhow::Result<batten::hook::Policy> {
+    use batten::hook::Policy;
+    batten_ambient::host::with_env(session_env(), || {
+        Policy::from_resolved(resolved, harness, root, reference, answers)
+    })
 }
 
 /// [`adjudicate_as`] under `env` in place of [`spawn_env`]: a case that means a
@@ -6078,7 +6107,7 @@ pub(crate) fn decide_rows(ids: &[&str], raw: &str) -> Option<String> {
             ids.len(),
             "every named row is loaded"
         );
-        let policy = batten::hook::Policy::from_resolved(
+        let policy = policy_in_session(
             &resolved,
             batten::config_model::Harness::ClaudeCode,
             &root,

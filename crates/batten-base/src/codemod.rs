@@ -598,6 +598,70 @@ pub fn remove_const_items(
     Ok(out)
 }
 
+/// Every struct literal of the type named `ty` (its path's last segment) that
+/// has a field named `after` and none named `field` gains `field` on the line
+/// after `after`'s, at the same indentation (18 Dec: a field added to a type
+/// with many `const` literals). A literal already holding `field` is left
+/// alone, so a second run rewrites nothing.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the source does not parse.
+pub fn add_struct_field(
+    source: &str,
+    edition: Edition,
+    (ty, after): (&str, &str),
+    (field, value): (&str, &str),
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let named = |item: &ast::RecordExprField, wanted: &str| {
+        item.field_name().is_some_and(|name| name.text() == wanted)
+    };
+    let mut inserts: Vec<(usize, String)> = parse
+        .syntax_node()
+        .descendants()
+        .filter_map(ast::RecordExpr::cast)
+        .filter(|literal| {
+            literal
+                .path()
+                .and_then(|path| path.segment())
+                .is_some_and(|segment| segment.syntax().text() == ty)
+        })
+        .filter_map(|literal| {
+            let fields: Vec<ast::RecordExprField> =
+                literal.record_expr_field_list()?.fields().collect();
+            if fields.iter().any(|item| named(item, field)) {
+                return None;
+            }
+            let anchor = fields.iter().find(|item| named(item, after))?;
+            let start = usize::from(anchor.syntax().text_range().start());
+            let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
+            let indent = &source[line_start..start];
+            let end = usize::from(anchor.syntax().text_range().end());
+            let line_end = source[end..].find('\n').map_or(source.len(), |at| end + at);
+            // Only an anchor alone on its line: in a one-line literal the line
+            // ends past the closing brace.
+            let rest = source[end..line_end].trim();
+            if !indent.trim().is_empty() || !(rest.is_empty() || rest == ",") {
+                return None;
+            }
+            Some((line_end, format!("\n{indent}{field}: {value},")))
+        })
+        .collect();
+    inserts.sort_by_key(|insert| std::cmp::Reverse(insert.0));
+    let mut out = source.to_owned();
+    for (at, text) in inserts {
+        out.insert_str(at, &text);
+    }
+    Ok(out)
+}
+
 /// Keep only the first `keep` arguments of every call whose callee is one of
 /// `from`'s paths, deleting the rest and the separators before them (S1,
 /// 18 Dec: a bound argument dropped when its read stops being bounded). The
@@ -4290,6 +4354,33 @@ fn slug(id: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod add_struct_field_tests {
+    use super::{Edition, add_struct_field};
+
+    /// Fails by: a literal of the named type left without the field, a literal
+    /// of another type or one already holding the field touched, a one-line
+    /// literal rewritten past its brace, or a second run rewriting again.
+    #[test]
+    fn each_multiline_literal_of_the_type_gains_the_field_once() -> Result<(), super::CouldNotLook>
+    {
+        let before = "const A: Manifest = Manifest {\n    name: \"a\",\n    suggested: true,\n};\n\
+                      const B: Manifest = Manifest {\n        name: \"b\",\n        suggested: false,\n        when: Some(x),\n};\n\
+                      const C: Other = Other {\n    name: \"c\",\n};\n\
+                      const D: Manifest = Manifest { name: \"d\", suggested: true };\n";
+        let field = ("when", "None");
+        let after = add_struct_field(before, Edition::E2024, ("Manifest", "name"), field)?;
+        let wanted = "const A: Manifest = Manifest {\n    name: \"a\",\n    when: None,\n    suggested: true,\n};\n\
+                      const B: Manifest = Manifest {\n        name: \"b\",\n        suggested: false,\n        when: Some(x),\n};\n\
+                      const C: Other = Other {\n    name: \"c\",\n};\n\
+                      const D: Manifest = Manifest { name: \"d\", suggested: true };\n";
+        assert_eq!(after, wanted);
+        let again = add_struct_field(&after, Edition::E2024, ("Manifest", "name"), field)?;
+        assert_eq!(again, after);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

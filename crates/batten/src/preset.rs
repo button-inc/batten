@@ -755,6 +755,7 @@ mod tests {
     /// provider's language.
     const FIXTURE: Manifest = Manifest {
         name: "fixture",
+        activation: None,
         version: semver::Version::new(3, 1, 0),
         composition: None,
         suggested: true,

@@ -4298,6 +4298,9 @@ pub struct Policy {
     /// module a row enables, so they compose into one rule set instead of N
     /// isolated ones that cannot share a helper.
     bundles: Vec<crate::policy::Bundle>,
+    /// The host the presets in force at load force (18 Dec), `None` where none
+    /// does: [`crate::preset_catalog::forced_host`] over the enabled rows.
+    host: Option<crate::environment::Host>,
     /// The refusal vocabulary this policy renders against (CLOUD-1050): the
     /// consumer's `[[verdict]]` rows unioned with what the binary vendors.
     ///
@@ -4336,6 +4339,12 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// The host the presets in force at load force, `None` where none does.
+    #[must_use]
+    pub const fn forced_host(&self) -> Option<crate::environment::Host> {
+        self.host
+    }
+
     /// This policy without the bundle that raises the rule `id` (CLOUD-2633):
     /// the one whose enabling row is `id`, or whose modules declare it — a
     /// module's violation names its own predicate, not the row that enabled it.
@@ -4380,6 +4389,7 @@ impl Policy {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             // No authority means no repository to be relative to, and nothing is
             // protected here anyway — the set above is empty, so there is no
@@ -4579,6 +4589,16 @@ impl Policy {
                     .rules
                     .iter()
                     .filter(|rule| rule.scope == RuleScope::MediatedCall)
+                    // A CONDITIONAL PRESET OUT OF FORCE DECIDES NOTHING HERE
+                    // (18 Dec): its rows stay valid and checked everywhere,
+                    // and are simply not loaded where its activation fails.
+                    .filter(|rule| {
+                        crate::preset_catalog::in_force(
+                            rule.preset.as_deref(),
+                            Some(harness),
+                            &|key| batten_ambient::host::var(key),
+                        )
+                    })
                     .cloned()
                     .collect::<Vec<Rule>>(),
                 crate::policy::Vocabulary {
@@ -4594,6 +4614,17 @@ impl Policy {
                 crate::policy::ModuleChecks::SkipOnHotPath,
                 reference,
             )?,
+            // WHAT THE PRESETS IN FORCE STATE ABOUT THE HOST (18 Dec): the
+            // same detection that loads a conditional preset's rows forces
+            // the host it names, so the two never disagree.
+            host: crate::preset_catalog::forced_host(
+                resolved
+                    .rules
+                    .iter()
+                    .filter_map(|rule| rule.preset.as_deref()),
+                Some(harness),
+                &|key| batten_ambient::host::var(key),
+            ),
             verdicts: crate::policy::registry_shared(&resolved.verdicts)?,
             // The root the caller already resolved to find this config, kept
             // rather than discarded (CLOUD-1236). It is the same authority
@@ -6485,6 +6516,11 @@ pub struct Facts<'a> {
     /// config lets it proceed without, or no module on the call reads it
     /// (CLOUD-2939): [`crate::facts::Fact::StateRepo`].
     pub state_repo: &'a Option<Value>,
+    /// The host an in-force preset forces (18 Dec), or `None` where none
+    /// does and `input.call.host` follows `BATTEN_ENVIRONMENT` alone: a
+    /// detected Claude Code cloud session IS disposable, and says so through
+    /// its preset, never through the engine.
+    pub host: Option<crate::environment::Host>,
     /// Each of this call's writes that lands in the live lap's checkout
     /// ([`write_sites`] whose checkout root is [`Self::land_live`]), or `None`
     /// where no lap is live or the call's writes could not be placed
@@ -6701,6 +6737,7 @@ impl<'a> Facts<'a> {
             install_pending: &None,
             session_parent: &None,
             state_repo: &None,
+            host: None,
             lap_held: &None,
             commit_stamp: &CommitStamp::NotJudged,
             // Could-not-look, never an empty list: "this reset discards nothing"
@@ -7122,6 +7159,7 @@ fn promoted_policy(policy: &Policy, graded: &[&Rule]) -> Policy {
             })
             .collect(),
         bundles: Vec::new(),
+        host: None,
         ..policy.clone()
     }
 }
@@ -10528,11 +10566,16 @@ fn call_document_wanting(
         // THE KIND OF MACHINE (CLOUD-2709), the one fact only the environment
         // can state (`environment`, CLOUD-1383): a practice that differs between
         // a disposable container and a developer's machine branches on it, where
-        // a committed preset can only apply the same answer to both.
+        // a committed preset can only apply the same answer to both. Forced by
+        // an in-force preset's detection where one states it (18 Dec: the
+        // `claude-code-cloud` preset's, never the engine's per-harness guess),
+        // else `BATTEN_ENVIRONMENT`'s declaration.
         call.insert(
             "host".to_owned(),
             batten_facts::json::json!(
-                crate::environment::host(HARNESS.get().and_then(|harness| harness.host_signal()))
+                facts
+                    .host
+                    .unwrap_or_else(|| crate::environment::host(None))
                     .as_str()
             ),
         );
@@ -15926,6 +15969,7 @@ mod tests {
                 install_pending: &None,
                 session_parent: &None,
                 state_repo: &None,
+                host: None,
                 lap_held: &None,
                 commit_stamp: &CommitStamp::NotJudged,
                 unread_history: &crate::facts::Look::CouldNotLook,
@@ -16032,6 +16076,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             // THE VENDORED REGISTRY, because every real `Policy` carries it and a
             // case built on an empty one tests a shape the engine cannot produce
             // (CLOUD-1357). `Policy::from_resolved` builds this field with
@@ -16100,6 +16145,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             verbs: Vec::new(),
@@ -16176,6 +16222,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             verbs: Vec::new(),
@@ -16748,6 +16795,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![shape("no-bare-cargo", "cargo", None)],
@@ -16920,6 +16968,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
@@ -17461,6 +17510,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
@@ -17503,6 +17553,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule.clone()],
@@ -17539,6 +17590,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
@@ -17583,6 +17635,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![
@@ -17639,6 +17692,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
@@ -17709,6 +17763,7 @@ mod tests {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
@@ -17809,6 +17864,7 @@ mod tests {
                 None,
             )
             .expect("load"),
+            host: None,
             // The consumer half is the fixtures' own vocabulary; the vendored
             // half is unioned in by `registry_for`, which is what the rendering
             // path reads.
@@ -18908,6 +18964,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
@@ -19208,6 +19265,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: vec![rule],
@@ -20788,6 +20846,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: Vec::new(),
@@ -20866,6 +20925,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: Vec::new(),
@@ -20891,6 +20951,7 @@ deny contains "refused by themodule" if {
             patterns: Vec::new(),
             programs: std::collections::BTreeMap::new(),
             bundles: Vec::new(),
+            host: None,
             verdicts: Vec::new().into(),
             root: None,
             shapes: Vec::new(),
@@ -25116,6 +25177,7 @@ deny contains "refused by themodule" if {
         .expect("load");
         Policy {
             bundles,
+            host: None,
             verdicts: crate::policy::registry_for(&verdicts)
                 .expect("registry")
                 .into(),
