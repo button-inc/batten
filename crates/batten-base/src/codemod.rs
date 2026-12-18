@@ -946,7 +946,9 @@ pub fn drop_leading_argument(
 /// ignored) is one of `from` has that argument respelled `to` (schema 1.11).
 /// The definition, a method of the same name, a qualified call of another
 /// path and a call inside a macro's tokens are left. `to` outside `from` makes
-/// a re-run rewrite nothing.
+/// a re-run rewrite nothing. A non-empty `within` respells only the calls
+/// inside a function of one of those names (schema 1.13): the binding `to`
+/// names exists where it was bound, not across the file.
 ///
 /// # Errors
 ///
@@ -955,7 +957,7 @@ pub fn respell_leading_argument(
     source: &str,
     edition: Edition,
     function: &str,
-    (from, to): (&[&str], &str),
+    (from, to, within): (&[&str], &str, &[&str]),
 ) -> Result<String, CouldNotLook> {
     let squeezed = |text: &str| text.split_whitespace().collect::<String>();
     let parse = batten_facts::source::rust_parse(source, edition.parser());
@@ -975,6 +977,17 @@ pub fn respell_leading_argument(
             continue;
         };
         if squeezed(&callee.syntax().text().to_string()) != function {
+            continue;
+        }
+        let inside = call
+            .syntax()
+            .ancestors()
+            .filter_map(ast::Fn::cast)
+            .any(|item| {
+                item.name()
+                    .is_some_and(|name| within.iter().any(|named| name.text() == *named))
+            });
+        if !within.is_empty() && !inside {
             continue;
         }
         let Some(first) = call.arg_list().and_then(|list| list.args().next()) else {

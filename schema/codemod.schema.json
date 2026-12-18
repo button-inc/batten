@@ -485,6 +485,14 @@
             "to": {
               "description": "Their replacement (`at`), never one of `from`.",
               "type": "string"
+            },
+            "within": {
+              "description": "Only the calls inside functions of these names (schema 1.13):\nwhere the binding `to` names was made. Empty: the whole file.",
+              "type": "array",
+              "default": [],
+              "items": {
+                "type": "string"
+              }
             }
           },
           "additionalProperties": false,

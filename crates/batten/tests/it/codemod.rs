@@ -701,7 +701,7 @@ fn a_leading_argument_is_respelled_by_its_binding() {
     const SOURCE: &str = "fn stop((f, root): (&F, &P), b: &str) {}\n\
                           fn a() { stop((f, root), b); stop(( f,root ), c); stop(at, d); }\n\
                           fn b(x: &X) { x.stop((f, root), 1); other::stop((f, root), 2); stop((f, home), 3); }\n";
-    let once = codemod::respell_leading_argument(SOURCE, Edition::E2024, "stop", (FROM, "at"))
+    let once = codemod::respell_leading_argument(SOURCE, Edition::E2024, "stop", (FROM, "at", &[]))
         .expect("parses");
     assert_eq!(
         once,
@@ -710,10 +710,39 @@ fn a_leading_argument_is_respelled_by_its_binding() {
          fn b(x: &X) { x.stop((f, root), 1); other::stop((f, root), 2); stop((f, home), 3); }\n"
     );
     assert_eq!(
-        codemod::respell_leading_argument(&once, Edition::E2024, "stop", (FROM, "at"))
+        codemod::respell_leading_argument(&once, Edition::E2024, "stop", (FROM, "at", &[]))
             .expect("parses"),
         once
     );
+}
+
+/// The binding a respelled argument names exists where it was bound: with
+/// `within`, only the calls inside those functions are respelled, a nested
+/// call inside one included, and every other function's call is left.
+///
+/// Fails by: a call outside the named function respelled (it would name a
+/// binding that is not there), or a call inside it left.
+#[test]
+fn a_leading_argument_is_respelled_only_within_the_named_functions() {
+    const FROM: &[&str] = &["&live()"];
+    const SOURCE: &str = "fn one() { let forge = make(); publish(&live(), 1); if x { pull(&live(), 2); } }\n\
+                          fn two() { publish(&live(), 3); }\n";
+    let respelled = |function: &str, text: &str| {
+        codemod::respell_leading_argument(
+            text,
+            Edition::E2024,
+            function,
+            (FROM, "&forge", &["one"]),
+        )
+        .expect("parses")
+    };
+    let once = respelled("pull", &respelled("publish", SOURCE));
+    assert_eq!(
+        once,
+        "fn one() { let forge = make(); publish(&forge, 1); if x { pull(&forge, 2); } }\n\
+         fn two() { publish(&live(), 3); }\n"
+    );
+    assert_eq!(respelled("pull", &respelled("publish", &once)), once);
 }
 
 /// The lap's root, passed as a value (task 58): in a function taking `root`,

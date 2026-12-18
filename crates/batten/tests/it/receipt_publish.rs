@@ -2371,22 +2371,26 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
     let tally: Arc<Mutex<Option<ChangePublished>>> = Arc::new(Mutex::new(None));
     let counted = Arc::clone(&tally);
     let served = bare.clone();
-    batten::fetch::stand_in(Box::new(move |calls| {
-        Ok(calls
-            .iter()
-            .map(|call| {
-                let response = serve(&served, call);
-                if let Ok(mut open) = counted.lock()
-                    && let Some(change) = open.as_mut()
-                {
-                    change.rpc += 1;
-                    change.bytes_written += call.body.map_or(0, <[u8]>::len);
-                    change.bytes_read += response.body.len();
-                }
-                response
-            })
-            .collect())
-    }));
+    // THE RUN'S STAND-IN, NEVER THE PROCESS'S (AU27): F3 runs a small and a
+    // big store at once, and a process slot answered both from the second.
+    let forge = batten::rest::Fixture::live().with_answering(batten::fetch::Answering::by(
+        Box::new(move |calls| {
+            Ok(calls
+                .iter()
+                .map(|call| {
+                    let response = serve(&served, call);
+                    if let Ok(mut open) = counted.lock()
+                        && let Some(change) = open.as_mut()
+                    {
+                        change.rpc += 1;
+                        change.bytes_written += call.body.map_or(0, <[u8]>::len);
+                        change.bytes_read += response.body.len();
+                    }
+                    response
+                })
+                .collect())
+        }),
+    ));
     let one = first_clone(case);
     let path = batten::record::units_path(&one).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2396,25 +2400,12 @@ pub(crate) fn change_published_over(case: &str, held: usize) -> ChangePublished 
         let key = format!("unit-{unit}");
         units.put(step, key.as_bytes(), b"pass", "c1").unwrap();
     }
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &units,
-        1,
-    )
-    .expect("publish the base");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &units, 1).expect("publish the base");
     let before = rows_of(&bare);
     *tally.lock().unwrap() = Some(ChangePublished::default());
     units.put(step, b"unit-0-changed", b"pass", "c2").unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &units,
-        2,
-    )
-    .expect("publish the change");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &units, 2)
+        .expect("publish the change");
     let mut change = tally.lock().unwrap().take().unwrap_or_default();
     change.kinds = rows_of(&bare)
         .difference(&before)
@@ -2447,20 +2438,23 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
     let read: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
     let counted = Arc::clone(&read);
     let served = bare.clone();
-    batten::fetch::stand_in(Box::new(move |calls| {
-        Ok(calls
-            .iter()
-            .map(|call| {
-                let response = serve(&served, call);
-                if let Ok(mut open) = counted.lock()
-                    && let Some(bytes) = open.as_mut()
-                {
-                    *bytes += response.body.len();
-                }
-                response
-            })
-            .collect())
-    }));
+    // THE RUN'S STAND-IN (AU27), as [`change_published_over`]'s.
+    let forge = batten::rest::Fixture::live().with_answering(batten::fetch::Answering::by(
+        Box::new(move |calls| {
+            Ok(calls
+                .iter()
+                .map(|call| {
+                    let response = serve(&served, call);
+                    if let Ok(mut open) = counted.lock()
+                        && let Some(bytes) = open.as_mut()
+                    {
+                        *bytes += response.body.len();
+                    }
+                    response
+                })
+                .collect())
+        }),
+    ));
     let open = |dir: &Path| {
         let path = batten::record::units_path(dir).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2473,23 +2467,11 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
         let key = format!("unit-{unit}");
         writer.put(step, key.as_bytes(), b"pass", "c1").unwrap();
     }
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &one.join(".git"),
-        &writer,
-        1,
-    )
-    .expect("publish the base");
+    receipts::publish_rows(&forge, REMOTE, &one.join(".git"), &writer, 1)
+        .expect("publish the base");
     let two = second_clone(case, &one);
     let reader = open(&two);
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-    )
-    .expect("the fresh pull");
+    receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("the fresh pull");
     let keys = (0..units)
         .filter(|unit| {
             let key = format!("unit-{unit}");
@@ -2497,22 +2479,9 @@ pub(crate) fn fresh_lap_over(case: &str, units: usize) -> FreshLap {
         })
         .count();
     *read.lock().unwrap() = Some(0);
-    receipts::pull_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-    )
-    .expect("the lap's pull");
+    receipts::pull_rows(&forge, REMOTE, &two.join(".git"), &reader).expect("the lap's pull");
     reader.put(step, b"unit-0", b"pass", "c2").unwrap();
-    receipts::publish_rows(
-        &batten::rest::Fixture::live(),
-        REMOTE,
-        &two.join(".git"),
-        &reader,
-        2,
-    )
-    .expect("the open unit");
+    receipts::publish_rows(&forge, REMOTE, &two.join(".git"), &reader, 2).expect("the open unit");
     FreshLap {
         keys,
         bytes_read: read.lock().unwrap().take().unwrap_or_default(),

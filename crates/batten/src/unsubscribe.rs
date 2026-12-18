@@ -324,7 +324,9 @@ pub fn drop_subscription(
         // which neither a bare reference nor an imported, unqualified call
         // would contain.
         (
-            |calls: &[crate::fetch::Call<'_>]| crate::fetch::spend(calls),
+            |calls: &[crate::fetch::Call<'_>]| {
+                crate::fetch::spend(&crate::fetch::Answering::process(), calls)
+            },
             || {
                 crate::race::repo_slug(Path::new("."))
                     .as_deref()

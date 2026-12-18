@@ -871,6 +871,10 @@ pub struct Fixture {
     /// the first run's row, so a second run in one process sent the first's
     /// credential.
     forge: Option<Forge>,
+    /// Who answers this run's calls before the network: a case's stand-in,
+    /// the run's own. THE RUN'S, NEVER ONLY THE PROCESS'S (AU27): a process
+    /// slot answered two runs at once by whichever installed last.
+    answering: fetch::Answering,
 }
 
 impl Fixture {
@@ -880,6 +884,7 @@ impl Fixture {
         Self {
             dir: None,
             forge: None,
+            answering: fetch::Answering::process(),
         }
     }
 
@@ -890,7 +895,21 @@ impl Fixture {
         Self {
             dir: Some(dir.into()),
             forge: None,
+            answering: fetch::Answering::process(),
         }
+    }
+
+    /// This value, its run's calls answered by `answering` before the network
+    /// ([`fetch::Answering`], AU27): a case's stand-in, the run's alone.
+    #[must_use]
+    pub fn with_answering(self, answering: fetch::Answering) -> Self {
+        Self { answering, ..self }
+    }
+
+    /// Who answers this run's calls before the network.
+    #[must_use]
+    pub const fn answering(&self) -> &fetch::Answering {
+        &self.answering
     }
 
     /// This value, answering for the `[forge]` row `forge` the run's config
@@ -1169,20 +1188,23 @@ fn exchange(
         patch,
         delete,
     } = wire(fixture, etag, body, chosen);
-    let mut answers = fetch::spend(&[Call {
-        url: &url,
-        headers: &headers,
-        body,
-        patch,
-        delete,
-        // PROXIED, which is the ordinary path. `direct` exists so a credential
-        // can be proved against the forge with the proxy out of the way
-        // (`fetch::get_direct`); a forge REST call is not that question, and
-        // taking the direct route here would bypass the egress fence for every
-        // read this module makes.
-        direct: false,
-        credentials: &[],
-    }])
+    let mut answers = fetch::spend(
+        fixture.answering(),
+        &[Call {
+            url: &url,
+            headers: &headers,
+            body,
+            patch,
+            delete,
+            // PROXIED, which is the ordinary path. `direct` exists so a credential
+            // can be proved against the forge with the proxy out of the way
+            // (`fetch::get_direct`); a forge REST call is not that question, and
+            // taking the direct route here would bypass the egress fence for every
+            // read this module makes.
+            direct: false,
+            credentials: &[],
+        }],
+    )
     .ok()?;
     // ONE call in, one answer out. `spend` returns them in the order given and
     // stops at the first failure, so a non-empty vector here is this call's.
@@ -1238,7 +1260,7 @@ pub fn get_many(fixture: &Fixture, paths: &[String]) -> Vec<Option<Answer>> {
             credentials: &[],
         })
         .collect();
-    match fetch::spend_together(&calls) {
+    match fetch::spend_together(fixture.answering(), &calls) {
         Ok(answers) => answers
             .into_iter()
             .map(|answer| answer.ok().map(|response| answer_of(&response, now)))

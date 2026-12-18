@@ -1739,7 +1739,7 @@ fn post_all(
             credentials: &credentials,
         })
         .collect();
-    crate::fetch::spend(&calls)
+    crate::fetch::spend(&crate::fetch::Answering::process(), &calls)
 }
 
 /// The `result` member of a JSON-RPC answer.

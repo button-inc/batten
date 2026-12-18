@@ -63,7 +63,7 @@ pub fn available(root: &Path, config: &crate::config_model::Config) -> Vec<Avail
 /// The version of the recipe schema this engine reads. A breaking change to
 /// [`Recipe`] bumps the major, so every recipe written against the old shape
 /// is refused by name rather than misread.
-pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 12, 0);
+pub const RECIPE_SCHEMA: semver::Version = semver::Version::new(1, 13, 0);
 
 /// One codemod recipe, as its file declares it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
@@ -317,6 +317,10 @@ pub enum Step {
         from: Vec<String>,
         /// Their replacement (`at`), never one of `from`.
         to: String,
+        /// Only the calls inside functions of these names (schema 1.13):
+        /// where the binding `to` names was made. Empty: the whole file.
+        #[serde(default)]
+        within: Vec<String>,
     },
     /// Every call `from(ARG, || BODY)` becomes `{ let <bind> = <ctor>(ARG);
     /// BODY }`: a scope a case installed becomes a value it holds (schema
@@ -569,6 +573,23 @@ pub fn parse(path: &str, text: &str) -> Result<Recipe, NotARecipe> {
     Ok(recipe)
 }
 
+/// The `respell-leading-argument` step over `text`: each of `functions` in
+/// turn, inside `within`'s functions where it names any.
+fn respell_leading(
+    text: &str,
+    edition: crate::codemod::Edition,
+    functions: &[String],
+    (from, to, within): (&[String], &str, &[String]),
+) -> Result<String, crate::codemod::CouldNotLook> {
+    let from: Vec<&str> = from.iter().map(String::as_str).collect();
+    let within: Vec<&str> = within.iter().map(String::as_str).collect();
+    functions
+        .iter()
+        .try_fold(text.to_owned(), |text, function| {
+            crate::codemod::respell_leading_argument(&text, edition, function, (&from, to, &within))
+        })
+}
+
 /// The test-door steps — a chain's root respelled, a stdin pipe folded, a
 /// spawned binding's root respelled — applied to `text`.
 fn door_step(
@@ -597,14 +618,8 @@ fn door_step(
             functions,
             from,
             to,
-        } => {
-            let from: Vec<&str> = from.iter().map(String::as_str).collect();
-            functions
-                .iter()
-                .try_fold(text.to_owned(), |text, function| {
-                    crate::codemod::respell_leading_argument(&text, edition, function, (&from, to))
-                })
-        }
+            within,
+        } => respell_leading(text, edition, functions, (from, to, within)),
         Step::RemoveConstItems { names } => {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             crate::codemod::remove_const_items(text, edition, &names)

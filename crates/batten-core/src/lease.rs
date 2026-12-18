@@ -382,15 +382,18 @@ fn discovery(
         remote.trim_end_matches('/'),
         service.as_str()
     );
-    let responses = fetch::spend(&[Call {
-        url: &url,
-        headers: &headers(fixture, "*/*", None),
-        body: None,
-        direct: false,
-        patch: false,
-        delete: false,
-        credentials: &[],
-    }])?;
+    let responses = fetch::spend(
+        fixture.answering(),
+        &[Call {
+            url: &url,
+            headers: &headers(fixture, "*/*", None),
+            body: None,
+            direct: false,
+            patch: false,
+            delete: false,
+            credentials: &[],
+        }],
+    )?;
     responses
         .into_iter()
         .next()
@@ -699,19 +702,22 @@ pub fn swap(
     );
     let body = receive_pack_body(update, pack)?;
     let content_type = format!("application/x-{}-request", Service::ReceivePack.as_str());
-    let responses = fetch::spend(&[Call {
-        url: &url,
-        headers: &headers(
-            fixture,
-            &format!("application/x-{}-result", Service::ReceivePack.as_str()),
-            Some(&content_type),
-        ),
-        body: Some(&body),
-        direct: false,
-        patch: false,
-        delete: false,
-        credentials: &[],
-    }])?;
+    let responses = fetch::spend(
+        fixture.answering(),
+        &[Call {
+            url: &url,
+            headers: &headers(
+                fixture,
+                &format!("application/x-{}-result", Service::ReceivePack.as_str()),
+                Some(&content_type),
+            ),
+            body: Some(&body),
+            direct: false,
+            patch: false,
+            delete: false,
+            credentials: &[],
+        }],
+    )?;
     let response = responses
         .first()
         .ok_or_else(|| anyhow::anyhow!("lease: the transport returned no answer for {url}"))?;
@@ -1524,22 +1530,25 @@ pub fn fetch_object(fixture: &crate::rest::Fixture, remote: &str, id: &str) -> R
     let mut body = pktline(&format!("want {id} no-progress\n"))?;
     body.extend_from_slice(FLUSH);
     body.extend_from_slice(&pktline("done\n")?);
-    let responses = fetch::spend(&[Call {
-        url: &url,
-        headers: &headers(
-            fixture,
-            &format!("application/x-{}-result", Service::UploadPack.as_str()),
-            Some(&format!(
-                "application/x-{}-request",
-                Service::UploadPack.as_str()
-            )),
-        ),
-        body: Some(&body),
-        direct: false,
-        patch: false,
-        delete: false,
-        credentials: &[],
-    }])?;
+    let responses = fetch::spend(
+        fixture.answering(),
+        &[Call {
+            url: &url,
+            headers: &headers(
+                fixture,
+                &format!("application/x-{}-result", Service::UploadPack.as_str()),
+                Some(&format!(
+                    "application/x-{}-request",
+                    Service::UploadPack.as_str()
+                )),
+            ),
+            body: Some(&body),
+            direct: false,
+            patch: false,
+            delete: false,
+            credentials: &[],
+        }],
+    )?;
     let response = responses
         .first()
         .ok_or_else(|| anyhow::anyhow!("lease: the transport returned no answer for {url}"))?;
@@ -3981,26 +3990,29 @@ fn fetch_advertised(
             .any(|capability| capability == "filter"))
     .then_some("blob:none");
     let body = upload_pack_request_with(want, &haves, filter)?;
-    let responses = fetch::spend(&[Call {
-        url: &format!(
-            "{}/{}",
-            remote.trim_end_matches('/'),
-            Service::UploadPack.as_str()
-        ),
-        headers: &headers(
-            fixture,
-            &format!("application/x-{}-result", Service::UploadPack.as_str()),
-            Some(&format!(
-                "application/x-{}-request",
+    let responses = fetch::spend(
+        fixture.answering(),
+        &[Call {
+            url: &format!(
+                "{}/{}",
+                remote.trim_end_matches('/'),
                 Service::UploadPack.as_str()
-            )),
-        ),
-        body: Some(&body),
-        direct: false,
-        patch: false,
-        delete: false,
-        credentials: &[],
-    }])?;
+            ),
+            headers: &headers(
+                fixture,
+                &format!("application/x-{}-result", Service::UploadPack.as_str()),
+                Some(&format!(
+                    "application/x-{}-request",
+                    Service::UploadPack.as_str()
+                )),
+            ),
+            body: Some(&body),
+            direct: false,
+            patch: false,
+            delete: false,
+            credentials: &[],
+        }],
+    )?;
     let response = responses
         .first()
         .ok_or_else(|| anyhow::anyhow!("lease: upload-pack returned no answer"))?;
@@ -4090,26 +4102,29 @@ pub fn fetch_heads(
             .any(|capability| capability == "filter"))
     .then_some("blob:none");
     let body = upload_pack_request_many(&wants, &haves, filter)?;
-    let responses = fetch::spend(&[Call {
-        url: &format!(
-            "{}/{}",
-            remote.trim_end_matches('/'),
-            Service::UploadPack.as_str()
-        ),
-        headers: &headers(
-            fixture,
-            &format!("application/x-{}-result", Service::UploadPack.as_str()),
-            Some(&format!(
-                "application/x-{}-request",
+    let responses = fetch::spend(
+        fixture.answering(),
+        &[Call {
+            url: &format!(
+                "{}/{}",
+                remote.trim_end_matches('/'),
                 Service::UploadPack.as_str()
-            )),
-        ),
-        body: Some(&body),
-        direct: false,
-        patch: false,
-        delete: false,
-        credentials: &[],
-    }])?;
+            ),
+            headers: &headers(
+                fixture,
+                &format!("application/x-{}-result", Service::UploadPack.as_str()),
+                Some(&format!(
+                    "application/x-{}-request",
+                    Service::UploadPack.as_str()
+                )),
+            ),
+            body: Some(&body),
+            direct: false,
+            patch: false,
+            delete: false,
+            credentials: &[],
+        }],
+    )?;
     let response = responses
         .first()
         .ok_or_else(|| anyhow::anyhow!("lease: upload-pack returned no answer"))?;

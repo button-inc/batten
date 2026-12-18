@@ -254,15 +254,18 @@ fn tls_config() -> Result<rustls::ClientConfig> {
 /// [`Response::status`], because the caller is the one that knows whether a 404
 /// is fatal.
 pub fn get(url: &str, headers: &[(String, String)]) -> Result<Response> {
-    spend(&[Call {
-        url,
-        headers,
-        body: None,
-        direct: false,
-        patch: false,
-        delete: false,
-        credentials: &[],
-    }])?
+    spend(
+        &crate::fetch::Answering::process(),
+        &[Call {
+            url,
+            headers,
+            body: None,
+            direct: false,
+            patch: false,
+            delete: false,
+            credentials: &[],
+        }],
+    )?
     .pop()
     .ok_or_else(|| anyhow::anyhow!("fetch: the exchange returned no answer"))
 }
@@ -304,15 +307,18 @@ pub fn get_within(url: &str, headers: &[(String, String)], within: Duration) -> 
 /// all fails to connect here rather than being carried. That failure is the
 /// honest answer to "would this credential work once the proxy is gone".
 pub fn get_direct(url: &str, headers: &[(String, String)]) -> Result<Response> {
-    spend(&[Call {
-        url,
-        headers,
-        body: None,
-        direct: true,
-        patch: false,
-        delete: false,
-        credentials: &[],
-    }])?
+    spend(
+        &crate::fetch::Answering::process(),
+        &[Call {
+            url,
+            headers,
+            body: None,
+            direct: true,
+            patch: false,
+            delete: false,
+            credentials: &[],
+        }],
+    )?
     .pop()
     .ok_or_else(|| anyhow::anyhow!("fetch: the exchange returned no answer"))
 }
@@ -448,20 +454,18 @@ fn is_credential(name: &str, declared: &[&str]) -> bool {
 ///
 /// As [`get`]: a URL that will not parse is a [`UsageError`] (→ exit `1`), and
 /// everything else is could-not-complete (→ exit `3`).
-pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
+pub fn spend(answering: &Answering, calls: &[Call<'_>]) -> Result<Vec<Response>> {
     // A CASE'S REMOTE ANSWERS FIRST, where one stands (CLOUD-2509). Compiled
     // into debug builds alone (CLOUD-2907: `debug_assertions`, not a feature,
     // so a test build and a `cargo run` share one unit), so a release build
     // goes straight to the network.
-    // THE PROCESS'S SHARED STAND-IN ([`stand_in_everywhere`]), as
-    // [`spend_together`] reads it. A sequence is one conversation with one
+    // THE RUN'S STAND-IN, THEN THE PROCESS'S ([`Answering`]), as
+    // [`spend_together`] reads them. A sequence is one conversation with one
     // host, so one declined call sends the whole sequence to the network.
+    #[cfg(not(any(test, debug_assertions)))]
+    let _ = answering;
     #[cfg(any(test, debug_assertions))]
-    if let Some(remote) = STAND_IN_EVERYWHERE
-        .lock()
-        .ok()
-        .and_then(|slot| slot.clone())
-    {
+    if let Some(remote) = answering.remote() {
         match remote(calls) {
             Err(why) if why.is::<Declined>() => {}
             answered => return answered,
@@ -502,7 +506,9 @@ pub fn spend(calls: &[Call<'_>]) -> Result<Vec<Response>> {
 /// # Errors
 ///
 /// No runtime can be built.
-pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
+pub fn spend_together(answering: &Answering, calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
+    #[cfg(not(any(test, debug_assertions)))]
+    let _ = answering;
     #[cfg(any(test, debug_assertions))]
     {
         let ask = |remote: &dyn Fn(&[Call<'_>]) -> Result<Vec<Response>>| {
@@ -516,11 +522,7 @@ pub fn spend_together(calls: &[Call<'_>]) -> Result<Vec<Result<Response>>> {
                 })
                 .collect::<Vec<_>>()
         };
-        let answered = STAND_IN_EVERYWHERE
-            .lock()
-            .ok()
-            .and_then(|slot| slot.clone())
-            .map(|remote| ask(remote.as_ref()));
+        let answered = answering.remote().map(|remote| ask(remote.as_ref()));
         if let Some(mut answers) = answered {
             // A CALL THE STAND-IN DECLINES GOES TO THE NETWORK ([`Declined`]):
             // a fake store answers its own host, never a download elsewhere.
@@ -669,6 +671,91 @@ impl<T: Copy> Shared<T> {
 /// A stand-in every thread of the process shares ([`stand_in_everywhere`]).
 #[cfg(any(test, debug_assertions))]
 pub type SharedStandIn = std::sync::Arc<dyn Fn(&[Call<'_>]) -> Result<Vec<Response>> + Send + Sync>;
+
+/// Who answers a run's calls before the network: the run's own stand-in, where
+/// a case handed it one, else the process's ([`stand_in_everywhere`]).
+///
+/// **THE RUN'S, NEVER ONLY THE PROCESS'S (18 Dec, AU27).** The process kept
+/// one slot, so two runs in one process at once (F3 and F6, a small and a big
+/// store on two threads) installed into it in turn and both were answered by
+/// the second's store. A run carries this value on its forge value
+/// (`rest::Fixture`) down to [`spend`] and [`spend_together`]. Compiled into
+/// every build; a release build's holds nothing, so it goes to the network.
+#[derive(Clone, Default)]
+pub struct Answering {
+    /// The run's stand-in, if a case handed it one.
+    #[cfg(any(test, debug_assertions))]
+    remote: Option<SharedStandIn>,
+}
+
+impl Answering {
+    /// No stand-in of the run's own: the process's, if one was installed,
+    /// else the network. Every production run, and each call that holds no
+    /// forge value.
+    #[must_use]
+    pub const fn process() -> Self {
+        Self {
+            #[cfg(any(test, debug_assertions))]
+            remote: None,
+        }
+    }
+
+    /// A run answered by `remote` first; a call it declines ([`Declined`]) goes
+    /// to the process's answerer.
+    #[cfg(any(test, debug_assertions))]
+    #[must_use]
+    pub fn by(remote: StandIn) -> Self {
+        Self {
+            remote: Some(std::sync::Arc::from(remote)),
+        }
+    }
+
+    /// The stand-in this run's calls are asked of: its own in front of the
+    /// process's, or the process's alone.
+    #[cfg(any(test, debug_assertions))]
+    fn remote(&self) -> Option<SharedStandIn> {
+        let process = STAND_IN_EVERYWHERE
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone());
+        match &self.remote {
+            Some(own) => Some(chained(own.clone(), process)),
+            None => process,
+        }
+    }
+}
+
+impl PartialEq for Answering {
+    /// The same stand-in, by identity: two runs handed one closure are
+    /// answered alike, and a closure has no other equality.
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(any(test, debug_assertions))]
+        {
+            match (&self.remote, &other.remote) {
+                (None, None) => true,
+                (Some(one), Some(two)) => std::sync::Arc::ptr_eq(one, two),
+                _ => false,
+            }
+        }
+        #[cfg(not(any(test, debug_assertions)))]
+        {
+            let _ = other;
+            true
+        }
+    }
+}
+
+impl Eq for Answering {}
+
+impl std::fmt::Debug for Answering {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        #[cfg(any(test, debug_assertions))]
+        if self.remote.is_some() {
+            return f.write_str("Answering(the run's stand-in)");
+        }
+        f.write_str("Answering(the process's)")
+    }
+}
 
 /// The process's one stand-in slot ([`stand_in`], [`stand_in_everywhere`]).
 #[cfg(any(test, debug_assertions))]
