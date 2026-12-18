@@ -2671,30 +2671,13 @@ mod tests {
             dir: shared.clone(),
             shared: true,
         };
-        assert!(
-            apply_with(
-                &crate::fetch::Answering::process(),
-                &entry,
-                &cache,
-                true,
-                Some(&link)
-            )
-            .is_err()
-        );
+        let live = crate::fetch::Answering::process();
+        assert!(apply_with(&live, &entry, &cache, true, Some(&link)).is_err());
         assert!(
             link_record(&cache, &entry).exists(),
             "a preview refuses and changes nothing"
         );
-        assert!(
-            apply_with(
-                &crate::fetch::Answering::process(),
-                &entry,
-                &cache,
-                false,
-                Some(&link)
-            )
-            .is_err()
-        );
+        assert!(apply_with(&live, &entry, &cache, false, Some(&link)).is_err());
         assert_eq!(
             crate::fsio::stream::source_bytes(&linked).unwrap(),
             b"a different tool's longer binary"
