@@ -3849,3 +3849,85 @@ fn signature_of(ident: &str) -> R<gix::actor::Signature> {
         time: gix::date::parse(when, None).map_err(s)?,
     })
 }
+
+/// The identity and dates `git_cli_contract.sh` exports for real git.
+const CONTRACT_ENV: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", "t"),
+    ("GIT_AUTHOR_EMAIL", "t@example.com"),
+    ("GIT_COMMITTER_NAME", "t"),
+    ("GIT_COMMITTER_EMAIL", "t@example.com"),
+    ("GIT_AUTHOR_DATE", "2000-01-01 00:00:00 +0000"),
+    ("GIT_COMMITTER_DATE", "2000-01-01 00:00:00 +0000"),
+];
+
+/// Every ref under `repo`, by name, with the object it names.
+fn refs_of(repo: &Path) -> BTreeMap<String, String> {
+    let repo = gix::open(repo).expect("open the repository");
+    let platform = repo.references().expect("list refs");
+    platform
+        .all()
+        .expect("every ref")
+        .filter_map(Result::ok)
+        .filter_map(|mut reference| {
+            let id = reference.peel_to_id().ok()?.to_string();
+            Some((reference.name().as_bstr().to_string(), id))
+        })
+        .collect()
+}
+
+// CONTRACT: git_cli
+/// The `common::git` fake's contract case: the operations in
+/// `git_cli_contract.sh`, run by real git there (built once by gix-testtools)
+/// and through [`run_with`] here under the same identity and dates, answer
+/// every question the same and leave the same refs on the same commit ids.
+#[test]
+fn the_git_fake_answers_as_real_git_does() {
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/git_cli_contract.sh");
+    let script = std::fs::read_to_string(script).expect("read the contract script");
+    let ops: Vec<Vec<&str>> = script
+        .lines()
+        .skip_while(|line| *line != "# OPS-BEGIN")
+        .skip(1)
+        .take_while(|line| *line != "# OPS-END")
+        .filter_map(|line| line.strip_prefix("op "))
+        .map(|line| line.split(' ').collect())
+        .collect();
+    assert!(ops.len() > 10, "the contract script lists its operations");
+
+    let real = gix_testtools::scripted_fixture_read_only("git_cli_contract.sh")
+        .expect("real git builds the contract fixture");
+    let real_answers = std::fs::read_to_string(real.join("answers")).expect("real answers");
+
+    let fake = super::scratch("git-cli-contract").join("repo");
+    std::fs::create_dir_all(&fake).expect("the fake's repository directory");
+    let mut fake_answers = String::new();
+    for op in &ops {
+        match op.as_slice() {
+            ["write", path, content] => {
+                std::fs::write(fake.join(path), format!("{content}\n")).expect("write");
+            }
+            ["ask", args @ ..] => {
+                let answer = run_with(&fake, args, CONTRACT_ENV).map_or_else(
+                    |_| "err".to_owned(),
+                    |out| format!("ok {}", out.replace('\n', "|")),
+                );
+                fake_answers.push_str(&answer);
+                fake_answers.push('\n');
+            }
+            args => {
+                run_with(&fake, args, CONTRACT_ENV)
+                    .unwrap_or_else(|why| panic!("the fake ran `git {}`: {why}", args.join(" ")));
+            }
+        }
+    }
+    assert_eq!(
+        fake_answers, real_answers,
+        "every question answers as real git's"
+    );
+    assert_eq!(
+        refs_of(&fake),
+        refs_of(&real.join("repo")),
+        "the same refs on the same ids"
+    );
+}

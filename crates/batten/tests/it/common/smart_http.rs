@@ -395,6 +395,23 @@ fn receive_pack(bare: &Path, input: &[u8]) -> Vec<u8> {
 /// lock failure's message goes to `said`, as git's `rp_error` sends it.
 fn update(bare: &Path, command: &Command, said: &mut Vec<String>) -> Result<(), String> {
     let repo = open(bare);
+    // THE CURRENT BRANCH IS NEVER DELETED (git's `receive.denyDeleteCurrent`,
+    // refuse by default, bare or not; found by this fake's contract case):
+    // checked before the compare-and-swap, whatever the old value says.
+    let deny = repo
+        .config_snapshot()
+        .string("receive.denyDeleteCurrent")
+        .map(|value| value.to_string());
+    if command.new == ZERO
+        && !matches!(deny.as_deref(), Some("ignore" | "warn" | "false"))
+        && repo
+            .head_name()
+            .ok()
+            .flatten()
+            .is_some_and(|head| head.as_bstr() == command.name.as_str())
+    {
+        return Err(String::from("deletion of the current branch prohibited"));
+    }
     if command.new != ZERO {
         let present = id_of(&command.new).is_some_and(|id| repo.find_object(id).is_ok());
         if !present {
@@ -755,5 +772,87 @@ fn advertises_receives_and_uploads_in_process() {
     assert!(
         String::from_utf8_lossy(&fetch(&first.id, None)).contains("ERR upload-pack: not our ref"),
         "a want that is no tip is refused"
+    );
+}
+
+/// The `(name, id)` refs a ref advertisement lists, without the service
+/// header or capabilities: what git and this answerer must agree on, where
+/// the capability list and agent name differ by design.
+fn advertised(body: &[u8]) -> Vec<(String, String)> {
+    let mut refs = Vec::new();
+    let mut at = 0;
+    while at + 4 <= body.len() {
+        let len = usize::from_str_radix(std::str::from_utf8(&body[at..at + 4]).expect("hex"), 16)
+            .expect("a pkt-line length");
+        if len < 4 {
+            at += 4;
+            continue;
+        }
+        let line = &body[at + 4..at + len];
+        at += len;
+        let line = line.split(|byte| *byte == 0).next().expect("a line");
+        let line = String::from_utf8_lossy(line).trim_end().to_owned();
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some((id, name)) = line.split_once(' ') {
+            refs.push((name.to_owned(), id.to_owned()));
+        }
+    }
+    refs
+}
+
+/// Every ref under the bare repository `bare`, by name, with its id.
+fn refs_of(bare: &Path) -> BTreeMap<String, String> {
+    let repo = gix::open(bare).expect("open the bare repository");
+    let platform = repo.references().expect("list refs");
+    platform
+        .all()
+        .expect("every ref")
+        .filter_map(Result::ok)
+        .filter_map(|mut reference| {
+            let id = reference.peel_to_id().ok()?.to_string();
+            Some((reference.name().as_bstr().to_string(), id))
+        })
+        .collect()
+}
+
+// CONTRACT: smart_http
+/// The `smart_http` fake's contract case: git's own server half
+/// (`upload-pack`/`receive-pack --stateless-rpc`, run in
+/// `smart_http_contract.sh`) and [`answer`] advertise the same refs for both
+/// services, give byte-identical reports to the same compare-and-swap
+/// requests (one that holds, one stale), and leave the same refs behind.
+#[test]
+fn the_smart_http_fake_answers_as_git_does() {
+    let root = gix_testtools::scripted_fixture_writable("smart_http_contract.sh")
+        .expect("real git builds the contract fixture");
+    let root = root.path();
+    let (origin, real) = (root.join("origin.git"), root.join("real.git"));
+    let saved = |name: &str| std::fs::read(root.join(name)).expect("a saved exchange");
+    for service in ["git-upload-pack", "git-receive-pack"] {
+        let real_advert = saved(&format!(
+            "advertise-{}",
+            service.trim_start_matches("git-").trim_end_matches("-pack")
+        ));
+        let fake_advert = answer(&origin, &format!("/r/info/refs?service={service}"), &[]);
+        assert_eq!(
+            advertised(&fake_advert),
+            advertised(&real_advert),
+            "{service}"
+        );
+    }
+    for request in ["delete-current", "delete-stale", "delete-head"] {
+        let fake_reply = answer(&origin, "/r/git-receive-pack", &saved(request));
+        assert_eq!(
+            String::from_utf8_lossy(&fake_reply),
+            String::from_utf8_lossy(&saved(&format!("{request}.reply"))),
+            "{request}"
+        );
+    }
+    assert_eq!(
+        refs_of(&origin),
+        refs_of(&real),
+        "the same refs left behind"
     );
 }

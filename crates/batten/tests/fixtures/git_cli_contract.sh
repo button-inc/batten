@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# The real side of the `common::git` fake's contract case
+# (binary_spawn_ratchet FAKES: git_cli). Real git runs every `op` line below;
+# the case reads the SAME lines out of this file and runs them through the
+# fake, then compares the answers file and the refs. One list, two runners.
+set -eu -o pipefail
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+export GIT_AUTHOR_DATE='2000-01-01 00:00:00 +0000'
+export GIT_COMMITTER_DATE='2000-01-01 00:00:00 +0000'
+
+op() {
+	case "$1" in
+	write) printf '%s\n' "$3" >"$2" ;;
+	ask)
+		shift
+		if out=$(git "$@" 2>/dev/null); then
+			printf 'ok %s\n' "$(printf '%s' "$out" | tr '\n' '|')" >>../answers
+		else
+			printf 'err\n' >>../answers
+		fi
+		;;
+	*) git "$@" ;;
+	esac
+}
+
+mkdir repo && cd repo
+: >../answers
+# OPS-BEGIN
+op init -q -b main
+op write a one
+op add a
+op commit -q -m one
+op branch side
+op write b two
+op add b
+op commit -q -m two
+op config core.flag yes
+op ask rev-parse HEAD
+op ask rev-parse side
+op ask rev-parse --abbrev-ref HEAD
+op ask log --format=%s
+op ask config --type=bool core.flag
+op ask merge-base --is-ancestor side main
+op ask merge-base --is-ancestor main side
+op ask status --porcelain
+op ask ls-files
+op write c three
+op ask status --porcelain
+op checkout -q side
+op ask rev-parse --abbrev-ref HEAD
+op ask ls-files
+# OPS-END
