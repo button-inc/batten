@@ -1777,6 +1777,9 @@ impl State {
 /// verb's scope, a library caller) answers from [`PROCESS`].
 static CURRENT: std::sync::Mutex<Option<std::sync::Arc<State>>> = std::sync::Mutex::new(None);
 
+/// Publishing runs that ended, for [`join`] to wait on their drainers.
+static ENDED: std::sync::Mutex<Vec<std::sync::Arc<State>>> = std::sync::Mutex::new(Vec::new());
+
 /// The state a process holds outside any [`Run`]: what a spawned engine,
 /// which is one run, had in its statics.
 static PROCESS: std::sync::LazyLock<std::sync::Arc<State>> =
@@ -1871,7 +1874,16 @@ impl<K: Kind> Drop for Run<K> {
         }
         CURRENT.clear_poison();
         if let Ok(mut current) = CURRENT.lock() {
-            *current = self.replaced.take();
+            let ended = std::mem::replace(&mut *current, self.replaced.take());
+            // ITS DRAINER IS NOT DROPPED WITH IT (18 Dec): a push still in
+            // flight when the run ends goes on, as a held push must, and the
+            // next [`join`] waits for it. Before, [`join`] read only the scope
+            // in force, so a case's join after an in-process verb joined the
+            // idle scope and the verb's drainer raced the next verb's reads
+            // (the store contract's read-fails, 3 runs in 5).
+            if let (Some(ended), Ok(mut waiting)) = (ended, ENDED.lock()) {
+                waiting.push(ended);
+            }
         }
     }
 }
@@ -2229,6 +2241,17 @@ pub fn pushing_alone<T>(push: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 pub fn join() {
+    // THE RUNS THAT ENDED FIRST ([`Run`]'s drop): their pushes in flight are
+    // waited on, and NO NEW PASS is made, as a process that exited makes
+    // none. A pass here ran outside the run's environment and published to
+    // the host's own `BATTEN_STATE_REPO` (18 Dec, the store contract).
+    let ended = match ENDED.lock() {
+        Ok(mut waiting) => std::mem::take(&mut *waiting),
+        Err(_) => Vec::new(),
+    };
+    for run in ended {
+        run.worker.join();
+    }
     let run = state();
     run.worker.join();
     // A STOP ON THE DRAINER ENDS ITS JOINER (CLOUD-2904): a kill there took
