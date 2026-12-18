@@ -1965,51 +1965,56 @@ mod tests {
 
     #[cfg(test)]
     /// A remote answering the handshake with `session` and the notification
-    /// with `acknowledged`, recording the session header each call carried.
+    /// with `acknowledged`, recording the session header each call carried. The
+    /// answerer is the case's own, handed to its dispatch (CLOUD-2904).
     fn serving_mcp(
         session: &'static str,
         acknowledged: u16,
-    ) -> std::sync::Arc<batten_base::fetch::Shared<Vec<Option<String>>>> {
+    ) -> (
+        crate::fetch::Answering,
+        std::sync::Arc<batten_base::fetch::Shared<Vec<Option<String>>>>,
+    ) {
         let carried = std::sync::Arc::new(batten_base::fetch::Shared::new(Vec::new()));
         let seen = std::sync::Arc::clone(&carried);
-        crate::fetch::stand_in(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
-            Ok(calls
-                .iter()
-                .map(|call| {
-                    seen.borrow_mut().push(
-                        call.headers
-                            .iter()
-                            .find(|(name, _)| name == SESSION_HEADER)
-                            .map(|(_, value)| value.clone()),
-                    );
-                    let request: batten_facts::json::Value =
-                        batten_facts::json::from_slice(call.body.unwrap_or_default())
-                            .unwrap_or_default();
-                    let (status, body, headers) = match request
-                        .get("method")
-                        .and_then(batten_facts::json::Value::as_str)
-                    {
-                        Some("initialize") => (
-                            200,
-                            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
-                            vec![(SESSION_HEADER.to_owned(), session.to_owned())],
-                        ),
-                        Some("notifications/initialized") => (acknowledged, "", Vec::new()),
-                        _ => (
-                            200,
-                            r#"{"jsonrpc":"2.0","id":2,"result":{"answered":true}}"#,
-                            Vec::new(),
-                        ),
-                    };
-                    crate::fetch::Response {
-                        status,
-                        body: body.as_bytes().to_vec(),
-                        headers,
-                    }
-                })
-                .collect())
-        }));
-        carried
+        let answering =
+            crate::fetch::Answering::by(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
+                Ok(calls
+                    .iter()
+                    .map(|call| {
+                        seen.borrow_mut().push(
+                            call.headers
+                                .iter()
+                                .find(|(name, _)| name == SESSION_HEADER)
+                                .map(|(_, value)| value.clone()),
+                        );
+                        let request: batten_facts::json::Value =
+                            batten_facts::json::from_slice(call.body.unwrap_or_default())
+                                .unwrap_or_default();
+                        let (status, body, headers) = match request
+                            .get("method")
+                            .and_then(batten_facts::json::Value::as_str)
+                        {
+                            Some("initialize") => (
+                                200,
+                                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+                                vec![(SESSION_HEADER.to_owned(), session.to_owned())],
+                            ),
+                            Some("notifications/initialized") => (acknowledged, "", Vec::new()),
+                            _ => (
+                                200,
+                                r#"{"jsonrpc":"2.0","id":2,"result":{"answered":true}}"#,
+                                Vec::new(),
+                            ),
+                        };
+                        crate::fetch::Response {
+                            status,
+                            body: body.as_bytes().to_vec(),
+                            headers,
+                        }
+                    })
+                    .collect())
+            }));
+        (answering, carried)
     }
 
     fn stood_up() -> Wiring {
@@ -2025,9 +2030,9 @@ mod tests {
     /// it, or the batch after the handshake never sent.
     #[test]
     fn a_dispatch_carries_the_minted_session_to_its_call() {
-        let carried = serving_mcp("abc", 202);
+        let (answering, carried) = serving_mcp("abc", 202);
         let result = dispatch(
-            &crate::fetch::Answering::process(),
+            &answering,
             &stood_up(),
             "list",
             &batten_facts::json::json!({}),
@@ -2047,30 +2052,31 @@ mod tests {
     fn a_call_declares_every_header_the_source_authenticates_with() {
         let declared = std::sync::Arc::new(batten_base::fetch::Shared::new(Vec::new()));
         let seen = std::sync::Arc::clone(&declared);
-        crate::fetch::stand_in(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
-            Ok(calls
-                .iter()
-                .map(|call| {
-                    let accepts = call
-                        .headers
-                        .iter()
-                        .filter(|(name, _)| name.eq_ignore_ascii_case("accept"))
-                        .count();
-                    seen.borrow_mut().push((
-                        call.credentials
+        let answering =
+            crate::fetch::Answering::by(Box::new(move |calls: &[crate::fetch::Call<'_>]| {
+                Ok(calls
+                    .iter()
+                    .map(|call| {
+                        let accepts = call
+                            .headers
                             .iter()
-                            .map(|name| (*name).to_owned())
-                            .collect::<Vec<_>>(),
-                        accepts,
-                    ));
-                    crate::fetch::Response {
-                        status: 200,
-                        body: Vec::new(),
-                        headers: Vec::new(),
-                    }
-                })
-                .collect())
-        }));
+                            .filter(|(name, _)| name.eq_ignore_ascii_case("accept"))
+                            .count();
+                        seen.borrow_mut().push((
+                            call.credentials
+                                .iter()
+                                .map(|name| (*name).to_owned())
+                                .collect::<Vec<_>>(),
+                            accepts,
+                        ));
+                        crate::fetch::Response {
+                            status: 200,
+                            body: Vec::new(),
+                            headers: Vec::new(),
+                        }
+                    })
+                    .collect())
+            }));
         let wiring = Wiring {
             headers: vec![
                 ("X-Api-Key".to_owned(), "k".to_owned()),
@@ -2079,15 +2085,9 @@ mod tests {
             credential: Some(("X-Session-Token".to_owned(), Secret("tok".to_owned()))),
             ..stood_up()
         };
+        post(&answering, &wiring, &batten_facts::json::json!({}), None).expect("posted");
         post(
-            &crate::fetch::Answering::process(),
-            &wiring,
-            &batten_facts::json::json!({}),
-            None,
-        )
-        .expect("posted");
-        post(
-            &crate::fetch::Answering::process(),
+            &answering,
             &stood_up(),
             &batten_facts::json::json!({}),
             None,
@@ -2114,9 +2114,9 @@ mod tests {
     /// Fails by: an EMPTY session header carried back as though it named one.
     #[test]
     fn an_empty_session_is_none_to_carry() {
-        let carried = serving_mcp("", 202);
+        let (answering, carried) = serving_mcp("", 202);
         dispatch(
-            &crate::fetch::Answering::process(),
+            &answering,
             &stood_up(),
             "list",
             &batten_facts::json::json!({}),
@@ -2129,10 +2129,10 @@ mod tests {
     /// handshake had completed.
     #[test]
     fn a_refused_notification_stops_the_dispatch() {
-        let _ = serving_mcp("abc", 400);
+        let (answering, _) = serving_mcp("abc", 400);
         assert!(
             dispatch(
-                &crate::fetch::Answering::process(),
+                &answering,
                 &stood_up(),
                 "list",
                 &batten_facts::json::json!({})
