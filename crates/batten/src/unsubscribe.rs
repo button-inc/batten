@@ -295,6 +295,7 @@ fn owner_repo(slug: &str) -> Option<(String, String)> {
 /// Only an output channel that cannot be written. Every failure to establish an
 /// input or to reach the endpoint is a `give_up` at exit `0`.
 pub fn drop_subscription(
+    answering: &crate::fetch::Answering,
     git_dir: &Path,
     host: &Host,
     pr: u64,
@@ -324,9 +325,7 @@ pub fn drop_subscription(
         // which neither a bare reference nor an imported, unqualified call
         // would contain.
         (
-            |calls: &[crate::fetch::Call<'_>]| {
-                crate::fetch::spend(&crate::fetch::Answering::process(), calls)
-            },
+            &|calls: &[crate::fetch::Call<'_>]| crate::fetch::spend(answering, calls),
             || {
                 crate::race::repo_slug(Path::new("."))
                     .as_deref()
@@ -339,7 +338,7 @@ pub fn drop_subscription(
 
 /// The transport an unsubscribe is spent through: [`crate::fetch::spend`], in
 /// every caller but the unit suite.
-type Spend = fn(&[crate::fetch::Call<'_>]) -> Result<Vec<crate::fetch::Response>>;
+type Spend<'a> = &'a dyn Fn(&[crate::fetch::Call<'_>]) -> Result<Vec<crate::fetch::Response>>;
 
 /// This clone's owner/repo, read only once an endpoint, tool and template are
 /// declared.
@@ -357,7 +356,7 @@ fn ask_endpoint(
     host: &Host,
     (session, token): (&str, &str),
     pr: u64,
-    (spend, slug): (Spend, Slug),
+    (spend, slug): (Spend<'_>, Slug),
     out: &mut dyn Write,
 ) -> Result<ExitCode> {
     let (Some(endpoint), Some(tool), Some(template)) = (
@@ -565,8 +564,8 @@ mod tests {
             family: "pr-unsubscribed".to_owned(),
             ..Host::default()
         };
-        let drops: Spend = |_| Ok(answering(r#"{"result":{"content":[]}}"#));
-        let refuses: Spend = |_| Ok(answering(r#"{"result":{"isError":true}}"#));
+        let drops: Spend<'_> = &|_| Ok(answering(r#"{"result":{"content":[]}}"#));
+        let refuses: Spend<'_> = &|_| Ok(answering(r#"{"result":{"isError":true}}"#));
         for (spend, recorded) in [(drops, true), (refuses, false)] {
             let dir = crate::scratch::scratch(&format!("unsubscribe-ask-{recorded}"));
             let mut out = Vec::new();

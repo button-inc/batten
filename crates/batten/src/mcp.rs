@@ -1593,6 +1593,7 @@ impl SpawnRecord {
 /// raised rather than reduced to an empty result: a dispatch nobody completed
 /// must not read as a server that answered with nothing.
 pub fn dispatch(
+    answering: &crate::fetch::Answering,
     wiring: &Wiring,
     method: &str,
     params: &batten_facts::json::Value,
@@ -1607,7 +1608,7 @@ pub fn dispatch(
             "clientInfo": {"name": "batten", "version": env!("CARGO_PKG_VERSION")},
         },
     });
-    let opened = post(wiring, &handshake, None)?;
+    let opened = post(answering, wiring, &handshake, None)?;
     let session = opened
         .header(SESSION_HEADER)
         .map(str::to_owned)
@@ -1632,7 +1633,7 @@ pub fn dispatch(
         "method": "tools/call",
         "params": {"name": method, "arguments": params},
     });
-    let answers = post_all(wiring, &[ready, call], session.as_deref())?;
+    let answers = post_all(answering, wiring, &[ready, call], session.as_deref())?;
     let [acknowledged, answered] = answers.as_slice() else {
         return Err(anyhow::anyhow!(
             "mcp: the session exchange returned {} answers rather than two",
@@ -1654,11 +1655,12 @@ pub fn dispatch(
 ///
 /// As [`crate::fetch::spend`].
 fn post(
+    answering: &crate::fetch::Answering,
     wiring: &Wiring,
     document: &batten_facts::json::Value,
     session: Option<&str>,
 ) -> Result<crate::fetch::Response> {
-    post_all(wiring, std::slice::from_ref(document), session)?
+    post_all(answering, wiring, std::slice::from_ref(document), session)?
         .pop()
         .ok_or_else(|| anyhow::anyhow!("mcp: the exchange returned no answer"))
 }
@@ -1686,6 +1688,7 @@ fn post(
 /// notification the server rejected says nothing about the call that would have
 /// followed it.
 fn post_all(
+    answering: &crate::fetch::Answering,
     wiring: &Wiring,
     documents: &[batten_facts::json::Value],
     session: Option<&str>,
@@ -1739,7 +1742,7 @@ fn post_all(
             credentials: &credentials,
         })
         .collect();
-    crate::fetch::spend(&crate::fetch::Answering::process(), &calls)
+    crate::fetch::spend(answering, &calls)
 }
 
 /// The `result` member of a JSON-RPC answer.
@@ -2023,8 +2026,13 @@ mod tests {
     #[test]
     fn a_dispatch_carries_the_minted_session_to_its_call() {
         let carried = serving_mcp("abc", 202);
-        let result =
-            dispatch(&stood_up(), "list", &batten_facts::json::json!({})).expect("dispatched");
+        let result = dispatch(
+            &crate::fetch::Answering::process(),
+            &stood_up(),
+            "list",
+            &batten_facts::json::json!({}),
+        )
+        .expect("dispatched");
         assert_eq!(result, batten_facts::json::json!({"answered": true}));
         assert_eq!(
             *carried.borrow(),
@@ -2071,8 +2079,20 @@ mod tests {
             credential: Some(("X-Session-Token".to_owned(), Secret("tok".to_owned()))),
             ..stood_up()
         };
-        post(&wiring, &batten_facts::json::json!({}), None).expect("posted");
-        post(&stood_up(), &batten_facts::json::json!({}), None).expect("posted");
+        post(
+            &crate::fetch::Answering::process(),
+            &wiring,
+            &batten_facts::json::json!({}),
+            None,
+        )
+        .expect("posted");
+        post(
+            &crate::fetch::Answering::process(),
+            &stood_up(),
+            &batten_facts::json::json!({}),
+            None,
+        )
+        .expect("posted");
         assert_eq!(
             *declared.borrow(),
             // The wiring's `Accept` is the transport's to set: dropped, so one
@@ -2095,7 +2115,13 @@ mod tests {
     #[test]
     fn an_empty_session_is_none_to_carry() {
         let carried = serving_mcp("", 202);
-        dispatch(&stood_up(), "list", &batten_facts::json::json!({})).expect("dispatched");
+        dispatch(
+            &crate::fetch::Answering::process(),
+            &stood_up(),
+            "list",
+            &batten_facts::json::json!({}),
+        )
+        .expect("dispatched");
         assert_eq!(*carried.borrow(), [None, None, None]);
     }
 
@@ -2104,7 +2130,15 @@ mod tests {
     #[test]
     fn a_refused_notification_stops_the_dispatch() {
         let _ = serving_mcp("abc", 400);
-        assert!(dispatch(&stood_up(), "list", &batten_facts::json::json!({})).is_err());
+        assert!(
+            dispatch(
+                &crate::fetch::Answering::process(),
+                &stood_up(),
+                "list",
+                &batten_facts::json::json!({})
+            )
+            .is_err()
+        );
     }
 
     /// Fails by: the failure marker read from a fixed position, or matched as a

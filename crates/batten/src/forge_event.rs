@@ -362,6 +362,9 @@ pub struct RoundInput<'a> {
     pub mcp: Option<&'a crate::config_model::McpConfig>,
     /// The forge remote, where one resolves.
     pub slug: Option<&'a Slug>,
+    /// Who answers this round's MCP reads: the run's own answerer, never a
+    /// process-wide one (CLOUD-2904).
+    pub answering: &'a crate::fetch::Answering,
 }
 
 /// Read one round from the first available source (CLOUD-2693), naming each
@@ -441,8 +444,13 @@ fn fill_word(word: &str, slug: Option<&Slug>) -> Option<String> {
 /// The tool is named BY ITS METHOD: [`crate::mcp::dispatch`] builds the
 /// `tools/call` request itself, so handing it that word asks the server for a
 /// tool of that name, which no server serves.
-fn read_tool(wiring: &crate::mcp::Wiring, method: &str, arguments: &Value) -> Option<Value> {
-    let result = crate::mcp::dispatch(wiring, method, arguments).ok()?;
+fn read_tool(
+    answering: &crate::fetch::Answering,
+    wiring: &crate::mcp::Wiring,
+    method: &str,
+    arguments: &Value,
+) -> Option<Value> {
+    let result = crate::mcp::dispatch(answering, wiring, method, arguments).ok()?;
     Some(crate::mcp::payload(&result).value)
 }
 
@@ -457,7 +465,7 @@ fn read_document(source: &crate::rest::Source, input: &RoundInput<'_>) -> Option
                 source.arguments.as_str()
             };
             let arguments = crate::unsubscribe::fill_arguments(template, 0, "", input.slug)?;
-            read_tool(&wiring, &source.method, &arguments)
+            read_tool(input.answering, &wiring, &source.method, &arguments)
         }
         Command => {
             let argv = source
@@ -691,7 +699,13 @@ mod tests {
             headers: Vec::new(),
             credential: None,
         };
-        let document = read_tool(&wiring, "list_events", &json!({})).expect("the tool answers");
+        let document = read_tool(
+            &crate::fetch::Answering::process(),
+            &wiring,
+            "list_events",
+            &json!({}),
+        )
+        .expect("the tool answers");
         assert_eq!(document["events"], json!([1]));
     }
 }

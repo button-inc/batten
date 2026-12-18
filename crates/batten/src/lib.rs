@@ -1693,6 +1693,7 @@ fn forge_round(
         common_dir: Path::new(&common),
         mcp: config.mcp().as_ref(),
         slug: slug.as_ref(),
+        answering: fixture.answering(),
     };
     let forge_event::Round::Read {
         events,
@@ -4403,6 +4404,7 @@ fn run_session_setup(
                 handlers: &handlers,
                 fire: &mut fire_actions,
                 mcp: resolved.mcp.as_ref(),
+                answering,
             },
         ) {
             ExitCode::Success
@@ -6105,7 +6107,7 @@ fn run_mcp(
         }
     };
 
-    let result = mcp::dispatch(&wiring, method, &params)?;
+    let result = mcp::dispatch(answering, &wiring, method, &params)?;
     file_and_report(
         &repo,
         &McpAnswer {
@@ -6212,7 +6214,7 @@ fn run_session(
     // no `session-watch/` to write into and exited 3 (CLOUD-2826, measured live).
     std::fs::create_dir_all(&dir)?;
     let cache = session_watch::Cache::new(dir.join("cache"));
-    let mut source = session_watch::Mcp::new(wiring);
+    let mut source = session_watch::Mcp::new(fixture.answering().clone(), wiring);
     let mut watch = session_watch::Watch::new(sessions.clone());
     // The seen ring decides the watch's ending as it decides the event: an
     // ending already dispatched does not end the next watch (CLOUD-2951).
@@ -8964,7 +8966,7 @@ fn run_record_decide(
 /// `[tasks.pr-unsubscribed]` under CLOUD-843). The mechanism is
 /// [`unsubscribe`]'s; `check`'s decision is the consumer's rule.
 fn run_pr_unsubscribed(
-    root: &Path,
+    (fixture, root): (&crate::rest::Fixture, &Path),
     input: &mut input::Input,
     request: &cli::UnsubscribedRequest,
     overrides: &Overrides,
@@ -8986,7 +8988,9 @@ fn run_pr_unsubscribed(
         UsageError::raise("pr unsubscribed: not a git repository, so there is no receipt store")
     })?;
     match verb {
-        unsubscribe::Verb::Drop => unsubscribe::drop_subscription(&git_dir, &host, pr, out),
+        unsubscribe::Verb::Drop => {
+            unsubscribe::drop_subscription(fixture.answering(), &git_dir, &host, pr, out)
+        }
         unsubscribe::Verb::Record => {
             let mut answer = String::new();
             input.read_into(&mut answer)?;
@@ -9028,7 +9032,15 @@ fn run_pr(
             PrCommand::Ensure { pr } => return run_pr_ensure(fixture, &pr, overrides, mode, err),
             PrCommand::Closes { pr } => return run_pr_closes(fixture, &pr, overrides, mode, err),
             PrCommand::Unsubscribed(request) => {
-                return run_pr_unsubscribed(root, input, &request, overrides, mode, out, err);
+                return run_pr_unsubscribed(
+                    (fixture, root),
+                    input,
+                    &request,
+                    overrides,
+                    mode,
+                    out,
+                    err,
+                );
             }
             PrCommand::Watch {
                 sha,
@@ -29291,6 +29303,8 @@ pub(crate) struct SessionSteps<'a> {
     pub(crate) handlers: &'a [crate::config_model::Handler],
     pub(crate) fire: &'a mut dyn FnMut(&str),
     pub(crate) mcp: Option<&'a crate::config_model::McpConfig>,
+    /// Who answers the parent-session read: the run's own answerer (CLOUD-2904).
+    pub(crate) answering: &'a crate::fetch::Answering,
 }
 
 impl session_setup::Steps for SessionSteps<'_> {
@@ -29301,7 +29315,7 @@ impl session_setup::Steps for SessionSteps<'_> {
         let server = config.session_server.as_deref()?;
         let wiring = mcp::wiring(config, self.root, server).ok()?;
         let params = batten_facts::json::json!({ "name": "get_session", "arguments": {} });
-        let result = mcp::dispatch(&wiring, "tools/call", &params).ok()?;
+        let result = mcp::dispatch(self.answering, &wiring, "tools/call", &params).ok()?;
         Some(mcp::payload(&result).value)
     }
 

@@ -681,20 +681,22 @@ pub fn run(
 #[derive(Debug)]
 pub struct Mcp {
     wiring: crate::mcp::Wiring,
+    /// Who answers its dispatches: the run's own answerer (CLOUD-2904).
+    answering: crate::fetch::Answering,
 }
 
 impl Mcp {
-    /// A source dispatching over `wiring`.
+    /// A source dispatching over `wiring`, answered by `answering`.
     #[must_use]
-    pub const fn new(wiring: crate::mcp::Wiring) -> Self {
-        Self { wiring }
+    pub const fn new(answering: crate::fetch::Answering, wiring: crate::mcp::Wiring) -> Self {
+        Self { wiring, answering }
     }
 
     /// The one live step: dispatch, then [`page_of_result`]. Everything it
     /// decides is in that function and the two argument builders, which the
     /// suite drives over recorded answers; this wrapper is the transport alone.
     fn call(&self, method: &str, arguments: &Value) -> Option<Page> {
-        let result = crate::mcp::dispatch(&self.wiring, method, arguments).ok()?;
+        let result = crate::mcp::dispatch(&self.answering, &self.wiring, method, arguments).ok()?;
         page_of_result(&result)
     }
 }
@@ -836,12 +838,15 @@ mod tests {
     /// a source nothing answered reads as a child with no events.
     #[test]
     fn a_dispatch_that_fails_reads_as_could_not_look() {
-        let mut source = Mcp::new(crate::mcp::Wiring {
-            source: "s".to_owned(),
-            endpoint: "https://mcp.invalid/mcp".to_owned(),
-            headers: Vec::new(),
-            credential: None,
-        });
+        let mut source = Mcp::new(
+            crate::fetch::Answering::process(),
+            crate::mcp::Wiring {
+                source: "s".to_owned(),
+                endpoint: "https://mcp.invalid/mcp".to_owned(),
+                headers: Vec::new(),
+                credential: None,
+            },
+        );
         assert!(source.events("s1", None, None).is_none());
     }
 
@@ -974,8 +979,9 @@ mod tests {
     /// Fails by: the toolbox's session list answered without dispatching it.
     #[test]
     fn the_toolbox_lists_sessions_over_its_wiring() {
-        crate::fetch::stand_in(Box::new(|calls: &[crate::fetch::Call<'_>]| {
-            Ok(calls
+        let answering = crate::fetch::Answering::by(Box::new(
+            |calls: &[crate::fetch::Call<'_>]| {
+                Ok(calls
                 .iter()
                 .map(|call| {
                     let request: Value =
@@ -1000,13 +1006,17 @@ mod tests {
                     }
                 })
                 .collect())
-        }));
-        let mut toolbox = Mcp::new(crate::mcp::Wiring {
-            source: "s".to_owned(),
-            endpoint: "https://mcp.invalid/mcp".to_owned(),
-            headers: Vec::new(),
-            credential: None,
-        });
+            },
+        ));
+        let mut toolbox = Mcp::new(
+            answering,
+            crate::mcp::Wiring {
+                source: "s".to_owned(),
+                endpoint: "https://mcp.invalid/mcp".to_owned(),
+                headers: Vec::new(),
+                credential: None,
+            },
+        );
         let page = toolbox.sessions(None).expect("a page");
         assert_eq!(page.items.len(), 1);
     }
@@ -1014,8 +1024,9 @@ mod tests {
     /// Fails by: the toolbox's event page answered without dispatching it.
     #[test]
     fn the_toolbox_lists_events_over_its_wiring() {
-        crate::fetch::stand_in(Box::new(|calls: &[crate::fetch::Call<'_>]| {
-            Ok(calls
+        let answering = crate::fetch::Answering::by(Box::new(
+            |calls: &[crate::fetch::Call<'_>]| {
+                Ok(calls
                 .iter()
                 .map(|call| {
                     let request: Value =
@@ -1040,13 +1051,17 @@ mod tests {
                     }
                 })
                 .collect())
-        }));
-        let mut toolbox = Mcp::new(crate::mcp::Wiring {
-            source: "s".to_owned(),
-            endpoint: "https://mcp.invalid/mcp".to_owned(),
-            headers: Vec::new(),
-            credential: None,
-        });
+            },
+        ));
+        let mut toolbox = Mcp::new(
+            answering,
+            crate::mcp::Wiring {
+                source: "s".to_owned(),
+                endpoint: "https://mcp.invalid/mcp".to_owned(),
+                headers: Vec::new(),
+                credential: None,
+            },
+        );
         let page = toolbox.events("s1", None, None).expect("a page");
         assert_eq!(page.items.len(), 2);
     }
