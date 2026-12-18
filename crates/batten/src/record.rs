@@ -796,7 +796,7 @@ pub fn run_suites(
 fn flag_ratchet(root: &Path, profile: &str, write: bool, err: &mut dyn Write) -> Result<ExitCode> {
     const CONFIG: &str = ".config/nextest.toml";
     let path = root.join(crate::suites::FLAGGED);
-    let committed = crate::fsio::stream::bounded_text(&path, crate::fsio::stream::RECORD_BOUND)
+    let committed = crate::fsio::stream::whole_text(&path)
         .ok()
         .and_then(|text| text.trim().parse::<usize>().ok());
     // NO RATCHET AND NOTHING TO ESTABLISH: the table above is the whole answer.
@@ -1187,10 +1187,7 @@ pub fn units_path(root: &Path) -> Result<PathBuf> {
     // what `.git` and `commondir` state directly. A root they cannot place (a
     // subdirectory, a bare repository) falls back to the discovery below.
     if let Some(git_dir) = git_dir_at(root) {
-        let common = match crate::fsio::stream::bounded_text(
-            git_dir.join("commondir"),
-            crate::git::GIT_RECORD_BOUND,
-        ) {
+        let common = match crate::fsio::stream::whole_text(git_dir.join("commondir")) {
             Ok(text) => git_dir.join(text.trim_end()),
             Err(_) => git_dir,
         };
@@ -1369,7 +1366,7 @@ fn git_dir_at(root: &Path) -> Option<PathBuf> {
     if dot.is_dir() {
         return Some(dot);
     }
-    let text = crate::fsio::stream::bounded_text(&dot, crate::git::GIT_RECORD_BOUND).ok()?;
+    let text = crate::fsio::stream::whole_text(&dot).ok()?;
     let named = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
     Some(if named.is_absolute() {
         named
@@ -1383,10 +1380,7 @@ fn git_dir_at(root: &Path) -> Option<PathBuf> {
 /// `Err` where the file does not settle it, for the repository read.
 fn head_branch(root: &Path) -> std::result::Result<Option<String>, ()> {
     let head = git_dir_at(root)
-        .and_then(|git_dir| {
-            crate::fsio::stream::bounded_text(git_dir.join("HEAD"), crate::git::GIT_RECORD_BOUND)
-                .ok()
-        })
+        .and_then(|git_dir| crate::fsio::stream::whole_text(git_dir.join("HEAD")).ok())
         .ok_or(())?;
     let head = head.trim_end();
     if let Some(name) = head.strip_prefix("ref: refs/heads/") {
@@ -2656,10 +2650,6 @@ fn remove_stale(path: &Path) -> Result<()> {
 /// string and may be any length or hold any byte, and a digest is a filename on
 /// every platform. The key is not recoverable from the path, which is the
 /// pointer-only posture rule 4 asks for anyway.
-/// The most one keyed record may hold (CLOUD-3134): a step's observed input list
-/// is the largest family, a few hundred kilobytes on #1276; past this it is no record.
-const KEYED_BOUND: usize = 4 * 1024 * 1024;
-
 fn keyed_path(git_dir: &Path, family: &str, key: &str) -> PathBuf {
     git_dir
         .join(KEYED_STORE)
@@ -2674,7 +2664,7 @@ fn keyed_path(git_dir: &Path, family: &str, key: &str) -> PathBuf {
 /// path a second time beside [`keyed_path`] would be a second spelling of the key
 /// the two verbs share. `family` must already be a single path component.
 pub(crate) fn keyed_read(git_dir: &Path, family: &str, key: &str) -> Option<String> {
-    crate::fsio::stream::bounded_text(keyed_path(git_dir, family, key), KEYED_BOUND).ok()
+    crate::fsio::stream::whole_text(keyed_path(git_dir, family, key)).ok()
 }
 
 /// Write one keyed record's value whole, through the same store as
@@ -2747,7 +2737,7 @@ pub(crate) fn keyed_group_entries(
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_str()?.to_owned();
-            let value = crate::fsio::stream::bounded_text(entry.path(), KEYED_BOUND).ok()?;
+            let value = crate::fsio::stream::whole_text(entry.path()).ok()?;
             Some((name, value))
         })
         .collect()
@@ -2845,7 +2835,7 @@ pub fn run_keyed_show(
 ) -> Result<ExitCode> {
     let family = safe_component("family", family)?;
     let git_dir = crate::git::store_git_dir(root)?;
-    match crate::fsio::stream::bounded_text(keyed_path(&git_dir, &family, key), KEYED_BOUND) {
+    match crate::fsio::stream::whole_text(keyed_path(&git_dir, &family, key)) {
         Ok(value) => {
             writeln!(out, "hit")?;
             write!(out, "{value}")?;

@@ -30,8 +30,7 @@ pub(crate) fn directives_owed_path(git_dir: &Path, branch: &str) -> PathBuf {
 pub(crate) fn directives_owed(root: &Path) -> Option<(u64, PathBuf)> {
     let branch = git::current_branch(root).ok().flatten()?;
     let git_dir = crate::git::store_git_dir(root).ok()?;
-    let text =
-        crate::fsio::stream::bounded_text(directives_owed_path(&git_dir, &branch), 1 << 20).ok()?;
+    let text = crate::fsio::stream::whole_text(directives_owed_path(&git_dir, &branch)).ok()?;
     let mut lines = text.lines();
     let total: u64 = lines.next()?.trim().parse().ok()?;
     let mut read = vec![false; usize::try_from(total).ok()?];

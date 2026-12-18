@@ -50,7 +50,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("digest-file-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("artifact");
-        let bytes = vec![3_u8; crate::fsio::stream::SOURCE_LIMIT + 5];
+        let bytes = vec![3_u8; crate::fsio::stream::LARGE_FILE + 5];
         std::fs::write(&path, &bytes).unwrap();
         assert_eq!(sha256_hex_file(&path).unwrap(), sha256_hex(&bytes));
         drop(std::fs::remove_dir_all(&dir));

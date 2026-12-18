@@ -542,6 +542,124 @@ pub fn redirect_calls(
     redirect_calls_within(source, edition, (from, to), &[])
 }
 
+/// Remove every `const` item named in `names`, with its doc comments and
+/// attributes (S1, 18 Dec: the read bounds no read uses any more). Only an
+/// item's own name is matched: a use of the name, a string, a comment or a
+/// longer name is kept, and every byte outside a removed item prints back
+/// identical, its trailing newline included in the cut.
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn remove_const_items(
+    source: &str,
+    edition: Edition,
+    names: &[&str],
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let mut cuts: Vec<std::ops::Range<usize>> = root
+        .descendants()
+        .filter_map(ast::Const::cast)
+        .filter(|item| {
+            ast::HasName::name(item)
+                .is_some_and(|name| names.iter().any(|wanted| name.text() == *wanted))
+        })
+        .map(|item| {
+            // The node's range covers its doc comments and attributes; the
+            // line's own newline goes with it.
+            let range = item.syntax().text_range();
+            let start = usize::from(range.start());
+            let mut end = usize::from(range.end());
+            if source[end..].starts_with('\n') {
+                end += 1;
+            }
+            start..end
+        })
+        .collect();
+    if cuts.is_empty() {
+        return Ok(source.to_owned());
+    }
+    cuts.sort_by_key(|cut| std::cmp::Reverse(cut.start));
+    let mut out = source.to_owned();
+    for cut in cuts {
+        out.replace_range(cut, "");
+    }
+    Ok(out)
+}
+
+/// Keep only the first `keep` arguments of every call whose callee is one of
+/// `from`'s paths, deleting the rest and the separators before them (S1,
+/// 18 Dec: a bound argument dropped when its read stops being bounded). The
+/// callee is matched exactly as [`redirect_calls`] matches it, so a `use`, a
+/// comment, a string, a longer path or a method of the same name is kept, and
+/// every byte outside a cut argument list prints back identical. A call
+/// inside a macro's arguments is not seen (a token tree, not a call).
+///
+/// # Errors
+///
+/// [`CouldNotLook`] when the parser reports any error over `source`.
+pub fn keep_leading_arguments(
+    source: &str,
+    edition: Edition,
+    from: &[&str],
+    keep: usize,
+) -> Result<String, CouldNotLook> {
+    let parse = batten_facts::source::rust_parse(source, edition.parser());
+    let errors = parse.errors();
+    if !errors.is_empty() {
+        return Err(CouldNotLook {
+            errors: errors.len(),
+        });
+    }
+    let root = parse.syntax_node();
+    let mut cuts: Vec<std::ops::Range<usize>> = Vec::new();
+    for call in root.descendants().filter_map(ast::CallExpr::cast) {
+        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+            continue;
+        };
+        let Some(path) = callee.path() else {
+            continue;
+        };
+        let written: String = path
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        if !from.contains(&written.as_str()) {
+            continue;
+        }
+        let Some(list) = call.arg_list() else {
+            continue;
+        };
+        let args: Vec<ast::Expr> = list.args().collect();
+        if args.len() <= keep || keep == 0 {
+            continue;
+        }
+        // From the end of the last kept argument to the end of the last one:
+        // the commas, whitespace and dropped arguments between them.
+        let start = usize::from(args[keep - 1].syntax().text_range().end());
+        let end = usize::from(args[args.len() - 1].syntax().text_range().end());
+        cuts.push(start..end);
+    }
+    if cuts.is_empty() {
+        return Ok(source.to_owned());
+    }
+    cuts.sort_by_key(|cut| std::cmp::Reverse(cut.start));
+    let mut out = source.to_owned();
+    for cut in cuts {
+        out.replace_range(cut, "");
+    }
+    Ok(out)
+}
+
 /// What a whole-file read's text is used for, read off its first consumer
 /// (S1, CLOUD-2904): the streamed form each eager read moves to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

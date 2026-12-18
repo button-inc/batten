@@ -6623,13 +6623,9 @@ impl Machine {
     pub fn probe(floor_mb: u64) -> Result<Self> {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let free_mb = crate::prune::sampler(std::env::temp_dir(), None)?()?;
-        let meminfo =
-            crate::fsio::stream::bounded_text("/proc/meminfo", crate::fsio::stream::PROC_BOUND)
-                .unwrap_or_default();
+        let meminfo = crate::fsio::stream::whole_text("/proc/meminfo").unwrap_or_default();
         let available = mem_available_mb(&meminfo);
-        let own =
-            crate::fsio::stream::bounded_text("/proc/self/cgroup", crate::fsio::stream::PROC_BOUND)
-                .unwrap_or_default();
+        let own = crate::fsio::stream::whole_text("/proc/self/cgroup").unwrap_or_default();
         let cgroup = cgroup_remaining_mb(Path::new("/sys/fs/cgroup"), &own);
         let memory_mb = match (available, cgroup) {
             (Some(a), Some(c)) => a.min(c),
@@ -6704,7 +6700,7 @@ fn cgroup_remaining_mb(root: &Path, own: &str) -> Option<u64> {
 /// mostly active, and the kernel reclaims it before it kills.
 fn cgroup_level_mb(dir: &Path, v2: bool) -> Option<u64> {
     let read = |name: &str| -> Option<String> {
-        crate::fsio::stream::bounded_text(dir.join(name), crate::fsio::stream::PROC_BOUND)
+        crate::fsio::stream::whole_text(dir.join(name))
             .ok()
             .map(|text| text.trim().to_owned())
     };

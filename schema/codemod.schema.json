@@ -346,6 +346,57 @@
           ]
         },
         {
+          "description": "Every `const` item of these names removed, with its docs.",
+          "type": "object",
+          "properties": {
+            "names": {
+              "description": "The item names.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "primitive": {
+              "type": "string",
+              "const": "remove-const-items"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "names"
+          ]
+        },
+        {
+          "description": "Every call of a function any `from` path names keeps only its first\n`keep` arguments.",
+          "type": "object",
+          "properties": {
+            "from": {
+              "description": "The paths, as written.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "keep": {
+              "description": "How many leading arguments stay.",
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            },
+            "primitive": {
+              "type": "string",
+              "const": "keep-leading-arguments"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "primitive",
+            "from",
+            "keep"
+          ]
+        },
+        {
           "description": "A path respelled in `use` items and path expressions (not macro tokens:\nthat is `rewrite-token-paths`).",
           "type": "object",
           "properties": {

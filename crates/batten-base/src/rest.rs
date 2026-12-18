@@ -1058,7 +1058,7 @@ fn from_fixture(
         }
     }
     let calls = dir.join("calls");
-    let n = crate::fsio::stream::bounded_text(&calls, crate::fsio::stream::RECORD_BOUND)
+    let n = crate::fsio::stream::whole_text(&calls)
         .ok()
         .and_then(|raw| raw.trim().parse::<u32>().ok())
         .unwrap_or(0)

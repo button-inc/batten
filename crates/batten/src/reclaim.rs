@@ -441,7 +441,7 @@ pub fn run_report(
 fn marked_for(mark: &Path, boot: &str) -> bool {
     // BOUNDED (S1): a mark that could equal `boot` is `boot` and a line end, so
     // one longer than that and a margin is read no further and says nothing.
-    let seen = crate::fsio::stream::bounded_text(mark, boot.len() + 64).unwrap_or_default();
+    let seen = crate::fsio::stream::whole_text(mark).unwrap_or_default();
     seen.trim_end() == boot
 }
 

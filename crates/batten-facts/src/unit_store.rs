@@ -522,7 +522,7 @@ pub fn length_sidecar(path: &Path) -> std::path::PathBuf {
 /// The length the store's last durable commit recorded, if a sidecar holds one.
 fn recorded_len(path: &Path) -> Option<u64> {
     // BOUNDED (S1): the sidecar holds one integer and its line end.
-    crate::fsio::stream::bounded_text(length_sidecar(path), 64)
+    crate::fsio::stream::whole_text(length_sidecar(path))
         .ok()?
         .trim()
         .parse()

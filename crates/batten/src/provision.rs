@@ -521,11 +521,7 @@ fn claimable(dir: &Path, entry: &Provision, cache_root: &Path) -> bool {
 /// The path is compared as the record wrote it, lossily, so a link path that is
 /// not UTF-8 still matches its own record.
 fn vouched_stamp(linked: &Path, entry: &Provision, cache_root: &Path) -> Option<String> {
-    let record = crate::fsio::stream::bounded_text(
-        link_record(cache_root, entry),
-        crate::fsio::stream::RECORD_BOUND,
-    )
-    .ok()?;
+    let record = crate::fsio::stream::whole_text(link_record(cache_root, entry)).ok()?;
     let mut lines = record.lines();
     if lines.next() != Some(&*linked.to_string_lossy()) {
         return None;
@@ -1005,9 +1001,6 @@ fn cached_artifact_matching_pin(
     crate::fsio::stream::stored_bytes(&path).ok()
 }
 
-/// The most a launcher holds: a shebang line and its JSON instructions (S1).
-const LAUNCHER_BOUND: usize = 64 * 1024;
-
 /// The first line of a launcher, so a reader and [`is_launcher`] agree.
 const LAUNCHER_VERB: &str = "provision-exec";
 
@@ -1235,13 +1228,8 @@ fn is_a_launcher(linked: &Path) -> bool {
 /// that will not parse is `false`, because that is precisely the launcher
 /// [`exec_launcher`] refuses and tells the operator to rewrite.
 fn launcher_declares(linked: &Path, entry: &Provision, cached: &Path) -> bool {
-    // BOUNDED (S1): a launcher is a shebang and a short JSON body. A file past
-    // the bound is a binary, not a launcher, and declares nothing — as the
-    // whole read of one concluded; any other failure is unreadable, as before.
-    let bytes = match crate::fsio::stream::bounded_bytes(linked, LAUNCHER_BOUND) {
-        Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => return false,
-        Err(_) => return true,
+    let Ok(bytes) = crate::fsio::stream::whole_bytes(linked) else {
+        return true;
     };
     let Some(body) = bytes.split_once_newline() else {
         return false;
@@ -1279,7 +1267,7 @@ pub fn exec_launcher(
     script: &Path,
     args: &[std::ffi::OsString],
 ) -> Result<std::convert::Infallible> {
-    let bytes = crate::fsio::stream::bounded_bytes(script, LAUNCHER_BOUND).with_context(|| {
+    let bytes = crate::fsio::stream::whole_bytes(script).with_context(|| {
         format!(
             "read the launcher at {} — `batten provision apply` rewrites it",
             script.display()

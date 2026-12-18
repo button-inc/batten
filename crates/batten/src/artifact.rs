@@ -88,23 +88,23 @@ fn hex_of(hasher: sha2::Sha256) -> String {
 mod tests {
     /// An artifact larger than any parser's bound digests, streamed, to what
     /// the in-memory form gives for the same bytes: both a non-ELF file past
-    /// `SOURCE_LIMIT` and this test binary, a real ELF of that size class.
+    /// `LARGE_FILE` and this test binary, a real ELF of that size class.
     ///
-    /// Fails by: the artifact read bounded as a source (`FileTooLarge`, which
-    /// held `step run test:cargo` red: "a listed binary cannot be read"), or
+    /// Fails by: the artifact read refused for its size (which held
+    /// `step run test:cargo` red: "a listed binary cannot be read"), or
     /// the streamed digest disagreeing with the in-memory one.
     #[test]
     fn an_artifact_past_any_source_bound_digests_as_its_bytes_do() {
         let dir = crate::scratch::scratch("artifact-large");
         let raw = dir.join("raw.bin");
-        let bytes = vec![7_u8; crate::fsio::stream::SOURCE_LIMIT + 1];
+        let bytes = vec![7_u8; crate::fsio::stream::LARGE_FILE + 1];
         std::fs::write(&raw, &bytes).expect("write the raw artifact");
         assert_eq!(
             super::artifact_digest(&raw).expect("a large raw artifact digests"),
             super::loaded_digest(&bytes)
         );
         let exe = std::env::current_exe().expect("this test binary");
-        let whole = crate::fsio::stream::bounded_bytes(&exe, usize::MAX).expect("read it");
+        let whole = crate::fsio::stream::whole_bytes(&exe).expect("read it");
         assert_eq!(
             super::artifact_digest(&exe).expect("an ELF artifact digests"),
             super::loaded_digest(&whole)

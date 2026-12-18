@@ -5118,7 +5118,7 @@ fn prebuilt(
     known: &Known,
 ) -> anyhow::Result<Option<Built>> {
     let dir = state.join("reuse");
-    let Ok(packed) = crate::fsio::stream::bounded_text(dir.join(PACKED_TREE), DIGEST_BOUND) else {
+    let Ok(packed) = crate::fsio::stream::whole_text(dir.join(PACKED_TREE)) else {
         return Ok(None);
     };
     let recorded: Option<Known> = CaseRecord::at(&dir)
@@ -6802,7 +6802,7 @@ pub fn write_case_record(
     }
     std::fs::create_dir_all(&dir)?;
     crate::durable::replace(dir.join("case"), format!("{name}\t{binary}"))?;
-    if let Ok(over) = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND) {
+    if let Ok(over) = crate::fsio::stream::whole_text(base.join(TREE)) {
         crate::durable::replace(dir.join(OVER), over)?;
     }
     crate::durable::replace(dir.join(READ), read.join("\n"))?;
@@ -6847,7 +6847,7 @@ fn record_into(
     CaseRecord::at(&dir).drop_all();
     std::fs::create_dir_all(&dir)?;
     crate::durable::replace(dir.join("case"), format!("{name}\t{binary}"))?;
-    if let Ok(over) = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND) {
+    if let Ok(over) = crate::fsio::stream::whole_text(base.join(TREE)) {
         crate::durable::replace(dir.join(OVER), over)?;
     }
     let cwd = std::env::current_dir()?;
@@ -7002,7 +7002,7 @@ impl<'a> CaseRecord<'a> {
     /// there or it cannot be read.
     fn read(self, name: &str) -> Option<String> {
         if self.dir.is_dir() {
-            return crate::fsio::stream::bounded_text(self.dir.join(name), CASE_RECORD_BOUND).ok();
+            return crate::fsio::stream::whole_text(self.dir.join(name)).ok();
         }
         String::from_utf8(row_of(self.dir)?.remove(name)?).ok()
     }
@@ -7016,8 +7016,7 @@ impl<'a> CaseRecord<'a> {
                 .filter_map(Result::ok)
                 .filter_map(|entry| {
                     let name = entry.file_name().into_string().ok()?;
-                    let text = crate::fsio::stream::bounded_text(entry.path(), CASE_RECORD_BOUND)
-                        .unwrap_or_default();
+                    let text = crate::fsio::stream::whole_text(entry.path()).unwrap_or_default();
                     Some((name, text))
                 })
                 .collect();
@@ -7287,7 +7286,7 @@ fn done_count(base: &std::path::Path) -> usize {
 /// unfinished one and one over another tree are left out.
 #[must_use]
 pub fn in_flight_records(base: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let tree = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND).ok();
+    let tree = crate::fsio::stream::whole_text(base.join(TREE)).ok();
     let mut records: Vec<std::path::PathBuf> = case_dirs(base)
         .into_iter()
         .filter(|dir| {
@@ -7339,14 +7338,6 @@ fn store_failures(base: &std::path::Path, red: &Red) -> anyhow::Result<()> {
 
 /// The file naming the schema tree a reach directory is being recorded over.
 const TREE: &str = "tree";
-
-/// The most a digest record (`TREE`) holds: one hex digest and its newline,
-/// with room to spare. Read streamed and bounded by it (CLOUD-3134), never whole.
-const DIGEST_BOUND: usize = 256;
-
-/// The most one file of a case record may hold (CLOUD-3134): each is one small
-/// record of a case's run, so a larger one is no record.
-const CASE_RECORD_BOUND: usize = 1024 * 1024;
 
 /// The file a sealed case record holds ([`seal_reach`]): its dependency
 /// digest (`D`), the functions it executed by digest (`F`), the sites it
@@ -8389,7 +8380,7 @@ fn seal_leftovers(base: &std::path::Path) -> anyhow::Result<(usize, usize)> {
     // AND ONLY A RECORD MADE OVER THAT TREE (round 4 #11): one an earlier
     // run left names another tree in its `OVER`, and sealed under this
     // context it would key a run it never made.
-    let tree = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND).ok();
+    let tree = crate::fsio::stream::whole_text(base.join(TREE)).ok();
     let mut dirs = Vec::new();
     for dir in case_dirs(base) {
         if finished_passing(&dir)
@@ -14771,7 +14762,7 @@ fn copy_tree(
 /// The config exists and cannot be read or rewritten.
 fn plain_rustc(work: &std::path::Path) -> anyhow::Result<()> {
     let config = work.join(".cargo").join("config.toml");
-    let Ok(text) = crate::fsio::stream::bounded_text(&config, CASE_RECORD_BOUND) else {
+    let Ok(text) = crate::fsio::stream::whole_text(&config) else {
         return Ok(());
     };
     let kept: String = text
@@ -17072,7 +17063,7 @@ pub struct Sealed {
 ///
 /// A record that cannot be removed.
 pub fn prune_unreadable(base: &std::path::Path) -> anyhow::Result<usize> {
-    let over = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND).ok();
+    let over = crate::fsio::stream::whole_text(base.join(TREE)).ok();
     let mut pruned = 0;
     for dir in case_dirs(base) {
         let record = CaseRecord::at(&dir);
@@ -17173,7 +17164,7 @@ pub fn seal_tested_with(
     format: &Format,
     index: Option<&DependencyIndex>,
 ) -> anyhow::Result<(usize, usize)> {
-    let Ok(over) = crate::fsio::stream::bounded_text(base.join(TREE), DIGEST_BOUND) else {
+    let Ok(over) = crate::fsio::stream::whole_text(base.join(TREE)) else {
         return Ok((0, 0));
     };
     let mut todo: Vec<(std::path::PathBuf, Case, Ran)> = Vec::new();

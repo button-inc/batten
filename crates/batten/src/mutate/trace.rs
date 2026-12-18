@@ -88,8 +88,7 @@ pub(crate) fn refused(traced: bool, record: Option<&Path>) -> bool {
 /// a sweep run inside another sweep's reach (the schema's own suite does this)
 /// records untraced rather than spawning a tracer that cannot attach.
 pub(crate) fn traced_already() -> bool {
-    crate::fsio::stream::bounded_text("/proc/self/status", crate::fsio::stream::PROC_BOUND)
-        .is_ok_and(|status| traced_in(&status))
+    crate::fsio::stream::whole_text("/proc/self/status").is_ok_and(|status| traced_in(&status))
 }
 
 /// Whether a `/proc/<pid>/status` text names a tracer: its `TracerPid` is set
@@ -814,9 +813,7 @@ fn adopted_tracers(trace: &Path) -> Vec<rustix::process::Pid> {
     };
     tasks
         .flatten()
-        .filter_map(|task| {
-            crate::fsio::stream::bounded_text(task.path().join("children"), 1 << 16).ok()
-        })
+        .filter_map(|task| crate::fsio::stream::whole_text(task.path().join("children")).ok())
         .flat_map(|children| {
             children
                 .split_whitespace()
@@ -824,9 +821,9 @@ fn adopted_tracers(trace: &Path) -> Vec<rustix::process::Pid> {
                 .collect::<Vec<_>>()
         })
         .filter(|pid| {
-            crate::fsio::stream::bounded_text(format!("/proc/{pid}/comm"), 64)
+            crate::fsio::stream::whole_text(format!("/proc/{pid}/comm"))
                 .is_ok_and(|comm| comm.trim_end() == "strace")
-                && crate::fsio::stream::bounded_text(format!("/proc/{pid}/cmdline"), 1 << 16)
+                && crate::fsio::stream::whole_text(format!("/proc/{pid}/cmdline"))
                     .is_ok_and(|argv| argv.split('\0').any(|arg| arg == file))
         })
         .filter_map(rustix::process::Pid::from_raw)

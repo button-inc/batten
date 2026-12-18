@@ -27,15 +27,6 @@ use std::path::Path;
 /// The most one chunk reads: bounded, so a large file costs memory in chunks.
 pub const CHUNK: usize = 64 * 1024;
 
-/// The most a procfs record the engine reads holds: `/proc/<pid>/stat`,
-/// `/proc/<pid>/cmdline`, `/proc/self/mounts`. One process's or one system's
-/// line or short table, read with [`bounded_text`] against it (CLOUD-3134).
-pub const PROC_BOUND: usize = 1024 * 1024;
-
-/// The most one of the engine's own small records holds (a pid, a key, a
-/// marker, a stamp), where a caller names no tighter bound of its own.
-pub const RECORD_BOUND: usize = 64 * 1024;
-
 /// How a [`Stream`] reaches the file.
 enum Source {
     /// The fallback where no runtime can be built.
@@ -206,85 +197,62 @@ pub fn same_contents(left: impl AsRef<Path>, right: impl AsRef<Path>) -> bool {
     }
 }
 
-/// The text of a file whose whole value is the answer (a digest, a short
-/// record), streamed and BOUNDED: a file larger than `limit` bytes is an error,
-/// never read whole. The bound is the caller's statement of what the file can
-/// hold, so memory stays bounded by it rather than by whatever is on disk.
+/// A file size past the 16 MiB cap reads once carried, for the cases that
+/// prove a large file reads whole, streams and hashes (S1, 18 Dec).
+pub const LARGE_FILE: usize = (16 << 20) + 1;
+
+/// The whole bytes of the file at `path`, read through the stream to its end:
+/// for a consumer that genuinely needs every byte at once (a parser building
+/// a tree, an unpacker over a buffer). NEVER REFUSES A FILE FOR ITS SIZE: a
+/// read that rejected what was legitimately written broke engine install,
+/// git status and captures (S1, 18 Dec). Pipes and files still being written
+/// read to their end, as `read_to_string` read them. A consumer that only
+/// hashes, copies, compares or scans uses the streamed forms instead.
 ///
 /// # Errors
 ///
-/// The file cannot be opened or read, holds more than `limit` bytes, or is not
-/// UTF-8.
-pub fn bounded_text(path: impl AsRef<Path>, limit: usize) -> io::Result<String> {
-    String::from_utf8(bounded_bytes(path, limit)?)
+/// The file cannot be opened or read.
+pub fn whole_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    open(path)?.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// [`whole_bytes`] as UTF-8 text.
+///
+/// # Errors
+///
+/// The file cannot be opened or read, or is not UTF-8.
+pub fn whole_text(path: impl AsRef<Path>) -> io::Result<String> {
+    String::from_utf8(whole_bytes(path)?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// The bytes of a file whose whole value is the answer, streamed and BOUNDED as
-/// [`bounded_text`] is, without the UTF-8 demand. A file over `limit` is
-/// [`io::ErrorKind::FileTooLarge`], never `InvalidData`, so a reader that skips
-/// non-text as binary never skips an oversize file as one.
+/// A file the caller stored or fetched, read whole: [`whole_bytes`].
 ///
 /// # Errors
 ///
-/// The file cannot be opened or read, or holds more than `limit` bytes.
-pub fn bounded_bytes(path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<u8>> {
-    let mut stream = open(path)?;
-    let mut out = Vec::new();
-    let mut chunk = vec![0_u8; CHUNK.min(limit.saturating_add(1)).max(1)];
-    loop {
-        let count = stream.read(&mut chunk)?;
-        if count == 0 {
-            return Ok(out);
-        }
-        if out.len() + count > limit {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                format!("holds more than its {limit}-byte bound"),
-            ));
-        }
-        out.extend_from_slice(&chunk[..count]);
-    }
-}
-
-/// The whole bytes of a file the caller STORED or FETCHED and must hand on
-/// whole (a capture a parser reads, an artifact an unpacker takes), bounded
-/// by the file's OWN length, never a constant (S1): a constant would refuse
-/// what was legitimately written. Every caller is a stream owed: a parser
-/// that streams (S2) or an unpacker over a reader (N1) retires its call. A
-/// caller that only hashes or copies uses [`each_chunk`] instead.
-///
-/// # Errors
-///
-/// The file cannot be stat'ed or read, or grew while it was read.
+/// As [`whole_bytes`].
 pub fn stored_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    let path = path.as_ref();
-    let len = std::fs::metadata(path)?.len();
-    bounded_bytes(path, usize::try_from(len).unwrap_or(usize::MAX))
+    whole_bytes(path)
 }
 
-/// [`source_text`]'s bytes form: [`bounded_bytes`] under [`SOURCE_LIMIT`].
+/// A source a parser reads whole, as bytes: [`whole_bytes`].
 ///
 /// # Errors
 ///
-/// As [`bounded_bytes`].
+/// As [`whole_bytes`].
 pub fn source_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-    bounded_bytes(path, SOURCE_LIMIT)
+    whole_bytes(path)
 }
 
-/// The most a source a parser reads whole may hold: a Rust module, a policy, a
-/// fixture report. A larger one is refused, never read (S1).
-pub const SOURCE_LIMIT: usize = 16 << 20;
-
-/// The text of a source whose parser needs it whole (a syntax tree, a policy
-/// module): [`bounded_text`] under [`SOURCE_LIMIT`], the stated bound in place
-/// of an unbounded read.
+/// A source a parser reads whole, as text: [`whole_text`].
 ///
 /// # Errors
 ///
-/// As [`bounded_text`].
+/// As [`whole_text`].
 pub fn source_text(path: impl AsRef<Path>) -> io::Result<String> {
-    bounded_text(path, SOURCE_LIMIT)
+    whole_text(path)
 }
 
 /// Fold the lines of the file at `path`, each without its line ending, as they
@@ -618,25 +586,21 @@ mod tests {
         assert!(!same_contents(&one, &absent));
     }
 
-    /// Fails by: a bounded read that accepts a file past its bound, or cuts
-    /// one at or under it.
+    /// NO READ REFUSES A FILE (S1, 18 Dec): a file past the size the old caps
+    /// stopped at reads whole; text that is not UTF-8 is still `InvalidData`,
+    /// and its bytes still read. (A pipe's read is held by the FIFO cases in
+    /// `mutate`, which a seek in `Stream::read` failed.)
+    ///
+    /// Fails by: any size bound returning, or the UTF-8 check lost.
     #[test]
-    fn bounded_text_refuses_past_its_bound() {
-        let path = scratch("bounded", b"0123456789");
-        assert_eq!(bounded_text(&path, 10).expect("at the bound"), "0123456789");
-        assert!(bounded_text(&path, 9).is_err());
-        // Past the bound is FileTooLarge, never InvalidData (not-text): a
-        // reader skipping binaries must not skip an oversize file as one.
-        let too_large = bounded_bytes(&path, 9).expect_err("past the bound");
-        assert_eq!(too_large.kind(), io::ErrorKind::FileTooLarge);
+    fn a_whole_read_takes_any_size_and_any_pipe() {
+        let large = vec![b'z'; LARGE_FILE];
+        let path = scratch("whole-large", &large);
+        assert_eq!(whole_bytes(&path).expect("large reads").len(), LARGE_FILE);
+        let binary = scratch("whole-binary", b"\xff\xfe");
+        assert_eq!(whole_bytes(&binary).expect("bytes"), b"\xff\xfe");
         assert_eq!(
-            bounded_text(&path, 9).expect_err("past").kind(),
-            io::ErrorKind::FileTooLarge
-        );
-        let binary = scratch("bounded-binary", b"\xff\xfe");
-        assert_eq!(bounded_bytes(&binary, 9).expect("bytes"), b"\xff\xfe");
-        assert_eq!(
-            bounded_text(&binary, 9).expect_err("not text").kind(),
+            whole_text(&binary).expect_err("not text").kind(),
             io::ErrorKind::InvalidData
         );
     }

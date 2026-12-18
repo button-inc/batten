@@ -1038,7 +1038,7 @@ pub fn built_digest() -> Option<&'static str> {
 #[must_use]
 pub fn stamp_of(binary: &Path) -> Option<String> {
     // BOUNDED (S1): a stamp is one digest and its line end.
-    let text = crate::fsio::stream::bounded_text(stamp_path(binary), 256).ok()?;
+    let text = crate::fsio::stream::whole_text(stamp_path(binary)).ok()?;
     let digest = text.trim();
     (!digest.is_empty()).then(|| digest.to_owned())
 }

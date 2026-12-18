@@ -3370,6 +3370,13 @@ pub(crate) fn commit_all(dir: &Path, message: &str) {
     // engine's own `gitwrite` built was read back by the same engine, so a
     // shared misreading passed both. The fake answers `add -A` and `commit`
     // as real git does (`the_git_fake_answers_as_real_git_does`).
+    // ITS OWN REPOSITORY, NEVER A PARENT'S: the writer this replaced initialised
+    // `dir` when it held no `.git`, and the git fake, like git, walks upward to
+    // the nearest one — for a fixture under `target/tmp`, this checkout. A
+    // fixture that never called `init_main` is initialised here, as before.
+    if !dir.join(".git").exists() {
+        init_main(dir);
+    }
     git_in(dir, &["add", "-A"]);
     git_in(dir, &["commit", "-q", "--allow-empty", "-m", message]);
 }

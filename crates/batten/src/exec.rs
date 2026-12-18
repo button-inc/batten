@@ -451,21 +451,18 @@ fn adopted_zombies(pgid: rustix::process::Pid) -> Vec<rustix::process::Pid> {
         .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
         .filter(|pid| *pid != group)
         .filter(|pid| {
-            crate::fsio::stream::bounded_text(
-                Path::new(&format!("/proc/{pid}/stat")),
-                crate::fsio::stream::RECORD_BOUND,
-            )
-            .ok()
-            .and_then(|stat| {
-                // THE NAME MAY HOLD SPACES AND PARENS: fields follow the last `)`.
-                let (_, rest) = stat.rsplit_once(')')?;
-                let mut fields = rest.split_whitespace();
-                let state = fields.next()?;
-                let parent = fields.next()?.parse::<i32>().ok()?;
-                let member_of = fields.next()?.parse::<i32>().ok()?;
-                Some(state == "Z" && parent == me && member_of == group)
-            })
-            .unwrap_or(false)
+            crate::fsio::stream::whole_text(Path::new(&format!("/proc/{pid}/stat")))
+                .ok()
+                .and_then(|stat| {
+                    // THE NAME MAY HOLD SPACES AND PARENS: fields follow the last `)`.
+                    let (_, rest) = stat.rsplit_once(')')?;
+                    let mut fields = rest.split_whitespace();
+                    let state = fields.next()?;
+                    let parent = fields.next()?.parse::<i32>().ok()?;
+                    let member_of = fields.next()?.parse::<i32>().ok()?;
+                    Some(state == "Z" && parent == me && member_of == group)
+                })
+                .unwrap_or(false)
         })
         .filter_map(rustix::process::Pid::from_raw)
         .collect()
@@ -1701,11 +1698,10 @@ fn group_holds(pgid: u32, pipes: &[Option<u64>]) -> bool {
     };
     table.filter_map(Result::ok).any(|entry| {
         let dir = entry.path();
-        let in_group =
-            crate::fsio::stream::bounded_text(dir.join("stat"), crate::fsio::stream::PROC_BOUND)
-                .ok()
-                .and_then(|stat| stat_group(&stat))
-                .is_some_and(|group| group == pgid);
+        let in_group = crate::fsio::stream::whole_text(dir.join("stat"))
+            .ok()
+            .and_then(|stat| stat_group(&stat))
+            .is_some_and(|group| group == pgid);
         in_group
             && std::fs::read_dir(dir.join("fd")).is_ok_and(|fds| {
                 fds.filter_map(Result::ok).any(|fd| {
@@ -2601,7 +2597,7 @@ pub(crate) fn recorded_group(
         .ok()?
         .join("exec")
         .join(format!("group.{supervisor}"));
-    let pgid = crate::fsio::stream::bounded_text(&path, crate::fsio::stream::RECORD_BOUND)
+    let pgid = crate::fsio::stream::whole_text(&path)
         .ok()?
         .trim()
         .parse()
@@ -2916,9 +2912,7 @@ pub fn cap_lap_memory(
 /// hybrid host, or the root of a pure-v2 one.
 #[cfg(target_os = "linux")]
 fn cgroup2_mount() -> Option<std::path::PathBuf> {
-    let mounts =
-        crate::fsio::stream::bounded_text("/proc/self/mounts", crate::fsio::stream::PROC_BOUND)
-            .ok()?;
+    let mounts = crate::fsio::stream::whole_text("/proc/self/mounts").ok()?;
     mounts.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
         let (_, at, kind) = (fields.next()?, fields.next()?, fields.next()?);
@@ -3150,11 +3144,8 @@ fn ancestors(me: rustix::process::Pid) -> Vec<rustix::process::Pid> {
 /// `pid`'s parent, from the field after the state in `/proc/<pid>/stat`.
 #[cfg(target_os = "linux")]
 fn parent_of(pid: rustix::process::Pid) -> Option<rustix::process::Pid> {
-    let body = crate::fsio::stream::bounded_text(
-        format!("/proc/{}/stat", pid.as_raw_nonzero()),
-        crate::fsio::stream::PROC_BOUND,
-    )
-    .ok()?;
+    let body =
+        crate::fsio::stream::whole_text(format!("/proc/{}/stat", pid.as_raw_nonzero())).ok()?;
     let raw: i32 = body
         .get(body.rfind(')')? + 1..)?
         .split_whitespace()

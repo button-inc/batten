@@ -271,6 +271,19 @@ pub enum Step {
         #[serde(default)]
         within: Vec<String>,
     },
+    /// Every `const` item of these names removed, with its docs.
+    RemoveConstItems {
+        /// The item names.
+        names: Vec<String>,
+    },
+    /// Every call of a function any `from` path names keeps only its first
+    /// `keep` arguments.
+    KeepLeadingArguments {
+        /// The paths, as written.
+        from: Vec<String>,
+        /// How many leading arguments stay.
+        keep: usize,
+    },
     /// A path respelled in `use` items and path expressions (not macro tokens:
     /// that is `rewrite-token-paths`).
     RewritePaths {
@@ -514,6 +527,14 @@ fn door_step(
     edition: crate::codemod::Edition,
 ) -> Result<String, crate::codemod::CouldNotLook> {
     match step {
+        Step::KeepLeadingArguments { from, keep } => {
+            let from: Vec<&str> = from.iter().map(String::as_str).collect();
+            crate::codemod::keep_leading_arguments(text, edition, &from, *keep)
+        }
+        Step::RemoveConstItems { names } => {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            crate::codemod::remove_const_items(text, edition, &names)
+        }
         Step::RedirectChainRoot {
             root,
             methods,
@@ -667,7 +688,9 @@ pub fn apply(recipe: &Recipe, source: &str) -> Result<String, crate::codemod::Co
             | Step::HereToParam { .. }
             | Step::StreamLines { .. }
             | Step::FoldRead { .. }
-            | Step::PairArguments { .. }) => door_step(door, &text, edition)?,
+            | Step::PairArguments { .. }
+            | Step::KeepLeadingArguments { .. }
+            | Step::RemoveConstItems { .. }) => door_step(door, &text, edition)?,
         };
     }
     Ok(text)
@@ -731,7 +754,10 @@ pub fn literals(recipe: &Recipe) -> Vec<String> {
             Step::DropExpects { lint }
             | Step::DropExpectsWithout { lint, .. }
             | Step::DropLintWaivers { lint } => vec![last(lint)],
-            Step::RedirectCalls { from, .. } => from.iter().map(|path| last(path)).collect(),
+            Step::RedirectCalls { from, .. } | Step::KeepLeadingArguments { from, .. } => {
+                from.iter().map(|path| last(path)).collect()
+            }
+            Step::RemoveConstItems { names } => names.clone(),
             Step::ImportForCalls { method, .. } | Step::ChainFlags { method, .. } => {
                 vec![method.clone()]
             }
@@ -810,14 +836,15 @@ fn based(recipe: &Recipe, base: &str) -> Recipe {
                     })
                     .collect(),
             },
-            Step::RenameMethodCalls { from, to } => Step::RenameMethodCalls {
-                from: from.clone(),
-                to: to.clone(),
-            },
+            kept @ (Step::RenameMethodCalls { .. } | Step::RemoveConstItems { .. }) => kept.clone(),
             Step::RedirectCalls { from, to, within } => Step::RedirectCalls {
                 from: from.iter().map(spell).collect(),
                 to: spell(to),
                 within: within.clone(),
+            },
+            Step::KeepLeadingArguments { from, keep } => Step::KeepLeadingArguments {
+                from: from.iter().map(spell).collect(),
+                keep: *keep,
             },
             Step::RewritePaths { from, to } => Step::RewritePaths {
                 from: spell(from),

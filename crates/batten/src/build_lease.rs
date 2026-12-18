@@ -22,10 +22,6 @@ use std::path::{Path, PathBuf};
 /// The lease record's file, in the target root.
 const RECORD: &str = ".batten-build-lease";
 
-/// The bytes read of a record or of a manifest's head: a record is one short
-/// line, and `[package] name` sits at the top of every manifest here.
-const HEAD: usize = 4096;
-
 /// Which side of the shared target a build is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -157,7 +153,7 @@ fn wait_for(pid: u32) {
 }
 
 fn read(target: &Path) -> Option<(Side, u32)> {
-    let text = crate::fsio::stream::bounded_text(target.join(RECORD), HEAD).ok()?;
+    let text = crate::fsio::stream::whole_text(target.join(RECORD)).ok()?;
     let (side, pid) = text.trim().split_once(' ')?;
     let side = match side {
         "lap" => Side::Lap,
@@ -220,8 +216,7 @@ fn workspace_packages(owner: &Path) -> Vec<String> {
                 .flatten()
         })
         .filter_map(|entry| {
-            let head =
-                crate::fsio::stream::bounded_text(entry.path().join("Cargo.toml"), HEAD).ok()?;
+            let head = crate::fsio::stream::whole_text(entry.path().join("Cargo.toml")).ok()?;
             package_name(&head)
         })
         .collect()

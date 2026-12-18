@@ -1227,7 +1227,7 @@ fn place_tree(
     after: &BTreeMap<String, String>,
 ) -> Result<()> {
     let marker = state.join(TREE_ID);
-    let recorded = crate::fsio::stream::bounded_text(&marker, 4096).ok();
+    let recorded = crate::fsio::stream::whole_text(&marker).ok();
     if tree.is_dir() && recorded.as_deref().map(str::trim_end) == Some(head) {
         return restore(tree, after);
     }

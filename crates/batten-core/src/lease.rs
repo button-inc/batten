@@ -3043,11 +3043,7 @@ impl Local {
     /// would resurrect the assumption the tab exists to remove.
     #[must_use]
     pub fn poisoned(&self) -> Option<(String, String)> {
-        let record = crate::fsio::stream::bounded_text(
-            self.dir.join("poisoned"),
-            crate::fsio::stream::RECORD_BOUND,
-        )
-        .ok()?;
+        let record = crate::fsio::stream::whole_text(self.dir.join("poisoned")).ok()?;
         // Neither half can be empty: the record is trimmed first, so a tab it
         // still carries has a non-blank byte on each side of it.
         let (tracking, at) = record.trim().split_once('\t')?;
@@ -3079,7 +3075,7 @@ impl Local {
         let path = self.dir.join(name);
         // BOUNDED (S1): the record is `<token> <since>\n`, written below; one
         // longer than any token is no sighting, and is written over.
-        let seen = crate::fsio::stream::bounded_text(&path, 4096).unwrap_or_default();
+        let seen = crate::fsio::stream::whole_text(&path).unwrap_or_default();
         let mut fields = seen.split_whitespace();
         let previous = fields.next().unwrap_or_default();
         let since: Option<i64> = fields.next().and_then(|at| at.parse().ok());
@@ -3323,11 +3319,8 @@ impl Progress {
 /// be inventing the finding.
 #[must_use]
 pub fn progress_of(git_dir: &std::path::Path, pid: u32) -> Option<Progress> {
-    let text = crate::fsio::stream::bounded_text(
-        git_dir.join("batten-tasks").join(pid.to_string()),
-        crate::fsio::stream::RECORD_BOUND,
-    )
-    .ok()?;
+    let text =
+        crate::fsio::stream::whole_text(git_dir.join("batten-tasks").join(pid.to_string())).ok()?;
     let field = |name: &str| -> i64 {
         text.lines()
             .find_map(|line| line.strip_prefix(&format!("{name}: ")))

@@ -1117,8 +1117,7 @@ fn build(dir: &Path, target_dir: Option<&Path>, what: &str, profile: &str) -> Re
     let marker = target_dir.map(|dir| dir.join(LAST_ARM));
     let mut cleaned = false;
     if let Some(marker) = &marker {
-        let last =
-            crate::fsio::stream::bounded_text(marker, crate::fsio::stream::RECORD_BOUND).ok();
+        let last = crate::fsio::stream::whole_text(marker).ok();
         // ONLY THE BASE ARM IS FOREIGN HERE (CLOUD-2907): mutants build in their
         // own build dir (`mutate::suite_env`), so the shared target holds HEAD's
         // workspace units and, between arms, the base's.

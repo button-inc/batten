@@ -72,13 +72,6 @@ const DEP_RED: &str = "dep-red";
 /// Under the run state: the tree the run started on ([`schema::tree_ids_digest`]).
 const RUN: &str = "run";
 
-/// The most one of a run's own records holds (`RUN`, `RUN_ENV`, an `EXPECT`
-/// key, a `DEP_RED` key, a `RAN` mark, a red's code and time, the start file):
-/// each is a key, a marker or a short env listing whose whole value is the
-/// answer. Read streamed and bounded by it (CLOUD-3134), never whole and
-/// unbounded.
-const RECORD_BOUND: usize = 64 * 1024;
-
 /// The unit store the run state `state` keeps its dependency passes in
 /// (CLOUD-2979). A read never makes one.
 fn pass_store(
@@ -430,7 +423,7 @@ fn built_digest(state: &Path, program: &str) -> Option<String> {
     let cache = state
         .join(DIGESTS)
         .join(blake3::hash(program.as_bytes()).to_hex().as_str());
-    if let Ok(text) = crate::fsio::stream::bounded_text(&cache, RECORD_BOUND)
+    if let Ok(text) = crate::fsio::stream::whole_text(&cache)
         && let Some(digest) = text.strip_prefix(&stamp)
         && !digest.is_empty()
     {
@@ -680,8 +673,7 @@ fn moved(start: &str, now: &std::collections::BTreeMap<String, String>) -> Vec<S
 pub fn moved_since_start(tree: &crate::git::WorktreeRoot, step: &str) -> Result<Vec<String>> {
     let root = tree.path();
     let state = step_state(root, step)?;
-    let Ok(start) = crate::fsio::stream::bounded_text(start_file(&state, root), RECORD_BOUND)
-    else {
+    let Ok(start) = crate::fsio::stream::whole_text(start_file(&state, root)) else {
         return Ok(Vec::new());
     };
     Ok(moved(&start, &schema::resource_ids(tree)?))
@@ -1081,7 +1073,7 @@ fn select(
     // part 2): kept when the tree it started on is this one, which is
     // [`promote`]'s own test, so a pass of a moved tree still never outlives it.
     let now = schema::tree_ids_digest(resources);
-    let started = crate::fsio::stream::bounded_text(state.join(RUN), RECORD_BOUND).ok();
+    let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
     promote_pending(state, stood(started.as_deref(), Some(&now)))?;
     let _ = std::fs::remove_dir_all(state.join(RAN));
     let _ = std::fs::remove_dir_all(state.join(HIT));
@@ -2317,7 +2309,7 @@ pub fn promote(tree: &crate::git::WorktreeRoot) -> Result<usize> {
     let mut promoted = 0;
     for state in step_states(root) {
         pending_from_report(&state, root);
-        let started = crate::fsio::stream::bounded_text(state.join(RUN), RECORD_BOUND).ok();
+        let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
         promoted += promote_pending(&state, stood(started.as_deref(), now.as_deref()))?;
     }
     Ok(promoted)
@@ -2403,7 +2395,7 @@ pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
         return Ok(0);
     };
     let state = &state;
-    let started = crate::fsio::stream::bounded_text(state.join(RUN), RECORD_BOUND).ok();
+    let started = crate::fsio::stream::whole_text(state.join(RUN)).ok();
     let now = stood_digest(tree);
     if !stood(started.as_deref(), now.as_deref()) {
         return Ok(0);
@@ -2418,7 +2410,7 @@ pub fn promote_passed(tree: &crate::git::WorktreeRoot) -> Result<usize> {
             put_pass_took(
                 state,
                 name,
-                crate::fsio::stream::bounded_text(&path, RECORD_BOUND)
+                crate::fsio::stream::whole_text(&path)
                     .unwrap_or_default()
                     .as_bytes(),
             )?;
@@ -2509,12 +2501,11 @@ static OUTPUT_TAIL: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new()
 fn pending_from_lines(state: &Path, text: &str) -> usize {
     let mut left = 0;
     for (binary, name, took) in text.lines().filter_map(pass_of_line) {
-        let Some(expected) = crate::fsio::stream::bounded_text(
-            state.join(EXPECT).join(expect_name(&name, &binary)),
-            RECORD_BOUND,
-        )
-        .ok()
-        .filter(|held| !held.is_empty()) else {
+        let Some(expected) =
+            crate::fsio::stream::whole_text(state.join(EXPECT).join(expect_name(&name, &binary)))
+                .ok()
+                .filter(|held| !held.is_empty())
+        else {
             continue;
         };
         let pending = state.join(PENDING);
@@ -2588,7 +2579,7 @@ pub fn promote_pending(state: &Path, stood: bool) -> Result<usize> {
             put_pass_took(
                 state,
                 name,
-                crate::fsio::stream::bounded_text(&path, RECORD_BOUND)
+                crate::fsio::stream::whole_text(&path)
                     .unwrap_or_default()
                     .as_bytes(),
             )?;
@@ -3196,9 +3187,7 @@ fn reds_from_xml(state: &Path, xml: &str) -> usize {
     let mut recorded = 0;
     for ((name, binary), code, took) in failed {
         let expect = expect_name(&name, &binary);
-        let Ok(key) =
-            crate::fsio::stream::bounded_text(state.join(EXPECT).join(&expect), RECORD_BOUND)
-        else {
+        let Ok(key) = crate::fsio::stream::whole_text(state.join(EXPECT).join(&expect)) else {
             continue;
         };
         let _ = std::fs::create_dir_all(state.join(DEP_RED));
@@ -3215,7 +3204,7 @@ fn reds_from_xml(state: &Path, xml: &str) -> usize {
 /// The red kept under the dependency key `key` ([`DEP_RED`]): its exit code
 /// and duration, or `None`.
 fn dep_red(state: &Path, key: &str) -> Option<(u8, u64)> {
-    crate::fsio::stream::bounded_text(state.join(DEP_RED).join(key), RECORD_BOUND)
+    crate::fsio::stream::whole_text(state.join(DEP_RED).join(key))
         .ok()
         .and_then(|text| red_of(&text))
 }
@@ -3278,9 +3267,7 @@ fn pending_from_xml(state: &Path, xml: &str) -> usize {
     let mut recorded = 0;
     for ((name, binary), took) in passed {
         let expect = expect_name(&name, &binary);
-        let Ok(key) =
-            crate::fsio::stream::bounded_text(state.join(EXPECT).join(&expect), RECORD_BOUND)
-        else {
+        let Ok(key) = crate::fsio::stream::whole_text(state.join(EXPECT).join(&expect)) else {
             continue;
         };
         let _ = std::fs::create_dir_all(state.join(PENDING));
@@ -3384,7 +3371,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
             note_replayed(state, program, test, took);
         }
     };
-    if let Some(took) = crate::fsio::stream::bounded_text(&marker, RECORD_BOUND)
+    if let Some(took) = crate::fsio::stream::whole_text(&marker)
         .ok()
         .and_then(|text| took_of(text.as_bytes()))
     {
@@ -3398,7 +3385,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
     // the receipt gets used. Red or green"): the same binary and argv failed
     // before, so it answers that code without running.
     let red = red_marker(&marker);
-    if let Some((code, took)) = crate::fsio::stream::bounded_text(&red, RECORD_BOUND)
+    if let Some((code, took)) = crate::fsio::stream::whole_text(&red)
         .ok()
         .and_then(|text| red_of(&text))
     {
@@ -3505,7 +3492,7 @@ fn replayed_times(state: &Path) -> std::collections::BTreeMap<(String, String), 
         .into_iter()
         .flatten()
         .filter_map(|entry| {
-            let text = crate::fsio::stream::bounded_text(entry.ok()?.path(), RECORD_BOUND).ok()?;
+            let text = crate::fsio::stream::whole_text(entry.ok()?.path()).ok()?;
             let mut lines = text.splitn(3, '\n');
             let (binary, name) = (lines.next()?, lines.next()?);
             let took = took_of(lines.next()?.as_bytes())?;
@@ -3907,7 +3894,7 @@ fn note_ran(state: &Path, program: &str, test: &[String], took: u64) {
     let (Some(name), Ok(cwd), Ok(over)) = (
         super::cover::test_name(test),
         std::env::current_dir(),
-        crate::fsio::stream::bounded_text(state.join(RUN), RECORD_BOUND),
+        crate::fsio::stream::whole_text(state.join(RUN)),
     ) else {
         return;
     };
@@ -3986,7 +3973,7 @@ fn seed_step_passes(
     // A ZERO NAMES WHAT EMPTIED IT (CLOUD-2959): F3's seed keyed 0 with no
     // word of whether the run left no environment, the reach store held no
     // case, or no case's note was written over this tree.
-    let Ok(env) = crate::fsio::stream::bounded_text(state.join(RUN_ENV), RECORD_BOUND) else {
+    let Ok(env) = crate::fsio::stream::whole_text(state.join(RUN_ENV)) else {
         let _ = writeln!(
             say,
             "batten note seed keyed 0: no run environment at {}",
@@ -4025,10 +4012,9 @@ fn key_ran_passes(
 ) -> Result<usize> {
     let mut keyed = 0;
     for ((name, binary), expected) in held {
-        let Ok(ran) = crate::fsio::stream::bounded_text(
-            state.join(RAN).join(expect_name(name, binary)),
-            RECORD_BOUND,
-        ) else {
+        let Ok(ran) =
+            crate::fsio::stream::whole_text(state.join(RAN).join(expect_name(name, binary)))
+        else {
             continue;
         };
         let mut lines = ran.splitn(3, '\n');
@@ -4061,12 +4047,10 @@ fn dependency_key(state: &Path, program: &str, test: &[String]) -> Option<String
     if binary.is_empty() {
         return None;
     }
-    let expected = crate::fsio::stream::bounded_text(
-        state.join(EXPECT).join(expect_name(name, &binary)),
-        RECORD_BOUND,
-    )
-    .ok()
-    .filter(|held| !held.is_empty())?;
+    let expected =
+        crate::fsio::stream::whole_text(state.join(EXPECT).join(expect_name(name, &binary)))
+            .ok()
+            .filter(|held| !held.is_empty())?;
     Some(case_key(Key::Dep(&expected), test))
 }
 

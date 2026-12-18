@@ -1417,7 +1417,7 @@ pub fn read_live_in(
                 .with_context(|| format!("take the spool lock {}", lock_path.display()));
         }
     }
-    let committed = crate::fsio::stream::bounded_text(&watermark_path, 64)
+    let committed = crate::fsio::stream::whole_text(&watermark_path)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
         .unwrap_or(0);
@@ -1454,7 +1454,7 @@ pub fn live_watermark(repo_root: &Path, stream: LiveStream, key: &str) -> Result
 #[must_use]
 pub fn live_watermark_in(dir: &Path, stream: LiveStream, key: &str) -> Option<u64> {
     let path = dir.join(format!("{}.watermark", live_handle(stream, key)));
-    crate::fsio::stream::bounded_text(&path, 64)
+    crate::fsio::stream::whole_text(&path)
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
 }
@@ -4143,7 +4143,7 @@ mod tests {
     #[test]
     fn a_capture_that_was_written_always_reads_back() {
         let dir = scratch_store("written-reads");
-        let bytes: Vec<u8> = (0..crate::fsio::stream::SOURCE_LIMIT + 4097)
+        let bytes: Vec<u8> = (0..crate::fsio::stream::LARGE_FILE + 4097)
             .map(|at| u8::try_from(at % 251).unwrap_or(0))
             .collect();
         let capture = store_in(&dir, Stream::Stdout, &bytes).unwrap();

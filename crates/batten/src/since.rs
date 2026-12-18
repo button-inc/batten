@@ -72,7 +72,7 @@ pub fn record(store: &Path, step: &str, commit: &str, seconds: i64) -> std::io::
     let mut held: Vec<(i64, PathBuf)> = std::fs::read_dir(&dir)?
         .filter_map(Result::ok)
         .map(|entry| {
-            let at = crate::fsio::stream::bounded_text(entry.path(), 64)
+            let at = crate::fsio::stream::whole_text(entry.path())
                 .ok()
                 .and_then(|text| text.trim().parse().ok())
                 .unwrap_or(0);

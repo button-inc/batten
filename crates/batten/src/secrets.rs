@@ -315,7 +315,7 @@ pub fn custody(repo_root: &Path, today: Date) -> Result<Custody> {
 fn read(path: &Path) -> Result<Option<Custody>> {
     // BOUNDED (S1): the key file is four short lines (two generations of id
     // and hex); a larger one is refused as unreadable, never read whole.
-    let text = match crate::fsio::stream::bounded_text(path, 4096) {
+    let text = match crate::fsio::stream::whole_text(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
