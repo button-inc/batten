@@ -842,7 +842,7 @@ pub fn download(fixture: &Fixture, path: &str) -> Option<(u16, Vec<u8>)> {
     let url = if path.starts_with("https://") {
         path.to_owned()
     } else {
-        fixture.url(path)
+        format!("{API}/{path}")
     };
     if let Some(dir) = fixture.dir() {
         let answer = from_fixture(
@@ -911,26 +911,20 @@ const FIXTURE: &str = "BATTEN_REST_FIXTURE";
 /// A live value still honours [`FIXTURE`] from the environment, so a spawned
 /// binary's suites answer as they always did.
 ///
-/// WHERE THE LIVE CLIENT CONNECTS IS PART OF THE VALUE (CLOUD-2904 AU23): every
-/// production run reaches [`API`], and [`Fixture::serving`] points the same,
-/// unchanged client at another base, so the fixture's contract case holds it
-/// to a real TLS exchange rather than to another in-memory fake.
+/// The fixture's contract case (`tests/it/rest_contract.rs`) holds it to the
+/// forge's own recorded answers, replayed to the live client through an HTTPS
+/// proxy, so the live client needs no address but [`API`] (CLOUD-2904 AU23).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fixture {
     /// The fixture directory every exchange is answered from, if any.
     dir: Option<std::path::PathBuf>,
-    /// The base the live client connects to, where it is not [`API`].
-    base: Option<String>,
 }
 
 impl Fixture {
     /// The live forge: every production run.
     #[must_use]
     pub const fn live() -> Self {
-        Self {
-            dir: None,
-            base: None,
-        }
+        Self { dir: None }
     }
 
     /// Every exchange answered from the fixture directory `dir`, as
@@ -939,24 +933,7 @@ impl Fixture {
     pub fn at(dir: impl Into<std::path::PathBuf>) -> Self {
         Self {
             dir: Some(dir.into()),
-            base: None,
         }
-    }
-
-    /// The live client, connecting to `base` (`https://127.0.0.1:<port>`)
-    /// where production connects to [`API`]: the real transport, TLS and
-    /// decoding, against a server the caller runs.
-    #[must_use]
-    pub fn serving(base: impl Into<String>) -> Self {
-        Self {
-            dir: None,
-            base: Some(base.into()),
-        }
-    }
-
-    /// The URL of the API-relative `path` on this run's forge.
-    fn url(&self, path: &str) -> String {
-        format!("{}/{path}", self.base.as_deref().unwrap_or(API))
     }
 
     /// This run's [`download`], as the function value a caller that takes its
@@ -1189,7 +1166,7 @@ fn exchange(
     chosen: Method,
 ) -> Option<Answer> {
     let now = crate::clock::now_unix();
-    let url = fixture.url(path);
+    let url = format!("{API}/{path}");
     if let Some(dir) = fixture.dir() {
         return from_fixture(
             &dir,
@@ -1258,7 +1235,7 @@ pub fn get_many(fixture: &Fixture, paths: &[String]) -> Vec<Option<Answer>> {
     if fixture.dir().is_some() {
         return paths.iter().map(|path| get(fixture, path, None)).collect();
     }
-    let urls: Vec<String> = paths.iter().map(|path| fixture.url(path)).collect();
+    let urls: Vec<String> = paths.iter().map(|path| format!("{API}/{path}")).collect();
     let wires: Vec<Wire> = paths
         .iter()
         .map(|_| wire(None, None, Method::ByBody))
