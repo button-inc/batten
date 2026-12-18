@@ -858,12 +858,17 @@ pub fn last_wrap() -> Option<JournaledRun> {
 
 /// One case of `run`, kept as its wrapper keeps it ([`case_with`]): the
 /// binary `program` with the case's argv `test`, `passes` standing in for the
-/// case's own process. The answer is the wrapper's exit: 0 a pass, held or run.
+/// case's own process, run from the case's package directory `package_dir`,
+/// as nextest runs each case from its own (a fake suite names it; the
+/// test runner's working directory named the wrong package, so no pass note
+/// ever matched and the seed keyed nothing, 18 Dec). The answer is the
+/// wrapper's exit: 0 a pass, held or run.
 ///
 /// # Errors
 ///
 /// The journal cannot be read or written.
 pub fn run_case(
+    package_dir: &Path,
     run: &JournaledRun,
     program: &str,
     test: &[&str],
@@ -874,7 +879,7 @@ pub fn run_case(
         program.to_owned(),
     ];
     args.extend(test.iter().map(|arg| (*arg).to_owned()));
-    case_with(&args, &|_, _| Ok((u8::from(!passes()), true)))
+    case_with(package_dir, &args, &|_, _| Ok((u8::from(!passes()), true)))
 }
 
 /// The wrapper every case execs, PINNED under `state` rather than named where
@@ -3314,8 +3319,12 @@ fn flaky_suspects_in(report: &str, held: &HeldCases) -> Option<(Vec<(String, Str
 /// Run one case as the wrapper, or report its journaled pass: under its
 /// target in the run's journal, or under its dependency key where the run
 /// selected it.
+///
+/// THE WRAPPER'S OWN PROCESS BOUNDARY: nextest starts each case in its
+/// package's directory, so this is the one place the working directory is
+/// read; everything under [`case_with`] takes it as a value (CLOUD-2904).
 fn case(args: &[String]) -> Result<u8> {
-    case_with(args, &spawn_case)
+    case_with(&std::env::current_dir()?, args, &spawn_case)
 }
 
 /// [`case`], running a case through `run` (its program and the rest of its
@@ -3324,7 +3333,7 @@ fn case(args: &[String]) -> Result<u8> {
 /// whether the case itself said it out.
 type RunCase<'a> = dyn Fn(&str, &[String]) -> Result<(u8, bool)> + 'a;
 
-fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
+fn case_with(package_dir: &Path, args: &[String], run: &RunCase<'_>) -> Result<u8> {
     // A CASE OUTLIVES NO RUNNER (CLOUD-2970): nextest runs each case in its own
     // group, so a killed run's nextest left this wrapper and its case under
     // init. At 60 s libtest's "running for over 60 seconds" line hit the dead
@@ -3342,7 +3351,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
     // key leaves the Rust files out and only the digest proves they held.
     let digest = state
         .and_then(|state| archived_digest(state, program).or_else(|| built_digest(state, program)));
-    let target = case_target(program, &std::env::current_dir()?, digest.as_deref())?;
+    let target = case_target(program, package_dir, digest.as_deref())?;
     let marker = journal.join(case_key(Key::Target(&target), test));
     let marker = if digest.is_some() {
         marker
@@ -3364,7 +3373,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
     let replayed = |took: u64| {
         tally(HIT);
         if let Some(state) = state {
-            note_replayed(state, program, test, took);
+            note_replayed(package_dir, state, program, test, took);
         }
     };
     if let Some(took) = crate::fsio::stream::whole_text(&marker)
@@ -3373,7 +3382,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
     {
         replayed(took);
         if let Some(state) = state {
-            note_ran(state, program, test, took);
+            note_ran(package_dir, state, program, test, took);
         }
         return Ok(0);
     }
@@ -3392,7 +3401,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
         );
         return Ok(code);
     }
-    let dependency = state.and_then(|state| dependency_key(state, program, test));
+    let dependency = state.and_then(|state| dependency_key(package_dir, state, program, test));
     if let Some((code, took)) = state
         .zip(dependency.as_deref())
         .and_then(|(state, key)| dep_red(state, key))
@@ -3442,7 +3451,7 @@ fn case_with(args: &[String], run: &RunCase<'_>) -> Result<u8> {
             let _ = crate::durable::replace(state.join(PENDING).join(key), took.to_string());
         }
         if let Some(state) = state {
-            note_ran(state, program, test, took);
+            note_ran(package_dir, state, program, test, took);
         }
     }
     Ok(code)
@@ -3469,11 +3478,11 @@ const REPLAYED: &str = "replayed";
 
 /// Note that case `test` of `program` was replayed at its sealed duration
 /// `took` (microseconds). An economy that fails toward the wrapper's time.
-fn note_replayed(state: &Path, program: &str, test: &[String], took: u64) {
-    let (Some(name), Ok(cwd)) = (super::cover::test_name(test), std::env::current_dir()) else {
+fn note_replayed(package_dir: &Path, state: &Path, program: &str, test: &[String], took: u64) {
+    let Some(name) = super::cover::test_name(test) else {
         return;
     };
-    let binary = super::cover::binary_id(program, &cwd);
+    let binary = super::cover::binary_id(program, package_dir);
     let _ = std::fs::create_dir_all(state.join(REPLAYED));
     let _ = crate::durable::replace(
         state.join(REPLAYED).join(expect_name(name, &binary)),
@@ -3886,15 +3895,14 @@ const RUN_ENV: &str = "env";
 /// Note that the case `test` of `program` passed over the run's tree, so a
 /// seed sealing that tree can key its pass ([`seed_passes`]). An economy: a
 /// note that cannot be written costs the next head a rerun.
-fn note_ran(state: &Path, program: &str, test: &[String], took: u64) {
-    let (Some(name), Ok(cwd), Ok(over)) = (
+fn note_ran(package_dir: &Path, state: &Path, program: &str, test: &[String], took: u64) {
+    let (Some(name), Ok(over)) = (
         super::cover::test_name(test),
-        std::env::current_dir(),
         crate::fsio::stream::whole_text(state.join(RUN)),
     ) else {
         return;
     };
-    let binary = super::cover::binary_id(program, &cwd);
+    let binary = super::cover::binary_id(program, package_dir);
     if binary.is_empty() {
         return;
     }
@@ -4037,9 +4045,14 @@ fn key_ran_passes(
 
 /// The dependency key of the case `test` of `program`, where the run selected
 /// it ([`EXPECT`]); `None` keeps it on the build key.
-fn dependency_key(state: &Path, program: &str, test: &[String]) -> Option<String> {
+fn dependency_key(
+    package_dir: &Path,
+    state: &Path,
+    program: &str,
+    test: &[String],
+) -> Option<String> {
     let name = super::cover::test_name(test)?;
-    let binary = super::cover::binary_id(program, &std::env::current_dir().ok()?);
+    let binary = super::cover::binary_id(program, package_dir);
     if binary.is_empty() {
         return None;
     }
@@ -5106,7 +5119,7 @@ mod tests {
             "the premise: a case runs in its package's directory, which names a binary"
         );
         let test: Vec<String> = [program, "--exact", "a"].map(str::to_owned).to_vec();
-        note_ran(&state, program, &test, 7);
+        note_ran(&std::env::current_dir().unwrap(), &state, program, &test, 7);
         assert_eq!(
             crate::fsio::stream::source_text(state.join(RAN).join(expect_name("a", &binary)))
                 .unwrap(),
@@ -6215,7 +6228,10 @@ mod tests {
             std::fs::write(&bin, name).unwrap();
             let mut args = vec![journal.to_string_lossy().into_owned()];
             args.extend([bin.to_string_lossy().as_ref(), "--exact", "tests::a"].map(String::from));
-            (case_with(&args, &counted).unwrap(), ran.get())
+            (
+                case_with(&std::env::current_dir().unwrap(), &args, &counted).unwrap(),
+                ran.get(),
+            )
         };
         assert_eq!(run("pass-00"), (0, 1), "a first run runs it");
         assert_eq!(run("pass-00"), (0, 1), "a pass runs once");

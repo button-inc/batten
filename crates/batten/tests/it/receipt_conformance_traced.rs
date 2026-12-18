@@ -379,7 +379,10 @@ impl batten::mutate::schema::LapSuite for PromiseSuite {
             if run.unwrapped.contains(&case) {
                 self.ran(n);
             } else {
+                // FROM THE PACKAGE'S OWN DIRECTORY, as nextest starts each
+                // case: the case's binary is named from it.
                 let code = batten::mutate::resume::run_case(
+                    &root.join("units"),
                     run,
                     &program,
                     &["--exact", &case.0, "--nocapture"],

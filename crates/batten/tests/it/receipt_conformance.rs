@@ -4601,7 +4601,25 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
     );
     let no_seed = [(batten::mutate::resume::SEED_ENV, "1")];
     let verify = ["land", "verify"];
-    let first = lap_wired_env(&one, name, (&host, &states.0), &verify, &no_seed);
+    // THE SUITE FAKED ON BOTH SIDES (the trophy: both sides of a boundary or
+    // neither). The seed alone on the fake and the laps on real cargo keyed
+    // the seed's reach one way and the lap's cases another, so the fresh
+    // container held nothing and ran all 20 (18 Dec). Each container's fake
+    // writes the ledger beside that container, as the step's relative
+    // `CONFORMANCE_LEDGER` does.
+    let suite = |ledger: &Path| {
+        batten::mutate::schema::RunSuite::fake(crate::receipt_conformance_traced::PromiseSuite {
+            units,
+            ledger: Some(ledger.to_path_buf()),
+        })
+    };
+    let first = wired_in_process_on(
+        suite(&ledger),
+        (&one, name),
+        (&host, &states.0),
+        &verify,
+        &no_seed,
+    );
     assert!(first.status.success(), "{}", stderr(&first));
     let seeded = crate::receipt_conformance_traced::seed_reach(
         batten::mutate::schema::RunSuite::fake(crate::receipt_conformance_traced::PromiseSuite {
@@ -4624,8 +4642,17 @@ pub(crate) fn journaled_fresh(name: &str, units: usize) -> (Vec<String>, String)
     let two = wired_second(&format!("{name}-fresh"), &one, &host);
     let pulled = lap_wired(&two, name, (&host, &states.1), &["receipt", "pull"]);
     assert!(pulled.status.success(), "{}", stderr(&pulled));
+    // THE FRESH CONTAINER'S OWN LEDGER, beside its own clone: reading the
+    // first container's left the fresh lap's run unread (`ran []`, 18 Dec).
+    let ledger = two.with_file_name(ledger.file_name().expect("the ledger's name"));
     let from = ran(&ledger, 0).len();
-    let out = lap_wired_env(&two, name, (&host, &states.1), &verify, &no_seed);
+    let out = wired_in_process_on(
+        suite(&ledger),
+        (&two, name),
+        (&host, &states.1),
+        &verify,
+        &no_seed,
+    );
     assert!(out.status.success(), "{}", stderr(&out));
     // THE STEP'S OWN NOTES, behind the handle its graph line points at: what
     // its selection held, so a miss says whether the hold or the pass failed.
