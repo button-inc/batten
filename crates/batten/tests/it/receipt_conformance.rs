@@ -3221,7 +3221,12 @@ fn an_armed_lap_stop_leaves_what_a_lap_kill_leaves() {
 /// worktree points, T9's WT1 hold and X9's k16/k17 cells): armed in process
 /// or killed, then the same command again, its exit and its keys.
 #[cfg(target_os = "linux")]
-fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String>) {
+/// A held lap: it runs its units and stops before it pushes.
+const LAP_HELD: &[&str] = &["land", "lap", "--hold"];
+/// A verify: it runs its units and publishes.
+const VERIFY: &[&str] = &["land", "verify"];
+
+fn wired_lap_stopped_by(point: &str, args: &[&str], how: StopBy) -> (Option<i32>, Option<String>) {
     let tag = match how {
         StopBy::Armed => "armed",
         StopBy::Killed => "killed",
@@ -3236,13 +3241,12 @@ fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String
     let branch = common::git_in(&dir, &["branch", "--show-current"]);
     push_to_origin(&pool, &dir, &format!("HEAD:{branch}"));
     let tag = format!("wired-stop-{tag}-{}", std::process::id());
-    let args = ["land", "lap", "--hold"];
     let gates = ("LAND_ENTRY_GATES", "");
     match how {
         StopBy::Armed => {
             batten_ambient::stop::arm(Some(point));
             let reached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                lap_wired_command(&dir, &tag, (&pool.host, &state), &args, &[gates])
+                lap_wired_command(&dir, &tag, (&pool.host, &state), args, &[gates])
                     .streamed_output()
             }));
             batten_ambient::stop::arm(None);
@@ -3270,7 +3274,7 @@ fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String
                 &dir,
                 &tag,
                 (&pool.host, &state),
-                &args,
+                args,
                 &[gates, (STOP, point), (REPORT, &report_at), (GO, &go_at)],
             )
             .spawn()
@@ -3279,7 +3283,7 @@ fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String
                 .unwrap_or_else(|out| panic!("{point}: the lap reached its point: {out}"));
         }
     }
-    let again = lap_wired_env(&dir, &tag, (&pool.host, &state), &args, &[gates]);
+    let again = lap_wired_env(&dir, &tag, (&pool.host, &state), args, &[gates]);
     (
         again.status.code(),
         engine_counters(&again).get("keys").cloned(),
@@ -3292,10 +3296,21 @@ fn wired_lap_stopped_by(point: &str, how: StopBy) -> (Option<i32>, Option<String
 #[cfg(target_os = "linux")]
 #[test]
 fn an_armed_wired_lap_stop_leaves_what_a_wired_lap_kill_leaves() {
-    for point in ["WT1", "K17"] {
+    // K6 AND K15 (18 Dec, audit AU4): the wired cases stop there in process
+    // (Pool::stopped_share, stopped_publish), so each is held to a real kill
+    // at the same point. K15 sits on the publish, which `land verify` makes
+    // and a held lap never does. K9 ("during a receipt push") is no stop
+    // point: it is a held receive-pack, held to a kill by the memory_host
+    // contract's `push-held` scenario.
+    for (point, args) in [
+        ("WT1", LAP_HELD),
+        ("K17", LAP_HELD),
+        ("K6", LAP_HELD),
+        ("K15", VERIFY),
+    ] {
         assert_eq!(
-            wired_lap_stopped_by(point, StopBy::Armed),
-            wired_lap_stopped_by(point, StopBy::Killed),
+            wired_lap_stopped_by(point, args, StopBy::Armed),
+            wired_lap_stopped_by(point, args, StopBy::Killed),
             "{point}: the armed wired lap stop leaves what a wired lap kill leaves"
         );
     }
@@ -7954,8 +7969,8 @@ fn x1_cell(point: &str) -> Option<Vec<String>> {
 
 /// One X1 cell at `point` in a WIRED container (a state host and its origin):
 /// `None` when the lap never reaches the point, else the units the recovery
-/// lap ran. The unwired [`x1_cell`] cannot reach the store's publish points
-/// (K9, K15), so X1 over the unwired matrix alone covered half its points.
+/// lap ran. The unwired [`x1_cell`] cannot reach the store's publish point
+/// (K15), so X1 over the unwired matrix alone missed it.
 fn x1_wired_cell(point: &str) -> Option<Vec<String>> {
     use crate::common::state_host::memory_host;
     use crate::receipt_publish::{ORIGIN_PATH, STATE_PATH, state_repo, wired_clone};

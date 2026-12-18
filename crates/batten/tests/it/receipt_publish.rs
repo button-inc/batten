@@ -529,7 +529,13 @@ pub(crate) fn verb(
 fn the_in_memory_store_holds_what_the_real_one_does() {
     use crate::common::state_host::Fault;
     type Exchange = (Option<i32>, Vec<String>, Vec<(String, Vec<String>)>);
-    let publish_through = |case: &str, real: bool, fault: Option<Fault>| -> Exchange {
+    // THE VERB AND THE SERVICE A FAULT LANDS ON: `publish` pushes
+    // (receive-pack), `pull` reads (the upload-pack advertisement); the
+    // conformance cases fault both (T1, T2, T4), so the contract holds both.
+    let publish_through = |case: &str,
+                           real: bool,
+                           (verb_name, service, fault): (&str, &'static str, Option<Fault>)|
+     -> Exchange {
         let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
         let repos = vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())];
         // PROCESS-BOUNDARY: the contract's real side, the socket the in-memory host is held to.
@@ -548,9 +554,9 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         batten::land::receipts::join();
         let before = host.requests().len();
         if let Some(fault) = fault {
-            host.fault_on("/git-receive-pack", fault);
+            host.fault_on(service, fault);
         }
-        let published = verb(&one, &state, &host, STATE_PATH, "publish");
+        let published = verb(&one, &state, &host, STATE_PATH, verb_name);
         let code = published.status.code();
         let requests = host.requests()[before..]
             .iter()
@@ -583,12 +589,16 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         (code, requests, stored)
     };
     let mut pinned = Vec::new();
-    for (scenario, fault) in [("clean", None), ("push-fails", Some(Fault::Fail))] {
-        let real = publish_through(&format!("store-contract-{scenario}-real"), true, fault);
-        let fake = publish_through(&format!("store-contract-{scenario}-memory"), false, fault);
+    for (scenario, call) in [
+        ("clean", ("publish", PUSH, None)),
+        ("push-fails", ("publish", PUSH, Some(Fault::Fail))),
+        ("read-fails", ("pull", READ, Some(Fault::Fail))),
+    ] {
+        let real = publish_through(&format!("store-contract-{scenario}-real"), true, call);
+        let fake = publish_through(&format!("store-contract-{scenario}-memory"), false, call);
         assert!(
-            !real.1.is_empty(),
-            "{scenario}: the real host received the publish"
+            real.1.iter().any(|request| request.ends_with(call.1)),
+            "{scenario}: the real host received the call the fault is on"
         );
         assert_eq!(
             fake, real,
@@ -601,9 +611,19 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
             real.2
         ));
     }
-    let (real, fake) = (held_push(true), held_push(false));
-    assert_eq!(fake, real, "a held push leaves each store the same");
-    pinned.push(format!("push-held: refs {real:?}"));
+    for (scenario, verb_name, service) in
+        [("push-held", "publish", PUSH), ("read-held", "pull", READ)]
+    {
+        let (real, fake) = (
+            held_call(verb_name, service, true),
+            held_call(verb_name, service, false),
+        );
+        assert_eq!(
+            fake, real,
+            "{scenario}: a held call leaves each store the same"
+        );
+        pinned.push(format!("{scenario}: refs {real:?}"));
+    }
     insta::assert_snapshot!(pinned.join("\n\n"));
 }
 
@@ -681,14 +701,19 @@ fn the_door_prints_what_main_prints_after_its_verb() {
     assert_eq!(counters(&in_process), counters(&spawned));
 }
 
-fn held_push(real: bool) -> Vec<String> {
+/// The store's push service, which `publish` calls.
+const PUSH: &str = "/git-receive-pack";
+/// The store's read advertisement, which `pull` calls.
+const READ: &str = "info/refs?service=git-upload-pack";
+
+fn held_call(verb_name: &str, service: &'static str, real: bool) -> Vec<String> {
     use crate::common::state_host::Fault;
     {
-        let case = if real {
-            "store-contract-held-real"
-        } else {
-            "store-contract-held-memory"
-        };
+        let case = format!(
+            "store-contract-held-{verb_name}-{}",
+            if real { "real" } else { "memory" }
+        );
+        let case = case.as_str();
         let (origin, state_git) = (state_repo(&format!("{case}-origin")), state_repo(case));
         let repos = vec![(ORIGIN_PATH, origin), (STATE_PATH, state_git.clone())];
         // PROCESS-BOUNDARY: the contract's real side, the socket the in-memory host is held to.
@@ -703,11 +728,11 @@ fn held_push(real: bool) -> Vec<String> {
         // As in the contract's other scenarios: the drainer settled, so the
         // held push is the verb's own.
         batten::land::receipts::join();
-        host.fault_on("/git-receive-pack", Fault::NeverAnswer);
+        host.fault_on(service, Fault::NeverAnswer);
         if real {
             // PROCESS-BOUNDARY: the real kill on a held socket the fake's stop stands for.
             let mut child = crate::common::spawned_batten()
-                .args(["receipt", "publish"])
+                .args(["receipt", verb_name])
                 .current_dir(&one)
                 .env(batten::session::STATE_REPO_ENV, STATE_PATH)
                 .env("SSL_CERT_FILE", &host.ca)
@@ -716,16 +741,16 @@ fn held_push(real: bool) -> Vec<String> {
                 .state_dir(&state)
                 .spawn()
                 .expect("start the publish");
-            host.await_request("/git-receive-pack");
-            child.kill().expect("SIGKILL the held publish");
-            child.wait().expect("reap the held publish");
+            host.await_request(service);
+            child.kill().expect("SIGKILL the held call");
+            child.wait().expect("reap the held call");
         } else {
             let stopped = crate::common::state_host::held(|| {
-                verb(&one, &state, &host, STATE_PATH, "publish")
+                verb(&one, &state, &host, STATE_PATH, verb_name)
             });
             assert!(
                 stopped.is_err(),
-                "the in-process publish stopped on its held push"
+                "the in-process {verb_name} stopped on its held {service}"
             );
         }
         git_in(&state_git, &["for-each-ref", "--format=%(refname)"])
