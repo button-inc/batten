@@ -560,7 +560,10 @@ fn the_in_memory_store_holds_what_the_real_one_does() {
         // AND SETTLES AFTER (18 Dec): a drainer the verb started kept calling
         // the store after it returned, so the requests read below counted it
         // or not by timing (the real side saw one read, then two, run to run).
-        batten::land::receipts::join();
+        // ITS OWN, NOT THE PROCESS SCOPE'S: a full `join` also made a pass for
+        // the scope outside any run, which reads the host's own
+        // `BATTEN_STATE_REPO` (set in a container, unset in CI).
+        batten::land::receipts::join_ended();
         let code = published.status.code();
         let requests = host.requests()[before..]
             .iter()

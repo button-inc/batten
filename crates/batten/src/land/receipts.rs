@@ -2241,6 +2241,22 @@ pub fn pushing_alone<T>(push: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 pub fn join() {
+    join_ended();
+    let run = state();
+    run.worker.join();
+    // A STOP ON THE DRAINER ENDS ITS JOINER (CLOUD-2904): a kill there took
+    // every thread at once, so the caller never went on to its own push and
+    // wrote no record line past the drainer's `wait push receipts` (T2).
+    // Debug builds only, as the stop seam is: `reraise` is not compiled into
+    // a release build.
+    #[cfg(debug_assertions)]
+    batten_ambient::stop::reraise();
+    drain(&run);
+}
+
+/// Wait for the drainers of publishing runs that already ended, and nothing
+/// else: no pass for the scope in force.
+pub fn join_ended() {
     // THE RUNS THAT ENDED FIRST ([`Run`]'s drop): their pushes in flight are
     // waited on, and NO NEW PASS is made, as a process that exited makes
     // none. A pass here ran outside the run's environment and published to
@@ -2252,16 +2268,6 @@ pub fn join() {
     for run in ended {
         run.worker.join();
     }
-    let run = state();
-    run.worker.join();
-    // A STOP ON THE DRAINER ENDS ITS JOINER (CLOUD-2904): a kill there took
-    // every thread at once, so the caller never went on to its own push and
-    // wrote no record line past the drainer's `wait push receipts` (T2).
-    // Debug builds only, as the stop seam is: `reraise` is not compiled into
-    // a release build.
-    #[cfg(debug_assertions)]
-    batten_ambient::stop::reraise();
-    drain(&run);
 }
 
 /// Each slot whose advertised tip this clone has not pulled, with that tip;
