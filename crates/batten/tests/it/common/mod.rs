@@ -236,7 +236,20 @@ pub(crate) fn reap_and_mark(parent: &Path, run: &str) {
 /// directory on its exit, its tls dir and git `current_dir` with it, while the
 /// case still ran in it (`receipt_conformance::case::x6b` and `x1`, from
 /// f25a56b8d).
-pub(crate) struct OwnScratch(Option<PathBuf>);
+///
+/// ONLY WHAT THIS CASE MADE (18 Dec): the guard retired the whole process
+/// directory, which every case of the process shares. One process running
+/// many cases (`cargo test`, unlike nextest's one per process) had its live
+/// cases' fixtures renamed away the moment the first case ended: a bare repo
+/// gone mid-push, a branch gone before its checkout, a compare-and-swap
+/// failing on equal ids. It now retires the directories [`make_empty`] made
+/// on this case's own thread, and the process directory stays.
+pub(crate) struct OwnScratch {
+    /// The process directory, whose failure mark keeps everything.
+    own: Option<PathBuf>,
+    /// The directories this case made.
+    made: Vec<PathBuf>,
+}
 
 /// Whether a thread named `name` is a case's own: libtest names each case's
 /// thread after the case, and a helper `std::thread::spawn` starts is unnamed.
@@ -248,7 +261,14 @@ impl OwnScratch {
     /// Arm this thread's guard over `own` where this is a case's own thread.
     pub(crate) fn arm(own: &Path) {
         if is_case_thread(std::thread::current().name()) {
-            OWN_SCRATCH.with(|guard| guard.borrow_mut().0 = Some(own.to_path_buf()));
+            OWN_SCRATCH.with(|guard| guard.borrow_mut().own = Some(own.to_path_buf()));
+        }
+    }
+
+    /// Record `dir` as made by this case, where this is a case's own thread.
+    pub(crate) fn made(dir: &Path) {
+        if is_case_thread(std::thread::current().name()) {
+            OWN_SCRATCH.with(|guard| guard.borrow_mut().made.push(dir.to_path_buf()));
         }
     }
 
@@ -290,29 +310,37 @@ pub(crate) fn reap_trash(run: &Path) {
         return;
     };
     for entry in listing.flatten() {
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(TRASH_PREFIX))
-        {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(TRASH_PREFIX) {
             let _ = fs::remove_dir_all(entry.path());
+        } else if name.starts_with(PROCESS_PREFIX) {
+            // A CASE'S OWN DIRECTORIES RETIRE INSIDE ITS PROCESS'S, beside
+            // where they were made ([`OwnScratch`]): collected here too.
+            reap_trash(&entry.path());
         }
     }
 }
 
 impl Drop for OwnScratch {
     fn drop(&mut self) {
-        if let Some(own) = self.0.take()
-            && !std::thread::panicking()
-        {
-            Self::teardown(&own);
+        let Some(own) = self.own.take() else {
+            return;
+        };
+        if std::thread::panicking() || own.join(FAILED_MARK).exists() {
+            return;
+        }
+        for dir in self.made.drain(..) {
+            Self::teardown(&dir);
         }
     }
 }
 
 thread_local! {
     static OWN_SCRATCH: std::cell::RefCell<OwnScratch> =
-        const { std::cell::RefCell::new(OwnScratch(None)) };
+        const { std::cell::RefCell::new(OwnScratch { own: None, made: Vec::new() }) };
 }
 
 /// Remove every `p<pid>` entry of `run` whose process has exited. Off Linux no
@@ -3300,6 +3328,7 @@ fn make_empty(dir: PathBuf) -> PathBuf {
     let _ = scratch_state_root();
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create scratch dir");
+    OwnScratch::made(&dir);
     dir
 }
 

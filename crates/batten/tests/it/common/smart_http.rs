@@ -423,9 +423,17 @@ fn update(bare: &Path, command: &Command, said: &mut Vec<String>) -> Result<(), 
         .ok()
         .flatten()
         .and_then(|found| found.target().try_id().map(|id| id.to_string()));
+    // A BACKEND ERROR IS NEVER A STALE COMPARE: it was folded into `false`
+    // here, which reported "is at X but expected X" for a failure that had
+    // nothing to do with the old value. The fake fails loudly instead.
     let swapped =
         batten::gitwrite::compare_and_swap_ref(bare, &command.name, &command.old, &command.new)
-            .unwrap_or(false);
+            .unwrap_or_else(|why| {
+                panic!(
+                    "the fake's compare-and-swap of {} failed: {why:#}",
+                    command.name
+                )
+            });
     if swapped {
         return Ok(());
     }
