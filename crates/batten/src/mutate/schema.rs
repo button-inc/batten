@@ -6755,17 +6755,26 @@ pub fn recorded(args: impl Iterator<Item = std::ffi::OsString>) -> Option<std::p
     // A SIGKILLED SEED ENDS THIS SUITE (F7): the recorder, not the case
     // wrapper, is what nextest runs while reach is recorded.
     super::watch_owner_as("record");
-    let code = match record(args.get(1..).unwrap_or_default()) {
+    let code = record_verb(
+        args.get(1..).unwrap_or_default(),
+        &mut crate::exec::stderr(),
+    );
+    Some(std::process::ExitCode::from(code))
+}
+
+/// The hidden record verb over `test`, its refusal said on `err`: what
+/// [`recorded`] runs once this process is known to be the wrapper. A refusal
+/// exits 101, never 0, so a case that recorded nothing never reads as passing.
+/// The in-process door calls this directly, since the parser does not know the
+/// verb and the owner watch [`recorded`] starts belongs to a wrapper process.
+pub fn record_verb(test: &[String], err: &mut dyn std::io::Write) -> u8 {
+    match record(test) {
         Ok(code) => code,
         Err(why) => {
-            let _ = std::io::Write::write_fmt(
-                &mut crate::exec::stderr(),
-                format_args!("batten: schema record: {why:#}\n"),
-            );
+            let _ = writeln!(err, "batten: schema record: {why:#}");
             101
         }
-    };
-    Some(std::process::ExitCode::from(code))
+    }
 }
 
 fn record(test: &[String]) -> anyhow::Result<u8> {

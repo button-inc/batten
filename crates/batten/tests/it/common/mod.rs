@@ -6814,6 +6814,20 @@ impl InProcess {
                 stderr: Vec::new(),
             });
         }
+        // THE HIDDEN RECORD VERB, the same way: `main` intercepts it before argv
+        // parses, so the parser refused it here as an unknown subcommand.
+        if args.first() == Some(&batten::mutate::schema::RECORD_ARG) {
+            let mut err = Vec::new();
+            let test = self.args.get(1..).unwrap_or_default();
+            let code = batten_ambient::host::with_env(self.env, || {
+                batten::mutate::schema::record_verb(test, &mut err)
+            });
+            return Ok(Output {
+                status: exit_status(i32::from(code)),
+                stdout: Vec::new(),
+                stderr: err,
+            });
+        }
         let stdin = self.stdin;
         let ran = batten_ambient::host::with_env(self.env, || match &stdin {
             Some(input) => run_in_with_stdin(&dir, &args, input),

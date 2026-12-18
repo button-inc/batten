@@ -382,7 +382,12 @@ fn a_sweep_under_a_supervising_task_moves_its_signal() {
         "{}",
         common::stderr(&registered)
     );
-    let output = crate::common::in_process()
+    // PROCESS-BOUNDARY: the sweep's progress names its task in the repository
+    // at the process's working directory (`step::advanced` reads `.`), so in
+    // process the signal lands in the checkout running the tests, never the
+    // fixture's task. Moves in process with task 58's root-as-a-value (the 50
+    // `progress!` sites in 27 functions, by recipe).
+    let output = crate::common::spawned_batten()
         .args(["__mutate-schema", &file, "2"])
         .env("BATTEN_TASK_PID", "515151")
         .current_dir(&repo)
@@ -629,7 +634,10 @@ fn a_sweep_killed_in_reach_keeps_every_case_it_finished() {
     common::git_in(&repo, &["commit", "-qam", "one case at a time"]);
     let file = listing("mutate-schema-killed-listing");
     let stopped = || {
-        let mut command = common::batten();
+        // PROCESS-BOUNDARY: the fixture's stopper SIGKILLs its sweep by walking
+        // its parent chain; in process that sweep is this test harness, so no
+        // sweep is killed. Owed a sweep kill point (CLOUD-2904 task 58).
+        let mut command = common::spawned_batten();
         command
             .args(["__mutate-schema", &file, "2"])
             .current_dir(&repo)
@@ -1278,7 +1286,10 @@ fn sweep_killed_when(
     // known.
     let (out, out_writer) = std::io::pipe().expect("a pipe for the sweep's stdout");
     let (err, err_writer) = std::io::pipe().expect("a pipe for the sweep's stderr");
-    let mut command = common::batten();
+    // PROCESS-BOUNDARY: the subject is a sweep process killed mid-reach, its
+    // tree stopped by signal; the in-process door has no child to kill. Owed a
+    // sweep kill point held to the kill_point contract (CLOUD-2904 task 58).
+    let mut command = common::spawned_batten();
     command
         .args(["__mutate-schema", file, "2"])
         .current_dir(repo)
