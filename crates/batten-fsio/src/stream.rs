@@ -89,12 +89,12 @@ impl Read for Stream {
         if want == 0 {
             return Ok(0);
         }
+        // SEQUENTIAL, NEVER SEEKED (S1): the stream is the file's one reader and
+        // reads it in order, so the descriptor's own offset is the position. A
+        // seek before each read bought nothing and refused every pipe or FIFO
+        // (`Illegal seek`), which a whole `read_to_string` read fine.
         let read = match &mut self.source {
-            Source::Blocking(file) => {
-                use std::io::{Seek as _, SeekFrom};
-                file.seek(SeekFrom::Start(self.at))?;
-                file.read(&mut out[..want])?
-            }
+            Source::Blocking(file) => file.read(&mut out[..want])?,
         };
         self.at += u64::try_from(read).unwrap_or(u64::MAX);
         Ok(read)
@@ -245,6 +245,22 @@ pub fn bounded_bytes(path: impl AsRef<Path>, limit: usize) -> io::Result<Vec<u8>
         }
         out.extend_from_slice(&chunk[..count]);
     }
+}
+
+/// The whole bytes of a file the caller STORED or FETCHED and must hand on
+/// whole (a capture a parser reads, an artifact an unpacker takes), bounded
+/// by the file's OWN length, never a constant (S1): a constant would refuse
+/// what was legitimately written. Every caller is a stream owed: a parser
+/// that streams (S2) or an unpacker over a reader (N1) retires its call. A
+/// caller that only hashes or copies uses [`each_chunk`] instead.
+///
+/// # Errors
+///
+/// The file cannot be stat'ed or read, or grew while it was read.
+pub fn stored_bytes(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    let len = std::fs::metadata(path)?.len();
+    bounded_bytes(path, usize::try_from(len).unwrap_or(usize::MAX))
 }
 
 /// [`source_text`]'s bytes form: [`bounded_bytes`] under [`SOURCE_LIMIT`].

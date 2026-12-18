@@ -1096,7 +1096,7 @@ fn unedited_since(repo: &gix::Repository, was: gix::ObjectId, to: gix::ObjectId)
         let location = change.location().to_string();
         let on_disk = std::fs::symlink_metadata(workdir.join(&location))
             .ok()
-            .map(|_| crate::fsio::stream::source_bytes(workdir.join(&location)).ok());
+            .map(|_| crate::fsio::stream::stored_bytes(workdir.join(&location)).ok());
         let held = before
             .lookup_entry_by_path(&location)
             .ok()

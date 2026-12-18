@@ -845,7 +845,7 @@ fn read_past_marks(
             continue;
         }
         let path = shards_dir(store_dir).join(name);
-        let bytes = crate::fsio::stream::source_bytes(&path)
+        let bytes = crate::fsio::stream::stored_bytes(&path)
             .with_context(|| format!("read the shard {}", path.display()))?;
         let start = usize::try_from(from).unwrap_or(usize::MAX).min(bytes.len());
         let tail = &bytes[start..];

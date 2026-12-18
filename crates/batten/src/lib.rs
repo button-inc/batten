@@ -10499,13 +10499,9 @@ fn ready_payload(
              the row and the capture mints itself, then run this again"
         )));
     };
-    let bytes = capture::read(repo, &found.capture)?;
-    let text = String::from_utf8(bytes).map_err(|_| {
-        UsageError::raise(format!(
-            "ready lint: the stored response for {key} is not UTF-8"
-        ))
-    })?;
-    ready::Payload::parse(&parse_json(&text)?)
+    // STREAMED (S2): the stored payload deserializes into its typed shape as it
+    // is read — no whole capture, no `Value` document.
+    ready::Payload::from_reader(capture::open(repo, &found.capture)?)
 }
 
 /// One JSON document, or the could-not-read refusal.
@@ -32762,15 +32758,13 @@ fn row_closed(authority: &Path, key: &str) -> bool {
     let Ok(Some(found)) = capture::find(repo, &selector) else {
         return false;
     };
-    capture::read(repo, &found.capture)
+    // STREAMED (S2): one member is pulled from the stored row; the rest of the
+    // capture is skipped unread, and nothing is built.
+    capture::open(repo, &found.capture)
         .ok()
-        .and_then(|bytes| batten_facts::json::from_slice::<batten_facts::json::Value>(&bytes).ok())
-        .and_then(|row| {
-            row.get("statusType")
-                .and_then(batten_facts::json::Value::as_str)
-                .map(|kind| matches!(kind, "canceled" | "duplicate" | "completed"))
-        })
-        .unwrap_or(false)
+        .and_then(|stream| batten_facts::json::stream::string_at(stream, &["statusType"]).ok())
+        .flatten()
+        .is_some_and(|kind| matches!(kind.as_str(), "canceled" | "duplicate" | "completed"))
 }
 
 /// Counted, incremental work for a hook adjudication (CLOUD-3141).

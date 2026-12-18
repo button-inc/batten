@@ -740,8 +740,10 @@ fn freshness_of(entry: &Provision, cache_root: &Path, link: Option<&Link>) -> Re
             return Ok(Freshness::Missing);
         }
     }
-    let cached = match crate::fsio::stream::source_bytes(dir.join(ARTIFACT)) {
-        Ok(bytes) => bytes,
+    // STREAMED (S1): the cached artifact, a release archive or binary of any
+    // size, is only hashed, chunk by chunk.
+    let cached = match batten_facts::digest::sha256_hex_file(dir.join(ARTIFACT)) {
+        Ok(hex) => hex,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Freshness::Missing),
         Err(err) => return Err(err).context("read the cached artifact"),
     };
@@ -753,7 +755,7 @@ fn freshness_of(entry: &Provision, cache_root: &Path, link: Option<&Link>) -> Re
     let artifact = entry.artifact()?;
     // Case-insensitive on the hex, so a manifest written in uppercase is not a
     // permanent mismatch nobody can explain.
-    Ok(if digest(&cached).eq_ignore_ascii_case(&artifact.sha256) {
+    Ok(if cached.eq_ignore_ascii_case(&artifact.sha256) {
         Freshness::Fresh
     } else {
         Freshness::Mismatch
@@ -991,10 +993,20 @@ fn cached_artifact_matching_pin(
     cache_root: &Path,
     pinned: &str,
 ) -> Option<Vec<u8>> {
-    let bytes =
-        crate::fsio::stream::source_bytes(entry_dir(cache_root, entry).join(ARTIFACT)).ok()?;
-    digest(&bytes).eq_ignore_ascii_case(pinned).then_some(bytes)
+    // An artifact is never bound as a source (S1): checked streamed, and read
+    // whole only once it matches, for the unpack that takes it whole (N1).
+    let path = entry_dir(cache_root, entry).join(ARTIFACT);
+    if !batten_facts::digest::sha256_hex_file(&path)
+        .ok()?
+        .eq_ignore_ascii_case(pinned)
+    {
+        return None;
+    }
+    crate::fsio::stream::stored_bytes(&path).ok()
 }
+
+/// The most a launcher holds: a shebang line and its JSON instructions (S1).
+const LAUNCHER_BOUND: usize = 64 * 1024;
 
 /// The first line of a launcher, so a reader and [`is_launcher`] agree.
 const LAUNCHER_VERB: &str = "provision-exec";
@@ -1223,8 +1235,13 @@ fn is_a_launcher(linked: &Path) -> bool {
 /// that will not parse is `false`, because that is precisely the launcher
 /// [`exec_launcher`] refuses and tells the operator to rewrite.
 fn launcher_declares(linked: &Path, entry: &Provision, cached: &Path) -> bool {
-    let Ok(bytes) = crate::fsio::stream::source_bytes(linked) else {
-        return true;
+    // BOUNDED (S1): a launcher is a shebang and a short JSON body. A file past
+    // the bound is a binary, not a launcher, and declares nothing — as the
+    // whole read of one concluded; any other failure is unreadable, as before.
+    let bytes = match crate::fsio::stream::bounded_bytes(linked, LAUNCHER_BOUND) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => return false,
+        Err(_) => return true,
     };
     let Some(body) = bytes.split_once_newline() else {
         return false;
@@ -1262,7 +1279,7 @@ pub fn exec_launcher(
     script: &Path,
     args: &[std::ffi::OsString],
 ) -> Result<std::convert::Infallible> {
-    let bytes = crate::fsio::stream::source_bytes(script).with_context(|| {
+    let bytes = crate::fsio::stream::bounded_bytes(script, LAUNCHER_BOUND).with_context(|| {
         format!(
             "read the launcher at {} — `batten provision apply` rewrites it",
             script.display()
@@ -2408,7 +2425,7 @@ fn make_executable(path: &Path) -> Result<()> {
 /// pinned artifact over a channel that can be rewritten in flight.
 fn fetch(url: &str) -> Result<Vec<u8>> {
     if let Some(path) = url.strip_prefix("file://") {
-        return crate::fsio::stream::source_bytes(path).with_context(|| format!("fetch {url}"));
+        return crate::fsio::stream::stored_bytes(path).with_context(|| format!("fetch {url}"));
     }
     if url.starts_with("https://") {
         return fetch_https(url);

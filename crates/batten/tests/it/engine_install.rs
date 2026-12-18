@@ -322,7 +322,7 @@ fn installs_the_refs_release(case: &str, extra: &[(&str, &str)], global: &[&str]
         stdout(&output)
     );
     assert!(
-        batten::fsio::stream::source_bytes(named.join(binary())).unwrap() == SHIPPED,
+        batten::fsio::stream::stored_bytes(named.join(binary())).unwrap() == SHIPPED,
         "the installed bytes are the ref's release, not the running binary"
     );
 }
@@ -469,7 +469,7 @@ fn a_pinned_worktree_installs_its_pin() {
         stdout(&output)
     );
     assert!(
-        batten::fsio::stream::source_bytes(named.join(binary())).unwrap() == SHIPPED,
+        batten::fsio::stream::stored_bytes(named.join(binary())).unwrap() == SHIPPED,
         "the installed bytes are the release's"
     );
 }
@@ -526,7 +526,7 @@ fn the_ref_outranks_the_worktree_pin() {
         stdout(&output)
     );
     assert!(
-        batten::fsio::stream::source_bytes(named.join(binary())).unwrap() == SHIPPED,
+        batten::fsio::stream::stored_bytes(named.join(binary())).unwrap() == SHIPPED,
         "the installed bytes are the release's"
     );
 }
@@ -591,8 +591,8 @@ fn the_bootstrap_places_a_running_pin() {
         stdout(&output)
     );
     assert!(
-        batten::fsio::stream::source_bytes(named.join(binary())).unwrap()
-            == batten::fsio::stream::source_bytes(common::batten_exe()).unwrap(),
+        batten::fsio::stream::stored_bytes(named.join(binary())).unwrap()
+            == batten::fsio::stream::stored_bytes(common::batten_exe()).unwrap(),
         "the running binary, which is the pin, was placed"
     );
 }
@@ -634,7 +634,7 @@ fn an_update_moves_an_older_pin_forward_and_installs_it() {
         stdout(&output)
     );
     assert!(
-        batten::fsio::stream::source_bytes(named.join(binary())).unwrap() == SHIPPED,
+        batten::fsio::stream::stored_bytes(named.join(binary())).unwrap() == SHIPPED,
         "the installed bytes are the release's"
     );
 }
@@ -671,7 +671,7 @@ fn an_update_never_moves_a_pin_backward() {
         "the newer pin stands"
     );
     assert!(
-        batten::fsio::stream::source_bytes(named.join(binary())).unwrap() == SHIPPED,
+        batten::fsio::stream::stored_bytes(named.join(binary())).unwrap() == SHIPPED,
         "the installed bytes are the release's"
     );
 }
@@ -729,7 +729,7 @@ fn an_update_installs_its_target_whatever_the_ref_pins() {
         common::stderr(&output)
     );
     assert!(
-        batten::fsio::stream::source_bytes(named.join(binary())).unwrap() == SHIPPED,
+        batten::fsio::stream::stored_bytes(named.join(binary())).unwrap() == SHIPPED,
         "the installed bytes are the release's"
     );
 }
@@ -887,7 +887,7 @@ fn an_update_brings_every_batten_declaration_to_the_release() {
         "every other byte is kept"
     );
     assert!(
-        batten::fsio::stream::source_bytes(named.join(binary())).unwrap() == SHIPPED,
+        batten::fsio::stream::stored_bytes(named.join(binary())).unwrap() == SHIPPED,
         "the installed bytes are the release's"
     );
 }
@@ -1054,7 +1054,7 @@ fn a_workflow_literal_the_update_cannot_rewrite_refuses_and_writes_nothing() {
         "jobs:\n  a:\n    env:\n      BATTEN_VERSION_FROM_REF: main\n      BATTEN_VERSION: ${{ steps.dist.outputs.version }}\n      BATTEN_VERSION: v8.8.8\n",
     );
     common::git_in(&home, &["add", ".github/workflows/ci.yml"]);
-    let before = batten::fsio::stream::source_bytes(home.join("batten.toml")).unwrap();
+    let before = batten::fsio::stream::stored_bytes(home.join("batten.toml")).unwrap();
     let named = home.join("bin");
     let named_str = named.display().to_string();
     let (_host, served) = release_host(&home, WANTED, WANTED);
@@ -1072,7 +1072,7 @@ fn a_workflow_literal_the_update_cannot_rewrite_refuses_and_writes_nothing() {
         ],
     );
     assert_eq!(
-        batten::fsio::stream::source_bytes(home.join("batten.toml")).unwrap(),
+        batten::fsio::stream::stored_bytes(home.join("batten.toml")).unwrap(),
         before,
         "batten.toml is byte-for-byte unchanged"
     );
@@ -1642,7 +1642,7 @@ mod repair {
         let dir = repo("engine-update-unpinned");
         stub_cargo(&dir);
         let binary = private_binary(&dir);
-        let before = batten::fsio::stream::source_bytes(&binary).unwrap();
+        let before = batten::fsio::stream::stored_bytes(&binary).unwrap();
         let output = run(&binary, &dir, &["engine", "install"], "");
         assert!(output.status.success(), "{}", text(&output));
         assert!(
@@ -1651,7 +1651,7 @@ mod repair {
             text(&output)
         );
         assert!(
-            batten::fsio::stream::source_bytes(&binary).unwrap() == before,
+            batten::fsio::stream::stored_bytes(&binary).unwrap() == before,
             "nothing replaced"
         );
         assert!(!dir.join("cargo-ran").exists(), "nothing built");
@@ -1677,7 +1677,7 @@ mod repair {
         let output = run(&binary, &dir, &["engine", "install"], "");
         assert!(output.status.success(), "{}", text(&output));
         assert!(
-            batten::fsio::stream::source_bytes(&on_path).unwrap() == b"the built engine\n",
+            batten::fsio::stream::stored_bytes(&on_path).unwrap() == b"the built engine\n",
             "the PATH copy was replaced"
         );
         let stamp = batten::fsio::stream::source_text(engine_stamp(&on_path)).unwrap_or_default();
@@ -1718,8 +1718,8 @@ mod repair {
             "a current engine is copied, not rebuilt"
         );
         assert!(
-            batten::fsio::stream::source_bytes(&on_path).unwrap()
-                == batten::fsio::stream::source_bytes(&binary).unwrap(),
+            batten::fsio::stream::stored_bytes(&on_path).unwrap()
+                == batten::fsio::stream::stored_bytes(&binary).unwrap(),
             "the stale installed copy became the running engine"
         );
         let stamp = batten::fsio::stream::source_text(engine_stamp(&on_path)).unwrap_or_default();
@@ -1752,11 +1752,11 @@ mod repair {
         let on_path = hook_bin(&dir).join("batten");
         std::fs::create_dir_all(hook_bin(&dir)).unwrap();
         common::write(&hook_bin(&dir), "batten", "an older engine\n");
-        let before = batten::fsio::stream::source_bytes(&binary).unwrap();
+        let before = batten::fsio::stream::stored_bytes(&binary).unwrap();
         let output = run(&binary, &dir, &["engine", "install"], "");
         assert!(output.status.success(), "{}", text(&output));
         assert!(
-            batten::fsio::stream::source_bytes(&on_path).unwrap() == before,
+            batten::fsio::stream::stored_bytes(&on_path).unwrap() == before,
             "the stale copy became the release"
         );
         let listed = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -1799,7 +1799,7 @@ mod repair {
         let output = run_with(&binary, &dir, &dir, &["engine", "install"], "", &served);
         assert!(output.status.success(), "{}", text(&output));
         assert!(
-            batten::fsio::stream::source_bytes(&on_path).unwrap() == super::SHIPPED,
+            batten::fsio::stream::stored_bytes(&on_path).unwrap() == super::SHIPPED,
             "the build on PATH became the published release: {}",
             text(&output)
         );
@@ -1834,7 +1834,7 @@ mod repair {
         assert!(output.status.success(), "{}", text(&output));
         assert!(dir.join("cargo-ran").exists(), "the source pin was built");
         assert!(
-            batten::fsio::stream::source_bytes(&binary).unwrap() == b"the built engine\n",
+            batten::fsio::stream::stored_bytes(&binary).unwrap() == b"the built engine\n",
             "the built engine replaced the running one"
         );
         let stamp =
@@ -1856,7 +1856,7 @@ mod repair {
         let dir = repo("engine-update-checkout-build");
         stub_cargo(&dir);
         let binary = private_binary(&dir);
-        let before = batten::fsio::stream::source_bytes(&binary).unwrap();
+        let before = batten::fsio::stream::stored_bytes(&binary).unwrap();
         pin_source(&dir, &"0".repeat(64));
         let output = run(&binary, &dir, &["config", "show"], "");
         assert!(
@@ -1865,7 +1865,7 @@ mod repair {
             text(&output)
         );
         assert!(
-            batten::fsio::stream::source_bytes(&binary).unwrap() == before,
+            batten::fsio::stream::stored_bytes(&binary).unwrap() == before,
             "nothing replaced"
         );
         // AND IT IS REFUSED (CLOUD-3110, retiring CLOUD-2232's admission): an
@@ -2100,7 +2100,7 @@ mod repair {
         // `a_build_inside_the_checkout_is_never_replaced` keeps out of reach.
         let installed = common::scratch("engine-update-follow-release-installed");
         let binary = private_binary(&installed);
-        let before = batten::fsio::stream::source_bytes(&binary).unwrap();
+        let before = batten::fsio::stream::stored_bytes(&binary).unwrap();
         common::write(
             &dir,
             "batten.toml",
@@ -2120,7 +2120,7 @@ mod repair {
             text(&output)
         );
         assert!(
-            batten::fsio::stream::source_bytes(&binary).unwrap() == before,
+            batten::fsio::stream::stored_bytes(&binary).unwrap() == before,
             "following a pin never rewrites the installed binary"
         );
         assert!(!dir.join("cargo-ran").exists(), "nothing built");

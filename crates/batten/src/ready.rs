@@ -117,44 +117,42 @@ impl Payload {
     /// "could not read the input", distinct from a failing block, so a caller
     /// piping the wrong thing never looks like an unrefined issue.
     pub fn parse(value: &batten_facts::json::Value) -> Result<Self> {
-        let description = value
-            .get("description")
-            .and_then(batten_facts::json::Value::as_str)
-            .ok_or_else(|| {
-                UsageError::raise(
-                    "ready: not a get_issue payload with a .description field".to_owned(),
-                )
-            })?
-            .to_owned();
-        let relations = value.get("relations");
-        let relations_present = relations.is_some_and(|r| !r.is_null());
+        use serde::Deserialize as _;
+        Self::from_wire(wire::Payload::deserialize(value).unwrap_or_default())
+    }
+
+    /// Parse one `get_issue` response STREAMED from `source` (S2): the payload
+    /// is deserialized into its typed shape as it is read, never into a
+    /// `Value` document; members it does not name are skipped unread.
+    ///
+    /// # Errors
+    ///
+    /// As [`Payload::parse`], and a source that is not JSON.
+    pub fn from_reader(source: impl std::io::Read) -> Result<Self> {
+        let wire =
+            batten_facts::json::from_reader::<_, wire::Payload>(std::io::BufReader::new(source))
+                .map_err(|_| {
+                    UsageError::raise(
+                        "the input is not a get_issue payload with a .description field".to_owned(),
+                    )
+                })?;
+        Self::from_wire(wire)
+    }
+
+    /// The payload a typed [`wire::Payload`] describes.
+    fn from_wire(wire: wire::Payload) -> Result<Self> {
+        let description = wire.description.0.ok_or_else(|| {
+            UsageError::raise("ready: not a get_issue payload with a .description field".to_owned())
+        })?;
+        let relations_present = wire.relations.is_some();
+        let relations = wire.relations.unwrap_or_default();
         let blocked_by = relations
-            .and_then(|r| r.get("blockedBy"))
-            .and_then(batten_facts::json::Value::as_array)
-            .map_or_default(|edges| ids_of(edges));
-        let all_relations = relations
-            .and_then(batten_facts::json::Value::as_object)
-            .map_or_default(|map| {
-                map.values()
-                    .flat_map(|value| match value {
-                        batten_facts::json::Value::Array(edges) => ids_of(edges),
-                        other => other
-                            .get("id")
-                            .and_then(batten_facts::json::Value::as_str)
-                            .map_or_default(|id| vec![id.to_owned()]),
-                    })
-                    .collect()
-            });
+            .get("blockedBy")
+            .map_or_default(wire::Edges::ids_if_array);
+        let all_relations = relations.values().flat_map(wire::Edges::ids).collect();
         Ok(Self {
-            id: value
-                .get("id")
-                .and_then(batten_facts::json::Value::as_str)
-                .unwrap_or("?")
-                .to_owned(),
-            created_at: value
-                .get("createdAt")
-                .and_then(batten_facts::json::Value::as_str)
-                .map(str::to_owned),
+            id: wire.id.0.unwrap_or_else(|| String::from("?")),
+            created_at: wire.created_at.0,
             description,
             relations_present,
             blocked_by,
@@ -163,13 +161,117 @@ impl Payload {
     }
 }
 
-/// Every `id` in a relation array.
-fn ids_of(edges: &[batten_facts::json::Value]) -> Vec<String> {
-    edges
-        .iter()
-        .filter_map(|edge| edge.get("id").and_then(batten_facts::json::Value::as_str))
-        .map(str::to_owned)
-        .collect()
+/// The `get_issue` payload's typed WIRE shape (S2), as lenient as the
+/// `Value` walk it replaced: a member of the wrong type reads as absent,
+/// never as a failed parse, and every member not named here is skipped.
+mod wire {
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+
+    /// A string member, or `None` for a missing, null or non-string one.
+    #[derive(Debug, Default)]
+    pub(super) struct Text(pub(super) Option<String>);
+
+    impl<'de> Deserialize<'de> for Text {
+        fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+            /// A string, or anything else skipped unread.
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum Any {
+                Text(String),
+                Other(serde::de::IgnoredAny),
+            }
+            Ok(Self(match Any::deserialize(de)? {
+                Any::Text(text) => Some(text),
+                Any::Other(_) => None,
+            }))
+        }
+    }
+
+    /// One relation edge: only its `id` is read.
+    #[derive(Debug, Default, Deserialize)]
+    pub(super) struct Edge {
+        #[serde(default)]
+        id: Text,
+    }
+
+    /// A relation's value: an array of edges, one edge, or anything else.
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    pub(super) enum Edges {
+        Many(Vec<Item>),
+        One(Edge),
+        Other(serde::de::IgnoredAny),
+    }
+
+    /// One array item: an edge, or anything else skipped, so one stray item
+    /// never costs the array's other ids (the walk kept them).
+    #[derive(Debug, Deserialize)]
+    #[serde(untagged)]
+    pub(super) enum Item {
+        Edge(Edge),
+        Other(serde::de::IgnoredAny),
+    }
+
+    impl Edges {
+        /// Every `id` this relation carries, in either form.
+        pub(super) fn ids(&self) -> Vec<String> {
+            match self {
+                Self::Many(items) => items
+                    .iter()
+                    .filter_map(|item| match item {
+                        Item::Edge(edge) => edge.id.0.clone(),
+                        Item::Other(_) => None,
+                    })
+                    .collect(),
+                Self::One(edge) => edge.id.0.iter().cloned().collect(),
+                Self::Other(_) => Vec::new(),
+            }
+        }
+
+        /// The ids of an ARRAY relation; none for any other form, as
+        /// `blockedBy` was read.
+        pub(super) fn ids_if_array(&self) -> Vec<String> {
+            match self {
+                Self::Many(_) => self.ids(),
+                _ => Vec::new(),
+            }
+        }
+    }
+
+    /// The members of a `get_issue` payload this lint reads.
+    #[derive(Debug, Default, Deserialize)]
+    pub(super) struct Payload {
+        #[serde(default)]
+        pub(super) id: Text,
+        #[serde(default)]
+        pub(super) description: Text,
+        #[serde(default, rename = "createdAt")]
+        pub(super) created_at: Text,
+        /// `None` for a missing or null `relations`; a non-object reads as
+        /// present and empty, as the walk read it.
+        #[serde(default, deserialize_with = "relations")]
+        pub(super) relations: Option<BTreeMap<String, Edges>>,
+    }
+
+    /// `relations`: an object of relation values, `None` when null, and an
+    /// empty map for any other value.
+    fn relations<'de, D: serde::Deserializer<'de>>(
+        de: D,
+    ) -> Result<Option<BTreeMap<String, Edges>>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Map(BTreeMap<String, Edges>),
+            Null(()),
+            Other(serde::de::IgnoredAny),
+        }
+        Ok(match Option::<Any>::deserialize(de)? {
+            None | Some(Any::Null(())) => None,
+            Some(Any::Map(map)) => Some(map),
+            Some(Any::Other(_)) => Some(BTreeMap::new()),
+        })
+    }
 }
 
 // --- the grammar, resolved from the consumer's `[[pattern]]` table -----------
@@ -2674,6 +2776,42 @@ mod lint_tests {
     use std::path::{Path, PathBuf};
 
     use super::issue_key_tests::key;
+
+    /// S2: a payload streamed into its typed shape answers what the `Value`
+    /// form answers, over the leniencies the walk had: a non-string id, a
+    /// null and a non-object `relations`, a mixed relation array, a single-edge
+    /// relation, and a relation that is neither. A payload with no
+    /// description is refused by both.
+    ///
+    /// Fails by: a member of the wrong type failing the whole parse, a stray
+    /// array item costing its siblings' ids, or the two entry points
+    /// disagreeing.
+    #[test]
+    fn a_streamed_payload_answers_as_the_document_does() {
+        let cases = [
+            json!({"id": "CLOUD-1", "description": "d", "createdAt": "2026-01-01T00:00:00Z",
+                   "relations": {"blockedBy": [{"id": "A"}, "stray", {"id": 7}],
+                                 "relatedTo": {"id": "B"}, "noise": 3}}),
+            json!({"id": 42, "description": "d", "relations": null}),
+            json!({"id": "CLOUD-2", "description": "d", "relations": "not an object"}),
+            json!({"id": "CLOUD-3", "description": "d"}),
+        ];
+        for case in &cases {
+            let text = case.to_string();
+            let streamed = Payload::from_reader(text.as_bytes()).expect("streamed");
+            assert_eq!(Payload::parse(case).expect("walked"), streamed, "{text}");
+        }
+        let first = Payload::from_reader(cases[0].to_string().as_bytes()).unwrap();
+        assert_eq!(first.blocked_by, vec!["A".to_owned()]);
+        assert_eq!(first.all_relations, vec!["A".to_owned(), "B".to_owned()]);
+        let second = Payload::from_reader(cases[1].to_string().as_bytes()).unwrap();
+        assert_eq!((second.id.as_str(), second.relations_present), ("?", false));
+        let third = Payload::from_reader(cases[2].to_string().as_bytes()).unwrap();
+        assert!(third.relations_present && third.all_relations.is_empty());
+        let none = json!({"id": "CLOUD-4"});
+        assert!(Payload::parse(&none).is_err());
+        assert!(Payload::from_reader(none.to_string().as_bytes()).is_err());
+    }
 
     /// The `0.0.x` collapse reads the parsed version (CLOUD-2906).
     #[test]

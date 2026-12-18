@@ -391,6 +391,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "struson",
  "syn 3.0.10",
  "toml",
  "unicode-normalization",

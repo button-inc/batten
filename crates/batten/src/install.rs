@@ -308,10 +308,13 @@ pub fn committed_binaries(root: &Path, tracked: &BTreeSet<String>) -> Vec<String
     tracked
         .iter()
         .filter(|path| {
-            let Ok(bytes) = crate::fsio::stream::source_bytes(root.join(path)) else {
+            // THE HEAD ALONE (S1): a magic number is the first bytes, and no
+            // magic holds a newline, so the first line up to the longest one
+            // answers without reading a committed binary of any size.
+            let Ok(head) = crate::fsio::stream::first_line(root.join(path), 8) else {
                 return false;
             };
-            is_executable(&bytes)
+            is_executable(&head)
         })
         .cloned()
         .collect()

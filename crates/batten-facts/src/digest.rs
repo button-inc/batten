@@ -25,9 +25,36 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+/// [`sha256_hex`] of the file at `path`, STREAMED chunk by chunk (S1): an
+/// artifact of any size digests without being held.
+///
+/// # Errors
+///
+/// The file cannot be opened or read.
+pub fn sha256_hex_file(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    crate::fsio::stream::each_chunk(path, |chunk| hasher.update(chunk))?;
+    Ok(hex(&hasher.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The streamed file digest is the in-memory one, for a file past every
+    /// source bound. Fails by: a chunk dropped or repeated, or the file read
+    /// under a bound it outgrows.
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "test setup panics on failure")]
+    fn a_file_digests_streamed_as_its_bytes_do() {
+        let dir = std::env::temp_dir().join(format!("digest-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("artifact");
+        let bytes = vec![3_u8; crate::fsio::stream::SOURCE_LIMIT + 5];
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(sha256_hex_file(&path).unwrap(), sha256_hex(&bytes));
+        drop(std::fs::remove_dir_all(&dir));
+    }
 
     #[test]
     fn hex_spells_every_byte_as_two_lowercase_digits() {

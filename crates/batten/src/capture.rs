@@ -1486,10 +1486,7 @@ pub fn read_in(dir: &Path, capture: &Capture) -> Result<Vec<u8>> {
     // was written always reads. Every caller of this whole form parses or
     // selects over the whole text; they move to a streamed parse under S2
     // (CLOUD-2904). A caller that only copies the bytes on uses [`copy_to`].
-    let len = std::fs::metadata(&path)
-        .with_context(|| format!("read the capture {}", path.display()))?
-        .len();
-    crate::fsio::stream::bounded_bytes(&path, usize::try_from(len).unwrap_or(usize::MAX))
+    crate::fsio::stream::stored_bytes(&path)
         .with_context(|| format!("read the capture {}", path.display()))
 }
 
@@ -1523,6 +1520,17 @@ pub fn copy_in(dir: &Path, capture: &Capture, out: &mut dyn std::io::Write) -> R
     .with_context(|| format!("read the capture {}", path.display()))?;
     wrote?;
     Ok(copied)
+}
+
+/// The capture `capture` points at, opened as a STREAM (S1/S2): a reader that
+/// pulls what it needs, chunk by chunk, never the whole capture.
+///
+/// # Errors
+///
+/// The state root cannot be resolved, or the capture cannot be opened.
+pub fn open(repo_root: &Path, capture: &Capture) -> Result<crate::fsio::stream::Stream> {
+    let path = path_of(repo_root, capture)?;
+    crate::fsio::stream::open(&path).with_context(|| format!("read the capture {}", path.display()))
 }
 
 /// The file name the capture `capture` points at is stored under.

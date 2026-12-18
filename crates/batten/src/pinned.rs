@@ -303,7 +303,7 @@ pub(crate) fn key(configs: &[PathBuf]) -> Option<String> {
     let mut any = false;
     for path in keyed_paths(configs) {
         let path_bytes = path.to_string_lossy().into_owned().into_bytes();
-        match crate::fsio::stream::source_bytes(&path) {
+        match crate::fsio::stream::stored_bytes(&path) {
             Ok(bytes) => {
                 any = true;
                 owned.push((path_bytes, Some(bytes)));

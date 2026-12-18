@@ -37,6 +37,9 @@ crc32fast.workspace = true
 regex.workspace = true
 schemars.workspace = true
 serde.workspace = true
+# S2 (CLOUD-2904): the JSON owner's streamed reads, a pull parser whose values
+# are skipped unread unless asked for.
+struson.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 syn.workspace = true
