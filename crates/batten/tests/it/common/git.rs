@@ -103,8 +103,8 @@ pub(crate) fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> R<Str
         overrides,
         all: args,
         global,
+        index_file,
     };
-    INDEX_FILE.with(|file| *file.borrow_mut() = index_file);
     let out = match *verb {
         "init" => git.init(tail),
         "clone" => git.clone(tail),
@@ -148,7 +148,6 @@ pub(crate) fn run_with(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> R<Str
         "worktree" => git.worktree(tail),
         _ => Err(no_form(args)),
     };
-    INDEX_FILE.with(|file| *file.borrow_mut() = None);
     Ok(out?.trim_end_matches('\n').to_owned())
 }
 
@@ -184,6 +183,27 @@ struct Git<'a> {
     /// `GIT_CONFIG_GLOBAL`: the file a read that misses local config falls
     /// back to, as git's own scope order has it.
     global: Option<PathBuf>,
+    /// `GIT_INDEX_FILE`: the index this call reads and writes, where the
+    /// call named one. A value on the call, never thread-local state (AU5).
+    index_file: Option<PathBuf>,
+}
+
+/// `git checkout`'s parsed argv ([`Git::checkout_args`]).
+#[derive(Default)]
+struct CheckoutArgs {
+    /// `-b`/`-B <name>`: the branch made, and whether `-B` resets it.
+    create: Option<(String, bool)>,
+    /// `--detach`.
+    detach: bool,
+    /// The paths after `--`, where given.
+    paths: Option<Vec<String>>,
+    /// Every other argument, in order.
+    positional: Vec<String>,
+}
+
+/// The index file `git`'s call named, if any ([`index_path`]).
+fn index_of<'a>(git: &'a Git<'_>) -> Option<&'a Path> {
+    git.index_file.as_deref()
 }
 
 /// A flattened tree: every non-tree path with its kind and id.
@@ -315,9 +335,9 @@ impl Git<'_> {
             .map_err(s)
     }
 
-    fn resolve(repo: &Repository, spec: &str) -> R<ObjectId> {
+    fn resolve(index_file: Option<&Path>, repo: &Repository, spec: &str) -> R<ObjectId> {
         if let Some(path) = spec.strip_prefix(':') {
-            let staged = staged(repo)?;
+            let staged = staged(index_file, repo)?;
             return staged
                 .get(path.as_bytes().as_bstr())
                 .map(|(_, id, _)| *id)
@@ -330,7 +350,7 @@ impl Git<'_> {
             if rest.is_empty() {
                 return Ok(id);
             }
-            return Self::resolve(repo, &format!("{id}{rest}"));
+            return Self::resolve(index_file, repo, &format!("{id}{rest}"));
         }
         repo.rev_parse_single(spec)
             .map(gix::Id::detach)
@@ -348,8 +368,8 @@ impl Git<'_> {
         }
     }
 
-    fn commit_of(repo: &Repository, spec: &str) -> R<ObjectId> {
-        Self::peel_commit(repo, Self::resolve(repo, spec)?)
+    fn commit_of(index_file: Option<&Path>, repo: &Repository, spec: &str) -> R<ObjectId> {
+        Self::peel_commit(repo, Self::resolve(index_file, repo, spec)?)
     }
 
     fn tree_of(repo: &Repository, commit: ObjectId) -> R<ObjectId> {
@@ -696,7 +716,7 @@ impl Git<'_> {
         if all && specs.is_empty() {
             specs.push(String::new());
         }
-        let mut index = staged(&repo)?;
+        let mut index = staged(index_of(self), &repo)?;
         let filemode = self.config_bool(&repo, "core.filemode", true);
         let workdir = repo
             .workdir()
@@ -739,7 +759,7 @@ impl Git<'_> {
                 return Err(format!("fatal: pathspec '{spec}' did not match any files"));
             }
         }
-        write_staged(&repo, &index)?;
+        write_staged(index_of(self), &repo, &index)?;
         Ok(String::new())
     }
 
@@ -755,7 +775,7 @@ impl Git<'_> {
                 other => specs.push(self.spec(&repo, other)),
             }
         }
-        let mut index = staged(&repo)?;
+        let mut index = staged(index_of(self), &repo)?;
         let workdir = repo.workdir().map(Path::to_path_buf);
         for spec in &specs {
             let hits: Vec<BString> = index.keys().filter(|p| covers(spec, p)).cloned().collect();
@@ -773,7 +793,7 @@ impl Git<'_> {
                 }
             }
         }
-        write_staged(&repo, &index)?;
+        write_staged(index_of(self), &repo, &index)?;
         Ok(String::new())
     }
 
@@ -789,7 +809,7 @@ impl Git<'_> {
             let base = from.rsplit('/').next().unwrap_or(&from);
             to = format!("{to}/{base}");
         }
-        let mut index = staged(&repo)?;
+        let mut index = staged(index_of(self), &repo)?;
         let entry = index
             .remove(from.as_bytes().as_bstr())
             .ok_or_else(|| format!("fatal: not under version control, source={from}"))?;
@@ -803,13 +823,13 @@ impl Git<'_> {
             BString::from(to.as_str()),
             (entry.0, entry.1, stat_of(&dest)),
         );
-        write_staged(&repo, &index)?;
+        write_staged(index_of(self), &repo, &index)?;
         Ok(String::new())
     }
 
     fn update_index(&self, tail: &[&str]) -> R<String> {
         let repo = self.open()?;
-        let mut index = staged(&repo)?;
+        let mut index = staged(index_of(self), &repo)?;
         match tail {
             [chmod, path] if chmod.starts_with("--chmod=") => {
                 let path = self.spec(&repo, path);
@@ -834,13 +854,13 @@ impl Git<'_> {
             }
             _ => return self.unsupported(),
         }
-        write_staged(&repo, &index)?;
+        write_staged(index_of(self), &repo, &index)?;
         Ok(String::new())
     }
 
     fn write_tree_cmd(&self) -> R<String> {
         let repo = self.open()?;
-        Ok(index_tree(&repo, &staged(&repo)?)?.to_string())
+        Ok(index_tree(&repo, &staged(index_of(self), &repo)?)?.to_string())
     }
 
     fn hash_object(&self, tail: &[&str]) -> R<String> {
@@ -884,7 +904,7 @@ impl Git<'_> {
             [kind, spec] if !kind.starts_with('-') => (*spec, Some(*kind)),
             _ => return self.unsupported(),
         };
-        let id = Self::resolve(&repo, spec)?;
+        let id = Self::resolve(index_of(self), &repo, spec)?;
         let object = repo.find_object(id).map_err(s)?;
         if let Some(want) = want
             && object.kind.as_bytes() != want.as_bytes()
@@ -928,7 +948,7 @@ impl Git<'_> {
             i += 1;
         }
         let repo = self.open()?;
-        let mut index = staged(&repo)?;
+        let mut index = staged(index_of(self), &repo)?;
         if stage_all {
             let workdir = repo.workdir().ok_or("commit -a: bare")?.to_path_buf();
             let filemode = self.config_bool(&repo, "core.filemode", true);
@@ -936,7 +956,7 @@ impl Git<'_> {
             for path in tracked {
                 update_entry(&repo, &workdir, &mut index, &path, filemode)?;
             }
-            write_staged(&repo, &index)?;
+            write_staged(index_of(self), &repo, &index)?;
         }
         let tree = index_tree(&repo, &index)?;
         let head = Self::head_id(&repo);
@@ -1003,14 +1023,14 @@ impl Git<'_> {
                 "-p" => {
                     i += 1;
                     let spec = tail.get(i).ok_or_else(|| no_form(self.all))?;
-                    parents.push(Self::commit_of(&repo, spec)?);
+                    parents.push(Self::commit_of(index_of(self), &repo, spec)?);
                 }
                 "-m" => {
                     i += 1;
                     messages.push(*tail.get(i).ok_or_else(|| no_form(self.all))?);
                 }
                 other if !other.starts_with('-') && tree.is_none() => {
-                    tree = Some(Self::resolve(&repo, other)?);
+                    tree = Some(Self::resolve(index_of(self), &repo, other)?);
                 }
                 _ => return self.unsupported(),
             }
@@ -1025,34 +1045,43 @@ impl Git<'_> {
 
     // ------------------------------------------------------ moving HEAD
 
-    fn checkout(&self, tail: &[&str]) -> R<String> {
+    /// `checkout`'s argv: the branch it creates (and whether `-B` forces it),
+    /// `--detach`, the paths after `--`, and the positionals.
+    fn checkout_args(&self, tail: &[&str]) -> R<CheckoutArgs> {
         let args = unclustered(tail);
-        let mut create: Option<(String, bool)> = None;
-        let mut detach = false;
-        let mut paths: Option<Vec<String>> = None;
-        let mut positional = Vec::new();
+        let mut parsed = CheckoutArgs::default();
         let mut i = 0;
         while i < args.len() {
             let arg = args[i].as_str();
-            if let Some(list) = paths.as_mut() {
+            if let Some(list) = parsed.paths.as_mut() {
                 list.push(arg.to_owned());
                 i += 1;
                 continue;
             }
             match arg {
                 "-q" | "--quiet" => {}
-                "--detach" => detach = true,
+                "--detach" => parsed.detach = true,
                 "-b" | "-B" => {
                     i += 1;
                     let name = args.get(i).cloned().ok_or_else(|| no_form(self.all))?;
-                    create = Some((name, arg == "-B"));
+                    parsed.create = Some((name, arg == "-B"));
                 }
-                "--" => paths = Some(Vec::new()),
+                "--" => parsed.paths = Some(Vec::new()),
                 other if other.starts_with('-') && other != "-" => return self.unsupported(),
-                other => positional.push(other.to_owned()),
+                other => parsed.positional.push(other.to_owned()),
             }
             i += 1;
         }
+        Ok(parsed)
+    }
+
+    fn checkout(&self, tail: &[&str]) -> R<String> {
+        let CheckoutArgs {
+            create,
+            detach,
+            paths,
+            positional,
+        } = self.checkout_args(tail)?;
         let repo = self.open()?;
         if let Some(paths) = paths {
             if !positional.is_empty() || create.is_some() || detach {
@@ -1070,7 +1099,7 @@ impl Git<'_> {
         if let Some((name, force)) = create {
             let start = match positional.as_slice() {
                 [] => Self::head_id(&repo),
-                [start] => Some(Self::commit_of(&repo, start)?),
+                [start] => Some(Self::commit_of(index_of(self), &repo, start)?),
                 _ => return self.unsupported(),
             };
             let full = format!("refs/heads/{name}");
@@ -1080,7 +1109,7 @@ impl Git<'_> {
             let why = format!("checkout: moving from {from_name} to {name}");
             if let Some(start) = start {
                 let to_tree = Self::tree_of(&repo, start)?;
-                switch_tree(&repo, from_tree, to_tree, false)?;
+                switch_tree(index_of(self), &repo, from_tree, to_tree, false)?;
                 Self::point(&repo, &full, start, "branch: Created from HEAD")?;
             }
             Self::attach(&repo, &full, &why)?;
@@ -1094,7 +1123,13 @@ impl Git<'_> {
         };
         let branch = format!("refs/heads/{target}");
         if !detach && let Some(tip) = Self::ref_id(&repo, &branch) {
-            switch_tree(&repo, from_tree, Self::tree_of(&repo, tip)?, false)?;
+            switch_tree(
+                index_of(self),
+                &repo,
+                from_tree,
+                Self::tree_of(&repo, tip)?,
+                false,
+            )?;
             Self::attach(
                 &repo,
                 &branch,
@@ -1104,7 +1139,13 @@ impl Git<'_> {
         }
         if !detach && let Some(tip) = Self::ref_id(&repo, &format!("refs/remotes/origin/{target}"))
         {
-            switch_tree(&repo, from_tree, Self::tree_of(&repo, tip)?, false)?;
+            switch_tree(
+                index_of(self),
+                &repo,
+                from_tree,
+                Self::tree_of(&repo, tip)?,
+                false,
+            )?;
             Self::point(&repo, &branch, tip, "branch: Created from origin")?;
             let file = Self::config_file(&repo);
             config_edit(&file, &format!("branch.{target}.remote"), Some("origin"))?;
@@ -1116,8 +1157,14 @@ impl Git<'_> {
             )?;
             return Ok(String::new());
         }
-        let commit = Self::commit_of(&repo, &target)?;
-        switch_tree(&repo, from_tree, Self::tree_of(&repo, commit)?, false)?;
+        let commit = Self::commit_of(index_of(self), &repo, &target)?;
+        switch_tree(
+            index_of(self),
+            &repo,
+            from_tree,
+            Self::tree_of(&repo, commit)?,
+            false,
+        )?;
         Self::set_ref(
             &repo,
             "HEAD",
@@ -1131,7 +1178,7 @@ impl Git<'_> {
     /// `checkout -- <paths>`: the index's bytes back onto disk.
     fn restore(&self, repo: &Repository, paths: &[String]) -> R<String> {
         let workdir = repo.workdir().ok_or("checkout: bare")?.to_path_buf();
-        let mut index = staged(repo)?;
+        let mut index = staged(index_of(self), repo)?;
         for path in paths {
             let spec = self.spec(repo, path);
             let hits: Vec<BString> = index.keys().filter(|p| covers(&spec, p)).cloned().collect();
@@ -1148,7 +1195,7 @@ impl Git<'_> {
                 }
             }
         }
-        write_staged(repo, &index)?;
+        write_staged(index_of(self), repo, &index)?;
         Ok(String::new())
     }
 
@@ -1165,7 +1212,7 @@ impl Git<'_> {
         }
         let repo = self.open()?;
         let spec = target.unwrap_or("HEAD");
-        let to = Self::commit_of(&repo, spec)?;
+        let to = Self::commit_of(index_of(self), &repo, spec)?;
         let to_tree = Self::tree_of(&repo, to)?;
         let why = format!("reset: moving to {spec}");
         match mode {
@@ -1173,11 +1220,11 @@ impl Git<'_> {
             "--hard" => {
                 let from = Self::head_tree(&repo)?;
                 Self::point(&repo, "HEAD", to, &why)?;
-                switch_tree(&repo, from, to_tree, true)?;
+                switch_tree(index_of(self), &repo, from, to_tree, true)?;
             }
             _ => {
                 Self::point(&repo, "HEAD", to, &why)?;
-                let old = staged(&repo)?;
+                let old = staged(index_of(self), &repo)?;
                 let mut index = Staged::new();
                 for (path, (kind, id)) in flatten(&repo, to_tree)? {
                     let stat = old
@@ -1186,7 +1233,7 @@ impl Git<'_> {
                         .map_or_default(|(_, _, st)| *st);
                     index.insert(path, (mode_of(kind), id, stat));
                 }
-                write_staged(&repo, &index)?;
+                write_staged(index_of(self), &repo, &index)?;
             }
         }
         Ok(String::new())
@@ -1264,7 +1311,7 @@ impl Git<'_> {
             (None, [name] | [name, _]) => {
                 let full = format!("refs/heads/{name}");
                 let start = match positional.get(1) {
-                    Some(start) => Self::commit_of(&repo, start)?,
+                    Some(start) => Self::commit_of(index_of(self), &repo, start)?,
                     None => Self::head_id(&repo).ok_or("fatal: not a valid object name: 'HEAD'")?,
                 };
                 if Self::ref_id(&repo, &full).is_some() {
@@ -1332,7 +1379,7 @@ impl Git<'_> {
         }
         let (name, target) = match positional.as_slice() {
             [name] => (*name, Self::head_id(&repo).ok_or("fatal: HEAD is unborn")?),
-            [name, rev] => (*name, Self::resolve(&repo, rev)?),
+            [name, rev] => (*name, Self::resolve(index_of(self), &repo, rev)?),
             _ => return self.unsupported(),
         };
         let full = format!("refs/tags/{name}");
@@ -1366,7 +1413,7 @@ impl Git<'_> {
                 Self::drop_ref(&repo, name)?;
             }
             [name, value] | [name, value, _] if !name.starts_with('-') => {
-                let id = Self::resolve(&repo, value)?;
+                let id = Self::resolve(index_of(self), &repo, value)?;
                 Self::point(&repo, name, id, "update-ref")?;
             }
             _ => return self.unsupported(),
@@ -1484,30 +1531,32 @@ impl Git<'_> {
                         );
                     }
                 }
-                spec => out.push(Self::resolve(&repo, spec)?.to_string()),
+                spec => out.push(Self::resolve(index_of(self), &repo, spec)?.to_string()),
             }
         }
         Ok(out.join("\n"))
     }
 
     /// The commits `spec` (a rev or an `a..b` range) names, newest first.
-    fn walk(repo: &Repository, specs: &[&str]) -> R<Vec<ObjectId>> {
+    fn walk(index_file: Option<&Path>, repo: &Repository, specs: &[&str]) -> R<Vec<ObjectId>> {
         let mut tips = Vec::new();
         let mut hidden = Vec::new();
         for spec in specs {
             if let Some((from, to)) = spec.split_once("..") {
                 hidden.push(Self::commit_of(
+                    index_file,
                     repo,
                     if from.is_empty() { "HEAD" } else { from },
                 )?);
                 tips.push(Self::commit_of(
+                    index_file,
                     repo,
                     if to.is_empty() { "HEAD" } else { to },
                 )?);
             } else if let Some(hide) = spec.strip_prefix('^') {
-                hidden.push(Self::commit_of(repo, hide)?);
+                hidden.push(Self::commit_of(index_file, repo, hide)?);
             } else {
-                tips.push(Self::commit_of(repo, spec)?);
+                tips.push(Self::commit_of(index_file, repo, spec)?);
             }
         }
         if tips.is_empty() {
@@ -1550,7 +1599,7 @@ impl Git<'_> {
             i += 1;
         }
         let mut lines = Vec::new();
-        for id in Self::walk(&repo, &specs)? {
+        for id in Self::walk(index_of(self), &repo, &specs)? {
             let commit = repo.find_commit(id).map_err(s)?;
             let ps: Vec<ObjectId> = commit.parent_ids().map(gix::Id::detach).collect();
             if no_merges && ps.len() > 1 {
@@ -1576,7 +1625,10 @@ impl Git<'_> {
         // non-ancestor is the `Err` a caller reads as a failing status.
         if let ["--is-ancestor", a, b] = tail {
             let repo = self.open()?;
-            let (a, b) = (Self::commit_of(&repo, a)?, Self::commit_of(&repo, b)?);
+            let (a, b) = (
+                Self::commit_of(index_of(self), &repo, a)?,
+                Self::commit_of(index_of(self), &repo, b)?,
+            );
             let base = repo.merge_base(a, b).map_err(s)?;
             return if base.is_some_and(|base| base.detach() == a) {
                 Ok(String::new())
@@ -1588,7 +1640,10 @@ impl Git<'_> {
             return self.unsupported();
         };
         let repo = self.open()?;
-        let (a, b) = (Self::commit_of(&repo, a)?, Self::commit_of(&repo, b)?);
+        let (a, b) = (
+            Self::commit_of(index_of(self), &repo, a)?,
+            Self::commit_of(index_of(self), &repo, b)?,
+        );
         repo.merge_base(a, b)
             .map_err(s)?
             .map(|base| base.to_string())
@@ -1648,7 +1703,11 @@ impl Git<'_> {
         if !recursive {
             return self.unsupported();
         }
-        let id = Self::resolve(&repo, target.ok_or_else(|| no_form(self.all))?)?;
+        let id = Self::resolve(
+            index_of(self),
+            &repo,
+            target.ok_or_else(|| no_form(self.all))?,
+        )?;
         let tree = match repo.find_object(id).map_err(s)?.kind {
             gix::objs::Kind::Tree => id,
             _ => Self::tree_of(&repo, Self::peel_commit(&repo, id)?)?,
@@ -1689,7 +1748,7 @@ impl Git<'_> {
         let prefix = self.prefix(&repo);
         let quote = self.config_bool(&repo, "core.quotePath", true) && !nul;
         let mut out = String::new();
-        for (path, (mode, id, _)) in staged(&repo)? {
+        for (path, (mode, id, _)) in staged(index_of(self), &repo)? {
             if !prefix.is_empty() && !path.starts_with(prefix.as_bytes()) {
                 continue;
             }
@@ -1724,7 +1783,7 @@ impl Git<'_> {
         let quote = self.config_bool(&repo, "core.quotePath", true);
         let filemode = self.config_bool(&repo, "core.filemode", true);
         let head = flatten(&repo, Self::head_tree(&repo)?)?;
-        let index = staged(&repo)?;
+        let index = staged(index_of(self), &repo)?;
         let mut rows: BTreeMap<BString, (char, char, Option<BString>)> = BTreeMap::new();
         let staged_flat: Flat = index
             .iter()
@@ -1834,7 +1893,7 @@ impl Git<'_> {
         if !tail.contains(&"--name-only") {
             return self.unsupported();
         }
-        let index = staged(&repo)?;
+        let index = staged(index_of(self), &repo)?;
         let staged_flat: Flat = index
             .iter()
             .map(|(p, (m, id, _))| (p.clone(), (kind_of(*m), *id)))
@@ -1860,8 +1919,14 @@ impl Git<'_> {
             }
             (true, []) => (flatten(&repo, Self::head_tree(&repo)?)?, staged_flat),
             (false, [a, b]) => (
-                flatten(&repo, Self::tree_of(&repo, Self::commit_of(&repo, a)?)?)?,
-                flatten(&repo, Self::tree_of(&repo, Self::commit_of(&repo, b)?)?)?,
+                flatten(
+                    &repo,
+                    Self::tree_of(&repo, Self::commit_of(index_of(self), &repo, a)?)?,
+                )?,
+                flatten(
+                    &repo,
+                    Self::tree_of(&repo, Self::commit_of(index_of(self), &repo, b)?)?,
+                )?,
             ),
             _ => return self.unsupported(),
         };
@@ -1908,7 +1973,10 @@ impl Git<'_> {
         }
         let format = format.ok_or_else(|| no_form(self.all))?;
         let mut out = String::new();
-        for id in Self::walk(&repo, &specs)?.into_iter().take(limit) {
+        for id in Self::walk(index_of(self), &repo, &specs)?
+            .into_iter()
+            .take(limit)
+        {
             out.push_str(&render(&repo, id, format)?);
             out.push('\n');
         }
@@ -1920,12 +1988,12 @@ impl Git<'_> {
         match tail {
             // The committer's time in seconds, as `%ct` prints it.
             ["-s", "--format=%ct", rev] => {
-                let commit = Self::commit_of(&repo, rev)?;
+                let commit = Self::commit_of(index_of(self), &repo, rev)?;
                 let found = repo.find_commit(commit).map_err(s)?;
                 Ok(found.committer().map_err(s)?.seconds().to_string())
             }
             ["--name-only", "--format=", rev] => {
-                let commit = Self::commit_of(&repo, rev)?;
+                let commit = Self::commit_of(index_of(self), &repo, rev)?;
                 let found = repo.find_commit(commit).map_err(s)?;
                 let parent = found.parent_ids().next().map(gix::Id::detach);
                 let before = match parent {
@@ -1941,7 +2009,7 @@ impl Git<'_> {
                     .join("\n"))
             }
             [spec] => {
-                let id = Self::resolve(&repo, spec)?;
+                let id = Self::resolve(index_of(self), &repo, spec)?;
                 let object = repo.find_object(id).map_err(s)?;
                 if object.kind != gix::objs::Kind::Blob {
                     return self.unsupported();
@@ -1965,7 +2033,7 @@ impl Git<'_> {
                 tagged.entry(commit).or_default().push(tag.to_owned());
             }
         }
-        for id in Self::walk(&repo, &[rev])? {
+        for id in Self::walk(index_of(self), &repo, &[rev])? {
             if let Some(names) = tagged.get(&id) {
                 return Ok(names.iter().max().cloned().unwrap_or_default());
             }
@@ -1981,7 +2049,7 @@ impl Git<'_> {
         let workdir = repo.workdir().ok_or("grep: bare")?.to_path_buf();
         let regex = regex::bytes::Regex::new(&format!("(?m){pattern}")).map_err(s)?;
         let mut hits = Vec::new();
-        for path in staged(&repo)?.keys() {
+        for path in staged(index_of(self), &repo)?.keys() {
             let full = workdir.join(path.to_str_lossy().as_ref());
             if let Ok(body) = std::fs::read(&full)
                 && regex.is_match(&body)
@@ -2097,14 +2165,14 @@ impl Git<'_> {
         let target = target.ok_or_else(|| no_form(self.all))?;
         let repo = self.open()?;
         let head = Self::head_id(&repo).ok_or("fatal: HEAD is unborn")?;
-        let theirs = Self::commit_of(&repo, target)?;
+        let theirs = Self::commit_of(index_of(self), &repo, target)?;
         if Self::is_ancestor(&repo, theirs, head) {
             return Ok("Already up to date.".to_owned()).map(|_| String::new());
         }
         let head_tree = Self::tree_of(&repo, head)?;
         if Self::is_ancestor(&repo, head, theirs) && !no_ff && !squash {
             let to_tree = Self::tree_of(&repo, theirs)?;
-            switch_tree(&repo, head_tree, to_tree, false)?;
+            switch_tree(index_of(self), &repo, head_tree, to_tree, false)?;
             Self::point(
                 &repo,
                 "HEAD",
@@ -2133,7 +2201,7 @@ impl Git<'_> {
                 self.all.join(" ")
             )
         })?;
-        switch_tree(&repo, head_tree, merged, false)?;
+        switch_tree(index_of(self), &repo, head_tree, merged, false)?;
         if squash {
             return Ok(String::new());
         }
@@ -2250,11 +2318,11 @@ impl Git<'_> {
         let mut picks = Vec::new();
         for spec in tail {
             if spec.contains("..") {
-                let mut range = Self::walk(&repo, &[spec])?;
+                let mut range = Self::walk(index_of(self), &repo, &[spec])?;
                 range.reverse();
                 picks.extend(range);
             } else {
-                picks.push(Self::commit_of(&repo, spec)?);
+                picks.push(Self::commit_of(index_of(self), &repo, spec)?);
             }
         }
         let start = Self::head_id(&repo).ok_or("fatal: HEAD is unborn")?;
@@ -2265,6 +2333,7 @@ impl Git<'_> {
                 .ok_or_else(|| format!("The previous cherry-pick of {pick} is now empty"))?;
         }
         switch_tree(
+            index_of(self),
             &repo,
             Self::tree_of(&repo, start)?,
             Self::tree_of(&repo, cursor)?,
@@ -2282,7 +2351,7 @@ impl Git<'_> {
         let repo = self.open()?;
         let branch = Self::head_branch(&repo).ok_or_else(|| no_form(self.all))?;
         let head = Self::head_id(&repo).ok_or("fatal: HEAD is unborn")?;
-        let onto = Self::commit_of(&repo, upstream)?;
+        let onto = Self::commit_of(index_of(self), &repo, upstream)?;
         if Self::is_ancestor(&repo, onto, head) {
             return Ok(String::new());
         }
@@ -2297,6 +2366,7 @@ impl Git<'_> {
             }
         }
         switch_tree(
+            index_of(self),
             &repo,
             Self::tree_of(&repo, head)?,
             Self::tree_of(&repo, cursor)?,
@@ -2364,7 +2434,7 @@ impl Git<'_> {
         let (theirs, _, name) = self.remote_repo(Some(&repo), remote)?;
         for spec in specs {
             let (src, dst) = spec.split_once(':').unwrap_or((spec, spec));
-            let id = Self::resolve(&repo, src)?;
+            let id = Self::resolve(index_of(self), &repo, src)?;
             let dst = if dst.starts_with("refs/") {
                 dst.to_owned()
             } else if src == "HEAD" {
@@ -2609,6 +2679,7 @@ impl Git<'_> {
         config_edit(&file, &format!("branch.{short}.remote"), Some("origin"))?;
         config_edit(&file, &format!("branch.{short}.merge"), Some(&chosen))?;
         switch_tree(
+            index_of(self),
             &repo,
             ObjectId::empty_tree(repo.object_hash()),
             Self::tree_of(&repo, tip)?,
@@ -2742,7 +2813,7 @@ impl Git<'_> {
             return Ok(String::new());
         }
         let commit = match commitish {
-            Some(c) => Self::commit_of(repo, c)?,
+            Some(c) => Self::commit_of(index_of(self), repo, c)?,
             None => Self::head_id(repo).ok_or("fatal: invalid reference: HEAD")?,
         };
         if let Some(b) = &branch
@@ -2961,24 +3032,16 @@ fn changes(before: &Flat, after: &Flat) -> Vec<(BString, char)> {
         .collect()
 }
 
-std::thread_local! {
-    /// `GIT_INDEX_FILE` for the call in flight on this thread: [`run_with`]
-    /// sets it around one dispatch, so every index read and write in that
-    /// call goes to the named file, as a spawned git's whole run did.
-    static INDEX_FILE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-}
-
-/// The index file this call reads and writes: `GIT_INDEX_FILE`'s, or the
+/// The index file this call reads and writes: `GIT_INDEX_FILE`'s, carried on
+/// the call from [`run_with`] (AU5; it was a `thread_local!`, banned), or the
 /// repository's own.
-fn index_path(repo: &Repository) -> PathBuf {
-    INDEX_FILE
-        .with(|file| file.borrow().clone())
-        .unwrap_or_else(|| repo.index_path())
+fn index_path(index_file: Option<&Path>, repo: &Repository) -> PathBuf {
+    index_file.map_or_else(|| repo.index_path(), Path::to_path_buf)
 }
 
-fn staged(repo: &Repository) -> R<Staged> {
+fn staged(index_file: Option<&Path>, repo: &Repository) -> R<Staged> {
     let mut out = Staged::new();
-    let path = index_path(repo);
+    let path = index_path(index_file, repo);
     if !path.exists() {
         return Ok(out);
     }
@@ -2998,7 +3061,7 @@ fn staged(repo: &Repository) -> R<Staged> {
     Ok(out)
 }
 
-fn write_staged(repo: &Repository, map: &Staged) -> R<()> {
+fn write_staged(index_file: Option<&Path>, repo: &Repository, map: &Staged) -> R<()> {
     let mut state = gix::index::State::new(repo.object_hash());
     for (path, (mode, id, stat)) in map {
         state.dangerously_push_entry(
@@ -3010,7 +3073,7 @@ fn write_staged(repo: &Repository, map: &Staged) -> R<()> {
         );
     }
     state.sort_entries();
-    let mut file = gix::index::File::from_state(state, index_path(repo));
+    let mut file = gix::index::File::from_state(state, index_path(index_file, repo));
     file.write(
         gix::index::write::Options::default(),
         gix_fs::SharedPermissions::Umask,
@@ -3135,7 +3198,7 @@ impl Git<'_> {
             return self.unsupported();
         };
         let repo = self.open()?;
-        let commit = Self::commit_of(&repo, rev)?;
+        let commit = Self::commit_of(index_of(self), &repo, rev)?;
         let tree = repo
             .find_commit(commit)
             .map_err(s)?
@@ -3146,7 +3209,7 @@ impl Git<'_> {
         for (path, (kind, id)) in flatten(&repo, tree)? {
             index.insert(path, (mode_of(kind), id, Stat::default()));
         }
-        write_staged(&repo, &index)?;
+        write_staged(index_of(self), &repo, &index)?;
         Ok(String::new())
     }
 
@@ -3300,10 +3363,16 @@ fn prune_dirs(top: &Path, removed: &Path) {
 /// for every other path, staged changes included. Forced (`reset --hard`, a
 /// fresh clone): every path of `to` is written where the disk differs, and
 /// every tracked path `to` lacks is removed.
-fn switch_tree(repo: &Repository, from: ObjectId, to: ObjectId, force: bool) -> R<()> {
+fn switch_tree(
+    index_file: Option<&Path>,
+    repo: &Repository,
+    from: ObjectId,
+    to: ObjectId,
+    force: bool,
+) -> R<()> {
     let a = flatten(repo, from)?;
     let b = flatten(repo, to)?;
-    let old = staged(repo)?;
+    let old = staged(index_file, repo)?;
     let Some(workdir) = repo.workdir().map(Path::to_path_buf) else {
         return Ok(());
     };
@@ -3349,7 +3418,7 @@ fn switch_tree(repo: &Repository, from: ObjectId, to: ObjectId, force: bool) -> 
             }
         }
     }
-    write_staged(repo, &index)
+    write_staged(index_file, repo, &index)
 }
 
 /// Copy every object reachable from `tips` that `to` lacks; answer the shallow
