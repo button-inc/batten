@@ -572,21 +572,50 @@ mod tests {
     #[test]
     fn lines_match_str_lines_and_stop_early() {
         let text = "one\r\ntwo\n\nthree";
-        let path = scratch("line-stream", text.as_bytes());
-        let streamed: Vec<String> = lines(&path)
-            .expect("open")
+        let streamed: Vec<String> = lines_of(text.as_bytes())
             .collect::<io::Result<_>>()
             .expect("read");
         assert_eq!(streamed, text.lines().collect::<Vec<_>>());
-        let big = scratch(
-            "line-stream-big",
-            &[b"x\n".repeat(CHUNK), b"tail".to_vec()].concat(),
-        );
-        let mut first = lines(&big).expect("open");
+        let big = [b"x\n".repeat(CHUNK), b"tail".to_vec()].concat();
+        let mut first = lines_of(Counted {
+            bytes: big.as_slice(),
+            read: 0,
+        });
         assert_eq!(first.next().expect("a line").expect("read"), "x");
         assert!(
-            position(first.reader.get_ref()) <= CHUNK,
+            first.reader.get_ref().read <= CHUNK,
             "the first line reads at most one chunk"
         );
+    }
+
+    /// A byte source that counts what it handed out.
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        read: usize,
+    }
+
+    impl io::Read for Counted<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let count = io::Read::read(&mut self.bytes, out)?;
+            self.read += count;
+            Ok(count)
+        }
+    }
+
+    /// CONTRACT: the file form gives the lines the in-memory form gives for
+    /// the same bytes, and a missing file is an error.
+    #[test]
+    fn lines_of_a_file_are_lines_of_its_bytes() {
+        let text = "one\r\ntwo\n\nthree";
+        let path = scratch("line-stream", text.as_bytes());
+        let from_file: Vec<String> = lines(&path)
+            .expect("open")
+            .collect::<io::Result<_>>()
+            .expect("read");
+        let from_bytes: Vec<String> = lines_of(text.as_bytes())
+            .collect::<io::Result<_>>()
+            .expect("read");
+        assert_eq!(from_file, from_bytes);
+        assert!(lines(path.with_extension("absent")).is_err());
     }
 }
