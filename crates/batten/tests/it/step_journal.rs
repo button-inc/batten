@@ -1166,14 +1166,115 @@ fn an_edit_to_an_unprobed_workspace_package_reruns_a_recorded_case() {
 /// The `[[provision]]` row `batten mutate cargo` resolves cargo-mutants by,
 /// as the repository's own `batten.toml` pins it: the reach seed lists the
 /// workspace with it.
-pub(crate) const MUTANTS_PROVISION: &str = "\n[[provision]]\nname = \"cargo-mutants\"\nversion = \"27.1.0\"\n\
-unpack = \"tar_gz\"\nbinary = \"cargo-mutants\"\n\n\
-[provision.platforms.linux-x86_64]\n\
-url = \"https://github.com/cargo-bins/cargo-quickinstall/releases/download/cargo-mutants-27.1.0/cargo-mutants-27.1.0-x86_64-unknown-linux-gnu.tar.gz\"\n\
-sha256 = \"c1565a3bd0a4f6140fc20fc8b7df26c4f3eb0740720b656d5fd9e41073d3dd9b\"\n\n\
-[provision.platforms.linux-aarch64]\n\
-url = \"https://github.com/cargo-bins/cargo-quickinstall/releases/download/cargo-mutants-27.1.0/cargo-mutants-27.1.0-aarch64-unknown-linux-gnu.tar.gz\"\n\
-sha256 = \"f1f2e2dd680ac281467b39d43a6cbc9d6a9d367362ca4450158120a811cb1994\"\n";
+///
+/// A FIXTURE RELEASE, NEVER THE NETWORK (18 Dec, AU14): the row's URL is
+/// answered in process by `fetch::stand_in_everywhere` with this repository's
+/// own provisioned cargo-mutants, packed as the release's `tar_gz` and pinned
+/// by its sha256. The download used to reach github.com, and only through the
+/// host's proxy, so under a sealed environment every case naming this row read
+/// `cargo-mutants runner-absent`, and in a container with no egress it always
+/// would. The first use in a process installs the stand-in.
+pub(crate) const MUTANTS_PROVISION: MutantsProvision = MutantsProvision;
+
+/// [`MUTANTS_PROVISION`]: written as the row, serving its release.
+pub(crate) struct MutantsProvision;
+
+impl std::fmt::Display for MutantsProvision {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(mutants_provision())
+    }
+}
+
+/// Where the fixture release is served: a host no resolver answers.
+const MUTANTS_RELEASE: &str = "https://cargo-mutants.fixture.invalid/cargo-mutants-27.1.0.tar.gz";
+
+/// The row, once per process, with its release stood in.
+fn mutants_provision() -> &'static str {
+    static ROW: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROW.get_or_init(|| {
+        let root = crate::common::at_root(".");
+        // THE ROW'S IDENTITY, NOT THE WHOLE CONFIG: loading `batten.toml` checks
+        // the engine pin, so the fixture failed on every tree that had not been
+        // re-pinned yet. Where the binary is cached follows from the name and
+        // the version alone (`provision::binary_path`).
+        let entry: batten::config_model::Provision = toml::from_str(&format!(
+            "name = \"cargo-mutants\"\nversion = \"27.1.0\"\nunpack = \"tar_gz\"\n\
+             binary = \"cargo-mutants\"\nurl = \"{MUTANTS_RELEASE}\"\nsha256 = \"{}\"\n",
+            "0".repeat(64)
+        ))
+        .expect("the row's identity");
+        // THIS REPOSITORY'S OWN STORE, never the case's scratch state:
+        // `binary_path` follows the state root in force, which a case points at
+        // a scratch directory holding nothing.
+        let data = batten_ambient::host::var("XDG_DATA_HOME").map_or_else(
+            || {
+                std::path::PathBuf::from(batten_ambient::host::var("HOME").expect("a home"))
+                    .join(".local/share")
+            },
+            std::path::PathBuf::from,
+        );
+        let store = batten::state::repo_state_dir_under(&data, &batten::git::state_checkout(&root))
+            .expect("this repository's state directory");
+        let binary = batten::provision::entry_dir(&store, &entry)
+            .join("bin")
+            .join("cargo-mutants");
+        assert!(
+            binary.is_file(),
+            "this repository's cargo-mutants is provisioned: run `batten provision apply`"
+        );
+        let archive = release_of("cargo-mutants", &binary);
+        let sha256 = {
+            use sha2::Digest as _;
+            sha2::Sha256::digest(&archive)
+                .iter()
+                .fold(String::new(), |mut hex, byte| {
+                    use std::fmt::Write as _;
+                    let _ = write!(hex, "{byte:02x}");
+                    hex
+                })
+        };
+        let served = std::sync::Arc::new(archive);
+        batten::fetch::stand_in_everywhere(std::sync::Arc::new(move |calls| {
+            calls
+                .iter()
+                .map(|call| {
+                    if call.url == MUTANTS_RELEASE {
+                        Ok(batten::fetch::Response {
+                            status: 200,
+                            body: served.as_ref().clone(),
+                            headers: Vec::new(),
+                        })
+                    } else {
+                        Err(anyhow::Error::new(batten::fetch::Declined))
+                    }
+                })
+                .collect()
+        }));
+        let platform = |name: &str| {
+            format!("[provision.platforms.{name}]\nurl = \"{MUTANTS_RELEASE}\"\nsha256 = \"{sha256}\"\n\n")
+        };
+        format!(
+            "\n[[provision]]\nname = \"cargo-mutants\"\nversion = \"27.1.0\"\n\
+             unpack = \"tar_gz\"\nbinary = \"cargo-mutants\"\n\n{}{}",
+            platform("linux-x86_64"),
+            platform("linux-aarch64"),
+        )
+    })
+}
+
+/// `binary` packed as a release's `tar_gz`: one executable entry named `name`.
+fn release_of(name: &str, binary: &std::path::Path) -> Vec<u8> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut archive = tar::Builder::new(encoder);
+    archive
+        .append_path_with_name(binary, name)
+        .expect("pack the binary");
+    archive
+        .into_inner()
+        .expect("finish the archive")
+        .finish()
+        .expect("finish the gzip")
+}
 
 /// After a sweep, the lap's passes are keyed for the next head and no reach
 /// seed starts ([`batten::after_the_sweep`]): each held case whose last run
